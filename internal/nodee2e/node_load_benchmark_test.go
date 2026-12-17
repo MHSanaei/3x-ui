@@ -28,6 +28,75 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+// TestPairedProductionMixedCreate runs the #7410 topology against real receivers.
+func TestPairedProductionMixedCreate(t *testing.T) {
+	baseline := os.Getenv("XUI_NODE_E2E_PRE_UPGRADE_BINARY")
+	if baseline == "" || os.Getenv("XUI_NODE_E2E_POSTGRES_DSN") == "" || os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
+		t.Fatal("set the baseline panel, disposable PostgreSQL DSN, and Xray binary")
+	}
+	launchers := mixedReceiverLaunchers(t)
+	variants := []struct{ name, binary string }{{"main", baseline}, {"candidate", panelBinary(t)}}
+	shape := []int{11, 1, 10, 1}
+	for pair := range 2 {
+		for offset := range variants {
+			v := variants[(pair+offset)%len(variants)]
+			t.Run(fmt.Sprintf("pair-%d/%s", pair+1, v.name), func(t *testing.T) {
+				f := newMixedLoadFixture(t, v.binary, shape, 4612, 89_104_599, launchers)
+				for _, blocked := range []bool{false, true} {
+					generation := f.prepareRestart(t, blocked)
+					for _, phase := range []string{"cold", "warm"} {
+						started := time.Now()
+						r := f.runPhase(t, fmt.Sprintf("%t-%s", blocked, phase), 4, 4, 12, 10*time.Second)
+						t.Logf("blocked=%t phase=%s elapsed=%s create_ms=%s update_ms=%s delete_ms=%s",
+							blocked, phase, time.Since(started).Round(time.Millisecond), loadPercentiles(r.create),
+							loadPercentiles(r.update), loadPercentiles(r.delete))
+					}
+					if blocked {
+						f.finishDelete(t, generation)
+					}
+				}
+			})
+		}
+	}
+}
+
+func mixedReceiverLaunchers(t *testing.T) [][]string {
+	t.Helper()
+	root := os.Getenv("XUI_NODE_E2E_RECEIVER_CGROUP_ROOT")
+	if root == "" {
+		t.Fatal("set XUI_NODE_E2E_RECEIVER_CGROUP_ROOT to a delegated cgroup v2 directory")
+	}
+	wrapper := filepath.Join(t.TempDir(), "fixture-receiver")
+	const script = `#!/bin/sh
+set -eu
+group="$1"
+shift
+printf '%s\n' "$$" > "$group/cgroup.procs"
+exec "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launchers := make([][]string, 0, 3)
+	for i := range 3 {
+		group := filepath.Join(root, fmt.Sprintf("receiver-%d", i+1))
+		for _, limit := range []string{"cpu.max", "memory.max"} {
+			data, err := os.ReadFile(filepath.Join(group, limit))
+			fields := strings.Fields(string(data))
+			if err != nil || len(fields) == 0 {
+				t.Fatalf("read %s for %s: %v", limit, group, err)
+			}
+			value, err := strconv.ParseUint(fields[0], 10, 64)
+			if err != nil || value == 0 {
+				t.Fatalf("%s for %s must be constrained, got %q", limit, group, fields[0])
+			}
+			t.Logf("%s %s=%s", filepath.Base(group), limit, strings.TrimSpace(string(data)))
+		}
+		launchers = append(launchers, []string{wrapper, group})
+	}
+	return launchers
+}
+
 // TestPairedDisposableNodeLoad creates a fresh disposable PostgreSQL database per panel.
 // Running with node_load_bench keeps the paired, minutes-long measurement separate from CI.
 func TestPairedDisposableNodeLoad(t *testing.T) {

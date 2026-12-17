@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -159,6 +160,189 @@ func TestGroupedCreateRecoversIndeterminateDelivery(t *testing.T) {
 	}
 }
 
+func TestMixedCreateKeepsValidTargetsAfterTUICIdentityConflict(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reconcile=%t", blocked), func(t *testing.T) {
+			peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+			vless, tuic := inbounds[0], inbounds[1]
+			db := database.GetDB()
+			if err := db.Model(tuic).Update("protocol", model.TUIC).Error; err != nil {
+				t.Fatal(err)
+			}
+			tuic.Protocol = model.TUIC
+			svc, inboundSvc := (&ClientService{}).TrackNodeApplies(), &InboundService{}
+			occupant := groupedRecoveryClient("existing-tuic@x")
+			occupant.Password = "already-in-tuic"
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{Client: occupant, InboundIds: []int{tuic.Id}}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := inboundSvc.GetInbound(tuic.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remote.RecordAdoptedInbound(before)
+			var turn *nodeConfigTurn
+			if blocked {
+				turn = reserveNodeConfigTurn(node.Id, 0, nodeFullReconcile)
+				t.Cleanup(turn.release)
+			}
+			client := groupedRecoveryClient("new-vless@x")
+			client.Password = "valid-tuic-password"
+			for attempt := range 2 {
+				request := svc.TrackNodeApplies()
+				restart, err := request.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+					Client: client, InboundIds: []int{vless.Id, tuic.Id},
+				})
+				var invalid *inboundClientValidationError
+				if restart || !errors.As(err, &invalid) || invalid.inboundID != tuic.Id || !errors.Is(err, errTuicDuplicateUUID) {
+					t.Fatalf("attempt %d: restart=%t err=%v", attempt, restart, err)
+				}
+				rec := lookupClientRecord(t, client.Email)
+				ids, err := svc.GetInboundIdsForRecord(rec.Id)
+				if err != nil || !slices.Equal(ids, []int{vless.Id}) || rec.UUID != client.ID {
+					t.Fatalf("partial success lost the canonical VLESS link: inbounds=%v err=%v", ids, err)
+				}
+				after, err := inboundSvc.GetInbound(tuic.Id)
+				if err != nil || after.Settings != before.Settings {
+					t.Fatalf("TUIC settings were not rolled back: %v", err)
+				}
+				if idx := inboundSettingsIdxCache.getOne(db, tuic.Id); idx != nil && idx.hasFoldEmail(client.Email) {
+					t.Fatal("rolled-back TUIC entry entered the settings cache")
+				}
+				if attempt == 0 {
+					if blocked {
+						wantGroupedOutcome(t, &request, node.Id, "pending", "deferred")
+					} else {
+						wantGroupedOutcome(t, &request, node.Id, "applied", "")
+					}
+					if err := db.Table("client_traffics").Where("email = ?", client.Email).Updates(map[string]any{"up": 17, "down": 23}).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			assertUpDown(t, readTraffic(t, db, client.Email), 17, 23, "partial create replay")
+			if blocked {
+				turn.release()
+				assertGroupedRecovery(t, peer, node, remote, inbounds, 1, []int{101})
+				return
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if len(peer.adds) != 2 || !slices.Equal(peer.adds[1].InboundIds, []int{101}) {
+				t.Fatalf("only the valid target should receive one delta; got %d calls", len(peer.adds))
+			}
+		})
+	}
+}
+
+func TestMixedCreateDefersDuringReconcile(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+			runtime.GetManager().SetLocalRuntimeOverride(&recordingBatchRuntime{})
+			local := mkInbound(t, 41002, model.VLESS, `{"clients":[]}`)
+			turn := reserveNodeConfigTurn(node.Id, 0, nodeFullReconcile)
+			t.Cleanup(turn.release)
+			client := groupedRecoveryClient("reconcile-before-create@x")
+			client.Enable = enabled
+			svc := (&ClientService{}).TrackNodeApplies()
+			restart, err := svc.CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+				Client: client, InboundIds: []int{local.Id, inbounds[0].Id},
+			})
+			if restart || err != nil {
+				t.Fatalf("committed create during reconcile requested restart=%t, err=%v", restart, err)
+			}
+			for _, id := range []int{local.Id, inbounds[0].Id} {
+				if !settingsHoldUUID(t, &InboundService{}, id, client.ID) {
+					t.Fatalf("inbound %d did not commit the desired client", id)
+				}
+			}
+			wantGroupedOutcome(t, &svc, node.Id, "pending", "deferred")
+			groupedDirtyGeneration(t, node.Id)
+			turn.release()
+			assertGroupedRecovery(t, peer, node, remote, inbounds, 0, []int{101})
+		})
+	}
+}
+
+func TestGroupedCreateAdvancesOrphanCursorOnCommit(t *testing.T) {
+	peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+	db := database.GetDB()
+	first := inbounds[0]
+	const livePrefix = 405
+	clients := make([]model.Client, 0, livePrefix+1)
+	records := make([]model.ClientRecord, 0, livePrefix)
+	for i := range livePrefix {
+		client := orphanTestClient(fmt.Sprintf("prefix-%d@x", i))
+		clients = append(clients, client)
+		records = append(records, *client.ToRecord())
+	}
+	if err := db.CreateInBatches(&records, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	orphan := orphanTestClient("beyond-first-window@x")
+	clients = append(clients, orphan)
+	first.Settings = clientsSettings(t, clients)
+	if err := db.Model(first).Update("settings", first.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	remote.RecordAdoptedInbound(first)
+	peer.settings[101] = first.Settings
+	cursor := func(setInitial bool) int {
+		lk := lockInbound(first.Id)
+		defer lk.Unlock()
+		if setInitial {
+			lk.orphanOffset = 0
+		}
+		return lk.orphanOffset
+	}
+	cursor(true)
+	create := func(email string) error {
+		_, err := (&ClientService{}).CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+			Client: groupedRecoveryClient(email), InboundIds: []int{first.Id},
+		})
+		return err
+	}
+	if err := create("first-window-create@x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursor(false); got != 400 {
+		t.Fatalf("cursor after first commit = %d, want 400", got)
+	}
+	if !slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatal("first create pruned beyond its bounded window")
+	}
+	const hook = "test:rollback-after-orphan-window"
+	updates := db.Callback().Update()
+	if err := updates.After("gorm:update").Before("gorm:commit_or_rollback_transaction").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			_ = tx.AddError(fmt.Errorf("forced settings rollback"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	createErr := create("rollback-window-create@x")
+	if err := updates.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if createErr == nil || !strings.Contains(createErr.Error(), "forced settings rollback") {
+		t.Fatalf("create error = %v, want rollback", createErr)
+	}
+	if got := cursor(false); got != 400 {
+		t.Fatalf("rollback advanced the cursor to %d", got)
+	}
+	if !slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatal("rollback persisted the pruned settings")
+	}
+	if err := create("second-window-create@x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursor(false); got != 0 || slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatalf("second commit did not wrap the cursor and prune the orphan: cursor=%d", got)
+	}
+	assertGroupedRecovery(t, peer, node, remote, inbounds, 2, []int{101})
+}
+
 func TestGroupedCreateDispatchesIndependentReadyPayload(t *testing.T) {
 	peer, _, inbounds, _ := setupGroupedCreatePeer(t)
 	first, second := inbounds[0], inbounds[1]
@@ -235,16 +419,7 @@ func TestGroupedCreateRepairsDeferredTargets(t *testing.T) {
 				peer.settings[101] = first.Settings
 			case "one rollback":
 				status, reason, want = "failed", "local_save_failed", nil
-				const callback = "test:grouped-create-local-rollback"
-				if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
-					vars := tx.Statement.Vars
-					if tx.Statement.Table == "inbounds" && len(vars) == 2 && vars[1] == first.Id {
-						_ = tx.AddError(errors.New("forced create rollback"))
-					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+				rejectGroupedCreateSettings(t, db, first.Id)
 			case "transport panic":
 				wantAdds, reason, want = 0, "push_failed", []int{101, 102}
 				failing := *node
@@ -442,8 +617,8 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 	const callback = "test:concurrent-settings-before-grouped-write"
 	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		read, ok := tx.Statement.Dest.(*model.Inbound)
-		if ok && read.Id == changed.Id && read.Settings == changed.Settings {
-			// VLESS preparation omits settings. The first full read is under the mutation lock.
+		if ok && read.Id == changed.Id && read.Settings == "" {
+			// Edit after preparation but before the settings read in the writer.
 			inject.Do(func() {
 				_ = tx.AddError(db.Model(&model.Inbound{}).Where("id = ?", changed.Id).
 					Update("settings", `{"clients":[],"decryption":"none"}`).Error)
@@ -465,7 +640,7 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 		}
 	}
 	stored, err := inboundSvc.GetInbound(changed.Id)
-	if err != nil || !strings.Contains(stored.Settings, `"decryption": "none"`) {
+	if err != nil || !strings.Contains(stored.Settings, `"decryption":"none"`) {
 		t.Fatalf("master lost concurrent settings change: %+v, %v", stored, err)
 	}
 	peer.mu.Lock()
@@ -485,5 +660,26 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 	defer peer.mu.Unlock()
 	if !slices.Equal(peer.updates, []int{101}) || peer.settings[101] != stored.Settings {
 		t.Fatalf("reconcile updates=%v settings=%s, want exactly one repair of inbound 101", peer.updates, peer.settings[101])
+	}
+}
+
+func rejectGroupedCreateSettings(t *testing.T, db *gorm.DB, id int) {
+	t.Helper()
+	query := fmt.Sprintf(`CREATE TRIGGER reject_grouped_create BEFORE UPDATE OF settings ON inbounds
+		FOR EACH ROW WHEN NEW.id = %d BEGIN SELECT RAISE(ABORT, 'forced create rollback'); END`, id)
+	if db.Name() == database.DialectPostgres {
+		if err := db.Exec(fmt.Sprintf(`CREATE FUNCTION reject_grouped_create() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN IF NEW.id = %d THEN RAISE EXCEPTION 'forced create rollback'; END IF; RETURN NEW; END $$`, id)).Error; err != nil {
+			t.Fatal(err)
+		}
+		query = `CREATE TRIGGER reject_grouped_create BEFORE UPDATE OF settings ON inbounds
+			FOR EACH ROW EXECUTE FUNCTION reject_grouped_create()`
+		t.Cleanup(func() {
+			_ = db.Exec("DROP TRIGGER IF EXISTS reject_grouped_create ON inbounds").Error
+			_ = db.Exec("DROP FUNCTION IF EXISTS reject_grouped_create()").Error
+		})
+	}
+	if err := db.Exec(query).Error; err != nil {
+		t.Fatal(err)
 	}
 }

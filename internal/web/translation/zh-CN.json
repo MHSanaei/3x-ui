@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "你好",
       "title": "欢迎",
       "loginAgain": "登录时效已过，请重新登录",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "导出链接",
       "clone": "克隆",
       "resetAllTraffic": "重置所有入站流量",
+      "resetSortOrder": "重置为面板默认排序",
       "resetAllTrafficTitle": "重置所有入站流量",
       "resetAllTrafficContent": "确定要重置所有入站流量吗？",
       "email": "邮箱",
@@ -761,6 +761,8 @@
         "scanRescan": "重新扫描",
         "spiderX": "SpiderX",
         "spiderXHint": "按客户端的种子——面板据此为每个客户端派生唯一的 spx 路径；重新生成可轮换所有客户端的路径",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY 要求 Shadowsocks 网络仅使用 TCP。原生 UDP 不受 REALITY 保护。",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY 仅通过 Xray JSON 订阅分发。ss://、二维码、Clash/Mihomo 及其他 URI 导出会跳过此 inbound，而不会降级保护。",
         "getNewCert": "获取新证书",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Peer {n} 配置"
       },
       "sniffingDestOverride": "目标覆盖",
+      "changeIdLabel": "入站 ID（tag）",
+      "changeIdDesc": "仅供参考：仅检查当前面板本地模板中对当前 ID 的引用（不会检查远程节点标签）。保存仍走常规入站编辑流程，不会被此预览阻塞。",
+      "changeIdRenameWarning": "修改入站 ID 不是原子操作：活跃流量可能中断、入站流量统计可能受影响、已占用的 ID 在保存时可能被替换为自动生成的 ID，且路由/loopback 引用重写可能失败。不会检查远程节点标签；请避免在有活跃流量时重命名。",
+      "changeIdValid": "新 ID 在当前面板上看起来可用。",
+      "changeIdUnchanged": "ID 未更改。",
+      "changeIdAuto": "留空将在保存时自动生成 ID。",
+      "changeIdInvalid": "新 ID 可能不可用：{reason}。",
+      "changeIdRoutingRefs": "当前有 {count} 条本地路由规则引用此 ID。",
+      "changeIdLoopbackRefs": "当前有 {count} 个本地 loopback 出站引用此 ID。",
+      "changeIdReasonTooLong": "超过 {max} 个 UTF-8 字节",
+      "changeIdReasonInUse": "已被其他入站或 Xray 模板占用",
+      "changeIdCheckFailed": "无法检查新 ID：{reason}",
       "advancedTitle": "高级设置",
       "realityWatch": {
         "title": "保持 REALITY 可用",
@@ -1057,6 +1071,7 @@
       "subJsonLinkColumn": "订阅 JSON URL",
       "subLinksCopyAll": "全部复制",
       "subLinksCopiedAll": "已复制 {count} 条链接",
+      "subLinksUnavailable": "无法验证 {count} 个选中的客户端，已省略其链接。",
       "subLinksEmpty": "选中的客户端均无订阅 ID。",
       "subLinksDisabled": "订阅服务已禁用。",
       "subLinksDisabledHint": "在面板设置 → 订阅中启用订阅以生成链接。",
@@ -1247,6 +1262,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "配置等待同步",
+      "configSyncPaused": "配置同步已暂停",
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
@@ -1657,6 +1674,8 @@
         "twoFactorEnableDesc": "增加额外的验证层以提高安全性。",
         "mcpEnable": "MCP 服务器",
         "mcpEnableDesc": "允许 AI 代理使用 API 令牌通过 /panel/api/mcp 管理此面板。代理可以执行其令牌允许的所有操作，不使用时请保持关闭。",
+        "mcpEndpoint": "MCP 端点",
+        "mcpEndpointDesc": "将此地址添加到您的 MCP 客户端，并在下方请求头中发送管理员令牌。受限令牌会被拒绝。",
         "twoFactorModalSetTitle": "启用双重认证",
         "twoFactorModalDeleteTitle": "停用双重认证",
         "twoFactorModalSteps": "要设定双重认证，请执行以下步骤：",
@@ -1670,6 +1689,7 @@
         "twoFactorModalError": "验证码错误",
         "show": "显示",
         "hide": "隐藏",
+        "apiTokenHint": "API 令牌可让脚本、远程面板和 MCP 代理访问此面板的 API。令牌仅在创建时显示一次。",
         "apiTokenNew": "新建令牌",
         "apiTokenName": "名称",
         "apiTokenNamePlaceholder": "例如 central-panel-a",
@@ -1905,6 +1925,7 @@
       "subHappPerAppListDesc": "以逗号分隔的 Android 应用包名，用于包含或排除（例如 org.telegram.messenger）。",
       "subHappPresetIran": "伊朗直连规则 (Iran Bypass)",
       "subHappPresetChina": "大陆直连规则 (Bypass-CN)",
+      "subHappPresetRussia": "俄罗斯直连规则 (Russia Bypass)",
       "subHappIncludeAdblock": "附加 AdBlock",
       "subHappApplyPreset": "应用预设",
       "subHappPresetGlobal": "全局代理规则 (Global)",
@@ -2094,6 +2115,43 @@
       "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。"
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "配置兼容性",
+        "generic": "通用",
+        "express": "ExpressVPN 手动配置",
+        "boundary": "仅对可信的 UDP 手动导出文件选择 ExpressVPN。脚本、外部文件、弱化验证和压缩均被阻止。",
+        "check": "检查配置",
+        "valid": "配置验证通过",
+        "invalid": "配置验证失败",
+        "inspected": "已检查可读取的指令。",
+        "incomplete": "未能完成指令检查。",
+        "truncated": "报告最多显示 256 条指令。",
+        "requestFailed": "未能完成配置检查。",
+        "line": "第 {count} 行",
+        "review": "请在服务商导出的文件中检查此指令或必需的内嵌材料。",
+        "ignored": "已忽略提示。隧道不会应用此选项。",
+        "credentials": "请输入单独提供的 OpenVPN 用户名和密码。",
+        "chooseMode": "请选择受支持的兼容模式。",
+        "useExpress": "如果是可信的 ExpressVPN UDP 手动导出文件，请选择 ExpressVPN 手动配置后重试。",
+        "replace": "要替换此 OpenVPN 配置及其凭据吗？",
+        "rejected": "已拒绝",
+        "policyDisabled": "被策略阻止"
+      },
+      "openvpnInput": "配置文件输入",
+      "openvpnPaste": "粘贴配置文件",
+      "openvpnUpload": "导入 .ovpn 文件",
+      "openvpnChooseFile": "选择或拖放 .ovpn 文件",
+      "openvpnProfile": "OpenVPN 配置文件",
+      "openvpnInvalidProfile": "配置无效。请使用不超过 128 KiB 的非空 UTF-8 .ovpn 文件。",
+      "openvpnInvalidCredentials": "请填写两项有效凭据，或清空两个字段。",
+      "openvpnDisabled": "已禁用",
+      "openvpnNotApplied": "未应用",
+      "openvpnConnecting": "正在连接",
+      "openvpnConnected": "已连接",
+      "openvpnReconnecting": "正在重新连接",
+      "openvpnError": "隧道错误",
+      "openvpnReconnect": "重新连接 OpenVPN",
       "importRules": "导入规则",
       "exportRules": "导出规则",
       "importOutbounds": "导入出站",
@@ -2279,6 +2337,7 @@
         "serverNamePlaceholder": "服务器名",
         "verifyPeerName": "验证 peer 名称",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每个固定值必须是 64 个字符的十六进制 SHA-256（允许冒号），用逗号分隔。",
         "useSystemCA": "使用系统 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2301,6 +2360,9 @@
         "targetStrategy": "目标解析策略",
         "modeRealDelay": "真实延迟",
         "testModeTooltip": "TCP: 快速 dial-only 探测。HTTP: 通过 xray 的完整请求。真实延迟: 含建立连接的总耗时。",
+        "bulkDelete": "删除所选",
+        "bulkDeleteTitle": "删除 {count} 个出站？",
+        "bulkDeleteStale": "出站列表已更改。请检查选择并再次确认。",
         "testAll": "全部测试",
         "httpStatus": "HTTP 状态",
         "breakdownConnect": "代理连接",
@@ -2370,7 +2432,15 @@
         "outboundUpdated": "已更新 PIA 出站",
         "addedServers": "已添加的服务器",
         "alreadyAdded": "该服务器已在出站列表中。要用新密钥请点 {reset}。",
-        "provisionFailed": "无法生成 PIA 出站，请重试。"
+        "provisionFailed": "无法生成 PIA 出站，请重试。",
+        "renewalNotice": "PIA 管理 token 默认 24 小时过期。登录默认仅保存 token；如需自动续期，请勾选下方选项（需要启用 NODE_TOKEN_ENCRYPTION）以加密保存密码，并可随时清除密码而无需登出。",
+        "enableAutoRenew": "记住密码（加密存储）以自动续期 token",
+        "automaticRenewal": "自动续期",
+        "renewalEnabled": "已启用（加密凭据）",
+        "renewalDisabled": "已禁用（重新登录并勾选自动续期即可启用）",
+        "renewalUnavailable": "不可用（请在服务端启用 NODE_TOKEN_ENCRYPTION）",
+        "disableRenewal": "禁用自动续期",
+        "clearSavedCredentials": "清除已保存的 PIA 凭据"
       },
       "tabBalancerSettings": "负载均衡设置",
       "tabObservatory": "观测器",
@@ -2699,7 +2769,8 @@
         "allowInsecure": "跳过 TLS 证书验证（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "嵌入 UUID 的单个 VLESS 路由值（0-65535），例如 443。留空表示不路由。",
         "mihomoX25519": "仅 Mihomo：REALITY 握手只使用普通 X25519，不带 ML-KEM（support-x25519mlkem768: false）。适用于运行 Xray-core 26.9.8 以下、不要求 ML-KEM 的服务器。",
-        "remark": "此主机的纯文本标签。在备注模板中使用 {{HOST}} 可将其包含在配置名称中。"
+        "remark": "此主机的纯文本标签。在备注模板中使用 {{HOST}} 可将其包含在配置名称中。",
+        "pinFetchUnavailable": "自动获取需要单一明确的 TCP/TLS 目标，仅读取呈现的叶证书，不验证所有客户端/CDN 路径上的身份。仍可手动输入。"
       },
       "remarkVars": {
         "title": "模板变量",
@@ -2751,7 +2822,9 @@
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
-      "dragToReorder": "拖动以重新排列 {name}"
+      "dragToReorder": "拖动以重新排列 {name}",
+      "dialerProxyPlaceholder": "输入客户端出站标签",
+      "dialerProxyHint": "请输入客户端最终配置中的确切出站标签。面板不会创建或验证该出站。留空可取消设置。不受支持的订阅格式或协议可能不会包含此选项。"
     },
     "sponsors": {
       "title": "赞助商",
@@ -3142,5 +3215,10 @@
       "trafficRemaining": "3x-ui 剩余流量",
       "trafficQuotaUnset": "未配置额度"
     }
+  },
+  "unsavedChanges": {
+    "title": "未保存的更改",
+    "discardMessage": "您有尚未保存的更改。确定要离开此页面并丢弃吗？",
+    "leave": "离开"
   }
 }

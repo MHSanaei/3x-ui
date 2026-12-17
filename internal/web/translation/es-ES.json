@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Hola",
       "title": "Bienvenido",
       "loginAgain": "El límite de tiempo de inicio de sesión ha expirado. Por favor, inicia sesión nuevamente.",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Exportar Enlaces",
       "clone": "Clonar",
       "resetAllTraffic": "Restablecer Tráfico de Todas las Entradas",
+      "resetSortOrder": "Restablecer orden al valor predeterminado del panel",
       "resetAllTrafficTitle": "Restablecer tráfico de todas las entradas",
       "resetAllTrafficContent": "¿Estás seguro de que deseas restablecer el tráfico de todas las entradas?",
       "email": "Email",
@@ -762,6 +762,8 @@
         "scanRescan": "Reescanear",
         "spiderX": "SpiderX",
         "spiderXHint": "Semilla por cliente: el panel deriva de ella una ruta spx única para cada cliente; regenera para rotar las rutas de todos",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requiere que la red de Shadowsocks sea solo TCP. REALITY no protege UDP nativo.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY se distribuye solo mediante la suscripción JSON de Xray. Las exportaciones ss://, QR, Clash/Mihomo y otras URI omiten este inbound en lugar de degradarlo.",
         "getNewCert": "Obtener nuevo cert",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Anulación de destino",
+      "changeIdLabel": "ID de entrada (tag)",
+      "changeIdDesc": "Solo informativo: comprueba únicamente las referencias locales de la plantilla del panel para el ID actual (no se comprueban los tags de nodos remotos). Guardar usa el editor normal y no depende de esta vista previa.",
+      "changeIdRenameWarning": "Cambiar un ID de entrada no es atómico: el tráfico activo puede interrumpirse, el conteo de tráfico de la entrada puede verse afectado, un ID ocupado puede sustituirse por uno autogenerado al guardar y la reescritura de referencias de enrutamiento/loopback puede fallar. No se comprueban los tags de nodos remotos; evita renombrar con tráfico activo.",
+      "changeIdValid": "El nuevo ID parece estar disponible en este panel.",
+      "changeIdUnchanged": "El ID no ha cambiado.",
+      "changeIdAuto": "Déjalo vacío para generar un ID automáticamente al guardar.",
+      "changeIdInvalid": "Es posible que el nuevo ID no sea utilizable: {reason}.",
+      "changeIdRoutingRefs": "{count} regla(s) de enrutamiento local(es) referencian actualmente este ID.",
+      "changeIdLoopbackRefs": "{count} salida(s) loopback local(es) referencian actualmente este ID.",
+      "changeIdReasonTooLong": "supera los {max} bytes UTF-8",
+      "changeIdReasonInUse": "ya está en uso por otra entrada o la plantilla de Xray",
+      "changeIdCheckFailed": "No se pudo comprobar el nuevo ID: {reason}",
       "advancedTitle": "Configuración avanzada",
       "realityWatch": {
         "title": "Mantener REALITY funcionando",
@@ -1057,6 +1071,7 @@
       "subJsonLinkColumn": "URL JSON de suscripción",
       "subLinksCopyAll": "Copiar todo",
       "subLinksCopiedAll": "Copiados {count} enlace(s)",
+      "subLinksUnavailable": "No se pudieron verificar {count} de los clientes seleccionados. Se omitieron sus enlaces.",
       "subLinksEmpty": "Ninguno de los clientes seleccionados tiene ID de suscripción.",
       "subLinksDisabled": "El servicio de suscripción está deshabilitado.",
       "subLinksDisabledHint": "Habilita la suscripción en Ajustes del panel → Suscripción para generar enlaces.",
@@ -1247,6 +1262,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Sincronización de configuración pendiente",
+      "configSyncPaused": "Sincronización de configuración en pausa",
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar panel",
       "restartConfirmTitle": "¿Reiniciar {name}?",
@@ -1657,6 +1674,8 @@
         "twoFactorEnableDesc": "Añade una capa adicional de autenticación para mayor seguridad.",
         "mcpEnable": "Servidor MCP",
         "mcpEnableDesc": "Permite que agentes de IA administren este panel a través de /panel/api/mcp con un token de API. Un agente puede hacer todo lo que permite su token; déjelo desactivado si no lo usa.",
+        "mcpEndpoint": "Endpoint MCP",
+        "mcpEndpointDesc": "Añade esta dirección a tu cliente MCP y envía un token de Administrador en la cabecera de abajo. Los tokens restringidos se rechazan.",
         "twoFactorModalSetTitle": "Activar autenticación de dos factores",
         "twoFactorModalDeleteTitle": "Desactivar autenticación de dos factores",
         "twoFactorModalSteps": "Para configurar la autenticación de dos factores, sigue estos pasos:",
@@ -1670,6 +1689,7 @@
         "twoFactorModalError": "Código incorrecto",
         "show": "Mostrar",
         "hide": "Ocultar",
+        "apiTokenHint": "Los tokens de API permiten que scripts, paneles remotos y agentes MCP accedan a la API de este panel. Cada token se muestra una sola vez, al crearlo.",
         "apiTokenNew": "Nuevo token",
         "apiTokenName": "Nombre",
         "apiTokenNamePlaceholder": "por ejemplo central-panel-a",
@@ -1905,6 +1925,7 @@
       "subHappPerAppListDesc": "Nombres de paquete de aplicaciones Android separados por comas que se incluirán o excluirán (p. ej. org.telegram.messenger).",
       "subHappPresetIran": "Irán: omitir proxy",
       "subHappPresetChina": "China: conexión directa (Bypass-CN)",
+      "subHappPresetRussia": "Rusia: omitir proxy",
       "subHappIncludeAdblock": "Incluir AdBlock",
       "subHappApplyPreset": "Aplicar preajuste",
       "subHappPresetGlobal": "Todo por proxy",
@@ -2094,6 +2115,43 @@
       "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales."
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "Compatibilidad del perfil",
+        "generic": "Genérico",
+        "express": "Configuración manual de ExpressVPN",
+        "boundary": "Selecciona ExpressVPN solo para una exportación UDP manual de confianza. Se bloquean los scripts, los archivos externos, la verificación débil y la compresión.",
+        "check": "Comprobar perfil",
+        "valid": "Perfil validado",
+        "invalid": "Error al validar el perfil",
+        "inspected": "Se inspeccionaron las directivas legibles.",
+        "incomplete": "La inspección de directivas no se pudo completar.",
+        "truncated": "El informe muestra hasta 256 directivas.",
+        "requestFailed": "No se pudo comprobar el perfil.",
+        "line": "Línea {count}",
+        "review": "Revisa esta directiva o los datos en línea requeridos en la exportación del proveedor.",
+        "ignored": "Opción orientativa ignorada. El túnel no la aplica.",
+        "credentials": "Introduce el usuario y la contraseña separados de OpenVPN.",
+        "chooseMode": "Selecciona un modo de compatibilidad admitido.",
+        "useExpress": "Para una exportación UDP manual de confianza, selecciona Configuración manual de ExpressVPN y vuelve a comprobar.",
+        "replace": "¿Reemplazar este perfil de OpenVPN y sus credenciales?",
+        "rejected": "Rechazada",
+        "policyDisabled": "Bloqueada por la política"
+      },
+      "openvpnInput": "Entrada del perfil",
+      "openvpnPaste": "Pegar perfil",
+      "openvpnUpload": "Importar archivo .ovpn",
+      "openvpnChooseFile": "Selecciona o arrastra un archivo .ovpn",
+      "openvpnProfile": "Perfil de OpenVPN",
+      "openvpnInvalidProfile": "Perfil no válido. Usa un archivo .ovpn UTF-8 no vacío de hasta 128 KiB.",
+      "openvpnInvalidCredentials": "Introduce ambas credenciales válidas o borra ambos campos.",
+      "openvpnDisabled": "Desactivado",
+      "openvpnNotApplied": "Sin aplicar",
+      "openvpnConnecting": "Conectando",
+      "openvpnConnected": "Conectado",
+      "openvpnReconnecting": "Reconectando",
+      "openvpnError": "Error del túnel",
+      "openvpnReconnect": "Reconectar OpenVPN",
       "save": "Guardar configuración",
       "restartSuccess": "Xray se ha reiniciado correctamente",
       "stopSuccess": "Xray se ha detenido correctamente",
@@ -2279,6 +2337,7 @@
         "serverNamePlaceholder": "nombre del servidor",
         "verifyPeerName": "Verificar nombre del peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Cada pin debe ser un SHA-256 hexadecimal de 64 caracteres (se admiten dos puntos), separado por comas.",
         "useSystemCA": "Usar CA del sistema",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2301,6 +2360,9 @@
         "targetStrategy": "Estrategia de destino",
         "modeRealDelay": "Retardo real",
         "testModeTooltip": "TCP: sonda rápida solo de dial. HTTP: petición completa a través de xray. Retardo real: tiempo total incluyendo el establecimiento de la conexión.",
+        "bulkDelete": "Eliminar seleccionados",
+        "bulkDeleteTitle": "¿Eliminar {count} salidas?",
+        "bulkDeleteStale": "La lista de salidas cambió. Revisa la selección y confirma de nuevo.",
         "testAll": "Probar todo",
         "httpStatus": "Estado HTTP",
         "breakdownConnect": "Conexión al proxy",
@@ -2370,7 +2432,15 @@
         "outboundUpdated": "Salida PIA actualizada",
         "addedServers": "Servidores añadidos",
         "alreadyAdded": "Este servidor ya está en la lista de salidas. Usa {reset} para renovar la clave.",
-        "provisionFailed": "No se pudo crear la salida PIA. Inténtalo de nuevo."
+        "provisionFailed": "No se pudo crear la salida PIA. Inténtalo de nuevo.",
+        "renewalNotice": "Los tokens de gestión de PIA caducan a las 24 horas. Por defecto solo se guarda el token; activa la renovación automática abajo (requiere NODE_TOKEN_ENCRYPTION) para guardar la contraseña cifrada y borrala cuando quieras sin cerrar sesión.",
+        "enableAutoRenew": "Recordar contraseña (cifrada) para la renovación automática del token",
+        "automaticRenewal": "Renovación automática",
+        "renewalEnabled": "Activada (credenciales cifradas)",
+        "renewalDisabled": "Desactivada (vuelve a iniciar sesión con la renovación automática marcada para activarla)",
+        "renewalUnavailable": "No disponible (activa NODE_TOKEN_ENCRYPTION en el servidor)",
+        "disableRenewal": "Desactivar renovación automática",
+        "clearSavedCredentials": "Borrar credenciales guardadas de PIA"
       },
       "tabBalancerSettings": "Ajustes del balanceador",
       "tabObservatory": "Observatorio",
@@ -2699,7 +2769,8 @@
         "allowInsecure": "Omitir la verificación del certificado TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Un único valor de ruta VLESS (0-65535) incrustado en el UUID, p. ej. 443. Déjalo en blanco para ninguno.",
         "mihomoX25519": "Solo Mihomo: usa un saludo REALITY con X25519 simple, sin ML-KEM (support-x25519mlkem768: false). Para servidores con Xray-core anterior a 26.9.8, que no exigen ML-KEM.",
-        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración."
+        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración.",
+        "pinFetchUnavailable": "La obtención automática requiere un único destino TCP/TLS sin ambigüedades y observa el certificado hoja presentado sin verificar la identidad en todas las rutas de cliente/CDN. La entrada manual sigue habilitada."
       },
       "remarkVars": {
         "title": "Variables de plantilla",
@@ -2751,7 +2822,9 @@
         "badTag": "Etiqueta no válida",
         "badVlessRoute": "Introduce un único número entre 0 y 65535"
       },
-      "dragToReorder": "Arrastra para reordenar {name}"
+      "dragToReorder": "Arrastra para reordenar {name}",
+      "dialerProxyPlaceholder": "Introduce la etiqueta del outbound del cliente",
+      "dialerProxyHint": "Introduce la etiqueta exacta del outbound en la configuración final del cliente. El panel no crea ni valida ese outbound. Deja el campo vacío para quitar el valor. Algunos formatos de suscripción o protocolos pueden omitir esta opción."
     },
     "sponsors": {
       "title": "Patrocinadores",
@@ -3142,5 +3215,10 @@
       "trafficRemaining": "Tráfico restante de 3x-ui",
       "trafficQuotaUnset": "Cuota no configurada"
     }
+  },
+  "unsavedChanges": {
+    "title": "Cambios sin guardar",
+    "discardMessage": "Tienes cambios sin guardar. ¿Salir de esta página y descartarlos?",
+    "leave": "Salir"
   }
 }

@@ -53,7 +53,7 @@ type User struct {
 type Inbound struct {
 	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`
 	Id                   int                  `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`                                                                                                     // Unique identifier
-	UserId               int                  `json:"-"`                                                                                                                                                            // Associated user ID
+	UserId               int                  `json:"-" gorm:"index:idx_inbounds_user_id"`                                                                                                                          // Associated user ID
 	Up                   int64                `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
 	Down                 int64                `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
 	Total                int64                `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
@@ -243,6 +243,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	i.StreamSettings = jsonStringFieldFromRaw(aux.StreamSettings)
 	i.Sniffing = jsonStringFieldFromRaw(aux.Sniffing)
 	return nil
+}
+
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
 }
 
 func jsonStringFieldToRaw(s string) json.RawMessage {
@@ -1087,6 +1099,10 @@ type ClientRecord struct {
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// Receiver-side upstream ownership provenance for conditional replica retirement.
+	// Empty on all historical pre-upgrade rows and never backfilled by assumption.
+	ReplicaOwnerGuid  string `json:"-" gorm:"column:replica_owner_guid;not null;default:'';index:idx_clients_replica_owner"`
+	ReplicaProvenance string `json:"-" gorm:"column:replica_provenance;not null;default:''"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }
@@ -1152,6 +1168,11 @@ type HostGroupClientGroup struct {
 
 func (HostGroupClientGroup) TableName() string { return "host_group_client_groups" }
 
+// ReverseJSON returns the reverse column encoded as raw JSON (or null).
+func (r ClientRecord) ReverseJSON() json.RawMessage {
+	return jsonStringFieldToRaw(r.Reverse)
+}
+
 // MarshalJSON emits the reverse column as a nested JSON object rather than an
 // escaped JSON-text string, matching the same convention Inbound uses for its
 // JSON-text columns. Empty storage renders as null.
@@ -1188,7 +1209,7 @@ type ClientInbound struct {
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
-	// Incarnation changes only when the membership is inserted.
+	// Incarnation identifies a local membership across ordinary edits.
 	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
 

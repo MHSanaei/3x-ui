@@ -72,7 +72,9 @@ func TestHeartbeatPreservesUnavailableDescendantsUntilParentIsDeleted(t *testing
 			}
 
 			hb := NewNodeHeartbeatJob()
+			t.Cleanup(hb.Close)
 			hb.Run()
+			hb.workers.Wait()
 			if got := transitiveNodes(t); len(got) != 1 || got[0].Guid != "sub-guid" || got[0].Telemetry == nil {
 				t.Fatalf("missing live sub-node after first heartbeat: %v", got)
 			}
@@ -90,6 +92,7 @@ func TestHeartbeatPreservesUnavailableDescendantsUntilParentIsDeleted(t *testing
 				}
 			}
 			hb.Run()
+			hb.workers.Wait()
 			got := transitiveNodes(t)
 			if state == "deleted" {
 				if len(got) != 0 {

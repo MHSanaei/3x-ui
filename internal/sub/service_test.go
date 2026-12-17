@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -313,6 +316,19 @@ func TestSearchKey_FoundInsideArray(t *testing.T) {
 	}
 	if got != "found" {
 		t.Fatalf("got %v, want found", got)
+	}
+}
+
+// A negative XMUX keep-alive turns the HTTP/2 idle ping off; the extra builder
+// must carry it through unchanged.
+func TestBuildXhttpExtraKeepsNegativeKeepAlive(t *testing.T) {
+	extra := buildXhttpExtra(map[string]any{
+		"path": "/xhttp",
+		"xmux": map[string]any{"hKeepAlivePeriod": float64(-1)},
+	})
+	xmux, ok := extra["xmux"].(map[string]any)
+	if !ok || xmux["hKeepAlivePeriod"] != float64(-1) {
+		t.Fatalf("xmux = %#v, want hKeepAlivePeriod -1", extra["xmux"])
 	}
 }
 
@@ -1425,4 +1441,45 @@ func TestGenHysteriaLinkKeepsHopPortsWithExternalProxy(t *testing.T) {
 			t.Fatalf("external-proxy link lost the UDP hop range: %s", link)
 		}
 	}
+}
+
+// Every subscription fetch runs this lookup, so it must reach the memberships through the
+// subscriber: an index on client_inbounds led by inbound_id makes SQLite scan each inbound's instead.
+func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
+	initSubDB(t)
+	if database.IsPostgres() {
+		t.Skip("the plan shape is SQLite's; PostgreSQL plans from table statistics")
+	}
+	db := database.GetDB()
+	var query string
+	var vars []any
+	const capture = "test:capture_subscription_inbounds"
+	if err := db.Callback().Query().After("gorm:query").Register(capture, func(tx *gorm.DB) {
+		if sql := tx.Statement.SQL.String(); strings.Contains(sql, "clients.sub_id") {
+			query, vars = sql, tx.Statement.Vars
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(capture) })
+
+	if _, err := NewSubService("").loadInboundsBySubId("any-sub"); err != nil {
+		t.Fatalf("loadInboundsBySubId: %v", err)
+	}
+	if query == "" {
+		t.Fatal("the subscription inbound query was not issued")
+	}
+	var plan []struct{ Detail string }
+	if err := db.Raw("EXPLAIN QUERY PLAN "+query, vars...).Scan(&plan).Error; err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	const want = "SEARCH client_inbounds USING COVERING INDEX sqlite_autoindex_client_inbounds_1 (client_id=? AND inbound_id=?)"
+	var steps []string
+	for _, row := range plan {
+		if row.Detail == want {
+			return
+		}
+		steps = append(steps, row.Detail)
+	}
+	t.Fatalf("membership lookup is not by (client_id, inbound_id):\n%s", strings.Join(steps, "\n"))
 }

@@ -32,7 +32,11 @@ func TestClientLinkScopes(t *testing.T) {
 	if err := db.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.ClientRecord{Id: 7, Email: "detached@example.test"}).Error; err != nil {
+	var records []model.ClientRecord
+	for _, id := range []int{1, 2, 3, 4, 5, 6, 7, 8, 10} {
+		records = append(records, model.ClientRecord{Id: id, Email: fmt.Sprintf("scope-%d@example.test", id)})
+	}
+	if err := db.Create(&records).Error; err != nil {
 		t.Fatal(err)
 	}
 	var links []model.ClientInbound

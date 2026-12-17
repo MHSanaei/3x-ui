@@ -51,6 +51,48 @@ func (s *delayedTuicHandler) RemoveInbound(ctx context.Context, req *command.Rem
 	return s.client.RemoveInbound(ctx, req)
 }
 
+func TestTuicUnconfirmedRollbackRetainsPossibleRelayGrant(t *testing.T) {
+	previous := isolationRelay(t, 960200, "old@test")
+	next := isolationRelay(t, previous.TuicInboundID, "possibly-added@test")
+	cfg := isolationConfig(t, previous)
+	process := xray.NewProcess(cfg)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removals atomic.Int32
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		switch req.(type) {
+		case *command.RemoveInboundRequest:
+			if removals.Add(1) == 1 {
+				return nil, status.Error(codes.Unknown, "common: not enough information for making a decision")
+			}
+			return nil, status.Error(codes.Unavailable, "handler not found")
+		case *command.AddInboundRequest:
+			return nil, status.Error(codes.Unavailable, "lost add reply")
+		default:
+			return nil, status.Error(codes.InvalidArgument, "unexpected relay operation")
+		}
+	}))
+	command.RegisterHandlerServiceServer(server, command.UnimplementedHandlerServiceServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	api := &xray.XrayAPI{}
+	if err := api.Init(listener.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	if err := applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}}); err == nil || removals.Load() != 2 {
+		t.Fatalf("expected failed rollback after a lost add reply: removals=%d err=%v", removals.Load(), err)
+	}
+	if lost, outside := process.AuthorizationLoss(cfg, true); !lost || !outside {
+		t.Fatal("unconfirmed rollback erased a possibly served relay credential")
+	}
+	if tuic.ManagedRelayGate(previous.Port).ReadyFor(previous.TuicInboundID) {
+		t.Fatal("unconfirmed rollback published readiness")
+	}
+}
+
 func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, inbound *model.Inbound, native *tuic.Server, clients []model.Client) {
 	t.Helper()
 	var previous xray.InboundConfig
@@ -89,6 +131,8 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 		t.Fatal(err)
 	}
 	defer api.Close()
+	process := xray.NewProcess(cfg)
+	_ = process.ConfirmUserRemoval("api", "unmatched")
 	instances, err := (&InboundService{}).DesiredTuicInstances()
 	if err != nil || len(instances) != 1 {
 		t.Fatalf("native instance missing: %+v %v", instances, err)
@@ -112,7 +156,7 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 	streamClient := connectTuicRoutingClient(t, instances[0], clients[2])
 	updated := make(chan error, 1)
 	go func() {
-		updated <- applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
+		updated <- applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
 	}()
 	select {
 	case <-proxy.entered:
@@ -159,11 +203,11 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 	if err != nil || bodyErr != nil || header.AssocID != 99 || string(body) != "user:"+tuicRoutingProbe {
 		t.Fatalf("queued UDP response mismatch: header=%+v body=%q errors=%v/%v", header, body, err, bodyErr)
 	}
-	if err := applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &next, Next: &previous}}); err != nil {
+	if err := applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &next, Next: &previous}}); err != nil {
 		t.Fatal(err)
 	}
 	proxy.reject.Store(true)
-	err = applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
+	err = applyTuicRelayReplacements(process, api, []xray.InboundReplacement{{Previous: &previous, Next: &next}})
 	if err == nil || strings.Count(err.Error(), "controlled relay add failure") != 2 {
 		t.Fatalf("relay update and rollback failures were hidden: %v", err)
 	}
@@ -174,8 +218,11 @@ func verifyTuicReplacementWindow(t *testing.T, cfg *xray.Config, apiPort int, in
 		t.Fatalf("failed rollback admitted a request into the missing relay: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	if err := repairUnavailableTuicRelays(cfg, apiPort); err != nil {
+	if err := repairUnavailableTuicRelays(process, cfg); err != nil {
 		t.Fatal(err)
+	}
+	if lost, outside := process.AuthorizationLoss(cfg, true); lost || outside {
+		t.Fatal("verified repair left an obsolete relay grant")
 	}
 	if err := <-recovery; err != nil {
 		t.Fatalf("unavailable relay did not recover with unchanged desired config: %v", err)

@@ -140,6 +140,7 @@ type Server struct {
 	cron                 *cron.Cron
 	cronGuard            *cronClockGuard
 	nodeTrafficJob       *job.NodeTrafficSyncJob
+	nodeHeartbeatJob     *job.NodeHeartbeatJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
 	cpuAlarmEntryID      cron.EntryID
@@ -356,10 +357,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 		s.xrayService.ApplyPendingRestart()
 	})
 
-	go func() {
-		time.Sleep(time.Second * 5)
-		_, _ = s.cron.AddJob(cadenceXrayTraffic, xrayTrafficJob)
-	}()
+	s.startXrayTraffic(xrayTrafficJob)
 
 	// Reconcile mtproto (mtg) sidecars and scrape their traffic
 	mtJob := job.NewMtprotoJob()
@@ -378,8 +376,8 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 
-	nodeHeartbeat := job.NewNodeHeartbeatJob()
-	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, nodeHeartbeat)
+	s.nodeHeartbeatJob = job.NewNodeHeartbeatJob()
+	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, s.nodeHeartbeatJob)
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
@@ -460,6 +458,11 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 			job.NewMemoryReleaseJob().Run()
 		}()
 	}
+}
+
+// startXrayTraffic registers periodic traffic polling immediately without the legacy 5s sleep.
+func (s *Server) startXrayTraffic(trafficJob cron.Job) {
+	_, _ = s.cron.AddJob(cadenceXrayTraffic, trafficJob)
 }
 
 // cpuAlarmWanted reports whether any notifier is configured to receive cpu.high
@@ -686,6 +689,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 
 	// Create event bus before startTask so jobs can use it
 	s.bus = eventbus.New(eventbus.DefaultBufferSize)
+	service.SetServerContext(s.ctx)
 	service.SetEventBus(s.bus)
 	job.EventBus = s.bus
 	tgbot.EventBus = s.bus
@@ -836,9 +840,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		err1 = runPanelStopPhase("http drain", func() error {
 			return s.httpServer.Shutdown(ctx)
 		})
+		service.ClearServerContext(s.ctx)
 		if err1 != nil && !stopXray {
 			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
 		}
+	} else {
+		service.ClearServerContext(s.ctx)
 	}
 	if s.cronGuard != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
@@ -848,6 +855,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	} else if s.cron != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			<-s.cron.Stop().Done()
+			return nil
+		})
+	}
+	if s.nodeHeartbeatJob != nil {
+		_ = runPanelStopPhase("node heartbeat drain", func() error {
+			s.nodeHeartbeatJob.Close()
 			return nil
 		})
 	}

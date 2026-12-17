@@ -77,7 +77,10 @@ func TestHeartbeatSummarizesNodeDownBurst(t *testing.T) {
 	goingDownNodes(t, 12)
 	events := collectNodeEvents(t)
 
-	NewNodeHeartbeatJob().Run()
+	heartbeat := NewNodeHeartbeatJob()
+	t.Cleanup(heartbeat.Close)
+	heartbeat.Run()
+	heartbeat.workers.Wait()
 
 	got := events()
 	if len(got) != 1 {
@@ -93,7 +96,10 @@ func TestHeartbeatKeepsSingleNodeDownEvent(t *testing.T) {
 	goingDownNodes(t, 1)
 	events := collectNodeEvents(t)
 
-	NewNodeHeartbeatJob().Run()
+	heartbeat := NewNodeHeartbeatJob()
+	t.Cleanup(heartbeat.Close)
+	heartbeat.Run()
+	heartbeat.workers.Wait()
 
 	got := events()
 	if len(got) != 1 || got[0].Source != "node-00" {

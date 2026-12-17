@@ -32,8 +32,11 @@ type nodeMovePollVersion struct {
 // ReadNodeMovePollStamp records the active moves and newest historical epoch
 // before fetching a snapshot. The traffic writer compares it before adoption.
 func ReadNodeMovePollStamp(ctx context.Context, nodeID int) (NodeMovePollStamp, error) {
+	return readNodeMovePollStamp(database.GetDB().WithContext(ctx), nodeID)
+}
+
+func readNodeMovePollStamp(db *gorm.DB, nodeID int) (NodeMovePollStamp, error) {
 	stamp := NodeMovePollStamp{nodeID: nodeID, generation: database.ConnectionGeneration()}
-	db := database.GetDB().WithContext(ctx)
 	forNode := db.Model(&model.InboundMoveJob{}).
 		Where("(source_node_id = ? OR destination_node_id = ?)", nodeID, nodeID)
 	latest := forNode.Session(&gorm.Session{}).Select("MAX(id)")

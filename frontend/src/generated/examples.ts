@@ -886,6 +886,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "traffic": null,
     "updatedAt": 1735100000000
   },
+  "ClientSubLinkIdentity": {
+    "email": "alice@example.com",
+    "id": 1,
+    "subId": "example-sub-id"
+  },
   "ClientTraffic": {
     "down": 2097152,
     "email": "user1",
@@ -1266,6 +1271,26 @@ export const EXAMPLES: Record<string, unknown> = {
     "trafficResetDay": 1,
     "up": 0
   },
+  "InboundBadgeClient": {
+    "comment": "",
+    "email": ""
+  },
+  "InboundBadgePage": {
+    "available": false,
+    "hasMore": false,
+    "items": [
+      {
+        "comment": "",
+        "email": ""
+      }
+    ],
+    "observedAt": 0,
+    "page": 0,
+    "pageSize": 0,
+    "revision": "",
+    "stale": false,
+    "total": 0
+  },
   "InboundClientIps": {
     "clientEmail": "",
     "id": 0,
@@ -1326,11 +1351,67 @@ export const EXAMPLES: Record<string, unknown> = {
     "ssMethod": "",
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
+    "tlsServerName": "",
     "tuicServer": null,
     "wgClientAllowedIPs": "",
     "wgDns": "",
     "wgMtu": 0,
     "wgPublicKey": ""
+  },
+  "InboundSummaryCounts": {
+    "active": 0,
+    "depleted": 0,
+    "disabled": 0,
+    "expiring": 0,
+    "total": 0
+  },
+  "InboundSummaryFallback": {
+    "masterId": 0,
+    "path": ""
+  },
+  "InboundSummaryRow": {
+    "counts": {
+      "active": 0,
+      "depleted": 0,
+      "disabled": 0,
+      "expiring": 0,
+      "total": 0
+    },
+    "down": 0,
+    "enable": false,
+    "excludeFromSub": false,
+    "expiryTime": 0,
+    "fallbackParent": null,
+    "id": 1,
+    "lastTrafficResetTime": 0,
+    "listen": "",
+    "network": "",
+    "nextRefreshAt": 0,
+    "nodeId": null,
+    "observedAt": 0,
+    "online": null,
+    "onlineAttribution": "",
+    "originNodeGuid": "",
+    "port": 0,
+    "protocol": "",
+    "remark": "VLESS-443",
+    "security": "",
+    "shareAddr": "",
+    "shareAddrStrategy": "",
+    "subSortIndex": 0,
+    "tag": "",
+    "total": 0,
+    "trafficReset": "",
+    "trafficResetDay": 0,
+    "udpSupported": false,
+    "up": 0
+  },
+  "InboundTagChangeCheck": {
+    "loopbackRefs": 1,
+    "reason": "",
+    "routingRefs": 2,
+    "unchanged": false,
+    "valid": true
   },
   "InboundTrafficSummary": {
     "down": 2097152,
@@ -1604,6 +1685,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineTree": {},
     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
     "structure": null,
+    "structureRevision": "",
     "version": 1
   },
   "NodeView": {
@@ -1657,6 +1739,26 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayError": "",
     "xrayState": "running",
     "xrayVersion": "25.10.31"
+  },
+  "OpenVPNFinding": {
+    "capability": "",
+    "code": "",
+    "directive": "",
+    "line": 0
+  },
+  "OpenVPNPreflightReport": {
+    "entries": [
+      {
+        "capability": "",
+        "code": "",
+        "directive": "",
+        "line": 0
+      }
+    ],
+    "inspected": false,
+    "terminal": null,
+    "truncated": false,
+    "validated": false
   },
   "OutboundTraffics": {
     "down": 0,

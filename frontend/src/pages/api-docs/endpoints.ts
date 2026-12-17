@@ -247,6 +247,7 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
+        security: [],
       },
       {
         method: 'GET',
@@ -254,6 +255,7 @@ export const sections: readonly Section[] = [
         summary:
           'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
         responseSchema: 'SponsorList',
+        security: [],
       },
       {
         method: 'POST',
@@ -384,6 +386,13 @@ export const sections: readonly Section[] = [
             optional: true,
             desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
+          {
+            name: 'structureRevision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.',
+          },
         ],
         responseSchema: 'NodeTrafficSnapshotV1',
       },
@@ -394,6 +403,16 @@ export const sections: readonly Section[] = [
           'Same shape as /list but with settings.clients[] stripped down to {email, enable, comment} and ClientStats not enriched with UUID/SubId. Use this for list pages; fetch /get/:id when you need the full per-client payload (uuid, password, flow, ...).',
         response:
           '{\n  "success": true,\n  "obj": [\n    {\n      "id": 1,\n      "remark": "VLESS-443",\n      "settings": {\n        "clients": [\n          { "email": "alice", "enable": true }\n        ],\n        "decryption": "none"\n      },\n      "clientStats": []\n    }\n  ]\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/summary',
+        summary:
+          'List inbound counters and compact client counts for the authenticated panel user.',
+        description:
+          'Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. observedAt and optional nextRefreshAt are Unix milliseconds and describe the client expiry thresholds for this observation. Admin and node-admin tokens and panel sessions can access this endpoint.',
+        responseSchema: 'InboundSummaryRow',
+        responseSchemaArray: true,
       },
       {
         method: 'GET',
@@ -450,6 +469,42 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/:id/clients',
+        summary: 'Page through an owned inbound’s client badge.',
+        description:
+          'Returns email and comment only, in stored membership order for protocols with client badges. Protocols outside that projection, such as Mixed/SOCKS, return available: false with empty items for every category, including all. Online without coverage also returns available: false. A measured empty page has available: true.\n\n' +
+          'Traffic categories match the summary. For each case-insensitive membership email, the inbound’s own traffic row takes precedence over a linked sibling row, with the highest ID winning ties. Fresh global traffic applies to that row’s exact stored email.\n\n' +
+          'Start on page 1 and send its revision with later pages. If the ordered matching identities change or the requested page is past the end, the response is marked stale and has no items. Restart from page 1 without a revision. Requests that omit the revision read the current page independently. Comments are read live.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
+          {
+            name: 'category',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'all, active, disabled, depleted, expiring, or online.',
+          },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          {
+            name: 'pageSize',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            defaultValue: 50,
+            desc: 'Maximum 100.',
+          },
+          {
+            name: 'revision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Opaque revision from page 1 of the same inbound, category, and page size.',
+          },
+        ],
+        responseSchema: 'InboundBadgePage',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/:id/peerExport',
         summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
         description:
@@ -490,9 +545,27 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/update/:id',
         summary:
-          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' },
+          {
+            name: 'clearFallbacks',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.',
+          },
+        ],
         body: inboundBody,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/checkTag',
+        summary:
+          'Advisory preview for the inbound editor: checks whether the proposed ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts local routing rules and loopback outbounds currently referencing the current inbound ID (does not check remote node tags or guarantee rewrites). Writes nothing and does not replace normal save validation.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
       },
       {
         method: 'POST',
@@ -869,6 +942,22 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/server/dropDepletedSessions',
+        summary: 'Verify session cutoff for depleted clients on the enrolled receiver.',
+        description:
+          'Available to panel sessions and admin, node-admin and node-sync tokens. The receiver GUID and every email are required. A success acknowledges cutoff for the requested inactive clients. If credentials are still active, retry after reconciliation. Older receivers do not provide this endpoint.',
+        requestSchema: {
+          type: 'object',
+          required: ['guid', 'emails'],
+          properties: {
+            guid: { type: 'string', minLength: 1 },
+            emails: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+          },
+        },
+        body: JSON.stringify({ guid: 'receiver-panel-guid', emails: ['depleted@example.test'] }),
+      },
+      {
+        method: 'POST',
         path: '/panel/api/server/installXray/:version',
         summary:
           'Download and install the specified Xray version. Pass "latest" for the newest release.',
@@ -1096,7 +1185,14 @@ export const sections: readonly Section[] = [
             name: 'server',
             in: 'body (form)',
             type: 'string',
-            desc: 'Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com.',
+            desc: 'Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com.',
+          },
+          {
+            name: 'sni',
+            in: 'body (form)',
+            type: 'string',
+            optional: true,
+            desc: 'SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host.',
           },
           {
             name: 'allowPrivate',
@@ -1505,6 +1601,23 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/clients/subLinks/lookup',
+        summary: 'Look up current subscription identities for selected client emails.',
+        description:
+          'Accepts up to 1,000 emails in a 1 MiB JSON body. Returns only id, email and subId for matching clients. Missing emails are omitted and repeated emails return a single row. Match each row against the original client ID before using its subscription ID.',
+        requestSchema: {
+          type: 'object',
+          required: ['emails'],
+          properties: {
+            emails: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string' } },
+          },
+        },
+        body: JSON.stringify({ emails: ['alice@example.com', 'bob@example.com'] }, null, 2),
+        responseSchema: 'ClientSubLinkIdentity',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
         path: '/panel/api/clients/add',
         summary:
           'Create a new client and attach it to one or more inbounds in a single call. Body is JSON. Per-protocol secrets are generated server-side when omitted, so callers can send only the universal fields.',
@@ -1694,6 +1807,17 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/clients/retireReplica',
+        summary:
+          'Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.',
+        description:
+          'Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.',
+        body: '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "retireOutcome": "applied",\n    "nodePending": false\n  }\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/clients/:email/attach',
         summary: 'Attach an existing client to one or more additional inbounds. Body is JSON.',
         description:
@@ -1857,6 +1981,39 @@ export const sections: readonly Section[] = [
         summary:
           'Delete every client that is not attached to any inbound, along with its traffic record, IP log, HWID devices, and external links. Useful for clearing clients left unattached after their inbounds were removed. Returns the deleted count. Cannot be undone.',
         response: '{\n  "success": true,\n  "obj": {\n    "deleted": 0\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/unattachedAudit',
+        summary:
+          'Read-only bounded keyset audit of unattached client records classified by durable provenance.',
+        description:
+          'Returns redacted per-client provenance diagnostics (no raw emails or credentials) and aggregate reason counts, separating unknown historical unattached rows from proven managed replicas, sync-orphan marks, and explicit local/imported records.',
+        params: [
+          {
+            name: 'afterId',
+            in: 'query',
+            type: 'integer',
+            desc: 'Keyset cursor returning unattached clients with id greater than afterId.',
+            optional: true,
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            type: 'integer',
+            desc: 'Maximum items to return per page (default 200, max 1000).',
+            optional: true,
+          },
+          {
+            name: 'includeSummary',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).',
+            optional: true,
+          },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "items": [],\n    "nextCursor": 0,\n    "hasMore": false,\n    "summary": {\n      "totalUnattached": 0,\n      "enabledCount": 0,\n      "withTrafficCount": 0,\n      "countsByClass": {\n        "confirmed_managed_replica": 0,\n        "sync_orphan_marked": 0,\n        "explicit_local_or_import": 0,\n        "unknown_historical": 0\n      },\n      "countsByReason": {},\n      "formerPeerTracked": 0,\n      "pendingReplicaRetirements": 0,\n      "quarantinedRetirementsByReason": {}\n    }\n  }\n}',
       },
       {
         method: 'GET',
@@ -2615,7 +2772,7 @@ export const sections: readonly Section[] = [
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
         params: [
           { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
-          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem.' },
+          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem | netUp | netDown.' },
           {
             name: 'bucket',
             in: 'path',
@@ -2815,6 +2972,28 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "jsonrpc": "2.0",\n  "id": 1,\n  "method": "tools/list"\n}',
+        responses: {
+          '200': {
+            description: 'JSON-RPC 2.0 response to the request.',
+            content: { 'application/json': { schema: { type: 'object' } } },
+          },
+          '202': { description: 'Notification accepted. No body.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/mcp',
+        summary:
+          'Always answers 405 Method Not Allowed. The MCP server is stateless and has no server-to-client event stream; MCP clients probe for one after initialize and take the 405 as "none offered".',
+        responses: {
+          '405': { description: 'No event stream is offered. The Allow header lists POST.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
       },
     ],
   },
@@ -3146,7 +3325,7 @@ export const sections: readonly Section[] = [
             name: 'action',
             in: 'path',
             type: 'string',
-            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password). data — return the signed-in account hint. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound.',
+            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password, optional autoRenew default false); only when autoRenew=true and NODE_TOKEN_ENCRYPTION is enabled is the password stored encrypted so expiring 24h tokens renew automatically. data — return the signed-in account hint, autoRenew, and encryptionEnabled, renewing an expiring token first when enabled. disableRenewal — erase the stored PIA password while keeping the current token. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound; a token rejected by PIA is renewed and retried once when autoRenew is enabled.',
           },
           {
             name: 'username',
@@ -3160,6 +3339,13 @@ export const sections: readonly Section[] = [
             in: 'body (form)',
             type: 'string',
             desc: 'Required when action=reg.',
+            optional: true,
+          },
+          {
+            name: 'autoRenew',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Optional when action=reg (default false): store the PIA password encrypted with NODE_TOKEN_ENCRYPTION so expiring 24h tokens renew automatically.',
             optional: true,
           },
           {
@@ -3177,6 +3363,57 @@ export const sections: readonly Section[] = [
             optional: true,
           },
         ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/openvpnPreflight',
+        summary:
+          'Inspect and validate one managed OpenVPN profile without saving it or opening a tunnel. The report contains redacted findings. Save validates the profile again.',
+        requestSchema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['profile'],
+          properties: {
+            profile: {
+              type: 'string',
+              description: 'Complete UTF-8 .ovpn profile, up to 128 KiB.',
+            },
+            username: {
+              type: 'string',
+              description: 'Separate OpenVPN username, up to 255 bytes.',
+            },
+            password: {
+              type: 'string',
+              writeOnly: true,
+              description: 'Separate OpenVPN password, up to 255 bytes.',
+            },
+            profileMode: { type: 'string', enum: ['', 'expressvpn-manual'], default: '' },
+            disabled: {
+              type: 'boolean',
+              description: 'Stored outbound state, ignored by preflight.',
+            },
+          },
+        },
+        responseSchema: 'OpenVPNPreflightReport',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/reconnectOpenVPN',
+        summary: 'Reconnect an applied, panel-managed OpenVPN outbound by tag.',
+        params: [
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Existing managed outbound tag.',
+          },
+        ],
+        body: 'tag=openvpn-de-01',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/openvpnStatus',
+        summary: 'Read sanitized runtime status by tag for applied local OpenVPN outbounds.',
       },
       {
         method: 'POST',

@@ -24,7 +24,7 @@ const SS_2022_PREFIX = '2022';
 
 export interface CapabilityProtocolSlice {
   protocol: string;
-  settings?: { encryption?: string; decryption?: string };
+  settings?: { encryption?: string; decryption?: string; network?: string };
   streamSettings?: { network?: string; security?: string };
 }
 
@@ -51,9 +51,37 @@ export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
   );
 }
 
+// xray-core dials hysteria over QUIC, and masque too unless its ALPN offers h2 without h3
+// (transport/internet/masque/dialer.go usesHTTP2).
+export function dialsOverQuic(network: string | undefined, alpn: readonly string[] = []): boolean {
+  if (network === 'hysteria') return true;
+  return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
+}
+
+// Reports whether a TLS target dials a single TCP endpoint for automatic cert probing
+// (conservatively excludes QUIC, XHTTP, and XDRIVE transports).
+export function supportsTcpTlsCertProbe(
+  protocol: string | undefined,
+  network: string | undefined,
+  alpn: readonly string[] = [],
+): boolean {
+  if (!protocol || !network) return false;
+  if (network === 'xhttp' || network === 'xdrive') return false;
+  if (protocol === 'masque' && network !== 'masque') return false;
+  if (dialsOverQuic(protocol, alpn) || dialsOverQuic(network, alpn)) return false;
+  return canEnableTls({ protocol, streamSettings: { network } });
+}
+
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
+  const network = values.streamSettings?.network ?? '';
+  // Shadowsocks native UDP is a separate transport that REALITY does not wrap.
+  if (values.protocol === 'shadowsocks') {
+    return network === 'tcp' && values.settings?.network === 'tcp';
+  }
+  if (values.protocol === 'vmess')
+    return network === 'tcp' || network === 'grpc' || network === 'xhttp';
   if (!REALITY_ELIGIBLE_PROTOCOLS.includes(values.protocol)) return false;
-  return REALITY_NETWORKS.includes(values.streamSettings?.network ?? '');
+  return REALITY_NETWORKS.includes(network);
 }
 
 // VLESS encryption (vlessenc / ML-KEM) is on when encryption or decryption holds

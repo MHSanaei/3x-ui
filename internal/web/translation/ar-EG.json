@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "أهلا",
       "title": "أهلاً وسهلاً",
       "loginAgain": "انتهت صلاحية الجلسة، سجل دخول تاني",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "تصدير كل الروابط",
       "clone": "استنساخ",
       "resetAllTraffic": "إعادة ضبط ترافيك كل الإدخالات",
+      "resetSortOrder": "إعادة الترتيب إلى افتراضي اللوحة",
       "resetAllTrafficTitle": "إعادة ضبط ترافيك كل الإدخالات",
       "resetAllTrafficContent": "متأكد إنك عايز تعيد ضبط الترافيك لكل الإدخالات؟",
       "email": "البريد",
@@ -711,6 +711,8 @@
         "scanRescan": "إعادة الفحص",
         "spiderX": "SpiderX",
         "spiderXHint": "بذرة لكل عميل — تشتق اللوحة مسار spx فريدًا لكل عميل منها؛ أعد التوليد لتدوير مسارات الجميع",
+        "shadowsocksRealityTcpOnly": "يتطلب Shadowsocks REALITY أن تكون شبكة Shadowsocks TCP فقط. لا يحمي REALITY حركة UDP الأصلية.",
+        "shadowsocksRealityJsonOnly": "يُوزَّع Shadowsocks REALITY عبر اشتراك Xray JSON فقط. تُحذف روابط ss:// ورموز QR وClash/Mihomo وغيرها من تصديرات URI هذا الـ inbound بدلاً من خفض الحماية.",
         "getNewCert": "احصل على شهادة جديدة",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "تكوين Peer {n}"
       },
       "sniffingDestOverride": "تجاوز الوجهة",
+      "changeIdLabel": "معرّف الإدخال (tag)",
+      "changeIdDesc": "استشاري فقط: يفحص مراجع قالب اللوحة المحلي للمعرّف الحالي فقط (لا يتم فحص وسوم العقد البعيدة). يستخدم الحفظ محرر الإدخال العادي ولا يتوقف على هذه المعاينة.",
+      "changeIdRenameWarning": "تغيير معرّف الإدخال ليس ذريًا: قد ينقطع الاتصال النشط، وقد يتأثر احتساب حركة الإدخال، وقد يُستبدل المعرّف المستخدم بمعرّف مُولَّد تلقائيًا عند الحفظ، وقد يفشل تحديث مراجع التوجيه/loopback. لا يتم فحص وسوم العقد البعيدة؛ تجنب إعادة التسمية أثناء وجود حركة نشطة.",
+      "changeIdValid": "يبدو أن المعرّف الجديد متاح على هذه اللوحة.",
+      "changeIdUnchanged": "لم يتغير المعرّف.",
+      "changeIdAuto": "اتركه فارغًا لتوليد معرّف تلقائيًا عند الحفظ.",
+      "changeIdInvalid": "قد لا يكون المعرّف الجديد صالحًا للاستخدام: {reason}.",
+      "changeIdRoutingRefs": "يشير {count} من قواعد التوجيه المحلية حاليًا إلى هذا المعرّف.",
+      "changeIdLoopbackRefs": "يشير {count} من مخارج loopback المحلية حاليًا إلى هذا المعرّف.",
+      "changeIdReasonTooLong": "يتجاوز {max} بايت UTF-8",
+      "changeIdReasonInUse": "مستخدم بالفعل من قِبل إدخال آخر أو قالب Xray",
+      "changeIdCheckFailed": "تعذّر فحص المعرّف الجديد: {reason}",
       "advancedTitle": "الإعدادات المتقدمة",
       "realityWatch": {
         "title": "إبقاء REALITY يعمل",
@@ -1057,6 +1071,7 @@
       "subJsonLinkColumn": "رابط JSON للاشتراك",
       "subLinksCopyAll": "نسخ الكل",
       "subLinksCopiedAll": "تم نسخ {count} رابط",
+      "subLinksUnavailable": "تعذّر التحقق من {count} من العملاء المحددين. تم استبعاد روابطهم.",
       "subLinksEmpty": "لا يحتوي أي من العملاء المحددين على معرف اشتراك.",
       "subLinksDisabled": "خدمة الاشتراك معطلة.",
       "subLinksDisabledHint": "فعّل الاشتراك من إعدادات اللوحة → الاشتراك لإنشاء الروابط.",
@@ -1247,6 +1262,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "مزامنة الإعدادات معلّقة",
+      "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
       "restartXray": "إعادة تشغيل Xray",
       "restartPanel": "إعادة تشغيل اللوحة",
       "restartConfirmTitle": "إعادة تشغيل {name}؟",
@@ -1656,7 +1673,9 @@
         "twoFactorEnable": "تفعيل المصادقة الثنائية",
         "twoFactorEnableDesc": "يضيف طبقة إضافية من المصادقة لتعزيز الأمان.",
         "mcpEnable": "خادم MCP",
-        "mcpEnableDesc": "يسمح لوكلاء الذكاء الاصطناعي بإدارة هذه اللوحة عبر ‎/panel/api/mcp‎ باستخدام رمز API. يستطيع الوكيل فعل كل ما يسمح به رمزه، فاتركه معطلاً ما لم تستخدمه.",
+        "mcpEnableDesc": "يسمح لوكلاء الذكاء الاصطناعي بإدارة هذه اللوحة باستخدام رمز. يستطيع الوكيل فعل كل ما يسمح به رمزه، فاتركه معطلاً ما لم تستخدمه.",
+        "mcpEndpoint": "عنوان الاتصال",
+        "mcpEndpointDesc": "أضف هذا العنوان إلى عميلك وأرسل رمزًا بصلاحية مسؤول في الترويسة أدناه. الرموز المقيّدة مرفوضة.",
         "twoFactorModalSetTitle": "تفعيل المصادقة الثنائية",
         "twoFactorModalDeleteTitle": "تعطيل المصادقة الثنائية",
         "twoFactorModalSteps": "لإعداد المصادقة الثنائية، قم ببعض الخطوات:",
@@ -1670,6 +1689,7 @@
         "twoFactorModalError": "رمز خاطئ",
         "show": "إظهار",
         "hide": "إخفاء",
+        "apiTokenHint": "تسمح هذه الرموز للسكربتات واللوحات البعيدة ووكلاء الذكاء الاصطناعي بالوصول إلى هذه اللوحة. يظهر الرمز مرة واحدة فقط عند إنشائه.",
         "apiTokenNew": "رمز جديد",
         "apiTokenName": "الاسم",
         "apiTokenNamePlaceholder": "مثل central-panel-a",
@@ -1905,6 +1925,7 @@
       "subHappPerAppListDesc": "أسماء حزم تطبيقات Android المراد تضمينها أو استثناؤها، مفصولة بفواصل (مثل org.telegram.messenger).",
       "subHappPresetIran": "تجاوز إيران",
       "subHappPresetChina": "مباشر للصين (Bypass-CN)",
+      "subHappPresetRussia": "تجاوز روسيا",
       "subHappIncludeAdblock": "تضمين AdBlock",
       "subHappApplyPreset": "تطبيق الإعداد المسبق",
       "subHappPresetGlobal": "بروكسي كامل",
@@ -2094,6 +2115,43 @@
       "wechatEventsDesc": "اختر الأحداث التي ترسل إشعارات واضبط حدود التنبيه."
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "توافق الملف الشخصي",
+        "generic": "عام",
+        "express": "الإعداد اليدوي لـ ExpressVPN",
+        "boundary": "اختر ExpressVPN فقط لتصدير UDP يدوي موثوق. تُحظر البرامج النصية والملفات الخارجية والتحقق الأضعف والضغط.",
+        "check": "فحص الملف الشخصي",
+        "valid": "تم التحقق من الملف الشخصي",
+        "invalid": "فشل التحقق من الملف الشخصي",
+        "inspected": "تم فحص التوجيهات القابلة للقراءة.",
+        "incomplete": "تعذر إكمال فحص التوجيهات.",
+        "truncated": "يعرض التقرير ٢٥٦ توجيهاً بحد أقصى.",
+        "requestFailed": "تعذر إكمال فحص الملف الشخصي.",
+        "line": "السطر {count}",
+        "review": "راجع هذا التوجيه أو البيانات المضمنة المطلوبة في تصدير مزود الخدمة.",
+        "ignored": "تم تجاهل التلميح. النفق لا يطبق هذا الخيار.",
+        "credentials": "أدخل اسم مستخدم OpenVPN وكلمة المرور المنفصلين.",
+        "chooseMode": "اختر وضع توافق مدعوماً.",
+        "useExpress": "لتصدير UDP يدوي موثوق من ExpressVPN، اختر الإعداد اليدوي لـ ExpressVPN وأعد الفحص.",
+        "replace": "هل تريد استبدال ملف OpenVPN وبيانات اعتماده؟",
+        "rejected": "مرفوض",
+        "policyDisabled": "محظور بموجب السياسة"
+      },
+      "openvpnInput": "إدخال الملف الشخصي",
+      "openvpnPaste": "لصق الملف الشخصي",
+      "openvpnUpload": "استيراد ملف .ovpn",
+      "openvpnChooseFile": "اختر ملف .ovpn أو أسقطه هنا",
+      "openvpnProfile": "ملف OpenVPN الشخصي",
+      "openvpnInvalidProfile": "ملف غير صالح. استخدم ملف .ovpn غير فارغ بترميز UTF-8 بحجم يصل إلى 128 KiB.",
+      "openvpnInvalidCredentials": "أدخل بيانات اعتماد صالحة في الحقلين أو امسحهما معًا.",
+      "openvpnDisabled": "معطّل",
+      "openvpnNotApplied": "لم يُطبّق",
+      "openvpnConnecting": "جارٍ الاتصال",
+      "openvpnConnected": "متصل",
+      "openvpnReconnecting": "جارٍ إعادة الاتصال",
+      "openvpnError": "خطأ في النفق",
+      "openvpnReconnect": "إعادة اتصال OpenVPN",
       "save": "احفظ",
       "restartSuccess": "تم إعادة تشغيل Xray بنجاح",
       "stopSuccess": "تم إيقاف Xray بنجاح",
@@ -2279,6 +2337,7 @@
         "serverNamePlaceholder": "اسم الخادم",
         "verifyPeerName": "التحقق من اسم peer",
         "pinnedSha256": "SHA256 مثبت",
+        "pinnedSha256Invalid": "يجب أن تكون كل قيمة تثبيت SHA-256 ست عشرية من 64 حرفًا (يُسمح بالنقطتين)، مفصولة بفواصل.",
         "useSystemCA": "استخدام CA النظام",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2301,6 +2360,9 @@
         "targetStrategy": "استراتيجية الوجهة",
         "modeRealDelay": "التأخير الفعلي",
         "testModeTooltip": "TCP: فحص dial سريع. HTTP: طلب كامل عبر xray. التأخير الفعلي: الوقت الكامل شاملاً إنشاء الاتصال.",
+        "bulkDelete": "حذف المحدد",
+        "bulkDeleteTitle": "حذف {count} من المخرجات؟",
+        "bulkDeleteStale": "تغيّرت قائمة المخرجات. راجع التحديد وأكّد مرة أخرى.",
         "testAll": "اختبار الكل",
         "httpStatus": "حالة HTTP",
         "breakdownConnect": "اتصال البروكسي",
@@ -2370,7 +2432,15 @@
         "outboundUpdated": "تم تحديث مسار PIA الصادر",
         "addedServers": "الخوادم المضافة",
         "alreadyAdded": "هذا الخادم موجود بالفعل في قائمة الصادر. استخدم {reset} لتجديد المفتاح.",
-        "provisionFailed": "تعذر إنشاء مسار PIA الصادر. حاول مرة أخرى."
+        "provisionFailed": "تعذر إنشاء مسار PIA الصادر. حاول مرة أخرى.",
+        "renewalNotice": "تنتهي صلاحية رموز إدارة PIA بعد 24 ساعة. يحفظ تسجيل الدخول الرمز فقط افتراضيًا؛ فعّل التجديد التلقائي أدناه (يتطلب NODE_TOKEN_ENCRYPTION) لحفظ كلمة المرور مشفّرة، ويمكنك مسحها في أي وقت دون تسجيل الخروج.",
+        "enableAutoRenew": "حفظ كلمة المرور (مشفّرة) لتجديد الرمز تلقائيًا",
+        "automaticRenewal": "التجديد التلقائي",
+        "renewalEnabled": "مُفعّل (بيانات اعتماد مشفّرة)",
+        "renewalDisabled": "معطّل (سجّل الدخول مجددًا مع تحديد التجديد التلقائي لتفعيله)",
+        "renewalUnavailable": "غير متاح (فعّل NODE_TOKEN_ENCRYPTION على الخادم)",
+        "disableRenewal": "تعطيل التجديد التلقائي",
+        "clearSavedCredentials": "مسح بيانات اعتماد PIA المحفوظة"
       },
       "tabBalancerSettings": "إعدادات الموازن",
       "tabObservatory": "المرصد",
@@ -2699,7 +2769,8 @@
         "allowInsecure": "تخطّي التحقق من شهادة TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "قيمة مسار VLESS واحدة (0-65535) تُدمَج في UUID، مثل 443. اتركه فارغاً لعدم وجود أي منها.",
         "mihomoX25519": "Mihomo فقط: مصافحة REALITY باستخدام X25519 العادي بدون ML-KEM (support-x25519mlkem768: false). للخوادم التي تعمل بإصدار Xray-core أقدم من 26.9.8 ولا تتطلب ML-KEM.",
-        "remark": "تسمية بسيطة لهذا المضيف. أدخل {{HOST}} في قالب الملاحظة لتضمينها في أسماء التكوينات."
+        "remark": "تسمية بسيطة لهذا المضيف. أدخل {{HOST}} في قالب الملاحظة لتضمينها في أسماء التكوينات.",
+        "pinFetchUnavailable": "يتطلب الجلب التلقائي هدف TCP/TLS واحداً غير غامض ويعرض شهادة الورقة المقدمة دون التحقق من الهوية عبر جميع مسارات العميل/CDN. يظل الإدخال اليدوي مفعّلاً."
       },
       "remarkVars": {
         "title": "متغيرات القالب",
@@ -2751,7 +2822,9 @@
         "badTag": "وسم غير صالح",
         "badVlessRoute": "أدخل رقماً واحداً بين 0 و65535"
       },
-      "dragToReorder": "اسحب لتغيير ترتيب {name}"
+      "dragToReorder": "اسحب لتغيير ترتيب {name}",
+      "dialerProxyPlaceholder": "أدخل وسم Outbound على جهة العميل",
+      "dialerProxyHint": "أدخل وسم Outbound كما يظهر في التهيئة النهائية للعميل. لا تنشئ اللوحة هذا المسار الصادر ولا تتحقق منه. اترك الحقل فارغًا لإلغاء تعيينه. قد لا تدعم بعض صيغ الاشتراك أو البروتوكولات هذا الخيار."
     },
     "sponsors": {
       "title": "الرعاة",
@@ -3142,5 +3215,10 @@
       "trafficRemaining": "حركة البيانات المتبقية في 3x-ui",
       "trafficQuotaUnset": "لم يتم إعداد الحصة"
     }
+  },
+  "unsavedChanges": {
+    "title": "تغييرات غير محفوظة",
+    "discardMessage": "لديك تغييرات غير محفوظة. هل تريد مغادرة هذه الصفحة وتجاهلها؟",
+    "leave": "مغادرة"
   }
 }

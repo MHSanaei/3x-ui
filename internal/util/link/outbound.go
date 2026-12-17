@@ -9,6 +9,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -239,8 +240,11 @@ func parseVmess(link string) (*ParseResult, error) {
 
 	network := getString(j, "net", "tcp")
 	security := "none"
-	if tls, _ := j["tls"].(string); tls == "tls" {
-		security = "tls"
+	if tls, _ := j["tls"].(string); tls == "tls" || tls == "reality" {
+		security = tls
+	}
+	if security == "reality" && strings.TrimSpace(getString(j, "pbk", "")) == "" {
+		return nil, errors.New("vmess REALITY link missing public key")
 	}
 	stream := buildStream(network, security)
 
@@ -263,6 +267,8 @@ func parseVmess(link string) (*ParseResult, error) {
 		xh["host"] = getString(j, "host", "")
 		xh["path"] = getString(j, "path", "/")
 		if m := getString(j, "mode", ""); m != "" {
+			xh["mode"] = m
+		} else if m := getString(j, "type", ""); m == "auto" || m == "packet-up" || m == "stream-up" || m == "stream-one" {
 			xh["mode"] = m
 		}
 		for _, k := range vmessXhttpKeys {
@@ -303,7 +309,8 @@ func parseVmess(link string) (*ParseResult, error) {
 	}
 	applyFinalMask(stream, maskParams)
 
-	if security == "tls" {
+	switch security {
+	case "tls":
 		tls := stream["tlsSettings"].(map[string]any)
 		tls["serverName"] = getString(j, "sni", "")
 		tls["fingerprint"] = getString(j, "fp", "")
@@ -316,6 +323,14 @@ func parseVmess(link string) (*ParseResult, error) {
 		tls["verifyPeerCertByName"] = getString(j, "vcn", "")
 		tls["pinnedPeerCertSha256"] = getString(j, "pcs", "")
 		tls["cipherSuites"] = getString(j, "cs", "")
+	case "reality":
+		params := url.Values{}
+		for _, field := range []string{"sni", "fp", "pbk", "sid", "spx", "pqv"} {
+			if value, ok := j[field].(string); ok {
+				params.Set(field, value)
+			}
+		}
+		applySecurity(stream, params)
 	}
 
 	port := num(j["port"])
@@ -621,7 +636,11 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("not hysteria2")
 	}
+	// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
 	auth := u.User.Username()
+	if password, ok := u.User.Password(); ok {
+		auth += ":" + password
+	}
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -731,6 +750,12 @@ func parseWireguard(link string) (*ParseResult, error) {
 		"protocol": "wireguard",
 		"tag":      decodeHash(u.EscapedFragment()),
 		"settings": settings,
+	}
+	// The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+	stream := map[string]any{}
+	applyFinalMask(stream, params)
+	if len(stream) > 0 {
+		ob["streamSettings"] = stream
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }
@@ -860,9 +885,9 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 				settings["dns"] = dns[0]
 			}
 		case "randomtrailers":
-			settings["randomTrailers"] = strings.EqualFold(v, "on")
+			settings["randomTrailers"] = awgConfBool(v)
 		case "disablecookies":
-			settings["disableCookies"] = strings.EqualFold(v, "on")
+			settings["disableCookies"] = awgConfBool(v)
 		case "publickey":
 			peer["publicKey"] = v
 		case "presharedkey":
@@ -890,6 +915,15 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 	// The private key tells apart clients of one server, as in the WireGuard identity.
 	identity := fmt.Sprintf("amneziawg:%s:%s@%s", settings["secretKey"], peer["publicKey"], peer["endpoint"])
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
+}
+
+// awgConfBool reads a .conf boolean as awg-tools' parse_bool does: "on"/"off" in any case, or
+// a decimal number that is on when non-zero. Values parse_bool refuses stay off.
+func awgConfBool(v string) bool {
+	if strings.EqualFold(v, "on") {
+		return true
+	}
+	return v != "" && strings.Trim(v, "0123456789") == "" && strings.Trim(v, "0") != ""
 }
 
 // --- helpers ---

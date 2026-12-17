@@ -7,23 +7,44 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// Locks the #5665 guard: composite-PK client_inbounds has no id column, so the
-// sequence-reset SQL must never be issued for it.
+// Locks the #5665 guard: models without an auto-increment id sequence (composite,
+// text, or fixed primary keys) must never receive sequence-resync SQL.
 func TestTableWithIdColumn_SkipsCompositeKeyModels(t *testing.T) {
 	if err := InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
 		t.Fatalf("InitDB: %v", err)
 	}
 	t.Cleanup(func() { _ = CloseDB() })
 
-	if table, ok := tableWithIdColumn(db, &model.ClientInbound{}); ok {
-		t.Errorf("ClientInbound (table %q) has no id column but was not skipped", table)
+	for _, mdl := range []any{
+		&model.ClientInbound{},
+		&model.HostGroupClientGroup{},
+		&model.HostTombstone{},
+		&model.NodePendingClientDelete{},
+		&model.NodeClientReplica{},
+		&model.NodePendingReplicaRetirement{},
+		&model.NodePendingDepletion{},
+		&model.TuicTrafficReceipt{},
+		&model.XrayTrafficReceipt{},
+	} {
+		if table, ok := tableWithIdColumn(db, mdl); ok {
+			t.Errorf("%T (table %q) has no serial id column but was not skipped", mdl, table)
+		}
 	}
-	table, ok := tableWithIdColumn(db, &model.Inbound{})
-	if !ok {
-		t.Fatal("Inbound has an id column but was reported as skippable")
-	}
-	if table != "inbounds" {
-		t.Errorf("Inbound table = %q, want inbounds", table)
+	for _, tc := range []struct {
+		mdl  any
+		want string
+	}{
+		{&model.Inbound{}, "inbounds"},
+		{&model.ClientRecord{}, "clients"},
+		{&model.ClientTrafficWindow{}, "client_traffic_windows"},
+	} {
+		table, ok := tableWithIdColumn(db, tc.mdl)
+		if !ok {
+			t.Fatalf("%T has a serial id column but was reported as skippable", tc.mdl)
+		}
+		if table != tc.want {
+			t.Errorf("%T table = %q, want %q", tc.mdl, table, tc.want)
+		}
 	}
 }
 

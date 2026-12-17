@@ -608,7 +608,7 @@ func moveCorePIDs(t *testing.T, master, first, second *panel) [3]int {
 				}
 				for _, candidate := range strings.Fields(string(children)) {
 					binary, err := os.Readlink(filepath.Join("/proc", candidate, "exe"))
-					if err == nil && binary == path {
+					if err == nil && (binary == path || binary == path+".real") {
 						pids[i], _ = strconv.Atoi(candidate)
 						return pids[i] > 0, candidate
 					}

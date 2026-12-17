@@ -30,6 +30,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -39,9 +40,10 @@ import (
 // nodeUnderContract serves the production router as a node and records every
 // request the node refused for auth or scope.
 type nodeUnderContract struct {
-	srv     *httptest.Server
-	mu      sync.Mutex
-	refused []string
+	srv           *httptest.Server
+	stripProtobuf atomic.Bool
+	mu            sync.Mutex
+	refused       []string
 }
 
 func startContractNode(t *testing.T) *nodeUnderContract {
@@ -67,7 +69,7 @@ func startContractNode(t *testing.T) *nodeUnderContract {
 	}
 	n := &nodeUnderContract{}
 	n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, stripProtobuf: n.stripProtobuf.Load()}
 		engine.ServeHTTP(rec, r)
 		if rec.status == http.StatusUnauthorized || rec.status == http.StatusForbidden {
 			n.mu.Lock()
@@ -81,12 +83,41 @@ func startContractNode(t *testing.T) *nodeUnderContract {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status        int
+	stripProtobuf bool
+	wroteHeader   bool
+}
+
+func (r *statusRecorder) stripCapsHeader() {
+	if !r.stripProtobuf {
+		return
+	}
+	if caps := r.Header().Get(wirecodec.CapsHeader); caps != "" {
+		var kept []string
+		for _, c := range strings.Split(caps, ",") {
+			if strings.TrimSpace(c) != wirecodec.CapProtobuf {
+				kept = append(kept, c)
+			}
+		}
+		r.Header().Set(wirecodec.CapsHeader, strings.Join(kept, ","))
+	}
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wroteHeader {
+		r.wroteHeader = true
+		r.stripCapsHeader()
+	}
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.wroteHeader = true
+		r.stripCapsHeader()
+	}
+	return r.ResponseWriter.Write(p)
 }
 
 func (n *nodeUnderContract) takeRefused() []string {
@@ -252,16 +283,26 @@ func nodeEmails(t *testing.T) []string {
 // TestMasterNodeContract sends every node call the master makes through the production
 // router, once per enrollment scope; UpdatePanel is excluded from node-sync on purpose.
 func TestMasterNodeContract(t *testing.T) {
-	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeSync} {
-		t.Run(scope, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		scope         string
+		stripProtobuf bool
+	}{
+		{name: model.ApiScopeAdmin, scope: model.ApiScopeAdmin},
+		{name: model.ApiScopeNodeSync, scope: model.ApiScopeNodeSync},
+		{name: model.ApiScopeNodeSync + "_legacy_json", scope: model.ApiScopeNodeSync, stripProtobuf: true},
+	} {
+		scope := tc.scope
+		t.Run(tc.name, func(t *testing.T) {
 			// A temporary SQLite path is already isolated. PostgreSQL needs a
 			// separate schema per scope, including move receipts and API tokens.
-			cleanup, err := testpg.IsolatePackage("node_contract_" + scope)
+			cleanup, err := testpg.IsolatePackage("node_contract_" + tc.name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(cleanup)
 			node := startContractNode(t)
+			node.stripProtobuf.Store(tc.stripProtobuf)
 			master := node.masterWithToken(t, scope)
 			ctx := context.Background()
 			restarts := make(chan struct{}, 1)
@@ -548,6 +589,28 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Depletion cutoff uses the advertised capability and validates receiver identity", []string{"SupportsDepletionCutoff", "ConfirmDepletionCutoff"}, func() error {
+					if supported, err := master.SupportsDepletionCutoff(ctx, false); err != nil || !supported {
+						return fmt.Errorf("depletion cutoff capability is not available: %w", err)
+					}
+					guid, err := (&service.SettingService{}).GetPanelGuid()
+					if err != nil {
+						return err
+					}
+					emails := []string{"absent-depleted-client"}
+					if err := master.ConfirmDepletionCutoff(ctx, guid+"-different", emails); err == nil ||
+						!strings.Contains(err.Error(), "depletion cutoff receiver identity mismatch") {
+						return fmt.Errorf("expected mismatched receiver rejection: %w", err)
+					}
+					return master.ConfirmDepletionCutoff(ctx, guid, emails)
+				}, nil},
+				{"Legacy depletion cutoff uses the forced restart route", []string{"TryLegacyDepletionCutoff"}, func() error {
+					dispatched, err := master.TryLegacyDepletionCutoff(ctx)
+					if !dispatched || (err != nil && !strings.Contains(err.Error(), "rebooting the Xray")) {
+						return fmt.Errorf("legacy cutoff dispatched=%t: %w", dispatched, err)
+					}
+					return nil
+				}, nil},
 				{"RestartXray is accepted by the node", []string{"RestartXray"}, func() error {
 					// No core binary here: only the node's own restart failure may come back.
 					if err := master.RestartXray(ctx); err != nil && !strings.Contains(err.Error(), "rebooting the Xray") {
@@ -637,6 +700,27 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Conditional replica retirement advertises capability and verifies absent targets without treating unavailable runtime as complete", []string{"SupportsConditionalReplicaRetire", "RetireManagedReplica"}, func() error {
+					if supported, err := master.SupportsConditionalReplicaRetire(ctx, false); err != nil || !supported {
+						return fmt.Errorf("receiver did not advertise conditional replica retirement: supported=%t err=%w", supported, err)
+					}
+					masterGuid, guidErr := (&service.SettingService{}).GetPanelGuid()
+					if guidErr != nil {
+						return fmt.Errorf("panel guid: %w", guidErr)
+					}
+					result, err := master.RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
+						Email:      "c2",
+						Identity:   strings.Repeat("a", 64),
+						MasterGuid: masterGuid,
+					})
+					if err != nil {
+						return fmt.Errorf("retire absent replica: %w", err)
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("replica absence verified without runtime inspection: %+v", result)
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {
@@ -685,6 +769,7 @@ func TestMasterNodeContract(t *testing.T) {
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
 	"SnapshotFetchBudget":         "local retry budgeting",
+	"BeginInboundReconcile":       "local retry roster and cursor bookkeeping",
 	"Name":                        "local label",
 	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
 	"AdoptInboundAlias":           "local alias bookkeeping",

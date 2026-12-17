@@ -26,14 +26,20 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type HeartbeatPatch struct {
+	Online             *xray.NodeOnlineReport
+	OnlineReportBytes  int
+	SupportsOnline     bool
 	Status             string
 	LastHeartbeat      int64
 	LatencyMs          int
@@ -55,6 +61,11 @@ type HeartbeatPatch struct {
 	// Xray core health on the node.
 	XrayState string
 	XrayError string
+
+	capsHeader        string
+	capsObserved      bool
+	protoRejected     bool
+	configLimitHeader string
 }
 
 type NodeService struct{}
@@ -129,7 +140,10 @@ func decryptToken(n *model.Node) {
 // ListOperational returns nodes ordered by id with decrypted API tokens,
 // skipping dashboard inbound and client statistics queries.
 func (s *NodeService) ListOperational() ([]*model.Node, error) {
-	db := database.GetDB()
+	return listOperationalNodes(database.GetDB())
+}
+
+func listOperationalNodes(db *gorm.DB) ([]*model.Node, error) {
 	var nodes []*model.Node
 	err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error
 	if err != nil || len(nodes) == 0 {
@@ -208,16 +222,21 @@ func effectiveNodeKey(node *model.Node) string {
 	if node == nil {
 		return ""
 	}
-	if node.Guid == "" {
-		return synthNodeGuid(node.Id)
+	masterGuid, _ := (&SettingService{}).GetPanelGuid()
+	key, _ := effectiveNodeKeyWithDB(database.GetDB(), node, masterGuid)
+	return key
+}
+
+func effectiveNodeKeyWithDB(db *gorm.DB, node *model.Node, masterGuid string) (string, error) {
+	if node.Guid == "" || node.Guid == masterGuid {
+		return synthNodeGuid(node.Id), nil
 	}
 	var sameGuid int64
-	database.GetDB().Model(&model.Node{}).Where("guid = ?", node.Guid).Count(&sameGuid)
-	masterGuid, _ := (&SettingService{}).GetPanelGuid()
-	if sameGuid > 1 || node.Guid == masterGuid {
-		return synthNodeGuid(node.Id)
+	err := db.Model(&model.Node{}).Where("guid = ?", node.Guid).Count(&sameGuid).Error
+	if sameGuid > 1 {
+		return synthNodeGuid(node.Id), err
 	}
-	return node.Guid
+	return node.Guid, err
 }
 
 func (s *NodeService) GetById(id int) (*model.Node, error) {
@@ -356,6 +375,9 @@ func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, er
 	if err := s.Create(n); err != nil {
 		return nil, err
 	}
+	if n.Enable && n.OutboundTag != "" {
+		xrayState.noteConfigChange()
+	}
 	return toNodeView(n), nil
 }
 
@@ -407,7 +429,6 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		"port":                  in.Port,
 		"base_path":             in.BasePath,
 		"api_token":             apiToken,
-		"enable":                in.Enable,
 		"allow_private_address": in.AllowPrivateAddress,
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
@@ -418,16 +439,11 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
-			return err
-		}
-		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return err
-		}
-		return s.MarkNodeDirtyTx(tx, id)
-	}); err != nil {
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
 		return err
+	}
+	if nodeEgressChanged(existing, in) {
+		xrayState.noteConfigChange()
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -474,7 +490,6 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"port":                  in.Port,
 		"base_path":             in.BasePath,
 		"api_token":             apiToken,
-		"enable":                in.Enable,
 		"allow_private_address": in.AllowPrivateAddress,
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
@@ -485,6 +500,20 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+		return err
+	}
+	if nodeEgressChanged(existing, in) {
+		xrayState.noteConfigChange()
+	}
+	if mgr := runtime.GetManager(); mgr != nil {
+		mgr.InvalidateNode(id)
+	}
+	return nil
+}
+
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool) error {
+	var enabledChanged bool
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
@@ -492,12 +521,17 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
+		changed, err := updateNodeEnable(tx, id, enable)
+		if err != nil {
+			return err
+		}
+		enabledChanged = changed
 		return s.MarkNodeDirtyTx(tx, id)
 	}); err != nil {
 		return err
 	}
-	if mgr := runtime.GetManager(); mgr != nil {
-		mgr.InvalidateNode(id)
+	if enabledChanged {
+		invalidateNodeHealthEnrollment(id)
 	}
 	return nil
 }
@@ -714,6 +748,7 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 
 func (s *NodeService) Delete(id int) error {
 	// Order the attachment check with snapshot adoption on the shared writer.
+	var hadEgress bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
@@ -727,20 +762,30 @@ func (s *NodeService) Delete(id int) error {
 		}
 		var n model.Node
 		// Match the attribution reporter's node-before-attribution order.
-		reporter := tx.Select("guid").Where("id = ?", id)
+		reporter := tx.Select("guid, enable, outbound_tag").Where("id = ?", id)
 		if tx.Name() == database.DialectPostgres {
 			reporter = reporter.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		if err := reporter.First(&n).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		hadEgress = n.Enable && n.OutboundTag != ""
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReset{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingDepletion{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientReplica{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReplicaRetirement{}).Error; err != nil {
 			return err
 		}
 		guids := []string{synthNodeGuid(id)}
@@ -754,6 +799,9 @@ func (s *NodeService) Delete(id int) error {
 	}); err != nil {
 		return err
 	}
+	clearNodeReplicaRetirementHint(id)
+	clearDeferredDepletionHint(id)
+	invalidateNodeHealthEnrollment(id)
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
@@ -761,23 +809,46 @@ func (s *NodeService) Delete(id int) error {
 	for _, metric := range NodeMetricKeys {
 		nodeMetrics.drop(nodeMetricKey(id, metric))
 	}
+	if hadEgress {
+		xrayState.noteConfigChange()
+	}
 	return nil
 }
 
+func nodeEgressChanged(existing, next *model.Node) bool {
+	wasActive := existing.Enable && existing.OutboundTag != ""
+	nowActive := next.Enable && next.OutboundTag != ""
+	return wasActive != nowActive || (nowActive && existing.OutboundTag != next.OutboundTag)
+}
+
 func (s *NodeService) SetEnable(id int, enable bool) error {
+	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
-		return tx.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error
+		var err error
+		changed, err = updateNodeEnable(tx, id, enable)
+		return err
 	}); err != nil {
 		return err
+	}
+	if changed {
+		invalidateNodeHealthEnrollment(id)
+		xrayState.noteConfigChange()
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
 	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
+	result := tx.Model(model.Node{}).
+		Where("id = ? AND (enable <> ? OR enable IS NULL)", id, enable).
+		Update("enable", enable)
+	return result.RowsAffected != 0, result.Error
 }
 
 func invalidateNodeOnlinePolls(id int) {
@@ -864,23 +935,40 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 	return results, nil
 }
 
+var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")
+
+const maxHeartbeatCASAttempts = 3
+
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	db := database.GetDB()
-	var old model.Node
-	if p.Guid != "" {
-		if err := db.Select("guid", "uptime_secs").First(&old, id).Error; err != nil {
-			return err
-		}
+	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
+	return err
+}
+
+// UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
+func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+	if sampled == nil {
+		return false, errors.New("sampled node is required")
 	}
-	// Map updates bypass GORM field serializers. Encode the availability list
-	// explicitly so it survives list requests and panel restarts.
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
+}
+
+// UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
+func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+	if sampled == nil {
+		return false, errors.New("sampled node is required")
+	}
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+}
+
+func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
+	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
-		return err
+		return false, err
 	}
 	telemetry, err := json.Marshal(p.Telemetry)
 	if err != nil {
-		return err
+		return false, err
 	}
 	updates := map[string]any{
 		"unavailable_metrics": string(unavailable),
@@ -899,21 +987,98 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
-	// Only learn the GUID; never clear a known one if an old-build node (or a
-	// failed probe) reports none, so the stable identity survives blips.
+	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
-		s.warnOnDuplicateGuid(id, p.Guid)
 	}
-	if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		return err
+	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
+	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	var old model.Node
+	if sampled != nil {
+		updated := false
+		for range maxHeartbeatCASAttempts {
+			old = model.Node{}
+			if err := db.Take(&old, sampled.Id).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			storedToken := old.ApiToken
+			decryptToken(&old)
+			matches := runtime.SameNodeBinding(sampled, &old)
+			if requireEnabled {
+				matches = runtime.SameNodeEnrollment(sampled, &old)
+			}
+			if !matches || (p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat) {
+				return false, nil
+			}
+			// CAS the preceding transition fields so side effects compare against the exact predecessor.
+			q := nodeBindingWhere(db, old, storedToken).Where(
+				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
+				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+			)
+			if requireEnabled {
+				q = q.Where("enable = ?", true)
+			}
+			if p.LastHeartbeat > 0 {
+				q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
+			}
+			res := q.Updates(updates)
+			if res.Error != nil {
+				return false, res.Error
+			}
+			if res.RowsAffected != 0 {
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			return false, nil
+		}
+	} else {
+		if p.Guid != "" || p.Status == "online" {
+			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
+				return false, err
+			}
+		}
+		if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return false, err
+		}
+	}
+	if p.Guid != "" {
+		s.warnOnDuplicateGuid(id, p.Guid)
 	}
 	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
 	if p.Status != "online" || peerChanged {
 		invalidateNodeOnlinePolls(id)
 	}
-	if mgr := runtime.GetManager(); mgr != nil && peerChanged {
-		mgr.InvalidateNodeSnapshot(id)
+	peerRestarted := p.Guid != "" && ((old.Guid != "" && old.Guid != p.Guid) || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
+	if mgr := runtime.GetManager(); mgr != nil {
+		if peerChanged {
+			mgr.InvalidateNodeSnapshot(id)
+		}
+		// Manual probes also persist telemetry for disabled nodes. Only an
+		// accepted enabled enrollment can publish capability observations.
+		if sampled != nil && old.Enable {
+			if !peerRestarted && p.Status == "online" && p.capsObserved {
+				accepted := old
+				if p.Guid != "" {
+					accepted.Guid = p.Guid
+				}
+				h := make(http.Header, 2)
+				h.Set(wirecodec.CapsHeader, p.capsHeader)
+				if p.configLimitHeader != "" {
+					h.Set(wirecodec.ConfigLimitHeader, p.configLimitHeader)
+				}
+				mgr.RecordNodeCaps(&accepted, h)
+			} else if p.protoRejected {
+				mgr.ClearNodeProtobufSupport(sampled)
+			}
+		}
+	}
+	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
+		RearmNodeReplicaRetirements(id)
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)
@@ -928,7 +1093,7 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 			nodeMetrics.append(nodeMetricKey(id, "netDown"), now, float64(p.NetDown))
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // warnedDupGuid remembers the (nodeID -> guid) pairs already warned about so a
@@ -984,10 +1149,38 @@ func (s *NodeService) ClearNodeDirty(id int, dirtyAt int64) error {
 		Update("config_dirty", false).Error
 }
 
-func (s *NodeService) SetDownNotified(id int, notified bool) error {
-	return database.GetDB().Model(model.Node{}).
-		Where("id = ?", id).
-		Update("down_notified", notified).Error
+func nodeBindingWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+	// Compare the stored binding at write time. Heartbeat telemetry can change concurrently.
+	return db.Model(&model.Node{}).
+		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, current.Enable).
+		Where("COALESCE(scheme, '') = ? AND COALESCE(address, '') = ? AND port = ? AND COALESCE(base_path, '') = ?",
+			current.Scheme, current.Address, current.Port, current.BasePath).
+		Where("COALESCE(api_token, '') = ? AND COALESCE(allow_private_address, false) = ?", storedToken, current.AllowPrivateAddress).
+		Where("COALESCE(tls_verify_mode, '') = ? AND COALESCE(pinned_cert_sha256, '') = ? AND COALESCE(outbound_tag, '') = ?",
+			current.TlsVerifyMode, current.PinnedCertSha256, current.OutboundTag)
+}
+
+func nodeEnrollmentWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+	return nodeBindingWhere(db, current, storedToken).Where("enable = ?", true)
+}
+
+// SetDownNotified changes the persisted notification flag for the sampled enrollment.
+func (s *NodeService) SetDownNotified(ctx context.Context, sampled *model.Node, notified bool) (bool, error) {
+	db := database.GetDB().WithContext(ctx)
+	var current model.Node
+	if err := db.Take(&current, sampled.Id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	storedToken := current.ApiToken
+	decryptToken(&current)
+	if !runtime.SameNodeEnrollment(sampled, &current) {
+		return false, nil
+	}
+	result := nodeEnrollmentWhere(db, current, storedToken).Update("down_notified", notified)
+	return result.RowsAffected != 0, result.Error
 }
 
 func (s *NodeService) MarkNodeInboundsAdopted(id int) error {
@@ -1042,13 +1235,21 @@ func (s *NodeService) AggregateNodeMetric(id int, metric string, bucketSeconds i
 }
 
 func (s *NodeService) Probe(ctx context.Context, n *model.Node) (HeartbeatPatch, error) {
+	return s.probeWithEgress(ctx, n, false)
+}
+
+func (s *NodeService) ProbePresence(ctx context.Context, n *model.Node) (HeartbeatPatch, error) {
+	return s.probeWithEgress(ctx, n, true)
+}
+
+func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online bool) (HeartbeatPatch, error) {
 	proxyURL := ""
 	if n.OutboundTag != "" {
 		if mgr := runtime.GetManager(); mgr != nil {
 			proxyURL = mgr.NodeEgressProxyURL(n.Id)
 		}
 	}
-	return s.probe(ctx, n, proxyURL)
+	return s.probe(ctx, n, proxyURL, online)
 }
 
 func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outboundTag string) (HeartbeatPatch, error) {
@@ -1062,7 +1263,7 @@ func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outb
 			patch, err = s.Probe(ctx, n)
 			return
 		}
-		patch, err = s.probe(ctx, n, proxyURL)
+		patch, err = s.probe(ctx, n, proxyURL, false)
 	})
 	return patch, err
 }
@@ -1200,7 +1401,7 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 // value is copied into every inbound row and indexed columns.
 const maxPanelGuidLen = 64
 
-func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string) (HeartbeatPatch, error) {
+func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
 	patch := HeartbeatPatch{LastHeartbeat: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
@@ -1237,7 +1438,16 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	req.Header.Set("Accept", "application/json")
+	mgr := runtime.GetManager()
+	wantProto := mgr != nil && mgr.NodeSupportsProtobuf(n)
+	if wantProto {
+		req.Header.Set("Accept", wirecodec.MediaTypeProtobuf)
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
+	if online {
+		req.Header.Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+	}
 
 	client, err := runtime.HTTPClientForNode(n, proxyURL)
 	if err != nil {
@@ -1255,41 +1465,127 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 	patch.LatencyMs = int(time.Since(start) / time.Millisecond)
 
 	if resp.StatusCode != http.StatusOK {
+		if wantProto {
+			caps := resp.Header.Get(wirecodec.CapsHeader)
+			patch.protoRejected = resp.StatusCode == http.StatusNotAcceptable ||
+				resp.StatusCode == http.StatusUnsupportedMediaType ||
+				(caps != "" && !slices.Contains(strings.Split(caps, ","), wirecodec.CapProtobuf))
+		}
 		patch.LastError = fmt.Sprintf("HTTP %d from remote panel", resp.StatusCode)
 		return patch, errors.New(patch.LastError)
 	}
 
-	var envelope struct {
-		Success bool   `json:"success"`
-		Msg     string `json:"msg"`
-		Obj     *struct {
-			nodeStatusMetrics
-			Xray struct {
-				Version  string `json:"version"`
-				State    string `json:"state"`
-				ErrorMsg string `json:"errorMsg"`
-			} `json:"xray"`
-			PanelVersion string `json:"panelVersion"`
-			PanelGuid    string `json:"panelGuid"`
-		} `json:"obj"`
+	var (
+		sample             *model.NodeTelemetry
+		unavailableMetrics []string
+		xrayVersion        string
+		xrayState          string
+		xrayError          string
+		panelVersion       string
+		panelGuid          string
+	)
+	patch.SupportsOnline = resp.Header.Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion
+	if wirecodec.IsProtobufMediaType(resp.Header.Get("Content-Type")) {
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes+1))
+		if rerr != nil {
+			patch.LastError = "decode response: " + rerr.Error()
+			return patch, rerr
+		}
+		if len(raw) > maxProbeBodyBytes {
+			err := fmt.Errorf("probe response exceeds %d bytes", maxProbeBodyBytes)
+			patch.LastError = "decode response: " + err.Error()
+			return patch, err
+		}
+		pbEnv, perr := nodepb.UnmarshalEnvelopeBounded(raw, nodepb.DefaultEnvelopeLimits)
+		if perr != nil {
+			patch.LastError = "decode response: " + perr.Error()
+			return patch, perr
+		}
+		if !pbEnv.Success {
+			patch.LastError = "remote returned success=false: " + pbEnv.Msg
+			return patch, errors.New(patch.LastError)
+		}
+		pbResp := pbEnv.GetServerStatus()
+		if pbResp == nil || pbResp.Status == nil {
+			patch.LastError = "remote panel reported no status yet; it may still be starting up"
+			return patch, errors.New(patch.LastError)
+		}
+		if online && patch.SupportsOnline {
+			if pbResp.NodeOnline == nil {
+				return patch, ErrNodePresenceReportUnavailable
+			}
+			patch.OnlineReportBytes = proto.Size(pbResp.NodeOnline)
+			if patch.OnlineReportBytes > xray.NodeOnlineMaxReportBytes {
+				return patch, ErrNodePresenceReportTooLarge
+			}
+			patch.Online = runtime.NodeOnlineReportFromProto(pbResp.NodeOnline)
+		}
+		st := pbResp.Status
+		if len(st.UnavailableMetrics) > 0 {
+			unavailableMetrics = append([]string(nil), st.UnavailableMetrics...)
+		}
+		sample = serverStatusTelemetryFromProto(st, time.Now())
+		xrayVersion = st.XrayVersion
+		xrayState = st.XrayState
+		xrayError = st.XrayErrorMsg
+		panelVersion = st.PanelVersion
+		panelGuid = st.PanelGuid
+	} else {
+		var envelope struct {
+			Online  json.RawMessage `json:"nodeOnline"`
+			Success bool            `json:"success"`
+			Msg     string          `json:"msg"`
+			Obj     *struct {
+				nodeStatusMetrics
+				Xray struct {
+					Version  string `json:"version"`
+					State    string `json:"state"`
+					ErrorMsg string `json:"errorMsg"`
+				} `json:"xray"`
+				PanelVersion string `json:"panelVersion"`
+				PanelGuid    string `json:"panelGuid"`
+			} `json:"obj"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
+			patch.LastError = "decode response: " + err.Error()
+			return patch, err
+		}
+		if !envelope.Success {
+			patch.LastError = "remote returned success=false: " + envelope.Msg
+			return patch, errors.New(patch.LastError)
+		}
+		// A panel that has not sampled its status yet answers success with a null
+		// obj; saying so beats "success=false: " with nothing after the colon.
+		if envelope.Obj == nil {
+			patch.LastError = "remote panel reported no status yet; it may still be starting up"
+			return patch, errors.New(patch.LastError)
+		}
+		o := envelope.Obj
+		if online && patch.SupportsOnline {
+			patch.OnlineReportBytes = len(envelope.Online)
+			if patch.OnlineReportBytes > xray.NodeOnlineMaxReportBytes {
+				return patch, ErrNodePresenceReportTooLarge
+			}
+			if len(envelope.Online) != 0 {
+				var report *xray.NodeOnlineReport
+				if err := json.Unmarshal(envelope.Online, &report); err != nil {
+					return patch, ErrNodePresenceReportMalformed
+				}
+				patch.Online = report
+			}
+			if patch.Online == nil {
+				return patch, ErrNodePresenceReportUnavailable
+			}
+		}
+		unavailableMetrics = o.UnavailableMetrics
+		sample = o.telemetry(time.Now())
+		xrayVersion = o.Xray.Version
+		xrayState = o.Xray.State
+		xrayError = o.Xray.ErrorMsg
+		panelVersion = o.PanelVersion
+		panelGuid = o.PanelGuid
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
-		patch.LastError = "decode response: " + err.Error()
-		return patch, err
-	}
-	if !envelope.Success {
-		patch.LastError = "remote returned success=false: " + envelope.Msg
-		return patch, errors.New(patch.LastError)
-	}
-	// A panel that has not sampled its status yet answers success with a null
-	// obj; saying so beats "success=false: " with nothing after the colon.
-	if envelope.Obj == nil {
-		patch.LastError = "remote panel reported no status yet; it may still be starting up"
-		return patch, errors.New(patch.LastError)
-	}
-	o := envelope.Obj
-	patch.UnavailableMetrics = o.UnavailableMetrics
-	sample := o.telemetry(time.Now())
+	patch.UnavailableMetrics = unavailableMetrics
 	patch.Telemetry = sample
 	if sample.CpuPct != nil {
 		patch.CpuPct = *sample.CpuPct
@@ -1297,15 +1593,15 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 	if sample.MemTotalBytes != nil && sample.MemUsedBytes != nil {
 		patch.MemPct = float64(*sample.MemUsedBytes) * 100 / float64(*sample.MemTotalBytes)
 	}
-	patch.XrayVersion = o.Xray.Version
-	patch.XrayState = o.Xray.State
-	patch.XrayError = o.Xray.ErrorMsg
-	patch.PanelVersion = o.PanelVersion
-	if len(o.PanelGuid) > maxPanelGuidLen {
-		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(o.PanelGuid))
+	patch.XrayVersion = xrayVersion
+	patch.XrayState = xrayState
+	patch.XrayError = xrayError
+	patch.PanelVersion = panelVersion
+	if len(panelGuid) > maxPanelGuidLen {
+		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(panelGuid))
 		return patch, errors.New(patch.LastError)
 	}
-	patch.Guid = o.PanelGuid
+	patch.Guid = panelGuid
 	if sample.UptimeSecs != nil {
 		patch.UptimeSecs = *sample.UptimeSecs
 	}
@@ -1319,6 +1615,9 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 			patch.UnavailableMetrics = append(patch.UnavailableMetrics, metric.key)
 		}
 	}
+	patch.capsHeader = resp.Header.Get(wirecodec.CapsHeader)
+	patch.configLimitHeader = resp.Header.Get(wirecodec.ConfigLimitHeader)
+	patch.capsObserved = true
 	return patch, nil
 }
 

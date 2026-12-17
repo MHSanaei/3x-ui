@@ -350,6 +350,11 @@ func TestToolResultMapsPanelReplies(t *testing.T) {
 		{"redirect", 307, ``, "HTTP 307: the panel redirected this request; call the exact route, including any trailing slash", true},
 		{"binary body", 200, "SQLite format 3\x00\xff\xfe", "binary response (18 bytes) cannot be returned over MCP; fetch it with a regular API client", true},
 		{"empty body", 200, ``, "ok", false},
+		{"JSON packed in a string obj", 200, `{"success":true,"msg":"","obj":"{\"xraySetting\":{\"log\":{}}}"}`, `{"xraySetting":{"log":{}}}`, false},
+		{"empty string obj", 200, `{"success":true,"msg":"","obj":""}`, "ok", false},
+		{"share link ampersands", 200, `{"success":true,"obj":["vless://u@h:443?type=tcp\u0026security=none#a\u003cb\u003e"]}`, `["vless://u@h:443?type=tcp&security=none#a<b>"]`, false},
+		{"escaped backslash is not an escape", 200, `{"success":true,"obj":["C:\\u0026"]}`, `["C:\\u0026"]`, false},
+		{"escapes inside a packed string", 200, `{"success":true,"obj":"{\"url\":\"https://x/?a=1\\u0026b=2\"}"}`, `{"url":"https://x/?a=1&b=2"}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -400,5 +405,61 @@ func TestDescribeOpenAPI(t *testing.T) {
 
 	if _, err := describeOpenAPI([]byte(spec), "/panel/api", "/nope"); err == nil || err.Error() != "no routes under /panel/api/nope" {
 		t.Fatalf("unknown prefix error = %v", err)
+	}
+}
+
+// TestDescribeOpenAPIFitsOneToolResult catches a broad prefix outgrowing one tool result
+// (/clients alone was 111 KB) and natural prefix spellings being answered "no routes".
+func TestDescribeOpenAPIFitsOneToolResult(t *testing.T) {
+	spec := `{"paths":{
+		"/panel/api/clients/add":{"post":{"summary":"Create a client (e.g. alice). Body is JSON.","description":"` + strings.Repeat("x", openAPIDetailBudget) + `"}},
+		"/panel/api/clients/del/{email}":{"post":{"summary":"Delete a client"}},
+		"/panel/api/hosts/list":{"get":{"summary":"List host groups. Use before editing one."}}}}`
+	describe := func(prefix string) string {
+		t.Helper()
+		text, err := describeOpenAPI([]byte(spec), "/panel/api", prefix)
+		if err != nil {
+			t.Fatalf("prefix %q: %v", prefix, err)
+		}
+		return text
+	}
+
+	wantIndex := "POST /clients/add - Create a client (e.g. alice).\nPOST /clients/del/{email} - Delete a client\nGET /hosts/list - List host groups.\n"
+	if got := describe(""); got != wantIndex {
+		t.Fatalf("index:\n%s\nwant:\n%s", got, wantIndex)
+	}
+
+	wantBroad := "2 routes match /clients, too many to describe in one response. Call again with one route's path as the prefix:\n" +
+		"POST /clients/add - Create a client (e.g. alice).\nPOST /clients/del/{email} - Delete a client\n"
+	if got := describe("/clients"); got != wantBroad {
+		t.Fatalf("broad prefix:\n%.300s\nwant:\n%s", got, wantBroad)
+	}
+
+	wantOne := `{"paths":{"/clients/del/{email}":{"post":{"summary":"Delete a client"}}}}`
+	for _, prefix := range []string{"/clients/del", "clients/del", " /clients/del ", "/panel/api/clients/del", "panel/api/clients/del"} {
+		if got := describe(prefix); got != wantOne {
+			t.Errorf("prefix %q:\n%.300s\nwant:\n%s", prefix, got, wantOne)
+		}
+	}
+
+	// One route cannot be narrowed further, so it is described whatever its size.
+	if got := describe("/clients/add"); !strings.HasPrefix(got, `{"paths":{"/clients/add":{"post":{"summary":"Create a client (e.g. alice). Body is JSON."`) {
+		t.Fatalf("single oversized route: %.200s", got)
+	}
+}
+
+// TestInitializeDescribesAStatelessServer catches the server promising tool-list and log
+// notifications it has no stream to send, and the usage notes not reaching the client.
+func TestInitializeDescribesAStatelessServer(t *testing.T) {
+	res := newTestPanel(t).session.InitializeResult()
+	caps, err := json.Marshal(res.Capabilities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(caps) != `{"tools":{}}` {
+		t.Errorf("capabilities = %s, want only tools without listChanged", caps)
+	}
+	if res.Instructions != serverInstructions {
+		t.Errorf("instructions = %q, want the server usage notes", res.Instructions)
 	}
 }

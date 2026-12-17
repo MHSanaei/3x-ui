@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { Base64 } from '@/utils';
 
+import { KCP_HEADER_TYPE_TO_MASK } from './mkcp-legacy-mask';
 import { normalizeUdpHop, upgradeLegacyUdpHop } from './udphop-mask';
 import { upgradeLegacyXdnsMasks } from './xdns-mask';
 
@@ -62,7 +63,7 @@ const XHTTP_BOOL_KEYS = ['xPaddingObfsMode', 'noSSEHeader', 'noGRPCHeader'] as c
 // Nested objects the inbound link bundles into the `extra` JSON blob
 // (and vmess JSON carries inline). The outbound form adapter expands
 // xmux into the XMUX sub-form (enableXmux) on load.
-const XHTTP_OBJECT_KEYS = ['xmux', 'downloadSettings'] as const;
+const XHTTP_OBJECT_KEYS = ['xmux', 'downloadSettings', 'headers'] as const;
 
 function asBool(s: string | null): boolean | undefined {
   if (s === null) return undefined;
@@ -86,9 +87,6 @@ function applyXhttpStringFromParams(xhttp: Raw, params: URLSearchParams): void {
     try {
       const parsed = JSON.parse(extra) as Record<string, unknown>;
       applyXhttpStringFromJson(xhttp, parsed);
-      if (parsed.headers && typeof parsed.headers === 'object') {
-        xhttp.headers = parsed.headers;
-      }
     } catch {
       // malformed extra — silently ignore, the panel can still operate
       // on the rest of the link
@@ -269,15 +267,6 @@ function kcpParamInRange(raw: string | null, min: number, max: number): number |
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
 
-const kcpHeaderTypeToMask: Record<string, string> = {
-  dns: 'dns',
-  dtls: 'dtls',
-  srtp: 'srtp',
-  utp: 'utp',
-  'wechat-video': 'wechat',
-  wireguard: 'wireguard',
-};
-
 // The inbound link emits the entire finalmask object as a JSON-encoded
 // `fm` query param. Decode and attach to streamSettings so quicParams and the
 // tcp+udp masks round-trip on outbound import; a legacy udpHop becomes the mask.
@@ -309,8 +298,8 @@ function applyMkcpLegacyFromShare(stream: Raw, params: URLSearchParams): void {
 
   let maskHeader = '';
   if (headerType) {
-    if (!Object.hasOwn(kcpHeaderTypeToMask, headerType)) return;
-    maskHeader = kcpHeaderTypeToMask[headerType];
+    if (!Object.hasOwn(KCP_HEADER_TYPE_TO_MASK, headerType)) return;
+    maskHeader = KCP_HEADER_TYPE_TO_MASK[headerType];
   }
 
   const finalmask = (stream.finalmask as Raw) ?? {};
@@ -516,13 +505,27 @@ function decodeRemark(url: URL): string {
   }
 }
 
+function percentDecoded(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+// URL.username stays percent-encoded, unlike Go's User.Username() the backend import uses.
+function decodeUserinfo(url: URL): string {
+  return percentDecoded(url.username);
+}
+
 export function parseVmessLink(link: string): Raw | null {
   if (!link.startsWith('vmess://')) return null;
   try {
     const decoded = Base64.decode(link.slice('vmess://'.length));
     const json = JSON.parse(decoded) as Record<string, unknown>;
     const network = (json.net as string) || 'tcp';
-    const security = json.tls === 'tls' ? 'tls' : 'none';
+    const security = json.tls === 'tls' || json.tls === 'reality' ? json.tls : 'none';
+    if (security === 'reality' && (typeof json.pbk !== 'string' || !json.pbk.trim())) return null;
     const stream = buildStream(network, security);
     // Map the vmess JSON's net-specific keys onto the stream branch.
     if (network === 'tcp' && json.type === 'http') {
@@ -549,7 +552,12 @@ export function parseVmessLink(link: string): Raw | null {
       const xhttp = stream.xhttpSettings as Raw;
       xhttp.host = json.host ?? '';
       xhttp.path = json.path ?? '/';
-      if (json.mode) xhttp.mode = json.mode;
+      if (typeof json.mode === 'string' && json.mode) xhttp.mode = json.mode;
+      else if (
+        typeof json.type === 'string' &&
+        ['auto', 'packet-up', 'stream-up', 'stream-one'].includes(json.type)
+      )
+        xhttp.mode = json.type;
       applyXhttpStringFromJson(xhttp, json);
     } else if (network === 'kcp') {
       applyTransportParams(
@@ -576,6 +584,13 @@ export function parseVmessLink(link: string): Raw | null {
       if (typeof json.vcn === 'string') tls.verifyPeerCertByName = json.vcn;
       if (typeof json.pcs === 'string') tls.pinnedPeerCertSha256 = json.pcs;
       if (typeof json.cs === 'string') tls.cipherSuites = json.cs;
+    } else if (security === 'reality') {
+      const params = new URLSearchParams();
+      for (const field of ['sni', 'fp', 'pbk', 'sid', 'spx', 'pqv']) {
+        const value = json[field];
+        if (typeof value === 'string') params.set(field, value);
+      }
+      applySecurityParams(stream, params);
     }
 
     const port = Number(json.port) || 443;
@@ -613,7 +628,7 @@ function parseUrlLink(link: string, expectedProto: string): URL | null {
 export function parseVlessLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'vless');
   if (!url) return null;
-  const id = url.username;
+  const id = decodeUserinfo(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -640,7 +655,7 @@ export function parseVlessLink(link: string): Raw | null {
 export function parseTrojanLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'trojan');
   if (!url) return null;
-  const password = url.username;
+  const password = decodeUserinfo(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -744,6 +759,11 @@ export function parseShadowsocksLink(link: string): Raw | null {
   };
 }
 
+// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
+function hysteria2Auth(url: URL): string {
+  return percentDecoded(url.password ? `${url.username}:${url.password}` : url.username);
+}
+
 export function parseHysteria2Link(link: string): Raw | null {
   const url = parseUrlLink(link, 'hysteria2') ?? parseUrlLink(link, 'hy2');
   if (!url) return null;
@@ -751,7 +771,7 @@ export function parseHysteria2Link(link: string): Raw | null {
   // network branch is the dedicated 'hysteria' transport — the modal's
   // newStreamSlice('hysteria') initializer fills in receive-window
   // defaults; we override the user-set fields here.
-  const auth = url.username;
+  const auth = hysteria2Auth(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -812,12 +832,7 @@ function masqueLinkHeaders(raw: string): Record<string, string> | null {
 export function parseMasqueLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'masque');
   if (!url) return null;
-  let privateKey: string;
-  try {
-    privateKey = decodeURIComponent(url.username);
-  } catch {
-    privateKey = url.username;
-  }
+  const privateKey = decodeUserinfo(url);
   // v2rayNG reads a query "+" as a literal plus, and WARP keys are base64.
   const params = new URLSearchParams(url.search.replace(/\+/g, '%2B'));
   const publicKey = params.get('publickey') ?? '';
@@ -876,12 +891,7 @@ function firstParam(params: URLSearchParams, ...keys: string[]): string | null {
 export function parseWireguardLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'wireguard') ?? parseUrlLink(link, 'wg');
   if (!url) return null;
-  let secretKey: string;
-  try {
-    secretKey = decodeURIComponent(url.username);
-  } catch {
-    secretKey = url.username;
-  }
+  const secretKey = decodeUserinfo(url);
   const params = url.searchParams;
   const host = url.hostname;
   const port = url.port;
@@ -934,11 +944,12 @@ export function parseWireguardLink(link: string): Raw | null {
     if (reserved.length > 0) settings.reserved = reserved;
   }
 
-  return {
-    protocol: 'wireguard',
-    tag: decodeRemark(url),
-    settings,
-  };
+  const outbound: Raw = { protocol: 'wireguard', tag: decodeRemark(url), settings };
+  // The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+  const stream: Raw = {};
+  applyFinalMaskParam(stream, params);
+  if (Object.keys(stream).length > 0) outbound.streamSettings = stream;
+  return outbound;
 }
 
 const AWG_CONF_INTS: Record<string, string> = {
@@ -977,6 +988,12 @@ function splitList(v: string): string[] {
     .filter(Boolean);
 }
 
+// Mirrors Go's awgConfBool and awg-tools' parse_bool: "on"/"off" in any case, or a decimal
+// number that is on when non-zero. Values parse_bool refuses stay off.
+function awgConfBool(v: string): boolean {
+  return v.toLowerCase() === 'on' || (/^\d+$/.test(v) && /[1-9]/.test(v));
+}
+
 // Mirrors Go's amneziaWGOutboundFromConf: only known keys survive, so wg-quick hooks never do.
 function amneziaWGOutboundFromConf(conf: string, fallbackTag: string): Raw | null {
   // An absent .conf line means 0 (as in Go); the form adapter would default S3/S4 to 12.
@@ -1006,8 +1023,8 @@ function amneziaWGOutboundFromConf(conf: string, fallbackTag: string): Raw | nul
     else if (key === 'dns') {
       const dns = splitList(v);
       if (dns.length > 0) settings.dns = dns[0];
-    } else if (key === 'randomtrailers') settings.randomTrailers = v.toLowerCase() === 'on';
-    else if (key === 'disablecookies') settings.disableCookies = v.toLowerCase() === 'on';
+    } else if (key === 'randomtrailers') settings.randomTrailers = awgConfBool(v);
+    else if (key === 'disablecookies') settings.disableCookies = awgConfBool(v);
     else if (key === 'publickey') peer.publicKey = v;
     else if (key === 'presharedkey') peer.presharedKey = v;
     else if (key === 'allowedips') peer.allowedIPs = splitList(v);

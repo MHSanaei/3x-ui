@@ -25,9 +25,12 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: it drops the credential only, so the restart is queued here, not left to a config diff.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
+	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
+		xrayState.noteConfigChange()
+	}
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {
-		pendingXraySessionDrop.Store(true)
+		markSessionDropPending()
 	}
 	return on
 }
@@ -38,6 +41,120 @@ func restartAfterClientRemoval() bool {
 		logger.Warning("get RestartXrayOnClientDisable failed:", err)
 	}
 	return on
+}
+
+func clientReverseTag(r *model.ClientReverse) string {
+	if r == nil {
+		return ""
+	}
+	return r.Tag
+}
+
+func wireguardDevicesEqual(a, b []model.WireguardDevice) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Id != b[i].Id ||
+			a[i].Name != b[i].Name ||
+			a[i].Enable != b[i].Enable ||
+			a[i].PrivateKey != b[i].PrivateKey ||
+			a[i].PublicKey != b[i].PublicKey ||
+			a[i].PreSharedKey != b[i].PreSharedKey ||
+			!slices.Equal(a[i].AllowedIPs, b[i].AllowedIPs) {
+			return false
+		}
+	}
+	return true
+}
+
+// clientRuntimeConfigChanged reports whether any field read by coreUserFromClient
+// or the client's enabled state changed between oldClient and newClient.
+func clientRuntimeConfigChanged(oldClient, newClient *model.Client) bool {
+	return oldClient.Enable != newClient.Enable ||
+		oldClient.Email != newClient.Email ||
+		oldClient.ID != newClient.ID ||
+		oldClient.Security != newClient.Security ||
+		oldClient.Flow != newClient.Flow ||
+		oldClient.Auth != newClient.Auth ||
+		oldClient.Password != newClient.Password ||
+		oldClient.PublicKey != newClient.PublicKey ||
+		!slices.Equal(oldClient.AllowedIPs, newClient.AllowedIPs) ||
+		oldClient.PreSharedKey != newClient.PreSharedKey ||
+		oldClient.KeepAliveSeconds() != newClient.KeepAliveSeconds() ||
+		clientReverseTag(oldClient.Reverse) != clientReverseTag(newClient.Reverse) ||
+		!wireguardDevicesEqual(oldClient.WireguardDevices, newClient.WireguardDevices)
+}
+
+func clientEditRevokesAccess(oldClient, newClient *model.Client) bool {
+	return oldClient.Enable && (!newClient.Enable || clientRuntimeConfigChanged(oldClient, newClient))
+}
+
+func isClientTrafficDisabled(db *gorm.DB, email string) (bool, error) {
+	if email == "" {
+		return false, nil
+	}
+	var enables []bool
+	if err := db.Model(xray.ClientTraffic{}).Where("email = ?", email).Limit(1).Pluck("enable", &enables).Error; err != nil {
+		return false, err
+	}
+	return len(enables) > 0 && !enables[0], nil
+}
+
+func localBatchAddUsers(rt runtime.Runtime, ib *model.Inbound, ops []runtime.UserAddOp) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	needRestart := false
+	if batchRt, ok := rt.(runtime.UserBatchRuntime); ok {
+		for _, err1 := range batchRt.AddUsers(context.Background(), ib, ops) {
+			if err1 != nil {
+				logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+				needRestart = true
+			}
+		}
+		return needRestart
+	}
+	for _, op := range ops {
+		if err1 := rt.AddUser(context.Background(), ib, op.User); err1 != nil {
+			logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+			needRestart = true
+		}
+	}
+	return needRestart
+}
+
+func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []string) (removedAny bool, needRestart bool) {
+	if len(emails) == 0 {
+		return false, false
+	}
+	if batchRt, ok := rt.(runtime.UserBatchRuntime); ok && len(emails) > 1 {
+		for i, err1 := range batchRt.RemoveUsers(context.Background(), ib, emails) {
+			if err1 == nil {
+				removedAny = true
+			} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", emails[i])) {
+				logger.Debug("Error in removing client on", rt.Name(), ":", err1)
+				needRestart = true
+			}
+		}
+		if needRestart {
+			noteLocalXrayRevocation(ib)
+		}
+		return removedAny, needRestart
+	}
+	for _, email := range emails {
+		err1 := rt.RemoveUser(context.Background(), ib, email)
+		if err1 == nil {
+			removedAny = true
+		} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", email)) {
+			logger.Debug("Error in removing client on", rt.Name(), ":", err1)
+			needRestart = true
+		}
+	}
+	if needRestart {
+		noteLocalXrayRevocation(ib)
+	}
+	return removedAny, needRestart
 }
 
 func validateAmneziaWGClientWrite(inbound *model.Inbound, clients []model.Client, previousEmail string) error {
@@ -155,11 +272,6 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	}
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
-		return false, err
-	}
-
 	// Match by email — the client's stable identity (see Delete). Removes every
 	// entry carrying a wanted email, independent of credential drift.
 	wanted := make(map[string]struct{}, len(recs))
@@ -169,48 +281,65 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		}
 	}
 
-	interfaceClients, ok := settings["clients"].([]any)
-	if !ok {
-		return false, common.NewError("invalid clients format in inbound settings")
-	}
-
 	type removedClient struct {
 		email      string
 		needApiDel bool
 	}
-	removed := make([]removedClient, 0, len(wanted))
-	newClients := make([]any, 0, len(interfaceClients))
-	for _, client := range interfaceClients {
-		c, ok := client.(map[string]any)
-		if !ok {
-			newClients = append(newClients, client)
-			continue
-		}
-		email, _ := c["email"].(string)
-		if _, hit := wanted[email]; hit && email != "" {
-			enable, _ := c["enable"].(bool)
-			removed = append(removed, removedClient{email: email, needApiDel: enable})
-			continue
-		}
-		newClients = append(newClients, client)
-	}
-
-	if len(removed) == 0 {
-		return false, nil
-	}
-
 	db := database.GetDB()
-	newClients = compactOrphans(db, newClients)
-	if newClients == nil {
-		newClients = []any{}
+	var removed []removedClient
+	var newSettingsStr string
+	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, wanted); ok {
+		if len(fastRemoved) == 0 {
+			return false, nil
+		}
+		removed = make([]removedClient, len(fastRemoved))
+		for i, r := range fastRemoved {
+			removed[i] = removedClient{email: r.email, needApiDel: r.enable}
+		}
+		newSettingsStr = fastRaw
+	} else {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
+			return false, err
+		}
+		interfaceClients, ok := settings["clients"].([]any)
+		if !ok {
+			return false, common.NewError("invalid clients format in inbound settings")
+		}
+		removed = make([]removedClient, 0, len(wanted))
+		newClients := make([]any, 0, len(interfaceClients))
+		for _, client := range interfaceClients {
+			c, ok := client.(map[string]any)
+			if !ok {
+				newClients = append(newClients, client)
+				continue
+			}
+			email, _ := c["email"].(string)
+			if _, hit := wanted[email]; hit && email != "" {
+				enable, _ := c["enable"].(bool)
+				removed = append(removed, removedClient{email: email, needApiDel: enable})
+				continue
+			}
+			newClients = append(newClients, client)
+		}
+		if len(removed) == 0 {
+			return false, nil
+		}
+		newClients = compactOrphans(db, newClients)
+		if newClients == nil {
+			newClients = []any{}
+		}
+		settings["clients"] = newClients
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			return false, err
+		}
+		newSettingsStr = string(encoded)
 	}
-	settings["clients"] = newClients
-	newSettings, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return false, err
-	}
+
 	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
+	oldInbound.Settings = newSettingsStr
+	newSettings := []byte(newSettingsStr)
 
 	var sharedSet map[string]bool
 	if !keepTraffic {
@@ -315,19 +444,22 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		return needRestart, nil
 	}
 
+	removeEmails := make([]string, 0, len(targets))
 	for _, t := range targets {
-		if t.email == "" || !t.needApiDel || !t.notDepleted {
-			continue
+		if t.email != "" && t.needApiDel && t.notDepleted {
+			removeEmails = append(removeEmails, t.email)
 		}
+	}
+	if len(removeEmails) > 0 {
 		rt, rterr := inboundSvc.runtimeFor(oldInbound)
 		if rterr != nil {
+			noteLocalXrayRevocation(oldInbound)
 			needRestart = true
-		} else if err := rt.RemoveUser(context.Background(), oldInbound, t.email); err != nil {
-			if !strings.Contains(err.Error(), fmt.Sprintf("User %s not found.", t.email)) {
+		} else {
+			removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
+			if nr || (removedAny && endDroppedClientSessions(oldInbound)) {
 				needRestart = true
 			}
-		} else if endDroppedClientSessions(oldInbound) {
-			needRestart = true
 		}
 	}
 
@@ -402,11 +534,13 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
-	return s.addInboundClient(inboundSvc, data, false, nil)
+	return s.addInboundClient(inboundSvc, data, false, nil, nil)
 }
 
-func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate) (restartNeeded bool, saveErr error) {
-	defer InvalidateSubData()
+func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings) (restartNeeded bool, saveErr error) {
+	if bindings == nil {
+		defer InvalidateSubData()
+	}
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
 
@@ -455,12 +589,16 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			interfaceClients[i] = cm
 		}
 	}
-	existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
-	if err != nil {
-		return false, err
-	}
-	if existEmail != "" {
-		return false, common.NewError("Duplicate email:", existEmail)
+	// Explicit attachment binds each existing row in its write transaction.
+	// The add-by-email preflight cannot recognize that row's missing legacy SubID.
+	if bindings == nil {
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		if err != nil {
+			return false, err
+		}
+		if existEmail != "" {
+			return false, common.NewError("Duplicate email:", existEmail)
+		}
 	}
 
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
@@ -536,47 +674,8 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		}
 	}
 	for _, client := range clients {
-		if strings.TrimSpace(client.Email) == "" {
-			return false, common.NewError("client email is required")
-		}
-		switch oldInbound.Protocol {
-		case "trojan", "masque":
-			if client.Password == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "shadowsocks":
-			if client.Email == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "hysteria":
-			if client.Auth == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "wireguard", "amneziawg":
-			if client.PublicKey == "" {
-				return false, common.NewError("wireguard client requires a key")
-			}
-		case "mtproto":
-			if client.Secret == "" {
-				return false, common.NewError("mtproto client requires a secret")
-			}
-			if client.AdTag != "" && !model.ValidMtprotoAdTag(client.AdTag) {
-				return false, common.NewError("mtproto client ad tag must be 32 hex characters")
-			}
-		case "tuic":
-			if client.ID == "" {
-				return false, common.NewError("empty client ID")
-			}
-			if client.Password == "" {
-				return false, common.NewError("tuic client requires a password")
-			}
-			if client.Email == "" {
-				return false, common.NewError("empty client email")
-			}
-		default:
-			if client.ID == "" {
-				return false, common.NewError("empty client ID")
-			}
+		if err := validateClientRequiredCredentials(oldInbound.Protocol, client); err != nil {
+			return false, err
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
 			if hit := inboundSvc.checkForwardedPortsConflict(portCtx, client.ForwardedPortsSpec()); hit != "" {
@@ -624,7 +723,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
+	write := func(tx *gorm.DB) error {
 		// lockInbound is per-inbound, so the pre-tx cross-inbound checks race
 		// concurrent writers on other inbounds — re-run them in here (#6225).
 		if oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG {
@@ -683,8 +782,18 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			return err
 		}
 		return nil
-	}); txErr != nil {
+	}
+	var txErr error
+	if bindings == nil {
+		txErr = mutation.commit(oldInbound, nodeClientDelta, write)
+	} else {
+		txErr = bindings.commit(mutation, oldInbound, addedClients, write)
+	}
+	if txErr != nil {
 		return false, txErr
+	}
+	if bindings != nil {
+		defer InvalidateSubData()
 	}
 	mutation.lock.orphanOffset = nextOrphanOffset
 
@@ -700,25 +809,26 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		} else if oldInbound.Protocol == model.TUIC {
 			inboundSvc.applyLocalTuic(oldInbound.Id)
 		} else {
-			for _, client := range clients {
-				if len(client.Email) == 0 {
+			cipher := ""
+			if oldInbound.Protocol == model.Shadowsocks {
+				cipher, _ = oldSettings["method"].(string)
+			}
+			addOps := make([]runtime.UserAddOp, 0, len(clients))
+			for i := range clients {
+				if len(clients[i].Email) == 0 {
 					needRestart = true
 					continue
 				}
-				if !client.Enable {
+				if !clients[i].Enable {
 					continue
 				}
-				cipher := ""
-				if oldInbound.Protocol == "shadowsocks" {
-					cipher, _ = oldSettings["method"].(string)
-				}
-				err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&client, cipher))
-				if err1 == nil {
-					logger.Debug("Client added on", rt.Name(), ":", client.Email)
-				} else {
-					logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-					needRestart = true
-				}
+				addOps = append(addOps, runtime.UserAddOp{
+					User:    coreUserFromClient(&clients[i], cipher),
+					Replace: true,
+				})
+			}
+			if localBatchAddUsers(rt, oldInbound, addOps) {
+				needRestart = true
 			}
 		}
 	} else if push && len(clients) <= nodeBulkPushThreshold {
@@ -769,6 +879,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
+	return s.updateInboundClient(inboundSvc, data, oldEmail, false)
+}
+
+func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string, forceRuntimeSync bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
@@ -1068,6 +1182,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
+	wasTrafficDisabled := false
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
 	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
@@ -1096,6 +1211,13 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 			if hit := inboundSvc.checkForwardedPortsConflict(txPortCtx, clients[0].ForwardedPortsSpec()); hit != "" {
 				return common.NewError("amneziawg: forwardedPorts collides with", hit)
 			}
+		}
+		if !forceRuntimeSync && oldInbound.NodeID == nil && len(oldEmail) > 0 && oldClients[clientIndex].Enable && clients[0].Enable {
+			disabled, dErr := isClientTrafficDisabled(tx, oldEmail)
+			if dErr != nil {
+				return dErr
+			}
+			wasTrafficDisabled = disabled
 		}
 		if len(clients[0].Email) > 0 {
 			if len(oldEmail) > 0 {
@@ -1185,7 +1307,11 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	// serialized writer so a slow node call can't stall traffic accounting.
 	if len(oldEmail) > 0 {
 		if oldInbound.NodeID == nil {
+			revoking := clientEditRevokesAccess(&oldClients[clientIndex], &clients[0])
 			if !push {
+				if revoking {
+					noteLocalXrayRevocation(oldInbound)
+				}
 				needRestart = true
 			} else if oldInbound.Protocol == model.MTProto {
 				inboundSvc.applyLocalMtproto(oldInbound.Id)
@@ -1194,33 +1320,44 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 			} else if oldInbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(oldInbound.Id)
 			} else {
-				if oldClients[clientIndex].Enable {
-					err1 := rt.RemoveUser(context.Background(), oldInbound, oldEmail)
-					if err1 == nil {
-						logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
-						// The API removal is enough only while the client is re-added; a
-						// dropped one ends its session only through a restart.
-						if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
+				// Skip no-op RemoveUser + AddUser when no Xray-visible field changed and
+				// the client was already enabled in both settings and client_traffics.
+				skipRuntimeReload := oldClients[clientIndex].Enable && clients[0].Enable &&
+					oldClients[clientIndex].Reverse == nil && clients[0].Reverse == nil &&
+					!wasTrafficDisabled && !forceRuntimeSync &&
+					!clientRuntimeConfigChanged(&oldClients[clientIndex], &clients[0])
+				if !skipRuntimeReload {
+					if oldClients[clientIndex].Enable {
+						err1 := rt.RemoveUser(context.Background(), oldInbound, oldEmail)
+						if err1 == nil {
+							logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
+							// The API removal is enough only while the client is re-added; a
+							// dropped one ends its session only through a restart.
+							if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
+								needRestart = true
+							}
+						} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
+							logger.Debug("User is already deleted. Nothing to do more...")
+						} else {
+							logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
+							if revoking {
+								noteLocalXrayRevocation(oldInbound)
+							}
 							needRestart = true
 						}
-					} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
-						logger.Debug("User is already deleted. Nothing to do more...")
-					} else {
-						logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
-						needRestart = true
 					}
-				}
-				if clients[0].Enable {
-					cipher := ""
-					if oldInbound.Protocol == "shadowsocks" {
-						cipher, _ = oldSettings["method"].(string)
-					}
-					err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&clients[0], cipher))
-					if err1 == nil {
-						logger.Debug("Client edited on", rt.Name(), ":", clients[0].Email)
-					} else {
-						logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-						needRestart = true
+					if clients[0].Enable {
+						cipher := ""
+						if oldInbound.Protocol == "shadowsocks" {
+							cipher, _ = oldSettings["method"].(string)
+						}
+						err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&clients[0], cipher))
+						if err1 == nil {
+							logger.Debug("Client edited on", rt.Name(), ":", clients[0].Email)
+						} else {
+							logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+							needRestart = true
+						}
 					}
 				}
 			}
@@ -1264,62 +1401,78 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		return false, runtime.DeleteLegacyMembership
 	}
 
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
-		return false, err
-	}
-
-	interfaceClients, ok := settings["clients"].([]any)
-	if !ok {
-		return false, common.NewError("invalid clients format in inbound settings")
-	}
-
-	var newClients []any
+	db := database.GetDB()
 	needApiDel := false
-	found := false
-
-	for _, client := range interfaceClients {
-		c, ok := client.(map[string]any)
-		if !ok {
-			if boundLegacy {
-				newClients = append(newClients, client)
+	var newSettingsStr string
+	usedFast := false
+	if !boundLegacy {
+		if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
+			if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
+				return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 			}
-			continue
-		}
-		if cEmail, ok := c["email"].(string); ok && cEmail == email {
-			if boundLegacy {
-				// The inbound lock protects the raw credentials until the settings commit.
-				data, err := json.Marshal(c)
-				var legacy model.Client
-				if err != nil || json.Unmarshal(data, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
-					return false, runtime.DeleteLegacyMembership
+			for _, r := range fastRemoved {
+				if r.enable {
+					needApiDel = true
 				}
 			}
-			found = true
-			needApiDel, _ = c["enable"].(bool)
-		} else {
-			newClients = append(newClients, client)
+			newSettingsStr = fastRaw
+			usedFast = true
 		}
 	}
-
-	if !found && (!fullDelete || oldInbound.NodeID == nil) {
-		return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
-	}
-	db := database.GetDB()
-	if !boundLegacy {
-		newClients = compactOrphans(db, newClients)
-	}
-	if newClients == nil {
-		newClients = []any{}
-	}
-	settings["clients"] = newClients
-	newSettings, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return false, err
+	if !usedFast {
+		settings, err := parseRawSettingsDoc(oldInbound.Settings)
+		if err != nil {
+			return false, err
+		}
+		if settings.rawClients == nil {
+			return false, common.NewError("invalid clients format in inbound settings")
+		}
+		type storedClient struct {
+			raw   json.RawMessage
+			email string
+		}
+		var newClients []storedClient
+		found := false
+		for i, raw := range settings.rawClients {
+			if len(raw) == 0 || raw[0] != '{' {
+				newClients = append(newClients, storedClient{raw: raw})
+				continue
+			}
+			hdr := settings.clientHeaderAt(i)
+			if hdr.Email == email {
+				if boundLegacy {
+					// The inbound lock protects the raw credentials until the settings commit.
+					var legacy model.Client
+					if json.Unmarshal(raw, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
+						return false, runtime.DeleteLegacyMembership
+					}
+				}
+				found = true
+				needApiDel = needApiDel || hdr.Enable
+			} else {
+				newClients = append(newClients, storedClient{raw: raw, email: hdr.Email})
+			}
+		}
+		if !found && (!fullDelete || oldInbound.NodeID == nil) {
+			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+		}
+		if !boundLegacy {
+			newClients = compactOrphansByEmail(db, newClients, func(c storedClient) string { return c.email })
+		}
+		settings.rawClients = settings.rawClients[:0]
+		for _, c := range newClients {
+			settings.rawClients = append(settings.rawClients, c.raw)
+		}
+		encoded, err := settings.encodeCompact()
+		if err != nil {
+			return false, err
+		}
+		newSettingsStr = encoded
 	}
 
 	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
+	oldInbound.Settings = newSettingsStr
+	newSettings := []byte(newSettingsStr)
 
 	emailShared, err := inboundSvc.emailUsedByOtherInbounds(db, email, inboundId)
 	if err != nil {
@@ -1416,6 +1569,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				// Local inbound: a disabled client isn't in the running Xray, so only
 				// a live one (needApiDel) needs an API removal.
 				if !push {
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, email); err1 == nil {
 					logger.Debug("Client deleted on", rt.Name(), ":", email)
@@ -1424,6 +1578,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 					logger.Debug("User is already deleted. Nothing to do more...")
 				} else {
 					logger.Debug("Error in deleting client on", rt.Name(), ":", email)
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				}
 			}
@@ -1462,11 +1617,11 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 }
 
 func (s *ClientService) SetClientTelegramUserID(inboundSvc *InboundService, trafficId int, tgId int64) (bool, error) {
-	traffic, inbound, err := inboundSvc.GetClientInboundByTrafficID(trafficId)
+	traffic, inboundID, err := inboundSvc.getClientInboundIDByTrafficID(trafficId)
 	if err != nil {
 		return false, err
 	}
-	if inbound == nil {
+	if inboundID == 0 {
 		return false, common.NewError("Inbound Not Found For Traffic ID:", trafficId)
 	}
 
@@ -1572,20 +1727,20 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		inboundIds = []int{inbound.Id}
 	}
 
+	forceRuntimeSync := false
+	if disabled, tErr := isClientTrafficDisabled(database.GetDB(), clientEmail); tErr == nil && disabled {
+		forceRuntimeSync = true
+	}
+
 	needRestart := false
 	found := false
 	// Built before any inbound is written, as in Update: only the applies
 	// overlap, so one node's round-trip no longer waits on the previous one.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, gErr := inboundSvc.GetInbound(ibId)
+		settings, gErr := clientSettingsForEdit(inboundSvc, ibId, clientEmail)
 		if gErr != nil {
 			return needRestart, gErr
-		}
-
-		var settings map[string]any
-		if uErr := json.Unmarshal([]byte(inbound.Settings), &settings); uErr != nil {
-			return needRestart, uErr
 		}
 		clients, _ := settings["clients"].([]any)
 		// UpdateInboundClient expects a single-client payload, so keep only the
@@ -1612,10 +1767,9 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		if mErr != nil {
 			return needRestart, mErr
 		}
-		inbound.Settings = string(modifiedSettings)
-		data := inbound
+		data := &model.Inbound{Id: ibId, Settings: string(modifiedSettings)}
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			return s.UpdateInboundClient(inboundSvc, data, clientEmail)
+			return s.updateInboundClient(inboundSvc, data, clientEmail, forceRuntimeSync)
 		}})
 	}
 
@@ -1624,6 +1778,39 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 	}
 	nr, applyErr := fanoutInboundApplies(applies)
 	return needRestart || nr, applyErr
+}
+
+// storedClientEntry has the database single out one client's entry so the rest of the
+// client array never reaches the panel. Anything but exactly one readable entry is not ok.
+func storedClientEntry(db *gorm.DB, inboundID int, email string) (string, bool) {
+	query := fmt.Sprintf("SELECT %s AS entry %s WHERE inbounds.id = ? AND %s = ? LIMIT 2",
+		database.JSONValueText("client.value"), database.JSONClientsFromInbound(),
+		database.JSONFieldText("client.value", "email"))
+	var entries []string
+	if err := db.Raw(query, inboundID, email).Scan(&entries).Error; err != nil || len(entries) != 1 {
+		return "", false
+	}
+	return entries[0], true
+}
+
+// clientSettingsForEdit returns the settings a by-email setter patches: only the
+// client's own entry when the database can single it out, the whole blob otherwise.
+func clientSettingsForEdit(inboundSvc *InboundService, inboundID int, clientEmail string) (map[string]any, error) {
+	if stored, ok := storedClientEntry(database.GetDB(), inboundID, clientEmail); ok {
+		var entry map[string]any
+		if json.Unmarshal([]byte(stored), &entry) == nil {
+			return map[string]any{"clients": []any{entry}}, nil
+		}
+	}
+	inbound, err := inboundSvc.GetInbound(inboundID)
+	if err != nil {
+		return nil, err
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
+		return nil, err
+	}
+	return settings, nil
 }
 
 func (s *ClientService) ResetClientIpLimitByEmail(inboundSvc *InboundService, clientEmail string, count int) (bool, error) {

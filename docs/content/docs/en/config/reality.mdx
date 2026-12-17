@@ -10,8 +10,10 @@ certificate of its own** — it borrows the TLS handshake of the target site
 (`dest`). Combined with the **XTLS-Vision** flow, it is fast and resistant to
 deep-packet inspection.
 
-REALITY is used with **VLESS** (and Trojan). The recommended flow is
+REALITY is available for **VLESS**, **Trojan**, and **VMess**. For VLESS, the recommended flow is
 `xtls-rprx-vision`.
+
+VMess supports REALITY over TCP, XHTTP, and gRPC. VMess share links include the public key, short ID, SNI, and fingerprint. Importing them requires a client that reads those REALITY fields from VMess links.
 
 ## Key settings
 

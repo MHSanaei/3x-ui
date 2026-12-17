@@ -16,6 +16,12 @@ func (s *ClientService) UpdateByEmailJSON(inboundSvc *InboundService, email stri
 	if err := json.Unmarshal(body, &req); err != nil {
 		return false, err
 	}
+	keys := clientPayloadKeys(body)
+	return s.UpdateByEmailClient(inboundSvc, email, req.Client, req.LimitHwid, keys.names, inboundFilter...)
+}
+
+// UpdateByEmailClient applies a pre-decoded partial client update using explicit present keys.
+func (s *ClientService) UpdateByEmailClient(inboundSvc *InboundService, email string, updated model.Client, limitHwid int, presentKeys []string, inboundFilter ...int) (bool, error) {
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
@@ -23,9 +29,9 @@ func (s *ClientService) UpdateByEmailJSON(inboundSvc *InboundService, email stri
 	if err != nil {
 		return false, err
 	}
-	keys := clientPayloadKeys(body)
-	fillAbsentClientFields(rec, &req.Client, &req.LimitHwid, keys)
-	return s.update(inboundSvc, rec.Id, req.Client, req.LimitHwid, !keys.has("flow"), inboundFilter)
+	keys := payloadKeys{names: presentKeys}
+	fillAbsentClientFields(rec, &updated, &limitHwid, keys)
+	return s.update(inboundSvc, rec.Id, updated, limitHwid, !keys.has("flow"), inboundFilter)
 }
 
 // payloadKeys is a struct so tools/openapigen, which exports every named

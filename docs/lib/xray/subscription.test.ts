@@ -67,6 +67,28 @@ const vlessClient: SubClient = {
 };
 
 describe('buildShareLinks', () => {
+  it('includes VMess REALITY fields without adding them to TLS links', () => {
+    const client = {
+      ...vlessClient,
+      protocol: 'vmess',
+      network: 'grpc',
+      serviceName: 'vm-svc',
+    } as const;
+    const [reality, tls] = buildShareLinks([client, { ...client, security: 'tls' }]).map(parseLink);
+    expect(reality.params).toMatchObject({
+      tls: 'reality',
+      net: 'grpc',
+      path: 'vm-svc',
+      sni: 'www.microsoft.com',
+      fp: 'chrome',
+      pbk: 'PBK',
+      sid: 'ab',
+    });
+    expect(tls.params.tls).toBe('tls');
+    expect(tls.params).not.toHaveProperty('pbk');
+    expect(tls.params).not.toHaveProperty('sid');
+  });
+
   it('builds a vless link that round-trips through parseLink', () => {
     const [link] = buildShareLinks([vlessClient]);
     const parsed = parseLink(link);

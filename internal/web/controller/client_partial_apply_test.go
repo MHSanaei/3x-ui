@@ -3,18 +3,21 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // seedPartlyApplyingClient puts one client on two inbounds and corrupts the second
@@ -119,6 +122,59 @@ func TestDeleteHandlerFlagsRestartOnPartialApply(t *testing.T) {
 	assertPartialApply(t, w)
 	if !a.xrayService.IsNeedRestartAndSetFalse() {
 		t.Fatal("a partly-applied client delete left Xray unflagged for restart")
+	}
+}
+
+func TestBulkDeleteHandlerRestartsAfterFailedFinalization(t *testing.T) {
+	const email = "bulk-finalize-partial@example.com"
+	healthy, broken := seedPartlyApplyingClient(t, email, 43350)
+	db := database.GetDB()
+	var inbound model.Inbound
+	if err := db.First(&inbound, healthy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", broken).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("injected final bulk cleanup failure")
+	const hook = "test:controller_bulk_finalize"
+	callback := db.Callback().Delete()
+	if err := callback.After("gorm:delete").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_global_traffics" && tx.Error == nil {
+			tx.AddError(failure)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = callback.Remove(hook) })
+	a := &ClientController{}
+	a.xrayService.IsNeedRestartAndSetFalse()
+	router := gin.New()
+	router.POST(groupAPI+"/bulkDel", a.bulkDelete)
+	w := groupAPIRequest(router, http.MethodPost, "/bulkDel", `{"emails":["`+email+`"]}`)
+	var msg struct {
+		Success bool
+		Obj     service.BulkDeleteResult
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &msg); err != nil || msg.Success ||
+		msg.Obj.Deleted != 0 || msg.Obj.SkippedCount != 1 || len(msg.Obj.Skipped) != 1 ||
+		msg.Obj.Skipped[0].Email != email || msg.Obj.Skipped[0].Reason != failure.Error() {
+		t.Fatalf("partial bulk delete response %s: %v", w.Body, err)
+	}
+	if !a.xrayService.IsNeedRestartAndSetFalse() {
+		t.Fatal("committed local detach lost its restart when finalization failed")
+	}
+	record, err := (&service.ClientService{}).GetRecordByEmail(nil, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links, err := (&service.ClientService{}).GetInboundIdsForRecord(record.Id)
+	if err != nil || len(links) != 0 {
+		t.Fatalf("committed detach: links=%v, err=%v", links, err)
+	}
+	var traffic int64
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Count(&traffic).Error; err != nil || traffic != 1 {
+		t.Fatalf("rolled-back final cleanup: traffic rows=%d, err=%v", traffic, err)
 	}
 }
 

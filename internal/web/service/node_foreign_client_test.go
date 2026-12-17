@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +12,57 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func TestNodeClaimOwnershipAcrossSpellingBatches(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "claim-batches.db"))
+	seedNodeRow(t, db, &model.Node{Id: 1, Name: "owner", Enable: true})
+	master := seedMasterInbound(t, db, "master", 41000,
+		`{"email":"Иван@x","subId":"taken","enable":true},{"email":"Other@x","enable":true}`)
+	createNodeInbound(t, db, 1, "owned", 41001)
+	const count = 8200
+	records := make([]model.ClientRecord, count)
+	inputs := nodeClaimInputs{subIDByEmail: map[string]string{
+		"Other@x": "", "other@x": "", "Иван@x": "", "иван@x": "", "new@x": "taken",
+	}, refused: make(map[string]string)}
+	for index := range records {
+		email := fmt.Sprintf("own-%05d@x", index)
+		records[index] = model.ClientRecord{Email: email, SubID: fmt.Sprintf("stored-%d", index), Enable: true}
+		inputs.subIDByEmail[email] = "taken"
+	}
+	if err := db.CreateInBatches(records, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	owned := nodeInboundID(t, db, "owned")
+	links := make([]model.ClientInbound, count)
+	for index, record := range records {
+		links[index] = model.ClientInbound{InboundId: owned, ClientId: record.Id}
+	}
+	shared := records[count-1]
+	links = append(links, model.ClientInbound{InboundId: master.Id, ClientId: shared.Id})
+	if err := db.CreateInBatches(links, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	claims, err := loadNodeClientClaims(db, 1, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records[:count-1] {
+		if claims.storedSubID[record.Email] != record.SubID {
+			t.Fatalf("lost stored subscription for %s", record.Email)
+		}
+	}
+	if row := claims.shared[shared.Email]; row == nil || row.Id != shared.Id {
+		t.Fatal("shared identity lost")
+	}
+	for _, email := range []string{"Other@x", "other@x", "Иван@x", "иван@x", "new@x"} {
+		if claims.refused[email] == "" {
+			t.Fatalf("accepted foreign identity or subscription: %s", email)
+		}
+	}
+	if len(claims.refused) != 5 || len(claims.usageOnly) != 2 {
+		t.Fatalf("refused=%d usage-only=%d", len(claims.refused), len(claims.usageOnly))
+	}
+}
 
 func readClientUUID(t *testing.T, db *gorm.DB, email string) string {
 	t.Helper()
@@ -369,6 +421,55 @@ func TestNodeSharedClientInAgreementIsNotRewritten(t *testing.T) {
 
 	if stored := storedInboundSettings(t, db, "n1-in"); !strings.Contains(stored, `"updated_at":2`) {
 		t.Fatalf("a node in agreement with the master had its entry rewritten: %s", stored)
+	}
+}
+
+// A node copy that differs from a shared client only by a blank subscription id disagrees
+// with the master: the merge keeps the issued id, but the node's entry must get it back.
+func TestNodeSharedClientWithBlankSubIDIsRewritten(t *testing.T) {
+	for name, subID := range map[string]string{
+		"blank":      `"subId":"",`,
+		"omitted":    ``,
+		"whitespace": `"subId":"  ",`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			svc := &InboundService{}
+			seedNodeRow(t, db, &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true})
+
+			shared := `{"email":"shared@x","id":"11111111-1111-4111-8111-111111111111","subId":"shared-sub","comment":"vip","enable":true}`
+			seedMasterInbound(t, db, "master-in", 40001, shared)
+			nid := 1
+			nodeIb := &model.Inbound{
+				UserId: 1, Tag: "n1-in", Enable: true, Port: 41001, Protocol: model.VLESS, NodeID: &nid,
+				Settings: `{"clients":[` + shared + `]}`,
+			}
+			if err := db.Create(nodeIb).Error; err != nil {
+				t.Fatalf("create node inbound: %v", err)
+			}
+			clients, _ := svc.GetClients(nodeIb)
+			if err := (&ClientService{}).SyncInbound(db, nodeIb.Id, clients); err != nil {
+				t.Fatalf("attach node clients: %v", err)
+			}
+
+			reported := `{"clients":[{"email":"shared@x","id":"11111111-1111-4111-8111-111111111111",` +
+				subID + `"comment":"vip","enable":true}]}`
+			// The same snapshot twice: the second must not undo what the first restored.
+			for range 2 {
+				syncNodeWithSettings(t, svc, 1, "n1-in", reported, xray.ClientTraffic{Email: "shared@x", Enable: true})
+			}
+
+			if row := readClientRecord(t, db, "shared@x"); row.SubID != "shared-sub" {
+				t.Fatalf("the shared client lost its subId: %q", row.SubID)
+			}
+			wire, err := svc.GetClients(&model.Inbound{Settings: storedInboundSettings(t, db, "n1-in")})
+			if err != nil || len(wire) != 1 || wire[0].SubID != "shared-sub" {
+				t.Fatalf("the node entry kept a blank subId: %+v (err %v)", wire, err)
+			}
+			if !nodeHostsClient(t, db, "n1-in", "shared@x") || !nodeHostsClient(t, db, "master-in", "shared@x") {
+				t.Fatal("the shared client lost a membership")
+			}
+		})
 	}
 }
 

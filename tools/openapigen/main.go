@@ -85,6 +85,7 @@ func run(root, outDir string) error {
 				"Traffic",
 				"NodeOnlineObservation",
 			),
+			AliasAllow: setOf("OnlineAPISupport", "ProcessState"),
 		},
 		{
 			Path: resolveRel(root, "internal/xray/geodata"),
@@ -102,9 +103,18 @@ func run(root, outDir string) error {
 			StructAllow: setOf("NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
 		},
 		{
+			Path:        resolveRel(root, "internal/web/inboundsummary"),
+			StructAllow: setOf("InboundSummaryRow", "InboundSummaryCounts", "InboundSummaryFallback"),
+		},
+		{
+			Path:        resolveRel(root, "internal/web/inbounddetails"),
+			StructAllow: setOf("InboundBadgeClient", "InboundBadgePage"),
+		},
+		{
 			Path: resolveRel(root, "internal/web/service"),
 			StructAllow: setOf(
 				"InboundOption",
+				"InboundTagChangeCheck",
 				"InboundMovePreview",
 				"InboundMoveStatus",
 				"InboundInfoPage",
@@ -120,6 +130,7 @@ func run(root, outDir string) error {
 				"ClientRenewalPreview",
 				"ClientPageResponse",
 				"ClientEmailSuggestions",
+				"ClientSubLinkIdentity",
 				"AttachCandidate",
 				"AttachCandidatePage",
 				"GroupClientPage",
@@ -178,6 +189,10 @@ func run(root, outDir string) error {
 		{
 			Path:        resolveRel(root, "internal/web/controller"),
 			StructAllow: setOf("TgBotCapabilities", "AttachJobStatus", "DetachJobStatus"),
+		},
+		{
+			Path:        resolveRel(root, "internal/openvpn"),
+			StructAllow: setOf("OpenVPNFinding", "OpenVPNPreflightReport"),
 		},
 		{
 			Path:        resolveRel(root, "internal/amneziawg"),

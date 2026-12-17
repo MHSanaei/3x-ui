@@ -512,6 +512,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
                     return i > draggedIndex ? 'drop-after' : 'drop-before';
                   }}
                   pagination={false}
+                  scroll={{ x: 'max-content' }}
                   size="small"
                   bordered
                 />
@@ -540,6 +541,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
                 dataSource={fakeDnsList}
                 rowKey={(r) => r.key}
                 pagination={false}
+                scroll={{ x: 'max-content' }}
                 size="small"
                 bordered
               />

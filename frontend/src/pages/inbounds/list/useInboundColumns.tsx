@@ -1,16 +1,21 @@
 import { useMemo, useState, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
-import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
+import { Pagination, Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
+import { keys } from '@/api/queryKeys';
+import { InboundBadgePageSchema } from '@/generated/zod';
+import { SizeFormatter, IntlUtil, ColorUtils, HttpUtil } from '@/utils';
+import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
+import type { InboundSortState } from './sortState';
 import {
   SPEED_COLUMN_WIDTH,
   SPEED_TAG_CLASS_NAME,
@@ -26,44 +31,134 @@ import {
   mixedNetworkLabel,
   formatHostRemarksLabel,
 } from './helpers';
-import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
+import type {
+  ClientBadgeCategory,
+  ClientCountEntry,
+  DBInboundRecord,
+  InboundSpeedEntry,
+  RowAction,
+} from './types';
+
+function ClientBadgeEmails({ emails }: { emails: string[] }) {
+  return (
+    <div className="client-badge-emails">
+      {emails.map((email, index) => (
+        <div key={`${email}:${index}`}>{email}</div>
+      ))}
+    </div>
+  );
+}
+
+function ClientBadgeDetails({ id, category }: { id: number; category: ClientBadgeCategory }) {
+  const { t } = useTranslation();
+  const [{ page, revision }, setPage] = useState({ page: 1, revision: '' });
+  const details = useQuery({
+    queryKey: keys.inbounds.badge(id, category, page, revision),
+    queryFn: async ({ signal }) => {
+      const msg = await HttpUtil.get(
+        `/panel/api/inbounds/${id}/clients`,
+        { category, page, ...(revision && { revision }) },
+        { signal, silent: true },
+      );
+      if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch inbound badge');
+      return InboundBadgePageSchema.parse(msg.obj);
+    },
+    gcTime: 0,
+    refetchInterval: SUMMARY_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+  });
+  if (details.isPending) return <div role="status">{t('loading')}</div>;
+  if (details.isError) return <div role="alert">{t('somethingWentWrong')}</div>;
+  if (details.data.stale && page > 1) {
+    setPage({ page: 1, revision: '' });
+    return <div role="status">{t('loading')}</div>;
+  }
+  if (!details.data.available) return <div>{t('pages.nodes.statusValues.unknown')}</div>;
+  const currentRevision = details.data.revision;
+  return (
+    <>
+      <div className="client-badge-emails">
+        {details.data.items.map((item, index) => (
+          <div key={`${item.email}:${index}`} title={item.comment}>
+            {item.email}
+          </div>
+        ))}
+      </div>
+      {(page > 1 || details.data.hasMore) && (
+        <Pagination
+          size="small"
+          current={page}
+          total={details.data.total}
+          pageSize={details.data.pageSize}
+          showSizeChanger={false}
+          onChange={(next) => setPage({ page: next, revision: next === 1 ? '' : currentRevision })}
+        />
+      )}
+    </>
+  );
+}
 
 function ClientEmailBadge({
   emails,
   title,
   color,
   suffix,
+  count = emails.length,
+  id,
+  category,
+  paged,
 }: {
   emails: string[];
   title: string;
   color?: string;
   suffix?: string;
+  count?: number;
+  id: number;
+  category: ClientBadgeCategory;
+  paged: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next && paged) {
+      void queryClient.cancelQueries({ queryKey: keys.inbounds.badgeCategory(id, category) });
+    }
+  };
   const badge = (
     <Tag
       color={color}
       className="client-count-tag"
       style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+      role={paged && count ? 'button' : undefined}
+      tabIndex={paged && count ? 0 : undefined}
+      aria-expanded={paged && count ? open : undefined}
+      onKeyDown={(event) => {
+        if (!paged || !count || !['Enter', ' ', 'Escape'].includes(event.key)) return;
+        event.preventDefault();
+        changeOpen(event.key !== 'Escape' && !open);
+      }}
     >
-      {emails.length}
+      {count}
       {suffix && ` ${suffix}`}
     </Tag>
   );
-  if (!emails.length) return badge;
+  if (paged ? count === 0 : emails.length === 0) return badge;
   return (
     <Popover
       title={title}
-      onOpenChange={setOpen}
+      trigger={paged ? 'click' : 'hover'}
+      open={open}
+      onOpenChange={changeOpen}
+      fresh={paged}
       destroyOnHidden
       content={
-        open ? (
-          <div className="client-email-list">
-            {emails.map((email) => (
-              <div key={email}>{email}</div>
-            ))}
-          </div>
-        ) : null
+        open &&
+        (paged ? (
+          <ClientBadgeDetails key={`${id}:${category}`} id={id} category={category} />
+        ) : (
+          <ClientBadgeEmails emails={emails} />
+        ))
       }
     >
       {badge}
@@ -83,6 +178,7 @@ interface UseInboundColumnsParams {
   subEnable: boolean;
   expireDiff: number;
   trafficDiff: number;
+  sortState: InboundSortState | null;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
@@ -99,6 +195,7 @@ export function useInboundColumns({
   subEnable,
   expireDiff,
   trafficDiff,
+  sortState,
   onRowAction,
   onSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
@@ -343,6 +440,9 @@ export function useInboundColumns({
           if (!cc) return null;
           const onlineScope =
             cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
+          const disabled = cc.summary?.disabled ?? cc.deactive.length;
+          const depleted = cc.summary?.depleted ?? cc.depleted.length;
+          const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
             <>
               <Tag
@@ -351,20 +451,47 @@ export function useInboundColumns({
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
-              <ClientEmailBadge emails={cc.active} color="green" title={t('subscription.active')} />
-              {cc.deactive.length > 0 && (
-                <ClientEmailBadge emails={cc.deactive} title={t('disabled')} />
+              <ClientEmailBadge
+                id={record.id}
+                category="active"
+                paged={!!cc.summary}
+                count={cc.summary?.active}
+                emails={cc.active}
+                color="green"
+                title={t('subscription.active')}
+              />
+              {disabled > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="disabled"
+                  paged={!!cc.summary}
+                  count={disabled}
+                  emails={cc.deactive}
+                  title={t('disabled')}
+                />
               )}
-              {cc.depleted.length > 0 && (
-                <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
+              {depleted > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="depleted"
+                  paged={!!cc.summary}
+                  count={depleted}
+                  emails={cc.depleted}
+                  color="red"
+                  title={t('depleted')}
+                />
               )}
-              {cc.onlineAttribution && cc.online.length === 0 && (
+              {cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
                   {t('online')}: {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
-              {cc.online.length > 0 && (
+              {online > 0 && (
                 <ClientEmailBadge
+                  id={record.id}
+                  category="online"
+                  paged={!!cc.summary}
+                  count={online}
                   emails={cc.online}
                   color="blue"
                   title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}
@@ -453,7 +580,16 @@ export function useInboundColumns({
       },
     );
 
-    return cols;
+    // Controlled sortOrder lets the page restore a saved sort. A saved key whose
+    // column is not shown (e.g. node with no nodes) simply matches nothing.
+    return cols.map((col) =>
+      col.sorter
+        ? {
+            ...col,
+            sortOrder: sortState && sortState.columnKey === col.key ? sortState.order : null,
+          }
+        : col,
+    );
   }, [
     t,
     hasAnyRemark,
@@ -468,6 +604,7 @@ export function useInboundColumns({
     expireDiff,
     trafficDiff,
     datepicker,
+    sortState,
     onRowAction,
     onSwitchEnable,
   ]);

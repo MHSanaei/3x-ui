@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"errors"
+	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -112,12 +114,25 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 func (m *Manager) Local() Runtime { return m.local }
 
 func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
+	return m.remoteFor(node, nil)
+}
+
+// RemoteForVerified checks local binding state before installing a remote.
+// The verifier must not call Manager.
+func (m *Manager) RemoteForVerified(node *model.Node, verify func() error) (*Remote, error) {
+	return m.remoteFor(node, verify)
+}
+
+func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, error) {
 	if node == nil {
 		return nil, errors.New("node is nil")
 	}
+	matches := func(rt *Remote) bool {
+		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			m.mu.RUnlock()
 			return rt, nil
 		}
@@ -129,14 +144,17 @@ func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			return rt, nil
 		}
-		rt.invalidateSnapshotIdentity()
-	} else {
-		rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
-		m.remotes[node.Id] = rt
-		return rt, nil
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return nil, err
+		}
+	}
+	if previous := m.remotes[node.Id]; previous != nil {
+		previous.invalidateSnapshotIdentity()
 	}
 	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
 	m.remotes[node.Id] = rt
@@ -169,6 +187,22 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.TlsVerifyMode == b.TlsVerifyMode &&
 		a.PinnedCertSha256 == b.PinnedCertSha256 &&
 		a.OutboundTag == b.OutboundTag
+}
+
+// SameNodeEnrollment compares the configured peer binding across heartbeat observations.
+// SameNodeBinding reports whether b still represents the same node row and remote target.
+func SameNodeBinding(a, b *model.Node) bool {
+	if a == nil || b == nil || a.Enable != b.Enable || a.CreatedAt != b.CreatedAt {
+		return false
+	}
+	sampled := *a
+	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the binding.
+	return sameRemoteIdentity(&sampled, b)
+}
+
+// SameNodeEnrollment reports whether b is still the same enabled node enrollment.
+func SameNodeEnrollment(a, b *model.Node) bool {
+	return b != nil && b.Enable && SameNodeBinding(a, b)
 }
 
 // SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
@@ -232,5 +266,68 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
-	r.snapshotBudgetSteps.Store(0)
+	r.supportsProtobuf = false
+	clear(r.inboundRetries)
+	r.nextInboundReconcileID = 0
+	r.forgetSnapshotBudget()
+}
+
+// NodeSupportsProtobuf reports whether the cached Remote for node has
+// negotiated Protobuf support for the current node identity.
+func (m *Manager) NodeSupportsProtobuf(node *model.Node) bool {
+	if m == nil || node == nil {
+		return false
+	}
+	m.mu.RLock()
+	rt := m.remotes[node.Id]
+	m.mu.RUnlock()
+	if rt == nil || !sameRemoteIdentity(rt.node, node) {
+		return false
+	}
+	return rt.nodeSupportsProtobuf()
+}
+
+// RecordNodeCaps updates capability state on an existing matching Remote so
+// heartbeats and Remote RPCs share negotiated format without caching drafts.
+func (m *Manager) RecordNodeCaps(node *model.Node, h http.Header) {
+	if m == nil || node == nil || node.Id <= 0 {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rt := m.remotes[node.Id]
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
+		return
+	}
+	rt.recordCaps(h)
+}
+
+// ClearNodeProtobufSupport drops Protobuf preference on an existing matching Remote.
+func (m *Manager) ClearNodeProtobufSupport(node *model.Node) {
+	if m == nil || node == nil || node.Id <= 0 {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rt := m.remotes[node.Id]
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
+		return
+	}
+	rt.clearProtobufSupport()
+}
+
+// NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.
+func (m *Manager) NodeOnlineTagAliases(node *model.Node) map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	remote := m.remotes[node.Id]
+	if remote == nil {
+		return nil
+	}
+	remote.mu.RLock()
+	defer remote.mu.RUnlock()
+	if !sameRemoteIdentity(remote.node, node) {
+		return nil
+	}
+	return maps.Clone(remote.adoptedAliases)
 }

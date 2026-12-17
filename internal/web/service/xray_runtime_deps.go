@@ -16,10 +16,27 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.PutInbound(inbound)
 			}
 		},
-		InboundRemoved: func(tag string) {
-			if process := currentXrayProcess(); process != nil {
-				process.DropInbound(tag)
-			}
+		InboundMayHaveBeenAdded: func(inbound *xray.InboundConfig) {
+			currentXrayProcess().RecordServedInbound(inbound)
 		},
+		UserMutationProcess: XrayCredentialEndpoint,
 	}
+}
+
+// XrayCredentialEndpoint resolves the process that may receive a mutation on
+// port. A recovery child is observable from launch, before it is published.
+func XrayCredentialEndpoint(port int) *xray.Process {
+	if port <= 0 {
+		return nil
+	}
+	xrayState.mu.RLock()
+	process, launching := xrayState.process, xrayState.launching
+	xrayState.mu.RUnlock()
+	if launching != nil && launching.GetAPIPort() == port {
+		return launching
+	}
+	if process != nil && process.GetAPIPort() == port {
+		return process
+	}
+	return nil
 }

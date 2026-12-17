@@ -407,6 +407,7 @@ func applyClientGroup(tx *gorm.DB, emails []string, group string) (int, error) {
 			if err := tx.Model(&ib).UpdateColumn("settings", settings).Error; err != nil {
 				return 0, err
 			}
+			serializedTxOf(tx).markSettingsDirty(ib.Id)
 			if ib.NodeID != nil {
 				dirtyNodes[*ib.NodeID] = struct{}{}
 			}
@@ -591,6 +592,7 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 				if err := tx.Save(&ib).Error; err != nil {
 					return err
 				}
+				serializedTxOf(tx).markSettingsDirty(ib.Id)
 			}
 		}
 		return nil

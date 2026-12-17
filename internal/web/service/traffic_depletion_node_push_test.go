@@ -3,11 +3,15 @@ package service
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -108,27 +112,7 @@ func TestTrafficDisableSkipsOfflineNodePushButMarksDirty(t *testing.T) {
 	}
 }
 
-type hangingRestartRuntime struct {
-	fakeNodeRuntime
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (h *hangingRestartRuntime) RestartXray(ctx context.Context) error {
-	select {
-	case h.entered <- struct{}{}:
-	default:
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-h.release:
-		return nil
-	}
-}
-
-// The opt-in restart is best-effort and never replayed, so a hanging node must
-// not hold the traffic poll that disabled its client.
+// A receiver that delays cutoff acknowledgement must leave traffic polling free.
 func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 	setupConflictDB(t)
 	setRestartOnClientDisable(t, false)
@@ -136,9 +120,40 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodeID, _ := setupNodeRuntime(t)
-	hanging := &hangingRestartRuntime{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	runtime.GetManager().SetRuntimeOverride(nodeID, hanging)
-	t.Cleanup(func() { close(hanging.release) })
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapDepletionCutoff)
+		switch r.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			fmt.Fprint(w, `{"success":true,"obj":[]}`)
+		case "/panel/api/server/dropDepletedSessions":
+			entered <- struct{}{}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+				fmt.Fprint(w, `{"success":true}`)
+			}
+		default:
+			t.Errorf("unexpected depletion request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(receiver.Close)
+	t.Cleanup(func() {
+		close(release)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+		}
+	})
+	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).
+		Updates(map[string]any{
+			"scheme": "http", "port": receiver.Listener.Addr().(*net.TCPAddr).Port,
+			"allow_private_address": true, "guid": "cutoff-receiver",
+		}).Error; err != nil {
+		t.Fatal(err)
+	}
 	seedDepletedNodeClient(t, nodeID, 46314)
 
 	returned := make(chan error, 1)
@@ -147,9 +162,9 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 		returned <- err
 	}()
 	select {
-	case <-hanging.entered:
+	case <-entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("node Xray was never restarted after its client was disabled")
+		t.Fatal("node never received a cutoff after its client was disabled")
 	}
 	select {
 	case err := <-returned:
