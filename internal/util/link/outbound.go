@@ -238,7 +238,7 @@ func parseVmess(link string) (*ParseResult, error) {
 
 	identity := vmessIdentity(j)
 
-	network := getString(j, "net", "tcp")
+	network := firstNonEmpty(getString(j, "net", ""), "tcp")
 	security := "none"
 	if tls, _ := j["tls"].(string); tls == "tls" || tls == "reality" {
 		security = tls
@@ -541,8 +541,8 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 		hostPort = strings.TrimRight(core[at+1:], "/")
 		userInfo, err := base64DecodeFlexible(userB64)
 		if err != nil {
-			// SIP022 (2022-blake3-*) userinfo is percent-encoded, not base64.
-			if dec, uerr := url.QueryUnescape(userB64); uerr == nil {
+			// SIP022 (2022-blake3-*) userinfo is percent-encoded, not base64; a "+" in it is a plus.
+			if dec, uerr := url.PathUnescape(userB64); uerr == nil {
 				userInfo = dec
 			} else {
 				userInfo = userB64 // not b64, rare
@@ -1112,8 +1112,9 @@ func applySecurity(stream map[string]any, p url.Values) {
 
 func applyFinalMask(stream map[string]any, p url.Values) {
 	if fm := p.Get("fm"); fm != "" {
-		var parsed any
-		if json.Unmarshal([]byte(fm), &parsed) == nil {
+		// Anything but an object would make the core refuse its whole config.
+		var parsed map[string]any
+		if json.Unmarshal([]byte(fm), &parsed) == nil && parsed != nil {
 			sanitizeFinalMaskQuicParams(parsed)
 			maskcompat.UpgradeLegacyXdns(parsed)
 			maskcompat.UpgradeLegacyUDPHop(parsed)
