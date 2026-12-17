@@ -316,10 +316,11 @@ func daysLeftLabel(expiryMs int64) string {
 	} else {
 		secs = -exp // delayed-start: value is the duration itself
 	}
-	days := secs / 86400
-	if days < 0 {
+	if secs <= 0 {
 		return "0"
 	}
+	// Round up like the subscription page (subPageModel.ts), so 29d23h reads as 30.
+	days := (secs + 86399) / 86400
 	return strconv.FormatInt(days, 10)
 }
 
