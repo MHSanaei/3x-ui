@@ -1274,7 +1274,11 @@ describe('OutboundFormModal JSON tab tag handling', () => {
     });
   }
 
-  function openModal(outbound: Record<string, unknown> | null = null, onConfirm = vi.fn()) {
+  function openModal(
+    outbound: Record<string, unknown> | null = null,
+    onConfirm = vi.fn(),
+    extraProps: { openvpnEnabled?: boolean } = {},
+  ) {
     const utils = renderWithProviders(
       <OutboundFormModal
         open
@@ -1282,6 +1286,7 @@ describe('OutboundFormModal JSON tab tag handling', () => {
         existingTags={[]}
         onClose={() => {}}
         onConfirm={onConfirm}
+        {...extraProps}
       />,
     );
     return { ...utils, onConfirm };
@@ -1426,5 +1431,64 @@ describe('OutboundFormModal JSON tab tag handling', () => {
 
     await clickSubmit();
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite an existing Basics tag when a JSON submit fails reserved-tag validation', async () => {
+    const { onConfirm } = openModal();
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify({ tag: '_bl_bad', ...WIREGUARD_WITHOUT_TAG }, null, 2));
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    await replaceJsonEditor(JSON.stringify(WIREGUARD_WITHOUT_TAG, null, 2));
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'proton-jp',
+      ...WIREGUARD_WITHOUT_TAG,
+    });
+  });
+
+  it('preserves existing OpenVPN form state when cancelling protocol replacement from JSON', async () => {
+    const openvpnOutbound = {
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: 'u', password: 'p' },
+    };
+    const { onConfirm } = openModal(openvpnOutbound, vi.fn(), { openvpnEnabled: true });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(
+      JSON.stringify({ tag: 'temp-tag', protocol: 'freedom', settings: {} }, null, 2),
+    );
+    await clickSubmit();
+
+    const titles = await screen.findAllByText('Replace this OpenVPN profile and its credentials?');
+    expect(titles.length).toBeGreaterThan(0);
+    const cancelBtn = document.querySelector('.ant-modal-confirm-btns .ant-btn-default');
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(cancelBtn!);
+    });
+    await flushMicrotasks();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Reparsing an omitted-"tag" OpenVPN JSON proves the earlier tag ('vpn') was never overwritten.
+    await replaceJsonEditor(
+      JSON.stringify({ protocol: 'openvpn', settings: openvpnOutbound.settings }, null, 2),
+    );
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: expect.objectContaining(openvpnOutbound.settings),
+    });
   });
 });

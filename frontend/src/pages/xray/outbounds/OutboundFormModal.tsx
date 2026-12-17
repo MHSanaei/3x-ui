@@ -327,7 +327,7 @@ export default function OutboundFormModal({
     return JSON.stringify(display, null, 2);
   }
 
-  function parseJsonEditorIntoForm(): OutboundFormValues | null {
+  function parseJsonEditorValues(): OutboundFormValues | null {
     const result = parseJsonObject(jsonText, 'JSON');
     if (!result.ok) {
       messageApi.error(result.error);
@@ -337,16 +337,21 @@ export default function OutboundFormModal({
     // Keep the form's current tag when pasted JSON omits the "tag" key (mirrors importLink).
     const currentTag = methods.getValues('tag') ?? '';
     if (!Object.hasOwn(obj, 'tag') && currentTag.trim()) obj.tag = currentTag;
-    const next = rawOutboundToFormValues(obj);
+    return rawOutboundToFormValues(obj);
+  }
+
+  function commitJsonToForm(next: OutboundFormValues) {
     methods.reset(next);
     setFormSession((n) => n + 1);
     setJsonDirty(false);
-    return next;
   }
 
   function applyJsonToForm(): boolean {
     if (!jsonDirty || !jsonText.trim()) return true;
-    return parseJsonEditorIntoForm() !== null;
+    const next = parseJsonEditorValues();
+    if (!next) return false;
+    commitJsonToForm(next);
+    return true;
   }
 
   function switchTab(key: string) {
@@ -376,7 +381,7 @@ export default function OutboundFormModal({
     let values: OutboundFormValues;
     if (activeKey === '2') {
       if (!jsonText.trim()) return;
-      const parsedValues = parseJsonEditorIntoForm();
+      const parsedValues = parseJsonEditorValues();
       if (!parsedValues) return;
       values = parsedValues;
     } else {
@@ -424,7 +429,10 @@ export default function OutboundFormModal({
     const tagValue = (values.tag ?? '').trim();
     if (!tagValue) {
       messageApi.error(t('pages.xray.outboundForm.tagRequired'));
-      if (activeKey === '2') switchTab('1');
+      if (activeKey === '2') {
+        commitJsonToForm(values);
+        switchTab('1');
+      }
       methods.setError('tag', {
         type: 'manual',
         message: 'pages.xray.outboundForm.tagRequired',
