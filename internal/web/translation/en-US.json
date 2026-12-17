@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Hello",
       "title": "Welcome",
       "loginAgain": "Your session has expired, please log in again",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Export All URLs",
       "clone": "Clone",
       "resetAllTraffic": "Reset Traffic for All Inbounds",
+      "resetSortOrder": "Reset sort to panel default",
       "resetAllTrafficTitle": "Reset Traffic for All Inbounds",
       "resetAllTrafficContent": "Are you sure you want to reset the traffic of all inbounds?",
       "email": "Email",
@@ -755,6 +755,8 @@
         "scanRescan": "Rescan",
         "spiderX": "SpiderX",
         "spiderXHint": "Per-client seed — the panel derives a unique spx path for each client from it; regenerate to rotate everyone's paths",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requires the Shadowsocks network to be TCP only. Native UDP is not protected by REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY is distributed through the Xray JSON subscription only. ss://, QR, Clash/Mihomo and other URI exports omit this inbound instead of downgrading it.",
         "getNewCert": "Get New Cert",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -851,6 +853,18 @@
         "peerNumberConfig": "Peer {n} config"
       },
       "sniffingDestOverride": "Destination override",
+      "changeIdLabel": "Inbound ID (tag)",
+      "changeIdDesc": "Advisory only: checks local panel template references for the current ID only (remote node tags are not checked). Saving uses the normal inbound editor and does not block on this preview.",
+      "changeIdRenameWarning": "Changing an inbound ID is not atomic: active traffic may be interrupted, inbound traffic accounting may be affected, an occupied ID may be replaced with an auto-generated ID on save, and routing/loopback reference rewrites may fail. Remote node tags are not checked; avoid renaming during active traffic.",
+      "changeIdValid": "The new ID looks available on this panel.",
+      "changeIdUnchanged": "The ID is unchanged.",
+      "changeIdAuto": "Leave empty to generate an ID automatically when saved.",
+      "changeIdInvalid": "The new ID may not be usable: {reason}.",
+      "changeIdRoutingRefs": "{count} local routing rule(s) currently reference this ID.",
+      "changeIdLoopbackRefs": "{count} local loopback outbound(s) currently reference this ID.",
+      "changeIdReasonTooLong": "it exceeds {max} UTF-8 bytes",
+      "changeIdReasonInUse": "it is already used by another inbound or the Xray template",
+      "changeIdCheckFailed": "Could not check the new ID: {reason}",
       "realityWatch": {
         "title": "Keep REALITY working",
         "savedWithInbound": "They are saved together with the inbound.",
@@ -1320,7 +1334,8 @@
         "allowInsecure": "Skip TLS certificate verification (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Single VLESS route value (0-65535) baked into the UUID, e.g. 443. Leave blank for none.",
         "mihomoX25519": "Mihomo only: use a plain X25519 REALITY hello without ML-KEM (support-x25519mlkem768: false). For servers on Xray-core older than 26.9.8, which do not require ML-KEM.",
-        "remark": "A plain label for this host. Insert {{HOST}} in the Remark Template to include it in configuration names."
+        "remark": "A plain label for this host. Insert {{HOST}} in the Remark Template to include it in configuration names.",
+        "pinFetchUnavailable": "Automatic fetch requires a single unambiguous TCP/TLS target and observes the presented leaf certificate without verifying identity across all client/CDN paths. Manual entry remains enabled."
       },
       "remarkVars": {
         "title": "Template Variables",
@@ -1372,7 +1387,9 @@
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
       },
-      "dragToReorder": "Drag to reorder {name}"
+      "dragToReorder": "Drag to reorder {name}",
+      "dialerProxyPlaceholder": "Enter client-side outbound tag",
+      "dialerProxyHint": "Enter the exact outbound tag in the final client configuration. The panel does not create or validate this outbound. Leave empty to unset. Unsupported subscription formats or protocols may not carry this option."
     },
     "nodes": {
       "configSyncPending": "Config sync pending",
@@ -2038,6 +2055,7 @@
       "subHappPerAppListDesc": "Comma-separated package names of Android applications to include or exclude (e.g. org.telegram.messenger).",
       "subHappPresetIran": "Iran Bypass",
       "subHappPresetChina": "China Direct (Bypass-CN)",
+      "subHappPresetRussia": "Russia Bypass",
       "subHappIncludeAdblock": "Include AdBlock",
       "subHappApplyPreset": "Apply preset",
       "subHappPresetGlobal": "Full Proxy",
@@ -2227,6 +2245,43 @@
       "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "Profile compatibility",
+        "generic": "Generic",
+        "express": "ExpressVPN Manual Configuration",
+        "boundary": "Select ExpressVPN only for a trusted manual UDP export. Scripts, external files, weaker verification, and compression are blocked.",
+        "check": "Check profile",
+        "valid": "Profile validated",
+        "invalid": "Profile validation failed",
+        "inspected": "Readable directives inspected.",
+        "incomplete": "Directive inspection could not finish.",
+        "truncated": "The report shows at most 256 directives.",
+        "requestFailed": "The profile check could not be completed.",
+        "line": "Line {count}",
+        "review": "Review this directive or the required inline material in your provider’s export.",
+        "ignored": "Ignored hint. The tunnel does not apply this option.",
+        "credentials": "Enter the profile’s separate OpenVPN username and password.",
+        "chooseMode": "Select a supported compatibility mode.",
+        "useExpress": "For a trusted manual ExpressVPN UDP export, select ExpressVPN Manual Configuration and check again.",
+        "replace": "Replace this OpenVPN profile and its credentials?",
+        "rejected": "Rejected",
+        "policyDisabled": "Blocked by policy"
+      },
+      "openvpnInput": "Profile input",
+      "openvpnPaste": "Paste profile",
+      "openvpnUpload": "Import .ovpn file",
+      "openvpnChooseFile": "Choose or drop an .ovpn file",
+      "openvpnProfile": "OpenVPN profile",
+      "openvpnInvalidProfile": "Invalid profile. Use a nonempty UTF-8 .ovpn file up to 128 KiB.",
+      "openvpnInvalidCredentials": "Enter both valid credentials or clear both fields.",
+      "openvpnDisabled": "Disabled",
+      "openvpnNotApplied": "Not applied",
+      "openvpnConnecting": "Connecting",
+      "openvpnConnected": "Connected",
+      "openvpnReconnecting": "Reconnecting",
+      "openvpnError": "Tunnel error",
+      "openvpnReconnect": "Reconnect OpenVPN",
       "save": "Save",
       "restartSuccess": "Xray has been successfully relaunched.",
       "stopSuccess": "Xray has been successfully stopped.",
@@ -2412,6 +2467,7 @@
         "serverNamePlaceholder": "server name",
         "verifyPeerName": "Verify peer name",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "Each pin must be a 64-character hex SHA-256 (colons allowed), separated by commas.",
         "useSystemCA": "Use system CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2434,6 +2490,9 @@
         "targetStrategy": "Target Strategy",
         "modeRealDelay": "Real delay",
         "testModeTooltip": "TCP: fast dial-only probe. HTTP: full request through xray. Real delay: total time including connection setup.",
+        "bulkDelete": "Delete selected",
+        "bulkDeleteTitle": "Delete {count} outbounds?",
+        "bulkDeleteStale": "The outbound list changed. Review the selection and confirm again.",
         "testAll": "Test all",
         "httpStatus": "HTTP status",
         "breakdownConnect": "Proxy connect",
@@ -2503,7 +2562,15 @@
         "outboundUpdated": "PIA outbound updated",
         "addedServers": "Added servers",
         "alreadyAdded": "This server is already in the outbound list. Use {reset} to renew its key.",
-        "provisionFailed": "Could not build the PIA outbound. Try again."
+        "provisionFailed": "Could not build the PIA outbound. Try again.",
+        "renewalNotice": "PIA management tokens expire after 24 hours. Sign-in stores only the token by default; enable automatic renewal below (requires NODE_TOKEN_ENCRYPTION) to store your encrypted password, which you can erase anytime without signing out.",
+        "enableAutoRenew": "Remember password (encrypted) for automatic token renewal",
+        "automaticRenewal": "Automatic renewal",
+        "renewalEnabled": "Enabled (encrypted credentials)",
+        "renewalDisabled": "Disabled (sign in again with automatic renewal checked to enable)",
+        "renewalUnavailable": "Unavailable (enable NODE_TOKEN_ENCRYPTION on the server)",
+        "disableRenewal": "Disable automatic renewal",
+        "clearSavedCredentials": "Clear saved PIA credentials"
       },
       "tabBalancerSettings": "Balancer Settings",
       "tabObservatory": "Observatory",
@@ -3148,5 +3215,10 @@
       "trafficRemaining": "3x-ui remaining traffic",
       "trafficQuotaUnset": "Quota not configured"
     }
+  },
+  "unsavedChanges": {
+    "title": "Unsaved changes",
+    "discardMessage": "You have unsaved changes. Leave this page and discard them?",
+    "leave": "Leave"
   }
 }

@@ -82,7 +82,10 @@ code, so a config can be handed to a client who cannot reach Telegram yet.
 Regular users get buttons for their own usage, subscription links, individual
 links, QR codes, **Get one** (pick one link and get it alone, with its own QR
 code), and a per-platform **Setup guide**. Every links page opens with the
-config's expiry date and the traffic it has left.
+config's expiry date and the traffic it has left. A user whose subscription has
+an **HWID Limit** gets the subscription links and their QR codes only; the
+individual links stay with the admin, because only an app that registers its
+device may fetch them.
 
 ## Reports & alerts
 

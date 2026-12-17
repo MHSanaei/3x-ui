@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "こんにちは",
       "title": "ようこそ",
       "loginAgain": "ログインセッションが切れました。再度ログインしてください。",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "リンクエクスポート",
       "clone": "複製",
       "resetAllTraffic": "すべてのインバウンドトラフィックをリセット",
+      "resetSortOrder": "並び順をパネル既定にリセット",
       "resetAllTrafficTitle": "すべてのインバウンドトラフィックをリセット",
       "resetAllTrafficContent": "すべてのインバウンドトラフィックをリセットしてもよろしいですか？",
       "email": "メール",
@@ -762,6 +762,8 @@
         "scanRescan": "再スキャン",
         "spiderX": "SpiderX",
         "spiderXHint": "クライアントごとのシード。パネルはこれから各クライアント固有の spx パスを生成します。再生成で全員のパスを更新します",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY は Shadowsocks のネットワークを TCP のみにする必要があります。ネイティブ UDP は REALITY で保護されません。",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY は Xray JSON サブスクリプションでのみ配布されます。ss://、QR、Clash/Mihomo などの URI エクスポートでは、ダウングレードせずにこの inbound を省略します。",
         "getNewCert": "新しい証明書を取得",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Peer {n} 設定"
       },
       "sniffingDestOverride": "宛先のオーバーライド",
+      "changeIdLabel": "インバウンドID（tag）",
+      "changeIdDesc": "参考情報のみ：このパネルのローカルテンプレート内で現在のIDを参照している箇所のみを確認します（リモートノードのタグは確認しません）。保存は通常のエディターで行われ、このプレビューでブロックされません。",
+      "changeIdRenameWarning": "インバウンドIDの変更はアトミックではありません。アクティブな通信が切断されたり、インバウンドのトラフィック計測に影響が出たり、使用中のIDは保存時に自動生成IDへ置き換わったり、ルーティング／loopback参照の書き換えに失敗する可能性があります。リモートノードのタグは確認されません。通信中の変更は避けてください。",
+      "changeIdValid": "新しいIDはこのパネルで利用可能に見えます。",
+      "changeIdUnchanged": "IDは変更されていません。",
+      "changeIdAuto": "空のままにすると保存時にIDが自動生成されます。",
+      "changeIdInvalid": "新しいIDは使用できない可能性があります：{reason}。",
+      "changeIdRoutingRefs": "{count} 件のローカルルーティングルールが現在このIDを参照しています。",
+      "changeIdLoopbackRefs": "{count} 件のローカルloopbackアウトバウンドが現在このIDを参照しています。",
+      "changeIdReasonTooLong": "{max} UTF-8バイトを超えています",
+      "changeIdReasonInUse": "別のインバウンドまたはXrayテンプレートで既に使用されています",
+      "changeIdCheckFailed": "新しいIDを確認できませんでした：{reason}",
       "advancedTitle": "詳細設定",
       "realityWatch": {
         "title": "REALITY を維持",
@@ -1911,6 +1925,7 @@
       "subHappPerAppListDesc": "対象または除外する Android アプリのパッケージ名をカンマ区切りで指定します (例: org.telegram.messenger)。",
       "subHappPresetIran": "イラン向けバイパス",
       "subHappPresetChina": "中国向け直接接続 (Bypass-CN)",
+      "subHappPresetRussia": "ロシア向けバイパス",
       "subHappIncludeAdblock": "AdBlock を追加",
       "subHappApplyPreset": "プリセットを適用",
       "subHappPresetGlobal": "フルプロキシ",
@@ -2100,6 +2115,43 @@
       "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。"
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "プロファイル互換性",
+        "generic": "汎用",
+        "express": "ExpressVPN 手動設定",
+        "boundary": "信頼できる UDP 手動エクスポートにのみ ExpressVPN を選択してください。スクリプト、外部ファイル、検証の弱体化、圧縮は許可されません。",
+        "check": "プロファイルを確認",
+        "valid": "プロファイルの検証に成功しました",
+        "invalid": "プロファイルの検証に失敗しました",
+        "inspected": "読み取り可能なディレクティブを確認しました。",
+        "incomplete": "ディレクティブの確認を完了できませんでした。",
+        "truncated": "レポートには最大 256 件のディレクティブが表示されます。",
+        "requestFailed": "プロファイルの確認を完了できませんでした。",
+        "line": "{count} 行目",
+        "review": "プロバイダーのエクスポートでこのディレクティブまたは必要なインラインデータを確認してください。",
+        "ignored": "参考オプションは無視されました。トンネルには適用されません。",
+        "credentials": "OpenVPN 専用のユーザー名とパスワードを別途入力してください。",
+        "chooseMode": "対応する互換モードを選択してください。",
+        "useExpress": "信頼できる ExpressVPN の UDP 手動エクスポートの場合は、ExpressVPN 手動設定を選択して再確認してください。",
+        "replace": "この OpenVPN プロファイルと認証情報を置き換えますか？",
+        "rejected": "拒否",
+        "policyDisabled": "ポリシーによりブロック"
+      },
+      "openvpnInput": "プロファイル入力",
+      "openvpnPaste": "プロファイルを貼り付け",
+      "openvpnUpload": ".ovpn ファイルを読み込む",
+      "openvpnChooseFile": ".ovpn ファイルを選択またはドロップ",
+      "openvpnProfile": "OpenVPN プロファイル",
+      "openvpnInvalidProfile": "無効なプロファイルです。空でない 128 KiB 以下の UTF-8 .ovpn ファイルを使用してください。",
+      "openvpnInvalidCredentials": "有効なユーザー名とパスワードを両方入力するか、両方を消去してください。",
+      "openvpnDisabled": "無効",
+      "openvpnNotApplied": "未適用",
+      "openvpnConnecting": "接続中",
+      "openvpnConnected": "接続済み",
+      "openvpnReconnecting": "再接続中",
+      "openvpnError": "トンネルエラー",
+      "openvpnReconnect": "OpenVPN を再接続",
       "importRules": "ルールをインポート",
       "exportRules": "ルールをエクスポート",
       "importOutbounds": "アウトバウンドをインポート",
@@ -2285,6 +2337,7 @@
         "serverNamePlaceholder": "サーバー名",
         "verifyPeerName": "peer 名を検証",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "各ピンは 64 文字の 16 進数 SHA-256（コロン可）で、カンマで区切ってください。",
         "useSystemCA": "システムの CA を使用",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2307,6 +2360,9 @@
         "targetStrategy": "ターゲット解決戦略",
         "modeRealDelay": "実際の遅延",
         "testModeTooltip": "TCP: 高速 dial-only プローブ。HTTP: xray を経由した完全リクエスト。実際の遅延: 接続確立を含む合計時間。",
+        "bulkDelete": "選択を削除",
+        "bulkDeleteTitle": "{count} 件のアウトバウンドを削除しますか？",
+        "bulkDeleteStale": "アウトバウンド一覧が変更されました。選択内容を確認して、もう一度確定してください。",
         "testAll": "すべてテスト",
         "httpStatus": "HTTPステータス",
         "breakdownConnect": "プロキシ接続",
@@ -2376,7 +2432,15 @@
         "outboundUpdated": "PIA アウトバウンドを更新しました",
         "addedServers": "追加済みサーバー",
         "alreadyAdded": "このサーバーは既にアウトバウンド一覧にあります。鍵を更新するには {reset} を使ってください。",
-        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。"
+        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。",
+        "renewalNotice": "PIA 管理トークンは 24 時間で失効します。既定ではトークンのみ保存されます。自動更新を有効にするには下をチェックしてください（NODE_TOKEN_ENCRYPTION が必要）。保存したパスワードはサインアウトせずにいつでも削除できます。",
+        "enableAutoRenew": "トークン自動更新のためパスワードを暗号化して保存する",
+        "automaticRenewal": "自動更新",
+        "renewalEnabled": "有効（暗号化された認証情報）",
+        "renewalDisabled": "無効（有効にするには自動更新にチェックして再サインインしてください）",
+        "renewalUnavailable": "利用不可（サーバーで NODE_TOKEN_ENCRYPTION を有効にしてください）",
+        "disableRenewal": "自動更新を無効にする",
+        "clearSavedCredentials": "保存済みの PIA 認証情報を削除"
       },
       "tabBalancerSettings": "バランサー設定",
       "tabObservatory": "オブザーバトリ",
@@ -2705,7 +2769,8 @@
         "allowInsecure": "TLS 証明書の検証をスキップします（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "UUID に埋め込まれる単一の VLESS ルート値（0〜65535）。例: 443。なしの場合は空欄にします。",
         "mihomoX25519": "Mihomo のみ: ML-KEM を使わず通常の X25519 で REALITY ハンドシェイクを行います (support-x25519mlkem768: false)。ML-KEM を必要としない Xray-core 26.9.8 未満のサーバー向けです。",
-        "remark": "このホストのプレーンなラベル。設定名に含めるには、備考テンプレートに {{HOST}} を挿入します。"
+        "remark": "このホストのプレーンなラベル。設定名に含めるには、備考テンプレートに {{HOST}} を挿入します。",
+        "pinFetchUnavailable": "自動取得には単一の明確なTCP/TLSターゲットが必要であり、すべてのクライアント/CDN経路での身元検証を行わずに提示されたリーフ証明書を参照します。手動入力は引き続き利用できます。"
       },
       "remarkVars": {
         "title": "テンプレート変数",
@@ -2757,7 +2822,9 @@
         "badTag": "無効なタグ",
         "badVlessRoute": "0〜65535 の単一の数値を入力してください"
       },
-      "dragToReorder": "ドラッグして {name} を並べ替え"
+      "dragToReorder": "ドラッグして {name} を並べ替え",
+      "dialerProxyPlaceholder": "クライアント側のアウトバウンドタグを入力",
+      "dialerProxyHint": "クライアントの最終設定にあるアウトバウンドタグを正確に入力してください。パネルはそのアウトバウンドの作成や検証を行いません。設定を解除するには空欄にしてください。非対応の購読形式やプロトコルでは、このオプションが含まれない場合があります。"
     },
     "sponsors": {
       "title": "スポンサー",
@@ -3148,5 +3215,10 @@
       "trafficRemaining": "3x-ui 残りの通信量",
       "trafficQuotaUnset": "上限未設定"
     }
+  },
+  "unsavedChanges": {
+    "title": "未保存の変更",
+    "discardMessage": "保存されていない変更があります。このページを離れて破棄しますか？",
+    "leave": "離れる"
   }
 }

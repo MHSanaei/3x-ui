@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
 
@@ -145,6 +146,105 @@ func TestPanelUpdateRequiresNodeAdminScope(t *testing.T) {
 				t.Fatalf("response = %d %s, want %d %s", w.Code, w.Body.String(), tc.wantCode, tc.wantBody)
 			}
 		})
+	}
+}
+
+func TestManagedOpenVPNConfigurationAndReconnectRequireAdmin(t *testing.T) {
+	engine, auth := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope)
+	NewXraySettingController(api)
+	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeMonitor, model.ApiScopeNodeSync, model.ApiScopeNodeAdmin, ""} {
+		if scope != "" {
+			if err := database.GetDB().Create(&model.ApiToken{
+				Name: scope, Token: crypto.HashTokenSHA256(scope), Enabled: true, Scope: scope,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, endpoint := range []struct{ method, path string }{
+			{http.MethodPost, "/"},
+			{http.MethodPost, "/reconnectOpenVPN"},
+			{http.MethodGet, "/openvpnStatus"},
+			{http.MethodPost, "/openvpnPreflight"},
+		} {
+			path := endpoint.path
+			req := httptest.NewRequest(endpoint.method, "/panel/api/xray"+path, nil)
+			if scope != "" {
+				req.Header.Set("Authorization", "Bearer "+scope)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			switch scope {
+			case model.ApiScopeAdmin:
+				if rec.Code != http.StatusOK {
+					t.Fatalf("admin request to %s: %d", path, rec.Code)
+				}
+			case "":
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("unauthenticated request to %s: %d", path, rec.Code)
+				}
+			default:
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s scope reached %s: %d", scope, path, rec.Code)
+				}
+			}
+		}
+	}
+}
+
+func TestOpenVPNPreflightRequiresCSRFAndRedactsInput(t *testing.T) {
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	engine, auth := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope, middleware.CSRFMiddleware(getRemoteIp))
+	NewXraySettingController(api)
+	engine.GET("/test-csrf", func(c *gin.Context) {
+		token, err := session.EnsureCSRFToken(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.String(http.StatusOK, token)
+	})
+	login := httptest.NewRecorder()
+	engine.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/test-login", nil))
+	loginCookie := login.Result().Cookies()[0]
+	csrf := httptest.NewRecorder()
+	csrfReq := httptest.NewRequest(http.MethodGet, "/test-csrf", nil)
+	csrfReq.AddCookie(loginCookie)
+	engine.ServeHTTP(csrf, csrfReq)
+	if cookies := csrf.Result().Cookies(); len(cookies) > 0 {
+		loginCookie = cookies[0]
+	}
+	check := func(body string, withCSRF bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/xray/openvpnPreflight", strings.NewReader(body))
+		req.AddCookie(loginCookie)
+		req.Header.Set("Content-Type", "application/json")
+		if withCSRF {
+			req.Header.Set("X-CSRF-Token", csrf.Body.String())
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+	const draft = `{"profile":"verb 3\nup /SECRET\nSECRET_DIRECTIVE SECRET_ARG\n","username":"u","password":"SECRET_PASSWORD"}`
+	if got := check(draft, false).Code; got != http.StatusForbidden {
+		t.Fatalf("request without CSRF returned %d", got)
+	}
+	validRequest := check(draft, true)
+	if validRequest.Code != http.StatusOK || validRequest.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(validRequest.Body.String(), `"success":true`) ||
+		!strings.Contains(validRequest.Body.String(), "unsupported_directive") ||
+		!strings.Contains(validRequest.Body.String(), "ignored_directive") ||
+		strings.Contains(validRequest.Body.String(), "SECRET") {
+		t.Fatalf("unexpected preflight metadata or status %d", validRequest.Code)
+	}
+	for _, invalid := range []string{`{"profile":"` + "\xff" + `"}`, `{"profile":"` + strings.Repeat("x", 1<<20) + `"}`} {
+		if got := check(invalid, true).Body.String(); !strings.Contains(got, "invalid OpenVPN preflight request") {
+			t.Fatal("preflight accepted invalid encoding or oversized request")
+		}
+	}
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "0")
+	if got := check(draft, true).Body.String(); !strings.Contains(got, "managed OpenVPN is disabled") {
+		t.Fatal("preflight ignored the configured opt-out")
 	}
 }
 

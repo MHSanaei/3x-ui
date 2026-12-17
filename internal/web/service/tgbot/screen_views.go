@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,15 +49,16 @@ func (t *Tgbot) screenClientHome(chatID, userID int64, delivery ...screenDeliver
 	// one row each. Either way this is the client's top level, so no back button.
 	var rows [][]telego.InlineKeyboardButton
 	if len(traffics) == 1 {
+		setupRow := tu.InlineKeyboardRow(t.btn("tgbot.buttons.setupGuide", cbClientGuide))
+		if !t.configsWithheldFrom(chatID, traffics[0].Email) {
+			setupRow = slices.Insert(setupRow, 0, t.btn("tgbot.buttons.getOneConfig", "client_one_link"))
+		}
 		rows = append(rows,
 			tu.InlineKeyboardRow(
 				t.btn("tgbot.buttons.links", "client_sub_links"),
 				t.btn("tgbot.buttons.qrCode", "client_qr_links"),
 			),
-			tu.InlineKeyboardRow(
-				t.btn("tgbot.buttons.getOneConfig", "client_one_link"),
-				t.btn("tgbot.buttons.setupGuide", cbClientGuide),
-			),
+			setupRow,
 		)
 	} else {
 		for _, traffic := range traffics {

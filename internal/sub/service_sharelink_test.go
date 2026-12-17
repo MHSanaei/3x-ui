@@ -110,6 +110,32 @@ func TestVmessRealityShareLink(t *testing.T) {
 	}
 }
 
+// v2rayN reads a VMess XHTTP mode from "type" only; "none" left it on auto, which dials
+// packet-up over TLS or none, and a stream-one or stream-up inbound refuses that.
+func TestVmessXhttpShareLinkCarriesModeAsType(t *testing.T) {
+	for _, tc := range []struct{ name, xhttp, want string }{
+		{"stream-one", `{"path":"/vm","mode":"stream-one"}`, "stream-one"},
+		{"mode unset", `{"path":"/vm"}`, "auto"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := shareLinkInbound(`{"network":"xhttp","security":"none","xhttpSettings":` + tc.xhttp + `}`)
+			in.Protocol = model.VMESS
+			raw := (&SubService{}).genVmessLink(in, "user")
+			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "vmess://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(data, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj["type"] != tc.want || obj["mode"] != tc.want {
+				t.Errorf("type = %v, mode = %v, want both %q", obj["type"], obj["mode"], tc.want)
+			}
+		})
+	}
+}
+
 func rawJSON(t *testing.T, obj map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(obj)

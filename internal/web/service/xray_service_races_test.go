@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,60 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+func waitForTestProcessAPIPort(t *testing.T, proc *xray.Process, port int) {
+	t.Helper()
+	if port <= 0 {
+		return
+	}
+	done := proc.Done()
+	deadline := time.NewTimer(xrayStartupReadinessTimeout)
+	defer deadline.Stop()
+	delay := xrayStartupPollInitial
+	var lastErr error
+	diag := func() string {
+		res := sanitizeXrayDiagnostic(proc.GetResult())
+		var pErr, oErr string
+		if err := proc.GetErr(); err != nil {
+			pErr = sanitizeXrayDiagnostic(err.Error())
+		}
+		if lastErr != nil {
+			oErr = sanitizeXrayDiagnostic(lastErr.Error())
+		}
+		return fmt.Sprintf("result=%q err=%q ownershipErr=%q", res, pErr, oErr)
+	}
+	for {
+		select {
+		case <-done:
+			t.Fatalf("fake core (pid=%d) exited before binding TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-deadline.C:
+			t.Fatalf("fake core (pid=%d) did not bind TCP API port %d (%s)", proc.PID(), port, diag())
+		default:
+		}
+		sockets, err := xray.ProcessListeningSockets(proc.PID())
+		if err == nil {
+			for _, s := range sockets {
+				if s.Listening && (s.Network == "tcp" || s.Network == "tcp6") && int(s.LocalPort) == port {
+					return
+				}
+			}
+			lastErr = nil
+		} else {
+			lastErr = err
+		}
+		poll := time.NewTimer(delay)
+		select {
+		case <-done:
+			poll.Stop()
+			t.Fatalf("fake core (pid=%d) exited before binding TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-deadline.C:
+			poll.Stop()
+			t.Fatalf("fake core (pid=%d) did not bind TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-poll.C:
+		}
+		delay = min(delay*2, xrayStartupPollMax)
+	}
+}
 
 type stubXrayStatsServer struct {
 	statscommand.UnimplementedStatsServiceServer
@@ -64,13 +119,14 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen gRPC: %v", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
 	srv := grpc.NewServer()
 	statscommand.RegisterStatsServiceServer(srv, stubXrayStatsServer{})
 	routercommand.RegisterRoutingServiceServer(srv, stubXrayRoutingServer{})
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
 
+	port := freeLoopbackPort(t)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
@@ -84,6 +140,8 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	t.Cleanup(func() { _ = proc.Stop() })
+	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
 		lock.Lock()
@@ -91,7 +149,6 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 			balancerOverrides = balancerOverrideSet{}
 		}
 		lock.Unlock()
-		_ = proc.Stop()
 		restore()
 	})
 
@@ -144,7 +201,6 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen gRPC: %v", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
 	srv := grpc.NewServer()
 	routercommand.RegisterRoutingServiceServer(srv, stubXrayRoutingServer{
 		onBalancerInfo: func(ctx context.Context, _ *routercommand.GetBalancerInfoRequest) {
@@ -161,6 +217,8 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 		srv.Stop()
 	})
 
+	port := freeLoopbackPort(t)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
@@ -174,6 +232,8 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	t.Cleanup(func() { _ = proc.Stop() })
+	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
 		lock.Lock()
@@ -181,7 +241,6 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 			balancerOverrides = balancerOverrideSet{}
 		}
 		lock.Unlock()
-		_ = proc.Stop()
 		restore()
 	})
 	// LIFO cleanup: release any stalled RPC first so lifecycle teardown cannot wait on it.

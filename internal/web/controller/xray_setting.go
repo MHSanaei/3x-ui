@@ -1,13 +1,18 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -28,14 +33,15 @@ type XraySettingController struct {
 	XrayService                 service.XrayService
 	WarpService                 integration.WarpService
 	NordService                 integration.NordService
-	PiaService                  integration.PiaService
+	PiaService                  *integration.PiaService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
 }
 
 // NewXraySettingController creates a new XraySettingController and initializes its routes.
 func NewXraySettingController(g *gin.RouterGroup) *XraySettingController {
-	a := &XraySettingController{PiaService: *integration.NewPiaService()}
+	a := &XraySettingController{PiaService: integration.NewPiaService()}
+	a.OutboundService.OpenVPN = a.XrayService.OpenVPNManager()
 	a.initRouter(g)
 	return a
 }
@@ -46,6 +52,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.GET("/getDefaultJsonConfig", a.getDefaultXrayConfig)
 	g.GET("/getOutboundsTraffic", a.getOutboundsTraffic)
 	g.GET("/getXrayResult", a.getXrayResult)
+	g.GET("/openvpnStatus", a.getOpenVPNStatus)
 
 	g.POST("/", a.getXraySetting)
 	g.POST("/warp/:action", a.warp)
@@ -55,6 +62,8 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
+	g.POST("/openvpnPreflight", a.openVPNPreflight)
+	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
 	g.POST("/routeTest", a.routeTest)
@@ -116,6 +125,8 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		"xraySetting":       json.RawMessage(xraySetting),
 		"inboundTags":       json.RawMessage(inboundTags),
 		"clientReverseTags": json.RawMessage(clientReverseTags),
+		"openvpnEnabled":    openvpn.ExperimentalEnabled(),
+		"openvpnStatuses":   a.XrayService.OpenVPNManager().Statuses(),
 		"outboundTestUrl":   outboundTestUrl,
 		"geodataSources":    service.StandardGeodataSources(),
 	}
@@ -136,6 +147,36 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		return
 	}
 	jsonObj(c, string(result), nil)
+}
+
+func (a *XraySettingController) reconnectOpenVPN(c *gin.Context) {
+	err := a.XrayService.OpenVPNManager().Reconnect(c.PostForm("tag"))
+	jsonMsg(c, I18nWeb(c, "pages.xray.openvpnReconnect"), err)
+}
+
+func (a *XraySettingController) getOpenVPNStatus(c *gin.Context) {
+	jsonObj(c, a.XrayService.OpenVPNManager().Statuses(), nil)
+}
+
+func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !openvpn.ExperimentalEnabled() {
+		jsonObj(c, nil, errors.New("managed OpenVPN is disabled"))
+		return
+	}
+	// A JSON escape can consume six bytes per input byte. Leave room for the
+	// two bounded credential fields and the rest of the JSON object.
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 6*openvpn.MaxProfileBytes+4096)
+	raw, err := io.ReadAll(body)
+	defer clear(raw)
+	var settings openvpn.Settings
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || decoder.Decode(&settings) != nil {
+		jsonObj(c, nil, errors.New("invalid OpenVPN preflight request"))
+		return
+	}
+	jsonObj(c, openvpn.Preflight(settings), nil)
 }
 
 // updateSetting updates the Xray configuration settings and applies them to
@@ -259,7 +300,16 @@ func (a *XraySettingController) pia(c *gin.Context) {
 	case "servers":
 		resp, err = a.PiaService.GetServers(c.PostForm("countryCode"))
 	case "reg":
-		resp, err = a.PiaService.Login(c.PostForm("username"), c.PostForm("password"))
+		var req struct {
+			Username  string `form:"username" json:"username"`
+			Password  string `form:"password" json:"password"`
+			AutoRenew bool   `form:"autoRenew" json:"autoRenew"`
+		}
+		if err = c.ShouldBind(&req); err == nil {
+			resp, err = a.PiaService.Login(req.Username, req.Password, req.AutoRenew)
+		}
+	case "disableRenewal":
+		resp, err = a.PiaService.DisableRenewal()
 	case "data":
 		resp, err = a.PiaService.GetPiaData()
 	case "del":

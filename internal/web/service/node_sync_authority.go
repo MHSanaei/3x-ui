@@ -273,5 +273,8 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 	if err == nil && !cleared {
 		err = ErrNodeReconcileSuperseded
 	}
+	if cleared && err == nil {
+		rearmDeferredNodeDepletion(ctx, node.Id, move.generation)
+	}
 	return cleared && err == nil, dirtyAt, err
 }

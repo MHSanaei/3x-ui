@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Merhaba",
       "title": "Hoş Geldiniz",
       "loginAgain": "Oturum süreniz doldu, lütfen tekrar giriş yapın.",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Tüm URL'leri Dışa Aktar",
       "clone": "Klonla",
       "resetAllTraffic": "Tüm Gelen Trafiği Sıfırla",
+      "resetSortOrder": "Sıralamayı panel varsayılanına sıfırla",
       "resetAllTrafficTitle": "Tüm Gelen Trafiği Sıfırla",
       "resetAllTrafficContent": "Tüm gelen bağlantılarnın trafiğini sıfırlamak istediğinizden emin misiniz?",
       "email": "E-posta",
@@ -711,6 +711,8 @@
         "scanRescan": "Yeniden tara",
         "spiderX": "SpiderX",
         "spiderXHint": "İstemci başına tohum — panel bundan her istemci için benzersiz bir spx yolu türetir; herkesin yolunu döndürmek için yeniden üretin",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY, Shadowsocks ağının yalnızca TCP olmasını gerektirir. Yerel UDP REALITY tarafından korunmaz.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY yalnızca Xray JSON aboneliğiyle dağıtılır. ss://, QR, Clash/Mihomo ve diğer URI dışa aktarımları bu inbound'u düşürmeden atlar.",
         "getNewCert": "Yeni Sertifika Al",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Doğrula",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
+      "changeIdLabel": "Gelen Kimliği (tag)",
+      "changeIdDesc": "Yalnızca bilgi amaçlıdır: yalnızca mevcut kimlik için yerel panel şablonu başvurularını kontrol eder (uzak düğüm etiketleri kontrol edilmez). Kaydetme işlemi normal düzenleyiciyi kullanır ve bu önizlemeye takılmaz.",
+      "changeIdRenameWarning": "Gelen kimliğini değiştirmek atomik değildir: aktif trafik kesilebilir, gelen trafik muhasebesi etkilenebilir, dolu bir kimlik kaydedilirken otomatik üretilen bir kimlikle değiştirilebilir ve yönlendirme/loopback başvuru güncellemeleri başarısız olabilir. Uzak düğüm etiketleri kontrol edilmez; aktif trafik sırasında yeniden adlandırmaktan kaçının.",
+      "changeIdValid": "Yeni kimlik bu panelde kullanılabilir görünüyor.",
+      "changeIdUnchanged": "Kimlik değişmedi.",
+      "changeIdAuto": "Kaydederken otomatik kimlik oluşturmak için boş bırakın.",
+      "changeIdInvalid": "Yeni kimlik kullanılamayabilir: {reason}.",
+      "changeIdRoutingRefs": "{count} yerel yönlendirme kuralı şu anda bu kimliğe başvuruyor.",
+      "changeIdLoopbackRefs": "{count} yerel loopback çıkışı şu anda bu kimliğe başvuruyor.",
+      "changeIdReasonTooLong": "{max} UTF-8 baytını aşıyor",
+      "changeIdReasonInUse": "başka bir gelen kuralı veya Xray şablonu tarafından zaten kullanılıyor",
+      "changeIdCheckFailed": "Yeni kimlik kontrol edilemedi: {reason}",
       "advancedTitle": "Gelişmiş Ayarlar",
       "realityWatch": {
         "title": "REALITY'yi çalışır tut",
@@ -1911,6 +1925,7 @@
       "subHappPerAppListDesc": "Dahil edilecek veya hariç tutulacak Android uygulamalarının virgülle ayrılmış paket adları (ör. org.telegram.messenger).",
       "subHappPresetIran": "İran'ı Atla",
       "subHappPresetChina": "Çin Doğrudan (Bypass-CN)",
+      "subHappPresetRussia": "Rusya'yı Atla",
       "subHappIncludeAdblock": "AdBlock ekle",
       "subHappApplyPreset": "Hazır ayarı uygula",
       "subHappPresetGlobal": "Tam Proxy",
@@ -2100,6 +2115,43 @@
       "wechatEventsDesc": "Bildirim gönderecek olayları seçin ve uyarı eşiklerini ayarlayın."
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "Profil uyumluluğu",
+        "generic": "Genel",
+        "express": "ExpressVPN Manuel Yapılandırma",
+        "boundary": "ExpressVPN’i yalnızca güvenilir bir manuel UDP dışa aktarımı için seçin. Betikler, harici dosyalar, zayıf doğrulama ve sıkıştırma engellenir.",
+        "check": "Profili denetle",
+        "valid": "Profil doğrulandı",
+        "invalid": "Profil doğrulanamadı",
+        "inspected": "Okunabilen yönergeler incelendi.",
+        "incomplete": "Yönerge incelemesi tamamlanamadı.",
+        "truncated": "Raporda en fazla 256 yönerge gösterilir.",
+        "requestFailed": "Profil denetimi tamamlanamadı.",
+        "line": "Satır {count}",
+        "review": "Sağlayıcınızın dışa aktarımındaki bu yönergeyi veya gereken satır içi verileri inceleyin.",
+        "ignored": "İpucu atlandı. Tünel bu seçeneği uygulamaz.",
+        "credentials": "Ayrı OpenVPN kullanıcı adını ve parolasını girin.",
+        "chooseMode": "Desteklenen bir uyumluluk modu seçin.",
+        "useExpress": "Güvenilir bir manuel UDP dışa aktarımı için ExpressVPN Manuel Yapılandırma’yı seçip yeniden denetleyin.",
+        "replace": "Bu OpenVPN profili ve kimlik bilgileri değiştirilsin mi?",
+        "rejected": "Reddedildi",
+        "policyDisabled": "İlke nedeniyle engellendi"
+      },
+      "openvpnInput": "Profil girişi",
+      "openvpnPaste": "Profili yapıştır",
+      "openvpnUpload": ".ovpn dosyasını içe aktar",
+      "openvpnChooseFile": "Bir .ovpn dosyası seçin veya sürükleyin",
+      "openvpnProfile": "OpenVPN profili",
+      "openvpnInvalidProfile": "Geçersiz profil. 128 KiB boyutuna kadar boş olmayan bir UTF-8 .ovpn dosyası kullanın.",
+      "openvpnInvalidCredentials": "İki geçerli kimlik bilgisi girin veya iki alanı da temizleyin.",
+      "openvpnDisabled": "Devre dışı",
+      "openvpnNotApplied": "Uygulanmadı",
+      "openvpnConnecting": "Bağlanıyor",
+      "openvpnConnected": "Bağlandı",
+      "openvpnReconnecting": "Yeniden bağlanıyor",
+      "openvpnError": "Tünel hatası",
+      "openvpnReconnect": "OpenVPN'e yeniden bağlan",
       "save": "Kaydet",
       "restartSuccess": "Xray başarıyla yeniden başlatıldı.",
       "stopSuccess": "Xray başarıyla durduruldu.",
@@ -2285,6 +2337,7 @@
         "serverNamePlaceholder": "sunucu adı",
         "verifyPeerName": "Peer Adını Doğrula",
         "pinnedSha256": "Sabitlenmiş SHA256",
+        "pinnedSha256Invalid": "Her pin 64 karakterlik onaltılık bir SHA-256 olmalı (iki nokta üst üste kullanılabilir) ve virgülle ayrılmalıdır.",
         "useSystemCA": "Sistem CA'sını kullan",
         "shortId": "Kısa Kimlik",
         "sockopts": "Sockopts",
@@ -2307,6 +2360,9 @@
         "targetStrategy": "Hedef Stratejisi",
         "modeRealDelay": "Gerçek gecikme",
         "testModeTooltip": "TCP: hızlı sadece arama (dial-only) testi. HTTP: Xray üzerinden tam istek. Gerçek gecikme: bağlantı kurulumu dahil toplam süre.",
+        "bulkDelete": "Seçilenleri sil",
+        "bulkDeleteTitle": "{count} giden bağlantı silinsin mi?",
+        "bulkDeleteStale": "Giden bağlantı listesi değişti. Seçimi gözden geçirip yeniden onaylayın.",
         "testAll": "Tümünü Test Et",
         "httpStatus": "HTTP durumu",
         "breakdownConnect": "Proxy bağlantısı",
@@ -2376,7 +2432,15 @@
         "outboundUpdated": "PIA çıkışı güncellendi",
         "addedServers": "Eklenen sunucular",
         "alreadyAdded": "Bu sunucu zaten çıkış listesinde. Anahtarı yenilemek için {reset} kullanın.",
-        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin."
+        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin.",
+        "renewalNotice": "PIA yönetim belirteçleri 24 saat sonra sona erer. Varsayılan olarak oturum açma yalnızca belirteci saklar; şifreli parolayı saklamak için aşağıda otomatik yenilemeyi etkinleştirin (NODE_TOKEN_ENCRYPTION gerekir), oturumu kapatmadan istediğiniz zaman silebilirsiniz.",
+        "enableAutoRenew": "Otomatik belirteç yenilemesi için parolayı (şifreli) hatırla",
+        "automaticRenewal": "Otomatik yenileme",
+        "renewalEnabled": "Etkin (şifreli kimlik bilgileri)",
+        "renewalDisabled": "Devre dışı (etkinleştirmek için otomatik yenileme seçili olarak tekrar giriş yapın)",
+        "renewalUnavailable": "Kullanılamıyor (sunucuda NODE_TOKEN_ENCRYPTION özelliğini etkinleştirin)",
+        "disableRenewal": "Otomatik yenilemeyi devre dışı bırak",
+        "clearSavedCredentials": "Kayıtlı PIA kimlik bilgilerini temizle"
       },
       "tabBalancerSettings": "Dengeleyici Ayarları",
       "tabObservatory": "Gözlemci",
@@ -2705,7 +2769,8 @@
         "allowInsecure": "TLS sertifika doğrulamasını atla (allowInsecure / skip-cert-verify).",
         "vlessRoute": "UUID'ye gömülen tek bir VLESS rota değeri (0-65535), örn. 443. Hiçbiri için boş bırakın.",
         "mihomoX25519": "Yalnızca Mihomo: ML-KEM olmadan düz X25519 ile REALITY el sıkışması kullanır (support-x25519mlkem768: false). ML-KEM gerektirmeyen, 26.9.8'den eski Xray-core sunucuları için.",
-        "remark": "Bu ana bilgisayar için düz bir etiket. Yapılandırma adlarına eklemek için Açıklama Şablonuna {{HOST}} ekleyin."
+        "remark": "Bu ana bilgisayar için düz bir etiket. Yapılandırma adlarına eklemek için Açıklama Şablonuna {{HOST}} ekleyin.",
+        "pinFetchUnavailable": "Otomatik alma tek ve belirsiz olmayan bir TCP/TLS hedefi gerektirir ve tüm istemci/CDN yollarında kimlik doğrulaması yapmadan sunulan yaprak sertifikayı gözlemler. Manuel giriş etkin kalır."
       },
       "remarkVars": {
         "title": "Şablon Değişkenleri",
@@ -2757,7 +2822,9 @@
         "badTag": "Geçersiz etiket",
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
       },
-      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin"
+      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin",
+      "dialerProxyPlaceholder": "İstemci tarafındaki outbound etiketini girin",
+      "dialerProxyHint": "İstemcinin son yapılandırmasındaki outbound etiketini aynen girin. Panel bu outbound'u oluşturmaz veya doğrulamaz. Değeri kaldırmak için boş bırakın. Desteklenmeyen abonelik biçimleri veya protokoller bu seçeneği içermeyebilir."
     },
     "sponsors": {
       "title": "Sponsorlar",
@@ -3148,5 +3215,10 @@
       "trafficRemaining": "3x-ui kalan trafik",
       "trafficQuotaUnset": "Kota yapılandırılmamış"
     }
+  },
+  "unsavedChanges": {
+    "title": "Kaydedilmemiş değişiklikler",
+    "discardMessage": "Kaydedilmemiş değişiklikleriniz var. Bu sayfadan ayrılıp değişiklikleri silmek istiyor musunuz?",
+    "leave": "Ayrıl"
   }
 }

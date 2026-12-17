@@ -8,6 +8,7 @@ import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import DnsTab from './DnsTab';
 import '@/styles/page-shell.css';
 import '@/styles/page-cards.css';
+import '../XrayPage.css';
 
 const VIEWPORTS = {
   mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } },

@@ -1134,6 +1134,7 @@ export interface InboundOption {
   ssMethod: string;
   tag: string;
   tlsFlowCapable: boolean;
+  tlsServerName?: string;
   tuicServer?: TuicServerSettings | null;
   wgClientAllowedIPs?: string;
   wgDns?: string;
@@ -1184,6 +1185,14 @@ export interface InboundSummaryRow {
   trafficResetDay: number;
   udpSupported: boolean;
   up: number;
+}
+
+export interface InboundTagChangeCheck {
+  loopbackRefs: number;
+  reason: string;
+  routingRefs: number;
+  unchanged: boolean;
+  valid: boolean;
 }
 
 export interface InboundTrafficSummary {
@@ -1453,6 +1462,21 @@ export interface NodeView {
   xrayError: string;
   xrayState: string;
   xrayVersion: string;
+}
+
+export interface OpenVPNFinding {
+  capability: string;
+  code?: string;
+  directive?: string;
+  line: number;
+}
+
+export interface OpenVPNPreflightReport {
+  entries: OpenVPNFinding[];
+  inspected: boolean;
+  terminal?: OpenVPNFinding | null;
+  truncated: boolean;
+  validated: boolean;
 }
 
 export interface OutboundTraffics {

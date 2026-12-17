@@ -53,6 +53,7 @@ const (
 	nodeFullReconcile
 	nodeInboundMoveAdmission
 	nodeReplicaRetire
+	nodeDepletionCutoff
 )
 
 func reserveNodeConfigTurn(nodeID, inboundID int, work nodeConfigWork) *nodeConfigTurn {

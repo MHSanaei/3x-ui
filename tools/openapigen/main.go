@@ -114,6 +114,7 @@ func run(root, outDir string) error {
 			Path: resolveRel(root, "internal/web/service"),
 			StructAllow: setOf(
 				"InboundOption",
+				"InboundTagChangeCheck",
 				"InboundMovePreview",
 				"InboundMoveStatus",
 				"InboundInfoPage",
@@ -188,6 +189,10 @@ func run(root, outDir string) error {
 		{
 			Path:        resolveRel(root, "internal/web/controller"),
 			StructAllow: setOf("TgBotCapabilities", "AttachJobStatus", "DetachJobStatus"),
+		},
+		{
+			Path:        resolveRel(root, "internal/openvpn"),
+			StructAllow: setOf("OpenVPNFinding", "OpenVPNPreflightReport"),
 		},
 		{
 			Path:        resolveRel(root, "internal/amneziawg"),

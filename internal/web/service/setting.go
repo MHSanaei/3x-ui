@@ -485,17 +485,28 @@ func saveSettingOn(db *gorm.DB, key string, value string) error {
 			return err
 		}
 		InvalidateSettingKey(key)
+		noteXraySettingChange(key)
 		return nil
 	} else if err != nil {
 		return err
 	}
+	changed := setting.Value != value
 	setting.Key = key
 	setting.Value = value
 	if err := db.Save(&setting).Error; err != nil {
 		return err
 	}
 	InvalidateSettingKey(key)
+	if changed {
+		noteXraySettingChange(key)
+	}
 	return nil
+}
+
+func noteXraySettingChange(key string) {
+	if key == "xrayTemplateConfig" || key == "panelOutbound" || key == "warp" {
+		xrayState.noteConfigChange()
+	}
 }
 
 func (s *SettingService) getString(key string) (string, error) {

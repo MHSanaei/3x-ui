@@ -3,6 +3,7 @@ package sub
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -504,6 +505,49 @@ func TestSub_HostSockoptJSON(t *testing.T) {
 	}
 	if sockopt["tcpKeepAliveInterval"] != float64(-2) {
 		t.Fatalf("tcpKeepAliveInterval = %#v, want -2", sockopt["tcpKeepAliveInterval"])
+	}
+}
+
+func TestSub_HostDialerProxyKeepsLiteralTag(t *testing.T) {
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "dialer-proxy", 4460, 1, wsTLSStream)
+	host := seedHost(t, &model.Host{
+		InboundId: ib.Id, GroupId: "g-example", Remark: "Literal tag", Address: "so.cdn.com", Port: 8443,
+	})
+	js := NewSubJsonService("", "", "", "", NewSubService(""))
+
+	for _, tag := range []string{"", "my-proxy", "host-remote", "host-g-example"} {
+		t.Run(fmt.Sprintf("tag=%q", tag), func(t *testing.T) {
+			params := `{"tcpFastOpen":true}`
+			if tag != "" {
+				params = fmt.Sprintf(`{"tcpFastOpen":true,"dialerProxy":%q}`, tag)
+			}
+			if err := database.GetDB().Model(host).Update("sockopt_params", params).Error; err != nil {
+				t.Fatalf("save host Sockopt: %v", err)
+			}
+
+			out, _, err := js.GetJson("s1", "req.example.com", false)
+			if err != nil {
+				t.Fatalf("GetJson: %v", err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("decode single host document: %v", err)
+			}
+			outbounds, _ := doc["outbounds"].([]any)
+			if len(outbounds) != 3 {
+				t.Fatalf("outbound count = %d, want proxy and two default outbounds", len(outbounds))
+			}
+
+			sockopt, _ := proxyStreamSettings(t, doc)["sockopt"].(map[string]any)
+			wantSockopt := map[string]any{"tcpFastOpen": true}
+			if tag != "" {
+				wantSockopt["dialerProxy"] = tag
+			}
+			if !maps.Equal(sockopt, wantSockopt) {
+				t.Fatalf("sockopt = %#v, want %#v", sockopt, wantSockopt)
+			}
+		})
 	}
 }
 
