@@ -7,7 +7,10 @@ import FormField from '@/components/form/rhf/FormField';
 import { OpenVPNPreflightReportSchema } from '@/generated/zod';
 import type { OpenVPNFinding, OpenVPNPreflightReport } from '@/generated/types';
 import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
-import { MAX_OPENVPN_PROFILE_BYTES } from '@/schemas/protocols/outbound/openvpn';
+import {
+  MAX_OPENVPN_PROFILE_BYTES,
+  normalizeOpenVPNServerName,
+} from '@/schemas/protocols/outbound/openvpn';
 import { HttpUtil } from '@/utils';
 
 export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
@@ -44,9 +47,13 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
     const values = form.getValues();
     if (values.protocol !== 'openvpn') return;
     const { profile, username, password, serverName } = values.settings;
-    const trimmedServerName = serverName?.trim();
     if (!profile.trim() || new TextEncoder().encode(profile).length > MAX_OPENVPN_PROFILE_BYTES) {
       messages.error(t('pages.xray.openvpnInvalidProfile'));
+      return;
+    }
+    const parsedServerName = normalizeOpenVPNServerName(serverName);
+    if (!parsedServerName.valid) {
+      messages.error(t('pages.xray.openvpnImport.invalidServerName'));
       return;
     }
     request.current?.abort();
@@ -60,7 +67,7 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
         profile,
         username,
         password,
-        ...(trimmedServerName ? { serverName: trimmedServerName } : {}),
+        ...(parsedServerName.value ? { serverName: parsedServerName.value } : {}),
       },
       { headers: { 'Content-Type': 'application/json' }, signal: controller.signal, silent: true },
     );

@@ -99,6 +99,7 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 		t.Fatal("releasing an unapplied candidate left a runtime")
 	}
 	for _, tc := range []struct{ from, to string }{
+		{"verify-x509-name hidden-peer- name-prefix", "verify-x509-name hidden-peer- name"},
 		{"comp-lzo no", "comp-lzo yes"},
 		{"comp-lzo no", "comp-lzo adaptive"},
 		{"cipher AES-256-GCM", "cipher AES-256-GCM:AES-128-GCM"},
@@ -126,6 +127,63 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	settings.Password = ""
 	if report := Preflight(settings); report.Validated || report.Terminal == nil || report.Terminal.Code != "credentials_required" {
 		t.Fatal("missing separate credentials was accepted")
+	}
+}
+
+func TestGenericNamePrefixPreservesSANAndUpgradeCompatibility(t *testing.T) {
+	source := testProfile(t, false) + "verify-x509-name vpn- name-prefix\n"
+	for _, tc := range []struct{ name, profile string }{
+		{"explicit server usage", source},
+		{"implicit server usage", strings.Replace(source, "remote-cert-tls server\n", "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := Settings{Profile: tc.profile}
+			cfg, err := settings.clientConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint := cfg.Endpoints[0]
+			want := client.X509Name{Mode: client.X509NamePrefix, Value: "vpn-"}
+			if endpoint.VerifyX509Name != want || endpoint.ExpressVPNFragmentSize != 0 ||
+				!cfg.TLS.RequireServerUsage || !cfg.AdvertiseDNS {
+				t.Fatal("generic profile lost strict prefix verification or panel defaults")
+			}
+			report := Preflight(settings)
+			if !report.Validated || !report.Inspected || report.Terminal != nil ||
+				slices.ContainsFunc(report.Entries, func(entry OpenVPNFinding) bool {
+					return entry.Capability == "rejected" || entry.Capability == "policy-disabled"
+				}) {
+				t.Fatalf("generic profile preflight failed: %+v", report)
+			}
+			direct := json.RawMessage(`{"tag":"direct","protocol":"freedom","settings":{}}`)
+			blockedVPN := json.RawMessage(`{"protocol":"blackhole","settings":{},"tag":"vpn"}`)
+			for _, disabled := range []bool{false, true} {
+				settings.Disabled = disabled
+				managed, err := json.Marshal(configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: settings})
+				if err != nil {
+					t.Fatal(err)
+				}
+				outbounds := []json.RawMessage{direct, managed}
+				if err := ValidateOutbounds(outbounds); err != nil {
+					t.Fatalf("validate with disabled=%t: %v", disabled, err)
+				}
+				raw, err := json.Marshal(outbounds)
+				if err != nil {
+					t.Fatal(err)
+				}
+				transformed, err := (&Manager{}).TransformRedacted(raw)
+				if err != nil {
+					t.Fatalf("transform with disabled=%t: %v", disabled, err)
+				}
+				var entries []json.RawMessage
+				if err := json.Unmarshal(transformed, &entries); err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 2 || string(entries[0]) != string(direct) || string(entries[1]) != string(blockedVPN) {
+					t.Fatalf("unexpected transformed outbounds with disabled=%t", disabled)
+				}
+			}
+		})
 	}
 }
 

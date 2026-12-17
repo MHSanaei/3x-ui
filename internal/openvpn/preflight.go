@@ -37,10 +37,10 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 		result.Terminal = &OpenVPNFinding{Capability: string(profile.Rejected), Code: string(errWireGuardProfile.code)}
 		return result
 	}
+	config, opts, err := settings.parseClientConfig()
 	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) && settings.validServerName() {
-		opts := settings.parserOptions()
-		report, err := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
-		result.Inspected = err == nil && !report.Incomplete
+		report, inspectErr := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
+		result.Inspected = inspectErr == nil && !report.Incomplete
 		result.Truncated = len(report.Entries) > maxPreflightEntries
 		// Preserve warning and failure visibility when there are many valid lines.
 		for _, supported := range []bool{false, true} {
@@ -60,7 +60,6 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 		slices.SortStableFunc(result.Entries, func(a, b OpenVPNFinding) int { return a.Line - b.Line })
 	}
 
-	config, err := settings.clientConfig()
 	if err == nil {
 		err = validateRuntime(config)
 	}

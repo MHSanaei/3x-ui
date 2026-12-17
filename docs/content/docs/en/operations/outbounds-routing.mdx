@@ -232,6 +232,9 @@ Curated compatibility hints (such as `fast-io`, `mssfix`, `block-outside-dns`,
 automatically without selecting a provider mode. Advisory hints are shown as
 ignored warnings; arbitrary scripts, plugins, external files, active
 compression, weakened verification, and non-AEAD data ciphers remain blocked.
+Ordinary `verify-x509-name ... name-prefix` profiles still verify the remote's
+DNS or IP SAN. CN-prefix fallback without a SAN applies only to authorized
+legacy UDP `fragment` exports.
 If a profile uses a raw IP remote without `verify-x509-name` or an IP SAN,
 supply the exact **Server certificate name (optional)** in the form. Pasting a
 WireGuard `.conf` file returns a direct prompt to use the WireGuard protocol.

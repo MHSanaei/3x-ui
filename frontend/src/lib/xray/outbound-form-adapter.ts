@@ -2,6 +2,7 @@ import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import { normalizeOpenVPNServerName } from '@/schemas/protocols/outbound/openvpn';
 import { canEnableTlsFlow } from '@/lib/xray/protocol-capabilities';
 import {
   dropEmptyFinalMask,
@@ -987,11 +988,15 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
       break;
     case 'openvpn': {
       const { profileMode: _deprecatedMode, serverName, ...settings } = values.settings;
-      const trimmedServerName = serverName?.trim();
+      const parsedServerName = normalizeOpenVPNServerName(serverName);
       return {
         tag: values.tag,
         protocol: values.protocol,
-        settings: { ...settings, ...(trimmedServerName && { serverName: trimmedServerName }) },
+        settings: {
+          ...settings,
+          ...(parsedServerName.valid &&
+            parsedServerName.value && { serverName: parsedServerName.value }),
+        },
       };
     }
     case 'hysteria':

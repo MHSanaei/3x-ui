@@ -130,6 +130,74 @@ describe('OutboundFormModal', () => {
     );
   });
 
+  it.each([
+    { name: 'oversized raw name', input: ' ' + 'a'.repeat(255), valid: false },
+    {
+      name: 'padded valid name',
+      input: '  node-az-41.protonvpn.net  ',
+      valid: true,
+      expected: 'node-az-41.protonvpn.net',
+    },
+    { name: 'blank name', input: '   ', valid: true },
+  ])('handles $name consistently in Check profile and Save', async ({ input, valid, expected }) => {
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValue(
+        new Msg(true, '', { entries: [], inspected: true, validated: true, truncated: false }),
+      );
+    const save = vi.fn();
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={save}
+        />,
+      );
+      const profile = 'client\ndev tun\n';
+      fireEvent.change(await screen.findByLabelText('OpenVPN profile'), {
+        target: { value: profile },
+      });
+      fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'vpn' } });
+      fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+        target: { value: input },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check profile' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      });
+      if (!valid) {
+        expect(post).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        return;
+      }
+      const settings = {
+        profile,
+        username: '',
+        password: '',
+        ...(expected && { serverName: expected }),
+      };
+      expect(post).toHaveBeenCalledWith(
+        '/panel/api/xray/openvpnPreflight',
+        settings,
+        expect.anything(),
+      );
+      expect(save).toHaveBeenCalledWith({
+        tag: 'vpn',
+        protocol: 'openvpn',
+        settings: { ...settings, disabled: false },
+      });
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it('aborts stale preflight requests and shows warnings alongside failures', async () => {
     let resolveFirst!: (value: Msg) => void;
     const result = new Msg(true, '', {
