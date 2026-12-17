@@ -8,7 +8,7 @@ import { activateOnKey } from '@/utils/a11y';
 import { Protocols } from '@/schemas/primitives';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
-import { genAllLinks, wireguardServerPublicKey } from '@/lib/xray/inbound-link';
+import { wireguardServerPublicKey } from '@/lib/xray/inbound-link';
 import MixedProxyLinks from './MixedProxyLinks';
 import { infoLinkInput, tunnelInfoOutputs } from './peerLinks';
 
@@ -50,7 +50,6 @@ export default function InboundInfoModal({
   const [inbound, setInbound] = useState<InboundInfo | null>(null);
   const [clientSettings, setClientSettings] = useState<ClientSetting | null>(null);
   const [clientStats, setClientStats] = useState<ClientStats | null>(null);
-  const [links, setLinks] = useState<{ remark?: string; link: string }[]>([]);
   const [peerConfigs, setPeerConfigs] = useState<string[][]>([]);
   const [peerLinks, setPeerLinks] = useState<string[][]>([]);
   const [subLink, setSubLink] = useState('');
@@ -162,14 +161,6 @@ export default function InboundInfoModal({
     const outputs = tunnelInfoOutputs(input);
     setPeerConfigs(outputs.configs);
     setPeerLinks(outputs.links);
-    setLinks(
-      input && !tunnel
-        ? genAllLinks({
-            ...input,
-            client: (clientSet ?? {}) as Parameters<typeof genAllLinks>[0]['client'],
-          })
-        : [],
-    );
 
     if (clientSet?.subId) {
       setSubLink((subSettings?.subURI || '') + clientSet.subId);
@@ -487,28 +478,6 @@ export default function InboundInfoModal({
               />
             </Tooltip>
           </div>
-        </>
-      )}
-
-      {hasShareLink(dbInbound.protocol) && links.length > 0 && (
-        <>
-          <Divider>{t('pages.inbounds.copyLink')}</Divider>
-          {links.map((link, idx) => (
-            <div key={idx} className="link-panel">
-              <div className="link-panel-header">
-                <Tag color="green">{link.remark || `Link ${idx + 1}`}</Tag>
-                <Tooltip title={t('copy')}>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined aria-hidden />}
-                    aria-label={t('copy')}
-                    onClick={() => copyText(link.link, t)}
-                  />
-                </Tooltip>
-              </div>
-              <code className="link-panel-text">{link.link}</code>
-            </div>
-          ))}
         </>
       )}
 

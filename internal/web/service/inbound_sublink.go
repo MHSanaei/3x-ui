@@ -58,6 +58,24 @@ func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, 
 	return provider.LinksForInbounds(host, inbounds), nil
 }
 
+// GetInboundLinks renders one of the user's inbounds the way GetAllInboundLinks renders them all.
+func (s *InboundService) GetInboundLinks(host string, userId, inboundId int) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	db := database.GetDB()
+	inbound := &model.Inbound{}
+	if err := db.Where("user_id = ?", userId).First(inbound, inboundId).Error; err != nil {
+		return nil, err
+	}
+	inbounds := []*model.Inbound{inbound}
+	if err := attachClientStats(db, inbounds); err != nil {
+		return nil, err
+	}
+	return provider.LinksForInbounds(host, inbounds), nil
+}
+
 func (s *InboundService) GetAllClientLinks(host string, email string) ([]string, error) {
 	if email == "" {
 		return nil, common.NewError("client email is required")

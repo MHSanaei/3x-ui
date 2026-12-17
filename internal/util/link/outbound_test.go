@@ -252,6 +252,55 @@ func TestParseHysteria2_Auth(t *testing.T) {
 	}
 }
 
+// Passwords and ids are free-form: the subscription escapes them, hysteria2 and trojan as a
+// query does and vless with the WHATWG userinfo set, and the import has to read them back.
+func TestParseLinkReadsEscapedCredentials(t *testing.T) {
+	cases := []struct{ want, queryEscaped, vlessEscaped string }{
+		{"a@b", "a%40b", "a%40b"},
+		{"p/w", "p%2Fw", "p%2Fw"},
+		{"h#1", "h%231", "h%231"},
+		{"u:p", "u%3Ap", "u%3Ap"},
+		{"a b", "a%20b", "a%20b"},
+		{"p@ss/w+rd=", "p%40ss%2Fw%2Brd%3D", "p%40ss%2Fw+rd%3D"},
+	}
+	const at = "@203.0.113.9:8443?"
+	for _, c := range cases {
+		t.Run(c.want, func(t *testing.T) {
+			for _, link := range []string{
+				"hysteria2://" + c.queryEscaped + at + "alpn=h3&security=tls&sni=example.test#n",
+				"trojan://" + c.queryEscaped + at + "security=none&type=tcp#n",
+				"vless://" + c.vlessEscaped + at + "encryption=none&security=none&type=tcp#n",
+			} {
+				res, err := ParseLink(link)
+				if err != nil {
+					t.Fatalf("ParseLink(%s): %v", link, err)
+				}
+				var got any
+				settings := res.Outbound["settings"].(map[string]any)
+				switch res.Outbound["protocol"] {
+				case "hysteria":
+					got = streamSub(t, res, "hysteriaSettings")["auth"]
+				case "trojan":
+					got = settings["servers"].([]any)[0].(map[string]any)["password"]
+				case "vless":
+					got = settings["id"]
+				}
+				if got != c.want {
+					t.Errorf("%s: credential = %v, want %q", link, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestParseVmessRefusesRealityWithoutPublicKey(t *testing.T) {
+	body := `{"v":"2","ps":"n","add":"203.0.113.9","port":443,"id":"u","net":"grpc","tls":"reality","sid":"ab","sni":"r.test"}`
+	_, err := ParseLink("vmess://" + base64.StdEncoding.EncodeToString([]byte(body)))
+	if err == nil || err.Error() != "vmess REALITY link missing public key" {
+		t.Fatalf("err = %v, want the missing public key refusal", err)
+	}
+}
+
 func TestParseHysteria2_Obfs(t *testing.T) {
 	cases := []struct {
 		name    string
