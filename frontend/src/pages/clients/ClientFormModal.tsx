@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AutoComplete,
@@ -373,6 +373,16 @@ export default function ClientFormModal({
     }
   }
 
+  // Closing or unmounting the form drops a share-link check still in flight.
+  const linkCheck = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      linkCheck.current?.abort();
+      linkCheck.current = null;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -716,7 +726,19 @@ export default function ClientFormModal({
     const links = rows.flatMap((row, index) =>
       row.kind === 'link' && row.value.trim() !== '' ? [{ index, value: row.value.trim() }] : [],
     );
-    const verdicts = await Promise.all(links.map(({ value }) => parseOutboundLink(value)));
+    linkCheck.current?.abort();
+    const controller = new AbortController();
+    linkCheck.current = controller;
+    let verdicts;
+    try {
+      verdicts = await Promise.all(
+        links.map(({ value }) => parseOutboundLink(value, { signal: controller.signal })),
+      );
+    } finally {
+      if (linkCheck.current === controller) linkCheck.current = null;
+    }
+    // Closing the form cut the check short, so the save stops too.
+    if (controller.signal.aborted) return true;
     let refused = false;
     verdicts.forEach((verdict, i) => {
       if (verdict.ok) return;

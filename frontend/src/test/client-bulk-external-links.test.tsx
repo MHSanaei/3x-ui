@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
@@ -247,6 +248,48 @@ it('lets the server refuse a share link with a known scheme before the client is
       'vless://id@example.com:443',
       'trojan://pw@example.com:443',
     ]);
+  } finally {
+    post.mockImplementation(previous!);
+  }
+});
+
+it('drops the share-link check and the save when the form closes mid-check', async () => {
+  const post = vi.mocked(HttpUtil.post);
+  const previous = post.getMockImplementation();
+  let signal: AbortSignal | undefined;
+  let answer: (msg: Msg) => void = () => {};
+  post.mockImplementation((url, _data, config) => {
+    if (url !== '/panel/api/xray/parseOutboundLink') return Promise.resolve(new Msg(true));
+    signal = (config as { signal?: AbortSignal } | undefined)?.signal;
+    return new Promise<Msg>((resolve) => {
+      answer = resolve;
+    });
+  });
+  try {
+    const save = vi.fn().mockResolvedValue({ success: true });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <ClientFormModal
+          open={open}
+          mode="edit"
+          client={{ email: 'editor', uuid: 'uuid', subId: 'editor', enable: true } as ClientRecord}
+          inbounds={[]}
+          attachedExternalLinks={[linkRow(1, 'trojan://pw@example.com:443')]}
+          save={save}
+          onOpenChange={setOpen}
+        />
+      );
+    }
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(signal).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await act(async () => {
+      answer(new Msg(true, '', { protocol: 'trojan' }));
+    });
+    expect(save).not.toHaveBeenCalled();
   } finally {
     post.mockImplementation(previous!);
   }
