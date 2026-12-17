@@ -21599,6 +21599,11 @@
                     "type": "string",
                     "minLength": 1,
                     "description": "The share link to parse (required)."
+                  },
+                  "includeProxy": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also accept socks5://, socks5h:// and http:// proxy URLs, as the outbound form’s import does. Client external links and subscriptions never take them. Default false."
                   }
                 },
                 "required": [

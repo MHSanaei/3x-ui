@@ -96,7 +96,7 @@ describe('OutboundFormModal link import', () => {
     await waitFor(() => expect(input('Tag').value).toBe('edge'));
     expect(post).toHaveBeenCalledWith(
       '/panel/api/xray/parseOutboundLink',
-      { link: LINK },
+      { link: LINK, includeProxy: 'true' },
       { signal: parse.signal, silent: true },
     );
     expect(screen.getByRole('tab', { name: 'Basics' }).getAttribute('aria-selected')).toBe('true');

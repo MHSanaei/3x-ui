@@ -149,6 +149,7 @@ export default function OutboundFormModal({
   });
   const flow = tlsFlowAllowed ? storedFlow : '';
 
+  // Populate the form from a share link or proxy URL for review before saving.
   async function importLink() {
     const link = linkInput.trim();
     if (!link || linkImport.current) return;
@@ -157,7 +158,7 @@ export default function OutboundFormModal({
     const request = new AbortController();
     linkImport.current = request;
     setImporting(true);
-    const result = await parseOutboundLink(link, request.signal);
+    const result = await parseOutboundLink(link, { signal: request.signal, includeProxy: true });
     if (request.signal.aborted) return;
     linkImport.current = null;
     setImporting(false);

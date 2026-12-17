@@ -356,9 +356,14 @@ func (a *XraySettingController) resetOutboundsTraffic(c *gin.Context) {
 }
 
 // parseOutboundLink turns one share link into the template outbound it stands for, saving nothing.
+// includeProxy=true also reads socks5://, socks5h:// and http:// URLs, which only the outbound form imports.
 func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	res, err := link.ParseLink(c.PostForm("link"))
+	parse := link.ParseLink
+	if includeProxy, _ := strconv.ParseBool(c.PostForm("includeProxy")); includeProxy {
+		parse = link.ParseOutboundImport
+	}
+	res, err := parse(c.PostForm("link"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.xray.outboundForm.linkInvalid"), err)
 		return
