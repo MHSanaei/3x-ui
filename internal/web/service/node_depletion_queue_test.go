@@ -535,4 +535,70 @@ func TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes(t *testing.T) {
 			t.Fatalf("pending = %d (err=%v), want 0", pending, err)
 		}
 	})
+
+	t.Run("drops_legacy_due_index_and_allows_postgres_hot_updates", func(t *testing.T) {
+		db := setupDepletionConvergenceDB(t, "depletion_hot_updates")
+		if db.Migrator().HasIndex(&model.NodePendingDepletion{}, "idx_depletion_due") {
+			t.Fatal("fresh schema unexpectedly created idx_depletion_due")
+		}
+		// Seed legacy idx_depletion_due and verify InitDB drops it on upgrade.
+		if err := db.Exec("CREATE INDEX idx_depletion_due ON node_pending_depletions (last_attempt_at, node_id)").Error; err != nil {
+			t.Fatal(err)
+		}
+		if !db.Migrator().HasIndex(&model.NodePendingDepletion{}, "idx_depletion_due") {
+			t.Fatal("failed to seed legacy idx_depletion_due")
+		}
+		reopenPath := filepath.Join(t.TempDir(), "reopen.db")
+		if db.Name() == database.DialectSQLite {
+			reopenPath = filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")
+		}
+		if err := database.CloseDB(); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.InitDB(reopenPath); err != nil {
+			t.Fatalf("reopen InitDB: %v", err)
+		}
+		db = database.GetDB()
+		if db.Migrator().HasIndex(&model.NodePendingDepletion{}, "idx_depletion_due") {
+			t.Fatal("InitDB did not drop legacy idx_depletion_due")
+		}
+		if db.Name() != database.DialectPostgres {
+			return
+		}
+		// Verify last_attempt_at bumps take PostgreSQL HOT updates (no indexed column changes).
+		const nodeID = 88
+		rows := make([]model.NodePendingDepletion, 20)
+		for i := range rows {
+			rows[i] = model.NodePendingDepletion{
+				NodeID:     nodeID,
+				Email:      fmt.Sprintf("hot-%02d@example.test", i),
+				Generation: fmt.Sprintf("gen-%02d", i),
+			}
+		}
+		if err := db.Create(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("SELECT pg_stat_force_next_flush()").Error; err != nil {
+			t.Fatal(err)
+		}
+		var beforeHot int64
+		if err := db.Raw("SELECT pg_stat_get_tuples_hot_updated(pg_catalog.to_regclass('node_pending_depletions'))").Scan(&beforeHot).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			if err := updateDepletionPage(db, rows, int64(1000+i), false); err != nil {
+				t.Fatalf("bump %d: %v", i, err)
+			}
+		}
+		if err := db.Exec("SELECT pg_stat_force_next_flush()").Error; err != nil {
+			t.Fatal(err)
+		}
+		var afterHot int64
+		if err := db.Raw("SELECT pg_stat_get_tuples_hot_updated(pg_catalog.to_regclass('node_pending_depletions'))").Scan(&afterHot).Error; err != nil {
+			t.Fatal(err)
+		}
+		if delta := afterHot - beforeHot; delta < int64(len(rows)) {
+			t.Fatalf("PostgreSQL HOT updates delta = %d, want >= %d", delta, len(rows))
+		}
+	})
 }
