@@ -1,7 +1,7 @@
 package testport
 
 import (
-	"context"
+	"errors"
 	"runtime"
 	"strconv"
 	"testing"
@@ -50,7 +50,7 @@ func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, network := range tc.networks {
 				for range 200 {
-					release, err := bind(network, "127.0.0.2:0")
+					_, release, err := bind(network, "127.0.0.2:0")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -60,7 +60,7 @@ func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 			for range 2000 {
 				port := tc.reserve(t)
 				for _, network := range tc.networks {
-					release, err := bind(network, ":"+strconv.Itoa(port))
+					_, release, err := bind(network, ":"+strconv.Itoa(port))
 					if err != nil {
 						t.Fatalf("%s() = %d, which a %s bind on every address refuses: %v", tc.name, port, network, err)
 					}
@@ -71,17 +71,38 @@ func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 	}
 }
 
-func bind(network, address string) (func(), error) {
-	if network == "udp" {
-		conn, err := listenConfig.ListenPacket(context.Background(), network, address)
-		if err != nil {
-			return nil, err
-		}
-		return func() { _ = conn.Close() }, nil
+// BSD hands a wildcard bind a number another socket holds on 127.0.0.1, and offers numbers
+// in order, so a run of them comes back draw after draw. The draw is faked: it is the kernel's.
+func TestProbeSkipsARunOfPortsHeldOnLoopback(t *testing.T) {
+	for _, network := range []string{"tcp", "udp"} {
+		t.Run(network, func(t *testing.T) {
+			var kernel []int
+			for range 64 {
+				heldOnLoopback, release, err := bind(network, "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(release)
+				kernel = append(kernel, heldOnLoopback)
+			}
+			free, err := probe(kernelPort(network), network)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kernel = append(kernel, free)
+			draw := func() (int, error) {
+				if len(kernel) == 0 {
+					return 0, errors.New("drew past the ports of this test")
+				}
+				port := kernel[0]
+				kernel = kernel[1:]
+				return port, nil
+			}
+
+			got, err := probe(draw, network)
+			if err != nil || got != free {
+				t.Fatalf("probe() = %d, %v; want %d, the only drawn port not held on 127.0.0.1", got, err, free)
+			}
+		})
 	}
-	listener, err := listenConfig.Listen(context.Background(), network, address)
-	if err != nil {
-		return nil, err
-	}
-	return func() { _ = listener.Close() }, nil
 }

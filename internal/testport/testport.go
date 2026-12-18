@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -65,38 +66,67 @@ func reserve(tb testing.TB, probe func() (int, error)) int {
 	return 0
 }
 
-func probeTCP() (int, error) {
-	listener, err := listenConfig.Listen(context.Background(), "tcp", ":0")
-	if err != nil {
-		return 0, err
-	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port, nil
-}
+func probeTCP() (int, error) { return probe(kernelPort("tcp"), "tcp") }
 
-func probeUDP() (int, error) {
-	conn, err := listenConfig.ListenPacket(context.Background(), "udp", ":0")
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	return conn.LocalAddr().(*net.UDPAddr).Port, nil
-}
+func probeUDP() (int, error) { return probe(kernelPort("udp"), "udp") }
 
 // A port free for TCP can be taken, or excluded on Windows, for UDP.
-func probeTCPAndUDP() (int, error) {
-	for range 20 {
-		listener, err := listenConfig.Listen(context.Background(), "tcp", ":0")
+func probeTCPAndUDP() (int, error) { return probe(kernelPort("tcp"), "tcp", "udp") }
+
+// BSD offers ports in order, so a run of numbers held on loopback costs one draw each:
+// the cap has to outlast such a run, not one stray collision.
+const probeDraws = 1024
+
+// probe keeps the first drawn port that binds on the wildcard address and on loopback:
+// Linux refuses a wildcard bind over any held address, BSD only over a held wildcard one.
+func probe(draw func() (int, error), networks ...string) (int, error) {
+	for range probeDraws {
+		port, err := draw()
 		if err != nil {
 			return 0, err
 		}
-		port := listener.Addr().(*net.TCPAddr).Port
-		conn, err := listenConfig.ListenPacket(context.Background(), "udp", ":"+strconv.Itoa(port))
-		_ = listener.Close()
-		if err == nil {
-			_ = conn.Close()
+		if bindsOnEveryAddress(port, networks) {
 			return port, nil
 		}
 	}
-	return 0, errors.New("no port free for both TCP and UDP")
+	return 0, errors.New("no port free on every address for " + strings.Join(networks, " and "))
+}
+
+func kernelPort(network string) func() (int, error) {
+	return func() (int, error) {
+		port, release, err := bind(network, ":0")
+		if err != nil {
+			return 0, err
+		}
+		release()
+		return port, nil
+	}
+}
+
+func bindsOnEveryAddress(port int, networks []string) bool {
+	for _, network := range networks {
+		for _, host := range []string{"", "127.0.0.1"} {
+			_, release, err := bind(network, net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				return false
+			}
+			release()
+		}
+	}
+	return true
+}
+
+func bind(network, address string) (port int, release func(), err error) {
+	if network == "udp" {
+		conn, err := listenConfig.ListenPacket(context.Background(), network, address)
+		if err != nil {
+			return 0, nil, err
+		}
+		return conn.LocalAddr().(*net.UDPAddr).Port, func() { _ = conn.Close() }, nil
+	}
+	listener, err := listenConfig.Listen(context.Background(), network, address)
+	if err != nil {
+		return 0, nil, err
+	}
+	return listener.Addr().(*net.TCPAddr).Port, func() { _ = listener.Close() }, nil
 }
