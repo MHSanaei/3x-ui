@@ -1808,7 +1808,9 @@ install_x-ui() {
     # x-ui.sh, x-ui.rc and the unit files must come from the same release as
     # the binary; only the rolling dev build tracks main.
     local script_ref="${tag_version}"
-    if [[ "${tag_version}" == "dev-latest" ]]; then
+    if [[ "${tag_version}" == "v3.12.0" ]]; then
+        script_ref="stable-v3.12.0"
+    elif [[ "${tag_version}" == "dev-latest" ]]; then
         script_ref="main"
     fi
     # The unit files are only fetched when the release tarball lacks them, so
