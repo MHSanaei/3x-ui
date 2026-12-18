@@ -1,4 +1,5 @@
-// Package testport reserves loopback ports for tests whose fixture binds them later.
+// Package testport reserves ports for tests whose fixture binds them later. A port is
+// probed on every address, since an inbound without a listen address binds them all.
 package testport
 
 import (
@@ -16,13 +17,13 @@ var (
 	listenConfig net.ListenConfig
 )
 
-// TCP returns a loopback TCP port that stays the caller's until its test ends.
+// TCP returns a TCP port that stays the caller's until its test ends.
 func TCP(tb testing.TB) int {
 	tb.Helper()
 	return reserve(tb, probeTCP)
 }
 
-// UDP returns a loopback UDP port that stays the caller's until its test ends.
+// UDP returns a UDP port that stays the caller's until its test ends.
 func UDP(tb testing.TB) int {
 	tb.Helper()
 	return reserve(tb, probeUDP)
@@ -41,7 +42,7 @@ func reserve(tb testing.TB, probe func() (int, error)) int {
 	for range 64 {
 		port, err := probe()
 		if err != nil {
-			tb.Fatalf("reserve a loopback port: %v", err)
+			tb.Fatalf("reserve a port: %v", err)
 		}
 		mu.Lock()
 		_, taken := held[port]
@@ -60,12 +61,12 @@ func reserve(tb testing.TB, probe func() (int, error)) int {
 		})
 		return port
 	}
-	tb.Fatalf("no loopback port left that this test process does not already hold")
+	tb.Fatalf("no port left that this test process does not already hold")
 	return 0
 }
 
 func probeTCP() (int, error) {
-	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	listener, err := listenConfig.Listen(context.Background(), "tcp", ":0")
 	if err != nil {
 		return 0, err
 	}
@@ -74,7 +75,7 @@ func probeTCP() (int, error) {
 }
 
 func probeUDP() (int, error) {
-	conn, err := listenConfig.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
+	conn, err := listenConfig.ListenPacket(context.Background(), "udp", ":0")
 	if err != nil {
 		return 0, err
 	}
@@ -85,17 +86,17 @@ func probeUDP() (int, error) {
 // A port free for TCP can be taken, or excluded on Windows, for UDP.
 func probeTCPAndUDP() (int, error) {
 	for range 20 {
-		listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+		listener, err := listenConfig.Listen(context.Background(), "tcp", ":0")
 		if err != nil {
 			return 0, err
 		}
 		port := listener.Addr().(*net.TCPAddr).Port
-		conn, err := listenConfig.ListenPacket(context.Background(), "udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		conn, err := listenConfig.ListenPacket(context.Background(), "udp", ":"+strconv.Itoa(port))
 		_ = listener.Close()
 		if err == nil {
 			_ = conn.Close()
 			return port, nil
 		}
 	}
-	return 0, errors.New("no loopback port free for both TCP and UDP")
+	return 0, errors.New("no port free for both TCP and UDP")
 }

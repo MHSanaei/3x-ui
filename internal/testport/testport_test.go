@@ -1,6 +1,11 @@
 package testport
 
-import "testing"
+import (
+	"context"
+	"runtime"
+	"strconv"
+	"testing"
+)
 
 func TestReserveSkipsAPortTheProcessStillHolds(t *testing.T) {
 	kernel := []int{41001, 41001, 41002}
@@ -24,4 +29,59 @@ func TestReserveFreesAPortWhenItsTestEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An inbound without a listen address binds every address: a port free on 127.0.0.1
+// but held on another address makes the core exit on its bind.
+func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux answers on 127.0.0.2 without configuration")
+	}
+	cases := []struct {
+		name     string
+		reserve  func(testing.TB) int
+		networks []string
+	}{
+		{"TCP", TCP, []string{"tcp"}},
+		{"UDP", UDP, []string{"udp"}},
+		{"TCPAndUDP", TCPAndUDP, []string{"tcp", "udp"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, network := range tc.networks {
+				for range 3000 {
+					release, err := bind(network, "127.0.0.2:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(release)
+				}
+			}
+			for range 100 {
+				port := tc.reserve(t)
+				for _, network := range tc.networks {
+					release, err := bind(network, ":"+strconv.Itoa(port))
+					if err != nil {
+						t.Fatalf("%s() = %d, which a %s bind on every address refuses: %v", tc.name, port, network, err)
+					}
+					release()
+				}
+			}
+		})
+	}
+}
+
+func bind(network, address string) (func(), error) {
+	if network == "udp" {
+		conn, err := listenConfig.ListenPacket(context.Background(), network, address)
+		if err != nil {
+			return nil, err
+		}
+		return func() { _ = conn.Close() }, nil
+	}
+	listener, err := listenConfig.Listen(context.Background(), network, address)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = listener.Close() }, nil
 }
