@@ -1,5 +1,9 @@
 import { RandomUtil, Wireguard } from '@/utils';
-import { type AwgObfuscation, generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
+import {
+  type AwgObfuscation,
+  awgClientVersion,
+  generateAwgObfuscation,
+} from '@/lib/xray/amneziawg-obfuscation';
 import { createDefaultProxyAccount } from '@/lib/xray/inbound-defaults';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { Protocols } from '@/schemas/primitives';
@@ -26,7 +30,7 @@ const AWG_HEADERS = ['h1', 'h2', 'h3', 'h4'] as const;
 // Only obfuscation the source turns on is renewed: a vanilla or older-client profile must stay
 // one (#6557). I1-I5, padding, timing and the switches are the operator's profile and are kept.
 function freshAmneziawgServer(server: JsonRecord): JsonRecord {
-  const generated = generateAwgObfuscation();
+  const generated = generateAwgObfuscation(awgClientVersion(server));
   const fresh: JsonRecord = { ...server, ...Wireguard.generateKeypair() };
   const renew = (...fields: (keyof AwgObfuscation)[]) => {
     for (const field of fields) fresh[field] = generated[field];

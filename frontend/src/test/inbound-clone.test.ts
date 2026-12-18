@@ -343,6 +343,26 @@ describe('buildClonePayload protocol credentials', () => {
     expect(server).toMatchObject({ s3: 0, s4: 0, headerProtectionKey: '', ...expected });
   });
 
+  // A 3.1 draw would give an older-client profile values its clients cannot read (#6557).
+  it.each([
+    // The 1.0 preset saves S3 and S4 as 0; left out, the schema would default them on.
+    ['1.0', { jc: 4, jmin: 50, jmax: 200, s1: 40, s2: 60, s3: 0, s4: 0, h1: '100', h2: '200' }],
+    ['2.0', { s1: 40, s2: 60, s3: 20, s4: 16, h1: '100-800', h2: '1000-2000' }],
+    ['3.1', { s1: 40, s2: 60, headerProtectionKey: GENERATED.headerProtectionKey }],
+  ])(
+    'renews an AmneziaWG %s profile from the generator for that client version',
+    (version, fields) => {
+      const source = inboundOf('amneziawg', {
+        server: { ...Wireguard.generateKeypair(), ...fields },
+        clients: [],
+      });
+
+      clonedSettings(source);
+
+      expect(generateAwgObfuscation).toHaveBeenLastCalledWith(version);
+    },
+  );
+
   it('leaves an AmneziaWG row without a server block for the backend to default', () => {
     const settings = clonedSettings(inboundOf('amneziawg', { clients: [] }));
     expect(settings).toEqual({ clients: [] });
