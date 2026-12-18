@@ -72,12 +72,10 @@ export default function XrayPage() {
     subscriptionOutboundTags,
     outboundsTraffic,
     outboundTestStates,
-    subscriptionTestStates,
     testingAll,
     fetchAll,
     resetOutboundsTraffic,
     testOutbound,
-    testSubscriptionOutbound,
     testAllOutbounds,
     saveAll,
     resetToDefault,
@@ -122,16 +120,6 @@ export default function XrayPage() {
     },
     [setTemplateSettings],
   );
-
-  async function onTestOutbound(idx: number, mode: string) {
-    const outbound = templateSettings?.outbounds?.[idx];
-    if (outbound) await testOutbound(idx, outbound, mode);
-  }
-
-  async function onTestSubscription(outbound: Record<string, unknown>, mode: string) {
-    const tag = typeof outbound?.tag === 'string' ? outbound.tag : '';
-    if (tag) await testSubscriptionOutbound(tag, outbound, mode);
-  }
 
   function onAddOutbound(outbound: Record<string, unknown>) {
     mutate((tt) => {
@@ -255,7 +243,6 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
-            subscriptionTestStates={subscriptionTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
             subscriptionOutbounds={subscriptionOutbounds}
@@ -264,8 +251,7 @@ export default function XrayPage() {
             openvpnStatuses={xs.openvpnStatuses}
             isMobile={isMobile}
             onResetTraffic={resetOutboundsTraffic}
-            onTest={onTestOutbound}
-            onTestSubscription={onTestSubscription}
+            onTest={testOutbound}
             onTestAll={testAllOutbounds}
             onShowWarp={() => setWarpOpen(true)}
             onShowNord={() => setNordOpen(true)}
