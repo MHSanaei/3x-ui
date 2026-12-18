@@ -175,9 +175,9 @@ export function allHostsExcluded(
   return enabled.length > 0 && enabled.every((r) => r.excludeFromSubTypes?.includes(subType));
 }
 
-// Panel-built links of these protocols read Hosts; the rest still show the
-// inbound's own address on the inbounds page.
-const HOST_LINK_PROTOCOLS: ReadonlySet<string> = new Set(['mtproto', 'wireguard', 'amneziawg']);
+// The tunnel peer links the panel still builds itself; every other link arrives from
+// the backend with Hosts already applied.
+const HOST_LINK_PROTOCOLS: ReadonlySet<string> = new Set(['wireguard', 'amneziawg']);
 
 export function hostLinksClosed(
   inbound: Inbound,

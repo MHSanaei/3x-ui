@@ -1269,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "配置等待同步",
       "configSyncPaused": "配置同步已暂停",
+      "configState": {
+        "title": "配置",
+        "masterSyncClear": "主面板同步队列为空",
+        "xrayReport": "Xray 报告",
+        "masterSyncClearTip": "没有配置等待从主面板同步。",
+        "pendingTip": "配置等待同步。",
+        "disabledTip": "节点已停用。",
+        "offlineTip": "节点离线。",
+        "subNodeTip": "只读子节点。",
+        "noStateTip": "未报告 Xray 状态。",
+        "noSyncStateTip": "未报告同步状态。"
+      },
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
@@ -1394,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "保存受信任的 CA",
         "saved": "受信任的 CA 已保存 — 重启面板后生效"
+      },
+      "routing": {
+        "title": "共享路由",
+        "intro": "这些规则在每个选中的节点上运行，紧跟其统计规则之后、节点自身规则之前。规则不能使用入站标签，其出站必须在每个节点上存在。",
+        "nodes": "运行这些规则的节点",
+        "noRules": "没有规则。选中的节点只运行自己的规则。",
+        "tooMany": "最多 200 条规则。",
+        "saved": "共享路由已保存",
+        "unsupported": "此节点的面板版本过旧，请更新。",
+        "forbidden": "该节点的 API 令牌无权管理路由。请使用管理员或节点管理员令牌。",
+        "refused": "路由被拒绝",
+        "state": {
+          "synced": "已同步",
+          "pending": "等待中",
+          "removing": "移除中",
+          "failed": "被拒绝"
+        }
       },
       "tlsSkipWarning": "跳过校验会失去对中间人攻击的防护，API 令牌可能被截获。建议改用固定证书。",
       "pinnedCert": "固定证书的 SHA-256",
@@ -1707,7 +1736,7 @@
         "apiTokenScopeNodeSync": "节点同步",
         "apiTokenScopeNodeSyncDesc": "同步节点配置、入站、客户端、流量和 Xray 状态。不能更新面板软件。",
         "apiTokenScopeNodeAdmin": "节点管理员",
-        "apiTokenScopeNodeAdminDesc": "包含节点同步权限，还可以启动面板软件更新。",
+        "apiTokenScopeNodeAdminDesc": "包含节点同步权限，还可以启动面板软件更新。主面板还可以用它向此面板发送路由规则。",
         "apiTokenEmpty": "暂无令牌 — 创建一个用于认证机器人或远程面板。",
         "apiTokenDeleteWarning": "使用此令牌的任何调用方将立即无法认证。",
         "apiTokenCreatedTitle": "令牌已创建",
@@ -1792,6 +1821,9 @@
       "smtpErrorEof": "连接被服务器关闭",
       "smtpErrorUnknown": "SMTP 错误 — 详情见面板日志",
       "eventMemoryHigh": "内存使用率高 (%)",
+      "eventGroupClient": "客户端",
+      "eventClientTrafficHigh": "流量过高",
+      "eventClientTrafficRule": "<minutes/> 分钟内超过 <mb/> MB",
       "remarkTemplate": "备注模板",
       "remarkTemplateDesc": "设置后，将替换每个订阅链接的备注模型 — 使用变量标记编写您自己的格式（用按钮插入它们）。留空则使用上方的模型。",
       "subShowIdentityOnAllLinks": "在每个链接上显示身份",
@@ -2125,10 +2157,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "这似乎是 WireGuard 配置。请选择 WireGuard 作为出站协议。",
         "menu": "OpenVPN",
-        "mode": "配置兼容性",
-        "generic": "通用",
-        "express": "ExpressVPN 手动配置",
-        "boundary": "仅对可信的 UDP 手动导出文件选择 ExpressVPN。脚本、外部文件、弱化验证和压缩均被阻止。",
         "check": "检查配置",
         "valid": "配置验证通过",
         "invalid": "配置验证失败",
@@ -2140,11 +2168,12 @@
         "review": "请在服务商导出的文件中检查此指令或必需的内嵌材料。",
         "ignored": "已忽略提示。隧道不会应用此选项。",
         "credentials": "请输入单独提供的 OpenVPN 用户名和密码。",
-        "chooseMode": "请选择受支持的兼容模式。",
-        "useExpress": "如果是可信的 ExpressVPN UDP 手动导出文件，请选择 ExpressVPN 手动配置后重试。",
         "replace": "要替换此 OpenVPN 配置及其凭据吗？",
         "rejected": "已拒绝",
-        "policyDisabled": "被策略阻止"
+        "policyDisabled": "被策略阻止",
+        "serverName": "服务器证书名称（可选）",
+        "serverNameHint": "仅当配置使用纯 IP 且没有 verify-x509-name 或 IP SAN 时需要填写。",
+        "invalidServerName": "请输入不含空格或控制字符的有效服务器证书名称。"
       },
       "openvpnInput": "配置文件输入",
       "openvpnPaste": "粘贴配置文件",
@@ -2255,6 +2284,12 @@
       "routing": {
         "dragToReorder": "拖动以重新排序"
       },
+      "masterRouting": {
+        "title": "来自主面板的规则",
+        "desc": "主面板发送了这些规则。它们在统计规则之后、下方其他规则之前运行。",
+        "removeConfirm": "移除这些规则？仍选中此面板的主面板会在几分钟内再次发送。",
+        "removed": "主面板规则已移除"
+      },
       "geoBrowser": {
         "title": "geo 分类",
         "openTooltip": "浏览 geo 分类",
@@ -2304,6 +2339,8 @@
         "tagRequired": "标签为必填项",
         "tagPlaceholder": "唯一标签",
         "localIpPlaceholder": "本地 IP",
+        "linkImported": "链接导入成功",
+        "linkInvalid": "无效的分享链接",
         "dialerProxyPlaceholder": "选择要串联的出站",
         "dialerProxyHint": "让此出站通过另一个出站（按标签）拨号，以建立代理链。留空则直接连接。",
         "dialerProxyMissing": "没有带此标签的出站可供串联。",
@@ -2955,6 +2992,8 @@
       "eventNodeUp": "节点 {{ .Name }} 已上线",
       "eventLoginFallback": "来自 {{ .Source }} 的登录失败",
       "memoryThreshold": "内存使用率 {{ .Percent }}% 超过阈值 {{ .Threshold }}%",
+      "clientTrafficHigh": "客户端流量在 {{ .Minutes }} 分钟内超过 {{ .Limit }} MB",
+      "clientTrafficMore": "…以及另外 {{ .Count }} 个",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 服务器",

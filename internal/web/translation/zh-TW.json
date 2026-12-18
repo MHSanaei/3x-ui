@@ -1269,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "設定等待同步",
       "configSyncPaused": "設定同步已暫停",
+      "configState": {
+        "title": "設定",
+        "masterSyncClear": "主面板同步佇列為空",
+        "xrayReport": "Xray 回報",
+        "masterSyncClearTip": "沒有設定等待從主面板同步。",
+        "pendingTip": "設定等待同步。",
+        "disabledTip": "節點已停用。",
+        "offlineTip": "節點離線。",
+        "subNodeTip": "唯讀子節點。",
+        "noStateTip": "未回報 Xray 狀態。",
+        "noSyncStateTip": "未回報同步狀態。"
+      },
       "restartXray": "重新啟動 Xray",
       "restartPanel": "重新啟動面板",
       "restartConfirmTitle": "重新啟動 {name}？",
@@ -1394,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "儲存受信任的 CA",
         "saved": "受信任的 CA 已儲存 — 重新啟動面板後生效"
+      },
+      "routing": {
+        "title": "共用路由",
+        "intro": "這些規則會在每個選取的節點上執行，緊接在其統計規則之後、節點自身規則之前。規則不能使用入站標籤，其出站必須存在於每個節點。",
+        "nodes": "執行這些規則的節點",
+        "noRules": "沒有規則。選取的節點只執行自己的規則。",
+        "tooMany": "最多 200 條規則。",
+        "saved": "共用路由已儲存",
+        "unsupported": "此節點的面板版本過舊，請更新。",
+        "forbidden": "該節點的 API 權杖無權管理路由。請使用管理員或節點管理員權杖。",
+        "refused": "路由被拒絕",
+        "state": {
+          "synced": "已同步",
+          "pending": "等待中",
+          "removing": "移除中",
+          "failed": "被拒絕"
+        }
       },
       "tlsSkipWarning": "略過驗證會失去對中間人攻擊的防護，API 權杖可能被攔截。建議改用釘選憑證。",
       "pinnedCert": "釘選憑證的 SHA-256",
@@ -1707,7 +1736,7 @@
         "apiTokenScopeNodeSync": "節點同步",
         "apiTokenScopeNodeSyncDesc": "同步節點設定、入站、用戶端、流量和 Xray 狀態。無法更新面板軟體。",
         "apiTokenScopeNodeAdmin": "節點管理員",
-        "apiTokenScopeNodeAdminDesc": "包含節點同步權限，也可以啟動面板軟體更新。",
+        "apiTokenScopeNodeAdminDesc": "包含節點同步權限，也可以啟動面板軟體更新。主面板也可以用它向此面板傳送路由規則。",
         "apiTokenEmpty": "尚無令牌 — 建立一個以認證機器人或遠端面板。",
         "apiTokenDeleteWarning": "使用此令牌的任何呼叫方將立即無法認證。",
         "apiTokenCreatedTitle": "權杖已建立",
@@ -1792,6 +1821,9 @@
       "smtpErrorEof": "連線已被伺服器關閉",
       "smtpErrorUnknown": "SMTP 錯誤 — 詳情見面板日誌",
       "eventMemoryHigh": "記憶體使用率高 (%)",
+      "eventGroupClient": "客戶端",
+      "eventClientTrafficHigh": "流量過高",
+      "eventClientTrafficRule": "<minutes/> 分鐘內超過 <mb/> MB",
       "remarkTemplate": "備註範本",
       "remarkTemplateDesc": "設定後，這將取代每個訂閱連結的備註模型——使用變數標記撰寫您自己的格式（使用按鈕來插入）。留空則使用上方的模型。",
       "subShowIdentityOnAllLinks": "在每個連結上顯示身分",
@@ -2125,10 +2157,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "這似乎是 WireGuard 設定。請選擇 WireGuard 作為出站通訊協定。",
         "menu": "OpenVPN",
-        "mode": "設定檔相容性",
-        "generic": "通用",
-        "express": "ExpressVPN 手動設定",
-        "boundary": "僅對可信的 UDP 手動匯出檔案選擇 ExpressVPN。指令碼、外部檔案、弱化驗證和壓縮均遭封鎖。",
         "check": "檢查設定檔",
         "valid": "設定檔驗證成功",
         "invalid": "設定檔驗證失敗",
@@ -2140,11 +2168,12 @@
         "review": "請在服務供應商匯出的檔案中檢查此指令或必要的內嵌資料。",
         "ignored": "已忽略提示。通道不會套用此選項。",
         "credentials": "請輸入另外提供的 OpenVPN 使用者名稱和密碼。",
-        "chooseMode": "請選擇支援的相容模式。",
-        "useExpress": "若為可信的 ExpressVPN UDP 手動匯出檔，請選擇 ExpressVPN 手動設定後重試。",
         "replace": "要取代此 OpenVPN 設定檔及其憑證嗎？",
         "rejected": "已拒絕",
-        "policyDisabled": "遭原則封鎖"
+        "policyDisabled": "遭原則封鎖",
+        "serverName": "伺服器憑證名稱（選填）",
+        "serverNameHint": "僅當設定使用純 IP 且沒有 verify-x509-name 或 IP SAN 時需要填寫。",
+        "invalidServerName": "請輸入不含空白或控制字元的有效伺服器憑證名稱。"
       },
       "openvpnInput": "設定檔輸入",
       "openvpnPaste": "貼上設定檔",
@@ -2255,6 +2284,12 @@
       "routing": {
         "dragToReorder": "拖曳以重新排序"
       },
+      "masterRouting": {
+        "title": "來自主面板的規則",
+        "desc": "主面板傳送了這些規則。它們會在統計規則之後、下方其他規則之前執行。",
+        "removeConfirm": "移除這些規則？仍選取此面板的主面板會在幾分鐘內再次傳送。",
+        "removed": "主面板規則已移除"
+      },
       "geoBrowser": {
         "title": "geo 分類",
         "openTooltip": "瀏覽 geo 分類",
@@ -2304,6 +2339,8 @@
         "tagRequired": "標籤為必填",
         "tagPlaceholder": "唯一標籤",
         "localIpPlaceholder": "本地 IP",
+        "linkImported": "連結匯入成功",
+        "linkInvalid": "無效的分享連結",
         "dialerProxyPlaceholder": "選擇要串接的出站",
         "dialerProxyHint": "讓此出站透過另一個出站（以標籤指定）連線，以建立代理鏈。留空則直接連線。",
         "dialerProxyMissing": "沒有帶此標籤的出站可供串接。",
@@ -2955,6 +2992,8 @@
       "eventNodeUp": "節點 {{ .Name }} 已上線",
       "eventLoginFallback": "來自 {{ .Source }} 的登入失敗",
       "memoryThreshold": "記憶體使用率 {{ .Percent }}% 超過閾值 {{ .Threshold }}%",
+      "clientTrafficHigh": "客戶端流量在 {{ .Minutes }} 分鐘內超過 {{ .Limit }} MB",
+      "clientTrafficMore": "…以及另外 {{ .Count }} 個",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 伺服器",

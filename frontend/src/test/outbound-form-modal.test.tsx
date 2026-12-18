@@ -107,7 +107,9 @@ describe('OutboundFormModal', () => {
     const password = screen.getByLabelText('Password');
     expect(password.getAttribute('type')).toBe('password');
     fireEvent.change(password, { target: { value: ' fixture-password ' } });
-    chooseOptionByLabel('Profile compatibility', 'ExpressVPN Manual Configuration');
+    fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+      target: { value: 'node-az-41.protonvpn.net' },
+    });
     toggleSwitch('Disabled');
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -120,12 +122,80 @@ describe('OutboundFormModal', () => {
         username: 'fixture',
         password: ' fixture-password ',
         disabled: true,
-        profileMode: 'expressvpn-manual',
+        serverName: 'node-az-41.protonvpn.net',
       },
     });
     expect(rawOutboundToFormValues(save.mock.calls[0][0]).settings).toEqual(
       save.mock.calls[0][0].settings,
     );
+  });
+
+  it.each([
+    { name: 'oversized raw name', input: ' ' + 'a'.repeat(255), valid: false },
+    {
+      name: 'padded valid name',
+      input: '  node-az-41.protonvpn.net  ',
+      valid: true,
+      expected: 'node-az-41.protonvpn.net',
+    },
+    { name: 'blank name', input: '   ', valid: true },
+  ])('handles $name consistently in Check profile and Save', async ({ input, valid, expected }) => {
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValue(
+        new Msg(true, '', { entries: [], inspected: true, validated: true, truncated: false }),
+      );
+    const save = vi.fn();
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={save}
+        />,
+      );
+      const profile = 'client\ndev tun\n';
+      fireEvent.change(await screen.findByLabelText('OpenVPN profile'), {
+        target: { value: profile },
+      });
+      fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'vpn' } });
+      fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+        target: { value: input },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check profile' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      });
+      if (!valid) {
+        expect(post).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        return;
+      }
+      const settings = {
+        profile,
+        username: '',
+        password: '',
+        ...(expected && { serverName: expected }),
+      };
+      expect(post).toHaveBeenCalledWith(
+        '/panel/api/xray/openvpnPreflight',
+        settings,
+        expect.anything(),
+      );
+      expect(save).toHaveBeenCalledWith({
+        tag: 'vpn',
+        protocol: 'openvpn',
+        settings: { ...settings, disabled: false },
+      });
+    } finally {
+      post.mockRestore();
+    }
   });
 
   it('aborts stale preflight requests and shows warnings alongside failures', async () => {
@@ -210,6 +280,44 @@ describe('OutboundFormModal', () => {
     } finally {
       post.mockRestore();
     }
+  });
+
+  it('opens a legacy profileMode OpenVPN outbound and saves without profileMode', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'legacy-vpn',
+          protocol: 'openvpn',
+          settings: {
+            profile: 'client\ndev tun\n',
+            username: 'u',
+            password: 'p',
+            profileMode: 'expressvpn-manual',
+          },
+        }}
+      />,
+    );
+    await screen.findByLabelText('OpenVPN profile');
+    expect(screen.queryByLabelText('Profile compatibility')).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'legacy-vpn',
+      protocol: 'openvpn',
+      settings: {
+        profile: 'client\ndev tun\n',
+        username: 'u',
+        password: 'p',
+        disabled: false,
+      },
+    });
   });
 
   it('keeps OpenVPN credentials on edit and supports explicitly clearing them', async () => {

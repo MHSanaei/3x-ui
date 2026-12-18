@@ -2,9 +2,9 @@
 title: API Tokens
 description: Manage scoped Bearer tokens for programmatic auth. admin grants the
   full panel API; monitor is read-only for status and metrics; node-sync manages
-  node configuration without panel updates; node-admin adds panel self-update to
-  node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext
-  is returned only once at creation.
+  node configuration without panel updates; node-admin adds panel self-update
+  and shared routing rules from a master to node-sync. Tokens may expire and are
+  stored as SHA-256 hashes. The plaintext is returned only once at creation.
 full: true
 _openapi:
   preload:

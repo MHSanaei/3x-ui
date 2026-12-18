@@ -515,7 +515,7 @@ func TestRejectedInboundTLSKeepsRealXrayServing(t *testing.T) {
 		Port: inbound.Port, Tag: "invalid-tls", Protocol: string(inbound.Protocol), Listen: mustJSON(t, inbound.Listen),
 		Settings: []byte(inbound.Settings), StreamSettings: []byte(stream),
 	})
-	t.Cleanup(func() { xrayState.holdBack("") })
+	t.Cleanup(func() { xrayState.setMismatchCause("") })
 	err := (&XrayService{}).restartXrayFromLocked(true, XrayOriginWatchdog, XrayOriginWatchdog, false, 0, &candidate)
 	if err == nil || !strings.Contains(err.Error(), "file is missing") || currentXrayProcess() != process || !process.IsRunning() {
 		t.Fatalf("bad runtime config was not refused while preserving the running core: %v", err)

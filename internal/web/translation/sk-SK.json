@@ -1399,6 +1399,18 @@
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
+      "configState": {
+        "title": "Konfigurácia",
+        "masterSyncClear": "Synchronizácia z hlavného panelu je čistá",
+        "xrayReport": "Hlásenie Xray",
+        "masterSyncClearTip": "Žiadna konfigurácia nečaká na synchronizáciu z hlavného panelu.",
+        "pendingTip": "Konfigurácia čaká na synchronizáciu.",
+        "disabledTip": "Uzol je vypnutý.",
+        "offlineTip": "Uzol je offline.",
+        "subNodeTip": "Poduzol iba na čítanie.",
+        "noStateTip": "Stav Xray nebol nahlásený.",
+        "noSyncStateTip": "Stav synchronizácie nebol nahlásený."
+      },
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",
@@ -1524,6 +1536,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "Uložiť dôveryhodnú autoritu",
         "saved": "Dôveryhodná autorita bola uložená. Zmenu použijete reštartom panelu."
+      },
+      "routing": {
+        "title": "Zdieľané smerovanie",
+        "intro": "Tieto pravidlá bežia na každom vybranom serveri, hneď po jeho pravidle štatistík a pred jeho vlastnými pravidlami. Pravidlo nemôže použiť značku vstupu a jeho výstup musí existovať na každom serveri.",
+        "nodes": "Servery, na ktorých bežia tieto pravidlá",
+        "noRules": "Žiadne pravidlá. Vybrané servery používajú len vlastné pravidlá.",
+        "tooMany": "Najviac 200 pravidiel.",
+        "saved": "Zdieľané smerovanie uložené",
+        "unsupported": "Panel tohto servera je príliš starý. Aktualizujte ho.",
+        "forbidden": "API token servera nesmie spravovať smerovanie. Použite token Správca alebo Správca servera.",
+        "refused": "Smerovanie odmietnuté",
+        "state": {
+          "synced": "Synchronizované",
+          "pending": "Čaká sa",
+          "removing": "Odstraňuje sa",
+          "failed": "Odmietnuté"
+        }
       },
       "tlsSkipWarning": "Vynechanie overenia odstráni ochranu pred útokom sprostredkovateľa a token API môže byť zachytený. Uprednostnite pevný odtlačok certifikátu.",
       "pinnedCert": "Pevný odtlačok certifikátu SHA-256",
@@ -1841,7 +1870,7 @@
         "apiTokenScopeNodeSync": "Synchronizácia servera",
         "apiTokenScopeNodeSyncDesc": "Synchronizuje konfiguráciu servera, vstupy, klientov, spotrebu a stav Xray. Neumožňuje aktualizovať softvér panelu.",
         "apiTokenScopeNodeAdmin": "Správca servera",
-        "apiTokenScopeNodeAdminDesc": "Zahŕňa synchronizáciu servera a navyše umožňuje spúšťať aktualizácie softvéru panelu.",
+        "apiTokenScopeNodeAdminDesc": "Zahŕňa synchronizáciu servera a navyše umožňuje spúšťať aktualizácie softvéru panelu. Hlavný panel ním môže tomuto panelu posielať aj pravidlá smerovania.",
         "apiTokenEmpty": "Zatiaľ nie sú vytvorené žiadne tokeny. Vytvorte token na overovanie botov alebo vzdialených panelov.",
         "apiTokenDeleteWarning": "Každý, kto používa tento token, okamžite stratí možnosť overenia.",
         "apiTokenCreatedTitle": "Token bol vytvorený",
@@ -1926,6 +1955,9 @@
       "smtpErrorEof": "Server zatvoril spojenie",
       "smtpErrorUnknown": "Chyba SMTP. Podrobnosti nájdete v zázname panelu.",
       "eventMemoryHigh": "Vysoké využitie pamäte (%)",
+      "eventGroupClient": "Klienti",
+      "eventClientTrafficHigh": "Vysoká prevádzka",
+      "eventClientTrafficRule": "viac ako <mb/> MB za <minutes/> min.",
       "validation": {
         "pathLeadingSlash": "Cesta sa musí začínať znakom /"
       },
@@ -2255,10 +2287,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "Vyzerá to ako konfigurácia WireGuard. Vyberte WireGuard ako odchádzajúci protokol.",
         "menu": "OpenVPN",
-        "mode": "Kompatibilita profilu",
-        "generic": "Všeobecný",
-        "express": "Ručná konfigurácia ExpressVPN",
-        "boundary": "ExpressVPN vyberte iba pre dôveryhodný ručný export UDP. Skripty, externé súbory, slabšie overovanie a kompresia sú blokované.",
         "check": "Skontrolovať profil",
         "valid": "Profil overený",
         "invalid": "Overenie profilu zlyhalo",
@@ -2270,11 +2298,12 @@
         "review": "Skontrolujte túto direktívu alebo požadované vložené údaje v exporte poskytovateľa.",
         "ignored": "Ignorovaná pomôcka. Tunel túto možnosť nepoužije.",
         "credentials": "Zadajte samostatné meno používateľa a heslo OpenVPN.",
-        "chooseMode": "Vyberte podporovaný režim kompatibility.",
-        "useExpress": "Pri dôveryhodnom ručnom exporte UDP vyberte Ručnú konfiguráciu ExpressVPN a zopakujte kontrolu.",
         "replace": "Nahradiť profil OpenVPN a jeho prihlasovacie údaje?",
         "rejected": "Odmietnuté",
-        "policyDisabled": "Blokované pravidlami"
+        "policyDisabled": "Blokované pravidlami",
+        "serverName": "Názov certifikátu servera (voliteľné)",
+        "serverNameHint": "Potrebné iba vtedy, keď profil používa priamu IP adresu bez verify-x509-name alebo IP SAN.",
+        "invalidServerName": "Zadajte platný názov certifikátu servera bez medzier a riadiacich znakov."
       },
       "openvpnInput": "Vstup profilu",
       "openvpnPaste": "Vložiť profil",
@@ -2385,6 +2414,12 @@
       "routing": {
         "dragToReorder": "Potiahnutím zmeníte poradie"
       },
+      "masterRouting": {
+        "title": "Pravidlá z hlavného panela",
+        "desc": "Hlavný panel poslal tieto pravidlá. Bežia po pravidle štatistík a pred ostatnými pravidlami nižšie.",
+        "removeConfirm": "Odstrániť tieto pravidlá? Hlavný panel, ktorý má tento panel stále vybraný, ich o pár minút pošle znova.",
+        "removed": "Pravidlá hlavného panela odstránené"
+      },
       "geoBrowser": {
         "title": "Kategórie geodát",
         "openTooltip": "Prehliadať kategórie geodát",
@@ -2434,6 +2469,8 @@
         "tagRequired": "Zadajte značku",
         "tagPlaceholder": "jedinecna-znacka",
         "localIpPlaceholder": "miestna IP",
+        "linkImported": "Odkaz bol úspešne importovaný",
+        "linkInvalid": "Neplatný odkaz na zdieľanie",
         "dialerProxyPlaceholder": "Vyberte výstup na zreťazenie",
         "dialerProxyHint": "Pripojí tento výstup cez iný výstup určený značkou a vytvorí reťaz proxy. Prázdne pole znamená priame pripojenie.",
         "dialerProxyMissing": "Nie je dostupný žiadny výstup s touto značkou, cez ktorý by sa dalo reťaziť.",
@@ -2955,6 +2992,8 @@
       "eventNodeUp": "Server {{ .Name }} je DOSTUPNÝ",
       "eventLoginFallback": "Neúspešné prihlásenie z {{ .Source }}",
       "memoryThreshold": "Využitie pamäte {{ .Percent }}% prekročilo prah {{ .Threshold }}%",
+      "clientTrafficHigh": "Prevádzka klienta prekročila {{ .Limit }} MB za {{ .Minutes }} min.",
+      "clientTrafficMore": "…a ďalších {{ .Count }}",
       "inboundsCount": "🔌 Inboundy: {{ .Count }}\r\n",
       "clientsCount": "👥 Klienti: {{ .Count }}\r\n",
       "category_server": "🖥 Server",
