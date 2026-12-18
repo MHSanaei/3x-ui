@@ -11,6 +11,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -106,8 +107,8 @@ func (s *MasterRoutingService) apply() {
 	s.xrayService.ReconcileNow()
 }
 
-// resolveTargets checks every rule against this panel's own outbounds and balancers:
-// the core starts with a rule that names a missing outbound and then ignores it.
+// resolveTargets refuses rules whose outbound or balancer this panel does not have, and
+// returns the balancers the rules name so the core test can stand them in.
 func (s *MasterRoutingService) resolveTargets(rules []map[string]any) ([]string, error) {
 	cfg, err := s.xrayService.GetRedactedXrayConfig()
 	if err != nil {
@@ -121,19 +122,31 @@ func (s *MasterRoutingService) resolveTargets(rules []map[string]any) ([]string,
 	}
 	var balancers []string
 	for _, rule := range rules {
-		if tag, _ := rule["outboundTag"].(string); tag != "" {
-			if !outboundTagExists(cfg.OutboundConfigs, tag) {
-				return nil, fmt.Errorf("outbound %q does not exist on this node", tag)
-			}
-			continue
+		if kind, tag := missingRoutingTarget(rule, routing, cfg.OutboundConfigs); kind != "" {
+			return nil, fmt.Errorf("%s %q does not exist on this node", kind, tag)
 		}
-		tag, _ := rule["balancerTag"].(string)
-		if !routingTagIsBalancer(routing, tag) {
-			return nil, fmt.Errorf("balancer %q does not exist on this node", tag)
+		if outbound, _ := rule["outboundTag"].(string); outbound == "" {
+			tag, _ := rule["balancerTag"].(string)
+			balancers = append(balancers, tag)
 		}
-		balancers = append(balancers, tag)
 	}
 	return balancers, nil
+}
+
+// missingRoutingTarget names the outbound or balancer a rule routes to when this panel
+// does not have it. The core reads outboundTag first, so a balancerTag beside it is unused.
+func missingRoutingTarget(rule, routing map[string]any, outbounds json_util.RawMessage) (kind, tag string) {
+	if tag, _ := rule["outboundTag"].(string); tag != "" {
+		if outboundTagExists(outbounds, tag) {
+			return "", ""
+		}
+		return "outbound", tag
+	}
+	tag, _ = rule["balancerTag"].(string)
+	if routingTagIsBalancer(routing, tag) {
+		return "", ""
+	}
+	return "balancer", tag
 }
 
 // routingRulesCoreTest runs the installed core on the rules alone, so its answer
@@ -172,16 +185,8 @@ func routingRulesCoreTest(rules []map[string]any, balancers []string) error {
 
 // mergeMasterRouting places the masters' rules right after the stats rule and ahead of
 // this panel's own rules; with no master rule the section is returned byte for byte.
-func mergeMasterRouting(routerCfg json_util.RawMessage, rows []model.MasterRouting) (json_util.RawMessage, error) {
-	var pushed []any
-	for _, row := range rows {
-		var rules []any
-		if err := json.Unmarshal([]byte(row.Rules), &rules); err != nil {
-			return nil, fmt.Errorf("routing rules from master %s are unreadable", row.MasterGuid)
-		}
-		pushed = append(pushed, rules...)
-	}
-	if len(pushed) == 0 {
+func mergeMasterRouting(routerCfg, outbounds json_util.RawMessage, rows []model.MasterRouting) (json_util.RawMessage, error) {
+	if len(rows) == 0 {
 		return routerCfg, nil
 	}
 	routing := map[string]any{}
@@ -189,6 +194,28 @@ func mergeMasterRouting(routerCfg json_util.RawMessage, rows []model.MasterRouti
 		if err := json.Unmarshal(routerCfg, &routing); err != nil {
 			return nil, err
 		}
+	}
+	if routing == nil {
+		routing = map[string]any{}
+	}
+	var pushed []any
+	for _, row := range rows {
+		var rules []map[string]any
+		if err := json.Unmarshal([]byte(row.Rules), &rules); err != nil {
+			return nil, fmt.Errorf("routing rules from master %s are unreadable", row.MasterGuid)
+		}
+		for _, rule := range rules {
+			// A target deleted here after delivery: the core refuses the whole config for a missing
+			// balancer. The rule is left out and the master hears of it at its next verify.
+			if kind, tag := missingRoutingTarget(rule, routing, outbounds); kind != "" {
+				logger.Warningf("routing rule from master %s skipped: %s %q does not exist on this node", row.MasterGuid, kind, tag)
+				continue
+			}
+			pushed = append(pushed, rule)
+		}
+	}
+	if len(pushed) == 0 {
+		return routerCfg, nil
 	}
 	rules, _ := routing["rules"].([]any)
 	at := 0
