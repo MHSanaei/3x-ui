@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -83,11 +84,23 @@ type snapshotClientVersion struct {
 
 func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVersion, error) {
 	var clients []snapshotClientVersion
-	err := db.Raw(`SELECT c.id AS client_id, c.snapshot_revision, EXISTS (
+	elsewhereExpr := `EXISTS (
 		SELECT 1 FROM client_inbounds other
 		JOIN inbounds host ON host.id = other.inbound_id
 		WHERE other.client_id = c.id AND (host.node_id IS NULL OR host.node_id <> ?)
-	) AS elsewhere
+	)`
+	if db.Name() == database.DialectPostgres {
+		// Build the outside-inbound ID set once so PostgreSQL probes the
+		// (client_id, inbound_id) PK per attached client instead of running a
+		// second full Seq Scan on client_inbounds via a hashed SubPlan.
+		elsewhereExpr = `(SELECT 1 FROM client_inbounds other
+		WHERE other.client_id = c.id
+		  AND other.inbound_id = ANY(ARRAY(
+		    SELECT id FROM inbounds WHERE node_id IS NULL OR node_id <> ?
+		  ))
+		LIMIT 1) IS NOT NULL`
+	}
+	err := db.Raw(`SELECT c.id AS client_id, c.snapshot_revision, `+elsewhereExpr+` AS elsewhere
 	FROM (
 		SELECT DISTINCT ci.client_id FROM client_inbounds ci
 		JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.node_id = ?

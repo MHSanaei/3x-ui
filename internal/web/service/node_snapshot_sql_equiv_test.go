@@ -97,3 +97,115 @@ func TestNodeTrafficSnapshotMatchesLegacyAttachedRoster(t *testing.T) {
 		}
 	}
 }
+
+func TestMasterSnapshotClientVersionsMatchesLegacyExists(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "master-client-versions-equiv.db"))
+
+	nodeA, nodeB, nodeEmpty := 11, 12, 99
+	ibLocal := model.Inbound{UserId: 1, Tag: "local", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: true}
+	ibA1 := model.Inbound{UserId: 1, NodeID: &nodeA, Tag: "a-1", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: true}
+	ibA2 := model.Inbound{UserId: 1, NodeID: &nodeA, Tag: "a-2", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: true}
+	ibBActive := model.Inbound{UserId: 1, NodeID: &nodeB, Tag: "b-active", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: true}
+	ibBDisabled := model.Inbound{UserId: 1, NodeID: &nodeB, Tag: "b-disabled", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: false}
+	ibGone := model.Inbound{UserId: 1, NodeID: &nodeB, Tag: "b-gone", Protocol: model.VLESS, Settings: `{"clients":[]}`, Enable: true}
+	for _, ib := range []*model.Inbound{&ibLocal, &ibA1, &ibA2, &ibBActive, &ibBDisabled, &ibGone} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cSameSingle := model.ClientRecord{Email: "same-single@example.test", UUID: "u1", Enable: true}
+	cSameMulti := model.ClientRecord{Email: "same-multi@example.test", UUID: "u2", Enable: true}
+	cWithLocal := model.ClientRecord{Email: "with-local@example.test", UUID: "u3", Enable: true}
+	cWithOther := model.ClientRecord{Email: "with-other@example.test", UUID: "u4", Enable: true}
+	cWithDisabled := model.ClientRecord{Email: "with-disabled@example.test", UUID: "u5", Enable: true}
+	cWithDangling := model.ClientRecord{Email: "with-dangling@example.test", UUID: "u6", Enable: true}
+	cOutsideOnly := model.ClientRecord{Email: "outside-only@example.test", UUID: "u7", Enable: true}
+	for _, c := range []*model.ClientRecord{&cSameSingle, &cSameMulti, &cWithLocal, &cWithOther, &cWithDisabled, &cWithDangling, &cOutsideOnly} {
+		if err := db.Create(c).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, link := range []model.ClientInbound{
+		{InboundId: ibA1.Id, ClientId: cSameSingle.Id},
+		{InboundId: ibA1.Id, ClientId: cSameMulti.Id},
+		{InboundId: ibA2.Id, ClientId: cSameMulti.Id},
+		{InboundId: ibA1.Id, ClientId: cWithLocal.Id},
+		{InboundId: ibLocal.Id, ClientId: cWithLocal.Id},
+		{InboundId: ibA1.Id, ClientId: cWithOther.Id},
+		{InboundId: ibBActive.Id, ClientId: cWithOther.Id},
+		{InboundId: ibA1.Id, ClientId: cWithDisabled.Id},
+		{InboundId: ibBDisabled.Id, ClientId: cWithDisabled.Id},
+		{InboundId: ibA1.Id, ClientId: cWithDangling.Id},
+		{InboundId: ibGone.Id, ClientId: cWithDangling.Id},
+		{InboundId: ibBActive.Id, ClientId: cOutsideOnly.Id},
+	} {
+		if err := db.Create(&link).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Remove ibGone directly so cWithDangling retains a dangling client_inbounds row.
+	if err := db.Exec("DELETE FROM inbounds WHERE id = ?", ibGone.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	compare := func(label string, targetNode int) []snapshotClientVersion {
+		t.Helper()
+		got, err := masterSnapshotClientVersions(db, targetNode)
+		if err != nil {
+			t.Fatalf("%s masterSnapshotClientVersions: %v", label, err)
+		}
+		var want []snapshotClientVersion
+		if err := db.Raw(`SELECT c.id AS client_id, c.snapshot_revision, EXISTS (
+			SELECT 1 FROM client_inbounds other
+			JOIN inbounds host ON host.id = other.inbound_id
+			WHERE other.client_id = c.id AND (host.node_id IS NULL OR host.node_id <> ?)
+		) AS elsewhere
+		FROM (
+			SELECT DISTINCT ci.client_id FROM client_inbounds ci
+			JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.node_id = ?
+		) attached JOIN clients c ON c.id = attached.client_id
+		ORDER BY c.id`, targetNode, targetNode).Scan(&want).Error; err != nil {
+			t.Fatalf("%s legacy query: %v", label, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s mismatch:\ngot  %+v\nwant %+v", label, got, want)
+		}
+		return got
+	}
+
+	rowsA := compare("nodeA", nodeA)
+	byID := make(map[int]bool, len(rowsA))
+	for _, r := range rowsA {
+		byID[r.ClientID] = r.Elsewhere
+	}
+	if len(rowsA) != 6 {
+		t.Fatalf("nodeA count = %d, want 6 (%+v)", len(rowsA), rowsA)
+	}
+	if byID[cSameSingle.Id] || byID[cSameMulti.Id] || byID[cWithDangling.Id] {
+		t.Fatalf("expected elsewhere=false for same-node/dangling clients: %+v", byID)
+	}
+	if !byID[cWithLocal.Id] || !byID[cWithOther.Id] || !byID[cWithDisabled.Id] {
+		t.Fatalf("expected elsewhere=true for local/other/disabled outside links: %+v", byID)
+	}
+	if _, found := byID[cOutsideOnly.Id]; found {
+		t.Fatal("outside-only client must not appear in target node versions")
+	}
+
+	compare("nodeB", nodeB)
+	if empty := compare("nodeEmpty", nodeEmpty); len(empty) != 0 {
+		t.Fatalf("nodeEmpty expected 0 rows, got %+v", empty)
+	}
+
+	// Zero outside inbounds: all remaining inbounds belong to nodeA (empty ARRAY case on Postgres).
+	if err := db.Exec("DELETE FROM inbounds WHERE node_id IS NULL OR node_id <> ?", nodeA).Error; err != nil {
+		t.Fatal(err)
+	}
+	allLocal := compare("nodeA-no-outside", nodeA)
+	for _, r := range allLocal {
+		if r.Elsewhere {
+			t.Fatalf("expected elsewhere=false when no outside inbound exists: %+v", allLocal)
+		}
+	}
+}
