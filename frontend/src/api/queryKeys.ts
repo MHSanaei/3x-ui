@@ -37,8 +37,11 @@ export const keys = {
     badge: (id: number, category: string, page: number, revision: string) =>
       ['inbounds', 'badge', id, category, page, revision] as const,
     options: () => ['inbounds', 'options'] as const,
-    mixedLinks: (id: number) => ['inbounds', 'mixedLinks', id] as const,
     amneziawgKernelReadiness: () => ['inbounds', 'amneziawgKernelReadiness'] as const,
+  },
+  // Outside the inbounds root, so an inbound broadcast does not redraw CIDR Host addresses.
+  mixedLinks: {
+    byInbound: (id: number) => ['mixedLinks', id] as const,
   },
   clients: {
     root: () => ['clients'] as const,

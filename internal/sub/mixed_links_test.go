@@ -4,9 +4,45 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
+
+// A loopback child behind a fallback master is reached through the master, as its share links are.
+func TestMixedProxyLinksProjectThroughFallbackMaster(t *testing.T) {
+	seedSubDB(t)
+	db := database.GetDB()
+	master := &model.Inbound{
+		UserId: 1, Tag: "master", Enable: true, Listen: "203.0.113.9", Port: 9443,
+		Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	child := &model.Inbound{
+		UserId: 1, Tag: "child", Enable: true, Listen: "127.0.0.1", Port: 1080,
+		Protocol: model.Mixed, Settings: `{"auth":"password","accounts":[{"user":"u","pass":"p"}]}`,
+	}
+	for _, inbound := range []*model.Inbound{master, child} {
+		if err := db.Create(inbound).Error; err != nil {
+			t.Fatalf("seed %s: %v", inbound.Tag, err)
+		}
+	}
+	if err := db.Create(&model.InboundFallback{MasterId: master.Id, ChildId: child.Id}).Error; err != nil {
+		t.Fatalf("seed fallback: %v", err)
+	}
+	s := NewSubService("")
+	s.address = "panel.test"
+
+	got := s.mixedProxyLinks(child)
+
+	addresses := []string{}
+	for _, endpoint := range got.Endpoints {
+		addresses = append(addresses, endpoint.Address)
+	}
+	if want := []string{"203.0.113.9:9443"}; !reflect.DeepEqual(addresses, want) {
+		t.Errorf("addresses = %q, want %q", addresses, want)
+	}
+}
 
 const mixedTestInboundId = 7
 

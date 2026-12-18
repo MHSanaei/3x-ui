@@ -15,8 +15,11 @@ func (p *LinkProvider) MixedProxyLinks(host string, inbound *model.Inbound) serv
 }
 
 // mixedProxyLinks fans every account out over the endpoints a share link of the inbound
-// would use: its Hosts, else its own resolved address.
-func (s *SubService) mixedProxyLinks(inbound *model.Inbound) service.MixedProxyLinks {
+// would use: its Hosts, else its own resolved address, through a fallback master if it has one.
+func (s *SubService) mixedProxyLinks(source *model.Inbound) service.MixedProxyLinks {
+	projected := *source
+	inbound := &projected
+	s.projectThroughFallbackMaster(inbound)
 	settings := s.linkSettings(inbound)
 	out := service.MixedProxyLinks{Accounts: mixedProxyAccounts(settings), Endpoints: []service.MixedProxyEndpoint{}}
 	hostEps, closed := s.hostEndpoints(inbound, "raw")

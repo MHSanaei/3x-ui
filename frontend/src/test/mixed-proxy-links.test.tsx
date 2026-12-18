@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import type { MixedProxyLink, MixedProxyLinks } from '@/generated/zod';
 import MixedProxyLinksView from '@/pages/inbounds/info/MixedProxyLinks';
 import { ClipboardManager, HttpUtil, Msg } from '@/utils';
@@ -154,5 +155,31 @@ describe('Mixed proxy copy actions', () => {
     first.unmount();
     renderLinks(queryClient);
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  // The panel invalidates every inbound query when another admin edits one or traffic runs out.
+  it('keeps the shown addresses when the inbounds are invalidated', async () => {
+    const get = serve({
+      accounts: [],
+      endpoints: [{ address: 'proxy.test:1080', links: [links(0, '', 'proxy.test:1080')] }],
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderLinks(queryClient);
+    await screen.findByText('SOCKS5');
+
+    await act(() => invalidateInboundQueries(queryClient));
+
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the passwords from the cache once the window closes', async () => {
+    serve({ accounts: [alice], endpoints: [] });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = renderLinks(queryClient);
+    await screen.findByText('Username #1');
+
+    view.unmount();
+
+    await waitFor(() => expect(queryClient.getQueryCache().getAll()).toEqual([]));
   });
 });
