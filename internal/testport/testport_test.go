@@ -31,8 +31,8 @@ func TestReserveFreesAPortWhenItsTestEnds(t *testing.T) {
 	}
 }
 
-// An inbound without a listen address binds every address: a port free on 127.0.0.1
-// but held on another address makes the core exit on its bind.
+// An inbound without a listen address binds every address, so a port held on another one stops
+// the core. Few held sockets, many draws: holding thousands would starve parallel packages.
 func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux answers on 127.0.0.2 without configuration")
@@ -49,7 +49,7 @@ func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, network := range tc.networks {
-				for range 3000 {
+				for range 200 {
 					release, err := bind(network, "127.0.0.2:0")
 					if err != nil {
 						t.Fatal(err)
@@ -57,7 +57,7 @@ func TestReservedPortIsFreeOnEveryAddress(t *testing.T) {
 					t.Cleanup(release)
 				}
 			}
-			for range 100 {
+			for range 2000 {
 				port := tc.reserve(t)
 				for _, network := range tc.networks {
 					release, err := bind(network, ":"+strconv.Itoa(port))
