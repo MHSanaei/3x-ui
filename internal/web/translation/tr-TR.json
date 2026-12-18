@@ -1904,7 +1904,7 @@
       "subHwidRejectWithConfig": "HWID reddedildiğinde yapılandırmaları değiştir",
       "subHwidRejectWithConfigDesc": "HWID eksikse veya cihaz sınırına ulaşılmışsa 404 yerine çalışmayan bir düğümle HTTP 200 döndürür. Uyumlu uygulamalar güncellemede kayıtlı düğümleri değiştirebilir; kopyalanan yapılandırmalar geçerli kalır. Cihazı silmek yer açar ancak cihazı kalıcı olarak engellemez.",
       "subHwidManualImportOnPage": "HWID sınırında elle içe aktarılan yapılandırmaları göster",
-      "subHwidManualImportOnPageDesc": "HWID sınırı olan bir abonelikte abonelik sayfası, Telegram, AmneziaVPN ve yönlendiricilerin elle içe aktardığı MTProto, WireGuard ve AmneziaWG yapılandırmalarını göstermeye devam eder. Abonelik bağlantısını açan herkes bunları kopyalayabilir: bu yapılandırmalar bir cihaza bağlı değildir.",
+      "subHwidManualImportOnPageDesc": "HWID sınırı olan bir abonelikte abonelik sayfası, Telegram, AmneziaVPN ve yönlendiricilerin elle içe aktardığı MTProto, WireGuard ve AmneziaWG yapılandırmalarını göstermeye devam eder. Abonelik bağlantısını açan herkes bunları kopyalayabilir: bu yapılandırmalar bir cihaza bağlı değildir. Telegram botu da istemciye aynı yapılandırmaları gönderir.",
       "subInfoNodeEnable": "Ayrı Bilgi Yapılandırması / Sahte Düğüm",
       "subInfoNodeEnableDesc": "Etkinleştirildiğinde, notlar ve kalan trafik/günler en üstte ayrı bir sahte SOCKS yapılandırması olarak sunulur; süresi dolmuş veya kotası bitmiş abonelikler yalnızca durum yapılandırmasını alır.",
       "subExpiredTemplate": "Süresi Dolmuş Şablonu",

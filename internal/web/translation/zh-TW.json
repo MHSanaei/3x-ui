@@ -1904,7 +1904,7 @@
       "subHwidRejectWithConfig": "HWID 被拒絕時取代設定",
       "subHwidRejectWithConfigDesc": "缺少 HWID 或達到裝置上限時，回傳 HTTP 200 和無法使用的節點，而非 404。相容的應用程式可在更新時取代已儲存的節點；已複製的設定仍然有效。刪除裝置會釋出名額，但不會永久封鎖該裝置。",
       "subHwidManualImportOnPage": "HWID 限制下仍顯示需手動匯入的設定",
-      "subHwidManualImportOnPageDesc": "對於設定了 HWID 限制的訂閱，訂閱頁面仍會顯示 Telegram、AmneziaVPN 和路由器需要手動匯入的 MTProto、WireGuard 和 AmneziaWG 設定。任何開啟訂閱連結的人都可以複製這些設定：它們不綁定裝置。",
+      "subHwidManualImportOnPageDesc": "對於設定了 HWID 限制的訂閱，訂閱頁面仍會顯示 Telegram、AmneziaVPN 和路由器需要手動匯入的 MTProto、WireGuard 和 AmneziaWG 設定。任何開啟訂閱連結的人都可以複製這些設定：它們不綁定裝置。Telegram 機器人也會向客戶端傳送這些設定。",
       "subInfoNodeEnable": "獨立資訊配置 / 提示節點",
       "subInfoNodeEnableDesc": "啟用後，備註及剩餘流量/天數將作為單獨的 SOCKS 提示配置顯示在頂部；過期或流量耗盡時僅返回狀態提示。",
       "subExpiredTemplate": "過期提示範本",

@@ -1904,7 +1904,7 @@
       "subHwidRejectWithConfig": "Reemplazar configuraciones al rechazar el HWID",
       "subHwidRejectWithConfigDesc": "Devolver HTTP 200 con un nodo no funcional en lugar de 404 si falta el HWID o se alcanza el límite de dispositivos. Las aplicaciones compatibles pueden reemplazar los nodos guardados al actualizar; las configuraciones copiadas siguen siendo válidas. Eliminar un dispositivo libera una plaza, pero no lo bloquea permanentemente.",
       "subHwidManualImportOnPage": "Mostrar configuraciones de importación manual con límite de HWID",
-      "subHwidManualImportOnPageDesc": "En una suscripción con límite de HWID, la página de la suscripción sigue mostrando las configuraciones de MTProto, WireGuard y AmneziaWG que Telegram, AmneziaVPN y los routers importan manualmente. Cualquiera que abra el enlace de la suscripción podrá copiarlas: estas configuraciones no están vinculadas a un dispositivo.",
+      "subHwidManualImportOnPageDesc": "En una suscripción con límite de HWID, la página de la suscripción sigue mostrando las configuraciones de MTProto, WireGuard y AmneziaWG que Telegram, AmneziaVPN y los routers importan manualmente. Cualquiera que abra el enlace de la suscripción podrá copiarlas: estas configuraciones no están vinculadas a un dispositivo. El bot de Telegram envía al cliente las mismas configuraciones.",
       "subInfoNodeEnable": "Configuración de información separada / Nodo ficticio",
       "subInfoNodeEnableDesc": "Si está activado, la información de tráfico y días restantes se muestra en un nodo SOCKS ficticio arriba, y las suscripciones caducadas o agotadas devuelven solo el estado.",
       "subExpiredTemplate": "Plantilla de expirado",
