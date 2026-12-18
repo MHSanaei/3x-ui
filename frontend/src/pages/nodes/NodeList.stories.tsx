@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, fireEvent, within } from 'storybook/test';
+import { expect, fireEvent, waitFor, within } from 'storybook/test';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
 import type { NodeRecord } from '@/schemas/node';
@@ -153,8 +153,11 @@ export const Desktop: Story = {
     const status = within(edge).getByRole('button', { name: 'Online' });
     // Focus only: a click races the hover/focus open against click-to-hide timing.
     status.focus();
-    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip');
-    await expect(within(tooltip).getByText('42 ms')).toBeVisible();
+    // The config tooltip may still be closing, and this one zooms in from opacity 0.
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip', {
+      name: /42 ms/,
+    });
+    await waitFor(() => expect(within(tooltip).getByText('42 ms')).toBeVisible());
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
     for (const viewport of [1280, 1440, 1664, 1920]) {
