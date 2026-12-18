@@ -130,6 +130,19 @@ const UNSET_AFTER_1_0 = {
 const offTransportLengths = (padding: number, messageSize: number, s4: number) =>
   (padding + messageSize - s4 - 32) % 16 !== 0;
 
+const HANDSHAKE_SIZES = { s1: 148, s2: 92, s3: 64 } as const;
+
+/** Whether the given handshake paddings of a profile stay off the transport grid of the S4 it saves. */
+export function handshakesOffTransportGrid(
+  server: unknown,
+  paddings: readonly (keyof typeof HANDSHAKE_SIZES)[],
+): boolean {
+  const parsed = ObfuscationSchema.safeParse(server ?? {});
+  if (!parsed.success) return true;
+  const o = parsed.data;
+  return paddings.every((s) => offTransportLengths(o[s], HANDSHAKE_SIZES[s], o.s4));
+}
+
 const generateAwgObfuscation20 = (): AwgObfuscation => {
   const s4 = randInt(12, 27);
   let handshake = generateJunkAndHandshakePadding();

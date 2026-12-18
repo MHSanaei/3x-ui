@@ -363,6 +363,25 @@ describe('buildClonePayload protocol credentials', () => {
     },
   );
 
+  // S3 alone makes this a 2.0 profile, so the clone takes H ranges; S4 stays 0 (#6330).
+  it('keeps the handshakes of a 2.0 clone with S4 off off the transport grid of S4 = 0', () => {
+    const fields = { s1: 40, s2: 60, s3: 20, s4: 0, h1: '100', h2: '200', h3: '300', h4: '400' };
+    const source = inboundOf('amneziawg', {
+      server: { ...Wireguard.generateKeypair(), ...fields },
+      clients: [],
+    });
+    const onGrid: string[] = [];
+    for (let i = 0; i < 200; i++) {
+      const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+      expect(server.s4).toBe(0);
+      expect(server.h1).toContain('-');
+      const lengths = [server.s1 + 148, server.s2 + 92, server.s3 + 64];
+      if (lengths.some((n) => (n - 32) % 16 === 0))
+        onGrid.push(`${server.s1}/${server.s2}/${server.s3}`);
+    }
+    expect(onGrid).toEqual([]);
+  });
+
   it('leaves an AmneziaWG row without a server block for the backend to default', () => {
     const settings = clonedSettings(inboundOf('amneziawg', { clients: [] }));
     expect(settings).toEqual({ clients: [] });
