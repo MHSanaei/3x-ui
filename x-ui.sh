@@ -252,8 +252,10 @@ legacy_version() {
         echo "Panel version cannot be empty. Exiting."
         exit 1
     fi
-    # Use the entered panel version in the download link
-    install_command="bash <(curl -Ls "https://raw.githubusercontent.com/ddww10077/3X-UI/v$tag_version/install.sh") v$tag_version"
+    # Use the pinned fork branch for v3.12.0; other versions use their version tag.
+    local script_ref="v$tag_version"
+    [[ "$tag_version" == "3.12.0" ]] && script_ref="stable-v3.12.0"
+    install_command="bash <(curl -Ls "https://raw.githubusercontent.com/ddww10077/3X-UI/$script_ref/install.sh") v$tag_version"
 
     echo "Downloading and installing panel version $tag_version..."
     eval $install_command
