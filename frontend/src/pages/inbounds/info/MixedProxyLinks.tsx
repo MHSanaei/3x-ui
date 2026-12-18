@@ -73,10 +73,16 @@ function CopyButtons({ links }: { links: MixedProxyLink }) {
   );
 }
 
-export default function MixedProxyLinks({ inboundId }: { inboundId: number }) {
+export default function MixedProxyLinks({
+  inboundId,
+  revision,
+}: {
+  inboundId: number;
+  revision: string;
+}) {
   const { t } = useTranslation();
   const query = useQuery({
-    queryKey: keys.mixedLinks.byInbound(inboundId),
+    queryKey: keys.mixedLinks.byInbound(inboundId, revision),
     queryFn: () => fetchMixedProxyLinks(inboundId),
     // Read again on every open, but not on a return to the tab: a CIDR Host draws
     // new random addresses each time, which would swap the one being copied.

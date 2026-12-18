@@ -879,7 +879,16 @@ export default function InboundInfoModal({
               </dd>
             </div>
           )}
-          <MixedProxyLinks key={dbInbound.id} inboundId={dbInbound.id} />
+          <MixedProxyLinks
+            key={dbInbound.id}
+            inboundId={dbInbound.id}
+            revision={JSON.stringify([
+              dbInbound.listen,
+              dbInbound.port,
+              dbInbound.settings,
+              dbInbound.streamSettings,
+            ])}
+          />
         </dl>
       )}
 

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, focusManager } from '@tanstack/react-query';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { invalidateInboundQueries } from '@/api/inboundInvalidation';
@@ -29,13 +30,16 @@ function serve(data: MixedProxyLinks) {
   return vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', data));
 }
 
-function renderLinks(queryClient?: QueryClient) {
-  return renderWithProviders(
+function linksView(revision = 'r1') {
+  return (
     <dl>
-      <MixedProxyLinksView inboundId={7} />
-    </dl>,
-    { queryClient },
+      <MixedProxyLinksView inboundId={7} revision={revision} />
+    </dl>
   );
+}
+
+function renderLinks(queryClient?: QueryClient) {
+  return renderWithProviders(linksView(), { queryClient });
 }
 
 const alice = { number: 1, user: 'alice', pass: 'example@pass' };
@@ -170,6 +174,35 @@ describe('Mixed proxy copy actions', () => {
     await act(() => invalidateInboundQueries(queryClient));
 
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when the open inbound itself is edited', async () => {
+    const endpoint = (address: string) => ({ address, links: [links(0, '', address)] });
+    const get = vi
+      .spyOn(HttpUtil, 'get')
+      .mockResolvedValueOnce(
+        new Msg(true, '', { accounts: [], endpoints: [endpoint('proxy.test:1080')] }),
+      )
+      .mockResolvedValueOnce(
+        new Msg(true, '', { accounts: [], endpoints: [endpoint('proxy.test:2080')] }),
+      );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function EditedInbound() {
+      const [revision, setRevision] = useState('r1');
+      return (
+        <>
+          <button onClick={() => setRevision('r2')}>edit</button>
+          {linksView(revision)}
+        </>
+      );
+    }
+    renderWithProviders(<EditedInbound />, { queryClient });
+    await screen.findByText('proxy.test:1080');
+
+    fireEvent.click(screen.getByText('edit'));
+
+    await screen.findByText('proxy.test:2080');
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it('drops the passwords from the cache once the window closes', async () => {
