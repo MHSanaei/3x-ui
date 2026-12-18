@@ -316,8 +316,8 @@ func TestDeriveSpiderX(t *testing.T) {
 	}
 }
 
-// Cross-language vectors shared with frontend/src/test/spider-x.test.ts: the
-// panel builds these links in TS, so both derivations must agree byte-for-byte.
+// Fixed vectors, once shared with the panel's TS copy: the derived spx is in links
+// clients already imported, so the derivation must not drift.
 func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	vectors := map[string]struct{ seed, clientKey, want string }{
 		"seed and subId": {"/seed", "subAlice", "/c252fbc3ecd3e3c"},
@@ -330,7 +330,7 @@ func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	for name, v := range vectors {
 		t.Run(name, func(t *testing.T) {
 			if got := deriveSpiderX(v.seed, v.clientKey); got != v.want {
-				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q (must match frontend/src/lib/xray/spider-x.ts)", v.seed, v.clientKey, got, v.want)
+				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q", v.seed, v.clientKey, got, v.want)
 			}
 		})
 	}

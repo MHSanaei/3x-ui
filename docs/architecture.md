@@ -144,7 +144,8 @@ node heartbeat every 5s, periodic traffic resets (hourly/daily/weekly/monthly). 
 │   │                           #   client_global_traffic.go). ⭐ Start here for data shape.
 │   ├── pia/                    # PIA WireGuard protocol client (auth, signed server list, /addKey)
 │   ├── eventbus/               # In-process pub/sub (buffered channel): outbound.down|up,
-│   │                           #   xray.crash, node.down|up, cpu.high, memory.high, login.attempt
+│   │                           #   xray.crash, node.down|up, cpu.high, memory.high, login.attempt,
+│   │                           #   client.traffic.high
 │   ├── tunnelmonitor/          # Optional tunnel health probe (XUI_TUNNEL_HEALTH_* env vars):
 │   │                           #   HTTP probe (default Cloudflare trace); repeated failures
 │   │                           #   trigger an Xray restart hook. Independent of panel settings.
@@ -348,12 +349,12 @@ code_ works whether the target is the local Xray or a remote node.
 
 Bearer tokens use the narrowest scope that matches the caller's duties:
 
-| Scope        | Access                                                                 |
-| ------------ | ---------------------------------------------------------------------- |
-| `monitor`    | Read-only status, version, and metric endpoints.                       |
-| `node-sync`  | Node configuration, inbound/client synchronization, traffic, and Xray. |
-| `node-admin` | All `node-sync` access plus `POST /panel/api/server/updatePanel`.      |
-| `admin`      | Every panel API endpoint; intended for fully trusted automation.       |
+| Scope        | Access                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `monitor`    | Read-only status, version, and metric endpoints.                                           |
+| `node-sync`  | Node configuration, inbound/client synchronization, traffic, and Xray.                     |
+| `node-admin` | All `node-sync` access plus panel update/restart and `POST /panel/api/xray/masterRouting`. |
+| `admin`      | Every panel API endpoint; intended for fully trusted automation.                           |
 
 `node-admin` remains a node synchronization identity when inbound rules are applied. This
 preserves the node-specific validation path while keeping software-update authority separate
@@ -361,6 +362,16 @@ from ordinary `node-sync` credentials. On an mTLS connection, only a valid `node
 elevates the request; other bearer scopes retain the historical mTLS `node-sync` behavior.
 Existing tokens retain their stored scope, and legacy tokens without one continue to migrate to
 `admin`.
+
+**Shared routing rules.** A master keeps one rule list (`nodeRoutingRules` setting) and a
+per-node choice (`nodes.shared_routing`). `job/node_routing_sync.go`, dispatched from the node
+traffic sync job, pushes the enabled rules through `Remote.PushRoutingRules` until the hash a node
+answers (`nodes.routing_hash`) equals the wanted one, retries a refusal every minute, verifies an
+in-sync node every five minutes, and pushes an empty list to a deselected node that still holds
+rules. The node (`service/master_routing.go`) accepts a list only when every target tag resolves
+locally and its own core accepts the rules, stores it per master GUID in `master_routings`, and
+`buildXrayConfig` merges it right after the stats rule and before the template's own rules,
+leaving out any rule whose outbound or balancer no longer exists on the node.
 
 **Node identity & attribution (the hard part).** Inbounds carry a `NodeID` _and_ an
 `OriginNodeGuid`. Because inbounds can be pushed across hops, the panel attributes traffic and
@@ -463,6 +474,7 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | `@every 2m`         | `check_hash_storage`                                                                             | Only if TG bot enabled; expires bot callback hashes                                   |
 | `@every 1m`         | `check_cpu_usage`                                                                                | Only if a CPU alarm is configured (TG, Discord, or email); publishes `cpu.high`       |
 | `@every 1m`         | `check_memory_usage`                                                                             | Only if a memory alarm is configured (TG, Discord, or email); publishes `memory.high` |
+| `@every 1m`         | `client_traffic_alert_job`                                                                       | Idle unless a notifier selected the event; publishes `client.traffic.high`            |
 | configurable        | `free_os_memory`                                                                                 | Only if `sys.MemoryReleaseIntervalMinutes() > 0`; returns heap to OS                  |
 
 To change _when_ something runs, edit `startTask()`. To change _what_ it does, edit the job file.
@@ -501,9 +513,10 @@ also has protocol schemas under `frontend/src/schemas/protocols/` and `frontend/
 
 `internal/eventbus/` is a minimal buffered-channel pub/sub. Producers call a non-blocking
 `Publish(Event)`; all subscribers receive every event. Event types: `outbound.down|up`,
-`xray.crash`, `node.down|up`, `cpu.high`, `memory.high`, `login.attempt`, with structured
-payloads (OutboundHealthData, NodeHealthData, LoginEventData, SystemMetricData). Producers
-include the CPU/memory jobs, node heartbeat, and login handling; consumers include the
+`xray.crash`, `node.down|up`, `cpu.high`, `memory.high`, `login.attempt`,
+`client.traffic.high`, with structured payloads (OutboundHealthData, NodeHealthData,
+LoginEventData, SystemMetricData, ClientTrafficData). Producers include the CPU/memory
+jobs, the client traffic alert job, node heartbeat, and login handling; consumers include the
 Telegram bot, the Discord bot (`service/discord/`), and the email notifier (`service/email/`). Use it for cross-cutting
 notifications instead of importing notification services into producers.
 

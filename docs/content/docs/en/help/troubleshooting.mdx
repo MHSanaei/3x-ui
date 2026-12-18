@@ -75,7 +75,15 @@ A config test checks whether the core can load the candidate. The startup check 
 
 ## A node is online with configuration sync pending
 
-**Online** reports connectivity. **Config sync pending** means the master still has configuration to reconcile. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
+The **Configuration** column separates the master's sync queue from reports received from a node:
+
+- **Master sync clear** — the master reports no configuration waiting to sync to this direct node. This does not confirm that the node applied the configuration or is running the latest configuration.
+- **Config sync pending** — the master has unconfirmed configuration; it can appear while the node is offline or when no running Xray state is reported.
+- **Config sync paused** — a disabled direct node still has configuration waiting in the master queue; synchronization can resume when it is enabled.
+- **Xray report** — an online, running Xray reported a problem, such as a held-back configuration after a failed restart. Hover or focus the tag for the reported reason; if master sync is also pending, the tooltip says so. Online sub-nodes can show reports forwarded by their parent.
+- **Unknown** — the state is unavailable, the node is disabled or offline, it is a sub-node without a running-core report, or its Xray core is stopped. A stopped core is also shown in **Status**; pending master sync remains visible separately.
+
+**Online** reports connectivity, not successful application. An Xray process error appears in **Status** and does not by itself establish an apply failure. Older nodes may not report held-back errors; a missing report is not proof of success. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
 Check the master's reconcile log for the inbound ID, desired wire revision, failure category and next retry time. Older nodes may return only an HTTP status. Current nodes can distinguish body-read, decompression, size and integrity errors.
 Fix the desired revision or the receiver-side cause. A changed inbound revision is eligible on the next reconcile tick. The master keeps retry delays for failed revisions in the current desired roster and resumes deferred work on the next tick, with time reserved for deleting obsolete inbounds. Traffic collection and reset delivery continue independently.
 

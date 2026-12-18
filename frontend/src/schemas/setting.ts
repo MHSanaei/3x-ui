@@ -62,6 +62,8 @@ export const AllSettingFieldsSchema = z
     tgCpu: z.number().int().min(0).max(100).optional(),
     outboundDownThreshold: z.number().int().min(1).max(100).optional(),
     nodeDownThreshold: z.number().int().min(1).max(100).optional(),
+    clientTrafficAlertMB: z.number().int().min(0).max(104857600).optional(),
+    clientTrafficAlertMinutes: z.number().int().min(0).max(1440).optional(),
     tgLang: z.string().optional(),
     twoFactorEnable: z.boolean().optional(),
     twoFactorToken: z.string().optional(),

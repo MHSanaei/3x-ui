@@ -15,7 +15,7 @@ const warpDeviceAddress = "172.16.0.2/32"
 // parseMasque reads v2rayNG's masque:// form: the userinfo is a WARP private key, and
 // a server login rides the headers param (the form 3x-ui writes for its own inbounds).
 func parseMasque(link string) (*ParseResult, error) {
-	u, err := url.Parse(link)
+	u, remark, err := parseShareURL(link)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,6 @@ func parseMasque(link string) (*ParseResult, error) {
 		"tlsSettings": map[string]any{
 			"serverName": "", "alpn": []string{"h3"}, "fingerprint": "",
 			"echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "",
-			"cipherSuites": "",
 		},
 	}
 	applySecurity(stream, params)
@@ -77,7 +76,7 @@ func parseMasque(link string) (*ParseResult, error) {
 
 	ob := Outbound{
 		"protocol":       "masque",
-		"tag":            decodeHash(u.EscapedFragment()),
+		"tag":            remark,
 		"settings":       settings,
 		"streamSettings": stream,
 	}

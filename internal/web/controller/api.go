@@ -160,6 +160,7 @@ var nodeAdminScopeAllow = map[string]map[string]struct{}{
 	"/inbounds/summary":     {http.MethodGet: {}},
 	"/server/updatePanel":   {http.MethodPost: {}},
 	"/setting/restartPanel": {http.MethodPost: {}},
+	"/xray/masterRouting":   {http.MethodPost: {}},
 }
 
 func scopeAllows(allow map[string]map[string]struct{}, path, method string) bool {

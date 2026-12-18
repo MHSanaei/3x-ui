@@ -2,6 +2,7 @@ import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import { normalizeOpenVPNServerName } from '@/schemas/protocols/outbound/openvpn';
 import { canEnableTlsFlow } from '@/lib/xray/protocol-capabilities';
 import {
   dropEmptyFinalMask,
@@ -642,8 +643,8 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
           username: asString(settings.username),
           password: asString(settings.password),
           disabled: settings.disabled === true,
-          ...(settings.profileMode !== undefined && {
-            profileMode: asString(settings.profileMode),
+          ...(settings.serverName !== undefined && {
+            serverName: asString(settings.serverName),
           }),
         },
       };
@@ -986,11 +987,16 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
       settings = amneziawgToWire(values.settings);
       break;
     case 'openvpn': {
-      const { profileMode, ...settings } = values.settings;
+      const { profileMode: _deprecatedMode, serverName, ...settings } = values.settings;
+      const parsedServerName = normalizeOpenVPNServerName(serverName);
       return {
         tag: values.tag,
         protocol: values.protocol,
-        settings: { ...settings, ...(profileMode && { profileMode }) },
+        settings: {
+          ...settings,
+          ...(parsedServerName.valid &&
+            parsedServerName.value && { serverName: parsedServerName.value }),
+        },
       };
     }
     case 'hysteria':
