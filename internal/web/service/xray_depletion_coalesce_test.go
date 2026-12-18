@@ -1152,9 +1152,11 @@ func TestDepletionStrictConfirmSkipsFullConfigAndBlockedWriterWhenNoRestartNeede
 	var inboundSettingsReads atomic.Int32
 	const hook = "test:count_depletion_inbound_settings_reads"
 	if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement != nil && strings.Contains(tx.Statement.SQL.String(), `FROM "inbounds"`) &&
-			!strings.Contains(tx.Statement.SQL.String(), "SELECT 1") &&
-			!strings.Contains(tx.Statement.SQL.String(), "JOIN inbounds") {
+		if tx.Statement == nil {
+			return
+		}
+		q := tx.Statement.SQL.String()
+		if strings.Contains(q, "SELECT * FROM `inbounds`") || strings.Contains(q, `SELECT * FROM "inbounds"`) {
 			inboundSettingsReads.Add(1)
 		}
 	}); err != nil {
@@ -1184,8 +1186,12 @@ func TestDepletionStrictConfirmSkipsFullConfigAndBlockedWriterWhenNoRestartNeede
 	// Disable client and replace core once, then verify replay under parked writer skips writer and full config.
 	remoteDepletionProcessTimeout = oldTimeout
 	disableClientInInbound(t, inbound, activeEmail)
+	inboundSettingsReads.Store(0)
 	if err := svc.dropDepletedSessionsContext(t.Context(), []string{activeEmail}, true); err != nil {
 		t.Fatalf("cutoff after disable err = %v", err)
+	}
+	if got := inboundSettingsReads.Load(); got == 0 {
+		t.Fatal("expected full inbounds read counter to observe getXrayConfig during core replacement")
 	}
 	afterFirst := XrayProcess()
 	if afterFirst == previous || previous.IsRunning() || afterFirst == nil || !afterFirst.IsRunning() {
