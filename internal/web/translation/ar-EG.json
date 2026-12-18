@@ -376,7 +376,7 @@
       "bulkDeleteConfirmTitle": "حذف {count} إدخال؟",
       "bulkDeleteConfirmContent": "سيؤدي هذا إلى إزالة الإدخالات المحددة وجميع عملائها. لا يمكن التراجع.",
       "cloneConfirmTitle": "نسخ الإدخال \"{remark}\"؟",
-      "cloneConfirmContent": "ينشئ نسخة بمنفذ جديد وقائمة عملاء فارغة.",
+      "cloneConfirmContent": "ينشئ نسخة معطّلة بمنفذ جديد وقائمة عملاء فارغة. يُعاد توليد بيانات اعتماد البروتوكول المعنية و Short IDs الخاصة بـ Reality، وقد تبقى إعدادات النقل المشتركة كما هي.",
       "delAllClients": "حذف جميع العملاء",
       "delAllClientsConfirmTitle": "حذف جميع العملاء البالغ عددهم {count} من \"{remark}\"؟",
       "delAllClientsConfirmContent": "يزيل كل عميل من هذا الإدخال ويحذف سجلات حركة المرور الخاصة بهم. يتم الاحتفاظ بالإدخال نفسه. لا يمكن التراجع عن هذا.",
