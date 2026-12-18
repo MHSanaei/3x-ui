@@ -387,6 +387,31 @@ func TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		parkedNodes := make([]model.Node, 127)
+		for i := range parkedNodes {
+			parkedNodes[i] = model.Node{
+				Name: fmt.Sprintf("parked-peer-%03d", i), Scheme: "http", Address: "127.0.0.1", Port: port,
+				Enable: true, AllowPrivateAddress: true, Guid: fmt.Sprintf("parked-guid-%03d", i), ApiToken: "test",
+			}
+		}
+		if err := db.CreateInBatches(&parkedNodes, 127).Error; err != nil {
+			t.Fatal(err)
+		}
+		parkedIDs := make([]int, len(parkedNodes))
+		parkedRows := make([]model.NodePendingDepletion, len(parkedNodes))
+		for i, n := range parkedNodes {
+			parkedIDs[i] = n.Id
+			parkedRows[i] = model.NodePendingDepletion{
+				NodeID: n.Id, Email: fmt.Sprintf("parked-%03d@example.test", i), Generation: fmt.Sprintf("gen-parked-%03d", i),
+			}
+		}
+		if err := db.Model(&model.Node{}).Where("id IN ?", parkedIDs).Update("enable", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.CreateInBatches(&parkedRows, 127).Error; err != nil {
+			t.Fatal(err)
+		}
+
 		active := model.Node{
 			Name: "active-peer", Scheme: "http", Address: "127.0.0.1", Port: port,
 			Enable: true, AllowPrivateAddress: true, Guid: "active-guid", ApiToken: "test",
