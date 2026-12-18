@@ -1343,6 +1343,35 @@ export const MasterRoutingAckSchema = z.object({
 });
 export type MasterRoutingAck = z.infer<typeof MasterRoutingAckSchema>;
 
+export const MixedProxyAccountSchema = z.object({
+  number: z.number().int(),
+  pass: z.string(),
+  user: z.string(),
+});
+export type MixedProxyAccount = z.infer<typeof MixedProxyAccountSchema>;
+
+export const MixedProxyEndpointSchema = z.object({
+  address: z.string(),
+  links: z.array(z.lazy(() => MixedProxyLinkSchema)),
+});
+export type MixedProxyEndpoint = z.infer<typeof MixedProxyEndpointSchema>;
+
+export const MixedProxyLinkSchema = z.object({
+  account: z.number().int(),
+  http: z.string(),
+  plain: z.string(),
+  socks5: z.string(),
+  socks5h: z.string(),
+  telegram: z.string(),
+});
+export type MixedProxyLink = z.infer<typeof MixedProxyLinkSchema>;
+
+export const MixedProxyLinksSchema = z.object({
+  accounts: z.array(z.lazy(() => MixedProxyAccountSchema)),
+  endpoints: z.array(z.lazy(() => MixedProxyEndpointSchema)),
+});
+export type MixedProxyLinks = z.infer<typeof MixedProxyLinksSchema>;
+
 export const MsgSchema = z.object({
   msg: z.string(),
   obj: z.unknown(),
