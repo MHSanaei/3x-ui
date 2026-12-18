@@ -1,0 +1,33 @@
+{
+  "link": "trojan://p%40ss%2Fword%23%3F@example.com:443?sni=example.com#trojan",
+  "outbound": {
+    "protocol": "trojan",
+    "tag": "trojan",
+    "settings": {
+      "servers": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "password": "p@ss/word#?"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "tls",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      },
+      "tlsSettings": {
+        "serverName": "example.com",
+        "alpn": [],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

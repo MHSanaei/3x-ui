@@ -55,6 +55,7 @@ type AllSetting struct {
 	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
 	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
 	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
+	SubHwidManualImportOnPage  bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`
 	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
 	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
 	InboundListOrder           string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`
@@ -112,6 +113,10 @@ type AllSetting struct {
 
 	OutboundDownThreshold int `json:"outboundDownThreshold" form:"outboundDownThreshold" validate:"gte=1,lte=100"`
 	NodeDownThreshold     int `json:"nodeDownThreshold" form:"nodeDownThreshold" validate:"gte=1,lte=100"`
+
+	// A client is reported for using more than this many MB within this many minutes; 0 turns it off.
+	ClientTrafficAlertMB      int `json:"clientTrafficAlertMB" form:"clientTrafficAlertMB" validate:"gte=0,lte=104857600"`
+	ClientTrafficAlertMinutes int `json:"clientTrafficAlertMinutes" form:"clientTrafficAlertMinutes" validate:"gte=0,lte=1440"`
 
 	TimeLocation    string `json:"timeLocation" form:"timeLocation"`
 	TwoFactorEnable bool   `json:"twoFactorEnable" form:"twoFactorEnable"`

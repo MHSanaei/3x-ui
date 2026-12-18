@@ -1,0 +1,26 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=xhttp&path=%2Fxh&extra=%7B%22path%22%3A%22%2Ffrom-extra%22%2C%22host%22%3A%22extra.example.com%22%2C%22mode%22%3A%22stream-one%22%2C%22scMaxEachPostBytes%22%3A500000%7D#xh-unknown",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "xh-unknown",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "none",
+      "xhttpSettings": {
+        "path": "/xh",
+        "host": "",
+        "mode": "auto",
+        "headers": {},
+        "xPaddingBytes": "100-1000",
+        "scMaxEachPostBytes": 500000
+      }
+    }
+  }
+}

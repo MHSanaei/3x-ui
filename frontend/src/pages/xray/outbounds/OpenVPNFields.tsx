@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input, Segmented, Select, Switch, Upload, message } from 'antd';
+import { Alert, Button, Form, Input, Segmented, Switch, Upload, message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -7,20 +7,11 @@ import FormField from '@/components/form/rhf/FormField';
 import { OpenVPNPreflightReportSchema } from '@/generated/zod';
 import type { OpenVPNFinding, OpenVPNPreflightReport } from '@/generated/types';
 import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
-import { EXPRESSVPN_MANUAL, MAX_OPENVPN_PROFILE_BYTES } from '@/schemas/protocols/outbound/openvpn';
+import {
+  MAX_OPENVPN_PROFILE_BYTES,
+  normalizeOpenVPNServerName,
+} from '@/schemas/protocols/outbound/openvpn';
 import { HttpUtil } from '@/utils';
-
-const expressDirectives = new Set([
-  'fast-io',
-  'comp-lzo',
-  'fragment',
-  'ns-cert-type',
-  'mssfix',
-  'route-delay',
-  'route-method',
-  'sndbuf',
-  'rcvbuf',
-]);
 
 export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
   const { t } = useTranslation();
@@ -55,9 +46,14 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
   async function inspect() {
     const values = form.getValues();
     if (values.protocol !== 'openvpn') return;
-    const { profile, username, password, profileMode } = values.settings;
+    const { profile, username, password, serverName } = values.settings;
     if (!profile.trim() || new TextEncoder().encode(profile).length > MAX_OPENVPN_PROFILE_BYTES) {
       messages.error(t('pages.xray.openvpnInvalidProfile'));
+      return;
+    }
+    const parsedServerName = normalizeOpenVPNServerName(serverName);
+    if (!parsedServerName.valid) {
+      messages.error(t('pages.xray.openvpnImport.invalidServerName'));
       return;
     }
     request.current?.abort();
@@ -67,7 +63,12 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
     setChecking(true);
     const response = await HttpUtil.post(
       '/panel/api/xray/openvpnPreflight',
-      { profile, username, password, profileMode },
+      {
+        profile,
+        username,
+        password,
+        ...(parsedServerName.value ? { serverName: parsedServerName.value } : {}),
+      },
       { headers: { 'Content-Type': 'application/json' }, signal: controller.signal, silent: true },
     );
     if (controller.signal.aborted) return;
@@ -100,15 +101,8 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
       remediation = t('pages.xray.openvpnImport.ignored');
     } else if (entry.code?.includes('credentials')) {
       remediation = t('pages.xray.openvpnImport.credentials');
-    } else if (entry.code === 'invalid_profile_mode') {
-      remediation = t('pages.xray.openvpnImport.chooseMode');
-    } else if (
-      entry.code === 'unsupported_directive' &&
-      entry.directive &&
-      expressDirectives.has(entry.directive) &&
-      form.getValues('settings.profileMode') !== EXPRESSVPN_MANUAL
-    ) {
-      remediation = t('pages.xray.openvpnImport.useExpress');
+    } else if (entry.code === 'invalid_server_name') {
+      remediation = t('pages.xray.openvpnImport.invalidServerName');
     }
     return (
       <>
@@ -132,19 +126,6 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
   return (
     <>
       {holder}
-      <FormField
-        name="settings.profileMode"
-        label={t('pages.xray.openvpnImport.mode')}
-        extra={t('pages.xray.openvpnImport.boundary')}
-        transform={{ input: (value) => value ?? '' }}
-      >
-        <Select
-          options={[
-            { label: t('pages.xray.openvpnImport.generic'), value: '' },
-            { label: t('pages.xray.openvpnImport.express'), value: EXPRESSVPN_MANUAL },
-          ]}
-        />
-      </FormField>
       <Form.Item label={t('pages.xray.openvpnInput')}>
         <Segmented<'paste' | 'file'>
           options={[
@@ -216,24 +197,28 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
               : 'pages.xray.openvpnImport.invalid',
           )}
           description={
-            <>
-              {t(
-                report.inspected
-                  ? 'pages.xray.openvpnImport.inspected'
-                  : 'pages.xray.openvpnImport.incomplete',
-              )}
-              {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
-              {(findings.length > 0 || showTerminal) && (
-                <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
-                  {findings.map((entry, index) => (
-                    <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
-                      {findingText(entry)}
-                    </li>
-                  ))}
-                  {showTerminal && <li>{findingText(terminal)}</li>}
-                </ul>
-              )}
-            </>
+            terminal?.code === 'wireguard_profile_detected' ? (
+              t('pages.xray.openvpnImport.wireguardProfileDetected')
+            ) : (
+              <>
+                {t(
+                  report.inspected
+                    ? 'pages.xray.openvpnImport.inspected'
+                    : 'pages.xray.openvpnImport.incomplete',
+                )}
+                {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
+                {(findings.length > 0 || showTerminal) && (
+                  <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
+                    {findings.map((entry, index) => (
+                      <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
+                        {findingText(entry)}
+                      </li>
+                    ))}
+                    {showTerminal && <li>{findingText(terminal)}</li>}
+                  </ul>
+                )}
+              </>
+            )
           }
         />
       )}
@@ -242,6 +227,14 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
       </FormField>
       <FormField name="settings.password" label={t('password')}>
         <Input.Password autoComplete="new-password" allowClear />
+      </FormField>
+      <FormField
+        name="settings.serverName"
+        label={t('pages.xray.openvpnImport.serverName')}
+        extra={t('pages.xray.openvpnImport.serverNameHint')}
+        transform={{ input: (value) => value ?? '' }}
+      >
+        <Input autoComplete="off" />
       </FormField>
       <FormField
         name="settings.disabled"

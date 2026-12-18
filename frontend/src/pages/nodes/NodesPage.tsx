@@ -25,6 +25,7 @@ import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeSummary from './NodeSummary';
 import NodeFormModal from './NodeFormModal';
+import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
@@ -100,6 +101,7 @@ export default function NodesPage() {
   const [restartingIds, setRestartingIds] = useState<ReadonlySet<number>>(new Set());
   const restartLocks = useRef(new Set<number>());
   const [mtlsOpen, setMtlsOpen] = useState(false);
+  const [routingOpen, setRoutingOpen] = useState(false);
   const [trustCa, setTrustCa] = useState('');
   const [copyingCa, setCopyingCa] = useState(false);
   const [savingTrustCa, setSavingTrustCa] = useState(false);
@@ -369,6 +371,7 @@ export default function NodesPage() {
                         onSelectionChange={setSelectedIds}
                         onAdd={onAdd}
                         onMtls={() => setMtlsOpen(true)}
+                        onRouting={() => setRoutingOpen(true)}
                         onEdit={onEdit}
                         onDelete={onDelete}
                         onProbe={onProbe}
@@ -385,6 +388,8 @@ export default function NodesPage() {
             </Spin>
           </Layout.Content>
         </Layout>
+
+        {routingOpen && <SharedRoutingModal nodes={nodes} onClose={() => setRoutingOpen(false)} />}
 
         <NodeFormModal
           open={formOpen}

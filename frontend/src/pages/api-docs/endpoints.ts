@@ -445,6 +445,15 @@ export const sections: readonly Section[] = [
         responseObjectSchema: { type: 'array', nullable: true, items: { type: 'string' } },
         summary:
           'Return every protocol URL (vless://, vmess://, trojan://, ss://, hysteria://, mtproto) across all inbounds and all of their clients. Links are rendered through the subscription engine, so the configured remark template (name-only display part) is applied per client — the same output the client info/QR pages use. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing. Used by the panel’s "Export all inbound links" action.',
+        params: [
+          {
+            name: 'inboundId',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            desc: 'Only this inbound of the authenticated user. Used by the per-inbound "Export links" action.',
+          },
+        ],
         response:
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?security=reality&...#Germany-alice",\n    "vmess://eyJ2IjoyLC..."\n  ]\n}',
       },
@@ -2767,6 +2776,35 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Read the shared routing rules this panel keeps on its selected nodes. rules is the list as edited, including disabled rules and comments. hash names the enabled rules: a node is in sync when its routingHash equals it and its routingError is empty.',
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.',
+        body: '{\n  "rules": [\n    {\n      "type": "field",\n      "comment": "Block ads",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ],\n  "nodeIds": [1, 2]\n}',
+        params: [
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules. At most 200 rules and 256 KiB. A rule with "enabled": false is kept here but not sent.',
+          },
+          {
+            name: 'nodeIds',
+            in: 'body (json)',
+            type: 'integer[]',
+            desc: 'IDs of the nodes that must hold the rules. Nodes left out lose them.',
+          },
+        ],
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/nodes/history/:id/:metric/:bucket',
         summary:
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
@@ -3107,7 +3145,7 @@ export const sections: readonly Section[] = [
     id: 'api-tokens',
     title: 'API Tokens',
     description:
-      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
+      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update and shared routing rules from a master to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
     endpoints: [
       {
         method: 'GET',
@@ -3133,7 +3171,7 @@ export const sections: readonly Section[] = [
             name: 'scope',
             in: 'body',
             type: 'string',
-            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update.',
+            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update and accept routing rules from a master.',
             enum: ['admin', 'monitor', 'node-sync', 'node-admin'],
             optional: true,
           },
@@ -3387,7 +3425,18 @@ export const sections: readonly Section[] = [
               writeOnly: true,
               description: 'Separate OpenVPN password, up to 255 bytes.',
             },
-            profileMode: { type: 'string', enum: ['', 'expressvpn-manual'], default: '' },
+            serverName: {
+              type: 'string',
+              description:
+                'Optional server certificate common name for raw-IP profiles without verify-x509-name or IP SAN.',
+            },
+            profileMode: {
+              type: 'string',
+              enum: ['', 'expressvpn-manual'],
+              default: '',
+              deprecated: true,
+              description: 'Deprecated. Compatibility hints are enabled automatically.',
+            },
             disabled: {
               type: 'boolean',
               description: 'Stored outbound state, ignored by preflight.',
@@ -3428,6 +3477,34 @@ export const sections: readonly Section[] = [
           },
         ],
         body: 'tag=proxy',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/parseOutboundLink',
+        summary: 'Parse a share link into an outbound without saving it.',
+        description:
+          'Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import, and by the client form to check external links before it saves anything.',
+        params: [
+          {
+            name: 'link',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'The share link to parse (required).',
+            minLength: 1,
+          },
+          {
+            name: 'includeProxy',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Also accept socks5://, socks5h:// and http:// proxy URLs, as the outbound form’s import does. Client external links and subscriptions never take them. Default false.',
+            optional: true,
+            defaultValue: false,
+          },
+        ],
+        body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
+        responseObjectSchema: { type: 'object', additionalProperties: true },
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',
@@ -3518,6 +3595,50 @@ export const sections: readonly Section[] = [
           },
         ],
         body: 'tag=b1&target=proxy',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'List the routing rules that master panels sent to this panel, one entry per master. They run right after the stats rule and before the rules of the Xray template.',
+        responseSchema: 'MasterRouting',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.',
+        body: '{\n  "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",\n  "rules": [\n    {\n      "type": "field",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ]\n}',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'panelGuid of the master that owns these rules.',
+          },
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules without inboundTag. At most 200 rules and 256 KiB.',
+          },
+        ],
+        responseSchema: 'MasterRoutingAck',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting/remove',
+        summary:
+          'Remove the routing rules one master sent to this panel. A master that still selects this panel sends them again within a few minutes.',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'panelGuid of the master whose rules are removed.',
+          },
+        ],
       },
       {
         method: 'POST',

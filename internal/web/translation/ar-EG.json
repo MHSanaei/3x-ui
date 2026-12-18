@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "مفيش سيرفر Fake DNS مضاف.",
   "emptyBalancersDesc": "مفيش موازن تحميل مضاف.",
   "somethingWentWrong": "حدث خطأ ما",
+  "panelNoResponse": "لم تستجب اللوحة. تحقّق من الاتصال وحاول مرة أخرى.",
   "subscription": {
     "title": "معلومات الاشتراك",
     "status": "الحالة",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "تصدير كل الأقران",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "عنوان الوكيل ومنفذه",
+        "showCredentials": "إظهار بيانات الاعتماد",
+        "hideCredentials": "إخفاء بيانات الاعتماد",
+        "remoteDnsHint": "في التطبيقات المتوافقة، استخدم socks5h:// ليحلّ الوكيل أسماء النطاقات ويطبّق قواعد التوجيه حسب النطاق.",
         "peerNumberConfig": "تكوين Peer {n}"
       },
       "sniffingDestOverride": "تجاوز الوجهة",
@@ -1264,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "مزامنة الإعدادات معلّقة",
       "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
+      "configState": {
+        "title": "الإعدادات",
+        "masterSyncClear": "لا توجد مزامنة معلقة مع اللوحة الرئيسية",
+        "xrayReport": "تقرير Xray",
+        "masterSyncClearTip": "لا توجد إعدادات تنتظر المزامنة مع اللوحة الرئيسية.",
+        "pendingTip": "الإعدادات بانتظار المزامنة.",
+        "disabledTip": "العقدة معطّلة.",
+        "offlineTip": "العقدة غير متصلة.",
+        "subNodeTip": "عقدة فرعية للقراءة فقط.",
+        "noStateTip": "لم تُبلَّغ حالة Xray.",
+        "noSyncStateTip": "لم يتم الإبلاغ عن حالة المزامنة."
+      },
       "restartXray": "إعادة تشغيل Xray",
       "restartPanel": "إعادة تشغيل اللوحة",
       "restartConfirmTitle": "إعادة تشغيل {name}؟",
@@ -1389,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "حفظ CA الموثوق",
         "saved": "تم حفظ CA الموثوق — أعد تشغيل اللوحة للتطبيق"
+      },
+      "routing": {
+        "title": "التوجيه المشترك",
+        "intro": "تعمل هذه القواعد على كل نود محدد، بعد قاعدة الإحصاءات مباشرة وقبل قواعد النود نفسه. لا يمكن أن تطابق القاعدة وسم وارد، ويجب أن يكون الصادر موجودًا على كل نود.",
+        "nodes": "النودات التي تشغّل هذه القواعد",
+        "noRules": "لا توجد قواعد. النودات المحددة تشغّل قواعدها فقط.",
+        "tooMany": "200 قاعدة كحد أقصى.",
+        "saved": "تم حفظ التوجيه المشترك",
+        "unsupported": "لوحة هذا النود قديمة. حدّثها.",
+        "forbidden": "رمز هذا النود لا يسمح بإدارة التوجيه. استخدم رمز مسؤول أو مسؤول العقدة.",
+        "refused": "رُفض التوجيه",
+        "state": {
+          "synced": "متزامن",
+          "pending": "قيد الانتظار",
+          "removing": "جارٍ الحذف",
+          "failed": "مرفوض"
+        }
       },
       "tlsSkipWarning": "تخطّي التحقق يزيل الحماية من هجمات الوسيط — قد يُعترض رمز الـ API. يُفضَّل تثبيت الشهادة بدلاً من ذلك.",
       "pinnedCert": "SHA-256 للشهادة المثبّتة",
@@ -1702,7 +1736,7 @@
         "apiTokenScopeNodeSync": "مزامنة العقدة",
         "apiTokenScopeNodeSyncDesc": "يزامن إعدادات العقدة والاتصالات الواردة والعملاء وحركة البيانات وحالة Xray. لا يمكنه تحديث برنامج اللوحة.",
         "apiTokenScopeNodeAdmin": "مسؤول العقدة",
-        "apiTokenScopeNodeAdminDesc": "يتضمن صلاحيات مزامنة العقدة ويمكنه أيضًا بدء تحديثات برنامج اللوحة.",
+        "apiTokenScopeNodeAdminDesc": "يتضمن صلاحيات مزامنة العقدة ويمكنه أيضًا بدء تحديثات برنامج اللوحة. ويمكن للوحة رئيسية أن ترسل به قواعد التوجيه إلى هذه اللوحة.",
         "apiTokenEmpty": "لا توجد رموز بعد — أنشئ واحدًا لمصادقة الروبوتات أو اللوحات البعيدة.",
         "apiTokenDeleteWarning": "أي عميل يستخدم هذا الرمز سيفقد المصادقة فورًا.",
         "apiTokenCreatedTitle": "تم إنشاء الرمز",
@@ -1787,6 +1821,9 @@
       "smtpErrorEof": "تم إغلاق الاتصال من قبل الخادم",
       "smtpErrorUnknown": "خطأ SMTP — راجع سجل اللوحة للتفاصيل",
       "eventMemoryHigh": "ارتفاع استخدام الذاكرة (%)",
+      "eventGroupClient": "عملاء",
+      "eventClientTrafficHigh": "استهلاك مرتفع",
+      "eventClientTrafficRule": "أكثر من <mb/> ميجابايت خلال <minutes/> دقيقة",
       "remarkTemplate": "قالب الملاحظة",
       "remarkTemplateDesc": "عند تعيينه، يحل هذا محل نموذج الملاحظة لكل رابط اشتراك — اكتب صيغتك الخاصة باستخدام رموز المتغيرات (استخدم الزر لإدراجها). اتركه فارغاً لاستخدام النموذج أعلاه.",
       "subShowIdentityOnAllLinks": "إظهار الهوية في كل رابط",
@@ -1866,6 +1903,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "استبدال الإعدادات عند رفض HWID",
       "subHwidRejectWithConfigDesc": "إرجاع HTTP 200 مع عقدة غير عاملة بدلاً من 404 عند غياب HWID أو بلوغ حد الأجهزة. يمكن للتطبيقات المتوافقة استبدال العقد المحفوظة عند التحديث؛ وتبقى الإعدادات المنسوخة صالحة. حذف جهاز يحرر مكاناً لكنه لا يحظره نهائياً.",
+      "subHwidManualImportOnPage": "عرض الإعدادات المستوردة يدويًا مع حد HWID",
+      "subHwidManualImportOnPageDesc": "للاشتراك الذي له حد HWID، تظل صفحة الاشتراك تعرض إعدادات MTProto وWireGuard وAmneziaWG التي يستوردها Telegram وAmneziaVPN وأجهزة التوجيه يدويًا. يمكن لأي شخص يفتح رابط الاشتراك نسخها: هذه الإعدادات غير مرتبطة بجهاز.",
       "subInfoNodeEnable": "تكوين معلومات منفصل / عقدة وهمية",
       "subInfoNodeEnableDesc": "عند التفعيل، يتم عرض الملاحظات وحركة المرور/الأيام المتبقية كتكوين SOCKS منفصل في الأعلى، وعند انتهاء الصلاحية أو نفاد البيانات يتم إرجاع تكوين الحالة فقط.",
       "subExpiredTemplate": "قالب انتهاء الصلاحية",
@@ -2116,11 +2155,8 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "يبدو أن هذا ملف إعداد WireGuard. اختر WireGuard كبروتوكول للاتصال الصادر.",
         "menu": "OpenVPN",
-        "mode": "توافق الملف الشخصي",
-        "generic": "عام",
-        "express": "الإعداد اليدوي لـ ExpressVPN",
-        "boundary": "اختر ExpressVPN فقط لتصدير UDP يدوي موثوق. تُحظر البرامج النصية والملفات الخارجية والتحقق الأضعف والضغط.",
         "check": "فحص الملف الشخصي",
         "valid": "تم التحقق من الملف الشخصي",
         "invalid": "فشل التحقق من الملف الشخصي",
@@ -2132,11 +2168,12 @@
         "review": "راجع هذا التوجيه أو البيانات المضمنة المطلوبة في تصدير مزود الخدمة.",
         "ignored": "تم تجاهل التلميح. النفق لا يطبق هذا الخيار.",
         "credentials": "أدخل اسم مستخدم OpenVPN وكلمة المرور المنفصلين.",
-        "chooseMode": "اختر وضع توافق مدعوماً.",
-        "useExpress": "لتصدير UDP يدوي موثوق من ExpressVPN، اختر الإعداد اليدوي لـ ExpressVPN وأعد الفحص.",
         "replace": "هل تريد استبدال ملف OpenVPN وبيانات اعتماده؟",
         "rejected": "مرفوض",
-        "policyDisabled": "محظور بموجب السياسة"
+        "policyDisabled": "محظور بموجب السياسة",
+        "serverName": "اسم شهادة الخادم (اختياري)",
+        "serverNameHint": "مطلوب فقط عندما يستخدم الملف عنوان IP خامًا بدون verify-x509-name أو IP SAN.",
+        "invalidServerName": "أدخل اسم شهادة خادم صالحًا بدون مسافات أو أحرف تحكم."
       },
       "openvpnInput": "إدخال الملف الشخصي",
       "openvpnPaste": "لصق الملف الشخصي",
@@ -2247,6 +2284,12 @@
       "routing": {
         "dragToReorder": "اسحب لإعادة الترتيب"
       },
+      "masterRouting": {
+        "title": "قواعد من لوحة رئيسية",
+        "desc": "أرسلت لوحة رئيسية هذه القواعد. تعمل بعد قاعدة الإحصاءات وقبل بقية القواعد أدناه.",
+        "removeConfirm": "حذف هذه القواعد؟ اللوحة الرئيسية التي ما زالت تحدد هذه اللوحة سترسلها مجددًا خلال دقائق.",
+        "removed": "تم حذف قواعد اللوحة الرئيسية"
+      },
       "geoBrowser": {
         "title": "فئات قواعد geo",
         "openTooltip": "استعراض فئات geo",
@@ -2296,6 +2339,8 @@
         "tagRequired": "الوسم مطلوب",
         "tagPlaceholder": "وسم-فريد",
         "localIpPlaceholder": "IP محلي",
+        "linkImported": "تم استيراد الرابط بنجاح",
+        "linkInvalid": "رابط مشاركة غير صالح",
         "dialerProxyPlaceholder": "اختر مخرجًا لتمرير الاتصال عبره",
         "dialerProxyHint": "وجّه هذا المخرج عبر مخرج آخر (حسب الوسم) لبناء سلسلة بروكسي. اتركه فارغًا للاتصال المباشر.",
         "dialerProxyMissing": "لا يوجد مخرج بهذا الوسم متاح لربطه في السلسلة.",
@@ -2947,6 +2992,8 @@
       "eventNodeUp": "العقدة {{ .Name }} متصلة",
       "eventLoginFallback": "فشل تسجيل الدخول من {{ .Source }}",
       "memoryThreshold": "استخدام الذاكرة {{ .Percent }}% يتجاوز الحد {{ .Threshold }}%",
+      "clientTrafficHigh": "استهلاك العميل تجاوز {{ .Limit }} ميجابايت خلال {{ .Minutes }} دقيقة",
+      "clientTrafficMore": "…و{{ .Count }} آخرين",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 الخادم",

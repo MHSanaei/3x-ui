@@ -6,6 +6,7 @@ import HostsPage from '@/pages/hosts/HostsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 import { installPointerEvents, pointAt } from './pointer-events';
+import { withMatches } from './match-media';
 
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
 vi.mock('@/pages/hosts/HostFormModal', () => ({ default: () => null }));
@@ -112,10 +113,9 @@ describe('Hosts page reordering', () => {
 
   it('persists a touch drag in the mobile RTL cards', async () => {
     const nativeMatchMedia = window.matchMedia;
-    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-      ...nativeMatchMedia(query),
-      matches: query === '(max-width: 768px)',
-    }));
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+      withMatches(nativeMatchMedia(query), query === '(max-width: 768px)'),
+    );
     const { container } = await openHosts();
     container.dir = 'rtl';
     expect(document.querySelector('table')).toBeNull();

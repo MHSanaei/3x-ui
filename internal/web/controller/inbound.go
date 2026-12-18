@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -271,7 +272,17 @@ func (a *InboundController) getInboundSummaries(c *gin.Context) {
 // remark template (name-only display part) is applied consistently.
 func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	links, err := a.inboundService.GetAllInboundLinks(resolveHost(c), user.Id)
+	inboundId, ok := inboundIdQuery(c)
+	if !ok {
+		return
+	}
+	var links []string
+	var err error
+	if inboundId > 0 {
+		links, err = a.inboundService.GetInboundLinks(resolveHost(c), user.Id, inboundId)
+	} else {
+		links, err = a.inboundService.GetAllInboundLinks(resolveHost(c), user.Id)
+	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -719,6 +730,27 @@ func resolveHost(c *gin.Context) string {
 		return h
 	}
 	return c.Request.Host
+}
+
+// inboundIdQuery reads the optional inboundId that narrows a share-link export:
+// 0 when absent; anything but one positive decimal id is answered with a 400.
+func inboundIdQuery(c *gin.Context) (int, bool) {
+	values, present := c.GetQueryArray("inboundId")
+	if !present {
+		return 0, true
+	}
+	var id int
+	var err error
+	if len(values) != 1 {
+		err = fmt.Errorf("inboundId given %d times", len(values))
+	} else if id, err = strconv.Atoi(values[0]); err != nil || id < 1 || strconv.Itoa(id) != values[0] {
+		err = fmt.Errorf("invalid inboundId %q", values[0])
+	}
+	if err != nil {
+		pureJsonMsg(c, http.StatusBadRequest, false, I18nWeb(c, "pages.inbounds.toasts.obtain")+" ("+err.Error()+")")
+		return 0, false
+	}
+	return id, true
 }
 
 // getFallbacks returns the fallback rules attached to the master inbound.

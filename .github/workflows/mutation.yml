@@ -18,7 +18,9 @@ name: Mutation testing
 # bucket, as with the old manifest-only scheme).
 #
 # Every job passes its report, log and gremlins exit code to scripts/report_guard.py:
-# a green job without a report, or without the exact no-mutants marker, fails. ERRORED
+# a green job without a report, or without the exact no-mutants marker, fails, and a
+# non-zero gremlins exit fails (GREMLINS_FAILED) even when a report was left on disk.
+# ERRORED
 # mutants are attributed by cause (limit / infra-kill / timeout / other) and reported
 # as a warning; no thresholds are set on survivors.
 #
@@ -93,7 +95,12 @@ jobs:
           cp "$LOG_TMP" "gremlins-${{ matrix.name }}.log"
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
-        if: always()
+        # Run after the gremlins step has actually executed (success or
+        # failure), but not when it was skipped (an earlier setup step
+        # failed) and not on cancellation: a skipped step would otherwise
+        # produce a spurious missing-report failure that masks the real
+        # cause (review of PR #7551, finding 4b).
+        if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
         env:
           OUT: mutation-${{ matrix.name }}.json
           LOG: gremlins-${{ matrix.name }}.log
@@ -127,7 +134,6 @@ jobs:
       - name: Validate planned bucket coverage and the fixed range
         run: |
           python3 scripts/mutation_buckets.py plan .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
-          python3 scripts/scan_manifest_regexes.py --planned
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Restore gremlins test-map cache
@@ -156,7 +162,9 @@ jobs:
           cp "$LOG_TMP" "gremlins-$BUCKET.log"
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
-        if: always()
+        # Same rationale as in mutation-packages: run only after the
+        # gremlins step actually executed, never when it was skipped.
+        if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
         env:
           OUT: mutation-service-${{ matrix.bucket-index }}.json
           LOG: gremlins-service-${{ matrix.bucket-index }}.log

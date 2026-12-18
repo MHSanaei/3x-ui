@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import GroupsPage from '@/pages/groups/GroupsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
+import { withMatches } from './match-media';
 
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
 vi.mock('@/pages/groups/HostGroupSelect', () => ({ default: () => null }));
@@ -32,10 +33,9 @@ const sampleGroups = [
 
 function mockMobile(isMobile: boolean) {
   const nativeMatchMedia = window.matchMedia;
-  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-    ...nativeMatchMedia(query),
-    matches: isMobile && query === '(max-width: 768px)',
-  }));
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    withMatches(nativeMatchMedia(query), isMobile && query === '(max-width: 768px)'),
+  );
 }
 
 function mockGroupsApi(groups = sampleGroups) {

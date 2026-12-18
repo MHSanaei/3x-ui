@@ -747,6 +747,7 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 }
 
 func (s *NodeService) Delete(id int) error {
+	routingHolder := s.sharedRoutingHolder(id)
 	// Order the attachment check with snapshot adoption on the shared writer.
 	var hadEgress bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
@@ -802,6 +803,7 @@ func (s *NodeService) Delete(id int) error {
 	clearNodeReplicaRetirementHint(id)
 	clearDeferredDepletionHint(id)
 	invalidateNodeHealthEnrollment(id)
+	removeSharedRoutingFromDeleted(routingHolder)
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}

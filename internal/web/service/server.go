@@ -801,20 +801,20 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	s.resolvePublicIPsInBackground()
 	status.PublicIP.IPv4, status.PublicIP.IPv6 = s.publicIPs()
 
-	// Xray status
-	if s.xrayService.IsXrayRunning() {
+	// Xray status: the published process decides Running even while its stop is
+	// unconfirmed; held-back causes are reported here and in the node list.
+	heldBack := s.xrayService.GetHeldBackConfig()
+	if process := currentXrayProcess(); process != nil && process.IsRunning() {
 		status.Xray.State = Running
-		// A core that runs but was refused the new config is a fault the
-		// operator only ever sees here and in the node list.
-		status.Xray.ErrorMsg = s.xrayService.GetHeldBackConfig()
+		status.Xray.ErrorMsg = heldBack
 	} else {
-		err := s.xrayService.GetXrayErr()
-		if err != nil {
+		refused := s.xrayService.refusedConfig()
+		if refused != "" || s.xrayService.GetXrayErr() != nil {
 			status.Xray.State = Error
 		} else {
 			status.Xray.State = Stop
 		}
-		status.Xray.ErrorMsg = s.xrayService.GetXrayResult()
+		status.Xray.ErrorMsg = joinXrayReasons(refused, s.xrayService.GetXrayResult())
 	}
 	status.Xray.Version = s.xrayService.GetXrayVersion()
 

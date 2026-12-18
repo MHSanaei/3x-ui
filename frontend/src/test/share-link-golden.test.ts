@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 
-import { genAllLinks, genWireguardPeerLinks, getInboundClients } from '@/lib/xray/inbound-link';
+import { genAmneziaWGPeerLinks, genWireguardPeerLinks } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
-import { Base64 } from '@/utils';
 
 interface ShareLinkGolden {
   inbound: DbInboundLike;
@@ -12,8 +11,8 @@ interface ShareLinkGolden {
   links: unknown[];
 }
 
-// internal/sub/share_link_golden_test.go runs the same fixtures through the subscription
-// generator, so the two cannot drift apart unnoticed.
+// The Go share_link_golden_test.go runs every fixture through the subscription generator;
+// the panel still builds WireGuard and AmneziaWG peer links itself, so those must agree.
 const fixtures = import.meta.glob<ShareLinkGolden>('./golden/fixtures/share-link/*.json', {
   eager: true,
   import: 'default',
@@ -34,14 +33,7 @@ function parseParam(key: string, value: string): unknown {
 // The remark is left out: the subscription renders it from a template, the panel from
 // the inbound remark. Mirrors canonicalShareLink in the Go test.
 function canonicalShareLink(link: string): Record<string, unknown> {
-  if (link.startsWith('vmess://')) {
-    const obj = JSON.parse(Base64.decode(link.slice('vmess://'.length))) as Record<string, unknown>;
-    delete obj.ps;
-    for (const [key, value] of Object.entries(obj)) {
-      if (typeof value === 'string') obj[key] = parseParam(key, value);
-    }
-    return { scheme: 'vmess', json: obj };
-  }
+  if (link.startsWith('vpn://')) return canonicalAmneziaWGLink(link.slice('vpn://'.length));
   const url = new URL(link);
   const params: Record<string, unknown> = {};
   for (const key of new Set(url.searchParams.keys())) {
@@ -60,26 +52,44 @@ function canonicalShareLink(link: string): Record<string, unknown> {
   };
 }
 
+// AmneziaWG carries the client .conf; blank lines and the "# remark" comment are dropped.
+function canonicalAmneziaWGLink(body: string): Record<string, unknown> {
+  const binary = atob(body.replace(/-/g, '+').replace(/_/g, '/'));
+  const conf = new TextDecoder()
+    .decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'));
+  return { scheme: 'vpn', conf };
+}
+
+const TUNNEL_PROTOCOLS = ['wireguard', 'amneziawg'];
+
 function panelLinks(fixture: ShareLinkGolden): string[] {
   const inbound = inboundFromDb(fixture.inbound);
   const host = { hostOverride: fixture.address, fallbackHostname: fixture.address };
-  if (inbound.protocol === 'wireguard') {
-    const peer = (inbound.settings.clients ?? []).findIndex((c) => c.email === fixture.email);
-    return genWireguardPeerLinks({ inbound, ...host })[peer] ?? [];
+  const peerOf = (clients: { email: string }[] = []) =>
+    clients.findIndex((c) => c.email === fixture.email);
+  switch (inbound.protocol) {
+    case 'wireguard':
+      return genWireguardPeerLinks({ inbound, ...host })[peerOf(inbound.settings.clients)] ?? [];
+    case 'amneziawg':
+      return genAmneziaWGPeerLinks({ inbound, ...host })[peerOf(inbound.settings.clients)] ?? [];
+    default:
+      return [];
   }
-  const client = getInboundClients(inbound)?.find((c) => c.email === fixture.email);
-  if (!client) return [];
-  return genAllLinks({ inbound, client, ...host })
-    .map((entry) => entry.link)
-    .filter((link) => link !== '');
 }
 
-describe('share links agree with the subscription generator', () => {
-  const entries = Object.entries(fixtures).sort(([a], [b]) => a.localeCompare(b));
-  expect(
-    entries.length,
-    'expected at least one fixture under golden/fixtures/share-link',
-  ).toBeGreaterThan(0);
+describe('WireGuard and AmneziaWG peer links agree with the subscription generator', () => {
+  const entries = Object.entries(fixtures)
+    .filter(([, fixture]) => TUNNEL_PROTOCOLS.includes(fixture.inbound.protocol))
+    .sort(([a], [b]) => a.localeCompare(b));
+  for (const protocol of TUNNEL_PROTOCOLS) {
+    expect(
+      entries.some(([, fixture]) => fixture.inbound.protocol === protocol),
+      `expected a ${protocol} fixture under golden/fixtures/share-link`,
+    ).toBe(true);
+  }
 
   for (const [path, fixture] of entries) {
     it(fixtureName(path), () => {

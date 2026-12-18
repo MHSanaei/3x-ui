@@ -37,6 +37,8 @@ export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
 
 export const AllSettingSchema = z.object({
+  clientTrafficAlertMB: z.number().int().min(0).max(104857600),
+  clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),
   discordAdminIds: z.string(),
   discordBotBackup: z.boolean(),
@@ -148,6 +150,7 @@ export const AllSettingSchema = z.object({
   subHappTunType: z.string(),
   subHideSettings: z.boolean(),
   subHostSortMode: z.string(),
+  subHwidManualImportOnPage: z.boolean(),
   subHwidRejectWithConfig: z.boolean(),
   subIncyAnnounceUrl: z.string(),
   subIncyAppAutoDetect: z.boolean(),
@@ -245,6 +248,8 @@ export const AllSettingSchema = z.object({
 export type AllSetting = z.infer<typeof AllSettingSchema>;
 
 export const AllSettingViewSchema = z.object({
+  clientTrafficAlertMB: z.number().int().min(0).max(104857600),
+  clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),
   discordAdminIds: z.string(),
   discordBotBackup: z.boolean(),
@@ -366,6 +371,7 @@ export const AllSettingViewSchema = z.object({
   subHappTunType: z.string(),
   subHideSettings: z.boolean(),
   subHostSortMode: z.string(),
+  subHwidManualImportOnPage: z.boolean(),
   subHwidRejectWithConfig: z.boolean(),
   subIncyAnnounceUrl: z.string(),
   subIncyAppAutoDetect: z.boolean(),
@@ -1324,6 +1330,19 @@ export const MLKEM768ResponseSchema = z.object({
 });
 export type MLKEM768Response = z.infer<typeof MLKEM768ResponseSchema>;
 
+export const MasterRoutingSchema = z.object({
+  hash: z.string(),
+  masterGuid: z.string(),
+  rules: z.string(),
+  updatedAt: z.number().int(),
+});
+export type MasterRouting = z.infer<typeof MasterRoutingSchema>;
+
+export const MasterRoutingAckSchema = z.object({
+  hash: z.string(),
+});
+export type MasterRoutingAck = z.infer<typeof MasterRoutingAckSchema>;
+
 export const MsgSchema = z.object({
   msg: z.string(),
   obj: z.unknown(),
@@ -1390,7 +1409,10 @@ export const NodeSchema = z.object({
   pinnedCertSha256: z.string(),
   port: z.number().int().min(1).max(65535),
   remark: z.string(),
+  routingError: z.string(),
+  routingHash: z.string(),
   scheme: z.enum(['http', 'https']),
+  sharedRouting: z.boolean(),
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
@@ -1569,7 +1591,10 @@ export const NodeViewSchema = z.object({
   pinnedCertSha256: z.string(),
   port: z.number().int(),
   remark: z.string(),
+  routingError: z.string(),
+  routingHash: z.string(),
   scheme: z.string(),
+  sharedRouting: z.boolean(),
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.string(),
@@ -1774,6 +1799,13 @@ export const SettingSchema = z.object({
   value: z.string(),
 });
 export type Setting = z.infer<typeof SettingSchema>;
+
+export const SharedRoutingSchema = z.object({
+  hash: z.string(),
+  nodeIds: z.array(z.number().int()),
+  rules: z.unknown(),
+});
+export type SharedRouting = z.infer<typeof SharedRoutingSchema>;
 
 export const SponsorSchema = z.object({
   enable: z.boolean().nullable().optional(),

@@ -45,10 +45,13 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 		s.SetToNeedReconcile()
 		if err != nil {
 			event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
-			xrayState.holdBack("previous authorized inbounds were restored, but a TUIC relay is not ready")
+			// Each slot must stay readable alone: the mismatch text omits the
+			// restore clause the TUIC text carries.
+			xrayState.setMismatchCause("candidate failed to start")
+			xrayState.setTuicCause("previous authorized inbounds were restored, but a TUIC relay is not ready")
 		} else {
 			event.Event, event.Reason = "restored", "candidate_start_failed"
-			xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
+			xrayState.setMismatchCause("candidate failed to start; previous authorized inbounds were restored")
 		}
 	case retryableXrayRecoveryDBError(err):
 		err = errors.Join(errXrayRecoveryDBUnavailable, err)

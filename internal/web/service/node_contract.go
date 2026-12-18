@@ -46,6 +46,9 @@ type NodeView struct {
 	XrayError           string               `json:"xrayError" example:""`
 	ConfigDirty         bool                 `json:"configDirty" example:"false"`
 	ConfigDirtyAt       int64                `json:"configDirtyAt" example:"0"`
+	SharedRouting       bool                 `json:"sharedRouting" example:"false"`
+	RoutingHash         string               `json:"routingHash" example:""`
+	RoutingError        string               `json:"routingError" example:""`
 	InboundCount        int                  `json:"inboundCount" example:"3"`
 	ClientCount         int                  `json:"clientCount" example:"25"`
 	OnlineCount         int                  `json:"onlineCount" example:"5"`
@@ -99,6 +102,9 @@ func toNodeView(n *model.Node) *NodeView {
 		XrayError:           n.XrayError,
 		ConfigDirty:         n.ConfigDirty,
 		ConfigDirtyAt:       n.ConfigDirtyAt,
+		SharedRouting:       n.SharedRouting,
+		RoutingHash:         n.RoutingHash,
+		RoutingError:        n.RoutingError,
 		InboundCount:        n.InboundCount,
 		ClientCount:         n.ClientCount,
 		OnlineCount:         n.OnlineCount,

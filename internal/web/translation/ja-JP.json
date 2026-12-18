@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "追加されたFake DNSサーバーはありません。",
   "emptyBalancersDesc": "追加されたバランサーはありません。",
   "somethingWentWrong": "エラーが発生しました",
+  "panelNoResponse": "パネルから応答がありませんでした。接続を確認してから、もう一度お試しください。",
   "subscription": {
     "title": "サブスクリプション情報",
     "status": "ステータス",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "すべてのピアをエクスポート",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "プロキシの接続先",
+        "showCredentials": "認証情報を表示",
+        "hideCredentials": "認証情報を隠す",
+        "remoteDnsHint": "対応クライアントで socks5h:// を使うと、プロキシ側で名前解決が行われ、ドメインに基づくルーティングが可能になります。",
         "peerNumberConfig": "Peer {n} 設定"
       },
       "sniffingDestOverride": "宛先のオーバーライド",
@@ -1264,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "設定の同期を保留中",
       "configSyncPaused": "設定の同期を一時停止中",
+      "configState": {
+        "title": "設定",
+        "masterSyncClear": "マスター同期の待機なし",
+        "xrayReport": "Xray の報告",
+        "masterSyncClearTip": "マスター同期を待つ設定はありません。",
+        "pendingTip": "設定の同期待ちです。",
+        "disabledTip": "ノードは無効です。",
+        "offlineTip": "ノードはオフラインです。",
+        "subNodeTip": "読み取り専用サブノード。",
+        "noStateTip": "Xray の状態は未報告です。",
+        "noSyncStateTip": "同期状態は報告されていません。"
+      },
       "restartXray": "Xrayを再起動",
       "restartPanel": "パネルを再起動",
       "restartConfirmTitle": "{name}を再起動しますか？",
@@ -1389,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "信頼する CA を保存",
         "saved": "信頼する CA を保存しました — 適用するにはパネルを再起動してください"
+      },
+      "routing": {
+        "title": "共有ルーティング",
+        "intro": "これらのルールは、選択した各ノードで統計ルールの直後、ノード自身のルールの前に実行されます。ルールにインバウンドタグは使えず、アウトバウンドは各ノードに存在する必要があります。",
+        "nodes": "これらのルールを実行するノード",
+        "noRules": "ルールはありません。選択したノードは自身のルールだけを実行します。",
+        "tooMany": "ルールは最大 200 件です。",
+        "saved": "共有ルーティングを保存しました",
+        "unsupported": "このノードのパネルは古すぎます。更新してください。",
+        "forbidden": "このノードの API トークンではルーティングを管理できません。管理者またはノード管理者のトークンを使用してください。",
+        "refused": "ルーティング拒否",
+        "state": {
+          "synced": "同期済み",
+          "pending": "保留中",
+          "removing": "削除中",
+          "failed": "拒否"
+        }
       },
       "tlsSkipWarning": "検証をスキップすると中間者攻撃への保護がなくなり、API トークンが傍受される恐れがあります。証明書のピン留めを推奨します。",
       "pinnedCert": "ピン留め証明書の SHA-256",
@@ -1702,7 +1736,7 @@
         "apiTokenScopeNodeSync": "ノード同期",
         "apiTokenScopeNodeSyncDesc": "ノード設定、インバウンド、クライアント、トラフィック、Xray 状態を同期します。パネルソフトウェアは更新できません。",
         "apiTokenScopeNodeAdmin": "ノード管理者",
-        "apiTokenScopeNodeAdminDesc": "ノード同期権限に加え、パネルソフトウェアの更新も開始できます。",
+        "apiTokenScopeNodeAdminDesc": "ノード同期権限に加え、パネルソフトウェアの更新も開始できます。 マスターパネルはこのトークンでルーティングルールもこのパネルに送信できます。",
         "apiTokenEmpty": "トークンがまだありません — ボットやリモートパネルを認証するために作成してください。",
         "apiTokenDeleteWarning": "このトークンを使用しているクライアントは直ちに認証できなくなります。",
         "apiTokenCreatedTitle": "トークンを作成しました",
@@ -1787,6 +1821,9 @@
       "smtpErrorEof": "サーバーによって接続が閉じられました",
       "smtpErrorUnknown": "SMTPエラー — 詳細はパネルのログを参照",
       "eventMemoryHigh": "メモリ使用率が高い (%)",
+      "eventGroupClient": "クライアント",
+      "eventClientTrafficHigh": "高トラフィック",
+      "eventClientTrafficRule": "<minutes/> 分以内に <mb/> MB 超",
       "remarkTemplate": "備考テンプレート",
       "remarkTemplateDesc": "設定すると、すべてのサブスクリプションリンクの備考モデルを置き換えます — 変数トークンを使って独自の形式を記述してください（ボタンで挿入できます）。空欄にすると上記のモデルが使用されます。",
       "subShowIdentityOnAllLinks": "すべてのリンクに識別情報を表示",
@@ -1866,6 +1903,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "HWID 拒否時に設定を置き換える",
       "subHwidRejectWithConfigDesc": "HWID がない場合や端末数の上限に達した場合、404 の代わりに接続できないノードと HTTP 200 を返します。対応アプリは更新時に保存済みノードを置き換えられますが、コピー済みの設定は引き続き有効です。端末の削除は空きを作りますが、永久的なブロックにはなりません。",
+      "subHwidManualImportOnPage": "HWID 制限時も手動インポート用の設定を表示",
+      "subHwidManualImportOnPageDesc": "HWID 制限のあるサブスクリプションでも、Telegram、AmneziaVPN、ルーターが手動でインポートする MTProto、WireGuard、AmneziaWG の設定をサブスクリプションページに表示します。サブスクリプションのリンクを開いた人は誰でもコピーできます。これらの設定は端末に紐付けられません。",
       "subInfoNodeEnable": "個別情報設定 / ダミーノード",
       "subInfoNodeEnableDesc": "有効にすると、備考と残りの通信量/日数が上部の独立したSOCKSダミー構成として表示され、期限切れや通信量超過時はステータスのみが返されます。",
       "subExpiredTemplate": "期限切れテンプレート",
@@ -2116,11 +2155,8 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "これは WireGuard の設定のようです。アウトバウンドのプロトコルに WireGuard を選択してください。",
         "menu": "OpenVPN",
-        "mode": "プロファイル互換性",
-        "generic": "汎用",
-        "express": "ExpressVPN 手動設定",
-        "boundary": "信頼できる UDP 手動エクスポートにのみ ExpressVPN を選択してください。スクリプト、外部ファイル、検証の弱体化、圧縮は許可されません。",
         "check": "プロファイルを確認",
         "valid": "プロファイルの検証に成功しました",
         "invalid": "プロファイルの検証に失敗しました",
@@ -2132,11 +2168,12 @@
         "review": "プロバイダーのエクスポートでこのディレクティブまたは必要なインラインデータを確認してください。",
         "ignored": "参考オプションは無視されました。トンネルには適用されません。",
         "credentials": "OpenVPN 専用のユーザー名とパスワードを別途入力してください。",
-        "chooseMode": "対応する互換モードを選択してください。",
-        "useExpress": "信頼できる ExpressVPN の UDP 手動エクスポートの場合は、ExpressVPN 手動設定を選択して再確認してください。",
         "replace": "この OpenVPN プロファイルと認証情報を置き換えますか？",
         "rejected": "拒否",
-        "policyDisabled": "ポリシーによりブロック"
+        "policyDisabled": "ポリシーによりブロック",
+        "serverName": "サーバー証明書名（任意）",
+        "serverNameHint": "verify-x509-name や IP SAN のない直接 IP リモートを使うプロファイルでのみ必要です。",
+        "invalidServerName": "空白や制御文字を含まない有効なサーバー証明書名を入力してください。"
       },
       "openvpnInput": "プロファイル入力",
       "openvpnPaste": "プロファイルを貼り付け",
@@ -2247,6 +2284,12 @@
       "routing": {
         "dragToReorder": "ドラッグして並べ替え"
       },
+      "masterRouting": {
+        "title": "マスターパネルからのルール",
+        "desc": "マスターパネルがこれらのルールを送信しました。統計ルールの後、下のほかのルールより先に実行されます。",
+        "removeConfirm": "これらのルールを削除しますか？このパネルを選択したままのマスターは、数分以内に再送信します。",
+        "removed": "マスターのルールを削除しました"
+      },
       "geoBrowser": {
         "title": "geo カテゴリ",
         "openTooltip": "geo カテゴリを参照",
@@ -2296,6 +2339,8 @@
         "tagRequired": "タグは必須です",
         "tagPlaceholder": "一意のタグ",
         "localIpPlaceholder": "ローカル IP",
+        "linkImported": "リンクをインポートしました",
+        "linkInvalid": "無効な共有リンクです",
         "dialerProxyPlaceholder": "経由するアウトバウンドを選択",
         "dialerProxyHint": "このアウトバウンドを別のアウトバウンド（タグ指定）経由で接続し、プロキシチェーンを構成します。直接接続する場合は空のままにします。",
         "dialerProxyMissing": "このタグのアウトバウンドがないため、チェーンできません。",
@@ -2947,6 +2992,8 @@
       "eventNodeUp": "ノード {{ .Name }} が復旧しました",
       "eventLoginFallback": "{{ .Source }} からのログインに失敗しました",
       "memoryThreshold": "メモリ使用率 {{ .Percent }}% がしきい値 {{ .Threshold }}% を超えました",
+      "clientTrafficHigh": "クライアントのトラフィックが {{ .Minutes }} 分以内に {{ .Limit }} MB を超えました",
+      "clientTrafficMore": "…ほか {{ .Count }} 件",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 サーバー",

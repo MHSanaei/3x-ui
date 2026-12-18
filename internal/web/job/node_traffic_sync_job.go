@@ -78,6 +78,9 @@ type NodeTrafficSyncJob struct {
 	configInFlight, nextConfig int
 	retirements                map[int]*nodeReplicaRetireState
 	retireInFlight, nextRetire int
+	routing                    map[int]*nodeRoutingState
+	routingInFlight            int
+	nextRouting                int
 	fences                     map[int]*service.NodeConfigFence
 	maintaining, publishing    bool
 	hadNodes                   bool
@@ -115,7 +118,7 @@ func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
 	return &NodeTrafficSyncJob{
 		ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState),
 		configs: make(map[int]*nodeConfigPollState), retirements: make(map[int]*nodeReplicaRetireState),
-		fences: make(map[int]*service.NodeConfigFence),
+		fences: make(map[int]*service.NodeConfigFence), routing: make(map[int]*nodeRoutingState),
 	}
 }
 
@@ -181,6 +184,15 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.retirements, id)
 		}
 	}
+	for id, routing := range j.routing {
+		node := present[id]
+		if routing.busy && !sameActiveNode(routing.node, node) {
+			routing.cancel()
+		}
+		if !routing.busy && node == nil {
+			delete(j.routing, id)
+		}
+	}
 	for id := range j.fences {
 		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
 			delete(j.fences, id)
@@ -219,6 +231,7 @@ func (j *NodeTrafficSyncJob) Run() {
 	now := time.Now()
 	j.dispatchConfig(mgr, nodes, now)
 	j.dispatchReplicaRetirements(mgr, nodes, now)
+	j.dispatchRouting(mgr, nodes, now)
 	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
 		j.nextNode %= len(nodes)
 		node := nodes[j.nextNode]

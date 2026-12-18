@@ -25,6 +25,15 @@ export class HttpError extends Error {
   }
 }
 
+// The request never got an answer: the panel was unreachable or the timeout passed. fetch
+// words this differently in every browser, so callers show their own message instead.
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super('The panel could not be reached', { cause });
+    this.name = 'NetworkError';
+  }
+}
+
 export interface HttpRequestOptions {
   headers?: Record<string, string> | Headers;
   params?: unknown;
@@ -106,9 +115,10 @@ function requestSignal(options: HttpRequestOptions): AbortSignal | undefined {
   if (!options.signal) return timeout;
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([options.signal, timeout]);
   const controller = new AbortController();
-  const abort = () => controller.abort();
-  options.signal.addEventListener('abort', abort, { once: true });
-  timeout.addEventListener('abort', abort, { once: true });
+  // Keep the reason, so a timeout still reads as a TimeoutError.
+  const follow = (source: AbortSignal) => () => controller.abort(source.reason);
+  options.signal.addEventListener('abort', follow(options.signal), { once: true });
+  timeout.addEventListener('abort', follow(timeout), { once: true });
   return controller.signal;
 }
 
@@ -148,12 +158,31 @@ async function performFetch(
   const fullUrl = basePathPrefix + appendQuery(url, query);
   const signal = requestSignal(options);
 
-  return fetch(fullUrl, { method: upper, headers, body, credentials: 'same-origin', signal });
+  try {
+    return await fetch(fullUrl, {
+      method: upper,
+      headers,
+      body,
+      credentials: 'same-origin',
+      signal,
+    });
+  } catch (error) {
+    throw asNetworkError(error);
+  }
+}
+
+// A caller's own abort stays an AbortError; only a failed or timed-out request is wrapped.
+function asNetworkError(error: unknown): unknown {
+  const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+  return error instanceof TypeError || timedOut ? new NetworkError(error) : error;
 }
 
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204 || res.status === 205) return '';
-  const text = await res.text();
+  // The body can still time out or drop after the headers arrived.
+  const text = await res.text().catch((error: unknown) => {
+    throw asNetworkError(error);
+  });
   if (text === '') return '';
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('application/json') || text[0] === '{' || text[0] === '[') {
