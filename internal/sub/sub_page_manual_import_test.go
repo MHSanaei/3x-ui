@@ -269,6 +269,40 @@ func TestSubPageDropsConfigsWhenLimitArrivesDuringRender(t *testing.T) {
 	}
 }
 
+// The last check reads the setting too: turned off while a limited page is built, it
+// leaves the page without the hand-imported configs it was about to keep.
+func TestSubPageDropsConfigsWhenSettingTurnsOffDuringRender(t *testing.T) {
+	router, subID := initHwidSubRouter(t, 1, WithSUBEncryption(false))
+	addHandImportInbounds(t, subID)
+	setPageSetting(t, "subHwidManualImportOnPage", "true")
+	var settingOff sync.Once
+	const callback = "test:turn_manual_import_off_during_render"
+	err := database.GetDB().Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "client_traffics" {
+			return
+		}
+		settingOff.Do(func() {
+			if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "subHwidManualImportOnPage").Update("value", "false").Error; err != nil {
+				t.Errorf("turn the setting off: %v", err)
+			}
+		})
+	})
+	if err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	t.Cleanup(func() { _ = database.GetDB().Callback().Query().Remove(callback) })
+
+	rec := requestSub(t, router, http.MethodGet, "/sub/"+subID, "", "text/html")
+	data := readInjectedSubPageData(t, rec)
+	var setting model.Setting
+	if err := database.GetDB().Where("key = ?", "subHwidManualImportOnPage").First(&setting).Error; err != nil || setting.Value != "false" {
+		t.Fatalf("setting was not turned off during render: %+v, %v", setting, err)
+	}
+	if got := pageConfigsIn(rec.Body.String()); len(data.Links) != 0 || len(got) != 0 {
+		t.Fatalf("page kept configs after the setting was turned off: %q, %q", data.Links, got)
+	}
+}
+
 // ?format=info keeps the summary under the exception and never registers a device
 // or touches one already registered; neither does the page.
 func TestSubPageInfoUnderHandImportException(t *testing.T) {

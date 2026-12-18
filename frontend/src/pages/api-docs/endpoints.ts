@@ -514,6 +514,15 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/:id/mixedLinks',
+        summary: 'List the proxy links of an owned Mixed inbound.',
+        description:
+          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
+        responseSchema: 'MixedProxyLinks',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/:id/peerExport',
         summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
         description:

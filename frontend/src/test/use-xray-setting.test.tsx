@@ -132,7 +132,7 @@ describe('useXraySetting', () => {
 
     await waitFor(() => expect(result.current.fetched).toBe(true));
     await act(async () => {
-      await result.current.testOutbound(0, outbound, 'tcp');
+      await result.current.testOutbound(outbound, 'tcp');
     });
 
     expect(bodies).toHaveLength(1);

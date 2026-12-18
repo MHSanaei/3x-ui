@@ -3,16 +3,27 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	xraygeodata "github.com/xtls/xray-core/common/geodata"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // Loyalsoldier and runetfreedom write "<hash>  geoip.dat"; FDeghy writes
@@ -96,14 +107,30 @@ type fakeUpstream struct {
 	repo    string
 	assets  map[string]string
 	corrupt map[string]bool
+	// emptyRelease is a release published without its assets; branch is the upstream's
+	// release branch, which keeps the files of the last release that did upload.
+	emptyRelease bool
+	branch       map[string]string
+	// held keeps every download of this upstream waiting until release is called.
+	held bool
 }
 
 // geofileServer mounts every upstream on one test server, mimicking GitHub's
 // `releases/latest/download` -> `releases/download/<tag>` redirect.
 func geofileServer(t *testing.T, ups []fakeUpstream) (*httptest.Server, *sync.Map) {
+	srv, hits, _ := heldGeofileServer(t, ups)
+	return srv, hits
+}
+
+// heldGeofileServer also returns the release of the upstreams marked held. Cleanup calls it
+// too, so a test that fails while a download waits does not leave it waiting.
+func heldGeofileServer(t *testing.T, ups []fakeUpstream) (srv *httptest.Server, hits *sync.Map, release func()) {
 	t.Helper()
 
-	hits := &sync.Map{}
+	hold := make(chan struct{})
+	release = sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	hits = &sync.Map{}
 	mux := http.NewServeMux()
 	for _, up := range ups {
 		for asset, body := range up.assets {
@@ -114,6 +141,13 @@ func geofileServer(t *testing.T, ups []fakeUpstream) (*httptest.Server, *sync.Ma
 				http.Redirect(w, r, tagged, http.StatusFound)
 			})
 			mux.HandleFunc(tagged, func(w http.ResponseWriter, r *http.Request) {
+				if up.emptyRelease {
+					http.NotFound(w, r)
+					return
+				}
+				if up.held {
+					<-hold
+				}
 				hits.Store("body:"+up.repo+"/"+asset, true)
 				_, _ = w.Write([]byte(body))
 			})
@@ -128,11 +162,22 @@ func geofileServer(t *testing.T, ups []fakeUpstream) (*httptest.Server, *sync.Ma
 				_, _ = w.Write([]byte(line))
 			})
 		}
+		for asset, body := range up.branch {
+			onBranch := "/" + up.repo + "/release/" + asset
+			mux.HandleFunc(onBranch, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			})
+			sum := sha256.Sum256([]byte(body))
+			line := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset)
+			mux.HandleFunc(onBranch+".sha256sum", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(line))
+			})
+		}
 	}
 
-	srv := httptest.NewServer(mux)
+	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv, hits
+	return srv, hits, release
 }
 
 // geofileTestEnv points the service at a temp asset folder and a throwaway DB.
@@ -376,6 +421,71 @@ func TestUpdateGeofileSkipsRestartWhenNotModified(t *testing.T) {
 	}
 }
 
+// An upstream build that dies between creating its release and uploading to it leaves
+// `latest` pointing at a release with no files, for hours (runetfreedom, 2026-12-18).
+func TestUpdateGeofileFallsBackToTheReleaseBranch(t *testing.T) {
+	srv, _ := geofileServer(t, []fakeUpstream{{
+		repo:         "a",
+		assets:       map[string]string{"geoip.dat": "never uploaded"},
+		emptyRelease: true,
+		branch:       map[string]string{"geoip.dat": "last uploaded geoip"},
+	}})
+	binFolder := geofileTestEnv(t, map[string]geofileEntry{
+		"geoip.dat": {srv.URL + "/a", "geoip.dat", "geoip.dat"},
+	})
+
+	var restarted bool
+	restartStub(t, &restarted)
+
+	if err := (&ServerService{}).UpdateGeofile(""); err != nil {
+		t.Fatalf("UpdateGeofile: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(binFolder, "geoip.dat"))
+	if err != nil {
+		t.Fatalf("read installed geofile: %v", err)
+	}
+	if string(got) != "last uploaded geoip" {
+		t.Fatalf("installed content = %q, want the release branch copy %q", got, "last uploaded geoip")
+	}
+	if !restarted {
+		t.Fatal("a file was installed, so xray should have been restarted")
+	}
+}
+
+func TestUpdateGeofileNamesBothSourcesWhenTheBranchFailsToo(t *testing.T) {
+	srv, _ := geofileServer(t, []fakeUpstream{{
+		repo:         "a",
+		assets:       map[string]string{"geoip.dat": "never uploaded"},
+		emptyRelease: true,
+	}})
+	binFolder := geofileTestEnv(t, map[string]geofileEntry{
+		"geoip.dat": {srv.URL + "/a", "geoip.dat", "geoip.dat"},
+	})
+
+	var restarted bool
+	restartStub(t, &restarted)
+
+	err := (&ServerService{}).UpdateGeofile("")
+	if err == nil {
+		t.Fatal("expected an error when neither the release nor the branch has the file")
+	}
+	for _, want := range []string{
+		"/a/releases/download/v1/geoip.dat: received status code 404",
+		"/a/release/geoip.dat: received status code 404",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(binFolder, "geoip.dat")); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing could be downloaded, so nothing may be installed (stat: %v)", statErr)
+	}
+	if restarted {
+		t.Fatal("nothing was installed, so xray must not be restarted")
+	}
+}
+
 func TestUpdateGeofileRejectsNameOutsideAllowlist(t *testing.T) {
 	geofileTestEnv(t, map[string]geofileEntry{
 		"geoip.dat": {"https://example.invalid", "geoip.dat", "geoip.dat"},
@@ -407,6 +517,282 @@ func TestStandardGeodataSources(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("source %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func configNamingGeofiles(t *testing.T, routingIP, sniffingExcluded string) *xray.Config {
+	t.Helper()
+	raw := fmt.Sprintf(`{"routing":{"rules":[{"type":"field","ip":[%q],"outboundTag":"direct"}]},`+
+		`"inbounds":[{"tag":"in","port":1,"protocol":"vless","sniffing":{"enabled":true,"domainsExcluded":[%q]}}]}`,
+		routingIP, sniffingExcluded)
+	var cfg xray.Config
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("build config: %v", err)
+	}
+	return &cfg
+}
+
+// An earlier test's core leaves XRAY_LOCATION_ASSET pointing at its own asset folder.
+func unsetXrayAssetLocation(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"XRAY_LOCATION_ASSET", "xray.location.asset"} {
+		if value, set := os.LookupEnv(key); set {
+			_ = os.Unsetenv(key)
+			t.Cleanup(func() { _ = os.Setenv(key, value) })
+		}
+	}
+}
+
+func TestMissingGeofiles(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		routingIP  string
+		sniffing   string
+		onDisk     []string
+		assetMoved bool
+		want       []string
+	}{
+		{name: "a routing rule names a database nobody downloaded", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", want: []string{"geoip_IR.dat"}},
+		{name: "a negated rule names it just the same", routingIP: "!ext:geoip_RU.dat:ru", sniffing: "example.com", want: []string{"geoip_RU.dat"}},
+		{name: "a sniffing exclusion names it", routingIP: "10.0.0.0/8", sniffing: "ext:geosite_IR.dat:ir", want: []string{"geosite_IR.dat"}},
+		{name: "a database on disk is not missing", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", onDisk: []string{"geoip_IR.dat"}},
+		{name: "a database the panel has no upstream for is the operator's", routingIP: "ext:custom.dat:corp", sniffing: "example.com"},
+		{name: "an asset folder the operator moved is theirs to fill", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", assetMoved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			unsetXrayAssetLocation(t)
+			if tc.assetMoved {
+				t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
+			}
+			for _, name := range tc.onDisk {
+				if err := os.WriteFile(filepath.Join(binFolder, name), []byte("db"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got := missingGeofiles(configNamingGeofiles(t, tc.routingIP, tc.sniffing))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("missingGeofiles = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// serveGeoipIR makes upstream the only source of geoip_IR.dat and returns its release.
+func serveGeoipIR(t *testing.T, upstream fakeUpstream) (release func()) {
+	t.Helper()
+	upstream.repo = "ir"
+	srv, _, release := heldGeofileServer(t, []fakeUpstream{upstream})
+	original := geofileAllowlist
+	geofileAllowlist = map[string]geofileEntry{"geoip_IR.dat": {srv.URL + "/ir", "geoip.dat", "geoip_IR.dat"}}
+	t.Cleanup(func() { geofileAllowlist = original })
+	return release
+}
+
+type geofileOnDemand struct {
+	svc       *XrayService
+	binFolder string
+	launches  string
+	// routeOnGeofile makes the config name geoip_IR.dat; release lets a held download finish.
+	routeOnGeofile func()
+	release        func()
+}
+
+// geofileOnDemandFixture is a panel without geoip_IR.dat on disk and a fake core that
+// appends a line to launches on every start.
+func geofileOnDemandFixture(t *testing.T, upstream fakeUpstream) geofileOnDemand {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	launches := filepath.Join(t.TempDir(), "launches")
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf("echo x >> %q", launches)))
+	unsetXrayAssetLocation(t)
+	// Another test's failed download would otherwise word this one's first refusal.
+	clear(xrayGeofileFetches.failures)
+	t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+
+	release := serveGeoipIR(t, upstream)
+
+	routeOnGeofile := func() {
+		t.Helper()
+		settings := SettingService{}
+		template, err := settings.GetXrayConfigTemplate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		routed := strings.Replace(template, `"rules":[`, `"rules":[{"type":"field","ip":["`+geofileRule+`"],"outboundTag":"direct"},`, 1)
+		if routed == template {
+			t.Fatal("the fixture template has no routing rules to extend")
+		}
+		if err := settings.saveSetting("xrayTemplateConfig", routed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Registered last, so they run first: a download must not outlive the fixture it restarts.
+	t.Cleanup(xrayGeofileFetches.running.Wait)
+	t.Cleanup(release)
+	return geofileOnDemand{svc: svc, binFolder: config.GetBinFolderPath(), launches: launches, routeOnGeofile: routeOnGeofile, release: release}
+}
+
+const (
+	geofileRule    = "ext:geoip_IR.dat:ir"
+	geofileWaiting = "config refused: downloading geo database geoip_IR.dat, which the config uses"
+)
+
+func coreLaunches(t *testing.T, launches string) int {
+	t.Helper()
+	raw, err := os.ReadFile(launches)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), "x")
+}
+
+func TestRestartXrayDownloadsAGeofileItsConfigNamesBeforeStartingTheCore(t *testing.T) {
+	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}, held: true})
+	svc, binFolder, launches := f.svc, f.binFolder, f.launches
+	f.routeOnGeofile()
+
+	err := svc.RestartXray(true)
+	if err == nil || err.Error() != geofileWaiting || !errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("RestartXray = %v, want the download in progress: %q", err, geofileWaiting)
+	}
+	if reason := xrayState.mismatchReason(); reason != geofileWaiting {
+		t.Fatalf("status reason = %q, want %q", reason, geofileWaiting)
+	}
+	if got := coreLaunches(t, launches); got != 0 {
+		t.Fatalf("core launches = %d, want none before the database its config names is on disk", got)
+	}
+
+	f.release()
+	xrayGeofileFetches.running.Wait()
+
+	got, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat"))
+	if err != nil || string(got) != "iran ranges" {
+		t.Fatalf("installed geoip_IR.dat = %q, %v; want the upstream payload", got, err)
+	}
+	if !svc.IsXrayRunning() {
+		t.Fatalf("the core is not running after its database arrived: %v", svc.GetXrayErr())
+	}
+	if got := coreLaunches(t, launches); got != 1 {
+		t.Fatalf("core launches = %d, want exactly one", got)
+	}
+	if reason := xrayState.mismatchReason(); reason != "" {
+		t.Fatalf("status reason = %q after the config was applied, want none", reason)
+	}
+}
+
+// The clients of a running core must not pay for a database the new config waits on.
+func TestRunningCoreKeepsItsConfigUntilTheGeofileOfTheNewOneArrives(t *testing.T) {
+	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}, held: true})
+	svc, launches := f.svc, f.launches
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("start the core on the config without the database: %v", err)
+	}
+	serving := currentXrayProcess()
+	f.routeOnGeofile()
+
+	if err := svc.RestartXray(false); err == nil || err.Error() != geofileWaiting {
+		t.Fatalf("RestartXray = %v, want %q", err, geofileWaiting)
+	}
+	if currentXrayProcess() != serving || !svc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
+		t.Fatalf("the serving core was replaced or stopped while its new config waited (launches %d)", coreLaunches(t, launches))
+	}
+	if routing := string(serving.GetConfig().RouterConfig); strings.Contains(routing, geofileRule) {
+		t.Fatalf("the core was given the rule before its database: %s", routing)
+	}
+
+	f.release()
+	xrayGeofileFetches.running.Wait()
+
+	applied := currentXrayProcess()
+	if applied == nil || !svc.IsXrayRunning() {
+		t.Fatalf("no core is running after the database arrived: %v", svc.GetXrayErr())
+	}
+	if routing := string(applied.GetConfig().RouterConfig); !strings.Contains(routing, geofileRule) {
+		t.Fatalf("the running config still lacks the rule after its database arrived: %s", routing)
+	}
+}
+
+func TestRestartXrayReportsAGeofileItCouldNotDownload(t *testing.T) {
+	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true})
+	svc, binFolder, launches := f.svc, f.binFolder, f.launches
+	f.routeOnGeofile()
+
+	if err := svc.RestartXray(true); err == nil {
+		t.Fatal("RestartXray succeeded although the database its config names is missing")
+	}
+	xrayGeofileFetches.running.Wait()
+	if !isNeedXrayReconcile.Load() {
+		t.Fatal("a failed download must leave a retry scheduled")
+	}
+
+	err := svc.RestartXray(true)
+	if err == nil || errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("RestartXray = %v, want the failed download reported as a failure", err)
+	}
+	for _, want := range []string{
+		"config refused: geo database geoip_IR.dat could not be downloaded, retrying: ",
+		"/ir/releases/download/v1/geoip.dat: received status code 404",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("RestartXray = %q, want it to contain %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(binFolder, "geoip_IR.dat")); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing could be downloaded, so nothing may be installed (stat: %v)", statErr)
+	}
+	if got := coreLaunches(t, launches); got != 0 {
+		t.Fatalf("core launches = %d, want none without the database its config names", got)
+	}
+}
+
+// Only the real core parses a database, so only it shows that the file the panel downloaded
+// is the one its rule is matched against.
+func TestRealCoreRoutesOnAGeofileDownloadedForItsConfig(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core (go build github.com/xtls/xray-core/main)")
+	}
+	inIran := netip.MustParsePrefix("198.51.100.0/24")
+	database, err := proto.Marshal(&xraygeodata.GeoIPList{Entry: []*xraygeodata.GeoIP{
+		{Code: "IR", Cidr: []*xraygeodata.CIDR{{Ip: inIran.Addr().AsSlice(), Prefix: uint32(inIran.Bits())}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": string(database)}, held: true})
+	if err := os.Remove(xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	// On Linux a symlinked core looks for its assets beside the file the link points at;
+	// an installed core is a real file in the asset folder.
+	t.Setenv("XRAY_LOCATION_ASSET", f.binFolder)
+	f.routeOnGeofile()
+
+	if err := f.svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("RestartXray = %v, want the download in progress", err)
+	}
+	f.release()
+	xrayGeofileFetches.running.Wait()
+	if !f.svc.IsXrayRunning() {
+		t.Fatalf("the core is not running after its database arrived: %v", f.svc.GetXrayErr())
+	}
+
+	for ip, want := range map[string]xray.RouteTestResult{
+		"198.51.100.7": {Matched: true, OutboundTag: "direct"},
+		"203.0.113.9":  {},
+	} {
+		got, err := f.svc.TestRoute(xray.RouteTestRequest{IP: ip, Port: 443})
+		if err != nil || got.Matched != want.Matched || got.OutboundTag != want.OutboundTag {
+			t.Errorf("route of %s = %+v, %v; want matched=%t outbound=%q", ip, got, err, want.Matched, want.OutboundTag)
 		}
 	}
 }

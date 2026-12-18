@@ -293,6 +293,62 @@ func TestNormalizeAmneziaWGSettings_CanonicalizesRangeValues(t *testing.T) {
 	}
 }
 
+// The panel's 1.0 and 2.0 presets save zero S3/S4 and blank newer fields; a save that
+// filled them back in would hand those clients config lines they refuse.
+func TestNormalizeAmneziaWGSettings_KeepsOlderClientVersionSets(t *testing.T) {
+	setupConflictDB(t)
+	cases := map[string]struct {
+		obfuscation string
+		want        amneziawg.ServerSettings
+	}{
+		"1.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":40,"s2":110,"s3":0,"s4":0,` +
+				`"h1":"123456789","h2":"623456789","h3":"1123456789","h4":"1623456789",` +
+				`"i1":"","i2":"","i3":"","i4":"","i5":""`,
+			want: amneziawg.ServerSettings{
+				Jc: 4, Jmin: 45, Jmax: 160, S1: 40, S2: 110,
+				H1: "123456789", H2: "623456789", H3: "1123456789", H4: "1623456789",
+			},
+		},
+		"2.0": {
+			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":41,"s2":111,"s3":23,"s4":15,` +
+				`"h1":"100000000-150000000","h2":"700000000-750000000",` +
+				`"h3":"1200000000-1250000000","h4":"1800000000-1850000000",` +
+				`"i1":"<r 64>","i2":"","i3":"","i4":"","i5":""`,
+			want: amneziawg.ServerSettings{
+				Jc: 4, Jmin: 45, Jmax: 160, S1: 41, S2: 111, S3: 23, S4: 15,
+				H1: "100000000-150000000", H2: "700000000-750000000",
+				H3: "1200000000-1250000000", H4: "1800000000-1850000000", I1: "<r 64>",
+			},
+		},
+	}
+	for version, tc := range cases {
+		t.Run(version, func(t *testing.T) {
+			inbound := &model.Inbound{
+				Protocol: model.AmneziaWG,
+				Port:     51820,
+				Settings: `{"server":{"privateKey":"` + awgTestPrivateKey + `","publicKey":"` + awgTestPublicKey + `",` +
+					`"subnetIp":"10.8.1.0","subnetCidr":24,` + tc.obfuscation + `,` +
+					`"headerProtectionKey":"","contentPaddingAddition":"","rekeyAfterTime":"","rekeyTimeout":"",` +
+					`"rejectAfterTime":"","keepaliveTimeout":"","maxHandshakeAttempts":"",` +
+					`"randomTrailers":false,"disableCookies":false},"clients":[]}`,
+			}
+			if err := (&InboundService{}).normalizeAmneziaWGSettings(inbound, nil); err != nil {
+				t.Fatalf("normalize: %v", err)
+			}
+			var parsed amneziawg.InboundSettings
+			if err := json.Unmarshal([]byte(inbound.Settings), &parsed); err != nil || parsed.Server == nil {
+				t.Fatalf("re-parse normalized settings (err=%v): %s", err, inbound.Settings)
+			}
+			got := *parsed.Server
+			got.PrivateKey, got.PublicKey, got.SubnetIP, got.SubnetCIDR = "", "", "", 0
+			if got != tc.want {
+				t.Fatalf("normalized %s set changed:\n got: %+v\nwant: %+v", version, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInboundAmneziaWGServer_NonAmneziaWGReturnsNil(t *testing.T) {
 	if got := inboundAmneziaWGServer(string(model.VLESS), `{"server":{"privateKey":"x"}}`); got != nil {
 		t.Fatalf("a non-AmneziaWG protocol must return nil, got %+v", got)

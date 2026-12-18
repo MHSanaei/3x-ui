@@ -202,6 +202,7 @@ node heartbeat every 5s, periodic traffic resets (hourly/daily/weekly/monthly). 
 │   │   │   ├── xray.go                 # ⭐ XrayService: config gen + restart/hot-apply (~1.2k lines)
 │   │   │   ├── xray_setting.go         # Raw Xray config persistence
 │   │   │   ├── geodata.go              # Geo database browsing + routing-token validation
+│   │   │   ├── xray_geofile_fetch.go   # Regional geo databases downloaded on first use; config held back meanwhile
 │   │   │   ├── xray_metrics.go         # Xray observability metrics
 │   │   │   ├── metric_history.go       # Historical system/xray metrics
 │   │   │   ├── reality_scan.go         # REALITY target scanner
@@ -370,7 +371,8 @@ answers (`nodes.routing_hash`) equals the wanted one, retries a refusal every mi
 in-sync node every five minutes, and pushes an empty list to a deselected node that still holds
 rules. The node (`service/master_routing.go`) accepts a list only when every target tag resolves
 locally and its own core accepts the rules, stores it per master GUID in `master_routings`, and
-`buildXrayConfig` merges it right after the stats rule and before the template's own rules.
+`buildXrayConfig` merges it right after the stats rule and before the template's own rules,
+leaving out any rule whose outbound or balancer no longer exists on the node.
 
 **Node identity & attribution (the hard part).** Inbounds carry a `NodeID` _and_ an
 `OriginNodeGuid`. Because inbounds can be pushed across hops, the panel attributes traffic and
@@ -586,6 +588,7 @@ for AutoMigrate in `internal/database/db.go`.
 | **Fallbacks** (shared 443, SNI routing)                                           | `service/fallback.go`, `controller/inbound.go`                               | model `InboundFallback`                                                                             |
 | **Geo category browser** empty / won't open                                       | `xray/geodata/` (`Store`, `reader.go`), `service/geodata.go`                 | `controller/xray_setting.go` (`/panel/api/xray/geodata/*`), asset dir = `config.GetBinFolderPath()` |
 | **`geosite:`/`geoip:` token** reported unknown in a routing rule                  | `xray/geodata/token.go`, `service/geodata.go` (`Validate`)                   | `frontend/src/lib/xray/geoTokens.ts`, `frontend/src/components/geodata/`                            |
+| A **regional geo database** never arrives, or the config waits for it             | `service/xray_geofile_fetch.go` (`awaitGeofiles`, `missingGeofiles`)         | `service/server.go` (`installGeofiles`), `service/master_routing.go` (`Accept`)                     |
 | **Telegram bot** commands                                                         | `service/tgbot/`                                                             | `job/stats_notify_job.go`                                                                           |
 | **Discord bot** commands & reports                                                | `service/discord/`                                                           | `job/discord_notify_job.go`                                                                         |
 | **Email notifications**                                                           | `service/email/`                                                             | `internal/eventbus/` (consumers)                                                                    |

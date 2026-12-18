@@ -10,6 +10,7 @@ import (
 
 type SubLinkProvider interface {
 	SubLinksForSubId(host, subId string) ([]string, error)
+	HandImportSubLinksForSubId(host, subId string) ([]string, error)
 	LinksForClient(host string, inbound *model.Inbound, email string) []string
 	LinksForInbounds(host string, inbounds []*model.Inbound) []string
 }
@@ -44,6 +45,15 @@ func (s *InboundService) GetSubLinks(host, subId string) ([]string, error) {
 		return nil, common.NewError("sub link provider not registered")
 	}
 	return provider.SubLinksForSubId(host, subId)
+}
+
+// GetHandImportSubLinks lists the MTProto, WireGuard and AmneziaWG configs of a subscription.
+func (s *InboundService) GetHandImportSubLinks(host, subId string) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	return provider.HandImportSubLinksForSubId(host, subId)
 }
 
 func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, error) {

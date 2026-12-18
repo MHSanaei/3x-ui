@@ -57,6 +57,7 @@ import {
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
+import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   XraySettingsValue,
   SetTemplate,
@@ -156,8 +157,7 @@ interface OutboundsTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
   outboundsTraffic: OutboundTrafficRow[];
-  outboundTestStates: Record<number, OutboundTestState>;
-  subscriptionTestStates: Record<string, OutboundTestState>;
+  outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
   subscriptionOutbounds?: unknown[];
@@ -166,8 +166,7 @@ interface OutboundsTabProps {
   openvpnStatuses?: Record<string, OpenVPNStatus>;
   isMobile: boolean;
   onResetTraffic: (tag: string) => void;
-  onTest: (index: number, mode: string) => void;
-  onTestSubscription: (outbound: Record<string, unknown>, mode: string) => void;
+  onTest: (outbound: unknown, mode: string) => void;
   onTestAll: (mode: string) => void;
   onShowWarp: () => void;
   onShowNord: () => void;
@@ -180,7 +179,6 @@ export default function OutboundsTab({
   setTemplateSettings,
   outboundsTraffic,
   outboundTestStates,
-  subscriptionTestStates,
   testingAll,
   inboundTags: _inboundTags,
   subscriptionOutbounds,
@@ -190,7 +188,6 @@ export default function OutboundsTab({
   isMobile,
   onResetTraffic,
   onTest,
-  onTestSubscription,
   onTestAll,
   onShowWarp,
   onShowNord,
@@ -254,7 +251,7 @@ export default function OutboundsTab({
     () =>
       outbounds
         .map((outbound, key) => {
-          const row = { ...outbound, key };
+          const row = { ...outbound, key, testKey: outboundTestKey(outbound) };
           if (row.protocol?.toLowerCase() === 'openvpn') {
             row.openvpnStatus =
               !openvpnEnabled || row.settings?.disabled === true
@@ -720,6 +717,8 @@ export default function OutboundsTab({
     [modal, onRefreshXrayData, t],
   );
 
+  const testOutboundAt = (index: number, mode: string) => onTest(outbounds[index], mode);
+
   const columns = useOutboundColumns({
     testMode,
     rows,
@@ -731,7 +730,7 @@ export default function OutboundsTab({
     moveDown,
     confirmDelete,
     onResetTraffic,
-    onTest,
+    onTest: testOutboundAt,
     reconnectOpenVPN,
   });
 
@@ -857,7 +856,7 @@ export default function OutboundsTab({
             openEdit={openEdit}
             onResetTraffic={onResetTraffic}
             confirmDelete={confirmDelete}
-            onTest={onTest}
+            onTest={testOutboundAt}
             reconnectOpenVPN={reconnectOpenVPN}
           />
         ) : (
@@ -952,10 +951,10 @@ export default function OutboundsTab({
           <SubscriptionOutbounds
             subscriptionOutbounds={subscriptionOutbounds}
             outboundsTraffic={outboundsTraffic}
-            subscriptionTestStates={subscriptionTestStates}
+            outboundTestStates={outboundTestStates}
             testMode={testMode}
             isMobile={isMobile}
-            onTestSubscription={onTestSubscription}
+            onTest={onTest}
           />
         )}
       </Space>

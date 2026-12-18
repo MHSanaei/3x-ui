@@ -7,6 +7,7 @@ import type { OutboundRow } from '@/pages/xray/outbounds/outbounds-tab-types';
 // spelled "VMess" must still show the address its settings carry.
 const row = (protocol: string, settings: Record<string, unknown>): OutboundRow => ({
   key: 0,
+  testKey: '',
   tag: 'p',
   protocol,
   settings,
