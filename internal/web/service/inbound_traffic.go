@@ -21,16 +21,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// A client with a renewal day set auto-renews too, so it must not read as
-// depleted — otherwise the operator's purge deletes it between cycles (#6239).
-// The same holds for a traffic reset period (#7634): the reset job zeroes the
-// counters on schedule, so a depleted client comes back on its reset day. The
-// period is not carried on client_traffics — it lives on the client itself
-// (#5497) or on its inbound — hence the guarded lookups into those tables.
-const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0" +
+// Keep auto-renew clients (#6239) and non-expired quota-depleted clients whose
+// traffic resets on schedule (#7634), checked via client_inbounds.
+const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0 and (" +
+	"(expiry_time > 0 and expiry_time <= ?) or (" +
+	"total > 0 and up + down >= total" +
 	" and not exists (select 1 from clients c where c.email = client_traffics.email and c.traffic_reset is not null and c.traffic_reset <> '' and c.traffic_reset <> 'never')" +
-	" and not exists (select 1 from inbounds i where i.id = client_traffics.inbound_id and i.traffic_reset is not null and i.traffic_reset <> '' and i.traffic_reset <> 'never')" +
-	" and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))"
+	" and not exists (select 1 from clients c join client_inbounds ci on ci.client_id = c.id join inbounds i on i.id = ci.inbound_id where c.email = client_traffics.email and i.traffic_reset is not null and i.traffic_reset <> '' and i.traffic_reset <> 'never' and coalesce(i.preserve_client_traffic, false) = false)" +
+	"))"
 
 func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
 	return s.AddTrafficContext(context.Background(), inboundTraffics, clientTraffics)
