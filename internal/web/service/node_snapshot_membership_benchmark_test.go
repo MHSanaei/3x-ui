@@ -74,6 +74,18 @@ func BenchmarkMasterSnapshotMembershipReads(b *testing.B) {
 	})
 	b.Run("disjoint-outside-fleet", func(b *testing.B) {
 		targetCount := seedDisjointMembershipBenchmark(b, db)
+		check, err := masterSnapshotClientVersions(db, 1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(check) != targetCount {
+			b.Fatalf("disjoint client count = %d, want %d", len(check), targetCount)
+		}
+		for _, row := range check {
+			if row.Elsewhere {
+				b.Fatalf("disjoint client %d unexpectedly marked elsewhere", row.ClientID)
+			}
+		}
 		for b.Loop() {
 			if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
 				got, err := masterSnapshotClientVersions(tx, 1)

@@ -1445,14 +1445,8 @@ func TestGenHysteriaLinkKeepsHopPortsWithExternalProxy(t *testing.T) {
 	}
 }
 
-// Every subscription fetch runs this lookup, so it must reach the memberships through the
-// subscriber: an index on client_inbounds led by inbound_id makes SQLite scan each inbound's instead.
-func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
-	initSubDB(t)
-	if database.IsPostgres() {
-		t.Skip("the plan shape is SQLite's; PostgreSQL plans from table statistics")
-	}
-	db := database.GetDB()
+func assertSubscriptionInboundLookupStartsFromSubscriber(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	var query string
 	var vars []any
 	const capture = "test:capture_subscription_inbounds"
@@ -1463,7 +1457,7 @@ func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Callback().Query().Remove(capture) })
+	defer func() { _ = db.Callback().Query().Remove(capture) }()
 
 	if _, err := NewSubService("").loadInboundsBySubId("any-sub"); err != nil {
 		t.Fatalf("loadInboundsBySubId: %v", err)
@@ -1486,6 +1480,16 @@ func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
 	t.Fatalf("membership lookup is not by (client_id, inbound_id):\n%s", strings.Join(steps, "\n"))
 }
 
+// Every subscription fetch runs this lookup, so it must reach the memberships through the
+// subscriber: an index on client_inbounds led by inbound_id makes SQLite scan each inbound's instead.
+func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
+	initSubDB(t)
+	if database.IsPostgres() {
+		t.Skip("the plan shape is SQLite's; PostgreSQL plans from table statistics")
+	}
+	assertSubscriptionInboundLookupStartsFromSubscriber(t, database.GetDB())
+}
+
 func TestSubscriptionInboundLookupRecoversFromLegacySQLiteReverseIndex(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy-reverse-index.db")
 	dbtest.InitDB(t, dbPath)
@@ -1504,37 +1508,6 @@ func TestSubscriptionInboundLookupRecoversFromLegacySQLiteReverseIndex(t *testin
 		if db.Migrator().HasIndex(&model.ClientInbound{}, "idx_client_inbounds_inbound_client") {
 			t.Fatal("reopen left idx_client_inbounds_inbound_client behind on SQLite")
 		}
-		var query string
-		var vars []any
-		const capture = "test:capture_reopened_subscription_inbounds"
-		if err := db.Callback().Query().After("gorm:query").Register(capture, func(tx *gorm.DB) {
-			if sql := tx.Statement.SQL.String(); strings.Contains(sql, "clients.sub_id") {
-				query, vars = sql, tx.Statement.Vars
-			}
-		}); err != nil {
-			t.Fatal(err)
-		}
-		_, err := NewSubService("").loadInboundsBySubId("any-sub")
-		_ = db.Callback().Query().Remove(capture)
-		if err != nil {
-			t.Fatalf("loadInboundsBySubId: %v", err)
-		}
-		var plan []struct{ Detail string }
-		if err := db.Raw("EXPLAIN QUERY PLAN "+query, vars...).Scan(&plan).Error; err != nil {
-			t.Fatalf("explain: %v", err)
-		}
-		const want = "SEARCH client_inbounds USING COVERING INDEX sqlite_autoindex_client_inbounds_1 (client_id=? AND inbound_id=?)"
-		matched := false
-		var steps []string
-		for _, row := range plan {
-			if row.Detail == want {
-				matched = true
-				break
-			}
-			steps = append(steps, row.Detail)
-		}
-		if !matched {
-			t.Fatalf("reopened SQLite lookup did not recover subscriber-first plan:\n%s", strings.Join(steps, "\n"))
-		}
+		assertSubscriptionInboundLookupStartsFromSubscriber(t, db)
 	}
 }

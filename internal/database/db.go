@@ -339,9 +339,10 @@ func dropLegacyForeignKeys() error {
 }
 
 type sqliteIndexListRow struct {
-	Name   string `gorm:"column:name"`
-	Unique int    `gorm:"column:unique"`
-	Origin string `gorm:"column:origin"`
+	Name    string `gorm:"column:name"`
+	Unique  int    `gorm:"column:unique"`
+	Origin  string `gorm:"column:origin"`
+	Partial int    `gorm:"column:partial"`
 }
 
 func sqliteUniquePortIndexes() (autoIndexes, explicitIndexes []string, err error) {
@@ -523,7 +524,7 @@ func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) 
 	}
 	found := false
 	for _, idx := range indexes {
-		if idx.Name == indexName && idx.Unique == 0 && idx.Origin == "c" {
+		if idx.Name == indexName && idx.Unique == 0 && idx.Origin == "c" && idx.Partial == 0 {
 			found = true
 			break
 		}
@@ -534,11 +535,16 @@ func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) 
 	var cols []struct {
 		Seqno int    `gorm:"column:seqno"`
 		Name  string `gorm:"column:name"`
+		Desc  int    `gorm:"column:desc"`
+		Coll  string `gorm:"column:coll"`
+		Key   int    `gorm:"column:key"`
 	}
-	if err := conn.Raw(`PRAGMA index_info("` + indexName + `")`).Scan(&cols).Error; err != nil {
+	if err := conn.Raw(`SELECT seqno, name, "desc", coll, key FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, indexName).Scan(&cols).Error; err != nil {
 		return err
 	}
-	if len(cols) != 2 || cols[0].Name != "inbound_id" || cols[1].Name != "client_id" {
+	if len(cols) != 2 ||
+		cols[0].Name != "inbound_id" || cols[0].Desc != 0 || cols[0].Coll != "BINARY" ||
+		cols[1].Name != "client_id" || cols[1].Desc != 0 || cols[1].Coll != "BINARY" {
 		return nil
 	}
 	return conn.Exec(`DROP INDEX IF EXISTS ` + indexName).Error

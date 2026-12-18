@@ -41,17 +41,32 @@ func TestClientInboundReverseIndexMigration(t *testing.T) {
 				if !conn.Migrator().HasIndex(&model.ClientInbound{}, "idx_client_inbounds_user_custom") {
 					t.Fatal("SQLite cleanup dropped unrelated user index")
 				}
-				// Keep a differently shaped or unique index untouched.
-				if err := conn.Exec("CREATE UNIQUE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id)").Error; err != nil {
-					t.Fatal(err)
+				// Keep differently shaped or unique same-name indexes untouched.
+				preserved := []struct {
+					name string
+					ddl  string
+				}{
+					{"partial", "CREATE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id) WHERE flow_override IS NOT NULL"},
+					{"descending", "CREATE INDEX " + indexName + " ON client_inbounds (inbound_id DESC, client_id)"},
+					{"collation", "CREATE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id COLLATE NOCASE)"},
+					{"reversed", "CREATE INDEX " + indexName + " ON client_inbounds (client_id, inbound_id)"},
+					{"unique", "CREATE UNIQUE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id)"},
 				}
-				for range 2 {
-					reopened := reopen()
-					if err := migrateClientInboundReverseIndex(reopened); err != nil {
-						t.Fatal(err)
+				for _, tc := range preserved {
+					if err := conn.Exec(tc.ddl).Error; err != nil {
+						t.Fatalf("create %s fixture: %v", tc.name, err)
 					}
-					if !reopened.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
-						t.Fatalf("SQLite cleanup dropped unique %s", indexName)
+					for range 2 {
+						reopened := reopen()
+						if err := migrateClientInboundReverseIndex(reopened); err != nil {
+							t.Fatalf("%s reopen migrate: %v", tc.name, err)
+						}
+						if !reopened.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
+							t.Fatalf("SQLite cleanup dropped %s index %s", tc.name, indexName)
+						}
+					}
+					if err := conn.Exec("DROP INDEX " + indexName).Error; err != nil {
+						t.Fatalf("drop %s fixture: %v", tc.name, err)
 					}
 				}
 				return

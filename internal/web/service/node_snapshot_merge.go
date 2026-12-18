@@ -90,8 +90,8 @@ func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVers
 		WHERE other.client_id = c.id AND (host.node_id IS NULL OR host.node_id <> ?)
 	)`
 	if db.Name() == database.DialectPostgres {
-		// Explicit IS TRUE keeps a hashed SubPlan over outside inbound IDs so PostgreSQL
-		// probes the client_inbounds PK per attached client without linear array scans.
+		// Explicit IS TRUE allows PostgreSQL to hash outside inbound IDs and probe
+		// client_inbounds per attached client instead of scanning an ID array linearly.
 		elsewhereExpr = `(SELECT 1 FROM client_inbounds other
 		WHERE other.client_id = c.id
 		  AND (other.inbound_id IN (
