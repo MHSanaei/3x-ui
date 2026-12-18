@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -431,8 +432,12 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			}
 		}
 	}
-	if len(rotatedSubIDs) > 0 && isSerializedTx(tx) {
-		if err := deleteUnownedOrphanHWIDs(tx, rotatedSubIDs); err != nil {
+	if len(rotatedSubIDs) > 0 && (isSerializedTx(tx) || node != nil) {
+		stx := tx
+		if !isSerializedTx(stx) {
+			stx = stx.WithContext(context.WithValue(stx.Statement.Context, serializedTxContextKey{}, &serializedTx{}))
+		}
+		if err := deleteUnownedOrphanHWIDs(stx, rotatedSubIDs); err != nil {
 			return err
 		}
 	} else if len(rotatedSubIDs) > 0 && rootTx {

@@ -433,3 +433,23 @@ func TestClientRenameAndSubIDRotationMoveClusterRowsAndReapUnownedHwids(t *testi
 		}
 	})
 }
+
+func TestNodeSnapshotSubIDRotationReapsUnownedHwids(t *testing.T) {
+	db, svc, snap, _ := cachedAliasFixture(t)
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", "alias-client").Update("sub_id", "node-sub-old").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientHwid{SubID: "node-sub-old", HwidHash: "hw-node-old"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap.Inbounds[0].Settings = clientsSettings(t, []model.Client{{
+		Email: "alias-client", ID: "11111111-1111-4111-8111-111111111111", SubID: "node-sub-new", Enable: true,
+	}})
+	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+		t.Fatalf("SetRemoteTraffic: %v", err)
+	}
+	var cnt int64
+	if err := db.Model(&model.ClientHwid{}).Where("sub_id = ?", "node-sub-old").Count(&cnt).Error; err != nil || cnt != 0 {
+		t.Fatalf("node snapshot old subId hwid count = %d (err=%v), want 0", cnt, err)
+	}
+}
