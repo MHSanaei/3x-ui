@@ -16,7 +16,8 @@ interface MasterRules {
 
 async function fetchMasterRouting(): Promise<MasterRules[]> {
   const msg = await HttpUtil.get('/panel/api/xray/masterRouting', undefined, { silent: true });
-  if (!msg.success || msg.obj == null) return [];
+  if (!msg.success) throw new Error(msg.msg || 'request failed');
+  if (msg.obj == null) return [];
   return z
     .array(MasterRoutingSchema)
     .parse(msg.obj)
@@ -27,7 +28,7 @@ async function fetchMasterRouting(): Promise<MasterRules[]> {
 export default function MasterRoutingNotice() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data = [] } = useQuery({
+  const { data = [], error } = useQuery({
     queryKey: keys.xray.masterRouting(),
     queryFn: fetchMasterRouting,
   });
@@ -37,6 +38,16 @@ export default function MasterRoutingNotice() {
     if (msg.success) await queryClient.invalidateQueries({ queryKey: keys.xray.masterRouting() });
   }
 
+  if (error) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title={t('pages.xray.masterRouting.title')}
+        description={error.message}
+      />
+    );
+  }
   if (data.length === 0) return null;
   return (
     <Space orientation="vertical" size="small" style={{ width: '100%' }}>

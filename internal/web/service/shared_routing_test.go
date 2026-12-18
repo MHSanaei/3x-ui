@@ -85,3 +85,19 @@ func TestSharedRoutingHashFollowsWhatTheNodeRuns(t *testing.T) {
 		t.Fatalf("hash with no active rule = %q, want empty", none)
 	}
 }
+
+// The core reads rule keys without regard to case, so "InboundTag" is an inbound tag
+// and "Enabled" is not a switch it knows: both have to be refused, not passed on.
+func TestActiveSharedRoutingRulesRefusesKeysTheCoreReadsInAnyCase(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`[{"InboundTag":["in-443"],"outboundTag":"blocked"}]`, `rule 1: write "InboundTag" as "inboundTag"`},
+		{`[{"inboundtag":["in-443"],"outboundTag":"blocked"}]`, `rule 1: write "inboundtag" as "inboundTag"`},
+		{`[{"outboundTag":"blocked"},{"Enabled":false,"outboundTag":"blocked"}]`, `rule 2: write "Enabled" as "enabled"`},
+		{`[{"outboundTag":"direct","OutboundTag":"warp"}]`, `rule 1: write "OutboundTag" as "outboundTag"`},
+	} {
+		_, err := ActiveSharedRoutingRules([]byte(tc.raw))
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: error = %v, want %q", tc.raw, err, tc.want)
+		}
+	}
+}

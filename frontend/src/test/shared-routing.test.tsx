@@ -192,6 +192,16 @@ describe('MasterRoutingNotice', () => {
     expect(container.querySelector('.ant-alert')).toBeNull();
   });
 
+  // A failed load must not look like "no master sent rules": those rules may be running.
+  it('says so when the master rules cannot be loaded', async () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false, 'request failed: 500'));
+    renderWithProviders(<MasterRoutingNotice />, { queryClient: makeTestQueryClient() });
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('Rules from a master panel')).toBeTruthy();
+    expect(within(alert).getByText('request failed: 500')).toBeTruthy();
+  });
+
   it("shows a master's rules and removes them by that master's GUID", async () => {
     const guid = '6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10';
     vi.spyOn(HttpUtil, 'get').mockResolvedValue(
