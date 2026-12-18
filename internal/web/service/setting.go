@@ -273,6 +273,9 @@ var defaultValueMap = map[string]string{
 
 	"nodeDownThreshold": "1",
 
+	"clientTrafficAlertMB":      "5000",
+	"clientTrafficAlertMinutes": "30",
+
 	// Email (SMTP) notifications
 	"smtpEnable":         "false",
 	"smtpHost":           "",

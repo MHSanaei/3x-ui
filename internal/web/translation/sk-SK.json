@@ -1938,6 +1938,9 @@
       "smtpErrorEof": "Server zatvoril spojenie",
       "smtpErrorUnknown": "Chyba SMTP. Podrobnosti nájdete v zázname panelu.",
       "eventMemoryHigh": "Vysoké využitie pamäte (%)",
+      "eventGroupClient": "Klienti",
+      "eventClientTrafficHigh": "Vysoká prevádzka",
+      "eventClientTrafficRule": "viac ako <mb/> MB za <minutes/> min.",
       "validation": {
         "pathLeadingSlash": "Cesta sa musí začínať znakom /"
       },
@@ -2966,6 +2969,8 @@
       "eventNodeUp": "Server {{ .Name }} je DOSTUPNÝ",
       "eventLoginFallback": "Neúspešné prihlásenie z {{ .Source }}",
       "memoryThreshold": "Využitie pamäte {{ .Percent }}% prekročilo prah {{ .Threshold }}%",
+      "clientTrafficHigh": "Prevádzka klienta prekročila {{ .Limit }} MB za {{ .Minutes }} min.",
+      "clientTrafficMore": "…a ďalších {{ .Count }}",
       "inboundsCount": "🔌 Inboundy: {{ .Count }}\r\n",
       "clientsCount": "👥 Klienti: {{ .Count }}\r\n",
       "category_server": "🖥 Server",

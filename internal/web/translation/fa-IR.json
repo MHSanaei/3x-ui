@@ -1808,6 +1808,9 @@
       "smtpErrorEof": "اتصال توسط سرور بسته شد",
       "smtpErrorUnknown": "خطای SMTP — جزئیات در لاگ پنل",
       "eventMemoryHigh": "مصرف حافظه بالا (%)",
+      "eventGroupClient": "کاربران",
+      "eventClientTrafficHigh": "مصرف بالا",
+      "eventClientTrafficRule": "بیش از <mb/> مگابایت در <minutes/> دقیقه",
       "validation": {
         "pathLeadingSlash": "مسیر باید با / شروع شود"
       },
@@ -2966,6 +2969,8 @@
       "eventNodeUp": "نود {{ .Name }} وصل است",
       "eventLoginFallback": "ورود ناموفق از {{ .Source }}",
       "memoryThreshold": "مصرف حافظه {{ .Percent }}% از حد آستانه {{ .Threshold }}% فراتر رفته است",
+      "clientTrafficHigh": "مصرف کاربر بیش از {{ .Limit }} مگابایت در {{ .Minutes }} دقیقه",
+      "clientTrafficMore": "…و {{ .Count }} کاربر دیگر",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 سرور",

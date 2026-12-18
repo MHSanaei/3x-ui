@@ -144,7 +144,8 @@ node heartbeat every 5s, periodic traffic resets (hourly/daily/weekly/monthly). 
 │   │                           #   client_global_traffic.go). ⭐ Start here for data shape.
 │   ├── pia/                    # PIA WireGuard protocol client (auth, signed server list, /addKey)
 │   ├── eventbus/               # In-process pub/sub (buffered channel): outbound.down|up,
-│   │                           #   xray.crash, node.down|up, cpu.high, memory.high, login.attempt
+│   │                           #   xray.crash, node.down|up, cpu.high, memory.high, login.attempt,
+│   │                           #   client.traffic.high
 │   ├── tunnelmonitor/          # Optional tunnel health probe (XUI_TUNNEL_HEALTH_* env vars):
 │   │                           #   HTTP probe (default Cloudflare trace); repeated failures
 │   │                           #   trigger an Xray restart hook. Independent of panel settings.
@@ -462,6 +463,7 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | `@every 2m`         | `check_hash_storage`                                                                             | Only if TG bot enabled; expires bot callback hashes                                   |
 | `@every 1m`         | `check_cpu_usage`                                                                                | Only if a CPU alarm is configured (TG, Discord, or email); publishes `cpu.high`       |
 | `@every 1m`         | `check_memory_usage`                                                                             | Only if a memory alarm is configured (TG, Discord, or email); publishes `memory.high` |
+| `@every 1m`         | `client_traffic_alert_job`                                                                       | Idle unless a notifier selected the event; publishes `client.traffic.high`            |
 | configurable        | `free_os_memory`                                                                                 | Only if `sys.MemoryReleaseIntervalMinutes() > 0`; returns heap to OS                  |
 
 To change _when_ something runs, edit `startTask()`. To change _what_ it does, edit the job file.
@@ -500,9 +502,10 @@ also has protocol schemas under `frontend/src/schemas/protocols/` and `frontend/
 
 `internal/eventbus/` is a minimal buffered-channel pub/sub. Producers call a non-blocking
 `Publish(Event)`; all subscribers receive every event. Event types: `outbound.down|up`,
-`xray.crash`, `node.down|up`, `cpu.high`, `memory.high`, `login.attempt`, with structured
-payloads (OutboundHealthData, NodeHealthData, LoginEventData, SystemMetricData). Producers
-include the CPU/memory jobs, node heartbeat, and login handling; consumers include the
+`xray.crash`, `node.down|up`, `cpu.high`, `memory.high`, `login.attempt`,
+`client.traffic.high`, with structured payloads (OutboundHealthData, NodeHealthData,
+LoginEventData, SystemMetricData, ClientTrafficData). Producers include the CPU/memory
+jobs, the client traffic alert job, node heartbeat, and login handling; consumers include the
 Telegram bot, the Discord bot (`service/discord/`), and the email notifier (`service/email/`). Use it for cross-cutting
 notifications instead of importing notification services into producers.
 

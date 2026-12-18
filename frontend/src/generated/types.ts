@@ -13,6 +13,8 @@ export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
 
 export interface AllSetting {
+  clientTrafficAlertMB: number;
+  clientTrafficAlertMinutes: number;
   datepicker: string;
   discordAdminIds: string;
   discordBotBackup: boolean;
@@ -221,6 +223,8 @@ export interface AllSetting {
 }
 
 export interface AllSettingView {
+  clientTrafficAlertMB: number;
+  clientTrafficAlertMinutes: number;
   datepicker: string;
   discordAdminIds: string;
   discordBotBackup: boolean;

@@ -1938,6 +1938,9 @@
       "smtpErrorEof": "Connection closed by server",
       "smtpErrorUnknown": "SMTP error — see the panel log for details",
       "eventMemoryHigh": "Memory high (%)",
+      "eventGroupClient": "Clients",
+      "eventClientTrafficHigh": "High traffic",
+      "eventClientTrafficRule": "more than <mb/> MB within <minutes/> minutes",
       "validation": {
         "pathLeadingSlash": "Path must start with /"
       },
@@ -2966,6 +2969,8 @@
       "eventNodeUp": "Node {{ .Name }} is UP",
       "eventLoginFallback": "Login failed from {{ .Source }}",
       "memoryThreshold": "Memory Load {{ .Percent }}% exceeds the threshold of {{ .Threshold }}%",
+      "clientTrafficHigh": "Client traffic over {{ .Limit }} MB within {{ .Minutes }} minutes",
+      "clientTrafficMore": "…and {{ .Count }} more",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 Server",
