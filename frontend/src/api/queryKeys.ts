@@ -9,6 +9,7 @@ export const keys = {
     root: () => ['nodes'] as const,
     list: () => ['nodes', 'list'] as const,
     overview: () => ['nodes', 'overview'] as const,
+    routing: () => ['nodes', 'routing'] as const,
   },
   hosts: {
     root: () => ['hosts'] as const,
@@ -58,6 +59,7 @@ export const keys = {
     config: () => ['xray', 'config'] as const,
     outboundsTraffic: () => ['xray', 'outboundsTraffic'] as const,
     openvpnStatus: () => ['xray', 'openvpnStatus'] as const,
+    masterRouting: () => ['xray', 'masterRouting'] as const,
     geodata: {
       root: () => ['xray', 'geodata'] as const,
       files: () => ['xray', 'geodata', 'files'] as const,

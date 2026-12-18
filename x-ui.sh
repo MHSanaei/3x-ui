@@ -1128,6 +1128,23 @@ reset_config() {
     restart
 }
 
+# Sets the caller's server_ip. Fails when the input ends: without a terminal, asking again
+# would loop forever.
+prompt_server_ipv4() {
+    local answer
+    while read -rp "Please enter your server's public IPv4 address: " answer; do
+        answer="${answer// /}"
+        if ip_ssl_ipv4 "$answer"; then
+            server_ip="$answer"
+            return 0
+        fi
+        LOGE "Invalid IPv4 address. Please try again."
+    done
+    echo ""
+    LOGE "No server IP was given."
+    return 1
+}
+
 check_config() {
     local info=$(${xui_folder}/x-ui setting -show)
     if [[ $? != 0 ]]; then
@@ -1164,7 +1181,7 @@ check_config() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" && "${ip_result}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             server_ip="${ip_result}"
             break
@@ -1173,14 +1190,8 @@ check_config() {
 
     if [[ -z "$server_ip" ]]; then
         echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
-        while [[ -z "$server_ip" ]]; do
-            read -rp "Please enter your server's public IPv4 address: " server_ip
-            server_ip="${server_ip// /}"
-            if [[ ! "$server_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo -e "${red}Invalid IPv4 address. Please try again.${plain}"
-                server_ip=""
-            fi
-        done
+        # The settings are still worth showing; only the host in the URL is left to the reader.
+        prompt_server_ipv4 || server_ip="SERVER_IP"
     fi
 
     if [[ -n "$existing_cert" ]]; then
@@ -2318,7 +2329,7 @@ ssl_cert_issue_for_ip() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" ]] && ip_ssl_ipv4 "$ip_result"; then
             server_ip="${ip_result}"
             break
@@ -2334,14 +2345,9 @@ ssl_cert_issue_for_ip() {
         LOGI "Could not auto-detect server IP from any provider."
     fi
 
-    while [[ -z "$server_ip" ]]; do
-        read -rp "Please enter your server's public IPv4 address: " server_ip
-        server_ip="${server_ip// /}"
-        if ! ip_ssl_ipv4 "$server_ip"; then
-            LOGE "Invalid IPv4 address. Please try again."
-            server_ip=""
-        fi
-    done
+    if [[ -z "$server_ip" ]]; then
+        prompt_server_ipv4 || return 1
+    fi
 
     LOGI "Issuing certificate for server IP: ${server_ip}"
 
@@ -3570,7 +3576,7 @@ SSH_port_forwarding() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" && "${ip_result}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             server_ip="${ip_result}"
             break
@@ -3579,14 +3585,7 @@ SSH_port_forwarding() {
 
     if [[ -z "$server_ip" ]]; then
         echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
-        while [[ -z "$server_ip" ]]; do
-            read -rp "Please enter your server's public IPv4 address: " server_ip
-            server_ip="${server_ip// /}"
-            if [[ ! "$server_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo -e "${red}Invalid IPv4 address. Please try again.${plain}"
-                server_ip=""
-            fi
-        done
+        prompt_server_ipv4 || return 1
     fi
 
     local existing_webBasePath=$(${xui_folder}/x-ui setting -show | grep -Eo 'webBasePath: .+' | awk '{print $2}')

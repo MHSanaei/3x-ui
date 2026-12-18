@@ -34,6 +34,7 @@ import {
   MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
+  NodeIndexOutlined,
   SafetyCertificateOutlined,
   TeamOutlined,
   ThunderboltOutlined,
@@ -42,6 +43,7 @@ import {
 import NodeHistoryModal from './NodeHistoryModal';
 import { NetworkSpeedValues } from './NodeNetworkSpeed';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
+import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
@@ -57,6 +59,7 @@ interface NodeListProps {
   onSelectionChange: (ids: number[]) => void;
   onAdd: () => void;
   onMtls: () => void;
+  onRouting?: () => void;
   onEdit: (node: NodeRecord) => void;
   onDelete: (node: NodeRecord) => void;
   onProbe: (node: NodeRecord) => void;
@@ -655,6 +658,7 @@ export default function NodeList({
   onSelectionChange,
   onAdd,
   onMtls,
+  onRouting,
   onEdit,
   onDelete,
   onProbe,
@@ -855,6 +859,11 @@ export default function NodeList({
           <div className="node-name">
             <span title={row.node.name}>{rowName(row)}</span>
             <small title={row.node.remark}>{row.node.remark}</small>
+            {row.node.routingError && (
+              <Tooltip title={routingRefusalText(row.node.routingError, t)}>
+                <Tag color="red">{t('pages.nodes.routing.refused')}</Tag>
+              </Tooltip>
+            )}
           </div>
         ),
       },
@@ -1056,6 +1065,11 @@ export default function NodeList({
       <Button icon={<SafetyCertificateOutlined aria-hidden />} onClick={onMtls}>
         {t('pages.nodes.mtls.title')}
       </Button>
+      {hasNodes && onRouting && (
+        <Button icon={<NodeIndexOutlined aria-hidden />} onClick={onRouting}>
+          {t('pages.nodes.routing.title')}
+        </Button>
+      )}
       {hasNodes && (
         <>
           <Input

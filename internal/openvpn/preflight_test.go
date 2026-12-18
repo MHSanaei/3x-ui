@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamedsanaei/openvpn-go/client"
 )
@@ -19,16 +20,17 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	source = strings.Repeat("# synthetic profile\n", 140-strings.Count(source, "\n")) + source
 	settings := Settings{
 		Profile:  strings.ReplaceAll(source, "\n", "\r\n"),
-		Username: "fixture-user", Password: "fixture-secret", ProfileMode: expressVPNManual,
-	}
-	generic := settings
-	generic.ProfileMode = ""
-	if report := Preflight(generic); report.Validated || !report.Inspected {
-		t.Fatal("generic policy accepted the ExpressVPN profile")
+		Username: "fixture-user", Password: "fixture-secret",
 	}
 	report := Preflight(settings)
 	if !report.Validated || !report.Inspected || report.Terminal != nil || report.Truncated {
-		t.Fatalf("ExpressVPN profile validation failed: %+v", report.Terminal)
+		t.Fatalf("ExpressVPN-style profile validation failed without vendor mode: %+v", report.Terminal)
+	}
+	// Legacy stored outbounds carrying deprecated profileMode must remain accepted.
+	legacy := settings
+	legacy.ProfileMode = expressVPNManual
+	if legacyReport := Preflight(legacy); !legacyReport.Validated || !legacyReport.Inspected || legacyReport.Terminal != nil {
+		t.Fatalf("legacy expressvpn-manual profile failed: %+v", legacyReport.Terminal)
 	}
 	for _, expected := range [...]struct{ directive, capability string }{
 		{"fast-io", "ignored"},
@@ -61,9 +63,9 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 		}
 		return raw
 	}
-	decoded, _, err := parseOutbound(entry(settings))
-	if err != nil || decoded.Settings != settings {
-		t.Fatalf("profile settings did not round-trip: %v", err)
+	decoded, _, err := parseOutbound(entry(legacy))
+	if err != nil || decoded.Settings != legacy {
+		t.Fatalf("legacy profile settings did not round-trip: %v", err)
 	}
 	managed := []json.RawMessage{entry(settings)}
 	if err := ValidateOutbounds(managed); err != nil {
@@ -76,11 +78,11 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	}
 	withoutTLSAuth.Profile = strings.Replace(profileWithoutTLSAuth, "key-direction 1\r\n", "", 1)
 	if report := Preflight(withoutTLSAuth); report.Validated || report.Terminal == nil ||
-		report.Terminal.Code != "missing_required" || report.Terminal.Directive != "tls-auth" {
-		t.Fatal("preflight did not report missing TLS-auth for ExpressVPN fragmentation")
+		report.Terminal.Directive != "fragment" || report.Terminal.Code != "conflicting_directive" {
+		t.Fatalf("preflight did not reject fragmentation without TLS-auth: %+v", report.Terminal)
 	}
 	if err := ValidateOutbounds([]json.RawMessage{entry(withoutTLSAuth)}); err == nil {
-		t.Fatal("save accepted ExpressVPN fragmentation without TLS-auth")
+		t.Fatal("save accepted fragmentation without TLS-auth")
 	}
 	var manager Manager
 	t.Cleanup(manager.Close)
@@ -97,9 +99,9 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 		t.Fatal("releasing an unapplied candidate left a runtime")
 	}
 	for _, tc := range []struct{ from, to string }{
+		{"verify-x509-name hidden-peer- name-prefix", "verify-x509-name hidden-peer- name"},
 		{"comp-lzo no", "comp-lzo yes"},
 		{"comp-lzo no", "comp-lzo adaptive"},
-		{"cipher AES-256-GCM", "cipher AES-256-CBC"},
 		{"cipher AES-256-GCM", "cipher AES-256-GCM:AES-128-GCM"},
 		{"auth-user-pass", "auth-user-pass /private/fixture-secret"},
 		{"auth-user-pass", "auth-nocache"},
@@ -107,8 +109,6 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 		{"fast-io", "plugin /private/fixture-secret"},
 		{"fast-io", "tls-version-min 1.0"},
 		{"fast-io", "fixture-secret unknown"},
-		{"fragment 1300", "fast-io"},
-		{"verify-x509-name hidden-peer- name-prefix", "verify-x509-name hidden-peer- name"},
 		{"<ca>", "<ca>\r\ninvalid"},
 		{"</ca>", ""},
 		{"<key>", "<key>\r\ninvalid"},
@@ -126,16 +126,124 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	}
 	settings.Password = ""
 	if report := Preflight(settings); report.Validated || report.Terminal == nil || report.Terminal.Code != "credentials_required" {
-		t.Fatal("ExpressVPN accepted missing separate credentials")
+		t.Fatal("missing separate credentials was accepted")
 	}
 }
 
-func TestGenericPreflightRejectsCipherHint(t *testing.T) {
-	settings := Settings{Profile: testProfile(t, false) + "cipher AES-256-GCM\n"}
+func TestGenericNamePrefixPreservesSANAndUpgradeCompatibility(t *testing.T) {
+	source := testProfile(t, false) + "verify-x509-name vpn- name-prefix\n"
+	for _, tc := range []struct{ name, profile string }{
+		{"explicit server usage", source},
+		{"implicit server usage", strings.Replace(source, "remote-cert-tls server\n", "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := Settings{Profile: tc.profile}
+			cfg, err := settings.clientConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint := cfg.Endpoints[0]
+			want := client.X509Name{Mode: client.X509NamePrefix, Value: "vpn-"}
+			if endpoint.VerifyX509Name != want || endpoint.ExpressVPNFragmentSize != 0 ||
+				!cfg.TLS.RequireServerUsage || !cfg.AdvertiseDNS {
+				t.Fatal("generic profile lost strict prefix verification or panel defaults")
+			}
+			report := Preflight(settings)
+			if !report.Validated || !report.Inspected || report.Terminal != nil ||
+				slices.ContainsFunc(report.Entries, func(entry OpenVPNFinding) bool {
+					return entry.Capability == "rejected" || entry.Capability == "policy-disabled"
+				}) {
+				t.Fatalf("generic profile preflight failed: %+v", report)
+			}
+			direct := json.RawMessage(`{"tag":"direct","protocol":"freedom","settings":{}}`)
+			blockedVPN := json.RawMessage(`{"protocol":"blackhole","settings":{},"tag":"vpn"}`)
+			for _, disabled := range []bool{false, true} {
+				settings.Disabled = disabled
+				managed, err := json.Marshal(configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: settings})
+				if err != nil {
+					t.Fatal(err)
+				}
+				outbounds := []json.RawMessage{direct, managed}
+				if err := ValidateOutbounds(outbounds); err != nil {
+					t.Fatalf("validate with disabled=%t: %v", disabled, err)
+				}
+				raw, err := json.Marshal(outbounds)
+				if err != nil {
+					t.Fatal(err)
+				}
+				transformed, err := (&Manager{}).TransformRedacted(raw)
+				if err != nil {
+					t.Fatalf("transform with disabled=%t: %v", disabled, err)
+				}
+				var entries []json.RawMessage
+				if err := json.Unmarshal(transformed, &entries); err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 2 || string(entries[0]) != string(direct) || string(entries[1]) != string(blockedVPN) {
+					t.Fatalf("unexpected transformed outbounds with disabled=%t", disabled)
+				}
+			}
+		})
+	}
+}
+
+func TestProtonAndServerNameCapabilityImport(t *testing.T) {
+	proton := "setenv CLIENT_CERT 0\nblock-outside-dns\nmssfix 0\n" +
+		"script-security 2\nup /etc/openvpn/update-resolv-conf\ndown /etc/openvpn/update-resolv-conf\n" +
+		"cipher AES-256-CBC\nreneg-sec 2592000\n" +
+		testProfile(t, true) + "<tls-crypt>\n-----BEGIN OpenVPN Static key V1-----\n" +
+		strings.Repeat(strings.Repeat("ab", 16)+"\n", 16) + "-----END OpenVPN Static key V1-----\n</tls-crypt>\n"
+
+	settings := Settings{
+		Profile:    proton,
+		Username:   "proton-user",
+		Password:   "proton-pass",
+		ServerName: "node-de-01.protonvpn.net",
+	}
 	report := Preflight(settings)
-	if report.Validated || report.Terminal == nil || report.Terminal.Directive != "cipher" ||
-		report.Terminal.Code != "unsupported_directive" {
-		t.Fatalf("generic preflight did not reject the legacy cipher hint: %+v", report.Terminal)
+	if !report.Validated || !report.Inspected || report.Terminal != nil {
+		t.Fatalf("ProtonVPN-style profile failed: %+v", report.Terminal)
+	}
+	for _, directive := range []string{"setenv", "block-outside-dns", "mssfix", "script-security", "up", "down", "cipher", "reneg-sec"} {
+		if !slices.ContainsFunc(report.Entries, func(entry OpenVPNFinding) bool {
+			return entry.Directive == directive && entry.Capability == "ignored"
+		}) {
+			t.Errorf("expected ignored warning for %s, entries=%+v", directive, report.Entries)
+		}
+	}
+	cfg, err := settings.clientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (client.X509Name{Mode: client.X509CommonName, Value: "node-de-01.protonvpn.net"}); cfg.Endpoints[0].VerifyX509Name != want {
+		t.Fatalf("VerifyX509Name = %+v, want %+v", cfg.Endpoints[0].VerifyX509Name, want)
+	}
+	if cfg.RekeyInterval != 7*24*time.Hour {
+		t.Fatalf("RekeyInterval = %v, want 168h", cfg.RekeyInterval)
+	}
+
+	// Partial DNS hook triplet must still be rejected.
+	partial := settings
+	partial.Profile = strings.Replace(proton, "down /etc/openvpn/update-resolv-conf\n", "", 1)
+	if rep := Preflight(partial); rep.Validated || rep.Terminal == nil {
+		t.Fatal("partial DNS hook triplet was accepted")
+	}
+
+	// Invalid ServerName values must be rejected with invalid_server_name.
+	for _, bad := range []string{"bad name", "bad\nname", strings.Repeat("a", 256)} {
+		invalid := settings
+		invalid.ServerName = bad
+		rep := Preflight(invalid)
+		if rep.Validated || rep.Terminal == nil || rep.Terminal.Code != "invalid_server_name" {
+			t.Errorf("bad ServerName %q returned %+v", bad, rep.Terminal)
+		}
+	}
+
+	// Unknown profileMode remains rejected.
+	badMode := settings
+	badMode.ProfileMode = "unknown-vendor"
+	if rep := Preflight(badMode); rep.Validated || rep.Terminal == nil || rep.Terminal.Code != "invalid_profile_mode" {
+		t.Fatalf("unknown profileMode returned %+v", rep.Terminal)
 	}
 }
 
@@ -171,7 +279,7 @@ func TestWireGuardProfileGetsOneDiagnostic(t *testing.T) {
 }
 
 func TestPreflightRedactionAndLimits(t *testing.T) {
-	report := Preflight(Settings{Profile: "verb 3\nfast-io\nSECRET_UNKNOWN secret-argument\nremote \"bad-argument\n" +
+	report := Preflight(Settings{Profile: "verb 3\ncompress lz4\nSECRET_UNKNOWN secret-argument\nremote \"bad-argument\n" +
 		"<ca>\nSECRET_CA\n</ca>\n"})
 	if report.Validated || !report.Inspected || len(report.Entries) != 5 || report.Terminal == nil {
 		t.Fatalf("incomplete directive report: %+v", report)

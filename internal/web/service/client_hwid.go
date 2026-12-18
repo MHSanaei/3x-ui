@@ -261,6 +261,36 @@ func (s *ClientService) HwidLimitActiveForSubID(subID string) (bool, error) {
 	return limit > 0, err
 }
 
+// SubConfigAccess is which of a subscription's configs a reader without a registered
+// device, such as the sub page or the Telegram bot, may be given. The zero value gives none.
+type SubConfigAccess int
+
+const (
+	SubConfigsNone SubConfigAccess = iota
+	SubConfigsHandImport
+	SubConfigsAll
+)
+
+// ConfigAccessWithoutDevice decides that access for the page and the bot alike: a device-limited
+// subscription gives none, or with subHwidManualImportOnPage the hand-imported ones; an error gives none.
+func (s *ClientService) ConfigAccessWithoutDevice(subID string) (SubConfigAccess, error) {
+	limited, err := s.HwidLimitActiveForSubID(subID)
+	if err != nil {
+		return SubConfigsNone, err
+	}
+	if !limited {
+		return SubConfigsAll, nil
+	}
+	manualImport, err := (&SettingService{}).GetSubHwidManualImportOnPage()
+	if err != nil {
+		return SubConfigsNone, err
+	}
+	if manualImport {
+		return SubConfigsHandImport, nil
+	}
+	return SubConfigsNone, nil
+}
+
 // HwidSlotStatusForSubID is SELECT-only: it must never write client_hwids or
 // last_seen. It shares the gate's limit query, so limit == limit enforced.
 func (s *ClientService) HwidSlotStatusForSubID(subID string) (status HwidSlotStatus, found bool, err error) {

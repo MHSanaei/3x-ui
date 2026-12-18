@@ -95,6 +95,22 @@ _openapi:
         latest stable release. Returns a per-node result list.'
       url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list'
     - depth: 2
+      title: 'Read the shared routing rules this panel keeps on its selected nodes.
+        rules is the list as edited, including disabled rules and comments. hash
+        names the enabled rules: a node is in sync when its routingHash equals
+        it and its routingError is empty.'
+      url: '#read-the-shared-routing-rules-this-panel-keeps-on-its-selected-nodes-rules-is-the-list-as-edited-including-disabled-rules-and-comments-hash-names-the-enabled-rules-a-node-is-in-sync-when-its-routinghash-equals-it-and-its-routingerror-is-empty'
+    - depth: 2
+      title: Replace the shared routing rules and the set of nodes that must hold
+        them. The node sync job delivers the enabled rules to every selected
+        node, retries nodes that are offline or refuse them, and removes the
+        rules from nodes that left the set. On a node the rules run right after
+        its stats rule and before its own rules. A rule cannot use inboundTag,
+        and its outboundTag or balancerTag must exist on each selected node.
+        Delivery needs an admin or node-admin token on the node. Each node
+        reports the outcome in routingHash and routingError.
+      url: '#replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-each-node-reports-the-outcome-in-routinghash-and-routingerror'
+    - depth: 2
       title: Aggregated metric history for a node — same shape as /server/history,
         scoped to one node.
       url: '#aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node'
@@ -169,6 +185,20 @@ _openapi:
           true to move the nodes to the rolling per-commit dev channel instead
           of the latest stable release. Returns a per-node result list.'
         id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list
+      - content: 'Read the shared routing rules this panel keeps on its selected nodes.
+          rules is the list as edited, including disabled rules and comments.
+          hash names the enabled rules: a node is in sync when its routingHash
+          equals it and its routingError is empty.'
+        id: read-the-shared-routing-rules-this-panel-keeps-on-its-selected-nodes-rules-is-the-list-as-edited-including-disabled-rules-and-comments-hash-names-the-enabled-rules-a-node-is-in-sync-when-its-routinghash-equals-it-and-its-routingerror-is-empty
+      - content: Replace the shared routing rules and the set of nodes that must hold
+          them. The node sync job delivers the enabled rules to every selected
+          node, retries nodes that are offline or refuse them, and removes the
+          rules from nodes that left the set. On a node the rules run right
+          after its stats rule and before its own rules. A rule cannot use
+          inboundTag, and its outboundTag or balancerTag must exist on each
+          selected node. Delivery needs an admin or node-admin token on the
+          node. Each node reports the outcome in routingHash and routingError.
+        id: replace-the-shared-routing-rules-and-the-set-of-nodes-that-must-hold-them-the-node-sync-job-delivers-the-enabled-rules-to-every-selected-node-retries-nodes-that-are-offline-or-refuse-them-and-removes-the-rules-from-nodes-that-left-the-set-on-a-node-the-rules-run-right-after-its-stats-rule-and-before-its-own-rules-a-rule-cannot-use-inboundtag-and-its-outboundtag-or-balancertag-must-exist-on-each-selected-node-delivery-needs-an-admin-or-node-admin-token-on-the-node-each-node-reports-the-outcome-in-routinghash-and-routingerror
       - content: Aggregated metric history for a node — same shape as /server/history,
           scoped to one node.
         id: aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node
@@ -182,7 +212,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"}]} showTitle />
     </>
   );
 }

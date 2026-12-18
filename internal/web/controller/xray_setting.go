@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -37,6 +38,7 @@ type XraySettingController struct {
 	PiaService                  *integration.PiaService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
+	MasterRoutingService        service.MasterRoutingService
 }
 
 // NewXraySettingController creates a new XraySettingController and initializes its routes.
@@ -69,6 +71,9 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
 	g.POST("/routeTest", a.routeTest)
+	g.GET("/masterRouting", a.listMasterRouting)
+	g.POST("/masterRouting", a.acceptMasterRouting)
+	g.POST("/masterRouting/remove", a.removeMasterRouting)
 
 	g.GET("/geodata/files", a.geodataFiles)
 	g.GET("/geodata/categories", a.geodataCategories)
@@ -729,4 +734,50 @@ func parseIntSafe(s string) (int, error) {
 	var v int
 	_, err := fmt.Sscanf(s, "%d", &v)
 	return v, err
+}
+
+// sharedRoutingBodyLimit leaves room for the JSON around the 256 KiB rule list.
+const sharedRoutingBodyLimit = 512 << 10
+
+// listMasterRouting shows this panel's admin the rules master panels sent to it.
+func (a *XraySettingController) listMasterRouting(c *gin.Context) {
+	rows, err := a.MasterRoutingService.List()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	jsonObj(c, rows, nil)
+}
+
+// acceptMasterRouting takes the rules a master wants this panel to run. A refusal is
+// answered with the bare reason: the master shows it next to this node.
+func (a *XraySettingController) acceptMasterRouting(c *gin.Context) {
+	var req struct {
+		MasterGuid string          `json:"masterGuid"`
+		Rules      json.RawMessage `json:"rules"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, sharedRoutingBodyLimit)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		pureJsonMsg(c, http.StatusOK, false, "invalid routing request: "+err.Error())
+		return
+	}
+	hash, err := a.MasterRoutingService.Accept(req.MasterGuid, req.Rules)
+	if err != nil {
+		logger.Warningf("routing rules from master %q refused: %v", req.MasterGuid, err)
+		pureJsonMsg(c, http.StatusOK, false, err.Error())
+		return
+	}
+	jsonObj(c, service.MasterRoutingAck{Hash: hash}, nil)
+}
+
+// removeMasterRouting lets this panel's own admin drop one master's rules.
+func (a *XraySettingController) removeMasterRouting(c *gin.Context) {
+	var req struct {
+		MasterGuid string `json:"masterGuid" form:"masterGuid"`
+	}
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.xray.masterRouting.removed"), err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.xray.masterRouting.removed"), a.MasterRoutingService.Remove(req.MasterGuid))
 }

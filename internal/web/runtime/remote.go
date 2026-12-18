@@ -1778,6 +1778,56 @@ func (r *Remote) PushGlobalClientTraffics(ctx context.Context, masterGuid string
 	return err
 }
 
+// routingPushTimeout covers the core config test the node runs before it answers.
+const routingPushTimeout = 40 * time.Second
+
+// RoutingRefusedError is the node's own answer to a routing push, as opposed to a
+// transport failure: its token may not manage routing, or it rejected the rules.
+type RoutingRefusedError struct {
+	Forbidden bool
+	Reason    string
+}
+
+func (e *RoutingRefusedError) Error() string {
+	if e.Forbidden {
+		return "the node's API token may not manage routing"
+	}
+	return e.Reason
+}
+
+func (r *Remote) SupportsMasterRouting(ctx context.Context) (bool, error) {
+	return r.nodeSupports(ctx, wirecodec.CapMasterRouting)
+}
+
+// PushRoutingRules makes the node hold exactly these rules for this master (none
+// clears them) and returns the hash the node now holds. Safe to repeat.
+func (r *Remote) PushRoutingRules(ctx context.Context, masterGuid string, rules []map[string]any) (string, error) {
+	if rules == nil {
+		rules = []map[string]any{}
+	}
+	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/xray/masterRouting", map[string]any{
+		"masterGuid": masterGuid,
+		"rules":      rules,
+	}, routingPushTimeout)
+	var refused *remoteAPIError
+	var status *remoteHTTPError
+	switch {
+	case errors.As(err, &refused):
+		return "", &RoutingRefusedError{Reason: refused.msg}
+	case errors.As(err, &status) && status.code == http.StatusForbidden:
+		return "", &RoutingRefusedError{Forbidden: true}
+	case err != nil:
+		return "", err
+	}
+	var held struct {
+		Hash string `json:"hash"`
+	}
+	if err := json.Unmarshal(env.Obj, &held); err != nil {
+		return "", fmt.Errorf("decode routing answer: %w", err)
+	}
+	return held.Hash, nil
+}
+
 func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v := url.Values{}
 	v.Set("total", strconv.FormatInt(ib.Total, 10))

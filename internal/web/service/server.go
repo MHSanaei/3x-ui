@@ -808,13 +808,13 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		status.Xray.State = Running
 		status.Xray.ErrorMsg = heldBack
 	} else {
-		err := s.xrayService.GetXrayErr()
-		if err != nil {
+		refused := s.xrayService.refusedConfig()
+		if refused != "" || s.xrayService.GetXrayErr() != nil {
 			status.Xray.State = Error
 		} else {
 			status.Xray.State = Stop
 		}
-		status.Xray.ErrorMsg = s.xrayService.GetXrayResult()
+		status.Xray.ErrorMsg = joinXrayReasons(refused, s.xrayService.GetXrayResult())
 	}
 	status.Xray.Version = s.xrayService.GetXrayVersion()
 
