@@ -533,13 +533,11 @@ func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) 
 		return nil
 	}
 	var cols []struct {
-		Seqno int    `gorm:"column:seqno"`
-		Name  string `gorm:"column:name"`
-		Desc  int    `gorm:"column:desc"`
-		Coll  string `gorm:"column:coll"`
-		Key   int    `gorm:"column:key"`
+		Name string `gorm:"column:name"`
+		Desc int    `gorm:"column:desc"`
+		Coll string `gorm:"column:coll"`
 	}
-	if err := conn.Raw(`SELECT seqno, name, "desc", coll, key FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, indexName).Scan(&cols).Error; err != nil {
+	if err := conn.Raw(`SELECT name, "desc", coll FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, indexName).Scan(&cols).Error; err != nil {
 		return err
 	}
 	if len(cols) != 2 ||
