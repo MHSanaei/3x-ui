@@ -370,7 +370,8 @@ answers (`nodes.routing_hash`) equals the wanted one, retries a refusal every mi
 in-sync node every five minutes, and pushes an empty list to a deselected node that still holds
 rules. The node (`service/master_routing.go`) accepts a list only when every target tag resolves
 locally and its own core accepts the rules, stores it per master GUID in `master_routings`, and
-`buildXrayConfig` merges it right after the stats rule and before the template's own rules.
+`buildXrayConfig` merges it right after the stats rule and before the template's own rules,
+leaving out any rule whose outbound or balancer no longer exists on the node.
 
 **Node identity & attribution (the hard part).** Inbounds carry a `NodeID` _and_ an
 `OriginNodeGuid`. Because inbounds can be pushed across hops, the panel attributes traffic and
