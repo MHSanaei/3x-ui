@@ -1407,6 +1407,23 @@
         "save": "保存受信任的 CA",
         "saved": "受信任的 CA 已保存 — 重启面板后生效"
       },
+      "routing": {
+        "title": "共享路由",
+        "intro": "这些规则在每个选中的节点上运行，紧跟其统计规则之后、节点自身规则之前。规则不能使用入站标签，其出站必须在每个节点上存在。",
+        "nodes": "运行这些规则的节点",
+        "noRules": "没有规则。选中的节点只运行自己的规则。",
+        "tooMany": "最多 200 条规则。",
+        "saved": "共享路由已保存",
+        "unsupported": "此节点的面板版本过旧，请更新。",
+        "forbidden": "该节点的 API 令牌无权管理路由。请使用管理员或节点管理员令牌。",
+        "refused": "路由被拒绝",
+        "state": {
+          "synced": "已同步",
+          "pending": "等待中",
+          "removing": "移除中",
+          "failed": "被拒绝"
+        }
+      },
       "tlsSkipWarning": "跳过校验会失去对中间人攻击的防护，API 令牌可能被截获。建议改用固定证书。",
       "pinnedCert": "固定证书的 SHA-256",
       "pinnedCertHint": "节点证书的 SHA-256（base64 或 hex）。点击“获取”可立即从节点读取。",
@@ -1719,7 +1736,7 @@
         "apiTokenScopeNodeSync": "节点同步",
         "apiTokenScopeNodeSyncDesc": "同步节点配置、入站、客户端、流量和 Xray 状态。不能更新面板软件。",
         "apiTokenScopeNodeAdmin": "节点管理员",
-        "apiTokenScopeNodeAdminDesc": "包含节点同步权限，还可以启动面板软件更新。",
+        "apiTokenScopeNodeAdminDesc": "包含节点同步权限，还可以启动面板软件更新。主面板还可以用它向此面板发送路由规则。",
         "apiTokenEmpty": "暂无令牌 — 创建一个用于认证机器人或远程面板。",
         "apiTokenDeleteWarning": "使用此令牌的任何调用方将立即无法认证。",
         "apiTokenCreatedTitle": "令牌已创建",
@@ -2266,6 +2283,12 @@
       },
       "routing": {
         "dragToReorder": "拖动以重新排序"
+      },
+      "masterRouting": {
+        "title": "来自主面板的规则",
+        "desc": "主面板发送了这些规则。它们在统计规则之后、下方其他规则之前运行。",
+        "removeConfirm": "移除这些规则？仍选中此面板的主面板会在几分钟内再次发送。",
+        "removed": "主面板规则已移除"
       },
       "geoBrowser": {
         "title": "geo 分类",

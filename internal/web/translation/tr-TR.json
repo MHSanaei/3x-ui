@@ -1407,6 +1407,23 @@
         "save": "Güvenilen CA’yı kaydet",
         "saved": "Güvenilen CA kaydedildi — uygulamak için paneli yeniden başlatın"
       },
+      "routing": {
+        "title": "Paylaşılan yönlendirme",
+        "intro": "Bu kurallar seçilen her düğümde, istatistik kuralından hemen sonra ve düğümün kendi kurallarından önce çalışır. Bir kural gelen bağlantı etiketi kullanamaz ve giden bağlantısı her düğümde bulunmalıdır.",
+        "nodes": "Bu kuralları çalıştıran düğümler",
+        "noRules": "Kural yok. Seçilen düğümler yalnızca kendi kurallarını çalıştırır.",
+        "tooMany": "En fazla 200 kural.",
+        "saved": "Paylaşılan yönlendirme kaydedildi",
+        "unsupported": "Bu düğümün paneli çok eski. Güncelleyin.",
+        "forbidden": "Düğümün API belirteci yönlendirmeyi yönetemez. Yönetici veya Düğüm yöneticisi belirteci kullanın.",
+        "refused": "Yönlendirme reddedildi",
+        "state": {
+          "synced": "Eşitlendi",
+          "pending": "Bekliyor",
+          "removing": "Kaldırılıyor",
+          "failed": "Reddedildi"
+        }
+      },
       "tlsSkipWarning": "Doğrulamayı atlamak, ortadaki adam (MITM) saldırılarına karşı korumayı kaldırır — API anahtarı ele geçirilebilir. Bunun yerine sertifikayı sabitlemeniz önerilir.",
       "pinnedCert": "Sabitlenen Sertifika SHA-256",
       "pinnedCertHint": "Düğüm sertifikasının base64 veya hex biçiminde SHA-256 değeri. Şimdi düğümden okumak için Getir'i kullanın.",
@@ -1719,7 +1736,7 @@
         "apiTokenScopeNodeSync": "Düğüm senkronizasyonu",
         "apiTokenScopeNodeSyncDesc": "Düğüm yapılandırmasını, gelen bağlantıları, istemcileri, trafiği ve Xray durumunu senkronize eder. Panel yazılımını güncelleyemez.",
         "apiTokenScopeNodeAdmin": "Düğüm yöneticisi",
-        "apiTokenScopeNodeAdminDesc": "Düğüm senkronizasyonu izinlerini içerir ve panel yazılımı güncellemelerini de başlatabilir.",
+        "apiTokenScopeNodeAdminDesc": "Düğüm senkronizasyonu izinlerini içerir ve panel yazılımı güncellemelerini de başlatabilir. Bir ana panel bununla bu panele yönlendirme kuralları da gönderebilir.",
         "apiTokenEmpty": "Henüz token yok — botları veya uzak panelleri doğrulamak için bir tane oluşturun.",
         "apiTokenDeleteWarning": "Bu token'ı kullanan tüm bağlantılar anında kimlik doğrulamasını kaybeder.",
         "apiTokenCreatedTitle": "Token Oluşturuldu",
@@ -2266,6 +2283,12 @@
       },
       "routing": {
         "dragToReorder": "Yeniden sıralamak için sürükleyin"
+      },
+      "masterRouting": {
+        "title": "Ana panelden gelen kurallar",
+        "desc": "Bir ana panel bu kuralları gönderdi. İstatistik kuralından sonra ve aşağıdaki diğer kurallardan önce çalışırlar.",
+        "removeConfirm": "Bu kurallar kaldırılsın mı? Bu paneli hâlâ seçen ana panel birkaç dakika içinde yeniden gönderir.",
+        "removed": "Ana panel kuralları kaldırıldı"
       },
       "geoBrowser": {
         "title": "Geo kategorileri",

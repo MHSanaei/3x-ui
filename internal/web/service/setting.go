@@ -232,8 +232,9 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
-	restartOnDepletedKey: "",
-	nodeFetchTimeoutKey:  "4",
+	restartOnDepletedKey:    "",
+	nodeFetchTimeoutKey:     "4",
+	sharedRoutingSettingKey: "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",

@@ -349,12 +349,12 @@ code_ works whether the target is the local Xray or a remote node.
 
 Bearer tokens use the narrowest scope that matches the caller's duties:
 
-| Scope        | Access                                                                 |
-| ------------ | ---------------------------------------------------------------------- |
-| `monitor`    | Read-only status, version, and metric endpoints.                       |
-| `node-sync`  | Node configuration, inbound/client synchronization, traffic, and Xray. |
-| `node-admin` | All `node-sync` access plus `POST /panel/api/server/updatePanel`.      |
-| `admin`      | Every panel API endpoint; intended for fully trusted automation.       |
+| Scope        | Access                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `monitor`    | Read-only status, version, and metric endpoints.                                           |
+| `node-sync`  | Node configuration, inbound/client synchronization, traffic, and Xray.                     |
+| `node-admin` | All `node-sync` access plus panel update/restart and `POST /panel/api/xray/masterRouting`. |
+| `admin`      | Every panel API endpoint; intended for fully trusted automation.                           |
 
 `node-admin` remains a node synchronization identity when inbound rules are applied. This
 preserves the node-specific validation path while keeping software-update authority separate
@@ -362,6 +362,15 @@ from ordinary `node-sync` credentials. On an mTLS connection, only a valid `node
 elevates the request; other bearer scopes retain the historical mTLS `node-sync` behavior.
 Existing tokens retain their stored scope, and legacy tokens without one continue to migrate to
 `admin`.
+
+**Shared routing rules.** A master keeps one rule list (`nodeRoutingRules` setting) and a
+per-node choice (`nodes.shared_routing`). `job/node_routing_sync.go`, dispatched from the node
+traffic sync job, pushes the enabled rules through `Remote.PushRoutingRules` until the hash a node
+answers (`nodes.routing_hash`) equals the wanted one, retries a refusal every minute, verifies an
+in-sync node every five minutes, and pushes an empty list to a deselected node that still holds
+rules. The node (`service/master_routing.go`) accepts a list only when every target tag resolves
+locally and its own core accepts the rules, stores it per master GUID in `master_routings`, and
+`buildXrayConfig` merges it right after the stats rule and before the template's own rules.
 
 **Node identity & attribution (the hard part).** Inbounds carry a `NodeID` _and_ an
 `OriginNodeGuid`. Because inbounds can be pushed across hops, the panel attributes traffic and

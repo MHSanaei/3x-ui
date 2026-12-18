@@ -1537,6 +1537,23 @@
         "save": "Uložiť dôveryhodnú autoritu",
         "saved": "Dôveryhodná autorita bola uložená. Zmenu použijete reštartom panelu."
       },
+      "routing": {
+        "title": "Zdieľané smerovanie",
+        "intro": "Tieto pravidlá bežia na každom vybranom serveri, hneď po jeho pravidle štatistík a pred jeho vlastnými pravidlami. Pravidlo nemôže použiť značku vstupu a jeho výstup musí existovať na každom serveri.",
+        "nodes": "Servery, na ktorých bežia tieto pravidlá",
+        "noRules": "Žiadne pravidlá. Vybrané servery používajú len vlastné pravidlá.",
+        "tooMany": "Najviac 200 pravidiel.",
+        "saved": "Zdieľané smerovanie uložené",
+        "unsupported": "Panel tohto servera je príliš starý. Aktualizujte ho.",
+        "forbidden": "API token servera nesmie spravovať smerovanie. Použite token Správca alebo Správca servera.",
+        "refused": "Smerovanie odmietnuté",
+        "state": {
+          "synced": "Synchronizované",
+          "pending": "Čaká sa",
+          "removing": "Odstraňuje sa",
+          "failed": "Odmietnuté"
+        }
+      },
       "tlsSkipWarning": "Vynechanie overenia odstráni ochranu pred útokom sprostredkovateľa a token API môže byť zachytený. Uprednostnite pevný odtlačok certifikátu.",
       "pinnedCert": "Pevný odtlačok certifikátu SHA-256",
       "pinnedCertHint": "SHA-256 certifikátu servera vo formáte Base64 alebo hex. Tlačidlo Získať ho načíta zo servera.",
@@ -1853,7 +1870,7 @@
         "apiTokenScopeNodeSync": "Synchronizácia servera",
         "apiTokenScopeNodeSyncDesc": "Synchronizuje konfiguráciu servera, vstupy, klientov, spotrebu a stav Xray. Neumožňuje aktualizovať softvér panelu.",
         "apiTokenScopeNodeAdmin": "Správca servera",
-        "apiTokenScopeNodeAdminDesc": "Zahŕňa synchronizáciu servera a navyše umožňuje spúšťať aktualizácie softvéru panelu.",
+        "apiTokenScopeNodeAdminDesc": "Zahŕňa synchronizáciu servera a navyše umožňuje spúšťať aktualizácie softvéru panelu. Hlavný panel ním môže tomuto panelu posielať aj pravidlá smerovania.",
         "apiTokenEmpty": "Zatiaľ nie sú vytvorené žiadne tokeny. Vytvorte token na overovanie botov alebo vzdialených panelov.",
         "apiTokenDeleteWarning": "Každý, kto používa tento token, okamžite stratí možnosť overenia.",
         "apiTokenCreatedTitle": "Token bol vytvorený",
@@ -2396,6 +2413,12 @@
       },
       "routing": {
         "dragToReorder": "Potiahnutím zmeníte poradie"
+      },
+      "masterRouting": {
+        "title": "Pravidlá z hlavného panela",
+        "desc": "Hlavný panel poslal tieto pravidlá. Bežia po pravidle štatistík a pred ostatnými pravidlami nižšie.",
+        "removeConfirm": "Odstrániť tieto pravidlá? Hlavný panel, ktorý má tento panel stále vybraný, ich o pár minút pošle znova.",
+        "removed": "Pravidlá hlavného panela odstránené"
       },
       "geoBrowser": {
         "title": "Kategórie geodát",

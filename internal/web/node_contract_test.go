@@ -477,6 +477,40 @@ func TestMasterNodeContract(t *testing.T) {
 				{"PushGlobalClientTraffics is accepted", []string{"PushGlobalClientTraffics"}, func() error {
 					return master.PushGlobalClientTraffics(ctx, "master-guid", []*xray.ClientTraffic{{Email: "c0", Up: 1, Down: 2}})
 				}, nil},
+				{"PushRoutingRules reaches the node's own checks only with node-admin authority", []string{"PushRoutingRules", "SupportsMasterRouting"}, func() error {
+					supported, err := master.SupportsMasterRouting(ctx)
+					if err != nil {
+						return err
+					}
+					if !supported {
+						return errors.New("the node does not advertise master routing")
+					}
+					_, err = master.PushRoutingRules(ctx, "master-guid", []map[string]any{{"domain": []string{"a.example"}, "outboundTag": "warp"}})
+					if err == nil {
+						return errors.New("a rule to a missing outbound was accepted")
+					}
+					var refusal *runtime.RoutingRefusedError
+					if !errors.As(err, &refusal) {
+						return fmt.Errorf("push failed before the node's own checks: %w", err)
+					}
+					if scope == model.ApiScopeNodeSync {
+						if refused := node.takeRefused(); !refusal.Forbidden || len(refused) != 1 || refused[0] != "POST /panel/api/xray/masterRouting -> 403" {
+							return fmt.Errorf("node-sync push: forbidden=%t, refused requests = %v", refusal.Forbidden, refused)
+						}
+						return nil
+					}
+					if refusal.Forbidden || refusal.Reason != `outbound "warp" does not exist on this node` {
+						return fmt.Errorf("refusal: forbidden=%t reason=%q, want the missing outbound named", refusal.Forbidden, refusal.Reason)
+					}
+					hash, err := master.PushRoutingRules(ctx, "master-guid", nil)
+					if err != nil {
+						return fmt.Errorf("clearing push: %w", err)
+					}
+					if hash != "" {
+						return fmt.Errorf("clearing push left hash %q", hash)
+					}
+					return nil
+				}, nil},
 				{"client IP sync is accepted both ways", []string{"FetchAllClientIps", "PushAllClientIps", "FetchClientIpsByGuid"}, func() error {
 					ips, err := master.FetchAllClientIps(ctx)
 					if err != nil {
@@ -794,5 +828,31 @@ func assertEveryRemoteCallCovered(t *testing.T, covered map[string]bool) {
 		if !covered[name] {
 			t.Errorf("runtime.Remote.%s has no cell in TestMasterNodeContract", name)
 		}
+	}
+}
+
+func TestRoutingPushNeedsNodeAdminAuthority(t *testing.T) {
+	node := startContractNode(t)
+	for _, tc := range []struct {
+		scope   string
+		allowed bool
+	}{
+		{model.ApiScopeAdmin, true},
+		{model.ApiScopeNodeAdmin, true},
+		{model.ApiScopeNodeSync, false},
+		{model.ApiScopeMonitor, false},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			master := node.masterWithToken(t, tc.scope)
+			_, err := master.PushRoutingRules(context.Background(), "master-guid", nil)
+			var refusal *runtime.RoutingRefusedError
+			forbidden := errors.As(err, &refusal) && refusal.Forbidden
+			if tc.allowed && err != nil {
+				t.Fatalf("push with a %s token failed: %v", tc.scope, err)
+			}
+			if !tc.allowed && !forbidden {
+				t.Fatalf("push with a %s token = %v, want it forbidden", tc.scope, err)
+			}
+		})
 	}
 }

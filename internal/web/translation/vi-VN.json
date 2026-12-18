@@ -1407,6 +1407,23 @@
         "save": "Lưu CA tin cậy",
         "saved": "Đã lưu CA tin cậy — khởi động lại bảng điều khiển để áp dụng"
       },
+      "routing": {
+        "title": "Định tuyến dùng chung",
+        "intro": "Các quy tắc này chạy trên mọi nút được chọn, ngay sau quy tắc thống kê và trước các quy tắc riêng của nút. Quy tắc không được dùng tag inbound, và outbound của nó phải có trên từng nút.",
+        "nodes": "Các nút chạy những quy tắc này",
+        "noRules": "Chưa có quy tắc. Các nút được chọn chỉ chạy quy tắc riêng của chúng.",
+        "tooMany": "Tối đa 200 quy tắc.",
+        "saved": "Đã lưu định tuyến dùng chung",
+        "unsupported": "Panel của nút này quá cũ. Hãy cập nhật.",
+        "forbidden": "Token API của nút không được quản lý định tuyến. Hãy dùng token Quản trị viên hoặc Quản trị node.",
+        "refused": "Định tuyến bị từ chối",
+        "state": {
+          "synced": "Đã đồng bộ",
+          "pending": "Đang chờ",
+          "removing": "Đang gỡ",
+          "failed": "Bị từ chối"
+        }
+      },
       "tlsSkipWarning": "Bỏ qua xác minh sẽ loại bỏ bảo vệ trước tấn công xen giữa — token API có thể bị chặn bắt. Nên ghim chứng chỉ thay vì vậy.",
       "pinnedCert": "SHA-256 của chứng chỉ đã ghim",
       "pinnedCertHint": "SHA-256 của chứng chỉ node ở dạng base64 hoặc hex. Dùng Lấy để đọc trực tiếp từ node.",
@@ -1719,7 +1736,7 @@
         "apiTokenScopeNodeSync": "Đồng bộ node",
         "apiTokenScopeNodeSyncDesc": "Đồng bộ cấu hình node, inbound, client, lưu lượng và trạng thái Xray. Không thể cập nhật phần mềm panel.",
         "apiTokenScopeNodeAdmin": "Quản trị node",
-        "apiTokenScopeNodeAdminDesc": "Bao gồm quyền đồng bộ node và cũng có thể khởi chạy cập nhật phần mềm panel.",
+        "apiTokenScopeNodeAdminDesc": "Bao gồm quyền đồng bộ node và cũng có thể khởi chạy cập nhật phần mềm panel. Với token này, panel chính cũng có thể gửi quy tắc định tuyến đến panel này.",
         "apiTokenEmpty": "Chưa có token nào — tạo một token để xác thực bot hoặc panel từ xa.",
         "apiTokenDeleteWarning": "Mọi client đang dùng token này sẽ ngừng xác thực ngay lập tức.",
         "apiTokenCreatedTitle": "Đã tạo token",
@@ -2266,6 +2283,12 @@
       },
       "routing": {
         "dragToReorder": "Kéo để sắp xếp lại"
+      },
+      "masterRouting": {
+        "title": "Quy tắc từ panel chính",
+        "desc": "Một panel chính đã gửi các quy tắc này. Chúng chạy sau quy tắc thống kê và trước các quy tắc khác bên dưới.",
+        "removeConfirm": "Gỡ các quy tắc này? Panel chính vẫn chọn panel này sẽ gửi lại sau vài phút.",
+        "removed": "Đã gỡ quy tắc của panel chính"
       },
       "geoBrowser": {
         "title": "Danh mục geo",

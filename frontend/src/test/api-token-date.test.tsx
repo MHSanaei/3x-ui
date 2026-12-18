@@ -68,7 +68,7 @@ describe('API token creation date', () => {
     fireEvent.click(option);
     expect(
       screen.getByText(
-        'Includes node synchronization permissions and can also start panel software updates.',
+        'Includes node synchronization permissions and can also start panel software updates. A master panel can also send routing rules to this panel with it.',
       ),
     ).toBeTruthy();
 

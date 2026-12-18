@@ -1407,6 +1407,23 @@
         "save": "儲存受信任的 CA",
         "saved": "受信任的 CA 已儲存 — 重新啟動面板後生效"
       },
+      "routing": {
+        "title": "共用路由",
+        "intro": "這些規則會在每個選取的節點上執行，緊接在其統計規則之後、節點自身規則之前。規則不能使用入站標籤，其出站必須存在於每個節點。",
+        "nodes": "執行這些規則的節點",
+        "noRules": "沒有規則。選取的節點只執行自己的規則。",
+        "tooMany": "最多 200 條規則。",
+        "saved": "共用路由已儲存",
+        "unsupported": "此節點的面板版本過舊，請更新。",
+        "forbidden": "該節點的 API 權杖無權管理路由。請使用管理員或節點管理員權杖。",
+        "refused": "路由被拒絕",
+        "state": {
+          "synced": "已同步",
+          "pending": "等待中",
+          "removing": "移除中",
+          "failed": "被拒絕"
+        }
+      },
       "tlsSkipWarning": "略過驗證會失去對中間人攻擊的防護，API 權杖可能被攔截。建議改用釘選憑證。",
       "pinnedCert": "釘選憑證的 SHA-256",
       "pinnedCertHint": "節點憑證的 SHA-256（base64 或 hex）。點選「取得」可立即從節點讀取。",
@@ -1719,7 +1736,7 @@
         "apiTokenScopeNodeSync": "節點同步",
         "apiTokenScopeNodeSyncDesc": "同步節點設定、入站、用戶端、流量和 Xray 狀態。無法更新面板軟體。",
         "apiTokenScopeNodeAdmin": "節點管理員",
-        "apiTokenScopeNodeAdminDesc": "包含節點同步權限，也可以啟動面板軟體更新。",
+        "apiTokenScopeNodeAdminDesc": "包含節點同步權限，也可以啟動面板軟體更新。主面板也可以用它向此面板傳送路由規則。",
         "apiTokenEmpty": "尚無令牌 — 建立一個以認證機器人或遠端面板。",
         "apiTokenDeleteWarning": "使用此令牌的任何呼叫方將立即無法認證。",
         "apiTokenCreatedTitle": "權杖已建立",
@@ -2266,6 +2283,12 @@
       },
       "routing": {
         "dragToReorder": "拖曳以重新排序"
+      },
+      "masterRouting": {
+        "title": "來自主面板的規則",
+        "desc": "主面板傳送了這些規則。它們會在統計規則之後、下方其他規則之前執行。",
+        "removeConfirm": "移除這些規則？仍選取此面板的主面板會在幾分鐘內再次傳送。",
+        "removed": "主面板規則已移除"
       },
       "geoBrowser": {
         "title": "geo 分類",

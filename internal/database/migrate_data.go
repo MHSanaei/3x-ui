@@ -75,6 +75,7 @@ func migrationModels() []any {
 		&model.InboundMoveParticipant{},
 		&model.InboundMoveParticipantAction{},
 		&model.InboundMovePeer{},
+		&model.MasterRouting{},
 	}
 }
 

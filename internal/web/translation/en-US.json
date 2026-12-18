@@ -1537,6 +1537,23 @@
         "save": "Save trust CA",
         "saved": "Trust CA saved — restart the panel to apply"
       },
+      "routing": {
+        "title": "Shared routing",
+        "intro": "These rules run on every selected node, right after its stats rule and before its own rules. A rule cannot match an inbound tag, and its outbound must exist on each node.",
+        "nodes": "Nodes that run these rules",
+        "noRules": "No rules. Selected nodes run only their own rules.",
+        "tooMany": "At most 200 rules.",
+        "saved": "Shared routing saved",
+        "unsupported": "This node's panel is too old. Update it.",
+        "forbidden": "The node's API token may not manage routing. Use an Administrator or Node administrator token.",
+        "refused": "Routing refused",
+        "state": {
+          "synced": "In sync",
+          "pending": "Pending",
+          "removing": "Removing",
+          "failed": "Refused"
+        }
+      },
       "tlsSkipWarning": "Skipping verification removes protection against man-in-the-middle attacks — the API token could be intercepted. Prefer pinning the certificate.",
       "pinnedCert": "Pinned certificate SHA-256",
       "pinnedCertHint": "Base64 or hex SHA-256 of the node's certificate. Use Fetch to read it from the node now.",
@@ -1853,7 +1870,7 @@
         "apiTokenScopeNodeSync": "Node synchronization",
         "apiTokenScopeNodeSyncDesc": "Synchronizes node configuration, inbounds, clients, traffic, and Xray state. Cannot update panel software.",
         "apiTokenScopeNodeAdmin": "Node administrator",
-        "apiTokenScopeNodeAdminDesc": "Includes node synchronization permissions and can also start panel software updates.",
+        "apiTokenScopeNodeAdminDesc": "Includes node synchronization permissions and can also start panel software updates. A master panel can also send routing rules to this panel with it.",
         "apiTokenEmpty": "No tokens yet — create one to authenticate bots or remote panels.",
         "apiTokenDeleteWarning": "Any caller using this token will stop authenticating immediately.",
         "apiTokenCreatedTitle": "Token created",
@@ -2396,6 +2413,12 @@
       },
       "routing": {
         "dragToReorder": "Drag to reorder"
+      },
+      "masterRouting": {
+        "title": "Rules from a master panel",
+        "desc": "A master panel sent these rules. They run after the stats rule and before the other rules below.",
+        "removeConfirm": "Remove these rules? A master that still selects this panel sends them again within a few minutes.",
+        "removed": "Master rules removed"
       },
       "geoBrowser": {
         "title": "Geo categories",

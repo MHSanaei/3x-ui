@@ -2776,6 +2776,35 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Read the shared routing rules this panel keeps on its selected nodes. rules is the list as edited, including disabled rules and comments. hash names the enabled rules: a node is in sync when its routingHash equals it and its routingError is empty.',
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.',
+        body: '{\n  "rules": [\n    {\n      "type": "field",\n      "comment": "Block ads",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ],\n  "nodeIds": [1, 2]\n}',
+        params: [
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules. At most 200 rules and 256 KiB. A rule with "enabled": false is kept here but not sent.',
+          },
+          {
+            name: 'nodeIds',
+            in: 'body (json)',
+            type: 'integer[]',
+            desc: 'IDs of the nodes that must hold the rules. Nodes left out lose them.',
+          },
+        ],
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/nodes/history/:id/:metric/:bucket',
         summary:
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
@@ -3116,7 +3145,7 @@ export const sections: readonly Section[] = [
     id: 'api-tokens',
     title: 'API Tokens',
     description:
-      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
+      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update and shared routing rules from a master to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
     endpoints: [
       {
         method: 'GET',
@@ -3142,7 +3171,7 @@ export const sections: readonly Section[] = [
             name: 'scope',
             in: 'body',
             type: 'string',
-            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update.',
+            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update and accept routing rules from a master.',
             enum: ['admin', 'monitor', 'node-sync', 'node-admin'],
             optional: true,
           },
@@ -3566,6 +3595,50 @@ export const sections: readonly Section[] = [
           },
         ],
         body: 'tag=b1&target=proxy',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'List the routing rules that master panels sent to this panel, one entry per master. They run right after the stats rule and before the rules of the Xray template.',
+        responseSchema: 'MasterRouting',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.',
+        body: '{\n  "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",\n  "rules": [\n    {\n      "type": "field",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ]\n}',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'panelGuid of the master that owns these rules.',
+          },
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules without inboundTag. At most 200 rules and 256 KiB.',
+          },
+        ],
+        responseSchema: 'MasterRoutingAck',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting/remove',
+        summary:
+          'Remove the routing rules one master sent to this panel. A master that still selects this panel sends them again within a few minutes.',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'panelGuid of the master whose rules are removed.',
+          },
+        ],
       },
       {
         method: 'POST',
