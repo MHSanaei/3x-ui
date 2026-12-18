@@ -96,6 +96,10 @@ type fakeUpstream struct {
 	repo    string
 	assets  map[string]string
 	corrupt map[string]bool
+	// emptyRelease is a release published without its assets; branch is the upstream's
+	// release branch, which keeps the files of the last release that did upload.
+	emptyRelease bool
+	branch       map[string]string
 }
 
 // geofileServer mounts every upstream on one test server, mimicking GitHub's
@@ -114,6 +118,10 @@ func geofileServer(t *testing.T, ups []fakeUpstream) (*httptest.Server, *sync.Ma
 				http.Redirect(w, r, tagged, http.StatusFound)
 			})
 			mux.HandleFunc(tagged, func(w http.ResponseWriter, r *http.Request) {
+				if up.emptyRelease {
+					http.NotFound(w, r)
+					return
+				}
 				hits.Store("body:"+up.repo+"/"+asset, true)
 				_, _ = w.Write([]byte(body))
 			})
@@ -125,6 +133,17 @@ func geofileServer(t *testing.T, ups []fakeUpstream) (*httptest.Server, *sync.Ma
 			sum := sha256.Sum256([]byte(payload))
 			line := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset)
 			mux.HandleFunc(tagged+".sha256sum", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(line))
+			})
+		}
+		for asset, body := range up.branch {
+			onBranch := "/" + up.repo + "/release/" + asset
+			mux.HandleFunc(onBranch, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			})
+			sum := sha256.Sum256([]byte(body))
+			line := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset)
+			mux.HandleFunc(onBranch+".sha256sum", func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte(line))
 			})
 		}
@@ -373,6 +392,71 @@ func TestUpdateGeofileSkipsRestartWhenNotModified(t *testing.T) {
 	}
 	if string(got) != "already current" {
 		t.Fatalf("existing content = %q, want it left alone", got)
+	}
+}
+
+// An upstream build that dies between creating its release and uploading to it leaves
+// `latest` pointing at a release with no files, for hours (runetfreedom, 2026-12-18).
+func TestUpdateGeofileFallsBackToTheReleaseBranch(t *testing.T) {
+	srv, _ := geofileServer(t, []fakeUpstream{{
+		repo:         "a",
+		assets:       map[string]string{"geoip.dat": "never uploaded"},
+		emptyRelease: true,
+		branch:       map[string]string{"geoip.dat": "last uploaded geoip"},
+	}})
+	binFolder := geofileTestEnv(t, map[string]geofileEntry{
+		"geoip.dat": {srv.URL + "/a", "geoip.dat", "geoip.dat"},
+	})
+
+	var restarted bool
+	restartStub(t, &restarted)
+
+	if err := (&ServerService{}).UpdateGeofile(""); err != nil {
+		t.Fatalf("UpdateGeofile: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(binFolder, "geoip.dat"))
+	if err != nil {
+		t.Fatalf("read installed geofile: %v", err)
+	}
+	if string(got) != "last uploaded geoip" {
+		t.Fatalf("installed content = %q, want the release branch copy %q", got, "last uploaded geoip")
+	}
+	if !restarted {
+		t.Fatal("a file was installed, so xray should have been restarted")
+	}
+}
+
+func TestUpdateGeofileNamesBothSourcesWhenTheBranchFailsToo(t *testing.T) {
+	srv, _ := geofileServer(t, []fakeUpstream{{
+		repo:         "a",
+		assets:       map[string]string{"geoip.dat": "never uploaded"},
+		emptyRelease: true,
+	}})
+	binFolder := geofileTestEnv(t, map[string]geofileEntry{
+		"geoip.dat": {srv.URL + "/a", "geoip.dat", "geoip.dat"},
+	})
+
+	var restarted bool
+	restartStub(t, &restarted)
+
+	err := (&ServerService{}).UpdateGeofile("")
+	if err == nil {
+		t.Fatal("expected an error when neither the release nor the branch has the file")
+	}
+	for _, want := range []string{
+		"/a/releases/download/v1/geoip.dat: received status code 404",
+		"/a/release/geoip.dat: received status code 404",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(binFolder, "geoip.dat")); !os.IsNotExist(statErr) {
+		t.Fatalf("nothing could be downloaded, so nothing may be installed (stat: %v)", statErr)
+	}
+	if restarted {
+		t.Fatal("nothing was installed, so xray must not be restarted")
 	}
 }
 
