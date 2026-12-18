@@ -1,5 +1,10 @@
 import { RandomUtil, Wireguard } from '@/utils';
-import { type AwgObfuscation, generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
+import {
+  type AwgObfuscation,
+  awgClientVersion,
+  generateAwgObfuscation,
+  handshakesOffTransportGrid,
+} from '@/lib/xray/amneziawg-obfuscation';
 import { createDefaultProxyAccount } from '@/lib/xray/inbound-defaults';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { Protocols } from '@/schemas/primitives';
@@ -26,7 +31,19 @@ const AWG_HEADERS = ['h1', 'h2', 'h3', 'h4'] as const;
 // Only obfuscation the source turns on is renewed: a vanilla or older-client profile must stay
 // one (#6557). I1-I5, padding, timing and the switches are the operator's profile and are kept.
 function freshAmneziawgServer(server: JsonRecord): JsonRecord {
-  const generated = generateAwgObfuscation();
+  const version = awgClientVersion(server);
+  let fresh = renewAmneziawgObfuscation(server, generateAwgObfuscation(version));
+  // A 2.0 draw clears the transport grid of its own S4, but a source with S4 off keeps its S4.
+  // Kept S1/S2 can make the grid unreachable, so the redraws are capped.
+  const renewed = (['s1', 's2', 's3'] as const).filter((s) => isOn(server[s]));
+  for (let draws = 1; version === '2.0' && draws < 64; draws++) {
+    if (handshakesOffTransportGrid(fresh, renewed)) break;
+    fresh = renewAmneziawgObfuscation(server, generateAwgObfuscation(version));
+  }
+  return fresh;
+}
+
+function renewAmneziawgObfuscation(server: JsonRecord, generated: AwgObfuscation): JsonRecord {
   const fresh: JsonRecord = { ...server, ...Wireguard.generateKeypair() };
   const renew = (...fields: (keyof AwgObfuscation)[]) => {
     for (const field of fields) fresh[field] = generated[field];
@@ -43,7 +60,7 @@ function freshAmneziawgServer(server: JsonRecord): JsonRecord {
   if (isOn(server.s3)) renew('s3');
   if (isOn(server.s4)) renew('s4');
   if (server.headerProtectionKey) renew('headerProtectionKey');
-  // A range becomes a single value, which every client that parses a range also accepts.
+  // Custom headers take the draw's form: ranges from the 2.0 generator, single values otherwise.
   AWG_HEADERS.forEach((h, i) => {
     if (isCustomHeader(server[h], i + 1)) renew(h);
   });
