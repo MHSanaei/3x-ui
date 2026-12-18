@@ -1744,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "Các tham số đã được thay đổi.",
+        "geofileDownloading": "Các tham số đã được thay đổi. Xray sẽ áp dụng sau khi tải xong cơ sở dữ liệu geo mà chúng sử dụng.",
         "getSettings": "Lỗi xảy ra khi truy xuất tham số.",
         "modifyUserError": "Đã xảy ra lỗi khi thay đổi thông tin đăng nhập quản trị viên.",
         "modifyUser": "Bạn đã thay đổi thông tin đăng nhập quản trị viên thành công.",

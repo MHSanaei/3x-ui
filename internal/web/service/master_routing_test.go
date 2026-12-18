@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -179,6 +180,58 @@ func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
 	rows, err := svc.List()
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("refused rules were stored: rows=%v err=%v", rows, err)
+	}
+}
+
+// A node gets a database its master's rules name the way it gets one its own config names;
+// the stand-in core refuses rules whose database is not on disk, as the real one does.
+func TestMasterRoutingDownloadsAGeofileTheRulesNameBeforeAskingTheCore(t *testing.T) {
+	const rules = `[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`
+	for _, tc := range []struct {
+		name     string
+		upstream fakeUpstream
+		wantErr  string
+		wantRows int
+	}{
+		{
+			name:     "the upstream serves it",
+			upstream: fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}},
+			wantRows: 1,
+		},
+		{
+			name:     "the upstream has nothing to serve",
+			upstream: fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true},
+			wantErr:  "geo database geoip_IR.dat could not be downloaded: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initRoutingDB(t)
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			unsetXrayAssetLocation(t)
+			serveGeoipIR(t, tc.upstream)
+			var onDisk []string
+			previous := testRoutingRulesWithCore
+			testRoutingRulesWithCore = func([]map[string]any, []string) error {
+				raw, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat"))
+				onDisk = append(onDisk, string(raw))
+				return err
+			}
+			t.Cleanup(func() { testRoutingRulesWithCore = previous })
+			svc := &MasterRoutingService{}
+
+			_, err := svc.Accept(masterA, []byte(rules))
+			if tc.wantErr == "" {
+				if err != nil || !slices.Equal(onDisk, []string{"iran ranges"}) {
+					t.Fatalf("Accept = %v with the core seeing %q, want the downloaded database", err, onDisk)
+				}
+			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) || len(onDisk) != 0 {
+				t.Fatalf("Accept = %v with the core asked %d times, want an error starting %q and no core test", err, len(onDisk), tc.wantErr)
+			}
+			if rows, listErr := svc.List(); listErr != nil || len(rows) != tc.wantRows {
+				t.Fatalf("stored rows = %v (%v), want %d", rows, listErr, tc.wantRows)
+			}
+		})
 	}
 }
 
