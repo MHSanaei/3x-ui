@@ -109,32 +109,34 @@ func installSnapshotRevisionTrigger(tx *gorm.DB, entry snapshotRevisionEntry) er
 	return nil
 }
 
-// WithInboundSnapshotRevisionTriggerSuspended temporarily drops the column-scoped
-// PostgreSQL inbounds trigger so caller-managed type DDL on inbounds can run cleanly.
-func WithInboundSnapshotRevisionTriggerSuspended(tx *gorm.DB, fn func() error) error {
-	if tx.Name() != DialectPostgres {
-		return fn()
+// WithInboundSnapshotRevisionTriggerSuspended suspends the PostgreSQL inbounds
+// trigger inside a transaction for DDL-only callbacks (never data writes).
+func WithInboundSnapshotRevisionTriggerSuspended(db *gorm.DB, fn func(*gorm.DB) error) error {
+	if db.Name() != DialectPostgres {
+		return fn(db)
 	}
-	var installed bool
-	if err := tx.Raw(`
-		SELECT EXISTS (
-			SELECT 1 FROM pg_trigger
-			WHERE tgname = 'snapshot_revision_inbounds'
-			  AND tgrelid = pg_catalog.to_regclass('inbounds')
-			  AND NOT tgisinternal
-		)`).Scan(&installed).Error; err != nil {
-		return err
-	}
-	if !installed {
-		return fn()
-	}
-	if err := tx.Exec(`DROP TRIGGER IF EXISTS snapshot_revision_inbounds ON inbounds`).Error; err != nil {
-		return err
-	}
-	if err := fn(); err != nil {
-		return err
-	}
-	return installSnapshotRevisionTrigger(tx, inboundSnapshotRevisionEntry())
+	return db.Transaction(func(tx *gorm.DB) error {
+		var installed bool
+		if err := tx.Raw(`
+			SELECT EXISTS (
+				SELECT 1 FROM pg_trigger
+				WHERE tgname = 'snapshot_revision_inbounds'
+				  AND tgrelid = pg_catalog.to_regclass('inbounds')
+				  AND NOT tgisinternal
+			)`).Scan(&installed).Error; err != nil {
+			return err
+		}
+		if !installed {
+			return fn(tx)
+		}
+		if err := tx.Exec(`DROP TRIGGER IF EXISTS snapshot_revision_inbounds ON inbounds`).Error; err != nil {
+			return err
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return installSnapshotRevisionTrigger(tx, inboundSnapshotRevisionEntry())
+	})
 }
 
 // Database triggers cover direct SQL and background lifecycle edits, not just service writes.

@@ -401,10 +401,10 @@ jobs:
       - name: PostgreSQL inbound migration contention
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders|TestMigrateDBRepairsLegacyInboundEnableWithScopedTrigger)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
-          if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
             exit 1
           fi
 
@@ -430,12 +430,14 @@ jobs:
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 17 ]; then
-            echo "expected 17 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 21 ]; then
+            echo "expected 21 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
+          grep -q -- '^    --- PASS: TestClientInboundReverseIndexMigration/postgres ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^    --- PASS: TestSnapshotRevisionInboundsTriggerScopedColumns/postgres ' /tmp/postgres-node-snapshot.log
 
       - name: PostgreSQL serving snapshot and independent presence regressions
         run: |
@@ -685,12 +687,12 @@ jobs:
       - name: PostgreSQL migration tests
         run: |
           set -o pipefail
-          go test ./internal/database -run '^(TestMigrateData_CompositeKeyTableLargerThanBatch|TestMigrateData_PreservesFalseDefaultedColumns|TestMigrateData_FailedCopyLeavesDestinationUntouched|TestClientHwidSchemaPostgres)$' -count=1 -v | tee /tmp/postgres-migration.log
+          go test ./internal/database -run '^(TestMigrateData_CompositeKeyTableLargerThanBatch|TestMigrateData_PreservesFalseDefaultedColumns|TestMigrateData_FailedCopyLeavesDestinationUntouched|TestClientHwidSchemaPostgres|TestCopyMigrationDataHandlesScopedInboundTrigger)$' -count=1 -v | tee /tmp/postgres-migration.log
           # Count passes rather than assert no SKIP: a renamed or deleted test
           # prints "no tests to run" and exits 0, leaving the step green for nothing.
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-migration.log || true)
-          if [ "$passed" -lt 4 ]; then
-            echo "expected at least 4 passing PostgreSQL migration tests, got $passed" >&2
+          if [ "$passed" -lt 5 ]; then
+            echo "expected at least 5 passing PostgreSQL migration tests, got $passed" >&2
             exit 1
           fi
       - name: PostgreSQL inbound move migration round trip

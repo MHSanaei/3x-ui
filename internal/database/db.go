@@ -506,10 +506,42 @@ func migrateClientEmailLowerIndex() error {
 
 // PostgreSQL only: SQLite picks this covering index over clients.sub_id in subscription lookups.
 func migrateClientInboundReverseIndex(conn *gorm.DB) error {
-	if conn.Name() != DialectPostgres || conn.Migrator().HasIndex(&model.ClientInbound{}, "idx_client_inbounds_inbound_client") {
+	const indexName = "idx_client_inbounds_inbound_client"
+	if conn.Name() == DialectSQLite {
+		return dropLegacySQLiteClientInboundReverseIndex(conn, indexName)
+	}
+	if conn.Name() != DialectPostgres || conn.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
 		return nil
 	}
-	return conn.Exec("CREATE INDEX IF NOT EXISTS idx_client_inbounds_inbound_client ON client_inbounds (inbound_id, client_id)").Error
+	return conn.Exec("CREATE INDEX IF NOT EXISTS " + indexName + " ON client_inbounds (inbound_id, client_id)").Error
+}
+
+func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) error {
+	var indexes []sqliteIndexListRow
+	if err := conn.Raw(`PRAGMA index_list('client_inbounds')`).Scan(&indexes).Error; err != nil {
+		return err
+	}
+	found := false
+	for _, idx := range indexes {
+		if idx.Name == indexName && idx.Unique == 0 && idx.Origin == "c" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	var cols []struct {
+		Seqno int    `gorm:"column:seqno"`
+		Name  string `gorm:"column:name"`
+	}
+	if err := conn.Raw(`PRAGMA index_info("` + indexName + `")`).Scan(&cols).Error; err != nil {
+		return err
+	}
+	if len(cols) != 2 || cols[0].Name != "inbound_id" || cols[1].Name != "client_id" {
+		return nil
+	}
+	return conn.Exec(`DROP INDEX IF EXISTS ` + indexName).Error
 }
 
 func migrateHostVerifyPeerCertByNameColumn() error {

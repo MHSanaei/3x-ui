@@ -108,14 +108,14 @@ func preparePostgresInboundMigration(tx *gorm.DB, repairSchema bool) error {
 			return err
 		}
 	}
-	apply := func() error {
+	apply := func(execTx *gorm.DB) error {
 		for _, change := range changes {
 			table, col := change.TableName, change.ColumnName
 			stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, col)
 			if col != "all_time" {
 				stmt = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END)", table, col, col)
 			}
-			if err := tx.Exec(stmt).Error; err != nil {
+			if err := execTx.Exec(stmt).Error; err != nil {
 				return fmt.Errorf("normalize legacy column %s.%s: %w", table, col, err)
 			}
 		}
@@ -124,7 +124,7 @@ func preparePostgresInboundMigration(tx *gorm.DB, repairSchema bool) error {
 	if slices.Contains(tables, "inbounds") {
 		return database.WithInboundSnapshotRevisionTriggerSuspended(tx, apply)
 	}
-	return apply()
+	return apply(tx)
 }
 
 func (s *InboundService) MigrationRequirements() error {

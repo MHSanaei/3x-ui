@@ -377,10 +377,8 @@ func TestMigrateDBRepairsLegacyInboundEnableWithScopedTrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate a legacy PostgreSQL schema carrying integer inbounds.enable while the trigger is installed.
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		return database.WithInboundSnapshotRevisionTriggerSuspended(tx, func() error {
-			return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN enable TYPE integer USING (CASE WHEN enable THEN 1 ELSE 0 END)`).Error
-		})
+	if err := database.WithInboundSnapshotRevisionTriggerSuspended(db, func(tx *gorm.DB) error {
+		return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN enable TYPE integer USING (CASE WHEN enable THEN 1 ELSE 0 END)`).Error
 	}); err != nil {
 		t.Fatalf("seed legacy integer enable column: %v", err)
 	}

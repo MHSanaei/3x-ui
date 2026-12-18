@@ -882,10 +882,8 @@ func TestCopyMigrationDataHandlesScopedInboundTrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Narrow inbounds.remark while the scoped trigger is installed so AutoMigrate must ALTER it.
-	if err := dst.Transaction(func(tx *gorm.DB) error {
-		return WithInboundSnapshotRevisionTriggerSuspended(tx, func() error {
-			return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(64)`).Error
-		})
+	if err := WithInboundSnapshotRevisionTriggerSuspended(dst, func(tx *gorm.DB) error {
+		return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(64)`).Error
 	}); err != nil {
 		t.Fatalf("seed legacy remark type: %v", err)
 	}

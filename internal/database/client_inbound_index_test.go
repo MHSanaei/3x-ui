@@ -25,6 +25,35 @@ func TestClientInboundReverseIndexMigration(t *testing.T) {
 				if conn.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
 					t.Fatalf("SQLite unexpectedly created %s", indexName)
 				}
+				// Seed the old non-unique index plus an unrelated user index and verify targeted cleanup.
+				if err := conn.Exec("CREATE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id)").Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.Exec("CREATE INDEX idx_client_inbounds_user_custom ON client_inbounds (created_at)").Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := migrateClientInboundReverseIndex(conn); err != nil {
+					t.Fatal(err)
+				}
+				if conn.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
+					t.Fatalf("SQLite did not drop leftover %s", indexName)
+				}
+				if !conn.Migrator().HasIndex(&model.ClientInbound{}, "idx_client_inbounds_user_custom") {
+					t.Fatal("SQLite cleanup dropped unrelated user index")
+				}
+				// Keep a differently shaped or unique index untouched.
+				if err := conn.Exec("CREATE UNIQUE INDEX " + indexName + " ON client_inbounds (inbound_id, client_id)").Error; err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					reopened := reopen()
+					if err := migrateClientInboundReverseIndex(reopened); err != nil {
+						t.Fatal(err)
+					}
+					if !reopened.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
+						t.Fatalf("SQLite cleanup dropped unique %s", indexName)
+					}
+				}
 				return
 			}
 			assertIndex := func(c *gorm.DB) {

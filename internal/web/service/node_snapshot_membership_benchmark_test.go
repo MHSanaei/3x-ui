@@ -72,6 +72,24 @@ func BenchmarkMasterSnapshotMembershipReads(b *testing.B) {
 		b.ReportMetric(float64(len(versions)+8), "rows/op")
 		b.ReportMetric(float64(len(clientJSON)+8*35), "membership-json-B/op")
 	})
+	b.Run("disjoint-outside-fleet", func(b *testing.B) {
+		targetCount := seedDisjointMembershipBenchmark(b, db)
+		for b.Loop() {
+			if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+				got, err := masterSnapshotClientVersions(tx, 1)
+				if err != nil {
+					return err
+				}
+				if len(got) != targetCount {
+					return fmt.Errorf("disjoint client count = %d, want %d", len(got), targetCount)
+				}
+				return nil
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(targetCount), "rows/op")
+	})
 }
 
 func seedMembershipBenchmark(t testing.TB, db *gorm.DB) []model.ClientInbound {
@@ -113,4 +131,45 @@ func seedMembershipBenchmark(t testing.TB, db *gorm.DB) []model.ClientInbound {
 	}
 
 	return target
+}
+
+func seedDisjointMembershipBenchmark(t testing.TB, db *gorm.DB) int {
+	t.Helper()
+	resetScaleTables(t, db, "inbounds", "clients", "client_inbounds")
+	const targetClients, outsideClients = 10000, 10000
+	const targetInbounds, outsideInbounds = 10, 1500
+	clients := make([]model.ClientRecord, targetClients+outsideClients)
+	for i := range clients {
+		clients[i] = model.ClientRecord{Email: fmt.Sprintf("disjoint-%d@example.test", i), SubID: fmt.Sprintf("d-%d", i)}
+	}
+	if err := db.CreateInBatches(&clients, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbounds := make([]model.Inbound, 0, targetInbounds+outsideInbounds)
+	nodeOne := 1
+	for i := range targetInbounds {
+		inbounds = append(inbounds, model.Inbound{Tag: fmt.Sprintf("disjoint-n1-%d", i), NodeID: &nodeOne})
+	}
+	for i := range outsideInbounds {
+		var owner *int
+		if i >= 300 {
+			n := 2 + (i % 50)
+			owner = &n
+		}
+		inbounds = append(inbounds, model.Inbound{Tag: fmt.Sprintf("disjoint-out-%d", i), NodeID: owner})
+	}
+	if err := db.CreateInBatches(&inbounds, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	links := make([]model.ClientInbound, 0, targetClients+outsideClients)
+	for i := range targetClients {
+		links = append(links, model.ClientInbound{ClientId: clients[i].Id, InboundId: inbounds[i%targetInbounds].Id, CreatedAt: 1})
+	}
+	for i := range outsideClients {
+		links = append(links, model.ClientInbound{ClientId: clients[targetClients+i].Id, InboundId: inbounds[targetInbounds+(i%outsideInbounds)].Id, CreatedAt: 1})
+	}
+	if err := db.CreateInBatches(&links, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	return targetClients
 }
