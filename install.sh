@@ -1698,7 +1698,7 @@ _install_xui_service_unit() {
 # fails with "Failed to fetch x-ui version"), and falls back to the API.
 # Stable installation is pinned to the verified v3.12.0 release.
 resolve_latest_tag() {
-    printf '%s\\n' 'v3.12.0'
+    printf '%s\n' 'v3.12.0'
 }
 
 # Releases publish <asset>.sha256 next to each archive. A mismatch or a failed
