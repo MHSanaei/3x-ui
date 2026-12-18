@@ -90,9 +90,8 @@ func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVers
 		WHERE other.client_id = c.id AND (host.node_id IS NULL OR host.node_id <> ?)
 	)`
 	if db.Name() == database.DialectPostgres {
-		// Build the outside-inbound ID set once so PostgreSQL probes the
-		// (client_id, inbound_id) PK per attached client instead of running a
-		// second full Seq Scan on client_inbounds via a hashed SubPlan.
+		// Materialize outside inbound IDs once so PostgreSQL probes the
+		// (client_id, inbound_id) PK per attached client instead of scanning client_inbounds.
 		elsewhereExpr = `(SELECT 1 FROM client_inbounds other
 		WHERE other.client_id = c.id
 		  AND other.inbound_id = ANY(ARRAY(

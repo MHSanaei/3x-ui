@@ -870,3 +870,66 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 	checkCopied(dst)
 	generate(dst, 9, "27e9a06e-4d32-45c7-9766-24519727e0e0")
 }
+
+func TestCopyMigrationDataHandlesScopedInboundTrigger(t *testing.T) {
+	dst, _ := snapshotRevisionDDLDB(t, DialectPostgres)
+	for _, m := range migrationModels() {
+		if err := dst.AutoMigrate(m); err != nil {
+			t.Fatalf("seed destination %T: %v", m, err)
+		}
+	}
+	if err := migrateSnapshotRevisions(dst); err != nil {
+		t.Fatal(err)
+	}
+	// Narrow inbounds.remark while the scoped trigger is installed so AutoMigrate must ALTER it.
+	if err := dst.Transaction(func(tx *gorm.DB) error {
+		return WithInboundSnapshotRevisionTriggerSuspended(tx, func() error {
+			return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(64)`).Error
+		})
+	}); err != nil {
+		t.Fatalf("seed legacy remark type: %v", err)
+	}
+
+	srcPath := t.TempDir() + "/src.db"
+	src := openCopyTestDB(t, srcPath)
+	for _, m := range migrationModels() {
+		if err := src.AutoMigrate(m); err != nil {
+			t.Fatalf("automigrate source %T: %v", m, err)
+		}
+	}
+	if err := src.Create(&model.User{Username: "admin", Password: "pw"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Create(&model.Inbound{UserId: 1, Tag: "copied-ib", Remark: "from-sqlite", Enable: true, Port: 32001, Protocol: model.VLESS}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyMigrationData(src, dst); err != nil {
+		t.Fatalf("copyMigrationData failed with scoped inbounds trigger: %v", err)
+	}
+
+	var dataType string
+	if err := dst.Raw(`
+		SELECT format_type(a.atttypid, a.atttypmod)
+		FROM pg_catalog.pg_attribute a
+		WHERE a.attrelid = pg_catalog.to_regclass('inbounds') AND a.attname = 'remark' AND a.attnum > 0 AND NOT a.attisdropped`).Scan(&dataType).Error; err != nil {
+		t.Fatal(err)
+	}
+	if dataType != "text" {
+		t.Fatalf("inbounds.remark type = %q, want text", dataType)
+	}
+	var copied model.Inbound
+	if err := dst.Where("tag = ?", "copied-ib").First(&copied).Error; err != nil {
+		t.Fatalf("load copied inbound: %v", err)
+	}
+	if copied.Remark != "from-sqlite" || len(copied.SnapshotRevision) != 32 {
+		t.Fatalf("copied inbound = (%q, rev=%q), want (from-sqlite, 32-char rev)", copied.Remark, copied.SnapshotRevision)
+	}
+	var triggerDef string
+	if err := dst.Raw(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_inbounds' AND tgrelid = pg_catalog.to_regclass('inbounds') AND NOT tgisinternal`).Scan(&triggerDef).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(triggerDef, "UPDATE OF ") {
+		t.Fatalf("expected scoped inbounds trigger after copyMigrationData, got %q", triggerDef)
+	}
+}

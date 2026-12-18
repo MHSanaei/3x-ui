@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,17 +108,23 @@ func preparePostgresInboundMigration(tx *gorm.DB, repairSchema bool) error {
 			return err
 		}
 	}
-	for _, change := range changes {
-		table, col := change.TableName, change.ColumnName
-		stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, col)
-		if col != "all_time" {
-			stmt = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END)", table, col, col)
+	apply := func() error {
+		for _, change := range changes {
+			table, col := change.TableName, change.ColumnName
+			stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, col)
+			if col != "all_time" {
+				stmt = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END)", table, col, col)
+			}
+			if err := tx.Exec(stmt).Error; err != nil {
+				return fmt.Errorf("normalize legacy column %s.%s: %w", table, col, err)
+			}
 		}
-		if err := tx.Exec(stmt).Error; err != nil {
-			return fmt.Errorf("normalize legacy column %s.%s: %w", table, col, err)
-		}
+		return nil
 	}
-	return nil
+	if slices.Contains(tables, "inbounds") {
+		return database.WithInboundSnapshotRevisionTriggerSuspended(tx, apply)
+	}
+	return apply()
 }
 
 func (s *InboundService) MigrationRequirements() error {

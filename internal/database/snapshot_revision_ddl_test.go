@@ -71,17 +71,25 @@ func TestSnapshotRevisionPostgresTypeDDL(t *testing.T) {
 	if err := db.Exec("ALTER TABLE clients ALTER COLUMN comment TYPE VARCHAR(1024)").Error; err != nil {
 		t.Fatalf("clients revision trigger blocked direct DDL: %v", err)
 	}
-	// inbounds uses a column-scoped UPDATE OF trigger to avoid TOAST detoasting
-	// on counter-only writes, so column type changes use the managed-DDL sequence
-	// (drop triggers before DDL, recreate after) performed by initModels.
-	if err := dropSnapshotRevisionTriggers(db); err != nil {
-		t.Fatal(err)
+	// inbounds uses a column-scoped UPDATE OF trigger, so type DDL runs via
+	// WithInboundSnapshotRevisionTriggerSuspended (and rolls back atomically on error).
+	rollbackErr := errors.New("rollback inbounds ddl")
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return WithInboundSnapshotRevisionTriggerSuspended(tx, func() error {
+			if err := tx.Exec("ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(512)").Error; err != nil {
+				return err
+			}
+			return rollbackErr
+		})
+	}); !errors.Is(err, rollbackErr) {
+		t.Fatalf("expected rollback error, got %v", err)
 	}
-	if err := db.Exec("ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(1024)").Error; err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return WithInboundSnapshotRevisionTriggerSuspended(tx, func() error {
+			return tx.Exec("ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(1024)").Error
+		})
+	}); err != nil {
 		t.Fatalf("managed DDL for inbounds failed: %v", err)
-	}
-	if err := migrateSnapshotRevisions(db); err != nil {
-		t.Fatal(err)
 	}
 	ib := model.Inbound{Tag: "after-ddl"}
 	if err := db.Create(&ib).Error; err != nil {
