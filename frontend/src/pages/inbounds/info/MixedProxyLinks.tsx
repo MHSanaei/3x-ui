@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dropdown, Space, Tag, Tooltip, Typography } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { Button, Dropdown, Space, Spin, Tag, Tooltip, Typography } from 'antd';
 import { CopyOutlined, DownOutlined, EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons';
 
+import { fetchMixedProxyLinks } from '@/api/mixedLinks';
+import { keys } from '@/api/queryKeys';
 import { NativeSelect } from '@/components/form/NativeSelect';
-import type { HostRecord } from '@/schemas/api/host';
-import type { MixedAccount } from '@/schemas/protocols/inbound/mixed';
+import type { MixedProxyAccount, MixedProxyLink } from '@/generated/zod';
 
 import { copyText } from './helpers';
-import { endpointLabel, mixedEndpoints, mixedLinks } from './mixedLinks';
-import type { DBInboundLike } from './types';
 
-function Credentials({ account }: { account: MixedAccount }) {
+function Credentials({ account }: { account: MixedProxyAccount }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const label = t(
@@ -42,7 +42,7 @@ function Credentials({ account }: { account: MixedAccount }) {
   );
 }
 
-function CopyButtons({ links }: { links: ReturnType<typeof mixedLinks> }) {
+function CopyButtons({ links }: { links: MixedProxyLink }) {
   const { t } = useTranslation();
   const items = [
     { key: 'socks5h', label: 'socks5h://', onClick: () => copyText(links.socks5h, t) },
@@ -73,70 +73,61 @@ function CopyButtons({ links }: { links: ReturnType<typeof mixedLinks> }) {
   );
 }
 
-interface Props {
-  inbound: DBInboundLike;
-  settings: Record<string, unknown>;
-  hosts: HostRecord[];
-  nodeAddress: string;
-  publicHost?: string;
-}
-
-export default function MixedProxyLinks({
-  inbound,
-  settings,
-  hosts,
-  nodeAddress,
-  publicHost = '',
-}: Props) {
+export default function MixedProxyLinks({ inboundId }: { inboundId: number }) {
   const { t } = useTranslation();
-  const endpoints = useMemo(
-    () => mixedEndpoints(inbound, hosts, nodeAddress, window.location.hostname, publicHost),
-    [inbound, hosts, nodeAddress, publicHost],
-  );
-  const [selected, setSelected] = useState('');
-  const endpoint = endpoints.find((ep) => endpointLabel(ep) === selected) ?? endpoints[0];
+  const query = useQuery({
+    queryKey: keys.inbounds.mixedLinks(inboundId),
+    queryFn: () => fetchMixedProxyLinks(inboundId),
+    // Read again on every open, but not on a return to the tab: a CIDR Host draws
+    // new random addresses each time, which would swap the one being copied.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const [selected, setSelected] = useState(0);
+  const endpoints = query.data?.endpoints ?? [];
+  const index = selected < endpoints.length ? selected : 0;
+  const endpoint = endpoints[index];
+  const anonymous = endpoint?.links.find((links) => links.account === 0);
   const label = t('pages.inbounds.info.proxyEndpoint');
-  const accounts =
-    settings.auth === 'password' && Array.isArray(settings.accounts) ? settings.accounts : [];
   return (
     <>
       <div className="info-row mixed-link-row">
         <dt>{label}</dt>
         <dd>
-          {endpoints.length > 1 && endpoint ? (
+          {query.isLoading ? (
+            <Spin size="small" />
+          ) : endpoints.length > 1 ? (
             <NativeSelect
               size="small"
               aria-label={label}
-              value={endpointLabel(endpoint)}
+              value={index}
               onChange={setSelected}
-              options={endpoints.map(endpointLabel).map((value) => ({ value, label: value }))}
+              options={endpoints.map(({ address }, value) => ({ value, label: address }))}
             />
           ) : (
-            <Tag className="value-tag">{endpoint ? endpointLabel(endpoint) : t('none')}</Tag>
+            <Tag className="value-tag">{endpoint?.address ?? t('none')}</Tag>
           )}
         </dd>
       </div>
-      {accounts.map((account, index) => {
-        // Stored accounts can have empty credentials. Skip malformed rows in place
-        // so the remaining numbers still match the inbound editor.
-        if (typeof account?.user !== 'string' || typeof account?.pass !== 'string') return null;
+      {query.data?.accounts.map((account) => {
+        const links = endpoint?.links.find((candidate) => candidate.account === account.number);
         return (
-          <div key={index} className="info-row mixed-link-row">
+          <div key={account.number} className="info-row mixed-link-row">
             <dt>
-              {t('username')} #{index + 1}
+              {t('username')} #{account.number}
             </dt>
             <dd className="account-row">
               <Credentials account={account} />
-              {endpoint && <CopyButtons links={mixedLinks(endpoint, account)} />}
+              {links && <CopyButtons links={links} />}
             </dd>
           </div>
         );
       })}
-      {settings.auth === 'noauth' && endpoint && (
+      {anonymous && (
         <div className="info-row mixed-link-row">
           <dt>{t('copy')}</dt>
           <dd>
-            <CopyButtons links={mixedLinks(endpoint)} />
+            <CopyButtons links={anonymous} />
           </dd>
         </div>
       )}

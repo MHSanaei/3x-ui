@@ -1,46 +1,66 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DBInbound } from '@/models/dbinbound';
-import MixedProxyLinks from '@/pages/inbounds/info/MixedProxyLinks';
-import { ClipboardManager } from '@/utils';
+import type { MixedProxyLink, MixedProxyLinks } from '@/generated/zod';
+import MixedProxyLinksView from '@/pages/inbounds/info/MixedProxyLinks';
+import { ClipboardManager, HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
-
-const inbound = new DBInbound({
-  id: 7,
-  protocol: 'mixed',
-  port: 1080,
-  listen: '0.0.0.0',
-  shareAddrStrategy: 'custom',
-  shareAddr: 'proxy.test',
-});
-const host = {
-  groupId: 'group',
-  inboundIds: [7],
-  hosts: ['one.test', 'two.test:8080'],
-  remark: '',
-};
-const settings = { auth: 'password', accounts: [{ user: 'alice', pass: 'example@pass' }] };
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function links(account: number, credentials: string, address: string, plain = ''): MixedProxyLink {
+  const authority = (credentials ? credentials + '@' : '') + address;
+  return {
+    account,
+    socks5: 'socks5://' + authority,
+    socks5h: 'socks5h://' + authority,
+    http: 'http://' + authority,
+    telegram: 'tg:' + authority,
+    plain,
+  };
+}
+
+function serve(data: MixedProxyLinks) {
+  return vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', data));
+}
+
+function renderLinks(queryClient?: QueryClient) {
+  return renderWithProviders(
+    <dl>
+      <MixedProxyLinksView inboundId={7} />
+    </dl>,
+    { queryClient },
+  );
+}
+
+const alice = { number: 1, user: 'alice', pass: 'example@pass' };
+
 describe('Mixed proxy copy actions', () => {
-  it('uses the selected endpoint and copies credentials without revealing them', async () => {
+  it('copies the selected endpoint served by the panel without revealing credentials', async () => {
+    const get = serve({
+      accounts: [alice],
+      endpoints: [
+        { address: 'one.test:1080', links: [links(1, 'alice:example%40pass', 'one.test:1080')] },
+        {
+          address: 'two.test:8080',
+          links: [
+            links(1, 'alice:example%40pass', 'two.test:8080', 'two.test:8080:alice:example@pass'),
+          ],
+        },
+      ],
+    });
     const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
-    renderWithProviders(
-      <dl>
-        <MixedProxyLinks inbound={inbound} settings={settings} hosts={[host]} nodeAddress="" />
-      </dl>,
-    );
-    const selector = screen.getByRole('combobox');
-    fireEvent.change(selector, { target: { value: '1' } });
+    renderLinks();
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: '1' } });
+    expect(get).toHaveBeenCalledWith('/panel/api/inbounds/7/mixedLinks');
     for (const [label, expected] of [
       ['SOCKS5', 'socks5://alice:example%40pass@two.test:8080'],
       ['HTTP', 'http://alice:example%40pass@two.test:8080'],
-      ['Telegram', 'https://t.me/socks?server=two.test&port=8080&user=alice&pass=example%40pass'],
+      ['Telegram', 'tg:alice:example%40pass@two.test:8080'],
       ['Copy', 'alice:example@pass'],
     ]) {
       fireEvent.click(screen.getByRole('button', { name: label }));
@@ -52,24 +72,28 @@ describe('Mixed proxy copy actions', () => {
     expect(document.body.innerHTML).not.toMatch(/alice|example(@|%40)pass/);
   });
 
-  it('preserves stored account numbers and copies empty credentials without revealing them', () => {
-    const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+  it('keeps the served account numbers and reveals credentials on request', async () => {
     const accounts = [
-      { user: '', pass: 'p@ss' },
-      { user: 'bob', pass: '' },
-      null,
-      ...settings.accounts,
+      { number: 1, user: '', pass: 'p@ss' },
+      { number: 2, user: 'bob', pass: '' },
+      { ...alice, number: 4 },
     ];
-    renderWithProviders(
-      <dl>
-        <MixedProxyLinks
-          inbound={inbound}
-          settings={{ ...settings, accounts }}
-          hosts={[]}
-          nodeAddress=""
-        />
-      </dl>,
-    );
+    serve({
+      accounts,
+      endpoints: [
+        {
+          address: 'proxy.test:1080',
+          links: [
+            links(1, ':p%40ss', 'proxy.test:1080'),
+            links(2, 'bob:', 'proxy.test:1080'),
+            links(4, 'alice:example%40pass', 'proxy.test:1080'),
+          ],
+        },
+      ],
+    });
+    const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    renderLinks();
+    await screen.findByText('Username #4');
     expect(screen.queryByText('Username #3')).toBeNull();
     for (const [number, credentials] of [
       [1, ':p%40ss'],
@@ -85,36 +109,50 @@ describe('Mixed proxy copy actions', () => {
     expect(screen.getByText(':p@ss')).toBeVisible();
   });
 
-  it('uses the custom address for anonymous links even if stale accounts are present', () => {
+  it('offers anonymous links without a credentials row', async () => {
+    serve({
+      accounts: [],
+      endpoints: [{ address: 'proxy.test:1080', links: [links(0, '', 'proxy.test:1080')] }],
+    });
     const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
-    renderWithProviders(
-      <dl>
-        <MixedProxyLinks
-          inbound={inbound}
-          settings={{ ...settings, auth: 'noauth' }}
-          hosts={[]}
-          nodeAddress=""
-        />
-      </dl>,
-    );
-    fireEvent.click(screen.getByText('SOCKS5'));
+    renderLinks();
+    fireEvent.click(await screen.findByText('SOCKS5'));
     expect(copy).toHaveBeenCalledWith('socks5://proxy.test:1080');
     expect(screen.queryByText('••••:••••')).toBeNull();
   });
 
-  it('never exposes a fallback link when Hosts exclude raw sharing', () => {
-    renderWithProviders(
-      <dl>
-        <MixedProxyLinks
-          inbound={inbound}
-          settings={settings}
-          hosts={[{ ...host, excludeFromSubTypes: ['raw'] }]}
-          nodeAddress=""
-        />
-      </dl>,
-    );
+  it('lists the accounts but nothing to copy when Hosts close raw sharing', async () => {
+    serve({ accounts: [alice], endpoints: [] });
+    renderLinks();
+    expect(await screen.findByText('Username #1')).toBeInTheDocument();
     expect(screen.queryByText('SOCKS5')).toBeNull();
     expect(screen.queryByText('HTTP')).toBeNull();
     expect(screen.queryByText('Telegram')).toBeNull();
+    expect(screen.queryByText('SOCKS5H')).toBeNull();
+  });
+
+  it('asks on every open but keeps the shown addresses when the tab regains focus', async () => {
+    const get = serve({
+      accounts: [],
+      endpoints: [{ address: 'proxy.test:1080', links: [links(0, '', 'proxy.test:1080')] }],
+    });
+    // The panel's defaults: queries stay fresh for 30 s and refetch on window focus.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: true } },
+    });
+    const first = renderLinks(queryClient);
+    await screen.findByText('SOCKS5');
+    try {
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+    expect(get).toHaveBeenCalledTimes(1);
+    first.unmount();
+    renderLinks(queryClient);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 });
