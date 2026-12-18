@@ -2772,6 +2772,26 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 		wanted = map[string]geofileEntry{fileName: geofileAllowlist[fileName]}
 	}
 
+	installed, errorMessages := s.installGeofiles(wanted)
+
+	// Nothing changed, so there is no reason to restart the core and drop every
+	// client connection.
+	if installed > 0 {
+		if err := restartXrayAfterGeofileUpdate(s); err != nil {
+			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
+		}
+	}
+
+	if len(errorMessages) > 0 {
+		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
+	}
+
+	return nil
+}
+
+// installGeofiles downloads the wanted databases into the asset folder and reports how
+// many it installed, with one message per upstream that failed.
+func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []string) {
 	// Atomic per upstream, not across all six: one release's databases belong
 	// together, but a failing repo must not discard another repo's good files.
 	byRepo := make(map[string][]geofileEntry, len(wanted))
@@ -2783,7 +2803,7 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 	binFolder := config.GetBinFolderPath()
 	stageDir, err := os.MkdirTemp(binFolder, "geofile-")
 	if err != nil {
-		return common.NewErrorf("Failed to create staging folder for Geofiles: %v", err)
+		return 0, []string{fmt.Sprintf("Failed to create staging folder for Geofiles: %v", err)}
 	}
 	defer os.RemoveAll(stageDir)
 
@@ -2808,20 +2828,7 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 			installed++
 		}
 	}
-
-	// Nothing changed, so there is no reason to restart the core and drop every
-	// client connection.
-	if installed > 0 {
-		if err := restartXrayAfterGeofileUpdate(s); err != nil {
-			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
-		}
-	}
-
-	if len(errorMessages) > 0 {
-		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
-	}
-
-	return nil
+	return installed, errorMessages
 }
 
 // stageGeofileRelease downloads one upstream's databases and verifies each against a

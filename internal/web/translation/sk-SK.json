@@ -1878,6 +1878,7 @@
       },
       "toasts": {
         "modifySettings": "Nastavenia boli zmenené.",
+        "geofileDownloading": "Nastavenia boli zmenené. Xray ich použije po stiahnutí geo databázy, ktorú používajú.",
         "getSettings": "Nepodarilo sa načítať nastavenia.",
         "modifyUserError": "Nepodarilo sa zmeniť prihlasovacie údaje správcu.",
         "modifyUser": "Prihlasovacie údaje správcu boli zmenené.",

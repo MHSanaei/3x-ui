@@ -86,7 +86,9 @@ Limits:
   refuses the whole list. If the node's admin later deletes that outbound or
   balancer, the node skips the rule and the master shows the refusal within five
   minutes.
-- Each node tests the rules with its own Xray and geo files before storing them.
+- Each node tests the rules with its own Xray and geo files before storing them. It first
+  downloads a [regional geo database](/docs/operations/outbounds-routing#regional-geo-databases)
+  the rules name; if that fails, the node refuses the list until a later sync.
 - The node's API token needs the `node-admin` or `admin` scope; a `node-sync`
   token is refused. mTLS connections must also present a `node-admin` token.
 - At most 200 rules and 256 KiB.

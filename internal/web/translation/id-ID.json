@@ -1744,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "Parameter telah diubah.",
+        "geofileDownloading": "Parameter telah diubah. Xray menerapkannya setelah basis data geo yang digunakan selesai diunduh.",
         "getSettings": "Terjadi kesalahan saat mengambil parameter.",
         "modifyUserError": "Terjadi kesalahan saat mengubah kredensial administrator.",
         "modifyUser": "Anda telah berhasil mengubah kredensial administrator.",
