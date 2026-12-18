@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1101,5 +1102,151 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 				t.Fatalf("target still authorized = %t, want %t", lost, tc.wantRestart)
 			}
 		})
+	}
+}
+
+func TestDepletionStrictConfirmSkipsFullConfigAndBlockedWriterWhenNoRestartNeeded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const (
+		activeEmail       = "dirty-active@test"
+		trafficOffEmail   = "traffic-disabled@test"
+		pendingQuotaEmail = "pending-quota@test"
+	)
+	inbound, previous := setupDepletionCoreFixture(t, activeEmail)
+	db := database.GetDB()
+
+	oldTimeout := remoteDepletionProcessTimeout
+	remoteDepletionProcessTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { remoteDepletionProcessTimeout = oldTimeout })
+
+	StartTrafficWriter()
+	t.Cleanup(StopTrafficWriter)
+
+	parkWriter := func(t *testing.T) func() {
+		t.Helper()
+		parked := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = submitTrafficWriteBackground(func() error {
+				close(parked)
+				<-release
+				return nil
+			})
+		}()
+		<-parked
+		var once sync.Once
+		unpark := func() {
+			once.Do(func() {
+				close(release)
+				<-done
+			})
+		}
+		t.Cleanup(unpark)
+		return unpark
+	}
+
+	var inboundSettingsReads atomic.Int32
+	const hook = "test:count_depletion_inbound_settings_reads"
+	if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement != nil && strings.Contains(tx.Statement.SQL.String(), `FROM "inbounds"`) &&
+			!strings.Contains(tx.Statement.SQL.String(), "SELECT 1") &&
+			!strings.Contains(tx.Statement.SQL.String(), "JOIN inbounds") {
+			inboundSettingsReads.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+
+	svc := &XrayService{}
+
+	// Dirty peer: active client has not received disabled config yet while writer is busy.
+	unpark := parkWriter(t)
+	inboundSettingsReads.Store(0)
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	err := svc.dropDepletedSessionsContext(shortCtx, []string{activeEmail}, true)
+	cancelShort()
+	unpark()
+	if !errors.Is(err, ErrDepletionDesiredStatePending) {
+		t.Fatalf("dirty peer strict confirm err = %v, want ErrDepletionDesiredStatePending", err)
+	}
+	if got := inboundSettingsReads.Load(); got != 0 {
+		t.Fatalf("dirty peer strict confirm read full inbounds %d times, want 0", got)
+	}
+	if XrayProcess() != previous || !previous.IsRunning() {
+		t.Fatal("dirty peer strict confirm replaced running core")
+	}
+
+	// Disable client and replace core once, then verify replay under parked writer skips writer and full config.
+	remoteDepletionProcessTimeout = oldTimeout
+	disableClientInInbound(t, inbound, activeEmail)
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{activeEmail}, true); err != nil {
+		t.Fatalf("cutoff after disable err = %v", err)
+	}
+	afterFirst := XrayProcess()
+	if afterFirst == previous || previous.IsRunning() || afterFirst == nil || !afterFirst.IsRunning() {
+		t.Fatal("cutoff after disable did not replace core")
+	}
+
+	remoteDepletionProcessTimeout = 150 * time.Millisecond
+	unpark = parkWriter(t)
+	inboundSettingsReads.Store(0)
+	replayCtx, cancelReplay := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	err = svc.dropDepletedSessionsContext(replayCtx, []string{activeEmail}, true)
+	cancelReplay()
+	unpark()
+	if err != nil {
+		t.Fatalf("post-cutoff strict replay err = %v, want nil", err)
+	}
+	if got := inboundSettingsReads.Load(); got != 0 {
+		t.Fatalf("post-cutoff strict replay read full inbounds %d times, want 0", got)
+	}
+	if XrayProcess() != afterFirst {
+		t.Fatal("post-cutoff strict replay restarted converged core")
+	}
+
+	// A client disabled via client_traffics.enable=false (while clients.enable=true) still triggers cutoff.
+	remoteDepletionProcessTimeout = oldTimeout
+	extra := []model.Client{
+		{Email: trafficOffEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000701"},
+		{Email: pendingQuotaEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000702"},
+	}
+	inbound.Settings = clientsSettings(t, extra)
+	if err := db.Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, inbound.Id, extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("restart with extra clients: %v", err)
+	}
+	servingBoth := XrayProcess()
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: trafficOffEmail, Enable: false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{trafficOffEmail}, true); err != nil {
+		t.Fatalf("client_traffics disabled cutoff err = %v", err)
+	}
+	afterTrafficOff := XrayProcess()
+	if afterTrafficOff == servingBoth || servingBoth.IsRunning() || !afterTrafficOff.IsRunning() {
+		t.Fatal("client disabled in client_traffics did not trigger core replacement")
+	}
+
+	// An active client with unapplied over-quota traffic still runs maintenance, disables, and cuts off.
+	if err := db.Create(&xray.ClientTraffic{
+		InboundId: inbound.Id, Email: pendingQuotaEmail, Enable: true, Up: 2048, Down: 2048, Total: 1024,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{pendingQuotaEmail}, true); err != nil {
+		t.Fatalf("pending over-quota cutoff err = %v", err)
+	}
+	if XrayProcess() == afterTrafficOff || afterTrafficOff.IsRunning() {
+		t.Fatal("pending over-quota client did not run maintenance and replace core")
 	}
 }

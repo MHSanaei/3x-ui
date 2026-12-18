@@ -199,7 +199,7 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 	// still complete the cutoff, while respecting panel shutdown, DB restore, and a hard bound.
 	opCtx, cancelOp := databaseWorkContext(remoteDepletionProcessTimeout)
 	defer cancelOp()
-	if !isManuallyStopped.Load() && s.IsXrayRunning() {
+	if !isManuallyStopped.Load() && s.IsXrayRunning() && shouldMaintainBeforeDepletion(opCtx, normalized) {
 		if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
 			if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
@@ -286,6 +286,17 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 			XrayOriginClientDepletion, oldPID, len(emails))
 		return nil
 	}
+	if len(emails) > 0 {
+		if active, err := activeDepletionEmails(ctx, emails); err != nil {
+			return err
+		} else if !previous.HasServedInactiveEmail(active, emails) {
+			logger.Infof("xray lifecycle event=coalesced origin=%s reason=no_inactive_sessions old_pid=%d emails=%d", XrayOriginClientDepletion, oldPID, len(emails))
+			if requireInactive && len(active) > 0 {
+				return errDepletionDesiredStatePending
+			}
+			return nil
+		}
+	}
 	preDropGen := sessionDropRequestedGen.Load()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -332,4 +343,32 @@ func normalizeDepletionEmails(emails []string) []string {
 		out = append(out, email)
 	}
 	return out
+}
+
+func shouldMaintainBeforeDepletion(ctx context.Context, emails []string) bool {
+	if len(emails) == 0 {
+		return true
+	}
+	db, hit := database.GetDB().WithContext(ctx), 0
+	cond, args := depletedCond(db)
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		if db.Table("client_traffics").Select("1").Where("email IN ? AND enable = ? AND ("+cond+")", append([]any{batch, true}, args...)...).Limit(1).Scan(&hit).Error != nil || hit == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func activeDepletionEmails(ctx context.Context, emails []string) (map[string]struct{}, error) {
+	db, active := database.GetDB().WithContext(ctx), make(map[string]struct{}, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var found []string
+		if err := db.Table("clients").Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").Where("clients.email IN ? AND clients.enable = ? AND inbounds.enable = ? AND inbounds.node_id IS NULL AND inbounds.protocol NOT IN ? AND NOT EXISTS (SELECT 1 FROM client_traffics WHERE client_traffics.email = clients.email AND client_traffics.enable = ?)", batch, true, true, []model.Protocol{model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard}, false).Distinct().Pluck("clients.email", &found).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range found {
+			active[email] = struct{}{}
+		}
+	}
+	return active, nil
 }
