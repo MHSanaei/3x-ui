@@ -772,6 +772,9 @@ func TestRealCoreRoutesOnAGeofileDownloadedForItsConfig(t *testing.T) {
 	if err := os.Symlink(bin, xray.GetBinaryPath()); err != nil {
 		t.Fatal(err)
 	}
+	// On Linux a symlinked core looks for its assets beside the file the link points at;
+	// an installed core is a real file in the asset folder.
+	t.Setenv("XRAY_LOCATION_ASSET", f.binFolder)
 	f.routeOnGeofile()
 
 	if err := f.svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {

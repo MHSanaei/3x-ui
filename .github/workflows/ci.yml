@@ -383,8 +383,8 @@ jobs:
           set -o pipefail
           go test -p=1 ./internal/web/service ./internal/web/job -run '^Test(MasterRouting|SaveSharedRouting|DeliverSharedRouting|RoutingSync)' -count=1 -v | tee /tmp/postgres-shared-routing.log
           passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-shared-routing.log || true)
-          if [ "$passed" -ne 13 ]; then
-            echo "expected 13 passing PostgreSQL shared routing tests, got $passed" >&2
+          if [ "$passed" -ne 14 ]; then
+            echo "expected 14 passing PostgreSQL shared routing tests, got $passed" >&2
             exit 1
           fi
 
