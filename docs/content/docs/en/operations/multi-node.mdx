@@ -83,7 +83,9 @@ Limits:
 - A shared rule cannot use `inboundTag`, because inbound tags differ on every node.
 - The rule's `outboundTag` or `balancerTag` must exist on each selected node
   (`direct` and `blocked` exist in the default template). A node without it
-  refuses the whole list.
+  refuses the whole list. If the node's admin later deletes that outbound or
+  balancer, the node skips the rule and the master shows the refusal within five
+  minutes.
 - Each node tests the rules with its own Xray and geo files before storing them.
 - The node's API token needs the `node-admin` or `admin` scope; a `node-sync`
   token is refused. mTLS connections must also present a `node-admin` token.
