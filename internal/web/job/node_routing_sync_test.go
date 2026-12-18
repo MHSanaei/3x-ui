@@ -108,6 +108,14 @@ type routingSyncFixture struct {
 func newRoutingSyncFixture(t *testing.T) *routingSyncFixture {
 	t.Helper()
 	initNodeConfigSyncTestDB(t)
+	// On PostgreSQL the package shares one schema: drop the nodes and policy of earlier tests.
+	if err := database.GetDB().Where("1 = 1").Delete(&model.Node{}).Error; err != nil {
+		t.Fatalf("clear nodes: %v", err)
+	}
+	if err := database.GetDB().Where("key = ?", "nodeRoutingRules").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("reset the shared rules: %v", err)
+	}
+	service.InvalidateSettingsCache()
 	mgr := runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}})
 	runtime.SetManager(mgr)
 	t.Cleanup(func() { runtime.SetManager(nil) })
