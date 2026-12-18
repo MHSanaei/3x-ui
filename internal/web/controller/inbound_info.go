@@ -68,6 +68,27 @@ func (a *InboundController) getInboundBadgeClients(c *gin.Context) {
 	jsonObj(c, result, err)
 }
 
+func (a *InboundController) getMixedProxyLinks(c *gin.Context) {
+	// The links carry every account's password; a refusal is not cached either.
+	c.Header("Cache-Control", "no-store")
+	user := session.GetLoginUser(c)
+	if user == nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), fmt.Errorf("invalid inbound id"))
+		return
+	}
+	links, err := a.inboundService.GetMixedProxyLinks(resolveHost(c), user.Id, id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, links, nil)
+}
+
 func (a *InboundController) exportInboundPeers(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	if user == nil {

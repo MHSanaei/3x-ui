@@ -881,11 +881,13 @@ export default function InboundInfoModal({
           )}
           <MixedProxyLinks
             key={dbInbound.id}
-            inbound={dbInbound}
-            settings={inbound.settings}
-            hosts={hosts}
-            nodeAddress={nodeAddress}
-            publicHost={subSettings?.publicHost}
+            inboundId={dbInbound.id}
+            revision={JSON.stringify([
+              dbInbound.listen,
+              dbInbound.port,
+              dbInbound.settings,
+              dbInbound.streamSettings,
+            ])}
           />
         </dl>
       )}

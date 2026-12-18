@@ -1240,6 +1240,31 @@ export interface MasterRoutingAck {
   hash: string;
 }
 
+export interface MixedProxyAccount {
+  number: number;
+  pass: string;
+  user: string;
+}
+
+export interface MixedProxyEndpoint {
+  address: string;
+  links: MixedProxyLink[];
+}
+
+export interface MixedProxyLink {
+  account: number;
+  http: string;
+  plain: string;
+  socks5: string;
+  socks5h: string;
+  telegram: string;
+}
+
+export interface MixedProxyLinks {
+  accounts: MixedProxyAccount[];
+  endpoints: MixedProxyEndpoint[];
+}
+
 export interface Msg {
   msg: string;
   obj: unknown;
