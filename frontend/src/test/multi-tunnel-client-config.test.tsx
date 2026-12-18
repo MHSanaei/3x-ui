@@ -102,6 +102,28 @@ describe('Multi-tunnel Client Modals', () => {
     expect(document.querySelectorAll('.link-row')).toHaveLength(2);
   });
 
+  it('shows the tunnel sections loading in ClientInfoModal until the panel answers', async () => {
+    const get = HttpUtil.get.bind(HttpUtil);
+    vi.spyOn(HttpUtil, 'get').mockImplementation((url, ...rest) =>
+      url.startsWith('/panel/api/clients/tunnelConfigs/')
+        ? new Promise(() => {})
+        : get(url, ...rest),
+    );
+    renderWithProviders(
+      <ClientInfoModal
+        open
+        client={client('PENDING', [101])}
+        inboundsById={{ 101: deAwgInbound }}
+        isOnline={false}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText('AmneziaWG config')).toBeTruthy();
+    expect(document.querySelector('.ant-spin-spinning')).not.toBeNull();
+    expect(document.querySelectorAll('.config-block')).toHaveLength(0);
+  });
+
   it('renders single default-labeled ConfigBlock in ClientInfoModal for single inbound', async () => {
     serveTunnelConfigs([conf(101)]);
     renderWithProviders(

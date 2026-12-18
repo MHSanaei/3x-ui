@@ -74,7 +74,11 @@ func TestClientTunnelConfigsWithoutATunnel(t *testing.T) {
 	if configs := p.tunnelConfigs("bob"); len(configs) != 0 {
 		t.Errorf("configs = %+v, want none", configs)
 	}
-	if res := p.request(http.MethodGet, "/clients/tunnelConfigs/nobody", p.token, nil, directHost); res.Success || !strings.Contains(res.Msg, "record not found") {
+	res := p.request(http.MethodGet, "/clients/tunnelConfigs/nobody", p.token, nil, directHost)
+	if res.Success || !strings.Contains(res.Msg, "record not found") {
 		t.Errorf("unknown client = %+v, want a not-found refusal", res)
+	}
+	if cache := res.header.Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("refusal Cache-Control = %q, want no-store", cache)
 	}
 }

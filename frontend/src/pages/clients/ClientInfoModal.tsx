@@ -2,7 +2,7 @@ import ClientWireguardDevices from './ClientWireguardDevices';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Divider, Modal, Popover, Tag, Tooltip, message } from 'antd';
+import { Button, Divider, Modal, Popover, Spin, Tag, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
   DownloadOutlined,
@@ -173,12 +173,14 @@ export default function ClientInfoModal({
 
   const showSubscription = !!(subSettings?.enable && client?.subId);
   const hasWireguard = tunnelInbounds(client, inboundsById, ['wireguard']).length > 0;
+  const hasAmneziaWG = tunnelInbounds(client, inboundsById, ['amneziawg']).length > 0;
   const wireguardDevices = useClientWireguardDevices(client?.email, open && hasWireguard);
-  const { wireguard: wgConfigs, amneziawg: awgConfigs } = useClientTunnelConfigs(
-    client,
-    inboundsById,
-    open,
-  );
+  const {
+    wireguard: wgConfigs,
+    amneziawg: awgConfigs,
+    isLoading: tunnelConfigsLoading,
+  } = useClientTunnelConfigs(client, inboundsById, open);
+  const showAwgConfigs = awgConfigs.length > 0 || (hasAmneziaWG && tunnelConfigsLoading);
 
   async function copyValue(text: string) {
     if (!text) return;
@@ -772,37 +774,41 @@ export default function ClientInfoModal({
               </>
             )}
 
-            {hasWireguard && client && (
-              <ClientWireguardDevices
-                state={wireguardDevices}
-                subLink={subLink}
-                clientEmail={client.email}
-                configs={wgConfigs}
-              />
-            )}
+            {client && (hasWireguard || showAwgConfigs) && (
+              <Spin aria-live="off" spinning={tunnelConfigsLoading}>
+                {hasWireguard && (
+                  <ClientWireguardDevices
+                    state={wireguardDevices}
+                    subLink={subLink}
+                    clientEmail={client.email}
+                    configs={wgConfigs}
+                  />
+                )}
 
-            {awgConfigs.length > 0 && client && (
-              <>
-                <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
-                {awgConfigs.map(({ inbound, endpoint, text }) => {
-                  const meta = formatTunnelConfigMeta(
-                    inbound,
-                    client.email,
-                    awgConfigs.length,
-                    endpoint,
-                  );
-                  return (
-                    <ConfigBlock
-                      key={`awg-${inbound.id}-${endpoint}`}
-                      label={meta.label || t('pages.clients.config')}
-                      text={text}
-                      fileName={meta.fileName}
-                      qrRemark={meta.qrRemark}
-                      tagColor="purple"
-                    />
-                  );
-                })}
-              </>
+                {showAwgConfigs && (
+                  <>
+                    <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
+                    {awgConfigs.map(({ inbound, endpoint, text }) => {
+                      const meta = formatTunnelConfigMeta(
+                        inbound,
+                        client.email,
+                        awgConfigs.length,
+                        endpoint,
+                      );
+                      return (
+                        <ConfigBlock
+                          key={`awg-${inbound.id}-${endpoint}`}
+                          label={meta.label || t('pages.clients.config')}
+                          text={text}
+                          fileName={meta.fileName}
+                          qrRemark={meta.qrRemark}
+                          tagColor="purple"
+                        />
+                      );
+                    })}
+                  </>
+                )}
+              </Spin>
             )}
           </>
         )}

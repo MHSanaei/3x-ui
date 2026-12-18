@@ -1175,13 +1175,13 @@ func (a *ClientController) getClientLinks(c *gin.Context) {
 }
 
 func (a *ClientController) getClientTunnelConfigs(c *gin.Context) {
+	// The configs carry every device's private key.
+	c.Header("Cache-Control", "no-store")
 	configs, err := a.inboundService.GetClientTunnelConfigs(resolveHost(c), c.Param("email"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	// The configs carry every device's private key.
-	c.Header("Cache-Control", "no-store")
 	jsonObj(c, configs, nil)
 }
 
