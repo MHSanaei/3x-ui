@@ -67,13 +67,18 @@ func snapshotRevisionDDLDB(t testing.TB, dialect string) (*gorm.DB, func() *gorm
 
 func TestSnapshotRevisionPostgresTypeDDL(t *testing.T) {
 	db, _ := snapshotRevisionDDLDB(t, DialectPostgres)
-	for _, sql := range []string{
-		"ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(1024)",
-		"ALTER TABLE clients ALTER COLUMN comment TYPE VARCHAR(1024)",
-	} {
-		if err := db.Exec(sql).Error; err != nil {
-			t.Fatalf("revision trigger blocked DDL %q: %v", sql, err)
-		}
+	// clients remains unscoped and supports live column type DDL directly.
+	if err := db.Exec("ALTER TABLE clients ALTER COLUMN comment TYPE VARCHAR(1024)").Error; err != nil {
+		t.Fatalf("clients revision trigger blocked direct DDL: %v", err)
+	}
+	// inbounds uses a column-scoped UPDATE OF trigger to avoid TOAST detoasting
+	// on counter-only writes, so column type changes use the managed-DDL sequence
+	// (drop triggers before DDL, recreate after) performed by initModels.
+	if err := dropSnapshotRevisionTriggers(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("ALTER TABLE inbounds ALTER COLUMN remark TYPE VARCHAR(1024)").Error; err != nil {
+		t.Fatalf("managed DDL for inbounds failed: %v", err)
 	}
 	if err := migrateSnapshotRevisions(db); err != nil {
 		t.Fatal(err)
@@ -85,6 +90,15 @@ func TestSnapshotRevisionPostgresTypeDDL(t *testing.T) {
 	var before, after string
 	if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", ib.Id).Scan(&before).Error; err != nil {
 		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE inbounds SET up = up + 5, down = down + 7 WHERE id = ?", ib.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", ib.Id).Scan(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("counter-only update invalidated revision after DDL: %q -> %q", before, after)
 	}
 	if err := db.Exec("UPDATE inbounds SET remark = 'changed' WHERE id = ?", ib.Id).Error; err != nil {
 		t.Fatal(err)
@@ -283,47 +297,37 @@ func TestSnapshotRevisionMigrationRecreationAndReopen(t *testing.T) {
 func BenchmarkSnapshotRevisionSteadyState(b *testing.B) {
 	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
 		b.Run(dialect, func(b *testing.B) {
-			for _, mode := range []string{"scoped-baseline", "generic"} {
+			for _, mode := range []string{"scoped", "generic-baseline"} {
 				b.Run(mode, func(b *testing.B) {
 					db, _ := snapshotRevisionDDLDB(b, dialect)
-					for _, table := range []string{"inbounds", "clients"} {
-						if mode != "scoped-baseline" {
-							continue
-						}
-						var definition string
+					if mode == "generic-baseline" {
+						var scopedDef string
 						if dialect == DialectSQLite {
-							if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", "snapshot_revision_"+table+"_update").Scan(&definition).Error; err != nil {
+							if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'snapshot_revision_inbounds_update'").Scan(&scopedDef).Error; err != nil {
 								b.Fatal(err)
 							}
 						} else {
-							if err := db.Raw("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = ? AND tgrelid = ?::regclass", "snapshot_revision_"+table, table).Scan(&definition).Error; err != nil {
+							if err := db.Raw("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_inbounds' AND tgrelid = 'inbounds'::regclass").Scan(&scopedDef).Error; err != nil {
 								b.Fatal(err)
 							}
 						}
-						var value any = &model.Inbound{}
-						if table == "clients" {
-							value = &model.ClientRecord{}
+						idxOf := strings.Index(scopedDef, "UPDATE OF ")
+						idxOn := strings.Index(scopedDef, " ON ")
+						if idxOf < 0 || idxOn <= idxOf {
+							b.Fatalf("expected scoped inbounds trigger definition, got %q", scopedDef)
 						}
-						stmt := &gorm.Statement{DB: db}
-						if err := stmt.Parse(value); err != nil {
-							b.Fatal(err)
+						genericDef := scopedDef[:idxOf] + "UPDATE" + scopedDef[idxOn:]
+						if genericDef == scopedDef {
+							b.Fatal("generic baseline trigger matched scoped definition")
 						}
-						var columns []string
-						for _, col := range stmt.Schema.DBNames {
-							if col == "snapshot_revision" || (table == "inbounds" && (col == "up" || col == "down")) || (table == "clients" && col == "updated_at") {
-								continue
-							}
-							columns = append(columns, `"`+col+`"`)
-						}
-						definition = strings.Replace(definition, "UPDATE ON", "UPDATE OF "+strings.Join(columns, ",")+" ON", 1)
-						drop := "DROP TRIGGER snapshot_revision_" + table + "_update"
+						drop := "DROP TRIGGER snapshot_revision_inbounds_update"
 						if dialect == DialectPostgres {
-							drop = "DROP TRIGGER snapshot_revision_" + table + " ON " + table
+							drop = "DROP TRIGGER snapshot_revision_inbounds ON inbounds"
 						}
 						if err := db.Exec(drop).Error; err != nil {
 							b.Fatal(err)
 						}
-						if err := db.Exec(definition).Error; err != nil {
+						if err := db.Exec(genericDef).Error; err != nil {
 							b.Fatal(err)
 						}
 					}
