@@ -432,16 +432,18 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			}
 		}
 	}
-	if len(rotatedSubIDs) > 0 && (isSerializedTx(tx) || node != nil) {
-		stx := tx
-		if !isSerializedTx(stx) {
-			stx = stx.WithContext(context.WithValue(stx.Statement.Context, serializedTxContextKey{}, &serializedTx{}))
+	if len(rotatedSubIDs) > 0 {
+		var err error
+		switch {
+		case isSerializedTx(tx):
+			err = deleteUnownedOrphanHWIDs(tx, rotatedSubIDs)
+		case node != nil:
+			// Node merges already run on the serial writer under LockPostgresWriter.
+			err = deleteUnownedOrphanHWIDs(tx.WithContext(context.WithValue(tx.Statement.Context, serializedTxContextKey{}, &serializedTx{})), rotatedSubIDs)
+		case rootTx:
+			err = runSerializedTx(func(stx *gorm.DB) error { return deleteUnownedOrphanHWIDs(stx, rotatedSubIDs) })
 		}
-		if err := deleteUnownedOrphanHWIDs(stx, rotatedSubIDs); err != nil {
-			return err
-		}
-	} else if len(rotatedSubIDs) > 0 && rootTx {
-		if err := runSerializedTx(func(stx *gorm.DB) error { return deleteUnownedOrphanHWIDs(stx, rotatedSubIDs) }); err != nil {
+		if err != nil {
 			return err
 		}
 	}
