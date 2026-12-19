@@ -209,12 +209,6 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
     [tsLookup],
   );
 
-  const fetchBucket = useCallback(async () => {
-    if (!activeMetric) return;
-    const next = await loadBucket(activeMetric, bucket);
-    setChart(next);
-  }, [activeMetric, bucket]);
-
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -222,23 +216,25 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
   }
 
   useEffect(() => {
-    if (!open || !activeMetric) return;
+    if (!open || !activeMetric) return undefined;
     let cancelled = false;
-    void (async () => {
-      const next = await loadBucket(activeMetric, bucket);
-      if (!cancelled) setChart(next);
-    })();
+    let requestSeq = 0;
+
+    const runFetch = () => {
+      const seq = ++requestSeq;
+      void loadBucket(activeMetric, bucket).then((next) => {
+        if (!cancelled && seq === requestSeq) setChart(next);
+      });
+    };
+
+    runFetch();
+    const ms = bucket <= 30 ? 2000 : 10000;
+    const id = window.setInterval(runFetch, ms);
     return () => {
       cancelled = true;
+      window.clearInterval(id);
     };
   }, [open, activeMetric, bucket]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const ms = bucket <= 30 ? 2000 : 10000;
-    const id = window.setInterval(() => fetchBucket(), ms);
-    return () => window.clearInterval(id);
-  }, [open, bucket, fetchBucket]);
 
   return (
     <Modal

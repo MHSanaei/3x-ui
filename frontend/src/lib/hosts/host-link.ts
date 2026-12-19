@@ -72,12 +72,21 @@ function splitAdvertisedHost(value: string, inboundPort: number): [string, numbe
     const portStr = host.slice(lastColon + 1);
     if (/^\d+$/.test(portStr)) {
       const port = Number(portStr);
-      if (port >= 0 && port <= 65535) {
+      if (port >= 1 && port <= 65535) {
         let addr = host.slice(0, lastColon);
         if (addr.startsWith('[') && addr.endsWith(']')) {
           addr = addr.slice(1, -1);
         }
         return [addr, port];
+      }
+      // Strip an invalid `:0` suffix so it does not leak into the hostname;
+      // fall back to inboundPort instead.
+      if (port === 0) {
+        let addr = host.slice(0, lastColon);
+        if (addr.startsWith('[') && addr.endsWith(']')) {
+          addr = addr.slice(1, -1);
+        }
+        return [addr, inboundPort];
       }
     }
   }

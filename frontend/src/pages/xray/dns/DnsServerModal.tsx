@@ -11,6 +11,7 @@ import {
   DnsServerObjectInnerSchema,
   DnsServerObjectSchema,
   isEncryptedDnsAddress,
+  isSpecialDnsAddress,
   type DnsServerObject,
 } from '@/schemas/dns';
 
@@ -69,15 +70,26 @@ function defaultFormValues(): DnsServerForm {
   };
 }
 
+function modalDefaultPort(address: string): number {
+  const trimmed = address.trim();
+  if (/^quic\+local:\/\//i.test(trimmed)) return 853;
+  if (/^(https|https\+local|h2c|h2c\+local):\/\//i.test(trimmed)) return 443;
+  return 53;
+}
+
 function valuesFromServer(server: DnsServerValue | null): DnsServerForm {
   if (server == null) return defaultFormValues();
-  if (typeof server === 'string') return { ...defaultFormValues(), address: server };
+  if (typeof server === 'string') {
+    return { ...defaultFormValues(), address: server, port: modalDefaultPort(server) };
+  }
   const parsed = DnsServerObjectSchema.safeParse(server);
   const data = parsed.success ? parsed.data : null;
+  const address = (data?.address ?? server.address) || 'localhost';
   return {
     ...defaultFormValues(),
     ...(data ?? {}),
-    address: (data?.address ?? server.address) || 'localhost',
+    address,
+    port: data?.port ?? server.port ?? modalDefaultPort(address),
     domains: data?.domains ?? server.domains ?? [],
     expectedIPs: data?.expectedIPs ?? server.expectedIPs ?? server.expectIPs ?? [],
     unexpectedIPs: data?.unexpectedIPs ?? server.unexpectedIPs ?? [],
@@ -95,11 +107,13 @@ function valuesFromServer(server: DnsServerValue | null): DnsServerForm {
 }
 
 function valuesToWire(values: DnsServerForm): DnsServerValue {
+  const portApplies =
+    !isEncryptedDnsAddress(values.address) && !isSpecialDnsAddress(values.address);
   const isPlain =
     values.domains.length === 0 &&
     values.expectedIPs.length === 0 &&
     values.unexpectedIPs.length === 0 &&
-    values.port === 53 &&
+    (!portApplies || values.port === modalDefaultPort(values.address)) &&
     values.queryStrategy === 'UseIP' &&
     values.skipFallback === false &&
     values.disableCache === false &&
@@ -125,7 +139,9 @@ function valuesToWire(values: DnsServerForm): DnsServerValue {
     serveExpiredTTL: values.serveExpiredTTL,
     timeoutMs: values.timeoutMs,
   };
-  if (!isEncryptedDnsAddress(values.address)) out.port = values.port;
+  if (portApplies) {
+    out.port = values.port;
+  }
   if (values.id) out.id = values.id;
   if (values.tag) out.tag = values.tag;
   if (values.clientIP) out.clientIP = values.clientIP;
@@ -146,9 +162,9 @@ export default function DnsServerModal({
     defaultValues: defaultFormValues(),
   });
   const address = useWatch({ control: methods.control, name: 'address' }) ?? '';
-  // Xray ignores port for DoH/DoHL/DoQL, so valuesToWire never stores one:
-  // offering the field there discards whatever is typed into it.
-  const portApplies = !isEncryptedDnsAddress(address);
+  // Xray ignores port for DoH/DoHL/DoQL and localhost/fakedns, so valuesToWire
+  // omits it; hiding the field prevents users from typing a discarded port.
+  const portApplies = !isEncryptedDnsAddress(address) && !isSpecialDnsAddress(address);
   const domains = useWatch({ control: methods.control, name: 'domains' }) ?? [];
   const expectedIPs = useWatch({ control: methods.control, name: 'expectedIPs' }) ?? [];
   const unexpectedIPs = useWatch({ control: methods.control, name: 'unexpectedIPs' }) ?? [];

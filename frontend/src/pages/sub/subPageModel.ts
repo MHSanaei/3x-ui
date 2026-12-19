@@ -47,6 +47,13 @@ export interface SubAppSource {
   subTitle: string;
 }
 
+function utf8ToBase64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
 export function buildSubApps({
   subUrl,
   sId,
@@ -75,7 +82,7 @@ export function buildSubApps({
     ios: [
       {
         name: 'Shadowrocket',
-        url: `shadowrocket://add/sub://${btoa(rocketSource)}?remark=${rocketRemark}`,
+        url: `shadowrocket://add/sub://${utf8ToBase64(rocketSource)}?remark=${rocketRemark}`,
       },
       v2box,
       { name: 'Streisand', url: `streisand://import/${encSub}` },
