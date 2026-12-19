@@ -455,6 +455,7 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
 	}
+	svc.ArmRestart = a.xrayService.SetToNeedRestart
 	inbound, needRestart, err := svc.UpdateInboundContext(c.Request.Context(), inbound)
 	if err != nil {
 		writeInboundConfigFailure(c, svc.FromNodeSync, err)
@@ -467,7 +468,7 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 			},
 		}
 	})
-	if needRestart {
+	if needRestart && svc.ArmRestart == nil {
 		a.xrayService.SetToNeedRestart()
 	}
 	user := session.GetLoginUser(c)

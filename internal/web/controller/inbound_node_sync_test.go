@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -244,6 +245,32 @@ func (c *writerQueuedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+type pauseLocalRuntime struct {
+	runtime.Runtime
+	applies atomic.Int32
+	mu      sync.Mutex
+	onAdd   func(*model.Inbound) error
+}
+
+func (p *pauseLocalRuntime) setOnAdd(fn func(*model.Inbound) error) {
+	p.mu.Lock()
+	p.onAdd = fn
+	p.mu.Unlock()
+}
+
+func (p *pauseLocalRuntime) AddInbound(ctx context.Context, ib *model.Inbound) error {
+	p.applies.Add(1)
+	p.mu.Lock()
+	fn := p.onAdd
+	p.mu.Unlock()
+	if fn != nil {
+		if err := fn(ib); err != nil {
+			return err
+		}
+	}
+	return p.Runtime.AddInbound(ctx, ib)
+}
+
 func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing.T) {
 	engine, auth := newAPIAuthTestEngine(t)
 	api := engine.Group("/panel/api")
@@ -252,7 +279,10 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 	api.POST("/inbounds/add", controller.addInbound)
 	api.POST("/inbounds/update/:id", controller.updateInbound)
 	previous := runtime.GetManager()
-	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	mgr := runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}})
+	rtProbe := &pauseLocalRuntime{Runtime: mgr.Local()}
+	mgr.SetLocalRuntimeOverride(rtProbe)
+	runtime.SetManager(mgr)
 	t.Cleanup(func() { runtime.SetManager(previous) })
 
 	service.StartTrafficWriter()
@@ -470,13 +500,21 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 			t.Fatalf("seed inbound: %v", err)
 		}
 		_ = xraySvc.IsNeedRestartAndSetFalse()
+		rtProbe.applies.Store(0)
+
+		var inboundsUpdates atomic.Int32
+		var lockedReads atomic.Int32
+		overlapEnteredWriter := make(chan struct{})
+		var overlapOnce sync.Once
 
 		const inFlightHook = "test:in_flight_node_push_timeout"
+		const queryHook = "test:in_flight_locked_reads"
 		txEntered := make(chan struct{})
 		releaseTx := make(chan struct{})
 		var enterOnce sync.Once
 		if err := db.Callback().Update().Before("gorm:update").Register(inFlightHook, func(tx *gorm.DB) {
 			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				inboundsUpdates.Add(1)
 				enterOnce.Do(func() {
 					close(txEntered)
 					<-releaseTx
@@ -486,6 +524,31 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 			t.Fatalf("register callback: %v", err)
 		}
 		defer func() { _ = db.Callback().Update().Remove(inFlightHook) }()
+
+		if err := db.Callback().Query().After("gorm:query").Register(queryHook, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				if _, locked := tx.Statement.Clauses["FOR"]; locked {
+					if lockedReads.Add(1) >= 3 {
+						overlapOnce.Do(func() { close(overlapEnteredWriter) })
+					}
+				}
+			}
+		}); err != nil {
+			t.Fatalf("register query callback: %v", err)
+		}
+		defer func() { _ = db.Callback().Query().Remove(queryHook) }()
+
+		runtimeEntered := make(chan struct{})
+		releaseRuntime := make(chan struct{})
+		var runtimeOnce sync.Once
+		rtProbe.setOnAdd(func(_ *model.Inbound) error {
+			runtimeOnce.Do(func() {
+				close(runtimeEntered)
+				<-releaseRuntime
+			})
+			return nil
+		})
+		defer rtProbe.setOnAdd(nil)
 
 		slowForm := url.Values{
 			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
@@ -508,17 +571,70 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 		<-txEntered
 		cancelCaller()
 		close(releaseTx)
-		<-pushDone
+		<-runtimeEntered
 
 		stored, err := (&service.InboundService{}).GetInbound(slowSeed.Id)
 		if err != nil {
-			t.Fatalf("GetInbound: %v", err)
+			t.Fatalf("GetInbound while runtime callback paused: %v", err)
 		}
 		if stored.Remark != "committed-past-timeout" {
 			t.Fatalf("in-flight node push rolled back on caller timeout: remark = %q, want committed-past-timeout", stored.Remark)
 		}
+		var committedClients int64
+		if err := db.Model(&model.ClientInbound{}).Where("inbound_id = ?", slowSeed.Id).Count(&committedClients).Error; err != nil || committedClients != 2 {
+			t.Fatalf("committed client memberships while runtime paused = %d (err=%v), want 2", committedClients, err)
+		}
+
+		// A retry whose own caller cancels while waiting for the first runtime apply
+		// leaves promptly instead of blocking until the runtime callback finishes.
+		cancelRetryCtx, cancelRetry := context.WithCancel(context.Background())
+		cancelRetryDone := make(chan struct{})
+		go func() {
+			defer close(cancelRetryDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(slowForm.Encode())).WithContext(cancelRetryCtx)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		for lockedReads.Load() < 2 {
+			time.Sleep(time.Millisecond)
+		}
+		cancelRetry()
+		select {
+		case <-cancelRetryDone:
+		case <-time.After(time.Second):
+			t.Fatal("canceled retry remained blocked on paused runtime apply")
+		}
+
+		// Submit a live overlapping retry while the runtime callback is still held open.
+		overlapOut := httptest.NewRecorder()
+		overlapDone := make(chan struct{})
+		go func() {
+			defer close(overlapDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(slowForm.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(overlapOut, req)
+		}()
+		<-overlapEnteredWriter
+		close(releaseRuntime)
+		<-overlapDone
+		<-pushDone
+
+		if overlapOut.Code != http.StatusOK || !strings.Contains(overlapOut.Body.String(), `"success":true`) {
+			t.Fatalf("overlapping retry HTTP %d: %s", overlapOut.Code, overlapOut.Body.String())
+		}
+		if got := inboundsUpdates.Load(); got != 1 {
+			t.Fatalf("overlapping retry executed %d inbound DB updates, want 1", got)
+		}
+		if got := rtProbe.applies.Load(); got != 1 {
+			t.Fatalf("overlapping retry executed %d runtime applies, want 1", got)
+		}
 		if !xraySvc.IsNeedRestartAndSetFalse() {
 			t.Fatal("initial committed push with stopped local Xray did not arm pending restart")
+		}
+		if xraySvc.IsNeedRestartAndSetFalse() {
+			t.Fatal("overlapping retry armed a duplicate Xray restart")
 		}
 
 		var writes atomic.Int32
@@ -553,8 +669,262 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 		if got := writes.Load(); got != 0 {
 			t.Fatalf("replay after late commit executed %d DB writes, want 0", got)
 		}
+		if got := rtProbe.applies.Load(); got != 1 {
+			t.Fatalf("sequential replay executed another runtime apply: got %d, want 1", got)
+		}
 		if xraySvc.IsNeedRestartAndSetFalse() {
 			t.Fatal("identical replay re-armed Xray restart after first restart flag was already consumed")
+		}
+
+		// A failed runtime apply invalidates its receipt so a retry re-applies, but
+		// must not delete a newer receipt that already superseded it.
+		failForm := url.Values{
+			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
+			"remark": {"failed-apply-remark"}, "enable": {"true"},
+			"settings":       {slowForm.Get("settings")},
+			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":true,"destOverride":["http"]}`},
+		}
+		rtProbe.setOnAdd(func(_ *model.Inbound) error {
+			return errors.New("transient runtime apply failure")
+		})
+		failReq := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(failForm.Encode()))
+		failReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		failReq.Header.Set("Authorization", "Bearer "+token)
+		engine.ServeHTTP(httptest.NewRecorder(), failReq)
+
+		rtProbe.setOnAdd(nil)
+		writes.Store(0)
+		retryAfterFail := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(failForm.Encode()))
+		retryAfterFail.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		retryAfterFail.Header.Set("Authorization", "Bearer "+token)
+		engine.ServeHTTP(httptest.NewRecorder(), retryAfterFail)
+		if writes.Load() == 0 {
+			t.Fatal("retry after failed runtime apply short-circuited on a failed receipt")
+		}
+
+		staleEntered := make(chan struct{})
+		releaseStale := make(chan struct{})
+		var staleOnce sync.Once
+		rtProbe.setOnAdd(func(ib *model.Inbound) error {
+			if ib != nil && ib.Remark == "stale-failing-remark" {
+				staleOnce.Do(func() {
+					close(staleEntered)
+					<-releaseStale
+				})
+				return errors.New("stale runtime apply failure")
+			}
+			return nil
+		})
+		staleForm := url.Values{
+			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
+			"remark": {"stale-failing-remark"}, "enable": {"true"},
+			"settings":       {slowForm.Get("settings")},
+			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":false}`},
+		}
+		staleDone := make(chan struct{})
+		go func() {
+			defer close(staleDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(staleForm.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		<-staleEntered
+
+		newerForm := url.Values{
+			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
+			"remark": {"newer-current-remark"}, "enable": {"true"},
+			"settings":       {slowForm.Get("settings")},
+			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":true,"destOverride":["tls"]}`},
+		}
+		newerReq := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(newerForm.Encode()))
+		newerReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		newerReq.Header.Set("Authorization", "Bearer "+token)
+		engine.ServeHTTP(httptest.NewRecorder(), newerReq)
+
+		close(releaseStale)
+		<-staleDone
+		rtProbe.setOnAdd(nil)
+
+		writes.Store(0)
+		appliesBeforeNewerReplay := rtProbe.applies.Load()
+		newerReplay := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(newerForm.Encode()))
+		newerReplay.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		newerReplay.Header.Set("Authorization", "Bearer "+token)
+		engine.ServeHTTP(httptest.NewRecorder(), newerReplay)
+		if got := writes.Load(); got != 0 || rtProbe.applies.Load() != appliesBeforeNewerReplay {
+			t.Fatalf("stale failed apply evicted newer receipt: writes=%d appliesDelta=%d", got, rtProbe.applies.Load()-appliesBeforeNewerReplay)
+		}
+	})
+
+	t.Run("two_masters_pushing_identical_inbound_marks_client_shared_and_blocks_retirement", func(t *testing.T) {
+		const (
+			masterA = "master-guid-alpha"
+			masterB = "master-guid-bravo"
+			email   = "shared-trojan@node.test"
+		)
+		trojanSeed := &model.Inbound{
+			UserId: 1, Protocol: model.Trojan, Port: 48301, Tag: "peer-trojan-shared",
+			Remark: "multi-master", Enable: true,
+			Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp"}`, Sniffing: `{"enabled":false}`,
+		}
+		if _, _, err := (&service.InboundService{FromNodeSync: true, MasterGuid: masterA}).AddInbound(trojanSeed); err != nil {
+			t.Fatalf("seed trojan inbound: %v", err)
+		}
+
+		clientPayload := `{"clients":[{"password":"trojan-pw-shared","email":"` + email + `","subId":"sub-shared-trojan","enable":true,"created_at":1700000000000,"updated_at":1700000000000}]}`
+		emptyPayload := `{"clients":[]}`
+		sendAs := func(masterGuid, settings string) {
+			t.Helper()
+			form := url.Values{
+				"protocol": {"trojan"}, "port": {"48301"}, "tag": {"peer-trojan-shared"},
+				"remark": {"multi-master"}, "enable": {"true"},
+				"settings": {settings}, "streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":false}`},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(trojanSeed.Id), strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set(wirecodec.MasterGuidHeader, masterGuid)
+			out := httptest.NewRecorder()
+			engine.ServeHTTP(out, req)
+			if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"success":true`) {
+				t.Fatalf("push from %s failed HTTP %d: %s", masterGuid, out.Code, out.Body.String())
+			}
+		}
+
+		var writes atomic.Int32
+		const multiWriteHook = "test:count_multi_master_writes"
+		for _, reg := range []func(string, func(*gorm.DB)) error{
+			db.Callback().Create().Before("gorm:create").Register,
+			db.Callback().Update().Before("gorm:update").Register,
+			db.Callback().Delete().Before("gorm:delete").Register,
+		} {
+			if err := reg(multiWriteHook, func(tx *gorm.DB) {
+				if tx.Statement != nil {
+					switch tx.Statement.Table {
+					case "inbounds", "clients", "client_inbounds", "client_traffics":
+						writes.Add(1)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() {
+			_ = db.Callback().Create().Remove(multiWriteHook)
+			_ = db.Callback().Update().Remove(multiWriteHook)
+			_ = db.Callback().Delete().Remove(multiWriteHook)
+		}()
+
+		sendAs(masterA, clientPayload)
+		clientSvc := &service.ClientService{}
+		recA, err := clientSvc.GetRecordByEmail(db, email)
+		if err != nil {
+			t.Fatalf("GetRecordByEmail after masterA: %v", err)
+		}
+		if recA.ReplicaOwnerGuid != masterA || recA.ReplicaProvenance != model.ClientReplicaProvenanceMaster {
+			t.Fatalf("provenance after masterA = (%q, %q), want (%q, %q)", recA.ReplicaOwnerGuid, recA.ReplicaProvenance, masterA, model.ClientReplicaProvenanceMaster)
+		}
+		origIdentity := recA.ClientDeleteIdentity()
+
+		writes.Store(0)
+		sendAs("  "+masterA+"  ", clientPayload)
+		if got := writes.Load(); got != 0 {
+			t.Fatalf("retry by same master executed %d DB writes, want 0", got)
+		}
+
+		sendAs(masterB, clientPayload)
+		recB, err := clientSvc.GetRecordByEmail(db, email)
+		if err != nil {
+			t.Fatalf("GetRecordByEmail after masterB: %v", err)
+		}
+		if recB.ReplicaOwnerGuid != "" || recB.ReplicaProvenance != model.ClientReplicaProvenanceShared {
+			t.Fatalf("provenance after masterB = (%q, %q), want ('', %q)", recB.ReplicaOwnerGuid, recB.ReplicaProvenance, model.ClientReplicaProvenanceShared)
+		}
+
+		writes.Store(0)
+		sendAs(masterB, clientPayload)
+		if got := writes.Load(); got != 0 {
+			t.Fatalf("retry by masterB executed %d DB writes, want 0", got)
+		}
+
+		sendAs(masterA, emptyPayload)
+		if _, err := clientSvc.RetireManagedReplica(t.Context(), runtime.RetireReplicaRequest{
+			Email: email, Identity: origIdentity, MasterGuid: masterA,
+		}); !errors.Is(err, runtime.ReplicaConflictNotOwned) {
+			t.Fatalf("RetireManagedReplica on shared client err = %v, want ReplicaConflictNotOwned", err)
+		}
+		if _, err := clientSvc.GetRecordByEmail(db, email); err != nil {
+			t.Fatalf("shared client row was deleted despite second master touch: %v", err)
+		}
+	})
+
+	t.Run("null_reset_max_in_client_traffics_invalidates_receipt_and_renews_client", func(t *testing.T) {
+		const email = "null-reset-max@node.test"
+		past := time.Now().Add(-48 * time.Hour).UnixMilli()
+		renewSeed := &model.Inbound{
+			UserId: 1, Protocol: model.VLESS, Port: 48302, Tag: "peer-null-reset-max",
+			Remark: "null-reset-max", Enable: true,
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp"}`, Sniffing: `{"enabled":false}`,
+		}
+		if _, _, err := (&service.InboundService{FromNodeSync: true}).AddInbound(renewSeed); err != nil {
+			t.Fatalf("seed renew inbound: %v", err)
+		}
+
+		pushSettings := `{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000601","email":"` + email + `","enable":true,"expiryTime":` + strconv.FormatInt(past, 10) + `,"reset":30,"resetMax":0,"created_at":1700000000000,"updated_at":1700000000000}],"decryption":"none"}`
+		pushForm := url.Values{
+			"protocol": {"vless"}, "port": {"48302"}, "tag": {"peer-null-reset-max"},
+			"remark": {"null-reset-max"}, "enable": {"true"},
+			"settings": {pushSettings}, "streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":false}`},
+		}
+		sendPush := func() {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(renewSeed.Id), strings.NewReader(pushForm.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			out := httptest.NewRecorder()
+			engine.ServeHTTP(out, req)
+			if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"success":true`) {
+				t.Fatalf("push HTTP %d: %s", out.Code, out.Body.String())
+			}
+		}
+
+		sendPush()
+		if err := db.Exec("UPDATE client_traffics SET reset_max = NULL WHERE email = ?", email).Error; err != nil {
+			t.Fatalf("set reset_max NULL: %v", err)
+		}
+
+		sendPush()
+		var storedLimit struct {
+			ResetMax *int `gorm:"column:reset_max"`
+		}
+		if err := db.Raw("SELECT reset_max FROM client_traffics WHERE email = ?", email).Scan(&storedLimit).Error; err != nil {
+			t.Fatalf("read reset_max: %v", err)
+		}
+		if storedLimit.ResetMax == nil || *storedLimit.ResetMax != 0 {
+			t.Fatalf("replay left reset_max = %v, want non-null 0", storedLimit.ResetMax)
+		}
+
+		var renewedBefore int64
+		if err := db.Model(&xray.ClientTraffic{}).Where("reset_count > 0").Count(&renewedBefore).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := (&service.InboundService{}).AddTraffic(nil, nil); err != nil {
+			t.Fatalf("AddTraffic renewal tick: %v", err)
+		}
+		var renewedAfter int64
+		if err := db.Model(&xray.ClientTraffic{}).Where("reset_count > 0").Count(&renewedAfter).Error; err != nil {
+			t.Fatal(err)
+		}
+		if renewedAfter-renewedBefore != 1 {
+			t.Fatalf("renewed client count delta = %d, want 1", renewedAfter-renewedBefore)
+		}
+		var ct xray.ClientTraffic
+		if err := db.Where("email = ?", email).First(&ct).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ct.ResetCount != 1 || ct.ExpiryTime <= time.Now().UnixMilli() {
+			t.Fatalf("renewed traffic row = (resetCount=%d, expiryTime=%d), want (1, future)", ct.ResetCount, ct.ExpiryTime)
 		}
 	})
 }
