@@ -578,27 +578,32 @@ func TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes(t *testing.T) {
 		if err := db.Create(&rows).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Exec("SELECT pg_stat_force_next_flush()").Error; err != nil {
-			t.Fatal(err)
-		}
-		var beforeHot int64
-		if err := db.Raw("SELECT pg_stat_get_tuples_hot_updated(pg_catalog.to_regclass('node_pending_depletions'))").Scan(&beforeHot).Error; err != nil {
-			t.Fatal(err)
-		}
-		for i := range 3 {
-			if err := updateDepletionPage(db, rows, int64(1000+i), false); err != nil {
-				t.Fatalf("bump %d: %v", i, err)
+		// PostgreSQL flushes pending stats from the current backend only.
+		err := db.WithContext(t.Context()).Connection(func(conn *gorm.DB) error {
+			const hotCount = "SELECT pg_stat_get_tuples_hot_updated(pg_catalog.to_regclass('node_pending_depletions'))"
+			var beforeHot int64
+			if err := conn.Raw(hotCount).Scan(&beforeHot).Error; err != nil {
+				return err
 			}
-		}
-		if err := db.Exec("SELECT pg_stat_force_next_flush()").Error; err != nil {
+			for i := range 3 {
+				if err := updateDepletionPage(conn, rows, int64(1000+i), false); err != nil {
+					return fmt.Errorf("bump %d: %w", i, err)
+				}
+			}
+			if err := conn.Exec("SELECT pg_stat_force_next_flush()").Error; err != nil {
+				return err
+			}
+			var afterHot int64
+			if err := conn.Raw(hotCount).Scan(&afterHot).Error; err != nil {
+				return err
+			}
+			if delta := afterHot - beforeHot; delta < int64(len(rows)) {
+				return fmt.Errorf("PostgreSQL HOT updates delta = %d, want >= %d", delta, len(rows))
+			}
+			return nil
+		})
+		if err != nil {
 			t.Fatal(err)
-		}
-		var afterHot int64
-		if err := db.Raw("SELECT pg_stat_get_tuples_hot_updated(pg_catalog.to_regclass('node_pending_depletions'))").Scan(&afterHot).Error; err != nil {
-			t.Fatal(err)
-		}
-		if delta := afterHot - beforeHot; delta < int64(len(rows)) {
-			t.Fatalf("PostgreSQL HOT updates delta = %d, want >= %d", delta, len(rows))
 		}
 	})
 }
