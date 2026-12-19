@@ -35,6 +35,7 @@ type linkPanel struct {
 
 type linkResponse struct {
 	status  int
+	header  http.Header
 	Success bool            `json:"success"`
 	Msg     string          `json:"msg"`
 	Obj     json.RawMessage `json:"obj"`
@@ -76,7 +77,7 @@ func (p *linkPanel) request(method, path, token string, body any, header http.He
 		p.t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	out := linkResponse{status: resp.StatusCode}
+	out := linkResponse{status: resp.StatusCode, header: resp.Header}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return out
 }

@@ -670,13 +670,6 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
-	masterRouting, err := masterRoutingRows(db)
-	if err != nil {
-		return nil, err
-	}
-	if xrayConfig.RouterConfig, err = mergeMasterRouting(xrayConfig.RouterConfig, masterRouting); err != nil {
-		return nil, err
-	}
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
@@ -967,6 +960,16 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}()
 		xrayConfig.OutboundConfigs = json_util.RawMessage(managed)
 		xrayConfig.OpenVPN = plan
+	}
+
+	// Masters' rules join once the outbound list is final, so a rule to a subscription
+	// outbound resolves, and before the bridges below put their own rules in front.
+	masterRouting, err := masterRoutingRows(db)
+	if err != nil {
+		return nil, err
+	}
+	if xrayConfig.RouterConfig, err = mergeMasterRouting(xrayConfig.RouterConfig, xrayConfig.OutboundConfigs, masterRouting); err != nil {
+		return nil, err
 	}
 
 	// Route opted-in local mtproto inbounds through the core's router. Each one
@@ -2474,6 +2477,17 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		// repair below then confirms or re-registers the TUIC cause.
 		xrayState.clearMismatchCause()
 		return repairTuicRelaysRecorded(process, xrayConfig)
+	}
+
+	// A database the panel downloads on first use is fetched outside this lock, and
+	// the candidate waits for it: without the file the core would only fail to load it.
+	if err := s.awaitGeofiles(xrayConfig); err != nil {
+		xrayState.setMismatchCause(err.Error())
+		if previous != nil && previous.IsRunning() {
+			event.NewPID = oldPID
+		}
+		event.Event, event.Reason = "config_rejected", "geofile_missing"
+		return refuse(err)
 	}
 
 	// Recheck node-local certificate files before either mutating the running

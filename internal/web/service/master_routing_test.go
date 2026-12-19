@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -18,6 +20,25 @@ const (
 	masterA = "aaaaaaaa-0000-4000-8000-000000000001"
 	masterB = "bbbbbbbb-0000-4000-8000-000000000002"
 )
+
+var directOutbound = json_util.RawMessage(`[{"protocol":"freedom","tag":"direct"}]`)
+
+// initRoutingDB opens the test database without the routing state an earlier test left:
+// on PostgreSQL every test of a package shares one schema, so nothing starts empty there.
+func initRoutingDB(t *testing.T) {
+	t.Helper()
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	for _, rows := range []any{&model.MasterRouting{}, &model.Node{}} {
+		if err := db.Where("1 = 1").Delete(rows).Error; err != nil {
+			t.Fatalf("clear %T: %v", rows, err)
+		}
+	}
+	if err := db.Where("key IN ?", []string{"xrayTemplateConfig", sharedRoutingSettingKey}).Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("reset routing settings: %v", err)
+	}
+	InvalidateSettingsCache()
+}
 
 func coreAccepts(t *testing.T) *[][]map[string]any {
 	t.Helper()
@@ -56,7 +77,7 @@ func ruleSummary(rules []map[string]any) []string {
 }
 
 func TestMasterRoutingRunsAfterTheStatsRuleAndBeforeLocalRules(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	initRoutingDB(t)
 	coreAccepts(t)
 	svc := &MasterRoutingService{}
 
@@ -93,7 +114,7 @@ func TestMasterRoutingRunsAfterTheStatsRuleAndBeforeLocalRules(t *testing.T) {
 
 func TestMergeMasterRoutingLeavesAPolicyFreeConfigUntouched(t *testing.T) {
 	router := json_util.RawMessage(`{"domainStrategy":"AsIs",  "rules":[{"outboundTag":"blocked","protocol":["bittorrent"]}]}`)
-	merged, err := mergeMasterRouting(router, nil)
+	merged, err := mergeMasterRouting(router, nil, nil)
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -104,7 +125,7 @@ func TestMergeMasterRoutingLeavesAPolicyFreeConfigUntouched(t *testing.T) {
 
 func TestMergeMasterRoutingKeepsAStatsRuleThatIsNotFirst(t *testing.T) {
 	router := json_util.RawMessage(`{"rules":[{"outboundTag":"blocked","protocol":["bittorrent"]},{"inboundTag":["api"],"outboundTag":"api"}]}`)
-	merged, err := mergeMasterRouting(router, []model.MasterRouting{{MasterGuid: masterA, Rules: `[{"network":"tcp,udp","outboundTag":"direct"}]`}})
+	merged, err := mergeMasterRouting(router, directOutbound, []model.MasterRouting{{MasterGuid: masterA, Rules: `[{"network":"tcp,udp","outboundTag":"direct"}]`}})
 	if err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -115,14 +136,14 @@ func TestMergeMasterRoutingKeepsAStatsRuleThatIsNotFirst(t *testing.T) {
 }
 
 func TestMergeMasterRoutingFailsClosedOnAStoredPolicyItCannotRead(t *testing.T) {
-	_, err := mergeMasterRouting(json_util.RawMessage(`{"rules":[]}`), []model.MasterRouting{{MasterGuid: masterA, Rules: `{broken`}})
+	_, err := mergeMasterRouting(json_util.RawMessage(`{"rules":[]}`), directOutbound, []model.MasterRouting{{MasterGuid: masterA, Rules: `{broken`}})
 	if err == nil || err.Error() != "routing rules from master "+masterA+" are unreadable" {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	initRoutingDB(t)
 	tested := coreAccepts(t)
 	svc := &MasterRoutingService{}
 
@@ -162,8 +183,60 @@ func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
 	}
 }
 
+// A node gets a database its master's rules name the way it gets one its own config names;
+// the stand-in core refuses rules whose database is not on disk, as the real one does.
+func TestMasterRoutingDownloadsAGeofileTheRulesNameBeforeAskingTheCore(t *testing.T) {
+	const rules = `[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"blocked"}]`
+	for _, tc := range []struct {
+		name     string
+		upstream fakeUpstream
+		wantErr  string
+		wantRows int
+	}{
+		{
+			name:     "the upstream serves it",
+			upstream: fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}},
+			wantRows: 1,
+		},
+		{
+			name:     "the upstream has nothing to serve",
+			upstream: fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true},
+			wantErr:  "geo database geoip_IR.dat could not be downloaded: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initRoutingDB(t)
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			unsetXrayAssetLocation(t)
+			serveGeoipIR(t, tc.upstream)
+			var onDisk []string
+			previous := testRoutingRulesWithCore
+			testRoutingRulesWithCore = func([]map[string]any, []string) error {
+				raw, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat"))
+				onDisk = append(onDisk, string(raw))
+				return err
+			}
+			t.Cleanup(func() { testRoutingRulesWithCore = previous })
+			svc := &MasterRoutingService{}
+
+			_, err := svc.Accept(masterA, []byte(rules))
+			if tc.wantErr == "" {
+				if err != nil || !slices.Equal(onDisk, []string{"iran ranges"}) {
+					t.Fatalf("Accept = %v with the core seeing %q, want the downloaded database", err, onDisk)
+				}
+			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) || len(onDisk) != 0 {
+				t.Fatalf("Accept = %v with the core asked %d times, want an error starting %q and no core test", err, len(onDisk), tc.wantErr)
+			}
+			if rows, listErr := svc.List(); listErr != nil || len(rows) != tc.wantRows {
+				t.Fatalf("stored rows = %v (%v), want %d", rows, listErr, tc.wantRows)
+			}
+		})
+	}
+}
+
 func TestMasterRoutingTestsOnlyAChangedPolicyAndClearsOnAnEmptyOne(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	initRoutingDB(t)
 	tested := coreAccepts(t)
 	svc := &MasterRoutingService{}
 	policy := []byte(`[{"domain":["a.example"],"outboundTag":"blocked"}]`)
@@ -209,7 +282,7 @@ func TestMasterRoutingTestsOnlyAChangedPolicyAndClearsOnAnEmptyOne(t *testing.T)
 }
 
 func TestMasterRoutingRemoveDropsOneMaster(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	initRoutingDB(t)
 	coreAccepts(t)
 	svc := &MasterRoutingService{}
 	for _, guid := range []string{masterA, masterB} {
@@ -246,5 +319,81 @@ func TestRoutingRulesAreTestedByTheInstalledCore(t *testing.T) {
 	const want = "infra/conf: failed to build routing configuration > infra/conf: invalid field rule > common/geodata: illegal ip rule: 300.1.1.1/40 > common/geodata: unsupported address family"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v\nwant    %s", err, want)
+	}
+}
+
+// A target this panel's admin deletes after delivery must not reach the core: it refuses a
+// whole config for a missing balancer, and a rule to a missing outbound hides the rules below it.
+func TestMasterRoutingRuleDoesNotOutliveItsTarget(t *testing.T) {
+	editTemplate := func(t *testing.T, edit func(cfg map[string]any)) {
+		t.Helper()
+		template, err := (&SettingService{}).GetXrayConfigTemplate()
+		if err != nil {
+			t.Fatalf("read template: %v", err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(template), &cfg); err != nil {
+			t.Fatalf("parse template: %v", err)
+		}
+		edit(cfg)
+		edited, _ := json.Marshal(cfg)
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", string(edited)); err != nil {
+			t.Fatalf("save template: %v", err)
+		}
+	}
+	setBalancers := func(balancers ...any) func(map[string]any) {
+		return func(cfg map[string]any) { cfg["routing"].(map[string]any)["balancers"] = balancers }
+	}
+	cases := []struct {
+		name          string
+		before, after func(cfg map[string]any)
+		policy        string
+		gone, kept    string
+	}{
+		{
+			name:   "balancer deleted",
+			before: setBalancers(map[string]any{"tag": "lb", "selector": []string{"direct"}}),
+			after:  setBalancers(),
+			policy: `[{"domain":["a.example"],"balancerTag":"lb"},{"domain":["b.example"],"outboundTag":"blocked"}]`,
+			gone:   `{"balancerTag":"lb","domain":["a.example"]}`,
+			kept:   `{"domain":["b.example"],"outboundTag":"blocked"}`,
+		},
+		{
+			name:   "outbound deleted",
+			before: func(map[string]any) {},
+			after: func(cfg map[string]any) {
+				cfg["outbounds"] = []any{map[string]any{"protocol": "freedom", "tag": "direct"}}
+			},
+			policy: `[{"domain":["a.example"],"outboundTag":"blocked"},{"domain":["b.example"],"outboundTag":"direct"}]`,
+			gone:   `{"domain":["a.example"],"outboundTag":"blocked"}`,
+			kept:   `{"domain":["b.example"],"outboundTag":"direct"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			initRoutingDB(t)
+			coreAccepts(t)
+			editTemplate(t, tc.before)
+			if _, err := (&MasterRoutingService{}).Accept(masterA, []byte(tc.policy)); err != nil {
+				t.Fatalf("accept: %v", err)
+			}
+			editTemplate(t, tc.after)
+
+			got := ruleSummary(builtRoutingRules(t))
+			if slices.Contains(got, tc.gone) {
+				t.Fatalf("the built config still carries the rule whose target is gone: %v", got)
+			}
+			if !slices.Contains(got, tc.kept) {
+				t.Fatalf("the master's other rule went with it: %v", got)
+			}
+		})
+	}
+}
+
+// A stored template whose routing section is null must not crash the config build.
+func TestMergeMasterRoutingSurvivesANullRoutingSection(t *testing.T) {
+	merged, err := mergeMasterRouting(json_util.RawMessage(`null`), directOutbound, []model.MasterRouting{{MasterGuid: masterA, Rules: `[{"port":"9","outboundTag":"direct"}]`}})
+	if err != nil || string(merged) != `{"rules":[{"outboundTag":"direct","port":"9"}]}` {
+		t.Fatalf("merged = %s, %v", merged, err)
 	}
 }

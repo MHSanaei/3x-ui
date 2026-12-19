@@ -465,24 +465,17 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
-	builtForDeviceLimit := false
+	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+	// only what a reader without a device may get: the hand-imported configs or none.
+	access := service.SubConfigsAll
 	if includeLinks {
-		manualImport, err := a.settingService.GetSubHwidManualImportOnPage()
-		if err != nil {
+		var err error
+		if access, err = a.clientService.ConfigAccessWithoutDevice(subId); err != nil {
 			writeSubError(c, err)
 			return PageData{}, false
 		}
-		// Opted in: a limited page still lists the configs people usually import by hand.
-		if manualImport {
-			deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
-			if err != nil {
-				writeSubError(c, err)
-				return PageData{}, false
-			}
-			if deviceLimited {
-				subReq.linkFilter = handImportLinkFilter()
-				builtForDeviceLimit = true
-			}
+		if access == service.SubConfigsHandImport {
+			subReq.linkFilter = handImportLinkFilter()
 		}
 	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
@@ -506,14 +499,13 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	if includeLinks {
-		deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+		// Decide again: a limit set while the page was built must not let its configs through.
+		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
 		if err != nil {
 			writeSubError(c, err)
 			return PageData{}, false
 		}
-		// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
-		// no config unless it was built with the hand-import filter for that limit.
-		if deviceLimited && !builtForDeviceLimit {
+		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
 			page.Result, page.LinkRemarks = []string{}, []string{}
 		}
 	}

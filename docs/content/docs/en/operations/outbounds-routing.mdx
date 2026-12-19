@@ -166,6 +166,18 @@ put specific rules above general ones.
 }
 ```
 
+### Regional geo databases
+
+`geoip.dat` and `geosite.dat` ship with the panel. The Iran and Russia databases
+(`geoip_IR.dat`, `geosite_IR.dat`, `geoip_RU.dat`, `geosite_RU.dat`) do not. The panel
+downloads one the first time a config names it, for example through the **Iran**
+preset or a rule with `ext:geoip_IR.dat:ir`, and checks it against the checksum its
+source publishes. Until the file is on disk Xray keeps running its previous config and
+the status page says that the download is in progress; a failed download is retried.
+
+The server has to reach GitHub at that moment. In Docker these files are not part of the
+image, so they are downloaded again after the container is recreated.
+
 ### Lua scripts
 
 Xray 26.10.10 can hand routing and DNS to Lua. **Basics → Routing Script** takes the

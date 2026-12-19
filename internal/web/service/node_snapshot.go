@@ -85,7 +85,10 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, op
 			return err
 		}
 		owned := tx.Table("inbounds").Select("id").Where("user_id = ?", userID)
-		attached := tx.Table("clients c").Select("c.email").Joins("JOIN client_inbounds ci ON ci.client_id = c.id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ? AND c.email <> ?", userID, "")
+		attached := tx.Table("clients c").Select("c.email").Where(
+			"c.email <> ? AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ? AND ci.client_id = c.id)",
+			"", userID,
+		)
 		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
 		}
@@ -153,7 +156,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, op
 			if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
 				return err
 			}
-			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, c.id").Scan(&structure.Attachments).Error; err != nil {
+			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {
 				return err
 			}
 			for _, ib := range structure.Inbounds {

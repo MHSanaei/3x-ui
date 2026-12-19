@@ -7,7 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
+
+// The panel reads these rule keys in this spelling only, while the core matches them in
+// any letter case: another spelling would slip past the checks and still reach the core.
+var panelReadRuleKeys = []string{"inboundTag", "enabled", "comment", "type", "outboundTag", "balancerTag"}
 
 const (
 	maxSharedRoutingRules = 200
@@ -32,6 +37,13 @@ func ActiveSharedRoutingRules(raw []byte) ([]map[string]any, error) {
 		var rule map[string]any
 		if json.Unmarshal(entry, &rule) != nil || rule == nil {
 			return nil, fmt.Errorf("rule %d must be an object", i+1)
+		}
+		for key := range rule {
+			for _, canonical := range panelReadRuleKeys {
+				if key != canonical && strings.EqualFold(key, canonical) {
+					return nil, fmt.Errorf("rule %d: write %q as %q", i+1, key, canonical)
+				}
+			}
 		}
 		if _, tagged := rule["inboundTag"]; tagged {
 			return nil, fmt.Errorf("rule %d: inboundTag cannot be used, inbound tags differ on every node", i+1)
