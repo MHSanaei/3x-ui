@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1175,23 +1176,11 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 		if tag := reverseTag(user["reverse"]); tag != "" {
 			vlessAccount.Reverse = &vless.Reverse{Tag: tag}
 		}
-		if testseedVal, ok := user["testseed"]; ok {
-			if testseedArr, ok := testseedVal.([]any); ok && len(testseedArr) >= 4 {
-				testseed := make([]uint32, len(testseedArr))
-				for i, v := range testseedArr {
-					if num, ok := v.(float64); ok {
-						testseed[i] = uint32(num)
-					}
-				}
-				vlessAccount.Testseed = testseed
-			} else if testseedArr, ok := testseedVal.([]uint32); ok && len(testseedArr) >= 4 {
-				vlessAccount.Testseed = testseedArr
-			}
+		if testseed := parseVLESSTestseed(user["testseed"]); testseed != nil {
+			vlessAccount.Testseed = testseed
 		}
 		if testpreVal, ok := user["testpre"]; ok {
-			if testpre, ok := testpreVal.(float64); ok && testpre > 0 {
-				vlessAccount.Testpre = uint32(testpre)
-			} else if testpre, ok := testpreVal.(uint32); ok && testpre > 0 {
+			if testpre, ok := asUint32(testpreVal); ok && testpre > 0 {
 				vlessAccount.Testpre = testpre
 			}
 		}
@@ -1295,6 +1284,84 @@ func masqueUserPassword(user map[string]any) (string, error) {
 		return pass, err
 	}
 	return getRequiredUserString(user, "password")
+}
+
+// parseVLESSTestseed validates a VLESS testseed and rejects zero random bounds
+// at indices 1 or 3, which panic Xray-core's XtlsPadding via crypto/rand.Int.
+func parseVLESSTestseed(v any) []uint32 {
+	var seed []uint32
+	switch arr := v.(type) {
+	case []any:
+		if len(arr) < 4 {
+			return nil
+		}
+		seed = make([]uint32, len(arr))
+		for i, elem := range arr {
+			num, ok := asUint32(elem)
+			if !ok {
+				return nil
+			}
+			seed[i] = num
+		}
+	case []uint32:
+		if len(arr) < 4 {
+			return nil
+		}
+		seed = append([]uint32(nil), arr...)
+	default:
+		return nil
+	}
+	if seed[1] == 0 || seed[3] == 0 {
+		return nil
+	}
+	return seed
+}
+
+// asUint32 converts decoded JSON numbers (including json.Number from UseNumber)
+// and integer Go values into an exact uint32 without silent truncation or wrap.
+func asUint32(v any) (uint32, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		u, err := strconv.ParseUint(n.String(), 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return uint32(u), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
+			return 0, false
+		}
+		return uint32(n), true
+	case int:
+		if n < 0 || uint64(n) > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(n), true
+	case int32:
+		if n < 0 {
+			return 0, false
+		}
+		return uint32(n), true
+	case int64:
+		if n < 0 || uint64(n) > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(n), true
+	case uint:
+		if uint64(n) > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(n), true
+	case uint32:
+		return n, true
+	case uint64:
+		if n > math.MaxUint32 {
+			return 0, false
+		}
+		return uint32(n), true
+	default:
+		return 0, false
+	}
 }
 
 // UserAddOp describes a user addition; Replace=false skips legacy SS pre-remove.
