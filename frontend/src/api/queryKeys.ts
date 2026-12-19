@@ -49,6 +49,7 @@ export const keys = {
     subLinks: (selection: { email: string; id: number }[]) =>
       ['clients', 'subLinks', selection] as const,
     list: (params: unknown) => ['clients', 'list', params] as const,
+    tunnelConfigs: (email: string) => ['clients', 'tunnelConfigs', email] as const,
     all: () => ['clients', 'all'] as const,
     userSuggestions: (search: string | null) => ['clients', 'userSuggestions', search] as const,
     onlines: () => ['clients', 'onlines'] as const,

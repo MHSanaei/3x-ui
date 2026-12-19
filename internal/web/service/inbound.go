@@ -20,7 +20,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -31,7 +30,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
-	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -421,36 +419,23 @@ func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.
 }
 
 type InboundOption struct {
-	Id             int    `json:"id" example:"1"`
-	Remark         string `json:"remark" example:"VLESS-443"`
-	Tag            string `json:"tag" example:"in-443-tcp"`
-	Protocol       string `json:"protocol" example:"vless"`
-	Port           int    `json:"port" example:"443"`
-	Enable         bool   `json:"enable" example:"true"`
-	Network        string `json:"network,omitempty"`
-	Security       string `json:"security,omitempty"`
-	TlsFlowCapable bool   `json:"tlsFlowCapable" example:"true"`
-	SsMethod       string `json:"ssMethod"`
-	WgPublicKey    string `json:"wgPublicKey,omitempty"`
-	WgMtu          int    `json:"wgMtu,omitempty"`
-	WgDns          string `json:"wgDns,omitempty"`
-	// WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).
-	WgClientAllowedIPs string `json:"wgClientAllowedIPs,omitempty"`
-	MtprotoDomain      string `json:"mtprotoDomain,omitempty"`
-	// AwgServer carries the full AmneziaWG server block (keys, subnet,
-	// obfuscation params) so the clients page can render a downloadable
-	// per-client .conf without a second round trip.
-	AwgServer  *amneziawg.ServerSettings `json:"awgServer,omitempty"`
-	TuicServer *tuic.TuicServerSettings  `json:"tuicServer,omitempty"`
+	Id             int                      `json:"id" example:"1"`
+	Remark         string                   `json:"remark" example:"VLESS-443"`
+	Tag            string                   `json:"tag" example:"in-443-tcp"`
+	Protocol       string                   `json:"protocol" example:"vless"`
+	Port           int                      `json:"port" example:"443"`
+	Enable         bool                     `json:"enable" example:"true"`
+	Network        string                   `json:"network,omitempty"`
+	Security       string                   `json:"security,omitempty"`
+	TlsFlowCapable bool                     `json:"tlsFlowCapable" example:"true"`
+	SsMethod       string                   `json:"ssMethod"`
+	MtprotoDomain  string                   `json:"mtprotoDomain,omitempty"`
+	TuicServer     *tuic.TuicServerSettings `json:"tuicServer,omitempty"`
 	// Hosting node; nil for this panel's own inbounds. Lets the clients
 	// page map a node filter onto inbound IDs (#4997).
 	NodeId *int `json:"nodeId,omitempty"`
-	// Share-host resolution inputs, mirroring the subscription's
-	// resolveInboundAddress so the clients page renders a node-managed WireGuard
-	// Endpoint that points at the node, not the master panel. NodeAddress is the
-	// hosting node's externally reachable address (empty for this panel's own
-	// inbounds); Listen and ShareAddrStrategy/ShareAddr feed the same
-	// node→listen→custom fallback the share/QR links already use.
+	// Share-host inputs of the subscription's resolveInboundAddress, so the TUIC config and the
+	// Hosts form point a node-managed inbound at the node: node → listen → custom.
 	NodeAddress       string `json:"nodeAddress,omitempty"`
 	Listen            string `json:"listen,omitempty"`
 	ShareAddr         string `json:"shareAddr,omitempty"`
@@ -549,31 +534,25 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		if shareAddrStrategy == "node" {
 			shareAddrStrategy = ""
 		}
-		awgServer, tuicServer := h.serverBlocks()
 		out = append(out, InboundOption{
-			Id:                 r.Id,
-			Remark:             r.Remark,
-			Tag:                r.Tag,
-			Protocol:           r.Protocol,
-			Port:               r.Port,
-			Enable:             r.Enable,
-			Network:            h.network,
-			Security:           h.security,
-			TlsServerName:      h.tlsServerName,
-			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
-			SsMethod:           h.ssMethod,
-			WgPublicKey:        h.wireguard.PublicKey,
-			WgMtu:              h.wireguard.MTU,
-			WgDns:              h.wireguard.DNS,
-			WgClientAllowedIPs: h.wireguard.ClientAllowedIPs,
-			MtprotoDomain:      h.mtprotoDomain,
-			AwgServer:          awgServer,
-			TuicServer:         tuicServer,
-			NodeId:             r.NodeId,
-			NodeAddress:        r.NodeAddress,
-			Listen:             r.Listen,
-			ShareAddr:          r.ShareAddr,
-			ShareAddrStrategy:  shareAddrStrategy,
+			Id:                r.Id,
+			Remark:            r.Remark,
+			Tag:               r.Tag,
+			Protocol:          r.Protocol,
+			Port:              r.Port,
+			Enable:            r.Enable,
+			Network:           h.network,
+			Security:          h.security,
+			TlsServerName:     h.tlsServerName,
+			TlsFlowCapable:    !r.DisableFlow && h.tlsFlowCapable,
+			SsMethod:          h.ssMethod,
+			MtprotoDomain:     h.mtprotoDomain,
+			TuicServer:        h.tuicServerCopy(),
+			NodeId:            r.NodeId,
+			NodeAddress:       r.NodeAddress,
+			Listen:            r.Listen,
+			ShareAddr:         r.ShareAddr,
+			ShareAddrStrategy: shareAddrStrategy,
 		})
 	}
 	return out, nil
@@ -615,60 +594,6 @@ func inboundStreamHints(protocol string, streamSettings string, settings string)
 		netHint = "tcp"
 	}
 	return netHint, secHint
-}
-
-type wireguardHints struct {
-	PublicKey        string
-	MTU              int
-	DNS              string
-	ClientAllowedIPs string
-}
-
-func inboundWireguardHints(protocol string, settings string) wireguardHints {
-	if protocol != string(model.WireGuard) || strings.TrimSpace(settings) == "" {
-		return wireguardHints{}
-	}
-	var parsed struct {
-		PublicKey        string `json:"publicKey"`
-		PubKey           string `json:"pubKey"`
-		SecretKey        string `json:"secretKey"`
-		MTU              int    `json:"mtu"`
-		DNS              string `json:"dns"`
-		ClientAllowedIPs string `json:"clientAllowedIPs"`
-	}
-	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
-		return wireguardHints{}
-	}
-	publicKey := parsed.PublicKey
-	if publicKey == "" {
-		publicKey = parsed.PubKey
-	}
-	if publicKey == "" && parsed.SecretKey != "" {
-		if derived, err := wgutil.PublicKeyFromPrivate(parsed.SecretKey); err == nil {
-			publicKey = derived
-		}
-	}
-	return wireguardHints{PublicKey: publicKey, MTU: parsed.MTU, DNS: parsed.DNS, ClientAllowedIPs: parsed.ClientAllowedIPs}
-}
-
-// inboundAmneziaWGServer returns the AmneziaWG server block for the clients
-// page's config-download builder, or nil when the inbound isn't AmneziaWG or
-// its settings don't parse. PrivateKey is redacted: GetInboundOptions is a
-// shared, admin-wide list used to fill dropdowns, not a place a live tunnel
-// secret needs to travel — the frontend's own AwgServerOptionSchema never
-// reads it, so nothing is lost by not sending it, and it shouldn't widen the
-// blast radius of a log capture, proxy cache, or browser devtools screenshot.
-func inboundAmneziaWGServer(protocol string, settings string) *amneziawg.ServerSettings {
-	if protocol != string(model.AmneziaWG) || strings.TrimSpace(settings) == "" {
-		return nil
-	}
-	var parsed amneziawg.InboundSettings
-	if err := json.Unmarshal([]byte(settings), &parsed); err != nil || parsed.Server == nil {
-		return nil
-	}
-	redacted := *parsed.Server
-	redacted.PrivateKey = ""
-	return &redacted
 }
 
 func inboundTuicServer(protocol string, settings string) *tuic.TuicServerSettings {

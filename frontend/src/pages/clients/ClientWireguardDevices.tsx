@@ -14,7 +14,7 @@ import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import PromptModal from '@/components/feedback/PromptModal';
 import type { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
-import type { buildWireguardDeviceConfigs } from './wireguardConfig';
+import type { TunnelConfig } from '@/hooks/useClientTunnelConfigs';
 
 type DevicesState = ReturnType<typeof useClientWireguardDevices>;
 
@@ -27,7 +27,7 @@ export default function ClientWireguardDevices({
   state: DevicesState;
   subLink: string;
   clientEmail: string;
-  configs: ReturnType<typeof buildWireguardDeviceConfigs>;
+  configs: TunnelConfig[];
 }) {
   const { t } = useTranslation();
   const [modal, modalContext] = Modal.useModal();

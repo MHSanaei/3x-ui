@@ -136,6 +136,7 @@ func run(root, outDir string) error {
 				"ClientPageResponse",
 				"ClientEmailSuggestions",
 				"ClientSubLinkIdentity",
+				"ClientTunnelConfig",
 				"AttachCandidate",
 				"AttachCandidatePage",
 				"GroupClientPage",

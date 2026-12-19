@@ -82,28 +82,3 @@ func TestAmneziaWGClientAllowedIPsSurvivesSave(t *testing.T) {
 		t.Fatalf("stored clientAllowedIPs = %q, want %q", stored.Server.ClientAllowedIPs, splitTunnelAllowedIPs)
 	}
 }
-
-// The clients page renders WireGuard .conf files from InboundOption alone.
-func TestGetInboundOptionsCarriesWireguardClientAllowedIPs(t *testing.T) {
-	setupConflictDB(t)
-	created, _, err := (&InboundService{}).AddInbound(&model.Inbound{
-		UserId: 1, Tag: "wg-split", Enable: true, Listen: "0.0.0.0", Port: 51822,
-		Protocol: model.WireGuard, Settings: wireguardSettingsWithClientAllowedIPs(splitTunnelAllowedIPs),
-	})
-	if err != nil {
-		t.Fatalf("AddInbound: %v", err)
-	}
-	options, err := (&InboundService{}).GetInboundOptions(1)
-	if err != nil {
-		t.Fatalf("GetInboundOptions: %v", err)
-	}
-	for _, o := range options {
-		if o.Id == created.Id {
-			if o.WgClientAllowedIPs != splitTunnelAllowedIPs {
-				t.Fatalf("WgClientAllowedIPs = %q, want %q", o.WgClientAllowedIPs, splitTunnelAllowedIPs)
-			}
-			return
-		}
-	}
-	t.Fatalf("inbound %d missing from options", created.Id)
-}

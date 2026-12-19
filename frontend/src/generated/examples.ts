@@ -924,6 +924,14 @@ export const EXAMPLES: Record<string, unknown> = {
     "reason": "reset",
     "up": 1048576
   },
+  "ClientTunnelConfig": {
+    "deviceId": "primary",
+    "deviceName": "Phone",
+    "enabled": true,
+    "endpoint": "edge.example.com:51820",
+    "inboundId": 7,
+    "text": ""
+  },
   "ClientUsageHistory": {
     "changes": [
       {
@@ -1340,7 +1348,6 @@ export const EXAMPLES: Record<string, unknown> = {
     "targetNodeId": 0
   },
   "InboundOption": {
-    "awgServer": null,
     "enable": true,
     "id": 1,
     "listen": "",
@@ -1358,11 +1365,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
     "tlsServerName": "",
-    "tuicServer": null,
-    "wgClientAllowedIPs": "",
-    "wgDns": "",
-    "wgMtu": 0,
-    "wgPublicKey": ""
+    "tuicServer": null
   },
   "InboundSummaryCounts": {
     "active": 0,

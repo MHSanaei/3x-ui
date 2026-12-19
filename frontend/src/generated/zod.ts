@@ -859,6 +859,16 @@ export const ClientTrafficWindowSchema = z.object({
 });
 export type ClientTrafficWindow = z.infer<typeof ClientTrafficWindowSchema>;
 
+export const ClientTunnelConfigSchema = z.object({
+  deviceId: z.string(),
+  deviceName: z.string(),
+  enabled: z.boolean(),
+  endpoint: z.string(),
+  inboundId: z.number().int(),
+  text: z.string(),
+});
+export type ClientTunnelConfig = z.infer<typeof ClientTunnelConfigSchema>;
+
 export const ClientUsageHistorySchema = z.object({
   changes: z.array(z.lazy(() => ClientChangeLogSchema)),
   currentDown: z.number().int(),
@@ -1215,7 +1225,6 @@ export const InboundMoveStatusSchema = z.object({
 export type InboundMoveStatus = z.infer<typeof InboundMoveStatusSchema>;
 
 export const InboundOptionSchema = z.object({
-  awgServer: z.lazy(() => ServerSettingsSchema).nullable().optional(),
   enable: z.boolean(),
   id: z.number().int(),
   listen: z.string().optional(),
@@ -1234,10 +1243,6 @@ export const InboundOptionSchema = z.object({
   tlsFlowCapable: z.boolean(),
   tlsServerName: z.string().optional(),
   tuicServer: z.lazy(() => TuicServerSettingsSchema).nullable().optional(),
-  wgClientAllowedIPs: z.string().optional(),
-  wgDns: z.string().optional(),
-  wgMtu: z.number().int().optional(),
-  wgPublicKey: z.string().optional(),
 });
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
 
