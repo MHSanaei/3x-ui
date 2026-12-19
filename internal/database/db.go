@@ -272,6 +272,9 @@ func initModels() error {
 	if err := migrateTgIDIndex(); err != nil {
 		return err
 	}
+	if err := dropUnusedClientHwidIndexes(); err != nil {
+		return err
+	}
 	if err := migrateClientTrafficResetColumns(); err != nil {
 		return err
 	}
@@ -1437,6 +1440,18 @@ func migrateTgIDIndex() error {
 		return nil
 	}
 	return db.Migrator().CreateIndex(&model.ClientRecord{}, "TgID")
+}
+
+// Every client_hwids read filters on sub_id, which idx_client_hwids_sub_hash leads with (#7660);
+// AutoMigrate never drops the old indexes, and last_seen's blocks HOT updates on each fetch.
+func dropUnusedClientHwidIndexes() error {
+	for _, name := range []string{"idx_client_hwids_last_seen", "idx_client_hwids_sub_id"} {
+		if err := db.Exec(`DROP INDEX IF EXISTS "` + name + `"`).Error; err != nil {
+			log.Printf("Error dropping unused index %s: %v", name, err)
+			return err
+		}
+	}
+	return nil
 }
 
 // normalizeInboundSubSortIndex lifts legacy zero defaults to 1.
