@@ -52,6 +52,7 @@ var (
 	twDone          chan struct{}
 	twApplyMu       sync.Mutex
 	twAdmission     *trafficWriterAdmission
+	nodePushReceipt sync.Map
 )
 
 // StartTrafficWriter spins up the serial writer goroutine. Safe to call again
@@ -278,7 +279,14 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 }
 
 func runSerializedTxContextThen(ctx context.Context, fn func(tx *gorm.DB) error, afterCommit func()) error {
+	return runSerializedTxAdmitted(ctx, false, fn, afterCommit)
+}
+
+func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWriteContext(ctx, func() error {
+		if detachOnAdmit {
+			ctx = context.WithoutCancel(ctx)
+		}
 		db := database.GetDB()
 		state := &serializedTx{}
 		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
