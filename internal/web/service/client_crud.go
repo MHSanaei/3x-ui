@@ -1552,14 +1552,14 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// settings JSON; this direct write only covers records with no inbound left.
 	if updated.Email != existing.Email {
 		// Zero rows when the inbound fan-out above already renamed the record and its history.
-		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := runSerializedTx(func(tx *gorm.DB) error {
 			renamed := tx.Model(&model.ClientRecord{}).
 				Where("id = ? AND email = ?", id, existing.Email).
 				Update("email", updated.Email)
 			if renamed.Error != nil || renamed.RowsAffected == 0 {
 				return renamed.Error
 			}
-			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel)
+			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel, true)
 		}); err != nil {
 			return needRestart, err
 		}
@@ -1567,6 +1567,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	if len(inboundIds) == 0 {
 		merged := *existing
+		merged.Email = updated.Email
 		applyClientRecordMerge(&merged, updated.ToRecord())
 		keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
 		if keepAliveErr != nil {
@@ -1612,9 +1613,14 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			Updates(updateFields).Error; err != nil {
 			return needRestart, err
 		}
+		if oldSub := strings.TrimSpace(existing.SubID); oldSub != "" && oldSub != strings.TrimSpace(merged.SubID) {
+			if err := runSerializedTx(func(tx *gorm.DB) error { return deleteUnownedOrphanHWIDs(tx, []string{oldSub}) }); err != nil {
+				return needRestart, err
+			}
+		}
 		// No inbound left, so UpdateInboundClient never syncs the enforcement row the
 		// renewal and auto-disable loops read (#7160).
-		if err := inboundSvc.UpdateClientStat(database.GetDB(), existing.Email, merged.ToClient()); err != nil {
+		if err := inboundSvc.UpdateClientStat(database.GetDB(), merged.Email, merged.ToClient()); err != nil {
 			return needRestart, err
 		}
 	}

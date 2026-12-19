@@ -1744,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "参数已更改。",
+        "geofileDownloading": "参数已更改。所用的 geo 数据库下载完成后，Xray 将应用这些参数。",
         "getSettings": "获取参数时发生错误",
         "modifyUserError": "更改管理员凭据时发生错误。",
         "modifyUser": "您已成功更改管理员凭据。",

@@ -2748,6 +2748,13 @@ func (entry geofileEntry) taggedURL(tag string) string {
 	return entry.Repo + "/releases/download/" + tag + "/" + entry.Asset
 }
 
+// branchURL is the copy every upstream pushes to its release branch once a release has
+// uploaded, so it still serves the last good file when the newest release has none.
+func (entry geofileEntry) branchURL() string {
+	raw := strings.Replace(entry.Repo, "https://github.com/", "https://raw.githubusercontent.com/", 1)
+	return raw + "/release/" + entry.Asset
+}
+
 // stagedGeofile is a verified download waiting to be moved into the asset folder.
 type stagedGeofile struct {
 	destPath  string
@@ -2773,6 +2780,26 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 		wanted = map[string]geofileEntry{fileName: geofileAllowlist[fileName]}
 	}
 
+	installed, errorMessages := s.installGeofiles(wanted)
+
+	// Nothing changed, so there is no reason to restart the core and drop every
+	// client connection.
+	if installed > 0 {
+		if err := restartXrayAfterGeofileUpdate(s); err != nil {
+			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
+		}
+	}
+
+	if len(errorMessages) > 0 {
+		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
+	}
+
+	return nil
+}
+
+// installGeofiles downloads the wanted databases into the asset folder and reports how
+// many it installed, with one message per upstream that failed.
+func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []string) {
 	// Atomic per upstream, not across all six: one release's databases belong
 	// together, but a failing repo must not discard another repo's good files.
 	byRepo := make(map[string][]geofileEntry, len(wanted))
@@ -2784,7 +2811,7 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 	binFolder := config.GetBinFolderPath()
 	stageDir, err := os.MkdirTemp(binFolder, "geofile-")
 	if err != nil {
-		return common.NewErrorf("Failed to create staging folder for Geofiles: %v", err)
+		return 0, []string{fmt.Sprintf("Failed to create staging folder for Geofiles: %v", err)}
 	}
 	defer os.RemoveAll(stageDir)
 
@@ -2809,37 +2836,43 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 			installed++
 		}
 	}
-
-	// Nothing changed, so there is no reason to restart the core and drop every
-	// client connection.
-	if installed > 0 {
-		if err := restartXrayAfterGeofileUpdate(s); err != nil {
-			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
-		}
-	}
-
-	if len(errorMessages) > 0 {
-		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
-	}
-
-	return nil
+	return installed, errorMessages
 }
 
-// stageGeofileRelease downloads one upstream's databases and verifies each
-// against a digest from the same release, staging all of them or none.
+// stageGeofileRelease downloads one upstream's databases and verifies each against a
+// digest from the same source, staging all of them or none.
 func (s *ServerService) stageGeofileRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
+	staged, err := s.stageGeofilesFromRelease(client, entries, binFolder, stageDir)
+	if err == nil {
+		return staged, nil
+	}
+	// A release can be published and then fail to upload, leaving `latest` empty.
+	staged, branchErr := s.stageGeofiles(client, entries, binFolder, stageDir, geofileEntry.branchURL)
+	if branchErr != nil {
+		return nil, common.NewErrorf("%v; the release branch failed as well: %v", err, branchErr)
+	}
+	logger.Warningf("Geofile release of %s is unusable, used its release branch instead: %v", entries[0].Repo, err)
+	return staged, nil
+}
+
+func (s *ServerService) stageGeofilesFromRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
 	// Resolve "latest" once. These upstreams publish several times a day, and a
 	// release landing mid-batch would check one release's digest against another's bytes.
 	tag, err := resolveGeofileTag(client, entries[0].latestURL())
 	if err != nil {
 		return nil, common.NewErrorf("Error resolving Geofile release from %s: %v", entries[0].Repo, err)
 	}
+	return s.stageGeofiles(client, entries, binFolder, stageDir, func(entry geofileEntry) string {
+		return entry.taggedURL(tag)
+	})
+}
 
+func (s *ServerService) stageGeofiles(client *http.Client, entries []geofileEntry, binFolder, stageDir string, assetURL func(geofileEntry) string) ([]stagedGeofile, error) {
 	var staged []stagedGeofile
 	for _, entry := range entries {
 		destPath := filepath.Join(binFolder, entry.FileName)
 		stagePath := filepath.Join(stageDir, entry.FileName)
-		changed, err := s.stageGeofile(client, entry, tag, destPath, stagePath)
+		changed, err := s.stageGeofile(client, entry, assetURL(entry), destPath, stagePath)
 		if err != nil {
 			return nil, common.NewErrorf("Error downloading Geofile '%s': %v", entry.FileName, err)
 		}
@@ -2891,8 +2924,7 @@ func geofileTagFromLocation(location string) (string, error) {
 
 // stageGeofile downloads one database into stagePath and checks it against the
 // SHA-256 its upstream publishes. It reports false on 304, staging nothing.
-func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, tag, destPath, stagePath string) (bool, error) {
-	assetURL := entry.taggedURL(tag)
+func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, assetURL, destPath, stagePath string) (bool, error) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, assetURL, nil)
 	if err != nil {
 		return false, common.NewErrorf("Failed to create HTTP request for %s: %v", assetURL, err)

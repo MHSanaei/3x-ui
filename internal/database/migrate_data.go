@@ -156,10 +156,15 @@ func (l *MaintenanceLease) migrateData(srcPath, dstDSN string, restoring bool) e
 
 func copyMigrationData(src, dst *gorm.DB) error {
 	log.Println("Creating destination schema...")
-	for _, m := range migrationModels() {
-		if err := dst.AutoMigrate(m); err != nil {
-			return fmt.Errorf("AutoMigrate %T: %w", m, err)
+	if err := WithInboundSnapshotRevisionTriggerSuspended(dst, func(tx *gorm.DB) error {
+		for _, m := range migrationModels() {
+			if err := tx.AutoMigrate(m); err != nil {
+				return fmt.Errorf("AutoMigrate %T: %w", m, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	totalRows := 0

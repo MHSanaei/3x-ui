@@ -2496,6 +2496,17 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		return repairTuicRelaysRecorded(process, xrayConfig)
 	}
 
+	// A database the panel downloads on first use is fetched outside this lock, and
+	// the candidate waits for it: without the file the core would only fail to load it.
+	if err := s.awaitGeofiles(xrayConfig); err != nil {
+		xrayState.setMismatchCause(err.Error())
+		if previous != nil && previous.IsRunning() {
+			event.NewPID = oldPID
+		}
+		event.Event, event.Reason = "config_rejected", "geofile_missing"
+		return refuse(err)
+	}
+
 	// Recheck node-local certificate files before either mutating the running
 	// handlers or replacing the core. They may have changed since admission.
 	for _, inbound := range xrayConfig.InboundConfigs {

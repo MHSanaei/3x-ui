@@ -200,11 +200,21 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 	opCtx, cancelOp := databaseWorkContext(remoteDepletionProcessTimeout)
 	defer cancelOp()
 	if !isManuallyStopped.Load() && s.IsXrayRunning() {
-		if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
+		maintain, err := shouldMaintainBeforeDepletion(opCtx, normalized)
+		if err != nil {
 			if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+			logger.Warning("check traffic maintenance before Xray depletion drop failed:", err)
+			maintain = true
+		}
+		if maintain {
+			if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
+				if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return err
+				}
+				logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+			}
 		}
 	}
 	if err := opCtx.Err(); err != nil {
@@ -290,6 +300,28 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if len(emails) > 0 {
+		// Resolve active credentials via indexed tables first so converged or pending
+		// checks skip rebuilding multi-MB inbounds.settings when no restart is needed.
+		active, err := activeDepletionEmails(ctx, emails)
+		if err != nil {
+			return err
+		}
+		var remaining error
+		if requireInactive {
+			for _, email := range emails {
+				if _, exists := active[email]; exists {
+					remaining = errDepletionDesiredStatePending
+					break
+				}
+			}
+		}
+		if !previous.HasServedInactiveEmail(active, emails) {
+			logger.Infof("xray lifecycle event=coalesced origin=%s reason=no_inactive_sessions old_pid=%d emails=%d",
+				XrayOriginClientDepletion, oldPID, len(emails))
+			return remaining
+		}
+	}
 	if err := adGuardAssets.Acquire(ctx, 1); err != nil {
 		return err
 	}
@@ -322,6 +354,65 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 		return err
 	}
 	return remaining
+}
+
+func shouldMaintainBeforeDepletion(ctx context.Context, emails []string) (bool, error) {
+	if len(emails) == 0 {
+		return true, nil
+	}
+	db := database.GetDB().WithContext(ctx)
+	cond, condArgs := depletedCond(db)
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var exists int
+		args := append([]any{batch, true}, condArgs...)
+		if err := db.Model(&xray.ClientTraffic{}).
+			Select("1").
+			Where("email IN ? AND enable = ? AND "+cond, args...).
+			Limit(1).
+			Scan(&exists).Error; err != nil {
+			return false, err
+		}
+		if exists == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func activeDepletionEmails(ctx context.Context, emails []string) (map[string]struct{}, error) {
+	active := make(map[string]struct{}, len(emails))
+	if len(emails) == 0 {
+		return active, nil
+	}
+	db := database.GetDB().WithContext(ctx)
+	nonXrayProtocols := []model.Protocol{model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard}
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct {
+			Email          string         `gorm:"column:email"`
+			Protocol       model.Protocol `gorm:"column:protocol"`
+			StreamSettings string         `gorm:"column:stream_settings"`
+		}
+		if err := db.Table("clients").
+			Select("clients.email, inbounds.protocol, inbounds.stream_settings").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.email IN ? AND clients.enable = ?", batch, true).
+			Where("inbounds.enable = ? AND inbounds.node_id IS NULL AND inbounds.protocol NOT IN ?", true, nonXrayProtocols).
+			Where("NOT EXISTS (SELECT 1 FROM client_traffics ct WHERE ct.email = clients.email AND ct.enable = ?)", false).
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Protocol == model.Shadowsocks && validateShadowsocksReality(&model.Inbound{
+				Protocol:       row.Protocol,
+				StreamSettings: row.StreamSettings,
+			}) != nil {
+				continue
+			}
+			active[row.Email] = struct{}{}
+		}
+	}
+	return active, nil
 }
 
 func normalizeDepletionEmails(emails []string) []string {

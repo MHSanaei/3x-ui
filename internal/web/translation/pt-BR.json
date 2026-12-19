@@ -1744,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "Os parâmetros foram alterados.",
+        "geofileDownloading": "Os parâmetros foram alterados. O Xray os aplica assim que o banco de dados geo que eles usam for baixado.",
         "getSettings": "Ocorreu um erro ao recuperar os parâmetros.",
         "modifyUserError": "Ocorreu um erro ao alterar as credenciais do administrador.",
         "modifyUser": "Você alterou com sucesso as credenciais do administrador.",

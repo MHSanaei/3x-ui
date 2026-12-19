@@ -1744,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "Parametreler değiştirildi.",
+        "geofileDownloading": "Parametreler değiştirildi. Xray, kullandıkları geo veritabanı indirildikten sonra bunları uygular.",
         "getSettings": "Parametreler alınırken bir hata oluştu.",
         "modifyUserError": "Yönetici kimlik bilgileri değiştirilirken bir hata oluştu.",
         "modifyUser": "Yönetici kimlik bilgilerini başarıyla değiştirdiniz.",

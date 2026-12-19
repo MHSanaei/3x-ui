@@ -205,7 +205,13 @@ func (a *XraySettingController) updateSetting(c *gin.Context) {
 	}
 	// Only reconcile a running core; a manually stopped xray stays stopped.
 	if a.XrayService.IsXrayRunning() {
-		if err := a.XrayService.RestartXray(false); err != nil {
+		err := a.XrayService.RestartXray(false)
+		// The save did not fail: the core takes the config once its database is on disk.
+		if errors.Is(err, service.ErrGeofileDownloading) {
+			jsonMsg(c, I18nWeb(c, "pages.settings.toasts.geofileDownloading"), nil)
+			return
+		}
+		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 			return
 		}

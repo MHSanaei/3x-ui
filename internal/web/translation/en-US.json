@@ -1878,6 +1878,7 @@
       },
       "toasts": {
         "modifySettings": "The parameters have been changed.",
+        "geofileDownloading": "The parameters have been changed. Xray applies them once the geo database they use has been downloaded.",
         "getSettings": "An error occurred while retrieving parameters.",
         "modifyUserError": "An error occurred while changing administrator credentials.",
         "modifyUser": "You have successfully changed the credentials of the administrator.",
