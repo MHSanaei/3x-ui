@@ -179,6 +179,7 @@ type AllSetting struct {
 	// Happ client customization settings (app-management / routing / UX).
 	SubHappAutoDetect          bool   `json:"subHappAutoDetect" form:"subHappAutoDetect"`
 	SubHappProviderId          string `json:"subHappProviderId" form:"subHappProviderId"`
+	SubHappNewDomain           string `json:"subHappNewDomain" form:"subHappNewDomain"`
 	SubHappNewUrl              string `json:"subHappNewUrl" form:"subHappNewUrl"`
 	SubHappFallbackUrl         string `json:"subHappFallbackUrl" form:"subHappFallbackUrl"`
 	SubHappSubInfoColor        string `json:"subHappSubInfoColor" form:"subHappSubInfoColor"`
@@ -347,6 +348,12 @@ func (s *AllSetting) CheckValid() error {
 			return err
 		}
 		*d.value = domain
+	}
+
+	if happNewDomain, err := common.NormalizeHappNewDomain(s.SubHappNewDomain); err != nil {
+		return err
+	} else {
+		s.SubHappNewDomain = happNewDomain
 	}
 
 	if s.WebListen != "" {

@@ -206,6 +206,50 @@ consider the subscription expired one second early. Apps format it in their own
 timezone; matching the panel timezone is needed to display the same month-end
 date. Cached subscription information changes only after the app refreshes it.
 
+### Happ migration and failover headers
+
+In **Settings → Subscription → Happ → Migration & App Management** (with
+`subHappAutoDetect` enabled), the panel can emit Happ's domain/URL migration
+and fallback headers for Happ clients across Raw, JSON, and Clash responses.
+Per Happ's official Advanced parameters documentation, Happ requires a
+`Provider ID` on the app side for `new-domain`, `new-url`, and `fallback-url`
+(3x-ui does not add a separate server-side `Provider ID` gate):
+
+- **`New-Domain`** (`subHappNewDomain`) — a bare public domain name (ASCII or
+  IDN normalized to Punycode) or IPv4 address without scheme, port, or path
+  (e.g. `new.example.com`), matching Happ's documented `new-domain: [domain]`
+  bare-domain example. Happ's documentation does not establish `host:port`
+  support for `new-domain`; use `New-Url` if you need to change the port,
+  scheme, or path. As a deliberate 3x-ui policy (since Happ's docs do not
+  specify precedence when both headers appear), 3x-ui omits `New-Domain`
+  whenever a valid `New-Url` is emitted and sends `New-Domain` whenever no
+  valid `New-Url` is emitted — including when `New-Url` is unset, invalid, or
+  skipped due to an unresolved/empty subscriber token.
+- **`New-Url`** (`subHappNewUrl`) — a full `http://` or `https://` replacement
+  subscription URL (supports public and single-label internal DNS hostnames,
+  `localhost`, Unicode IDNs normalized to Punycode, IPv4, and bracketed IPv6).
+  Supports client identity tokens (`{{EMAIL}}`, `{{ID}}`, `{{SHORT_ID}}`,
+  `{{SUB_ID}}`, `{{TELEGRAM_ID}}`) in path, query, or fragment with path- and
+  query-aware URL escaping, for example `https://new.example.com/sub/{{SUB_ID}}`.
+  If a referenced token resolves to an empty value for a client or yields an
+  invalid URL, the header is omitted rather than sending a broken link.
+- **`Fallback-Url`** (`subHappFallbackUrl`) — a backup `http://` or `https://`
+  subscription URL used by Happ when the primary URL is unreachable. Supports
+  the same hosts, tokens, escaping, and fail-closed validation as `New-Url`.
+
+**Upgrade compatibility:** valid static legacy `New-Url` and `Fallback-Url`
+values (including schemeless URLs, single-label internal DNS hostnames,
+`localhost`, Unicode IDNs, IPv4, and bracketed IPv6) continue to work.
+Malformed or unsafe legacy values (non-`http(s)` or opaque schemes, embedded
+credentials, unbracketed IPv6, invalid ports, backslashes, malformed `%XX`
+escapes, whitespace, control characters, unknown tokens, or stray `{`/`}`
+braces) are omitted rather than sent unchecked. Unchanged invalid legacy values
+do not block saving unrelated settings or starting the subscription server;
+3x-ui logs a configuration warning with the setting key and error category
+(without exposing the URL). To restore emission, update or clear the field in
+**Settings → Subscription → Happ → Migration & App Management** and reload the
+subscription server.
+
 ## Custom page templates
 
 Point `subThemeDir` at a folder containing a custom info-page template to brand

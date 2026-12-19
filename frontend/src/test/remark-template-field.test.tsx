@@ -54,4 +54,29 @@ describe('RemarkTemplateField', () => {
       'john/{{TRAFFIC_LEFT}}',
     );
   });
+
+  it('renders previewHint only when provided and tokens exist', () => {
+    const { rerender } = render(
+      <RemarkTemplateField value="https://example.com/{{SUB_ID}}" onChange={() => {}} />,
+    );
+    expect(screen.queryByText(/sample substitution only/i)).toBeNull();
+
+    rerender(
+      <RemarkTemplateField
+        value="https://example.com/{{SUB_ID}}"
+        onChange={() => {}}
+        previewHint="Sample substitution only"
+      />,
+    );
+    expect(screen.getByText('Sample substitution only')).toBeTruthy();
+
+    rerender(
+      <RemarkTemplateField
+        value="https://example.com/static"
+        onChange={() => {}}
+        previewHint="Sample substitution only"
+      />,
+    );
+    expect(screen.queryByText('Sample substitution only')).toBeNull();
+  });
 });

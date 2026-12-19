@@ -107,6 +107,7 @@ export class AllSetting {
   subHideSettings = false;
   subHappAutoDetect = false;
   subHappProviderId = '';
+  subHappNewDomain = '';
   subHappNewUrl = '';
   subHappFallbackUrl = '';
   subHappSubInfoColor = 'blue';
