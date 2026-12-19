@@ -120,7 +120,7 @@ func TestUpgradeDropsUnusedClientHwidIndexes(t *testing.T) {
 		"idx_client_hwids_sub_id":    "sub_id",
 	}
 	for name, col := range legacy {
-		if err := db.Exec(`CREATE INDEX "` + name + `" ON client_hwids (` + col + `)`).Error; err != nil {
+		if err := db.Exec(`CREATE INDEX IF NOT EXISTS "` + name + `" ON client_hwids (` + col + `)`).Error; err != nil {
 			t.Fatalf("create legacy %s: %v", name, err)
 		}
 	}
