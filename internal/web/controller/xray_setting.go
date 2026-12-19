@@ -107,13 +107,9 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 	// Strip any such wrapper here, and heal the DB if we found one so
 	// the next read is O(1) instead of climbing the same pile again.
 	if unwrapped := service.UnwrapXrayTemplateConfig(xraySetting); unwrapped != xraySetting {
-		if saveErr := a.XraySettingService.SaveXraySetting(unwrapped); saveErr == nil {
-			xraySetting = unwrapped
-		} else {
-			// Don't fail the read — just serve the unwrapped value
-			// and leave the DB healing for a later save.
-			xraySetting = unwrapped
-		}
+		// A concurrent edit wins over best-effort repair.
+		_ = a.XraySettingService.SaveXraySettingIfCurrent(c.Request.Context(), xraySetting, unwrapped)
+		xraySetting = unwrapped
 	}
 	inboundTags, err := a.InboundService.GetInboundTags()
 	if err != nil {
@@ -136,6 +132,10 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		"openvpnStatuses":   a.XrayService.OpenVPNManager().Statuses(),
 		"outboundTestUrl":   outboundTestUrl,
 		"geodataSources":    service.StandardGeodataSources(),
+	}
+
+	if stats := service.AdGuardImportStats(xraySetting); len(stats) > 0 {
+		xrayResponse["adGuardStats"] = stats
 	}
 
 	// Surface subscription outbounds (and their tags) so the frontend can:
@@ -191,7 +191,7 @@ func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
 // outbounds or routing rules changed, with a process restart otherwise.
 func (a *XraySettingController) updateSetting(c *gin.Context) {
 	xraySetting := c.PostForm("xraySetting")
-	if err := a.XraySettingService.SaveXraySetting(xraySetting); err != nil {
+	if err := a.XraySettingService.SaveXraySettingContext(c.Request.Context(), xraySetting); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 		return
 	}
