@@ -1187,6 +1187,7 @@
       "bulkAppendLinksHint": "Thêm vào mọi máy khách đã chọn. Giữ nguyên mục và cài đặt hiện có; bỏ qua các cặp loại và giá trị trùng lặp. Áp dụng các điều chỉnh khác riêng biệt.",
       "bulkAppendLinksRequired": "Thêm ít nhất một liên kết hoặc đăng ký ngoài.",
       "externalLinkInvalid": "Nhập liên kết chia sẻ được hỗ trợ.",
+      "externalLinkCustomSchemeWarning": "Giao thức này không được phân tích gốc; liên kết sẽ chỉ được đưa vào gói đăng ký raw/base64 và bị bỏ qua trong đầu ra JSON và Clash.",
       "externalSubscriptionInvalid": "Nhập URL đăng ký http(s).",
       "usageHistory": "Lịch sử sử dụng & thay đổi",
       "lifetimeTraffic": "Tổng lưu lượng",

@@ -15,12 +15,57 @@ export const SHARE_LINK_SCHEMES = [
   'vpn',
 ] as const;
 
+const NATIVE_SHARE_LINK_SCHEMES = new Set<string>(SHARE_LINK_SCHEMES);
+
+const BLOCKED_CUSTOM_SHARE_LINK_SCHEMES = new Set([
+  'http',
+  'https',
+  'javascript',
+  'data',
+  'file',
+  'mailto',
+  'ftp',
+  'blob',
+  'about',
+]);
+
+const RFC3986_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*$/;
+
+function hasWhitespaceOrControl(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return /\s/.test(value);
+}
+
+export function isNativelyParsedShareLink(value: string): boolean {
+  const trimmed = value.trim();
+  return SHARE_LINK_SCHEMES.some((scheme) => trimmed.startsWith(`${scheme}://`));
+}
+
+export function isValidCustomShareLink(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '' || hasWhitespaceOrControl(trimmed)) return false;
+  const sep = trimmed.indexOf('://');
+  if (sep <= 0 || sep + 3 >= trimmed.length) return false;
+  const scheme = trimmed.slice(0, sep);
+  if (!RFC3986_SCHEME.test(scheme)) return false;
+  const lower = scheme.toLowerCase();
+  return !NATIVE_SHARE_LINK_SCHEMES.has(lower) && !BLOCKED_CUSTOM_SHARE_LINK_SCHEMES.has(lower);
+}
+
+export function isCustomShareLinkScheme(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '' || isNativelyParsedShareLink(trimmed)) return false;
+  return isValidCustomShareLink(trimmed);
+}
+
 export const ExternalShareLinkValueSchema = z
   .string()
   .trim()
   .refine(
-    (value) =>
-      value === '' || SHARE_LINK_SCHEMES.some((scheme) => value.startsWith(`${scheme}://`)),
+    (value) => value === '' || isNativelyParsedShareLink(value) || isValidCustomShareLink(value),
     'pages.clients.externalLinkInvalid',
   );
 export const ExternalSubscriptionValueSchema = z

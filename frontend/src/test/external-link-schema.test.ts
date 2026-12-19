@@ -6,6 +6,7 @@ import {
   ExternalLinksFormSchema,
   ExternalShareLinkValueSchema,
   SHARE_LINK_SCHEMES,
+  isCustomShareLinkScheme,
 } from '@/schemas/external-link';
 
 describe('ExternalShareLinkValueSchema', () => {
@@ -30,20 +31,50 @@ describe('ExternalShareLinkValueSchema', () => {
     'wg://key@example.com:51820',
     'masque://example.com:443',
     'vpn://AAAA',
+    'dnst://payload?k=v#node',
+    'tuic://uuid:pass@example.com:443?alpn=h3#node',
+    'anytls://pass@example.com:443#node',
+    'custom+v2://host:443',
     '  vless://id@example.com:443  ',
     '',
   ])('accepts %j as the server would try it', (value) => {
     expect(ExternalShareLinkValueSchema.safeParse(value).success).toBe(true);
   });
 
-  it.each(['invalid-link', 'https://example.com/sub', 'VLESS://id@example.com:443', 'vless:id'])(
-    'refuses %j',
-    (value) => {
-      expect(ExternalShareLinkValueSchema.safeParse(value).error?.issues[0].message).toBe(
-        'pages.clients.externalLinkInvalid',
-      );
-    },
-  );
+  it.each([
+    'invalid-link',
+    'http://example.com/sub',
+    'https://example.com/sub',
+    'VLESS://id@example.com:443',
+    'VMess://eyJ2IjoiMiJ9',
+    'javascript://alert(1)',
+    'file:///etc/passwd',
+    'data://text/plain;base64,SGVsbG8=',
+    'mailto://user@example.com',
+    'ftp://example.com/file',
+    'blob://example.com/id',
+    'about://blank',
+    'vless:id',
+    'custom://',
+    '123://host',
+    'dnst://a b',
+    'dnst://a\nb',
+  ])('refuses %j', (value) => {
+    expect(ExternalShareLinkValueSchema.safeParse(value).error?.issues[0].message).toBe(
+      'pages.clients.externalLinkInvalid',
+    );
+  });
+
+  it('flags only valid custom schemes for the non-blocking UI warning', () => {
+    expect(isCustomShareLinkScheme('dnst://payload#node')).toBe(true);
+    expect(isCustomShareLinkScheme('tuic://uuid:pass@example.com:443')).toBe(true);
+    expect(isCustomShareLinkScheme('anytls://pass@example.com:443')).toBe(true);
+    expect(isCustomShareLinkScheme('vless://id@example.com:443')).toBe(false);
+    expect(isCustomShareLinkScheme('VLESS://id@example.com:443')).toBe(false);
+    expect(isCustomShareLinkScheme('https://example.com/sub')).toBe(false);
+    expect(isCustomShareLinkScheme('javascript://alert(1)')).toBe(false);
+    expect(isCustomShareLinkScheme('')).toBe(false);
+  });
 
   it('validates a whole form synchronously', () => {
     const row = {

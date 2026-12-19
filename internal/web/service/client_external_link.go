@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -33,10 +35,8 @@ func (s *ClientService) GetExternalLinksForRecord(id int) ([]model.ClientExterna
 	return rows, nil
 }
 
-// normalizeExternalLinks validates and orders the incoming rows. A "link" must
-// parse to a supported share-link scheme; a "subscription" must be an http(s)
-// URL. Blank values are dropped; an invalid value is a hard error so the
-// operator gets immediate feedback instead of a silently missing config.
+// normalizeExternalLinks validates and orders incoming rows, dropping blanks.
+// Links must parse natively or use a safe custom URI; subscriptions must be http(s).
 func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalLink, error) {
 	out := make([]model.ClientExternalLink, 0, len(inputs))
 	for i, in := range inputs {
@@ -53,7 +53,7 @@ func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalL
 		case model.ExternalLinkKindLink, "":
 			kind = model.ExternalLinkKindLink
 			// Named by position: the link itself carries credentials, and the error reaches the panel log.
-			if _, err := link.ParseLink(value); err != nil {
+			if err := validateExternalShareLink(value); err != nil {
 				return nil, common.NewErrorf("unsupported or invalid share link #%d: %v", i+1, err)
 			}
 		default:
@@ -82,6 +82,61 @@ func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalL
 func isHTTPURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// validateExternalShareLink accepts native links and safe custom URI schemes.
+// Malformed native-scheme links still return the parser's error.
+func validateExternalShareLink(value string) error {
+	_, err := link.ParseLink(value)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, link.ErrUnsupportedLinkScheme) {
+		return err
+	}
+	if isValidCustomShareLink(value) {
+		return nil
+	}
+	return err
+}
+
+func isValidCustomShareLink(value string) bool {
+	for _, r := range value {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	scheme, rest, ok := strings.Cut(value, "://")
+	if !ok || rest == "" || !isValidURIScheme(scheme) || link.IsNativeScheme(scheme) {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "http", "https", "javascript", "data", "file", "mailto", "ftp", "blob", "about":
+		return false
+	}
+	return true
+}
+
+// isValidURIScheme checks RFC 3986 section 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isValidURIScheme(scheme string) bool {
+	if len(scheme) == 0 {
+		return false
+	}
+	for i := range len(scheme) {
+		c := scheme[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '+' && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // SetExternalLinksForRecord replaces a client's entire external-link set.
