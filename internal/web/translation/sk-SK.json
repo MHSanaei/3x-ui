@@ -1614,6 +1614,8 @@
       "remarkTemplateDesc": "Nahradí model názvu pri všetkých odkazoch na odber. Zadajte vlastný formát s premennými, ktoré vložíte príslušným tlačidlom. Prázdne pole použije model vyššie.",
       "subShowIdentityOnAllLinks": "Zobraziť identitu pri každom odkaze",
       "subShowIdentityOnAllLinksDesc": "Pri zapnutí zostanú {{EMAIL}} a {{USERNAME}} v názve každého odkazu v obsahu odberu. Údaje o spotrebe sa zobrazujú iba pri prvom odkaze.",
+      "subShowUsageOnAllLinks": "Zobraziť využitie pri každom odkaze",
+      "subShowUsageOnAllLinksDesc": "Keď je zapnuté, tokeny využitia ako {{TRAFFIC_LEFT}} a {{DAYS_LEFT}} zostanú v poznámke každého odkazu predplatného, nielen prvého. Nemá účinok, kým je zapnutý informačný uzol.",
       "datepicker": "Typ kalendára",
       "datepickerPlaceholder": "Vyberte dátum",
       "datepickerDescription": "Plánované úlohy sa riadia týmto kalendárom.",

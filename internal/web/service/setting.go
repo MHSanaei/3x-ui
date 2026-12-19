@@ -91,6 +91,7 @@ var defaultValueMap = map[string]string{
 	"trafficDiff":                 "0",
 	"remarkTemplate":              DefaultRemarkTemplate,
 	"subShowIdentityOnAllLinks":   "false",
+	"subShowUsageOnAllLinks":      "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
 	"subHwidManualImportOnPage":   "false",
@@ -892,6 +893,10 @@ func (s *SettingService) GetRemarkTemplate() (string, error) {
 
 func (s *SettingService) GetSubShowIdentityOnAllLinks() (bool, error) {
 	return s.getBool("subShowIdentityOnAllLinks")
+}
+
+func (s *SettingService) GetSubShowUsageOnAllLinks() (bool, error) {
+	return s.getBool("subShowUsageOnAllLinks")
 }
 
 func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {

@@ -1829,6 +1829,8 @@
       "remarkTemplateDesc": "Jika diatur, ini menggantikan model catatan untuk setiap tautan langganan — tulis format Anda sendiri dengan token variabel (gunakan tombol untuk menyisipkannya). Biarkan kosong untuk memakai model di atas.",
       "subShowIdentityOnAllLinks": "Tampilkan identitas di setiap tautan",
       "subShowIdentityOnAllLinksDesc": "Jika diaktifkan, {{EMAIL}} dan {{USERNAME}} tetap ada di catatan setiap tautan isi langganan. Token penggunaan tetap hanya di tautan pertama.",
+      "subShowUsageOnAllLinks": "Tampilkan penggunaan di setiap tautan",
+      "subShowUsageOnAllLinksDesc": "Jika diaktifkan, token penggunaan seperti {{TRAFFIC_LEFT}} dan {{DAYS_LEFT}} tetap ada di remark setiap tautan langganan, bukan hanya yang pertama. Tidak berpengaruh saat node info diaktifkan.",
       "validation": {
         "pathLeadingSlash": "Path harus diawali dengan /"
       },

@@ -12,6 +12,7 @@ type SubscriptionRenderSettings struct {
 	HostSortMode            string
 	Datepicker              string
 	ShowIdentityOnAllLinks  bool
+	ShowUsageOnAllLinks     bool
 	InfoNodeEnabled         bool
 	ExpiredTemplate         string
 	TrafficDepletedTemplate string
@@ -25,7 +26,7 @@ type SubscriptionRenderSettings struct {
 // Fall back to single-key reads on query failure to preserve partial results.
 func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSettings {
 	keys := []string{
-		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
+		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subShowUsageOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
 		"subDomain", "webDomain",
 	}
@@ -59,6 +60,7 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	settings.HostSortMode, _ = get("subHostSortMode")
 	settings.Datepicker, _ = get("datepicker")
 	settings.ShowIdentityOnAllLinks = getBool("subShowIdentityOnAllLinks")
+	settings.ShowUsageOnAllLinks = getBool("subShowUsageOnAllLinks")
 	settings.InfoNodeEnabled = getBool("subInfoNodeEnable")
 	settings.ExpiredTemplate, _ = get("subExpiredTemplate")
 	settings.TrafficDepletedTemplate, _ = get("subTrafficDepletedTemplate")
