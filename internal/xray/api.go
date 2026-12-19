@@ -1317,8 +1317,8 @@ func parseVLESSTestseed(v any) []uint32 {
 	return seed
 }
 
-// asUint32 converts decoded JSON numbers (including json.Number from UseNumber)
-// and integer Go values into an exact uint32 without silent truncation or wrap.
+// asUint32 converts decoded JSON numbers (json.Number from UseNumber or float64)
+// and uint32 values into an exact uint32 without silent truncation or wrap.
 func asUint32(v any) (uint32, bool) {
 	switch n := v.(type) {
 	case json.Number:
@@ -1332,33 +1332,8 @@ func asUint32(v any) (uint32, bool) {
 			return 0, false
 		}
 		return uint32(n), true
-	case int:
-		if n < 0 || uint64(n) > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(n), true
-	case int32:
-		if n < 0 {
-			return 0, false
-		}
-		return uint32(n), true
-	case int64:
-		if n < 0 || uint64(n) > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(n), true
-	case uint:
-		if uint64(n) > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(n), true
 	case uint32:
 		return n, true
-	case uint64:
-		if n > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(n), true
 	default:
 		return 0, false
 	}

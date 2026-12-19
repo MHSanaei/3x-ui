@@ -199,17 +199,6 @@ func TestBuildUserAccountVLESSTestseedAndTestpre(t *testing.T) {
 			wantTestpre:  5,
 		},
 		{
-			name: "int and int64 elements",
-			user: map[string]any{
-				"email":    "alice@example.test",
-				"id":       "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333",
-				"testseed": []any{int(10), int64(20), uint(30), uint64(40)},
-				"testpre":  int64(4),
-			},
-			wantTestseed: []uint32{10, 20, 30, 40},
-			wantTestpre:  4,
-		},
-		{
 			name: "invalid testseed element does not zero-fill",
 			user: map[string]any{
 				"email":    "alice@example.test",
