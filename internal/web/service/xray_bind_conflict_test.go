@@ -112,6 +112,12 @@ func TestBindConflicts(t *testing.T) {
 			``, 0,
 		},
 		{
+			"xdrive does not bind a local port",
+			`{"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"a","streamSettings":{"network":"xdrive"}},
+			 {"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"b","streamSettings":{"network":"tcp"}}`,
+			``, 0,
+		},
+		{
 			"clean config",
 			`{"listen":"0.0.0.0","port":443,"protocol":"vless","tag":"a"},
 			 {"listen":"127.0.0.1","port":62789,"protocol":"tunnel","tag":"api"},
@@ -844,6 +850,7 @@ func TestUnbindableSockets(t *testing.T) {
 		},
 		// IP_TRANSPARENT lets the core bind an address the host does not hold; the probe cannot.
 		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
+		{name: "an xdrive inbound on a port another process holds", wanted: inbound("xdrive-held", "0.0.0.0", tcpPort, "vless", `{"network":"xdrive"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unixOnly && goruntime.GOOS == "windows" {

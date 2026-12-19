@@ -86,7 +86,7 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 	out := make([]xrayExpectedListener, 0, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		ib := &cfg.InboundConfigs[i]
-		if isNonListeningHandler(ib.Protocol) {
+		if isNonListeningHandler(ib.Protocol) || isNonListeningStream(string(ib.StreamSettings)) {
 			continue
 		}
 		listen := strings.TrimSpace(configListen(ib.Listen))
@@ -133,6 +133,21 @@ func isNonListeningHandler(protocol string) bool {
 	default:
 		return false
 	}
+}
+
+// isNonListeningStream reports transports like XDRIVE that poll external storage
+// rather than binding a local TCP, UDP, or Unix listening socket.
+func isNonListeningStream(streamSettings string) bool {
+	if streamSettings == "" {
+		return false
+	}
+	var ss struct {
+		Network string `json:"network"`
+	}
+	if json.Unmarshal([]byte(streamSettings), &ss) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(ss.Network), "xdrive")
 }
 
 // normalizeExpectedUnixListen mirrors xray-core system_listener.go unix path normalization.
