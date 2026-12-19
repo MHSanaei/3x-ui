@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "通行密钥",
+    "hint": "使用指纹、面容或设备 PIN 登录。",
+    "add": "添加通行密钥",
+    "name": "密钥名称",
+    "revoke": "撤销密钥",
+    "login": "使用通行密钥登录",
+    "failed": "无法验证密钥，请重试。",
+    "unsupported": "请使用 HTTPS 和支持通行密钥的浏览器。"
+  },
   "username": "用户名",
   "password": "密码",
   "login": "登录",

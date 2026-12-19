@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Khóa truy cập",
+    "hint": "Đăng nhập bằng vân tay, khuôn mặt hoặc mã PIN của thiết bị.",
+    "add": "Thêm khóa",
+    "name": "Tên khóa",
+    "revoke": "Thu hồi khóa",
+    "login": "Đăng nhập bằng khóa truy cập",
+    "failed": "Không thể xác minh khóa. Hãy thử lại.",
+    "unsupported": "Dùng HTTPS và trình duyệt hỗ trợ khóa truy cập."
+  },
   "username": "Tên người dùng",
   "password": "Mật khẩu",
   "login": "Đăng nhập",

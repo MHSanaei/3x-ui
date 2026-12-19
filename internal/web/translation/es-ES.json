@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Claves de acceso",
+    "hint": "Accede con la huella, el rostro o el PIN del dispositivo.",
+    "add": "Añadir clave",
+    "name": "Nombre de la clave",
+    "revoke": "Revocar clave",
+    "login": "Usar una clave de acceso",
+    "failed": "No se pudo verificar la clave. Inténtalo de nuevo.",
+    "unsupported": "Usa HTTPS y un navegador compatible con claves de acceso."
+  },
   "username": "Nombre de Usuario",
   "password": "Contraseña",
   "login": "Acceder",

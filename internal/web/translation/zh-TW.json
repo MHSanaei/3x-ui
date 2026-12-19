@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "通行密鑰",
+    "hint": "使用指紋、臉部辨識或裝置 PIN 碼登入。",
+    "add": "新增通行密鑰",
+    "name": "密鑰名稱",
+    "revoke": "撤銷密鑰",
+    "login": "使用通行密鑰登入",
+    "failed": "無法驗證密鑰，請重試。",
+    "unsupported": "請使用 HTTPS 和支援通行密鑰的瀏覽器。"
+  },
   "username": "使用者名稱",
   "password": "密碼",
   "login": "登入",

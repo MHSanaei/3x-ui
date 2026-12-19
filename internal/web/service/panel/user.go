@@ -148,14 +148,18 @@ func (s *UserService) UpdateUser(id int, username string, password string) error
 		_ = s.settingService.SetTwoFactorToken("")
 	}
 
-	return db.Model(model.User{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"username":    username,
-			"password":    hashedPassword,
-			"login_epoch": gorm.Expr("login_epoch + 1"),
-		}).
-		Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error; err != nil {
+			return err
+		}
+		return tx.Model(model.User{}).Where("id = ?", id).
+			Updates(map[string]any{
+				"username":    username,
+				"password":    hashedPassword,
+				"login_epoch": gorm.Expr("login_epoch + 1"),
+			}).
+			Error
+	})
 }
 
 func (s *UserService) UpdateFirstUser(username string, password string) error {
@@ -185,7 +189,12 @@ func (s *UserService) UpdateFirstUser(username string, password string) error {
 	user.Username = username
 	user.Password = hashedPassword
 	user.LoginEpoch++
-	return db.Save(user).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", user.Id).Delete(&model.Passkey{}).Error; err != nil {
+			return err
+		}
+		return tx.Save(user).Error
+	})
 }
 
 // MaxUsernameLength bounds a panel username: the login route refuses longer names before

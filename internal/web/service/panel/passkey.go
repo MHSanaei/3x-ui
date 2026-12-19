@@ -1,0 +1,163 @@
+package panel
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+var errPasskey = errors.New("invalid or inactive passkey")
+
+type PasskeyFlow struct {
+	Origin, Name, Handle string
+	UserID               int
+	Epoch                int64
+	Deadline             time.Time
+	Data                 webauthn.SessionData
+}
+
+// A signed cookie alone could be replayed after a successful ceremony.
+type PasskeyChallenges struct {
+	mu      sync.Mutex
+	pending map[string]PasskeyFlow
+}
+
+func (s *PasskeyChallenges) Put(key string, flow PasskeyFlow) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil {
+		s.pending = make(map[string]PasskeyFlow)
+	}
+	now := time.Now()
+	for k, f := range s.pending {
+		if !now.Before(f.Deadline) {
+			delete(s.pending, k)
+		}
+	}
+	if len(s.pending) >= 1024 || key == "" {
+		return false
+	}
+	if flow.Deadline.IsZero() {
+		flow.Deadline = now.Add(3 * time.Minute)
+	}
+	s.pending[key] = flow
+	return true
+}
+
+func (s *PasskeyChallenges) Take(key, origin string, id int) (PasskeyFlow, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.pending[key]
+	delete(s.pending, key)
+	return f, ok && f.Origin == origin && f.UserID == id && time.Now().Before(f.Deadline)
+}
+
+type passkeyUser struct {
+	*model.User
+	handle      string
+	credentials []webauthn.Credential
+}
+
+func (u passkeyUser) WebAuthnID() []byte                         { return []byte(u.handle) }
+func (u passkeyUser) WebAuthnName() string                       { return u.Username }
+func (u passkeyUser) WebAuthnDisplayName() string                { return u.Username }
+func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
+
+func (s *UserService) Passkeys(id int) ([]model.Passkey, error) {
+	var keys []model.Passkey
+	err := database.GetDB().Where("user_id = ?", id).Order("id").Find(&keys).Error
+	return keys, err
+}
+
+func (s *UserService) BeginPasskey(w *webauthn.WebAuthn, user *model.User, origin, name string) (any, PasskeyFlow, error) {
+	keys, err := s.Passkeys(user.Id)
+	if err != nil || len(keys) >= 32 {
+		return nil, PasskeyFlow{}, errPasskey
+	}
+	u := passkeyUser{User: user, handle: rand.Text()}
+	var exclude []protocol.CredentialDescriptor
+	for _, key := range keys {
+		if key.Origin != origin {
+			continue
+		}
+		u.handle = key.Handle
+		var cred webauthn.Credential
+		if err = json.Unmarshal([]byte(key.Credential), &cred); err != nil {
+			return nil, PasskeyFlow{}, err
+		}
+		exclude = append(exclude, cred.Descriptor())
+	}
+	options, data, err := w.BeginRegistration(u, webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired), webauthn.WithExclusions(exclude))
+	if err != nil {
+		return nil, PasskeyFlow{}, err
+	}
+	return options.Response, PasskeyFlow{Origin: origin, Name: name, Handle: u.handle, UserID: user.Id, Epoch: user.LoginEpoch, Data: *data}, nil
+}
+
+func (s *UserService) CreatePasskey(w *webauthn.WebAuthn, user *model.User, f PasskeyFlow, response *protocol.ParsedCredentialCreationData) error {
+	if f.Epoch != user.LoginEpoch || f.UserID != user.Id {
+		return errPasskey
+	}
+	cred, err := w.CreateCredential(passkeyUser{User: user, handle: f.Handle}, f.Data, response)
+	if err != nil || !cred.Flags.UserVerified {
+		return errPasskey
+	}
+	raw, err := json.Marshal(cred)
+	if err != nil {
+		return err
+	}
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.User{}).Where("id = ? AND login_epoch = ?", user.Id, f.Epoch).Count(&count).Error; err != nil || count != 1 {
+			return errPasskey
+		}
+		return tx.Create(&model.Passkey{UserID: user.Id, Name: f.Name, Origin: f.Origin, Handle: f.Handle, CredentialID: base64.RawURLEncoding.EncodeToString(cred.ID), Credential: string(raw)}).Error
+	})
+}
+
+func (s *UserService) PasskeyLogin(w *webauthn.WebAuthn, f PasskeyFlow, response *protocol.ParsedCredentialAssertionData) (*model.User, error) {
+	db := database.GetDB()
+	var key model.Passkey
+	var user model.User
+	find := func(id, handle []byte) (webauthn.User, error) {
+		if err := db.Where("credential_id = ? AND origin = ? AND handle = ?", base64.RawURLEncoding.EncodeToString(id), f.Origin, string(handle)).First(&key).Error; err != nil {
+			return nil, errPasskey
+		}
+		var cred webauthn.Credential
+		if json.Unmarshal([]byte(key.Credential), &cred) != nil || db.First(&user, key.UserID).Error != nil {
+			return nil, errPasskey
+		}
+		return passkeyUser{&user, key.Handle, []webauthn.Credential{cred}}, nil
+	}
+	_, cred, err := w.ValidatePasskeyLogin(find, f.Data, response)
+	if err != nil || !cred.Flags.UserVerified || cred.Authenticator.CloneWarning {
+		return nil, errPasskey
+	}
+	raw, err := json.Marshal(cred)
+	if err != nil {
+		return nil, err
+	}
+	result := db.Model(&key).Where("credential = ?", key.Credential).Updates(map[string]any{"credential": string(raw), "last_used": time.Now().Unix()})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return nil, errPasskey
+	}
+	return &user, nil
+}
+
+func (s *UserService) RevokePasskey(userID, id int) error {
+	result := database.GetDB().Where("user_id = ? AND id = ?", userID, id).Delete(&model.Passkey{})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return errPasskey
+	}
+	return nil
+}

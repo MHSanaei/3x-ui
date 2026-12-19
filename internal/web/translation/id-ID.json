@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Kunci sandi",
+    "hint": "Masuk dengan sidik jari, wajah, atau PIN perangkat.",
+    "add": "Tambah kunci",
+    "name": "Nama kunci",
+    "revoke": "Cabut kunci",
+    "login": "Masuk dengan kunci sandi",
+    "failed": "Kunci tidak dapat diverifikasi. Coba lagi.",
+    "unsupported": "Gunakan HTTPS dan peramban yang mendukung kunci sandi."
+  },
   "username": "Nama Pengguna",
   "password": "Kata Sandi",
   "login": "Masuk",

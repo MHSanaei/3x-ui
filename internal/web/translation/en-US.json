@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Passkeys",
+    "hint": "Sign in with your fingerprint, face or device PIN.",
+    "add": "Add passkey",
+    "name": "Key name",
+    "revoke": "Revoke key",
+    "login": "Sign in with a passkey",
+    "failed": "Could not verify the passkey. Try again.",
+    "unsupported": "Use HTTPS and a browser that supports passkeys."
+  },
   "username": "Username",
   "password": "Password",
   "login": "Log In",
