@@ -695,6 +695,176 @@ func TestNodeClientsDoNotFollowARedirectToAnotherHost(t *testing.T) {
 	}
 }
 
+type countingListener struct {
+	net.Listener
+	accepted atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.accepted.Add(1)
+	}
+	return c, err
+}
+
+func TestNoCrossHostRedirect(t *testing.T) {
+	mkReq := func(rawURL string) *http.Request {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", rawURL, err)
+		}
+		return req
+	}
+
+	cases := []struct {
+		name    string
+		via     []*http.Request
+		next    *http.Request
+		wantErr error
+	}{
+		{
+			name:    "same-host https to https allowed",
+			via:     []*http.Request{mkReq("https://node.example:2053/a")},
+			next:    mkReq("https://node.example:2053/b"),
+			wantErr: nil,
+		},
+		{
+			name:    "same-host uppercase scheme and host https allowed",
+			via:     []*http.Request{mkReq("https://node.example:2053/a")},
+			next:    &http.Request{URL: &url.URL{Scheme: "HTTPS", Host: "NODE.EXAMPLE:2053", Path: "/b"}},
+			wantErr: nil,
+		},
+		{
+			name:    "same-host https to http downgrade blocked",
+			via:     []*http.Request{mkReq("https://node.example:2053/a")},
+			next:    mkReq("http://node.example:2053/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "same-host implicit-port https to http downgrade blocked",
+			via:     []*http.Request{mkReq("https://node.example/a")},
+			next:    mkReq("http://node.example/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "multi-hop http to https to http downgrade blocked",
+			via:     []*http.Request{mkReq("http://node.example/a"), mkReq("https://node.example/b")},
+			next:    mkReq("http://node.example/c"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "same-host http to https upgrade allowed",
+			via:     []*http.Request{mkReq("http://node.example/a")},
+			next:    mkReq("https://node.example/b"),
+			wantErr: nil,
+		},
+		{
+			name:    "same-host http to http allowed",
+			via:     []*http.Request{mkReq("http://node.example:2053/a")},
+			next:    mkReq("http://node.example:2053/b"),
+			wantErr: nil,
+		},
+		{
+			name:    "cross-host https blocked",
+			via:     []*http.Request{mkReq("https://node-a.example:2053/a")},
+			next:    mkReq("https://node-b.example:2053/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "cross-port https blocked",
+			via:     []*http.Request{mkReq("https://node.example:2053/a")},
+			next:    mkReq("https://node.example:2054/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "https to non-https scheme blocked",
+			via:     []*http.Request{mkReq("https://node.example:2053/a")},
+			next:    mkReq("ftp://node.example:2053/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+		{
+			name:    "redirect chain at limit blocked",
+			via:     make([]*http.Request, 10),
+			next:    mkReq("https://node.example:2053/b"),
+			wantErr: http.ErrUseLastResponse,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range tc.via {
+				if tc.via[i] == nil {
+					tc.via[i] = mkReq("https://node.example:2053/hop")
+				}
+			}
+			got := NoCrossHostRedirect(tc.next, tc.via)
+			if got != tc.wantErr {
+				t.Fatalf("NoCrossHostRedirect = %v, want %v", got, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestNodeClientBlocksHTTPSToHTTPDowngradeRedirect(t *testing.T) {
+	rawLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := &countingListener{Listener: rawLis}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/leak", http.StatusTemporaryRedirect)
+	}))
+	srv.Listener = counted
+	srv.StartTLS()
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Node{
+		Id:                  43,
+		Address:             u.Hostname(),
+		Port:                port,
+		Scheme:              "https",
+		TlsVerifyMode:       "skip",
+		AllowPrivateAddress: true,
+	}
+	client, err := HTTPClientForNode(node, "")
+	if err != nil {
+		t.Fatalf("HTTPClientForNode: %v", err)
+	}
+	req, err := http.NewRequestWithContext(
+		netsafe.ContextWithAllowPrivate(context.Background(), true),
+		http.MethodPost,
+		srv.URL+"/panel/api/inbounds/list",
+		strings.NewReader("{}"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer top-secret-node-token")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("client.Do failed (attempted downgrade redirect?): %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusTemporaryRedirect)
+	}
+	if got := counted.accepted.Load(); got != 1 {
+		t.Fatalf("accepted connections = %d, want 1 (no plaintext follow-up dial)", got)
+	}
+}
+
 // The transport keeps dialing for its pool after a request gives up, so a node that
 // never answers the TLS handshake would hold a socket and two goroutines forever.
 func TestNodeTransportGivesUpOnAStalledTLSHandshake(t *testing.T) {
