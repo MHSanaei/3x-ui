@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	trafficWriterQueueSize           = 256
-	trafficWriterSubmitTimeout       = 5 * time.Second
-	trafficWriterPresenceAdminBudget = 2
+	trafficWriterQueueSize             = 256
+	trafficWriterSubmitTimeout         = 5 * time.Second
+	trafficWriterPresenceAdminBudget   = 2
+	trafficWriterAccountingAdminBudget = 4
 )
 
 type trafficWriteLane uint8
@@ -140,8 +141,8 @@ func trafficWriterQueueLen() int {
 	return len(twAdminQueue) + len(twBgQueue) + len(twPresenceQueue)
 }
 
-// One goroutine serializes all writes (#6035). Presence gets bounded turns
-// without changing which of an eligible fetch or accounting write goes first.
+// One goroutine serializes all writes (#6035). Presence and accounting each get
+// bounded turns under admin pressure while keeping presence ahead of accounting.
 func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
 	defer func() {
@@ -149,34 +150,49 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 		_ = safeApply(fetches.flush)
 	}()
 	preferAccounting, presenceTurn := false, true
-	adminStreak := 0
+	presenceAdminStreak, accountingAdminStreak := 0, 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if adminStreak >= trafficWriterPresenceAdminBudget && servePresenceTurn(presence, nil) {
-			adminStreak, presenceTurn = 0, false
-			continue
+		if presenceAdminStreak >= trafficWriterPresenceAdminBudget {
+			if serveLaneTurn(presence, nil) {
+				presenceAdminStreak, presenceTurn = 0, false
+				continue
+			}
+			presenceAdminStreak = 0
+		}
+		if accountingAdminStreak >= trafficWriterAccountingAdminBudget {
+			if serveLaneTurn(bgQueue, nil) {
+				accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
+				continue
+			}
+			accountingAdminStreak = 0
 		}
 		if serveQueuedTrafficWrite(adminQueue) {
 			if len(presence) > 0 {
-				adminStreak++
+				presenceAdminStreak++
 			} else {
-				adminStreak = 0
+				presenceAdminStreak = 0
+			}
+			if len(bgQueue) > 0 {
+				accountingAdminStreak++
+			} else {
+				accountingAdminStreak = 0
 			}
 			continue
 		}
-		adminStreak = 0
+		presenceAdminStreak, accountingAdminStreak = 0, 0
 		if !preferAccounting && flushQueuedSubscriptionFetch(fetches) {
 			preferAccounting, presenceTurn = true, true
 			continue
 		}
-		if presenceTurn && servePresenceTurn(presence, nil) {
+		if presenceTurn && serveLaneTurn(presence, nil) {
 			presenceTurn = false
 			continue
 		}
 		if serveQueuedTrafficWrite(bgQueue) {
-			preferAccounting, presenceTurn = false, true
+			accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
 			continue
 		}
 		if flushQueuedSubscriptionFetch(fetches) {
@@ -189,15 +205,18 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
 			if len(presence) > 0 {
-				adminStreak++
+				presenceAdminStreak++
+			}
+			if len(bgQueue) > 0 {
+				accountingAdminStreak++
 			}
 		case req := <-presence:
-			if servePresenceTurn(presence, req) {
-				presenceTurn = false
+			if serveLaneTurn(presence, req) {
+				presenceAdminStreak, presenceTurn = 0, false
 			}
 		case req := <-bgQueue:
 			req.done <- safeApply(req.apply)
-			preferAccounting, presenceTurn = false, true
+			accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
 		case <-fetches.wake:
 			_ = safeApply(fetches.flush)
 			preferAccounting, presenceTurn = true, true
@@ -207,7 +226,7 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 
 // Only entry into a callback spends a turn. Skip canceled requests from this
 // backlog without chasing refills. Shutdown instead counts every dequeue.
-func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
+func serveLaneTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
 	backlog := len(queue)
 	if first != nil && first.run() {
 		return true
@@ -218,6 +237,10 @@ func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteReq
 		}
 	}
 	return false
+}
+
+func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
+	return serveLaneTurn(queue, first)
 }
 
 func (req *trafficWriteRequest) run() bool {
