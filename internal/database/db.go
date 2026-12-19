@@ -287,6 +287,9 @@ func initModels() error {
 	if err := migrateClientInboundReverseIndex(db); err != nil {
 		return err
 	}
+	if err := dropNodePendingDepletionDueIndex(db); err != nil {
+		return err
+	}
 	if IsPostgres() {
 		if err := resyncPostgresSequences(db, models); err != nil {
 			log.Printf("Error resyncing postgres sequences: %v", err)
@@ -515,6 +518,14 @@ func migrateClientInboundReverseIndex(conn *gorm.DB) error {
 		return nil
 	}
 	return conn.Exec("CREATE INDEX IF NOT EXISTS " + indexName + " ON client_inbounds (inbound_id, client_id)").Error
+}
+
+// Drop idx_depletion_due so last_attempt_at updates use PostgreSQL HOT updates (#7659).
+func dropNodePendingDepletionDueIndex(conn *gorm.DB) error {
+	if !conn.Migrator().HasIndex(&model.NodePendingDepletion{}, "idx_depletion_due") {
+		return nil
+	}
+	return conn.Migrator().DropIndex(&model.NodePendingDepletion{}, "idx_depletion_due")
 }
 
 func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) error {
