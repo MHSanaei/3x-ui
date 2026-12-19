@@ -86,7 +86,7 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 	out := make([]xrayExpectedListener, 0, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		ib := &cfg.InboundConfigs[i]
-		if isNonListeningHandler(ib.Protocol) {
+		if isNonListeningHandler(ib.Protocol) || isNonListeningStream(string(ib.StreamSettings)) {
 			continue
 		}
 		listen := strings.TrimSpace(configListen(ib.Listen))
@@ -133,6 +133,54 @@ func isNonListeningHandler(protocol string) bool {
 	default:
 		return false
 	}
+}
+
+// isNonListeningStream reports transports like XDRIVE that poll external storage
+// rather than binding a local TCP, UDP, or Unix listening socket.
+func isNonListeningStream(streamSettings string) bool {
+	if !containsFoldASCII(streamSettings, "xdrive") {
+		return false
+	}
+	var ss struct {
+		Network string  `json:"network"`
+		Method  *string `json:"method"`
+	}
+	if json.Unmarshal([]byte(streamSettings), &ss) != nil {
+		return false
+	}
+	// Mirror xray-core infra/conf/transport_internet.go: method overrides network.
+	network := ss.Network
+	if ss.Method != nil {
+		network = *ss.Method
+	}
+	return strings.EqualFold(strings.TrimSpace(network), "xdrive")
+}
+
+// containsFoldASCII checks whether s contains the lowercase ASCII needle without allocating.
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	if len(s) < len(needle) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(needle); i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeExpectedUnixListen mirrors xray-core system_listener.go unix path normalization.
