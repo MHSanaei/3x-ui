@@ -629,21 +629,21 @@ func templateInfoKey(client model.Client) string {
 	return "email:" + client.Email
 }
 
-func (s *SubService) effectiveTemplate(client model.Client) string {
-	translated := translateUISingleBrackets(s.remarkTemplate)
+// linkRemoveSet returns the token set this body link must drop: none on the
+// client's first link, the info-policy set on later links and in info-node mode.
+func (s *SubService) linkRemoveSet(client model.Client) map[string]bool {
 	if s.usageShown == nil {
 		s.usageShown = map[string]bool{}
 	}
 	key := templateInfoKey(client)
-	if s.subInfoNodeEnable || s.usageShown[key] {
-		remove := firstLinkOnlyBodyTokens
-		if s.showIdentityOnAllLinks {
-			remove = usageInfoTokens
-		}
-		return filterRemarkTemplate(translated, remove)
+	if !s.subInfoNodeEnable && !s.usageShown[key] {
+		s.usageShown[key] = true
+		return nil
 	}
-	s.usageShown[key] = true
-	return translated
+	if s.showIdentityOnAllLinks {
+		return usageInfoTokens
+	}
+	return firstLinkOnlyBodyTokens
 }
 
 func inboundSecurity(inbound *model.Inbound) string {
@@ -655,23 +655,18 @@ func inboundSecurity(inbound *model.Inbound) string {
 	return security
 }
 
-// genTemplatedRemark expands the remark template for one client. hostRemark is
-// the host endpoint's remark (empty for a plain inbound); it backs the {{HOST}}
-// token only and never substitutes the inbound remark as the config name.
+// genTemplatedRemark expands the remark template for one client. Both the global
+// template and the host remark obey the same per-link token policy.
 func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
-	ctx := remarkContext{
-		client:     client,
-		stats:      s.statsForClient(inbound, client),
-		inbound:    inbound,
-		hostRemark: hostRemark,
-		transport:  transport,
-		security:   inboundSecurity(inbound),
-	}
-	var tmpl string
+	ctx := s.newRemarkContext(inbound, client, transport)
+	remove := displayRemoveTokens
 	if s.subscriptionBody {
-		tmpl = s.effectiveTemplate(client)
-	} else {
-		tmpl = filterRemarkTemplate(translateUISingleBrackets(s.remarkTemplate), displayRemoveTokens)
+		remove = s.linkRemoveSet(client)
+	}
+	ctx.hostRemark = s.expandHostRemark(hostRemark, ctx, remove)
+	tmpl := translateUISingleBrackets(s.remarkTemplate)
+	if remove != nil {
+		tmpl = filterRemarkTemplate(tmpl, remove)
 	}
 	if out := expandRemarkVars(tmpl, ctx); strings.TrimSpace(out) != "" {
 		return out
@@ -679,13 +674,44 @@ func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Cli
 	return ctx.configName()
 }
 
-// genHostRemark builds one host endpoint's remark for a specific client. With a
-// remark template set it is template-driven (body shows the full template on the
-// first link and the name-only part thereafter; displays render the name-only
-// part). With no template it falls back to inbound, host and email joined by "-".
+// newRemarkContext builds the per-client expansion context shared by the host
+// and non-host remark paths.
+func (s *SubService) newRemarkContext(inbound *model.Inbound, client model.Client, transport string) remarkContext {
+	return remarkContext{
+		client:    client,
+		stats:     s.statsForClient(inbound, client),
+		inbound:   inbound,
+		transport: transport,
+		security:  inboundSecurity(inbound),
+	}
+}
+
+// expandHostRemark expands a host endpoint's own remark per client under the
+// link's token policy; {{HOST}} there is a self-reference resolving to "".
+func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remove map[string]bool) string {
+	translated := translateUISingleBrackets(hostRemark)
+	if remove != nil {
+		translated = filterRemarkTemplate(translated, remove)
+	}
+	nested := ctx
+	nested.hostRemark = ""
+	return expandRemarkVars(translated, nested)
+}
+
+// genHostRemark builds one host endpoint's remark for a client: template-driven
+// with a global template, otherwise the host remark itself is the config name.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
 		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
 	}
-	return fallbackRemark(inbound.Remark, hostRemark, client.Email)
+	ctx := s.newRemarkContext(inbound, client, transport)
+	remove := displayRemoveTokens
+	if s.subscriptionBody {
+		remove = s.linkRemoveSet(client)
+	}
+	expanded := s.expandHostRemark(hostRemark, ctx, remove)
+	if strings.TrimSpace(expanded) != "" {
+		return expanded
+	}
+	return fallbackRemark(inbound.Remark, expanded, client.Email)
 }
