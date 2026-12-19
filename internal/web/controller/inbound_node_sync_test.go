@@ -455,4 +455,106 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 			t.Fatalf("reconcile after drift left c3@node.test enable=%v (err=%v), want true", ct.Enable, err)
 		}
 	})
+
+	t.Run("in_flight_node_push_commits_past_caller_timeout_and_replay_skips_second_restart", func(t *testing.T) {
+		xraySvc := &service.XrayService{}
+		_ = xraySvc.IsNeedRestartAndSetFalse()
+
+		slowSeed := &model.Inbound{
+			UserId: 1, Protocol: model.VLESS, Port: 47301, Tag: "peer-slow-1",
+			Remark: "before-slow-push", Enable: true,
+			Settings:       `{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000401","email":"s1@node.test","enable":true}],"decryption":"none"}`,
+			StreamSettings: `{"network":"tcp"}`, Sniffing: `{"enabled":false}`,
+		}
+		if _, _, err := (&service.InboundService{FromNodeSync: true}).AddInbound(slowSeed); err != nil {
+			t.Fatalf("seed inbound: %v", err)
+		}
+		_ = xraySvc.IsNeedRestartAndSetFalse()
+
+		const inFlightHook = "test:in_flight_node_push_timeout"
+		txEntered := make(chan struct{})
+		releaseTx := make(chan struct{})
+		var enterOnce sync.Once
+		if err := db.Callback().Update().Before("gorm:update").Register(inFlightHook, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				enterOnce.Do(func() {
+					close(txEntered)
+					<-releaseTx
+				})
+			}
+		}); err != nil {
+			t.Fatalf("register callback: %v", err)
+		}
+		defer func() { _ = db.Callback().Update().Remove(inFlightHook) }()
+
+		slowForm := url.Values{
+			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
+			"remark": {"committed-past-timeout"}, "enable": {"true"},
+			"settings":       {`{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000401","email":"s1@node.test","enable":true},{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000402","email":"s2@node.test","enable":true}],"decryption":"none"}`},
+			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":false}`},
+		}
+
+		reqCtx, cancelCaller := context.WithCancel(context.Background())
+		defer cancelCaller()
+		pushDone := make(chan struct{})
+		go func() {
+			defer close(pushDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(slowForm.Encode())).WithContext(reqCtx)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+
+		<-txEntered
+		cancelCaller()
+		close(releaseTx)
+		<-pushDone
+
+		stored, err := (&service.InboundService{}).GetInbound(slowSeed.Id)
+		if err != nil {
+			t.Fatalf("GetInbound: %v", err)
+		}
+		if stored.Remark != "committed-past-timeout" {
+			t.Fatalf("in-flight node push rolled back on caller timeout: remark = %q, want committed-past-timeout", stored.Remark)
+		}
+		if !xraySvc.IsNeedRestartAndSetFalse() {
+			t.Fatal("initial committed push with stopped local Xray did not arm pending restart")
+		}
+
+		var writes atomic.Int32
+		const replayWriteHook = "test:count_slow_replay_writes"
+		for _, reg := range []func(string, func(*gorm.DB)) error{
+			db.Callback().Create().Before("gorm:create").Register,
+			db.Callback().Update().Before("gorm:update").Register,
+			db.Callback().Delete().Before("gorm:delete").Register,
+		} {
+			if err := reg(replayWriteHook, func(tx *gorm.DB) {
+				if tx.Statement != nil {
+					writes.Add(1)
+				}
+			}); err != nil {
+				t.Fatalf("register count hook: %v", err)
+			}
+		}
+		defer func() {
+			_ = db.Callback().Create().Remove(replayWriteHook)
+			_ = db.Callback().Update().Remove(replayWriteHook)
+			_ = db.Callback().Delete().Remove(replayWriteHook)
+		}()
+
+		replayReq := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(slowForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayReq.Header.Set("Authorization", "Bearer "+token)
+		replayOut := httptest.NewRecorder()
+		engine.ServeHTTP(replayOut, replayReq)
+		if replayOut.Code != http.StatusOK {
+			t.Fatalf("replay HTTP %d: %s", replayOut.Code, replayOut.Body.String())
+		}
+		if got := writes.Load(); got != 0 {
+			t.Fatalf("replay after late commit executed %d DB writes, want 0", got)
+		}
+		if xraySvc.IsNeedRestartAndSetFalse() {
+			t.Fatal("identical replay re-armed Xray restart after first restart flag was already consumed")
+		}
+	})
 }
