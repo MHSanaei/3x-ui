@@ -1187,6 +1187,7 @@
       "bulkAppendLinksHint": "Append to every selected client. Existing entries and their settings stay unchanged; duplicate kind and value pairs are skipped. Apply other adjustments separately.",
       "bulkAppendLinksRequired": "Add at least one external link or subscription.",
       "externalLinkInvalid": "Enter a supported share link.",
+      "externalLinkCustomSchemeWarning": "This scheme is not natively parsed; the link will only be included in raw/base64 subscriptions and skipped in JSON and Clash outputs.",
       "externalSubscriptionInvalid": "Enter an http(s) subscription URL.",
       "usageHistory": "Usage & change history",
       "lifetimeTraffic": "Lifetime traffic",

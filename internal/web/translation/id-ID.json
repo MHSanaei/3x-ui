@@ -1187,6 +1187,7 @@
       "bulkAppendLinksHint": "Tambahkan ke semua klien yang dipilih. Entri dan pengaturan yang ada dipertahankan; pasangan jenis dan nilai duplikat dilewati. Terapkan penyesuaian lain secara terpisah.",
       "bulkAppendLinksRequired": "Tambahkan setidaknya satu tautan atau langganan eksternal.",
       "externalLinkInvalid": "Masukkan tautan berbagi yang didukung.",
+      "externalLinkCustomSchemeWarning": "Skema ini tidak didukung secara native; tautan hanya akan disertakan dalam langganan raw/base64 dan dilewati pada keluaran JSON dan Clash.",
       "externalSubscriptionInvalid": "Masukkan URL langganan http(s).",
       "usageHistory": "Riwayat penggunaan & perubahan",
       "lifetimeTraffic": "Total trafik",

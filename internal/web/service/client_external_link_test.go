@@ -151,3 +151,102 @@ func TestSetExternalLinksRefusesABrokenLinkBeforeReplacingAny(t *testing.T) {
 		t.Fatalf("rows = %+v, want the saved link untouched", rows)
 	}
 }
+
+func TestSetExternalLinksAcceptsValidCustomSchemes(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	svc := &ClientService{}
+
+	rec := model.ClientRecord{Email: "custom@example.com", SubID: "sub-custom", UUID: "uuid", Enable: true}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+
+	inputs := []ExternalLinkInput{
+		{Kind: model.ExternalLinkKindLink, Value: "dnst://payload?k=v#dns-node", Remark: "DNS Tunnel"},
+		{Kind: model.ExternalLinkKindLink, Value: "tuic://uuid:pass@example.com:443?alpn=h3#tuic-node", Remark: "TUIC"},
+		{Kind: model.ExternalLinkKindLink, Value: "anytls://pass@example.com:443#anytls-node", Remark: "AnyTLS"},
+		{Kind: model.ExternalLinkKindLink, Value: "custom+v2://host.example:8443/path?a=1#c2"},
+		{Kind: model.ExternalLinkKindLink, Value: "my-proto.1://token@example.com:443"},
+	}
+	if err := svc.SetExternalLinksForRecord(rec.Id, inputs); err != nil {
+		t.Fatalf("set custom external links: %v", err)
+	}
+
+	rows, err := svc.GetExternalLinksForRecord(rec.Id)
+	if err != nil {
+		t.Fatalf("get external links: %v", err)
+	}
+	if len(rows) != len(inputs) {
+		t.Fatalf("rows = %d, want %d", len(rows), len(inputs))
+	}
+	for i, in := range inputs {
+		if rows[i].Value != in.Value || rows[i].Kind != model.ExternalLinkKindLink {
+			t.Fatalf("row[%d] = %+v, want value %q", i, rows[i], in.Value)
+		}
+	}
+}
+
+func TestNormalizeExternalLinksRejectsBrokenKnownSchemes(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"broken vless escape", "vless://id@exa%zzmple.com:443"},
+		{"broken vless ipv6", "vless://[::1"},
+		{"broken vmess base64", "vmess://not-base64"},
+		{"broken trojan escape", "trojan://pw@exa%zzmple.com:443"},
+		{"broken ss legacy", "ss://not-valid-base64"},
+		{"broken hy2 escape", "hy2://pw@exa%zzmple.com:443"},
+		{"broken wg escape", "wg://key@exa%zzmple.com:51820"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := normalizeExternalLinks([]ExternalLinkInput{
+				{Kind: model.ExternalLinkKindLink, Value: tc.value},
+			}); err == nil {
+				t.Fatalf("normalizeExternalLinks(%q) succeeded, want error", tc.value)
+			}
+		})
+	}
+}
+
+func TestNormalizeExternalLinksRejectsInvalidOrDangerousCustomSchemes(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"http as pasted link", "http://example.com/sub"},
+		{"https as pasted link", "https://example.com/sub"},
+		{"uppercase https", "HTTPS://example.com/sub"},
+		{"javascript", "javascript://alert(1)"},
+		{"mixed-case javascript", "JavaScript://alert(1)"},
+		{"data", "data://text/plain;base64,SGVsbG8="},
+		{"file", "file:///etc/passwd"},
+		{"mailto", "mailto://user@example.com"},
+		{"ftp", "ftp://example.com/file"},
+		{"blob", "blob://example.com/id"},
+		{"about", "about://blank"},
+		{"missing separator", "dnst:payload"},
+		{"plain text", "not-a-link"},
+		{"empty body", "dnst://"},
+		{"leading digit scheme", "123://host:443"},
+		{"underscore in scheme", "bad_scheme://host:443"},
+		{"leading plus scheme", "+custom://host:443"},
+		{"contains space", "dnst://host example:443"},
+		{"contains crlf", "dnst://host\r\nvless://id@example.com:443"},
+		{"contains newline", "dnst://host\nfoo"},
+		{"contains tab", "dnst://host\tfoo"},
+		{"contains control nul", "dnst://host\x00foo"},
+		{"contains control del", "dnst://host\x7ffoo"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := normalizeExternalLinks([]ExternalLinkInput{
+				{Kind: model.ExternalLinkKindLink, Value: tc.value},
+			}); err == nil {
+				t.Fatalf("normalizeExternalLinks(%q) succeeded, want error", tc.value)
+			}
+		})
+	}
+}

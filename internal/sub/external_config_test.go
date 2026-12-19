@@ -10,6 +10,7 @@ import (
 
 	"github.com/goccy/go-json"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -187,5 +188,115 @@ func TestDecodeSubscriptionBodyKeepsOnlyServerShareLinks(t *testing.T) {
 	want := []string{"VLESS://u@a:1#a", "vpn://payload", "tuic://u:p@a:1#t", "hy2://p@a:1#h", "masque://a:1?type=masque#m"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("decoded links = %q, want %q", got, want)
+	}
+}
+
+func TestDecodeSubscriptionBodyStillBlocksDisallowedCustomSchemes(t *testing.T) {
+	body := []byte("vless://u@a:443#ok\ndnst://payload?k=v#dns\ncustom+v2://host:443#c\njavascript://alert(1)\nfile:///etc/passwd\n")
+	got := decodeSubscriptionBody(body)
+	want := []string{"vless://u@a:443#ok"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("decoded links = %q, want %q", got, want)
+	}
+}
+
+func TestCustomExternalLinkIncludedInRawAndSkippedInJsonAndClash(t *testing.T) {
+	initSubDB(t)
+	db := database.GetDB()
+
+	rec := &model.ClientRecord{Email: "custom@x", SubID: "custom-mixed", UUID: "custom-uuid", Enable: true}
+	if err := db.Create(rec).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+	vlessLink := "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=reality&pbk=abc&sid=12&fp=chrome#orig"
+	dnstLink := "dnst://payload?domain=tun.example&mtu=1280#old-dns"
+	anytlsLink := "anytls://secret@example.net:443?sni=example.net"
+	rows := []model.ClientExternalLink{
+		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: vlessLink, Remark: "Standard-VLESS", SortIndex: 0},
+		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: dnstLink, Remark: "Custom DNS", SortIndex: 1},
+		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: anytlsLink, Remark: "AnyTLS-Node", SortIndex: 2},
+	}
+	for i := range rows {
+		if err := db.Create(&rows[i]).Error; err != nil {
+			t.Fatalf("seed external link %d: %v", i, err)
+		}
+	}
+
+	base := NewSubService("")
+
+	// Raw/base64 subscription must include all links with properly rewritten #remarks.
+	links, _, _, _, err := base.ForRequest("sub.example.com").GetSubs("custom-mixed", "sub.example.com")
+	if err != nil {
+		t.Fatalf("GetSubs err = %v", err)
+	}
+	if len(links) != 3 {
+		t.Fatalf("GetSubs count = %d, want 3: %#v", len(links), links)
+	}
+	if want := "dnst://payload?domain=tun.example&mtu=1280#Custom%20DNS"; links[1] != want {
+		t.Fatalf("custom dnst link = %q, want %q", links[1], want)
+	}
+	if want := "anytls://secret@example.net:443?sni=example.net#AnyTLS-Node"; links[2] != want {
+		t.Fatalf("custom anytls link = %q, want %q", links[2], want)
+	}
+
+	// JSON subscription must skip custom schemes cleanly and still render the standard link.
+	jsonOut, _, err := NewSubJsonService("", "", "", "", base).GetJson("custom-mixed", "sub.example.com", true)
+	if err != nil {
+		t.Fatalf("GetJson err = %v", err)
+	}
+	var configs []map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &configs); err != nil {
+		t.Fatalf("unmarshal GetJson: %v; body=%s", err, jsonOut)
+	}
+	if len(configs) != 1 || configs[0]["remarks"] != "Standard-VLESS" {
+		t.Fatalf("GetJson configs = %#v, want only Standard-VLESS", configs)
+	}
+
+	// Clash YAML must skip custom schemes cleanly and still render the standard proxy.
+	clashOut, _, err := NewSubClashService(false, "", false, base).GetClash("custom-mixed", "sub.example.com")
+	if err != nil {
+		t.Fatalf("GetClash err = %v", err)
+	}
+	if !strings.Contains(clashOut, "Standard-VLESS") {
+		t.Fatalf("GetClash missing Standard-VLESS: %s", clashOut)
+	}
+	if strings.Contains(clashOut, "Custom DNS") || strings.Contains(clashOut, "AnyTLS-Node") {
+		t.Fatalf("GetClash should skip custom schemes: %s", clashOut)
+	}
+}
+
+func TestCustomOnlyExternalLinkSubDoesNotErrorInJsonOrClash(t *testing.T) {
+	initSubDB(t)
+	db := database.GetDB()
+
+	rec := &model.ClientRecord{Email: "custom-only@x", SubID: "custom-only", UUID: "custom-only-uuid", Enable: true}
+	if err := db.Create(rec).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+	if err := db.Create(&model.ClientExternalLink{
+		ClientId:  rec.Id,
+		Kind:      model.ExternalLinkKindLink,
+		Value:     "tuic://uuid:pass@example.com:443?alpn=h3#orig",
+		Remark:    "TUIC-Only",
+		SortIndex: 0,
+	}).Error; err != nil {
+		t.Fatalf("seed external link: %v", err)
+	}
+
+	base := NewSubService("")
+
+	links, _, _, _, err := base.ForRequest("sub.example.com").GetSubs("custom-only", "sub.example.com")
+	if err != nil {
+		t.Fatalf("GetSubs err = %v", err)
+	}
+	if len(links) != 1 || links[0] != "tuic://uuid:pass@example.com:443?alpn=h3#TUIC-Only" {
+		t.Fatalf("GetSubs = %#v", links)
+	}
+
+	if jsonOut, _, err := NewSubJsonService("", "", "", "", base).GetJson("custom-only", "sub.example.com", true); err != nil || jsonOut != "" {
+		t.Fatalf("GetJson = (%q, %v), want empty without error", jsonOut, err)
+	}
+	if clashOut, _, err := NewSubClashService(false, "", false, base).GetClash("custom-only", "sub.example.com"); err != nil || clashOut != "" {
+		t.Fatalf("GetClash = (%q, %v), want empty without error", clashOut, err)
 	}
 }
