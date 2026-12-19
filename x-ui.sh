@@ -736,6 +736,7 @@ else
     xui_folder="${XUI_MAIN_FOLDER:=/usr/local/x-ui}"
 fi
 xui_service="${XUI_SERVICE:=/etc/systemd/system}"
+ufw_rules_folder="/etc/ufw"
 log_folder="${XUI_LOG_FOLDER:=/var/log/x-ui}"
 mkdir -p "${log_folder}"
 iplimit_log_path="${log_folder}/3xipl.log"
@@ -1794,6 +1795,7 @@ firewall_menu() {
     echo -e "${green}\t5.${plain} ${green}Enable${plain} Firewall"
     echo -e "${green}\t6.${plain} ${red}Disable${plain} Firewall"
     echo -e "${green}\t7.${plain} Firewall Status"
+    echo -e "${green}\t8.${plain} Allow/Block Ping (ICMP)"
     echo -e "${green}\t0.${plain} Back to Main Menu"
     read -rp "Choose an option: " choice
     case "$choice" in
@@ -1826,6 +1828,10 @@ firewall_menu() {
             ;;
         7)
             ufw status verbose
+            firewall_menu
+            ;;
+        8)
+            toggle_ping
             firewall_menu
             ;;
         *)
@@ -1974,6 +1980,69 @@ delete_ports() {
     else
         echo "${red}Error:${plain} Invalid choice. Please enter 1 or 2." >&2
         exit 1
+    fi
+}
+
+# ufw has no command for ping: the echo-request rules in its before.rules
+# files accept it, so toggling ping flips their target between ACCEPT and DROP.
+ufw_ping_rule() {
+    case "$1" in
+        before.rules) echo "-A ufw-before-input -p icmp --icmp-type echo-request -j" ;;
+        before6.rules) echo "-A ufw6-before-input -p icmpv6 --icmpv6-type echo-request -j" ;;
+    esac
+}
+
+# Prints ACCEPT or DROP for the echo-request rule in the given rules file.
+ufw_ping_target() {
+    local rule
+    rule=$(ufw_ping_rule "$1")
+    grep -E "^${rule} (ACCEPT|DROP)[[:space:]]*$" "${ufw_rules_folder}/$1" 2>/dev/null | head -n 1 | awk '{print $NF}'
+}
+
+toggle_ping() {
+    if ! command -v ufw &>/dev/null || [[ ! -f "${ufw_rules_folder}/before.rules" ]]; then
+        LOGE "ufw is not installed. Install the firewall first (option 1)."
+        return 1
+    fi
+    local current
+    current=$(ufw_ping_target before.rules)
+    if [[ -z "${current}" ]]; then
+        LOGE "No echo-request rule found in ${ufw_rules_folder}/before.rules, so it was left unchanged."
+        return 1
+    fi
+
+    local target
+    if [[ "${current}" == "ACCEPT" ]]; then
+        echo "The server currently answers ping."
+        confirm "Block ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        target="DROP"
+    else
+        echo "The server currently ignores ping."
+        confirm "Allow ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        target="ACCEPT"
+    fi
+
+    local file rule failed=0
+    for file in before.rules before6.rules; do
+        [[ -f "${ufw_rules_folder}/${file}" ]] || continue
+        rule=$(ufw_ping_rule "${file}")
+        sed -i -E "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
+            LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
+            failed=1
+        fi
+    done
+
+    if grep -q "Status: active" <<<"$(ufw status)"; then
+        ufw reload
+    else
+        echo "The firewall is not active, so the change applies once it is enabled."
+    fi
+    [[ ${failed} == 0 ]] || return 1
+    if [[ "${target}" == "DROP" ]]; then
+        LOGI "Ping is now blocked."
+    else
+        LOGI "Ping is now allowed."
     fi
 }
 
