@@ -555,6 +555,9 @@
           "subListen": {
             "type": "string"
           },
+          "subPageEnable": {
+            "type": "boolean"
+          },
           "subPath": {
             "type": "string"
           },
@@ -876,6 +879,7 @@
           "subJsonUserAgentRegex",
           "subKeyFile",
           "subListen",
+          "subPageEnable",
           "subPath",
           "subPort",
           "subProfileMode",
@@ -1485,6 +1489,9 @@
           "subListen": {
             "type": "string"
           },
+          "subPageEnable": {
+            "type": "boolean"
+          },
           "subPath": {
             "type": "string"
           },
@@ -1816,6 +1823,7 @@
           "subJsonUserAgentRegex",
           "subKeyFile",
           "subListen",
+          "subPageEnable",
           "subPath",
           "subPort",
           "subProfileMode",

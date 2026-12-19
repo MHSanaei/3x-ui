@@ -1536,6 +1536,8 @@
       "subSettings": "Gói đăng ký",
       "subEnable": "Bật dịch vụ",
       "subEnableDesc": "Tính năng gói đăng ký với cấu hình riêng",
+      "subPageEnable": "Bật trang đăng ký",
+      "subPageEnableDesc": "Khi tắt, trang đăng ký HTML (và dữ liệu ?format=info của nó) trả về 404, trong khi các phản hồi đăng ký thông thường (Base64, JSON, Clash) vẫn hoạt động. Liên kết trang hồ sơ tích hợp không còn được thông báo.",
       "subJsonEnable": "Bật/Tắt điểm cuối đăng ký JSON độc lập.",
       "subJsonEnableTitle": "Đăng ký JSON",
       "subClashEnableTitle": "Đăng ký Clash / Mihomo",

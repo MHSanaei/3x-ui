@@ -22,6 +22,7 @@ panel's subscription settings:
 | `subDomain`   | _(none)_| Public host; if set, the server only answers for that Host.     |
 | `subCertFile` / `subKeyFile` | _(none)_ | TLS cert + key — when set, the server serves **HTTPS**. |
 | `subEncrypt`  | `true`  | Base64-encode the raw subscription body.                        |
+| `subPageEnable` | `true` | Serve the HTML subscription page. When off, page requests (`Accept: text/html`, `?html=1`, `?view=html`, `?format=info`) return `404`, the normal Base64, JSON and Clash responses are unchanged, and the built-in profile page link is not announced. |
 | `subUpdates`  | `12`    | Suggested refresh interval (hours) sent to clients.             |
 | `subRateLimitEnable` | `false` | Limit how often one client address may fetch subscription URLs; over the limit the server answers `429` with `Retry-After`. |
 | `subRateLimit` | `60`   | Fetches allowed per client address and minute (1–1000) while the limit is on. Behind a reverse proxy, `trustedProxyCIDRs` decides which address counts as the client. |
