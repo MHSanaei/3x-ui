@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 
@@ -15,7 +16,7 @@ func domainStatus(t *testing.T, domain, host string) int {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.Use(DomainValidatorMiddleware(domain))
+	router.Use(DomainValidatorMiddleware(domain, ""))
 	router.GET("/", func(c *gin.Context) { c.Status(http.StatusOK) })
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = host
@@ -65,7 +66,7 @@ func hostMismatchWarnings(host string) int {
 func TestDomainValidatorLogsRejectedHostOnce(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.Use(DomainValidatorMiddleware("panel.example.com"))
+	router.Use(DomainValidatorMiddleware("panel.example.com", ""))
 	router.GET("/panel/api/server/status", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	const host = "3x-ui-mismatch-test:2053"
@@ -88,7 +89,7 @@ func TestDomainValidatorLogsRejectedHostOnce(t *testing.T) {
 	}
 	for _, line := range logger.GetLogs(1000, "warning") {
 		if strings.Contains(line, `host="`+host+`"`) {
-			for _, want := range []string{`expected="panel.example.com"`, "path=/panel/api/server/status", "IP=172.18.0.5"} {
+			for _, want := range []string{`expected="panel.example.com"`, `path="/panel/api/server/status"`, "IP=172.18.0.5"} {
 				if !strings.Contains(line, want) {
 					t.Errorf("warning %q is missing %q", line, want)
 				}
@@ -104,5 +105,88 @@ func TestDomainValidatorDoesNotLogMatchingHost(t *testing.T) {
 	}
 	if got := hostMismatchWarnings(domain + ":2053"); got != 0 {
 		t.Fatalf("mismatch warnings = %d for a matching host, want 0", got)
+	}
+}
+
+func hostMismatchWarning(t *testing.T, hostPrefix string) string {
+	t.Helper()
+	for _, line := range logger.GetLogs(1000, "warning") {
+		if strings.Contains(line, "Domain check failed") && strings.Contains(line, `host="`+hostPrefix) {
+			return line
+		}
+	}
+	t.Fatalf("no mismatch warning for host %q", hostPrefix)
+	return ""
+}
+
+// The host and path come from whoever reaches the server, so they are quoted
+// and shortened: a %0A in the path must not start a forged log line, and a
+// huge path or Host header must not become a huge log entry.
+func TestDomainValidatorEscapesAndCapsLoggedValues(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(DomainValidatorMiddleware("panel.example.com", ""))
+	router.NoRoute(func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	const hostPrefix = "escape-test-"
+	req := httptest.NewRequest(http.MethodGet, "/x%0A2026/01/01%2000:00:00%20forged"+strings.Repeat("p", 5000), nil)
+	req.Host = hostPrefix + strings.Repeat("h", 5000)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", rec.Code)
+	}
+
+	line := hostMismatchWarning(t, hostPrefix)
+	if strings.ContainsAny(line, "\r\n") {
+		t.Fatalf("a newline from the path reached the log: %q", line)
+	}
+	if !strings.Contains(line, `path="/x\n2026/01/01 00:00:00 forged`) {
+		t.Errorf("warning %q does not quote the path", line)
+	}
+	if len(line) > 2*maxLoggedValueLen+200 {
+		t.Errorf("warning is %d bytes long, want host and path capped", len(line))
+	}
+}
+
+// Behind a local reverse proxy the peer is always 127.0.0.1, so the logged
+// address must come from the forwarded headers, but only from a trusted proxy.
+func TestDomainValidatorLogsResolvedClientIP(t *testing.T) {
+	tests := []struct {
+		name, host, remoteAddr, want string
+	}{
+		{"trusted proxy", "proxy-trusted.example.net", "127.0.0.1:50000", "IP=203.0.113.9"},
+		{"untrusted peer", "proxy-untrusted.example.net", "198.51.100.7:50000", "IP=198.51.100.7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			router.Use(DomainValidatorMiddleware("panel.example.com", "127.0.0.1/32"))
+			router.GET("/", func(c *gin.Context) { c.Status(http.StatusOK) })
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Host = tc.host
+			req.RemoteAddr = tc.remoteAddr
+			req.Header.Set("X-Forwarded-For", "203.0.113.9")
+			router.ServeHTTP(httptest.NewRecorder(), req)
+
+			if line := hostMismatchWarning(t, tc.host); !strings.Contains(line, tc.want) {
+				t.Errorf("warning %q is missing %q", line, tc.want)
+			}
+		})
+	}
+}
+
+func TestLogLimiterAllowsOneEventPerInterval(t *testing.T) {
+	limiter := newLogLimiter(50 * time.Millisecond)
+	if !limiter.allow() {
+		t.Fatal("first event was not allowed")
+	}
+	if limiter.allow() {
+		t.Fatal("second event inside the interval was allowed")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if !limiter.allow() {
+		t.Fatal("event after the interval was not allowed")
 	}
 }
