@@ -9,12 +9,17 @@ import SelectAllClearButtons from '@/components/form/SelectAllClearButtons';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import {
+  MAX_OBSERVATORY_SAMPLING,
   SubBalancerFormSchema,
+  SubBalancerObservatoryFormSchema,
   SubBalancerStrategySchema,
+  normalizeObservatoryOverride,
   type SubBalancer,
   type SubBalancerFormValues,
   type SubBalancerStrategy,
 } from '@/schemas/subBalancer';
+import type { PingConfigObject } from '@/schemas/observatory';
+import { DEFAULT_PING_CONFIG } from './subBalancerObservatory';
 
 // The JSON subscription only builds proxy outbounds for these protocols;
 // mtproto has no proxy-outbound case, so it is excluded from balancer members.
@@ -41,6 +46,7 @@ function initialState(balancer: SubBalancer | null): SubBalancerFormValues {
     strategy: balancer?.strategy ?? 'random',
     inboundIds: [...(balancer?.inboundIds ?? [])],
     memberWeights: balancer?.memberWeights ? { ...balancer.memberWeights } : undefined,
+    observatory: normalizeObservatoryOverride(balancer?.observatory),
     sortOrder: balancer?.sortOrder ?? 1,
     enabled: balancer?.enabled ?? true,
   };
@@ -49,6 +55,8 @@ function initialState(balancer: SubBalancer | null): SubBalancerFormValues {
 interface SubBalancerFormModalProps {
   open: boolean;
   balancer: SubBalancer | null;
+  // The panel-wide probe values a balancer without an override gets.
+  panelObservatory?: PingConfigObject;
   onClose: () => void;
   onConfirm: (values: SubBalancerFormValues) => void;
 }
@@ -56,6 +64,7 @@ interface SubBalancerFormModalProps {
 export default function SubBalancerFormModal({
   open,
   balancer,
+  panelObservatory = DEFAULT_PING_CONFIG,
   onClose,
   onConfirm,
 }: SubBalancerFormModalProps) {
@@ -74,6 +83,9 @@ export default function SubBalancerFormModal({
   // Weights only make sense for leastLoad; the fields hide but keep their
   // values so an accidental toggle away and back loses nothing until submit.
   const showWeights = strategy === 'leastLoad';
+  // Probing strategies are the only ones that carry an observatory to override.
+  const showObservatory = strategy === 'leastPing' || strategy === 'leastLoad';
+  const observatory = useWatch({ control: methods.control, name: 'observatory' });
 
   const { data: inboundOptionsRaw } = useInboundOptions();
   const inboundOptions = useMemo(
@@ -102,6 +114,17 @@ export default function SubBalancerFormModal({
     // xray ignores costs on every strategy but leastLoad — never send them.
     if (candidate.strategy !== 'leastLoad') {
       delete candidate.memberWeights;
+    }
+    if (candidate.observatory !== undefined) {
+      const cleaned = normalizeObservatoryOverride(candidate.observatory);
+      if (cleaned) {
+        candidate.observatory = cleaned;
+      } else {
+        delete candidate.observatory;
+      }
+    }
+    if (!showObservatory) {
+      delete candidate.observatory;
     }
     const parsed = SubBalancerFormSchema.safeParse(candidate);
     if (!parsed.success) {
@@ -235,6 +258,59 @@ export default function SubBalancerFormModal({
               <span id={`${uid}-weights-hint`} hidden>
                 {t('pages.settings.subBalancers.weightsHelp')}
               </span>
+            </Form.Item>
+          )}
+
+          {showObservatory && (
+            <Form.Item
+              className="sub-balancer-observatory"
+              label={t('pages.settings.subBalancers.observatoryOverride')}
+              tooltip={t('pages.settings.subBalancers.observatoryOverrideHelp')}
+              style={{ marginBottom: 16 }}
+            >
+              <Switch
+                aria-label={t('pages.settings.subBalancers.observatoryOverride')}
+                checked={observatory !== undefined}
+                onChange={(on) => methods.setValue('observatory', on ? {} : undefined)}
+              />
+              {observatory !== undefined && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 16 }}>
+                  <FormField
+                    label={t('pages.settings.subBalancers.observatory.destination')}
+                    name="observatory.destination"
+                    transform={{ input: (value) => value ?? '' }}
+                    rules={{
+                      validate: rhfZodValidate(SubBalancerObservatoryFormSchema.shape.destination),
+                    }}
+                  >
+                    <Input placeholder={panelObservatory.destination} />
+                  </FormField>
+                  <FormField
+                    label={t('pages.settings.subBalancers.observatory.interval')}
+                    name="observatory.interval"
+                    transform={{ input: (value) => value ?? '' }}
+                    rules={{
+                      validate: rhfZodValidate(SubBalancerObservatoryFormSchema.shape.interval),
+                    }}
+                  >
+                    <Input placeholder={panelObservatory.interval} />
+                  </FormField>
+                  <FormField
+                    label={t('pages.settings.subBalancers.observatory.sampling')}
+                    name="observatory.sampling"
+                    rules={{
+                      validate: rhfZodValidate(SubBalancerObservatoryFormSchema.shape.sampling),
+                    }}
+                  >
+                    <InputNumber
+                      min={1}
+                      max={MAX_OBSERVATORY_SAMPLING}
+                      precision={0}
+                      placeholder={String(panelObservatory.sampling)}
+                    />
+                  </FormField>
+                </div>
+              )}
             </Form.Item>
           )}
 

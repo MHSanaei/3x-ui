@@ -1992,7 +1992,10 @@
           "json_incapable_protocol": "Protocol has no JSON outbound, so it cannot be a member",
           "no_members": "No usable member: the balancer is omitted from the JSON subscription",
           "inbound_without_clients": "Inbound has no clients, so it reaches no subscription",
-          "hosts_excluded_from_json": "All enabled hosts of this inbound are excluded from the JSON format"
+          "hosts_excluded_from_json": "All enabled hosts of this inbound are excluded from the JSON format",
+          "invalid_observatory_destination": "Stored probe URL override is invalid, so it is ignored and the panel value is used",
+          "invalid_observatory_interval": "Stored probe interval override is invalid, so it is ignored and the panel value is used",
+          "invalid_observatory_sampling": "Stored sampling override is invalid, so it is ignored and the panel value is used"
         },
         "weights": "Member weights",
         "weightsHelp": "Only for LeastLoad: a lower weight is picked more often; members without a value weigh 1.",
@@ -2003,6 +2006,11 @@
         "errInboundsRequired": "Select at least one inbound",
         "errSortOrder": "Order must be a whole number ≥ 1",
         "errWeightPositive": "Weights must be greater than 0",
+        "observatoryOverride": "Override probe settings",
+        "observatoryOverrideHelp": "Only for Least ping / Least load: replace the panel-wide probe parameters (Observatory tab) for this balancer. Leave a field empty to keep the panel value. The placeholder shows the value in use.",
+        "errObservatoryDestination": "Probe URL must be an absolute http(s) URL",
+        "errObservatoryInterval": "Probe interval must be a duration of at least 60s, e.g. 1m",
+        "errObservatorySampling": "Sampling must be a whole number from 1 to 1000",
         "toasts": {
           "list": "Failed to list subscription balancers",
           "create": "Failed to create subscription balancer",

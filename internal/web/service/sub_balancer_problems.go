@@ -25,6 +25,10 @@ const (
 	SubBalancerProblemInboundWithoutClients = "inbound_without_clients"
 	// Every enabled host excludes the JSON format, so hostEndpoints closes the inbound.
 	SubBalancerProblemHostsExcluded = "hosts_excluded_from_json"
+	// Stored observatory override fields the renderer ignores and validate rejects.
+	SubBalancerProblemInvalidObservatoryDestination = "invalid_observatory_destination"
+	SubBalancerProblemInvalidObservatoryInterval    = "invalid_observatory_interval"
+	SubBalancerProblemInvalidObservatorySampling    = "invalid_observatory_sampling"
 )
 
 // SubBalancerProblem is one reason a balancer cannot emit what an operator expects.
@@ -195,6 +199,32 @@ func diagnoseSubBalancer(b *model.SubBalancer, byID map[int]*model.Inbound, clie
 	}
 	if contributing == 0 {
 		problems = append(problems, SubBalancerProblem{Code: SubBalancerProblemNoMembers})
+	}
+	problems = append(problems, diagnoseObservatoryOverride(b.Observatory)...)
+	return problems
+}
+
+// diagnoseObservatoryOverride reports stored override fields the renderer drops.
+// Reported for every strategy: the row is invalid whether or not it is emitted.
+func diagnoseObservatoryOverride(o *model.SubBalancerObservatory) []SubBalancerProblem {
+	if o == nil {
+		return nil
+	}
+	var problems []SubBalancerProblem
+	if o.Destination != "" && !ValidProbeURL(o.Destination, true) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatoryDestination, Detail: o.Destination,
+		})
+	}
+	if o.Interval != "" && !ValidSubBalancerObservatoryInterval(o.Interval) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatoryInterval, Detail: o.Interval,
+		})
+	}
+	if o.Sampling != 0 && !ValidSubBalancerObservatorySampling(o.Sampling) {
+		problems = append(problems, SubBalancerProblem{
+			Code: SubBalancerProblemInvalidObservatorySampling, Detail: strconv.Itoa(o.Sampling),
+		})
 	}
 	return problems
 }

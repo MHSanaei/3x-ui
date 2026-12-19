@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -238,5 +239,154 @@ func TestSubBalancerServiceWeightValidation(t *testing.T) {
 	}
 	if len(reget.MemberWeights) != 1 || reget.MemberWeights[1] != 2.5 {
 		t.Fatalf("re-Get memberWeights = %v, want persisted {1:2.5}", reget.MemberWeights)
+	}
+}
+
+// A per-balancer override is probing-strategy only, and each field is checked
+// on write so the renderer never has to drop a value the admin typed.
+func TestSubBalancerServiceObservatoryValidation(t *testing.T) {
+	setupSubBalancerDB(t)
+	svc := &SubBalancerService{}
+
+	cases := []struct {
+		name string
+		row  model.SubBalancer
+		want string
+	}{
+		{"random strategy", model.SubBalancer{Remark: "x", Strategy: "random", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "2m"}}, "leastPing/leastLoad strategy"},
+		{"roundRobin strategy", model.SubBalancer{Remark: "x", Strategy: "roundRobin", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: 3}}, "leastPing/leastLoad strategy"},
+		{"relative destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "/generate_204"}}, "absolute http(s) URL"},
+		{"non-http scheme", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "ftp://probe.example/204"}}, "absolute http(s) URL"},
+		{"unparseable interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "soon"}}, "at least 60s"},
+		{"unitless interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "60"}}, "at least 60s"},
+		{"spaced compound interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "1m 30s"}}, "at least 60s"},
+		{"sub-minute interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "59s"}}, "at least 60s"},
+		{"zero interval", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "0s"}}, "at least 60s"},
+		{"negative sampling", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: -1}}, "between 1 and 1000"},
+		// xray reads the count into an int32: an overflowed value must not be stored.
+		{"sampling above cap", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: 1001}}, "between 1 and 1000"},
+		{"sampling int32 overflow", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: 1 << 31}}, "between 1 and 1000"},
+		{"hostless destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "http://"}}, "with a host"},
+		{"opaque destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "http:opaque"}}, "with a host"},
+		{"hostless https destination", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "https:///generate_204"}}, "with a host"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.Create(&tc.row)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Create = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubBalancerServiceObservatoryAccepted(t *testing.T) {
+	setupSubBalancerDB(t)
+	svc := &SubBalancerService{}
+
+	created, err := svc.Create(&model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Destination: " https://probe.example/204 ", Interval: " 60s ", Sampling: 3},
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	stored, err := svc.Get(created.Id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	want := &model.SubBalancerObservatory{Destination: "https://probe.example/204", Interval: "60s", Sampling: 3}
+	if *stored.Observatory != *want {
+		t.Fatalf("stored observatory = %+v, want %+v", stored.Observatory, want)
+	}
+
+	for i, interval := range []string{"60s", "1m0s", "1h", " 90s "} {
+		if _, err := svc.Create(&model.SubBalancer{
+			Remark: fmt.Sprintf("dur-%d", i), Strategy: "leastPing", InboundIds: []int{1},
+			Observatory: &model.SubBalancerObservatory{Interval: interval},
+		}); err != nil {
+			t.Fatalf("create with interval %q: %v", interval, err)
+		}
+	}
+
+	partial, err := svc.Create(&model.SubBalancer{
+		Remark: "partial", Strategy: "leastLoad", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Interval: "2m"},
+	})
+	if err != nil {
+		t.Fatalf("create partial: %v", err)
+	}
+	if partial.Observatory.Interval != "2m" || partial.Observatory.Destination != "" || partial.Observatory.Sampling != 0 {
+		t.Fatalf("partial observatory = %+v, want interval only", partial.Observatory)
+	}
+
+	// The sampling bounds are inclusive; 1 is a real count, not "unset".
+	for _, sampling := range []int{1, SubBalancerMaxObservatorySampling} {
+		if _, err := svc.Create(&model.SubBalancer{
+			Remark: fmt.Sprintf("edge-%d", sampling), Strategy: "leastLoad", InboundIds: []int{1},
+			Observatory: &model.SubBalancerObservatory{Sampling: sampling},
+		}); err != nil {
+			t.Fatalf("create with sampling %d: %v", sampling, err)
+		}
+	}
+
+	// An override with no value set means "use the panel setting": store nothing.
+	empty, err := svc.Create(&model.SubBalancer{
+		Remark: "empty", Strategy: "leastPing", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Destination: "  ", Interval: ""},
+	})
+	if err != nil {
+		t.Fatalf("create empty: %v", err)
+	}
+	if empty.Observatory != nil {
+		t.Fatalf("all-empty observatory = %+v, want nil", empty.Observatory)
+	}
+
+	// Update is a full-row replace: the override is saved when sent and cleared when absent.
+	updated, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Sampling: 5},
+	}, nil)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.Observatory.Destination != "" || updated.Observatory.Interval != "" || updated.Observatory.Sampling != 5 {
+		t.Fatalf("updated observatory = %+v, want sampling 5 only", updated.Observatory)
+	}
+	cleared, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
+	}, nil)
+	if err != nil {
+		t.Fatalf("update without observatory: %v", err)
+	}
+	if cleared.Observatory != nil {
+		t.Fatalf("absent observatory must clear the stored override, got %+v", cleared.Observatory)
+	}
+
+	// Switching to a non-probing strategy clears the override; sending one is rejected.
+	seeded, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Sampling: 4},
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed override before switch: %v", err)
+	}
+	if seeded.Observatory == nil {
+		t.Fatal("seed override before switch: observatory nil")
+	}
+	switched, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "random", InboundIds: []int{1},
+	}, nil)
+	if err != nil {
+		t.Fatalf("switch to random: %v", err)
+	}
+	if switched.Observatory != nil {
+		t.Fatalf("switch to random kept observatory %+v, want nil", switched.Observatory)
+	}
+	if _, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "roundRobin", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Sampling: 4},
+	}, nil); err == nil || !strings.Contains(err.Error(), "leastPing/leastLoad strategy") {
+		t.Fatalf("override on roundRobin = %v, want strategy error", err)
 	}
 }

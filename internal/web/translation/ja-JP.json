@@ -1862,7 +1862,10 @@
           "json_incapable_protocol": "プロトコルに JSON アウトバウンドがないため、メンバーにできません",
           "no_members": "使用可能なメンバーがありません: バランサーは JSON サブスクリプションから除外されます",
           "inbound_without_clients": "インバウンドにクライアントがないため、どのサブスクリプションにも届きません",
-          "hosts_excluded_from_json": "このインバウンドの有効なホストはすべて JSON 形式から除外されています"
+          "hosts_excluded_from_json": "このインバウンドの有効なホストはすべて JSON 形式から除外されています",
+          "invalid_observatory_destination": "保存されたプローブ URL の上書きは無効なため無視され、パネルの値が使用されます",
+          "invalid_observatory_interval": "保存されたプローブ間隔の上書きは無効なため無視され、パネルの値が使用されます",
+          "invalid_observatory_sampling": "保存されたサンプリング数の上書きは無効なため無視され、パネルの値が使用されます"
         },
         "weights": "メンバーの重み",
         "weightsHelp": "LeastLoad のみ：値が小さいほど選ばれやすくなります。未指定のメンバーは重み 1 です。",
@@ -1873,6 +1876,11 @@
         "errInboundsRequired": "インバウンドを1つ以上選択してください",
         "errSortOrder": "順序は1以上の整数にしてください",
         "errWeightPositive": "重みは 0 より大きい必要があります",
+        "observatoryOverride": "プローブ設定を上書き",
+        "observatoryOverrideHelp": "最小 ping / 最小負荷 専用: このバランサーについて、パネル全体のプローブ設定([オブザーバトリ]タブ)を置き換えます。空欄の項目はパネルの値が使われます。プレースホルダーに現在の値が表示されます。",
+        "errObservatoryDestination": "プローブ URL は絶対 http(s) URL である必要があります",
+        "errObservatoryInterval": "プローブ間隔は 60s 以上の時間指定にしてください(例: 1m)",
+        "errObservatorySampling": "サンプリングは 1〜1000 の整数である必要があります",
         "toasts": {
           "list": "サブスクリプションバランサーの一覧取得に失敗しました",
           "create": "サブスクリプションバランサーの作成に失敗しました",
