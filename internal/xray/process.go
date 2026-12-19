@@ -1253,7 +1253,12 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		}
 	}()
 
-	data, err := json.MarshalIndent(p.config, "", "  ")
+	p.mu.RLock()
+	cfg := p.config
+	customConfigPath := p.configPath
+	p.mu.RUnlock()
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
 	}
@@ -1264,21 +1269,21 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 	}
 
 	configPath := GetConfigPath()
-	if p.configPath != "" {
-		configPath = p.configPath
+	if customConfigPath != "" {
+		configPath = customConfigPath
 	}
 	launch := func() error {
 		argument := configPath
 		snapshot := data
-		if p.config.OpenVPN != nil {
+		if cfg != nil && cfg.OpenVPN != nil {
 			var err error
-			snapshot, err = json.MarshalIndent(p.config.Redacted(), "", "  ")
+			snapshot, err = json.MarshalIndent(cfg.Redacted(), "", "  ")
 			if err != nil {
 				return err
 			}
 			argument = "stdin:"
 		}
-		if p.config.OpenVPN == nil || p.managed {
+		if cfg == nil || cfg.OpenVPN == nil || p.managed {
 			if err := writeFileAtomic(configPath, snapshot, 0o600); err != nil {
 				return common.NewErrorf("Failed to write configuration file: %v", err)
 			}

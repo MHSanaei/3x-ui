@@ -1,9 +1,11 @@
 package database
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"hash"
 	"io"
 	"strconv"
@@ -15,8 +17,26 @@ const panelSQLiteDriver = "sqlite3-xui"
 
 func init() {
 	sql.Register(panelSQLiteDriver, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
-		return conn.RegisterAggregator("xui_ordered_text_digest", NewOrderedTextDigest, true)
+		if err := conn.RegisterAggregator("xui_ordered_text_digest", NewOrderedTextDigest, true); err != nil {
+			return err
+		}
+		for _, p := range sqlitePerConnPragmas() {
+			if _, err := conn.ExecContext(context.Background(), p, nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	}})
+}
+
+// sqlitePerConnPragmas returns per-connection PRAGMAs applied in ConnectHook;
+// journal_mode, busy_timeout, and synchronous are already set via DSN.
+func sqlitePerConnPragmas() []string {
+	return []string{
+		fmt.Sprintf("PRAGMA cache_size=-%d", envInt("XUI_DB_CACHE_MB", 32)*1024),
+		fmt.Sprintf("PRAGMA mmap_size=%d", int64(envInt("XUI_DB_MMAP_MB", 256))*1024*1024),
+		"PRAGMA temp_store=MEMORY",
+	}
 }
 
 // OrderedTextDigest hashes a sequence with byte lengths framing each value.
