@@ -875,7 +875,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 			break
 		}
 	}
-	if entry != nil && !handDisabled && (!entry.Enable || !traffic.Enable) {
+	if entry != nil && !handDisabled && (!entry.Enable || (traffic != nil && !traffic.Enable)) {
 		flipStoredEntry = true
 		cipher := ""
 		if string(inbound.Protocol) == "shadowsocks" {
@@ -893,9 +893,11 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 		}
 	}
 
-	traffic.Up = 0
-	traffic.Down = 0
-	traffic.Enable = !handDisabled
+	if traffic != nil {
+		traffic.Up = 0
+		traffic.Down = 0
+		traffic.Enable = !handDisabled
+	}
 
 	db := database.GetDB()
 	now := time.Now().UnixMilli()
@@ -906,8 +908,10 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 		if err := archiveClosedWindowsTx(tx, []string{clientEmail}, trafficWindowReset); err != nil {
 			return err
 		}
-		if err := tx.Save(traffic).Error; err != nil {
-			return err
+		if traffic != nil {
+			if err := tx.Save(traffic).Error; err != nil {
+				return err
+			}
 		}
 		if err := clearGlobalTraffic(tx, clientEmail); err != nil {
 			return err
