@@ -1829,6 +1829,8 @@
       "remarkTemplateDesc": "Khi được đặt, mục này thay thế mô hình ghi chú cho mọi liên kết đăng ký — hãy viết định dạng riêng của bạn bằng các token biến (dùng nút để chèn chúng). Để trống để dùng mô hình ở trên.",
       "subShowIdentityOnAllLinks": "Hiện danh tính trên mọi liên kết",
       "subShowIdentityOnAllLinksDesc": "Khi bật, {{EMAIL}} và {{USERNAME}} vẫn có trong ghi chú mọi liên kết phần thân đăng ký. Token dung lượng vẫn chỉ ở liên kết đầu tiên.",
+      "subShowUsageOnAllLinks": "Hiện mức sử dụng trên mọi liên kết",
+      "subShowUsageOnAllLinksDesc": "Khi bật, các token sử dụng như {{TRAFFIC_LEFT}} và {{DAYS_LEFT}} được giữ trong ghi chú của mọi liên kết trong gói đăng ký, không chỉ liên kết đầu tiên. Không có tác dụng khi nút thông tin được bật.",
       "validation": {
         "pathLeadingSlash": "Đường dẫn phải bắt đầu bằng /"
       },
