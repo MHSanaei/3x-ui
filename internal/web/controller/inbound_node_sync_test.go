@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -11,9 +12,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -22,6 +27,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestInboundTLSAdmissionAcrossNodeAndOperatorScopes(t *testing.T) {
@@ -221,4 +228,231 @@ func TestInboundConfigBindingKeepsAdminDetailsAndRedactsNodePushes(t *testing.T)
 			}
 		})
 	}
+}
+
+type writerQueuedContext struct {
+	context.Context
+	calls  atomic.Int32
+	queued chan struct{}
+	once   sync.Once
+}
+
+func (c *writerQueuedContext) Done() <-chan struct{} {
+	if c.calls.Add(1) >= 2 {
+		c.once.Do(func() { close(c.queued) })
+	}
+	return c.Context.Done()
+}
+
+func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing.T) {
+	engine, auth := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api")
+	api.Use(auth.checkAPIAuth, auth.enforceTokenScope)
+	controller := &InboundController{}
+	api.POST("/inbounds/add", controller.addInbound)
+	api.POST("/inbounds/update/:id", controller.updateInbound)
+	previous := runtime.GetManager()
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	t.Cleanup(func() { runtime.SetManager(previous) })
+
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+
+	const token = "reconcile-cancel-replay-fixture"
+	db := database.GetDB()
+	if err := db.Create(&model.ApiToken{Name: token, Token: crypto.HashTokenSHA256(token), Enabled: true, Scope: model.ApiScopeNodeSync}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedSettings := `{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000101","email":"c1@node.test","enable":true}],"decryption":"none"}`
+	seed := model.Inbound{
+		UserId: 1, Enable: true, Tag: "peer-vless-1", Remark: "initial-remark",
+		Protocol: model.VLESS, Port: 46301, Settings: seedSettings, StreamSettings: `{"network":"tcp"}`,
+	}
+	var seeded *model.Inbound
+	if created, _, err := (&service.InboundService{FromNodeSync: true}).AddInbound(&seed); err != nil {
+		t.Fatalf("seed AddInbound: %v", err)
+	} else {
+		seeded = created
+	}
+
+	t.Run("canceled_push_does_not_commit_after_caller_disconnect", func(t *testing.T) {
+		if err := db.Create(&xray.ClientTraffic{InboundId: seeded.Id, Email: "park@writer.test", Enable: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+		parkStarted, releasePark := make(chan struct{}), make(chan struct{})
+		var parkOnce sync.Once
+		const parkHook = "test:park_inbound_push_writer"
+		if err := db.Callback().Update().Before("gorm:update").Register(parkHook, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "client_traffics" {
+				parkOnce.Do(func() {
+					close(parkStarted)
+					<-releasePark
+				})
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Callback().Update().Remove(parkHook) }()
+
+		parkDone := make(chan error, 1)
+		go func() {
+			parkDone <- (&service.InboundService{}).BumpClientsLastOnline([]string{"park@writer.test"})
+		}()
+		<-parkStarted
+
+		updBase, cancelUpd := context.WithCancel(t.Context())
+		defer cancelUpd()
+		updCtx := &writerQueuedContext{Context: updBase, queued: make(chan struct{})}
+		updForm := url.Values{
+			"protocol": {"vless"}, "port": {"46301"}, "tag": {"peer-vless-1"},
+			"remark": {"canceled-update"}, "enable": {"true"},
+			"settings":       {`{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000102","email":"c2@node.test","enable":true}],"decryption":"none"}`},
+			"streamSettings": {`{"network":"tcp"}`},
+		}
+		updDone := make(chan struct{})
+		go func() {
+			defer close(updDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(seeded.Id), strings.NewReader(updForm.Encode())).WithContext(updCtx)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		select {
+		case <-updCtx.queued:
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		addBase, cancelAdd := context.WithCancel(t.Context())
+		defer cancelAdd()
+		addCtx := &writerQueuedContext{Context: addBase, queued: make(chan struct{})}
+		addForm := url.Values{
+			"protocol": {"vless"}, "port": {"46302"}, "tag": {"canceled-add-tag"},
+			"remark": {"canceled-add"}, "enable": {"true"},
+			"settings": {seedSettings}, "streamSettings": {`{"network":"tcp"}`},
+		}
+		addDone := make(chan struct{})
+		go func() {
+			defer close(addDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/add", strings.NewReader(addForm.Encode())).WithContext(addCtx)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		select {
+		case <-addCtx.queued:
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		cancelUpd()
+		cancelAdd()
+		close(releasePark)
+		<-updDone
+		<-addDone
+		if err := <-parkDone; err != nil {
+			t.Fatalf("parked write: %v", err)
+		}
+		service.StopTrafficWriter()
+		service.StartTrafficWriter()
+
+		var after model.Inbound
+		if err := db.First(&after, seeded.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if after.Remark != "initial-remark" {
+			t.Fatalf("canceled update committed remark = %q, want initial-remark", after.Remark)
+		}
+		var addedCount int64
+		if err := db.Model(&model.Inbound{}).Where("tag = ?", "canceled-add-tag").Count(&addedCount).Error; err != nil {
+			t.Fatal(err)
+		}
+		if addedCount != 0 {
+			t.Fatalf("canceled add committed %d inbound rows, want 0", addedCount)
+		}
+	})
+
+	t.Run("replayed_node_push_skips_redundant_writes_until_db_state_drifts", func(t *testing.T) {
+		var writes atomic.Int32
+		const countHook = "test:count_inbound_push_writes"
+		countFn := func(tx *gorm.DB) {
+			if tx.Statement == nil {
+				return
+			}
+			switch tx.Statement.Table {
+			case "inbounds", "clients", "client_inbounds", "client_traffics":
+				writes.Add(1)
+			}
+		}
+		for _, reg := range []func(string, func(*gorm.DB)) error{
+			db.Callback().Create().Before("gorm:create").Register,
+			db.Callback().Update().Before("gorm:update").Register,
+			db.Callback().Delete().Before("gorm:delete").Register,
+		} {
+			if err := reg(countHook, countFn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() {
+			_ = db.Callback().Create().Remove(countHook)
+			_ = db.Callback().Update().Remove(countHook)
+			_ = db.Callback().Delete().Remove(countHook)
+		}()
+
+		pushForm := url.Values{
+			"protocol": {"vless"}, "port": {"46301"}, "tag": {"peer-vless-1"},
+			"remark": {"committed-push"}, "enable": {"true"},
+			"settings":       {`{"clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000101","email":"c1@node.test","enable":true},{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000103","email":"c3@node.test","enable":true}],"decryption":"none"}`},
+			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":false}`},
+		}
+		sendPush := func() {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(seeded.Id), strings.NewReader(pushForm.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			out := httptest.NewRecorder()
+			engine.ServeHTTP(out, req)
+			var resp struct {
+				Success bool
+				Msg     string
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &resp); err != nil || out.Code != http.StatusOK || !resp.Success {
+				t.Fatalf("push HTTP %d: %s (%v)", out.Code, out.Body.String(), err)
+			}
+		}
+
+		writes.Store(0)
+		sendPush()
+		if firstWrites := writes.Load(); firstWrites == 0 {
+			t.Fatal("initial push performed 0 writes")
+		}
+		var revAfterFirst string
+		if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", seeded.Id).Scan(&revAfterFirst).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		writes.Store(0)
+		sendPush()
+		if replayWrites := writes.Load(); replayWrites != 0 {
+			t.Fatalf("identical replayed node push executed %d DB writes, want 0", replayWrites)
+		}
+		var revAfterReplay string
+		if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", seeded.Id).Scan(&revAfterReplay).Error; err != nil {
+			t.Fatal(err)
+		}
+		if revAfterReplay != revAfterFirst {
+			t.Fatalf("identical replay mutated snapshot_revision from %q to %q", revAfterFirst, revAfterReplay)
+		}
+
+		if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "c3@node.test").Update("enable", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		writes.Store(0)
+		sendPush()
+		if driftWrites := writes.Load(); driftWrites == 0 {
+			t.Fatal("replay after local client_traffics drift skipped reconciliation writes")
+		}
+		var ct xray.ClientTraffic
+		if err := db.Where("email = ?", "c3@node.test").First(&ct).Error; err != nil || !ct.Enable {
+			t.Fatalf("reconcile after drift left c3@node.test enable=%v (err=%v), want true", ct.Enable, err)
+		}
+	})
 }

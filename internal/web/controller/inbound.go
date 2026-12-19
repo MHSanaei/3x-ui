@@ -357,7 +357,7 @@ func (a *InboundController) addInbound(c *gin.Context) {
 		inbound.NodeID = nil
 	}
 
-	inbound, needRestart, err := svc.AddInbound(inbound)
+	inbound, needRestart, err := svc.AddInboundContext(c.Request.Context(), inbound)
 	if err != nil {
 		writeInboundConfigFailure(c, svc.FromNodeSync, err)
 		return
@@ -455,7 +455,7 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
 	}
-	inbound, needRestart, err := svc.UpdateInbound(inbound)
+	inbound, needRestart, err := svc.UpdateInboundContext(c.Request.Context(), inbound)
 	if err != nil {
 		writeInboundConfigFailure(c, svc.FromNodeSync, err)
 		return
