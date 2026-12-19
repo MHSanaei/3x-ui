@@ -240,12 +240,12 @@ func hostRemarkService(template string) (*SubService, *model.Inbound, model.Clie
 	return s, inbound, client
 }
 
-// With no template configured, genHostRemark falls back to the inbound remark,
-// host and email joined by "-".
-func TestGenHostRemark_NoTemplate_Fallback(t *testing.T) {
+// With no global template the host remark is the whole config name; an empty
+// remark keeps the inbound-email fallback.
+func TestGenHostRemark_NoTemplate_HostRemarkIsTheName(t *testing.T) {
 	s, inbound, client := hostRemarkService("")
-	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "DE-Relay-john@example.com" {
-		t.Fatalf("genHostRemark = %q, want %q", got, "DE-Relay-john@example.com")
+	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "Relay" {
+		t.Fatalf("genHostRemark = %q, want the host remark alone", got)
 	}
 	if got := s.genHostRemark(inbound, client, "", ""); got != "DE-john@example.com" {
 		t.Fatalf("genHostRemark (no host remark) = %q, want %q", got, "DE-john@example.com")
@@ -269,6 +269,48 @@ func TestGenHostRemark_GlobalTemplate(t *testing.T) {
 	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
 	if got := s3.genHostRemark(inbound3, client3, "CDN", ""); got != "CDN" {
 		t.Fatalf("{{HOST}} token = %q, want CDN", got)
+	}
+}
+
+// Variables typed into a host's own remark must expand per client. Before this
+// fix they stayed literal: {{HOST}} inserted the raw label and the no-template
+// path joined it verbatim into the config name.
+func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
+	// Template path: {{HOST}} carries the host remark with its variables expanded.
+	s, inbound, client := hostRemarkService("{{HOST}}")
+	if got := s.genHostRemark(inbound, client, "{{EMAIL}} - {{DAYS_LEFT}}d", ""); got != "john@example.com - 10d" {
+		t.Fatalf("host remark variables (template) = %q, want %q", got, "john@example.com - 10d")
+	}
+
+	// Single-brace UI tokens work in the host remark as they do in the template.
+	s1, inbound1, client1 := hostRemarkService("{{HOST}}")
+	if got := s1.genHostRemark(inbound1, client1, "{EMAIL}/{DATA_LEFT}", ""); got != "john@example.com/80.00GB" {
+		t.Fatalf("host remark single-brace = %q, want %q", got, "john@example.com/80.00GB")
+	}
+
+	// Fallback path: with no global template the expanded host remark is the name.
+	s2, inbound2, client2 := hostRemarkService("")
+	if got := s2.genHostRemark(inbound2, client2, "{{EMAIL}}-{{DAYS_LEFT}}d", ""); got != "john@example.com-10d" {
+		t.Fatalf("host remark variables (fallback) = %q, want %q", got, "john@example.com-10d")
+	}
+
+	// {{HOST}} inside the host remark is a self-reference, not recursion.
+	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
+	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "DE" {
+		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "DE")
+	}
+}
+
+// Without a global template the host remark still follows the per-link policy:
+// usage renders on the first body link and is stripped from later ones.
+func TestHostRemarkFollowsLinkPolicyWithoutGlobalTemplate(t *testing.T) {
+	s, inbound, client := hostRemarkService("")
+	const tmpl = "{{INBOUND}}|⏳{{DAYS_LEFT}}d"
+	if got := s.genHostRemark(inbound, client, tmpl, ""); got != "DE|⏳10d" {
+		t.Fatalf("first body link = %q, want %q", got, "DE|⏳10d")
+	}
+	if got := s.genHostRemark(inbound, client, tmpl, ""); got != "DE" {
+		t.Fatalf("repeat body link = %q, want %q", got, "DE")
 	}
 }
 
