@@ -89,12 +89,25 @@ function rocketLoaderOptOutPlugin() {
   };
 }
 
-function bypassMigratedRoute(req) {
+// The panel answers an anonymous page request with the login page at the same URL; ask it
+// whose session this is, or the 401 reload would loop. Undefined while the panel is down.
+async function isLoggedIn(req, basePath) {
+  try {
+    const res = await fetch(`${BACKEND_TARGET}${basePath}panel/csrf-token`, {
+      headers: { cookie: req.headers.cookie ?? '', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    return res.status !== 401;
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+async function bypassMigratedRoute(req) {
   if (req.method !== 'GET') return undefined;
   const url = req.url.split('?')[0];
   const basePath = refreshBasePath();
 
-  if (url === basePath) return '/login.html';
+  if (url === basePath) return (await isLoggedIn(req, basePath)) ? undefined : '/login.html';
 
   if (url.startsWith(basePath)) {
     const stripped = url.slice(basePath.length);
@@ -106,7 +119,7 @@ function bypassMigratedRoute(req) {
       }
     }
     if (stripped === 'panel' || stripped === 'panel/' || stripped.startsWith('panel/')) {
-      return '/index.html';
+      return (await isLoggedIn(req, basePath)) === false ? '/login.html' : '/index.html';
     }
   }
   return undefined;

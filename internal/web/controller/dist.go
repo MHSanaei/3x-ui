@@ -93,7 +93,7 @@ func pwaHeadInjection(basePath, pageName string) []byte {
 	return []byte(`<link rel="manifest" href="` + htmlpkg.EscapeString(basePath+"manifest.webmanifest") + `"><script data-cfasync="false" defer src="` + htmlpkg.EscapeString(basePath+"pwa-register.js") + `"></script>`)
 }
 
-func serveDistPage(c *gin.Context, name string) {
+func serveDistPage(c *gin.Context, status int, name string) {
 	body, err := fs.ReadFile(distFS, "dist/"+name)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "missing embedded page: %s", name)
@@ -150,5 +150,5 @@ func serveDistPage(c *gin.Context, name string) {
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
 	c.Header("Last-Modified", distPageBuildTime.UTC().Format(http.TimeFormat))
-	c.Data(http.StatusOK, "text/html; charset=utf-8", out)
+	c.Data(status, "text/html; charset=utf-8", out)
 }
