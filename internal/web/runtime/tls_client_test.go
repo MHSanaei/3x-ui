@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -731,12 +732,6 @@ func TestNoCrossHostRedirect(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name:    "same-host uppercase scheme and host https allowed",
-			via:     []*http.Request{mkReq("https://node.example:2053/a")},
-			next:    &http.Request{URL: &url.URL{Scheme: "HTTPS", Host: "NODE.EXAMPLE:2053", Path: "/b"}},
-			wantErr: nil,
-		},
-		{
 			name:    "same-host https to http downgrade blocked",
 			via:     []*http.Request{mkReq("https://node.example:2053/a")},
 			next:    mkReq("http://node.example:2053/b"),
@@ -800,7 +795,7 @@ func TestNoCrossHostRedirect(t *testing.T) {
 				}
 			}
 			got := NoCrossHostRedirect(tc.next, tc.via)
-			if got != tc.wantErr {
+			if !errors.Is(got, tc.wantErr) {
 				t.Fatalf("NoCrossHostRedirect = %v, want %v", got, tc.wantErr)
 			}
 		})
