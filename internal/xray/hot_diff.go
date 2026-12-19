@@ -379,6 +379,10 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 	if newIb.Protocol == "shadowsocks" {
 		cipher = shadowsocksSettingsMethod(newRest)
 	}
+	var vlessTestseed []uint32
+	if newIb.Protocol == "vless" {
+		vlessTestseed = vlessSettingsTestseed(newRest)
+	}
 	for email, oldC := range oldClients {
 		newC, exists := newClients[email]
 		if exists && bytes.Equal(oldC.norm, newC.norm) {
@@ -386,12 +390,12 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		}
 		diff.RemovedUsers = append(diff.RemovedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email})
 		if exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithCipher(newC.user, cipher)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
 		}
 	}
 	for email, newC := range newClients {
 		if _, exists := oldClients[email]; !exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithCipher(newC.user, cipher)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
 		}
 	}
 	return true
@@ -409,13 +413,32 @@ func shadowsocksSettingsMethod(rest []byte) string {
 	return settings.Method
 }
 
-func userWithCipher(user map[string]any, cipher string) map[string]any {
-	if cipher == "" {
+// vlessSettingsTestseed reads the inbound-level testseed that Xray-core's config
+// loader applies to clients whose own testseed has fewer than four values.
+func vlessSettingsTestseed(rest []byte) []uint32 {
+	var settings struct {
+		Testseed []uint32 `json:"testseed"`
+	}
+	if json.Unmarshal(rest, &settings) != nil {
+		return nil
+	}
+	return parseVLESSTestseed(settings.Testseed)
+}
+
+func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32) map[string]any {
+	needsCipher := cipher != ""
+	needsTestseed := len(vlessTestseed) >= 4 && len(parseVLESSTestseed(user["testseed"])) < 4
+	if !needsCipher && !needsTestseed {
 		return user
 	}
-	withCipher := maps.Clone(user)
-	withCipher["cipher"] = cipher
-	return withCipher
+	cloned := maps.Clone(user)
+	if needsCipher {
+		cloned["cipher"] = cipher
+	}
+	if needsTestseed {
+		cloned["testseed"] = vlessTestseed
+	}
+	return cloned
 }
 
 type clientEntry struct {
