@@ -62,9 +62,14 @@ red= green= yellow= plain=
 ufw_rules_folder=$TEST_DIR/ufw
 LOGE() { printf 'ERR %s\n' "$*"; }
 LOGI() { printf 'INF %s\n' "$*"; }
+unset LC_ALL
 ufw() {
     printf '%s\n' "$*" >> "$TEST_DIR/ufw-calls"
-    if [[ $1 == status ]]; then cat "$TEST_DIR/ufw-status"; fi
+    # Like ufw on a non-English VPS: the status line is only English in the C locale.
+    if [[ $1 == status && ${LC_ALL-} == C ]]; then cat "$TEST_DIR/ufw-status"; fi
+    if [[ $1 == status && ${LC_ALL-} != C ]]; then sed 's/^Status:/Состояние:/' "$TEST_DIR/ufw-status"; fi
+    if [[ $1 == reload && -f $TEST_DIR/reload-fails ]]; then return 1; fi
+    return 0
 }
 `
 	for _, name := range []string{"confirm", "ufw_ping_rule", "ufw_ping_target", "toggle_ping"} {
@@ -82,6 +87,7 @@ ufw() {
 		before, before6        string
 		want, want6, message   string
 		noRules, reload, fails bool
+		reloadFails            bool
 	}{
 		{
 			name: "block answered ping", input: "y\n", status: active,
@@ -127,6 +133,13 @@ ufw() {
 			message: "ERR Could not update the echo-request rule in", reload: true, fails: true,
 		},
 		{
+			name: "failed reload is reported", input: "y\n", status: active, reloadFails: true,
+			before: stockBeforeRules, before6: stockBefore6Rules,
+			want:    withPingTarget(stockBeforeRules, pingRule4, "DROP"),
+			want6:   withPingTarget(stockBefore6Rules, pingRule6, "DROP"),
+			message: "ERR ufw reload failed", reload: true, fails: true,
+		},
+		{
 			name: "ufw not installed", input: "y\n", status: inactive, noRules: true,
 			message: "ERR ufw is not installed", fails: true,
 		},
@@ -139,6 +152,9 @@ ufw() {
 				t.Fatal(err)
 			}
 			files := map[string]string{filepath.Join(dir, "ufw-status"): tt.status, filepath.Join(dir, "ufw-calls"): ""}
+			if tt.reloadFails {
+				files[filepath.Join(dir, "reload-fails")] = ""
+			}
 			if !tt.noRules {
 				files[filepath.Join(rulesDir, "before.rules")] = tt.before
 				files[filepath.Join(rulesDir, "before6.rules")] = tt.before6
@@ -159,6 +175,9 @@ ufw() {
 			}
 			if !strings.Contains(string(output), tt.message) {
 				t.Errorf("output is missing %q:\n%s", tt.message, output)
+			}
+			if tt.fails && strings.Contains(string(output), "Ping is now") {
+				t.Errorf("a failed change still reports success:\n%s", output)
 			}
 			if !tt.noRules {
 				for name, want := range map[string]string{"before.rules": tt.want, "before6.rules": tt.want6} {

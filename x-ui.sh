@@ -2033,8 +2033,12 @@ toggle_ping() {
         fi
     done
 
-    if grep -q "Status: active" <<<"$(ufw status)"; then
-        ufw reload
+    # ufw translates its status line, so read it in the C locale.
+    if grep -q "Status: active" <<<"$(LC_ALL=C ufw status)"; then
+        if ! ufw reload; then
+            LOGE "ufw reload failed. The rules files are updated, but the running firewall still uses the old rule."
+            return 1
+        fi
     else
         echo "The firewall is not active, so the change applies once it is enabled."
     fi
