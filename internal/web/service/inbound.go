@@ -2400,7 +2400,6 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 
 func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
-	rawInbound := *inbound
 	var pushSum [32]byte
 	if s.FromNodeSync {
 		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
@@ -2843,7 +2842,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			return inbound, false, ctx.Err()
 		}
 		if matchedReceipt.failed.Load() {
-			return s.UpdateInboundContext(ctx, &rawInbound)
+			return inbound, false, wirecodec.InboundApplyFailed
 		}
 		return oldInbound, false, nil
 	}

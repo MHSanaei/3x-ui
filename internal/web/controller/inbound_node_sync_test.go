@@ -248,6 +248,7 @@ func (c *writerQueuedContext) Done() <-chan struct{} {
 type pauseLocalRuntime struct {
 	runtime.Runtime
 	applies atomic.Int32
+	dels    atomic.Int32
 	mu      sync.Mutex
 	onAdd   func(*model.Inbound) error
 }
@@ -269,6 +270,11 @@ func (p *pauseLocalRuntime) AddInbound(ctx context.Context, ib *model.Inbound) e
 		}
 	}
 	return p.Runtime.AddInbound(ctx, ib)
+}
+
+func (p *pauseLocalRuntime) DelInbound(ctx context.Context, ib *model.Inbound) error {
+	p.dels.Add(1)
+	return p.Runtime.DelInbound(ctx, ib)
 }
 
 func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing.T) {
@@ -731,29 +737,85 @@ func TestNodeSyncInboundPushHonorsCancellationAndSkipsCommittedReplay(t *testing
 		}()
 		<-staleEntered
 
+		lockedBeforeStaleRetry := lockedReads.Load()
+		staleRetryOut := httptest.NewRecorder()
+		staleRetryDone := make(chan struct{})
+		go func() {
+			defer close(staleRetryDone)
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(staleForm.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			engine.ServeHTTP(staleRetryOut, req)
+		}()
+		for lockedReads.Load() <= lockedBeforeStaleRetry {
+			time.Sleep(time.Millisecond)
+		}
+
 		newerForm := url.Values{
 			"protocol": {"vless"}, "port": {"47301"}, "tag": {"peer-slow-1"},
-			"remark": {"newer-current-remark"}, "enable": {"true"},
+			"remark": {"newer-current-remark"}, "enable": {"false"},
 			"settings":       {slowForm.Get("settings")},
 			"streamSettings": {`{"network":"tcp"}`}, "sniffing": {`{"enabled":true,"destOverride":["tls"]}`},
 		}
 		newerReq := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(newerForm.Encode()))
 		newerReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		newerReq.Header.Set("Authorization", "Bearer "+token)
-		engine.ServeHTTP(httptest.NewRecorder(), newerReq)
+		newerOut := httptest.NewRecorder()
+		engine.ServeHTTP(newerOut, newerReq)
+		if newerOut.Code != http.StatusOK || !strings.Contains(newerOut.Body.String(), `"success":true`) {
+			t.Fatalf("newer disabling push HTTP %d: %s", newerOut.Code, newerOut.Body.String())
+		}
+		select {
+		case <-staleRetryDone:
+			t.Fatal("waiting retry exited before stale runtime callback finished")
+		default:
+		}
+		storedNewer, err := (&service.InboundService{}).GetInbound(slowSeed.Id)
+		if err != nil {
+			t.Fatalf("GetInbound after newer disabling push: %v", err)
+		}
+		if storedNewer.Enable || storedNewer.Remark != "newer-current-remark" {
+			t.Fatalf("stored inbound after newer push = (enable=%v, remark=%q), want (false, newer-current-remark)", storedNewer.Enable, storedNewer.Remark)
+		}
 
+		writesBeforeRelease := writes.Load()
+		appliesBeforeRelease := rtProbe.applies.Load()
+		delsBeforeRelease := rtProbe.dels.Load()
 		close(releaseStale)
 		<-staleDone
+		<-staleRetryDone
 		rtProbe.setOnAdd(nil)
+
+		afterStale, err := (&service.InboundService{}).GetInbound(slowSeed.Id)
+		if err != nil {
+			t.Fatalf("GetInbound after stale callback release: %v", err)
+		}
+		if afterStale.Enable || afterStale.Remark != "newer-current-remark" {
+			t.Fatalf("waiting retry overwrote newer inbound state: got (enable=%v, remark=%q), want (false, newer-current-remark)", afterStale.Enable, afterStale.Remark)
+		}
+		if gotWrites := writes.Load() - writesBeforeRelease; gotWrites != 0 {
+			t.Fatalf("waiting retry performed %d additional DB writes after newer update, want 0", gotWrites)
+		}
+		if gotApplies, gotDels := rtProbe.applies.Load()-appliesBeforeRelease, rtProbe.dels.Load()-delsBeforeRelease; gotApplies != 0 || gotDels != 0 {
+			t.Fatalf("waiting retry performed runtime work after newer update: appliesDelta=%d delsDelta=%d", gotApplies, gotDels)
+		}
+		if staleRetryOut.Code != http.StatusOK || !strings.Contains(staleRetryOut.Body.String(), `"success":false`) || !strings.Contains(staleRetryOut.Body.String(), string(wirecodec.InboundApplyFailed)) {
+			t.Fatalf("waiting retry response = HTTP %d %s, want retryable %s failure", staleRetryOut.Code, staleRetryOut.Body.String(), wirecodec.InboundApplyFailed)
+		}
 
 		writes.Store(0)
 		appliesBeforeNewerReplay := rtProbe.applies.Load()
+		delsBeforeNewerReplay := rtProbe.dels.Load()
 		newerReplay := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/"+strconv.Itoa(slowSeed.Id), strings.NewReader(newerForm.Encode()))
 		newerReplay.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		newerReplay.Header.Set("Authorization", "Bearer "+token)
-		engine.ServeHTTP(httptest.NewRecorder(), newerReplay)
-		if got := writes.Load(); got != 0 || rtProbe.applies.Load() != appliesBeforeNewerReplay {
-			t.Fatalf("stale failed apply evicted newer receipt: writes=%d appliesDelta=%d", got, rtProbe.applies.Load()-appliesBeforeNewerReplay)
+		newerReplayOut := httptest.NewRecorder()
+		engine.ServeHTTP(newerReplayOut, newerReplay)
+		if newerReplayOut.Code != http.StatusOK || !strings.Contains(newerReplayOut.Body.String(), `"success":true`) {
+			t.Fatalf("newer replay HTTP %d: %s", newerReplayOut.Code, newerReplayOut.Body.String())
+		}
+		if got := writes.Load(); got != 0 || rtProbe.applies.Load() != appliesBeforeNewerReplay || rtProbe.dels.Load() != delsBeforeNewerReplay {
+			t.Fatalf("stale failed apply evicted newer receipt: writes=%d appliesDelta=%d delsDelta=%d", got, rtProbe.applies.Load()-appliesBeforeNewerReplay, rtProbe.dels.Load()-delsBeforeNewerReplay)
 		}
 	})
 
