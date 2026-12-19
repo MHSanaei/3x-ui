@@ -208,6 +208,7 @@ var defaultValueMap = map[string]string{
 	"subJsonPath":                 "/json/",
 	"subJsonURI":                  "",
 	"subClashEnable":              "false",
+	"subPageEnable":               "true",
 	"subClashPath":                "/clash/",
 	"subClashURI":                 "",
 	"subClashEnableRouting":       "false",
@@ -1444,6 +1445,10 @@ func (s *SettingService) GetSubJsonURI() (string, error) {
 
 func (s *SettingService) GetSubClashEnable() (bool, error) {
 	return s.getBool("subClashEnable")
+}
+
+func (s *SettingService) GetSubPageEnable() (bool, error) {
+	return s.getBool("subPageEnable")
 }
 
 func (s *SettingService) GetSubClashPath() (string, error) {

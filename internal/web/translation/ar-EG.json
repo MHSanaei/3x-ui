@@ -1536,6 +1536,8 @@
       "subSettings": "الاشتراك",
       "subEnable": "تفعيل خدمة الاشتراك",
       "subEnableDesc": "يفعل خدمة الاشتراك.",
+      "subPageEnable": "تفعيل صفحة الاشتراك",
+      "subPageEnableDesc": "عند إيقافه تعيد صفحة الاشتراك HTML (والواجهة ‎?format=info‎) الخطأ 404، وتبقى استجابات الاشتراك العادية (Base64 وJSON وClash) كما هي. لا يُعلَن رابط صفحة الملف الشخصي المدمج.",
       "subJsonEnable": "تمكين/تعطيل نقطة نهاية اشتراك JSON بشكل مستقل.",
       "subJsonEnableTitle": "اشتراك JSON",
       "subClashEnableTitle": "اشتراك Clash / Mihomo",

@@ -1540,6 +1540,8 @@
       "subSettings": "سابسکریپشن",
       "subEnable": "فعال‌سازی سرویس سابسکریپشن",
       "subEnableDesc": "سرویس سابسکریپشن‌ را فعال‌می‌کند",
+      "subPageEnable": "فعال‌سازی صفحه اشتراک",
+      "subPageEnableDesc": "در حالت خاموش، صفحه HTML اشتراک (و داده‌های ?format=info آن) خطای 404 برمی‌گرداند و پاسخ‌های عادی اشتراک (Base64، JSON، Clash) به کار خود ادامه می‌دهند. پیوند صفحه پروفایل داخلی دیگر اعلام نمی‌شود.",
       "subJsonEnable": "فعال/غیرفعال‌سازی مستقل نقطه دسترسی سابسکریپشن JSON.",
       "subJsonEnableTitle": "اشتراک JSON",
       "subClashEnableTitle": "اشتراک Clash / Mihomo",

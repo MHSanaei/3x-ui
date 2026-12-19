@@ -1536,6 +1536,8 @@
       "subSettings": "Langganan",
       "subEnable": "Aktifkan Layanan Langganan",
       "subEnableDesc": "Mengaktifkan layanan langganan.",
+      "subPageEnable": "Aktifkan halaman langganan",
+      "subPageEnableDesc": "Saat nonaktif, halaman langganan HTML (dan data ?format=info-nya) mengembalikan 404, sementara respons langganan biasa (Base64, JSON, Clash) tetap berfungsi. Tautan halaman profil bawaan tidak lagi diumumkan.",
       "subJsonEnable": "Aktifkan/Nonaktifkan endpoint langganan JSON secara mandiri.",
       "subJsonEnableTitle": "Langganan JSON",
       "subClashEnableTitle": "Langganan Clash / Mihomo",

@@ -83,6 +83,7 @@ type SUBController struct {
 	jsonAlwaysArray    bool
 	jsonEnabled        bool
 	clashEnabled       bool
+	pageDisabled       bool
 	subEncrypt         bool
 	updateInterval     string
 
@@ -113,6 +114,7 @@ type subControllerConfig struct {
 	subJsonAlwaysArray     bool
 	subJsonEnabled         bool
 	subClashEnabled        bool
+	subPageEnabled         bool
 
 	subEncrypt     bool
 	remarkTemplate string
@@ -195,6 +197,11 @@ func WithSUBJsonEnabled(value bool) SUBControllerOption {
 
 func WithSUBClashEnabled(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subClashEnabled = value }
+}
+
+// WithSUBPageEnabled turns the HTML subscription page on or off; it is on by default.
+func WithSUBPageEnabled(value bool) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subPageEnabled = value }
 }
 
 func WithSUBEncryption(value bool) SUBControllerOption {
@@ -302,6 +309,7 @@ func defaultSUBControllerConfig() subControllerConfig {
 		remarkTemplate: service.DefaultRemarkTemplate,
 		updateInterval: "12",
 		subProfileMode: service.SubProfileModeNone,
+		subPageEnabled: true,
 	}
 }
 
@@ -348,6 +356,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		jsonAlwaysArray:    config.subJsonAlwaysArray,
 		jsonEnabled:        config.subJsonEnabled,
 		clashEnabled:       config.subClashEnabled,
+		pageDisabled:       !config.subPageEnabled,
 		subEncrypt:         config.subEncrypt,
 		updateInterval:     config.updateInterval,
 
@@ -432,6 +441,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
+	}
 	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
@@ -444,6 +457,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
+	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
 	}
 	page, ok := a.buildSubPageData(c, false)
 	if !ok {

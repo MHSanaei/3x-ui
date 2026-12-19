@@ -1536,6 +1536,8 @@
       "subSettings": "Suscripción",
       "subEnable": "Habilitar Servicio",
       "subEnableDesc": "Función de suscripción con configuración separada.",
+      "subPageEnable": "Activar la página de suscripción",
+      "subPageEnableDesc": "Si está desactivado, la página HTML de suscripción (y sus datos ?format=info) devuelve 404, mientras las respuestas normales de suscripción (Base64, JSON, Clash) siguen funcionando. Ya no se anuncia el enlace a la página de perfil integrada.",
       "subJsonEnable": "Habilitar/Deshabilitar el endpoint de suscripción JSON de forma independiente.",
       "subJsonEnableTitle": "Suscripción JSON",
       "subClashEnableTitle": "Suscripción Clash / Mihomo",

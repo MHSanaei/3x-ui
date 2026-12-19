@@ -162,6 +162,7 @@ type AllSetting struct {
 	SubJsonPath           string `json:"subJsonPath" form:"subJsonPath"`
 	SubJsonURI            string `json:"subJsonURI" form:"subJsonURI"`
 	SubClashEnable        bool   `json:"subClashEnable" form:"subClashEnable"`
+	SubPageEnable         bool   `json:"subPageEnable" form:"subPageEnable"`
 	SubClashPath          string `json:"subClashPath" form:"subClashPath"`
 	SubClashURI           string `json:"subClashURI" form:"subClashURI"`
 	SubClashEnableRouting bool   `json:"subClashEnableRouting" form:"subClashEnableRouting"`

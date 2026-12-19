@@ -1670,6 +1670,8 @@
       "subSettings": "Subscription",
       "subEnable": "Subscription Service",
       "subEnableDesc": "Enable/Disable the subscription service.",
+      "subPageEnable": "Enable subscription page",
+      "subPageEnableDesc": "When off, the HTML subscription page (and its ?format=info data) returns 404 while the normal subscription responses (Base64, JSON, Clash) keep working. The built-in profile page link is no longer announced.",
       "subJsonEnable": "Enable/Disable the JSON subscription endpoint independently.",
       "subJsonEnableTitle": "JSON subscription",
       "subClashEnableTitle": "Clash / Mihomo subscription",
