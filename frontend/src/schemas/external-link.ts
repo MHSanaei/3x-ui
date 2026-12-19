@@ -15,6 +15,8 @@ export const SHARE_LINK_SCHEMES = [
   'vpn',
 ] as const;
 
+const NATIVE_SHARE_LINK_SCHEMES = new Set<string>(SHARE_LINK_SCHEMES);
+
 const BLOCKED_CUSTOM_SHARE_LINK_SCHEMES = new Set([
   'http',
   'https',
@@ -49,7 +51,8 @@ export function isValidCustomShareLink(value: string): boolean {
   if (sep <= 0 || sep + 3 >= trimmed.length) return false;
   const scheme = trimmed.slice(0, sep);
   if (!RFC3986_SCHEME.test(scheme)) return false;
-  return !BLOCKED_CUSTOM_SHARE_LINK_SCHEMES.has(scheme.toLowerCase());
+  const lower = scheme.toLowerCase();
+  return !NATIVE_SHARE_LINK_SCHEMES.has(lower) && !BLOCKED_CUSTOM_SHARE_LINK_SCHEMES.has(lower);
 }
 
 export function isCustomShareLinkScheme(value: string): boolean {

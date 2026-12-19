@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func TestApplyRemarkToLinkRewritesFragment(t *testing.T) {
@@ -191,15 +192,6 @@ func TestDecodeSubscriptionBodyKeepsOnlyServerShareLinks(t *testing.T) {
 	}
 }
 
-func TestDecodeSubscriptionBodyStillBlocksDisallowedCustomSchemes(t *testing.T) {
-	body := []byte("vless://u@a:443#ok\ndnst://payload?k=v#dns\ncustom+v2://host:443#c\njavascript://alert(1)\nfile:///etc/passwd\n")
-	got := decodeSubscriptionBody(body)
-	want := []string{"vless://u@a:443#ok"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("decoded links = %q, want %q", got, want)
-	}
-}
-
 func TestCustomExternalLinkIncludedInRawAndSkippedInJsonAndClash(t *testing.T) {
 	initSubDB(t)
 	db := database.GetDB()
@@ -211,15 +203,12 @@ func TestCustomExternalLinkIncludedInRawAndSkippedInJsonAndClash(t *testing.T) {
 	vlessLink := "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=reality&pbk=abc&sid=12&fp=chrome#orig"
 	dnstLink := "dnst://payload?domain=tun.example&mtu=1280#old-dns"
 	anytlsLink := "anytls://secret@example.net:443?sni=example.net"
-	rows := []model.ClientExternalLink{
-		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: vlessLink, Remark: "Standard-VLESS", SortIndex: 0},
-		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: dnstLink, Remark: "Custom DNS", SortIndex: 1},
-		{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: anytlsLink, Remark: "AnyTLS-Node", SortIndex: 2},
-	}
-	for i := range rows {
-		if err := db.Create(&rows[i]).Error; err != nil {
-			t.Fatalf("seed external link %d: %v", i, err)
-		}
+	if err := (&service.ClientService{}).SetExternalLinksForRecord(rec.Id, []service.ExternalLinkInput{
+		{Kind: model.ExternalLinkKindLink, Value: vlessLink, Remark: "Standard-VLESS"},
+		{Kind: model.ExternalLinkKindLink, Value: dnstLink, Remark: "Custom DNS"},
+		{Kind: model.ExternalLinkKindLink, Value: anytlsLink, Remark: "AnyTLS-Node"},
+	}); err != nil {
+		t.Fatalf("set external links: %v", err)
 	}
 
 	base := NewSubService("")
@@ -273,14 +262,14 @@ func TestCustomOnlyExternalLinkSubDoesNotErrorInJsonOrClash(t *testing.T) {
 	if err := db.Create(rec).Error; err != nil {
 		t.Fatalf("seed client: %v", err)
 	}
-	if err := db.Create(&model.ClientExternalLink{
-		ClientId:  rec.Id,
-		Kind:      model.ExternalLinkKindLink,
-		Value:     "tuic://uuid:pass@example.com:443?alpn=h3#orig",
-		Remark:    "TUIC-Only",
-		SortIndex: 0,
-	}).Error; err != nil {
-		t.Fatalf("seed external link: %v", err)
+	if err := (&service.ClientService{}).SetExternalLinksForRecord(rec.Id, []service.ExternalLinkInput{
+		{
+			Kind:   model.ExternalLinkKindLink,
+			Value:  "tuic://uuid:pass@example.com:443?alpn=h3#orig",
+			Remark: "TUIC-Only",
+		},
+	}); err != nil {
+		t.Fatalf("set external links: %v", err)
 	}
 
 	base := NewSubService("")

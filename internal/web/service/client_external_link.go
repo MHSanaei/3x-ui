@@ -35,11 +35,8 @@ func (s *ClientService) GetExternalLinksForRecord(id int) ([]model.ClientExterna
 	return rows, nil
 }
 
-// normalizeExternalLinks validates and orders the incoming rows. A "link" must
-// parse as a natively supported share link or be a valid custom URI scheme
-// (included in raw/base64 subscriptions only); a "subscription" must be an
-// http(s) URL. Blank values are dropped; an invalid value is a hard error so
-// the operator gets immediate feedback instead of a silently missing config.
+// normalizeExternalLinks validates and orders incoming rows, dropping blanks.
+// Links must parse natively or use a safe custom URI; subscriptions must be http(s).
 func normalizeExternalLinks(inputs []ExternalLinkInput) ([]model.ClientExternalLink, error) {
 	out := make([]model.ClientExternalLink, 0, len(inputs))
 	for i, in := range inputs {
@@ -87,10 +84,8 @@ func isHTTPURL(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// validateExternalShareLink accepts any link parsed by link.ParseLink as well as
-// operator-supplied custom URI schemes (e.g. dnst://, tuic://, anytls://) that
-// pass basic URI safety checks. Malformed links using a natively parsed scheme
-// still fail with the parser's error.
+// validateExternalShareLink accepts native links and safe custom URI schemes.
+// Malformed native-scheme links still return the parser's error.
 func validateExternalShareLink(value string) error {
 	_, err := link.ParseLink(value)
 	if err == nil {
@@ -112,7 +107,7 @@ func isValidCustomShareLink(value string) bool {
 		}
 	}
 	scheme, rest, ok := strings.Cut(value, "://")
-	if !ok || rest == "" || !isValidURIScheme(scheme) {
+	if !ok || rest == "" || !isValidURIScheme(scheme) || link.IsNativeScheme(scheme) {
 		return false
 	}
 	switch strings.ToLower(scheme) {

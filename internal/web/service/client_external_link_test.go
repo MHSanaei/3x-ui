@@ -199,6 +199,9 @@ func TestNormalizeExternalLinksRejectsBrokenKnownSchemes(t *testing.T) {
 		{"broken ss legacy", "ss://not-valid-base64"},
 		{"broken hy2 escape", "hy2://pw@exa%zzmple.com:443"},
 		{"broken wg escape", "wg://key@exa%zzmple.com:51820"},
+		{"uppercase vless", "VLESS://id@example.com:443"},
+		{"mixed-case vmess", "VMess://not-base64"},
+		{"mixed-case trojan", "Trojan://pw@example.com:443"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -176,9 +176,18 @@ func nestsWithin(v any, depth int) bool {
 	return true
 }
 
-// ErrUnsupportedLinkScheme is returned by ParseLink when a link's URI scheme is
-// not one of the natively parsed outbound protocols.
+// ErrUnsupportedLinkScheme is returned when a link's scheme is not natively parsed.
 var ErrUnsupportedLinkScheme = errors.New("unsupported link scheme")
+
+// IsNativeScheme reports whether scheme (case-insensitively) is one ParseLink handles.
+func IsNativeScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "vmess", "vless", "trojan", "ss", "hysteria2", "hy2", "wireguard", "wg", "masque", "vpn":
+		return true
+	default:
+		return false
+	}
+}
 
 func parseLinkByScheme(link string, inflateBudget *int) (*ParseResult, error) {
 	switch {

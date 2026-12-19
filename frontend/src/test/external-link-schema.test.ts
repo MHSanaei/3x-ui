@@ -45,6 +45,8 @@ describe('ExternalShareLinkValueSchema', () => {
     'invalid-link',
     'http://example.com/sub',
     'https://example.com/sub',
+    'VLESS://id@example.com:443',
+    'VMess://eyJ2IjoiMiJ9',
     'javascript://alert(1)',
     'file:///etc/passwd',
     'data://text/plain;base64,SGVsbG8=',
@@ -68,6 +70,7 @@ describe('ExternalShareLinkValueSchema', () => {
     expect(isCustomShareLinkScheme('tuic://uuid:pass@example.com:443')).toBe(true);
     expect(isCustomShareLinkScheme('anytls://pass@example.com:443')).toBe(true);
     expect(isCustomShareLinkScheme('vless://id@example.com:443')).toBe(false);
+    expect(isCustomShareLinkScheme('VLESS://id@example.com:443')).toBe(false);
     expect(isCustomShareLinkScheme('https://example.com/sub')).toBe(false);
     expect(isCustomShareLinkScheme('javascript://alert(1)')).toBe(false);
     expect(isCustomShareLinkScheme('')).toBe(false);
