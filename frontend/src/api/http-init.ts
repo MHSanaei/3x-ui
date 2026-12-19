@@ -215,7 +215,8 @@ export async function httpRequest(
   if (res.status === 401) {
     if (!sessionExpired) {
       sessionExpired = true;
-      window.location.replace(window.X_UI_BASE_PATH || basePathPrefix || '/');
+      // The panel serves the login page at this URL, so the login returns here.
+      window.location.reload();
     }
     return new Promise<HttpResponse>(() => {});
   }
