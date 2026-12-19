@@ -138,16 +138,49 @@ func isNonListeningHandler(protocol string) bool {
 // isNonListeningStream reports transports like XDRIVE that poll external storage
 // rather than binding a local TCP, UDP, or Unix listening socket.
 func isNonListeningStream(streamSettings string) bool {
-	if streamSettings == "" {
+	if !containsFoldASCII(streamSettings, "xdrive") {
 		return false
 	}
 	var ss struct {
-		Network string `json:"network"`
+		Network string  `json:"network"`
+		Method  *string `json:"method"`
 	}
 	if json.Unmarshal([]byte(streamSettings), &ss) != nil {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(ss.Network), "xdrive")
+	// Mirror xray-core infra/conf/transport_internet.go: method overrides network.
+	network := ss.Network
+	if ss.Method != nil {
+		network = *ss.Method
+	}
+	return strings.EqualFold(strings.TrimSpace(network), "xdrive")
+}
+
+// containsFoldASCII checks whether s contains the lowercase ASCII needle without allocating.
+func containsFoldASCII(s, needle string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	if len(s) < len(needle) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(needle); i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeExpectedUnixListen mirrors xray-core system_listener.go unix path normalization.
