@@ -35,7 +35,7 @@ func isRenderSettingQuery(db *gorm.DB) bool {
 	}
 	for _, arg := range db.Statement.Vars {
 		switch arg {
-		case "subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
+		case "subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subShowUsageOnAllLinks", "subInfoNodeEnable",
 			"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation":
 			return true
 		}
@@ -97,7 +97,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	base := NewSubService("")
 	checkDefaults := func(req *SubService) {
 		t.Helper()
-		if req.hostsFirst || req.datepicker != "gregorian" || req.showIdentityOnAllLinks || req.subInfoNodeEnable ||
+		if req.hostsFirst || req.datepicker != "gregorian" || req.showIdentityOnAllLinks || req.showUsageOnAllLinks || req.subInfoNodeEnable ||
 			req.subExpiredTemplate != service.DefaultSubExpiredTemplate ||
 			req.subTrafficDepletedTemplate != service.DefaultSubTrafficDepletedTemplate ||
 			req.subCalendarExpireInclusive || req.calendarExpireLocation != nil {
@@ -114,6 +114,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 		model.Setting{Key: "datepicker", Value: ""},
 		model.Setting{Key: "datepicker", Value: "jalali"},
 		model.Setting{Key: "subShowIdentityOnAllLinks", Value: "TRUE"},
+		model.Setting{Key: "subShowUsageOnAllLinks", Value: "true"},
 		model.Setting{Key: "subInfoNodeEnable", Value: "invalid"},
 		model.Setting{Key: "subExpiredTemplate", Value: ""},
 		model.Setting{Key: "subTrafficDepletedTemplate", Value: "out-of-quota"},
@@ -123,7 +124,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	base.datepicker = "jalali"
 	base.subExpiredTemplate = "custom-expired"
 	first := base.ForRequest("sub.example.com")
-	if !first.hostsFirst || first.datepicker != "jalali" || !first.showIdentityOnAllLinks || first.subInfoNodeEnable ||
+	if !first.hostsFirst || first.datepicker != "jalali" || !first.showIdentityOnAllLinks || !first.showUsageOnAllLinks || first.subInfoNodeEnable ||
 		first.subExpiredTemplate != "custom-expired" || first.subTrafficDepletedTemplate != "out-of-quota" ||
 		!first.subCalendarExpireInclusive || first.calendarExpireLocation != time.Local {
 		t.Fatalf("legacy values were not preserved: date=%q expired=%q depleted=%q hosts=%v identity=%v info=%v inclusive=%v tz=%v",

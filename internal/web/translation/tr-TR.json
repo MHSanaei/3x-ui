@@ -1829,6 +1829,8 @@
       "remarkTemplateDesc": "Ayarlandığında, her abonelik bağlantısının açıklama modelinin yerini alır — değişken belirteçleriyle kendi formatınızı yazın (eklemek için düğmeyi kullanın). Yukarıdaki modeli kullanmak için boş bırakın.",
       "subShowIdentityOnAllLinks": "Kimliği her bağlantıda göster",
       "subShowIdentityOnAllLinksDesc": "Etkinleştirildiğinde {{EMAIL}} ve {{USERNAME}} abonelik gövdesindeki her bağlantı notunda kalır. Kullanım jetonları yine yalnızca ilk bağlantıda görünür.",
+      "subShowUsageOnAllLinks": "Kullanımı her bağlantıda göster",
+      "subShowUsageOnAllLinksDesc": "Etkinleştirildiğinde, {{TRAFFIC_LEFT}} ve {{DAYS_LEFT}} gibi kullanım jetonları yalnızca ilkinde değil, abonelik gövdesindeki her bağlantının açıklamasında kalır. Bilgi düğümü etkinken etkisi yoktur.",
       "validation": {
         "pathLeadingSlash": "Yol / ile başlamalıdır"
       },

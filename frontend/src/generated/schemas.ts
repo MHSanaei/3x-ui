@@ -557,6 +557,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subShowIdentityOnAllLinks": {
         "type": "boolean"
       },
+      "subShowUsageOnAllLinks": {
+        "type": "boolean"
+      },
       "subSupportUrl": {
         "type": "string"
       },
@@ -858,6 +861,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimitEnable",
       "subRoutingRules",
       "subShowIdentityOnAllLinks",
+      "subShowUsageOnAllLinks",
       "subSupportUrl",
       "subThemeDir",
       "subTitle",
@@ -1487,6 +1491,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subShowIdentityOnAllLinks": {
         "type": "boolean"
       },
+      "subShowUsageOnAllLinks": {
+        "type": "boolean"
+      },
       "subSupportUrl": {
         "type": "string"
       },
@@ -1798,6 +1805,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimitEnable",
       "subRoutingRules",
       "subShowIdentityOnAllLinks",
+      "subShowUsageOnAllLinks",
       "subSupportUrl",
       "subThemeDir",
       "subTitle",

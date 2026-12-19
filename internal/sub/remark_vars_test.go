@@ -781,6 +781,47 @@ func TestIdentityOnAllLinks(t *testing.T) {
 	}
 }
 
+func TestUsageOnAllLinks(t *testing.T) {
+	const template = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|{{STATUS_EMOJI}}"
+	inbound := &model.Inbound{
+		Remark: "DE",
+		ClientStats: []xray.ClientTraffic{{
+			Email:  "alice@x",
+			Enable: true,
+			Total:  100 * gb,
+			Up:     20 * gb,
+		}},
+	}
+	tests := []struct {
+		name       string
+		usage      bool
+		identity   bool
+		infoNode   bool
+		wantSecond string
+	}{
+		{name: "default keeps the first-link-only behaviour", wantSecond: "DE"},
+		{name: "usage on every link", usage: true, wantSecond: "DE|📊80.00GB|✅"},
+		{name: "usage and identity on every link", usage: true, identity: true, wantSecond: "DE-alice@x|📊80.00GB|✅"},
+		{name: "info node keeps usage off the links", usage: true, infoNode: true, wantSecond: "DE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &SubService{
+				remarkTemplate:         template,
+				subscriptionBody:       true,
+				showUsageOnAllLinks:    tt.usage,
+				showIdentityOnAllLinks: tt.identity,
+				subInfoNodeEnable:      tt.infoNode,
+			}
+			client := model.Client{Email: "alice@x"}
+			s.genTemplatedRemark(inbound, client, "", "ws")
+			if got := s.genTemplatedRemark(inbound, client, "", "ws"); got != tt.wantSecond {
+				t.Fatalf("second link = %q, want %q", got, tt.wantSecond)
+			}
+		})
+	}
+}
+
 func TestSharedSubIDRemark_FullInfoOncePerSubscription(t *testing.T) {
 	const tmpl = "{{INBOUND}}-{{EMAIL}}"
 	s := &SubService{
