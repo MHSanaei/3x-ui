@@ -245,6 +245,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
+}
+
 func jsonStringFieldToRaw(s string) json.RawMessage {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -937,6 +949,12 @@ type Node struct {
 	ConfigDirty   bool  `json:"configDirty" gorm:"default:false"`
 	ConfigDirtyAt int64 `json:"configDirtyAt"`
 
+	// SharedRouting is the operator's choice; RoutingHash is what the node last
+	// confirmed it holds, and RoutingError why the last delivery was refused.
+	SharedRouting bool   `json:"sharedRouting" gorm:"column:shared_routing;default:false"`
+	RoutingHash   string `json:"routingHash" gorm:"column:routing_hash"`
+	RoutingError  string `json:"routingError" gorm:"column:routing_error"`
+
 	// InboundsAdoptedAt is the clean sync that imported the node's inbounds; a
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
@@ -1087,6 +1105,10 @@ type ClientRecord struct {
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// Receiver-side upstream ownership provenance for conditional replica retirement.
+	// Empty on all historical pre-upgrade rows and never backfilled by assumption.
+	ReplicaOwnerGuid  string `json:"-" gorm:"column:replica_owner_guid;not null;default:'';index:idx_clients_replica_owner"`
+	ReplicaProvenance string `json:"-" gorm:"column:replica_provenance;not null;default:''"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }
@@ -1193,7 +1215,7 @@ type ClientInbound struct {
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
-	// Incarnation changes only when the membership is inserted.
+	// Incarnation identifies a local membership across ordinary edits.
 	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
 
@@ -1201,11 +1223,11 @@ func (ClientInbound) TableName() string { return "client_inbounds" }
 
 type ClientHwid struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	SubID       string `json:"subId" gorm:"column:sub_id;not null;index;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
+	SubID       string `json:"subId" gorm:"column:sub_id;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
 	HwidHash    string `json:"-" gorm:"column:hwid_hash;size:64;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:2"`
 	Blocked     bool   `json:"blocked" gorm:"not null;default:false"`
 	FirstSeen   int64  `json:"firstSeen" gorm:"column:first_seen;not null"`
-	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null;index"`
+	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null"`
 	UserAgent   string `json:"userAgent" gorm:"column:user_agent"`
 	DeviceOS    string `json:"deviceOs" gorm:"column:device_os"`
 	OsVersion   string `json:"osVersion" gorm:"column:os_version"`

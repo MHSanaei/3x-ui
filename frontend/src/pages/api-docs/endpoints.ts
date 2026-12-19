@@ -247,6 +247,7 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
+        security: [],
       },
       {
         method: 'GET',
@@ -254,6 +255,7 @@ export const sections: readonly Section[] = [
         summary:
           'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
         responseSchema: 'SponsorList',
+        security: [],
       },
       {
         method: 'POST',
@@ -384,6 +386,13 @@ export const sections: readonly Section[] = [
             optional: true,
             desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
+          {
+            name: 'structureRevision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.',
+          },
         ],
         responseSchema: 'NodeTrafficSnapshotV1',
       },
@@ -436,6 +445,15 @@ export const sections: readonly Section[] = [
         responseObjectSchema: { type: 'array', nullable: true, items: { type: 'string' } },
         summary:
           'Return every protocol URL (vless://, vmess://, trojan://, ss://, hysteria://, mtproto) across all inbounds and all of their clients. Links are rendered through the subscription engine, so the configured remark template (name-only display part) is applied per client — the same output the client info/QR pages use. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing. Used by the panel’s "Export all inbound links" action.',
+        params: [
+          {
+            name: 'inboundId',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            desc: 'Only this inbound of the authenticated user. Used by the per-inbound "Export links" action.',
+          },
+        ],
         response:
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?security=reality&...#Germany-alice",\n    "vmess://eyJ2IjoyLC..."\n  ]\n}',
       },
@@ -496,6 +514,15 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/:id/mixedLinks',
+        summary: 'List the proxy links of an owned Mixed inbound.',
+        description:
+          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
+        responseSchema: 'MixedProxyLinks',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/:id/peerExport',
         summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
         description:
@@ -536,9 +563,27 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/update/:id',
         summary:
-          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' },
+          {
+            name: 'clearFallbacks',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.',
+          },
+        ],
         body: inboundBody,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/checkTag',
+        summary:
+          'Advisory preview for the inbound editor: checks whether the proposed ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts local routing rules and loopback outbounds currently referencing the current inbound ID (does not check remote node tags or guarantee rewrites). Writes nothing and does not replace normal save validation.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
       },
       {
         method: 'POST',
@@ -1158,7 +1203,14 @@ export const sections: readonly Section[] = [
             name: 'server',
             in: 'body (form)',
             type: 'string',
-            desc: 'Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com.',
+            desc: 'Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com.',
+          },
+          {
+            name: 'sni',
+            in: 'body (form)',
+            type: 'string',
+            optional: true,
+            desc: 'SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host.',
           },
           {
             name: 'allowPrivate',
@@ -1773,6 +1825,17 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/clients/retireReplica',
+        summary:
+          'Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.',
+        description:
+          'Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.',
+        body: '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "retireOutcome": "applied",\n    "nodePending": false\n  }\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/clients/:email/attach',
         summary: 'Attach an existing client to one or more additional inbounds. Body is JSON.',
         description:
@@ -1936,6 +1999,39 @@ export const sections: readonly Section[] = [
         summary:
           'Delete every client that is not attached to any inbound, along with its traffic record, IP log, HWID devices, and external links. Useful for clearing clients left unattached after their inbounds were removed. Returns the deleted count. Cannot be undone.',
         response: '{\n  "success": true,\n  "obj": {\n    "deleted": 0\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/unattachedAudit',
+        summary:
+          'Read-only bounded keyset audit of unattached client records classified by durable provenance.',
+        description:
+          'Returns redacted per-client provenance diagnostics (no raw emails or credentials) and aggregate reason counts, separating unknown historical unattached rows from proven managed replicas, sync-orphan marks, and explicit local/imported records.',
+        params: [
+          {
+            name: 'afterId',
+            in: 'query',
+            type: 'integer',
+            desc: 'Keyset cursor returning unattached clients with id greater than afterId.',
+            optional: true,
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            type: 'integer',
+            desc: 'Maximum items to return per page (default 200, max 1000).',
+            optional: true,
+          },
+          {
+            name: 'includeSummary',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).',
+            optional: true,
+          },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "items": [],\n    "nextCursor": 0,\n    "hasMore": false,\n    "summary": {\n      "totalUnattached": 0,\n      "enabledCount": 0,\n      "withTrafficCount": 0,\n      "countsByClass": {\n        "confirmed_managed_replica": 0,\n        "sync_orphan_marked": 0,\n        "explicit_local_or_import": 0,\n        "unknown_historical": 0\n      },\n      "countsByReason": {},\n      "formerPeerTracked": 0,\n      "pendingReplicaRetirements": 0,\n      "quarantinedRetirementsByReason": {}\n    }\n  }\n}',
       },
       {
         method: 'GET',
@@ -2689,12 +2785,41 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Read the shared routing rules this panel keeps on its selected nodes. rules is the list as edited, including disabled rules and comments. hash names the enabled rules: a node is in sync when its routingHash equals it and its routingError is empty.',
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/routing',
+        summary:
+          'Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.',
+        body: '{\n  "rules": [\n    {\n      "type": "field",\n      "comment": "Block ads",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ],\n  "nodeIds": [1, 2]\n}',
+        params: [
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules. At most 200 rules and 256 KiB. A rule with "enabled": false is kept here but not sent.',
+          },
+          {
+            name: 'nodeIds',
+            in: 'body (json)',
+            type: 'integer[]',
+            desc: 'IDs of the nodes that must hold the rules. Nodes left out lose them.',
+          },
+        ],
+        responseSchema: 'SharedRouting',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/nodes/history/:id/:metric/:bucket',
         summary:
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
         params: [
           { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
-          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem.' },
+          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem | netUp | netDown.' },
           {
             name: 'bucket',
             in: 'path',
@@ -3029,7 +3154,7 @@ export const sections: readonly Section[] = [
     id: 'api-tokens',
     title: 'API Tokens',
     description:
-      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
+      'Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update and shared routing rules from a master to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation.',
     endpoints: [
       {
         method: 'GET',
@@ -3055,7 +3180,7 @@ export const sections: readonly Section[] = [
             name: 'scope',
             in: 'body',
             type: 'string',
-            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update.',
+            desc: 'admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update and accept routing rules from a master.',
             enum: ['admin', 'monitor', 'node-sync', 'node-admin'],
             optional: true,
           },
@@ -3247,7 +3372,7 @@ export const sections: readonly Section[] = [
             name: 'action',
             in: 'path',
             type: 'string',
-            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password). data — return the signed-in account hint. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound.',
+            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password, optional autoRenew default false); only when autoRenew=true and NODE_TOKEN_ENCRYPTION is enabled is the password stored encrypted so expiring 24h tokens renew automatically. data — return the signed-in account hint, autoRenew, and encryptionEnabled, renewing an expiring token first when enabled. disableRenewal — erase the stored PIA password while keeping the current token. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound; a token rejected by PIA is renewed and retried once when autoRenew is enabled.',
           },
           {
             name: 'username',
@@ -3261,6 +3386,13 @@ export const sections: readonly Section[] = [
             in: 'body (form)',
             type: 'string',
             desc: 'Required when action=reg.',
+            optional: true,
+          },
+          {
+            name: 'autoRenew',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Optional when action=reg (default false): store the PIA password encrypted with NODE_TOKEN_ENCRYPTION so expiring 24h tokens renew automatically.',
             optional: true,
           },
           {
@@ -3281,6 +3413,68 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/xray/openvpnPreflight',
+        summary:
+          'Inspect and validate one managed OpenVPN profile without saving it or opening a tunnel. The report contains redacted findings. Save validates the profile again.',
+        requestSchema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['profile'],
+          properties: {
+            profile: {
+              type: 'string',
+              description: 'Complete UTF-8 .ovpn profile, up to 128 KiB.',
+            },
+            username: {
+              type: 'string',
+              description: 'Separate OpenVPN username, up to 255 bytes.',
+            },
+            password: {
+              type: 'string',
+              writeOnly: true,
+              description: 'Separate OpenVPN password, up to 255 bytes.',
+            },
+            serverName: {
+              type: 'string',
+              description:
+                'Optional server certificate common name for raw-IP profiles without verify-x509-name or IP SAN.',
+            },
+            profileMode: {
+              type: 'string',
+              enum: ['', 'expressvpn-manual'],
+              default: '',
+              deprecated: true,
+              description: 'Deprecated. Compatibility hints are enabled automatically.',
+            },
+            disabled: {
+              type: 'boolean',
+              description: 'Stored outbound state, ignored by preflight.',
+            },
+          },
+        },
+        responseSchema: 'OpenVPNPreflightReport',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/reconnectOpenVPN',
+        summary: 'Reconnect an applied, panel-managed OpenVPN outbound by tag.',
+        params: [
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Existing managed outbound tag.',
+          },
+        ],
+        body: 'tag=openvpn-de-01',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/openvpnStatus',
+        summary: 'Read sanitized runtime status by tag for applied local OpenVPN outbounds.',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/xray/resetOutboundsTraffic',
         summary: 'Reset traffic counters for a specific outbound by tag.',
         params: [
@@ -3292,6 +3486,34 @@ export const sections: readonly Section[] = [
           },
         ],
         body: 'tag=proxy',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/parseOutboundLink',
+        summary: 'Parse a share link into an outbound without saving it.',
+        description:
+          'Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import, and by the client form to check external links before it saves anything.',
+        params: [
+          {
+            name: 'link',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'The share link to parse (required).',
+            minLength: 1,
+          },
+          {
+            name: 'includeProxy',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Also accept socks5://, socks5h:// and http:// proxy URLs, as the outbound form’s import does. Client external links and subscriptions never take them. Default false.',
+            optional: true,
+            defaultValue: false,
+          },
+        ],
+        body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
+        responseObjectSchema: { type: 'object', additionalProperties: true },
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',
@@ -3382,6 +3604,50 @@ export const sections: readonly Section[] = [
           },
         ],
         body: 'tag=b1&target=proxy',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'List the routing rules that master panels sent to this panel, one entry per master. They run right after the stats rule and before the rules of the Xray template.',
+        responseSchema: 'MasterRouting',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting',
+        summary:
+          'Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.',
+        body: '{\n  "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",\n  "rules": [\n    {\n      "type": "field",\n      "domain": ["geosite:category-ads-all"],\n      "outboundTag": "blocked"\n    }\n  ]\n}',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'panelGuid of the master that owns these rules.',
+          },
+          {
+            name: 'rules',
+            in: 'body (json)',
+            type: 'object[]',
+            desc: 'Xray routing rules without inboundTag. At most 200 rules and 256 KiB.',
+          },
+        ],
+        responseSchema: 'MasterRoutingAck',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/masterRouting/remove',
+        summary:
+          'Remove the routing rules one master sent to this panel. A master that still selects this panel sends them again within a few minutes.',
+        params: [
+          {
+            name: 'masterGuid',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'panelGuid of the master whose rules are removed.',
+          },
+        ],
       },
       {
         method: 'POST',

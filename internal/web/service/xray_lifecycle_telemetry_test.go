@@ -3,16 +3,15 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	routercommand "github.com/xtls/xray-core/app/router/command"
+	statscommand "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,6 +31,7 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	if err := os.WriteFile(binary, []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	useFreeXrayAPIPort(t)
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
@@ -166,11 +166,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	if err := os.Remove(binary); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RestartXray(true); err == nil || !strings.Contains(err.Error(), filepath.Base(binary)) {
-		t.Fatalf("restart without executable = %v, want launch error", err)
+	if err := svc.RestartXray(true); err == nil || !strings.Contains(err.Error(), "config test") {
+		t.Fatalf("restart without executable = %v, want preflight rejection", err)
 	}
 	pidBeforeFailure := old
-	old, next = check(before+5, "event=start_failed", "origin=manual", "reason=forced", "new_pid=0")
+	old, next = check(before+5, "event=config_rejected", "origin=manual", "reason=core_config_test", "new_pid=0")
 	if old <= 0 || old != pidBeforeFailure || next != 0 || currentXrayProcess().IsRunning() {
 		t.Fatalf("startup failure reported an incorrect PID transition: %d -> %d", old, next)
 	}
@@ -200,21 +200,25 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
 		t.Fatal(err)
 	}
-	first := startFakeCore(t)
-	stopped := isManuallyStopped.Swap(false)
-	t.Cleanup(func() { isManuallyStopped.Store(stopped) })
-
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", first.GetAPIPort()))
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const privateDetail = "private-account@example.test"
-	core := grpc.NewServer(grpc.UnaryInterceptor(func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
+	core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		if _, ok := req.(*statscommand.SysStatsRequest); ok {
+			return &statscommand.SysStatsResponse{}, nil
+		}
 		return nil, status.Error(codes.InvalidArgument, privateDetail)
 	}))
 	routercommand.RegisterRoutingServiceServer(core, routercommand.UnimplementedRoutingServiceServer{})
+	statscommand.RegisterStatsServiceServer(core, statscommand.UnimplementedStatsServiceServer{})
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+	first := startFakeCore(t)
+	stopped := isManuallyStopped.Swap(false)
+	t.Cleanup(func() { isManuallyStopped.Store(stopped) })
 
 	// The log buffer is shared by the package: only the lines this restart adds are judged.
 	rejections := func() (entries, causes []string) {

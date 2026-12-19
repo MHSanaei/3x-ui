@@ -102,6 +102,10 @@ func (s *GeodataService) Validate(isIP bool, tokens []string) []GeodataTokenIssu
 		}
 		category, err := assetStore().Lookup(reference.File, reference.Code)
 		if err != nil {
+			// Nothing is wrong with a database the panel downloads when the config is applied.
+			if fetchedOnDemand(reference.File) {
+				continue
+			}
 			issues = append(issues, GeodataTokenIssue{
 				Token:  token,
 				Reason: geodataIssueReason(err),

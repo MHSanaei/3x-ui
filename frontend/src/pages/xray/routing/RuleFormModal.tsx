@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Form, Input, Modal, Select, Space, Switch } from 'antd';
+import { AutoComplete, Button, Form, Input, Modal, Select, Space, Switch } from 'antd';
 import { PlusOutlined, MinusOutlined } from '@ant-design/icons';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { selectTagRender } from '@/components/form';
@@ -50,6 +50,8 @@ interface RuleFormModalProps {
   inboundTags: string[];
   outboundTags: string[];
   balancerTags: string[];
+  // A rule shared with nodes: no inbound tags, and targets are typed because they live on the nodes.
+  shared?: boolean;
   onClose: () => void;
   onConfirm: (rule: Record<string, unknown>) => void;
 }
@@ -170,6 +172,7 @@ export default function RuleFormModal({
   inboundTags,
   outboundTags,
   balancerTags,
+  shared,
   onClose,
   onConfirm,
 }: RuleFormModalProps) {
@@ -439,19 +442,27 @@ export default function RuleFormModal({
             <Input placeholder="53,443,1000-2000" />
           </FormField>
 
-          <FormField name="inboundTag" label={t('pages.xray.ruleForm.inboundTags')}>
-            <Select
-              mode="multiple"
-              tagRender={selectTagRender}
-              options={inboundTags.map((tag) => ({
-                value: tag,
-                label: formatInboundTag(tag, remarkByTag),
-              }))}
-            />
-          </FormField>
+          {!shared && (
+            <FormField name="inboundTag" label={t('pages.xray.ruleForm.inboundTags')}>
+              <Select
+                mode="multiple"
+                tagRender={selectTagRender}
+                options={inboundTags.map((tag) => ({
+                  value: tag,
+                  label: formatInboundTag(tag, remarkByTag),
+                }))}
+              />
+            </FormField>
+          )}
 
           <FormField name="outboundTag" label={t('pages.xray.ruleForm.outboundTag')}>
-            <Select options={outboundTags.map((tag) => ({ value: tag, label: tag || '(none)' }))} />
+            {shared ? (
+              <AutoComplete options={outboundTags.map((tag) => ({ value: tag }))} />
+            ) : (
+              <Select
+                options={outboundTags.map((tag) => ({ value: tag, label: tag || '(none)' }))}
+              />
+            )}
           </FormField>
 
           <FormField
@@ -459,7 +470,13 @@ export default function RuleFormModal({
             label={t('pages.xray.ruleForm.balancerTag')}
             tooltip={t('pages.xray.ruleForm.balancerTagTooltip')}
           >
-            <Select options={balancerTags.map((tag) => ({ value: tag, label: tag || '(none)' }))} />
+            {shared ? (
+              <AutoComplete options={balancerTags.map((tag) => ({ value: tag }))} />
+            ) : (
+              <Select
+                options={balancerTags.map((tag) => ({ value: tag, label: tag || '(none)' }))}
+              />
+            )}
           </FormField>
         </Form>
       </FormProvider>

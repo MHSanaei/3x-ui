@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 type SubClashService struct {
@@ -385,6 +386,14 @@ func fallbackProxyName(proxy map[string]any, idx int) string {
 }
 
 func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []map[string]any {
+	if inbound.Protocol == model.Shadowsocks {
+		// No supported Clash/Mihomo consumer imports Shadowsocks REALITY; reject
+		// ambiguous stored rows with the same one classification the JSON path uses.
+		state, err := service.ClassifyShadowsocksReality(inbound)
+		if err != nil || state != service.ShadowsocksRealityOrdinary {
+			return nil
+		}
+	}
 	stream := s.streamData(inbound.StreamSettings)
 	// For node-managed inbounds the Clash proxy "server" must be the
 	// node's address, not the request host. resolveInboundAddress handles
@@ -1241,20 +1250,30 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 	}
 }
 
-// tcpHeaderAcceptsRootPath reports whether the inbound's HTTP header accepts "/"; xray-core
-// defaults an absent request path to "/".
+// tcpHeaderAcceptsRootPath reports whether the HTTP header accepts "/", which xray-core uses only for
+// an empty path list; a listed "" stays an exact path, as do the entries of a comma-separated string.
 func tcpHeaderAcceptsRootPath(header map[string]any) bool {
 	request, _ := header["request"].(map[string]any)
-	paths, _ := request["path"].([]any)
-	if len(paths) == 0 {
+	var paths []string
+	switch p := request["path"].(type) {
+	case nil:
 		return true
-	}
-	for _, p := range paths {
-		if p == "/" {
-			return true
+	case []string:
+		paths = p
+	case []any:
+		for _, item := range p {
+			s, ok := item.(string)
+			if !ok {
+				return false
+			}
+			paths = append(paths, s)
 		}
+	case string:
+		paths = strings.Split(p, ",")
+	default:
+		return false
 	}
-	return false
+	return len(paths) == 0 || slices.Contains(paths, "/")
 }
 
 func extractTCPHeaderHost(header map[string]any) string {
@@ -1326,6 +1345,9 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 		}
 		return true
 	case "reality":
+		if proxy["type"] == "ss" {
+			return false
+		}
 		proxy["tls"] = true
 		realitySettings, _ := stream["realitySettings"].(map[string]any)
 		if realitySettings == nil {

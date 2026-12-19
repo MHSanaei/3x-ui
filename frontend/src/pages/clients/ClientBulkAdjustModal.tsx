@@ -70,7 +70,7 @@ export default function ClientBulkAdjustModal({
     const values = methods.getValues();
     const validated =
       mode === 'links'
-        ? await ExternalLinksAppendSchema.safeParseAsync(values)
+        ? ExternalLinksAppendSchema.safeParse(values)
         : ClientBulkAdjustFormSchema.safeParse({
             addDays: Math.trunc(Number(values.addDays) || 0),
             addGB: Number(values.addGB) || 0,

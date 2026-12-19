@@ -202,7 +202,7 @@ func (p *panel) allowFixturePayload(port int) {
 	}
 }
 
-func (p *panel) start() {
+func (p *panel) start(readyPorts ...int) {
 	p.t.Helper()
 	logOut, err := os.OpenFile(filepath.Join(p.dir, "stdout.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -221,13 +221,52 @@ func (p *panel) start() {
 	if err := p.cmd.Start(); err != nil {
 		p.t.Fatalf("%s: start: %v", p.name, err)
 	}
-	eventually(p.t, settleTimeout, p.name+" answers /server/status", func() (bool, string) {
+	eventually(p.t, settleTimeout, p.name+" is ready", func() (bool, string) {
+		// The panel caches a status sample for 2 s: ask only once the core answers,
+		// or a request landing mid-launch pins "stop" and slows every start.
+		if p.corePort != 0 {
+			if err := dialFixturePort(p.corePort); err != nil {
+				return false, fmt.Sprintf("Xray API: %v", err)
+			}
+		}
 		env, err := p.try(http.MethodGet, "/panel/api/server/status", nil)
 		if err != nil {
 			return false, err.Error()
 		}
-		return env.Success, env.Msg
+		if !env.Success {
+			return false, env.Msg
+		}
+		// The panel serves HTTP before it publishes Xray; a change made in between
+		// misses the live core and waits for the 30 s pending-restart tick.
+		if p.corePort != 0 {
+			var status struct {
+				Xray struct {
+					State string `json:"state"`
+				} `json:"xray"`
+			}
+			if err := json.Unmarshal(env.Obj, &status); err != nil {
+				return false, fmt.Sprintf("decode status: %v", err)
+			}
+			if status.Xray.State != "running" {
+				return false, fmt.Sprintf("Xray state %q", status.Xray.State)
+			}
+		}
+		// When the fixture needs live inbounds, check their listeners without sending counted traffic.
+		for _, port := range readyPorts {
+			if err := dialFixturePort(port); err != nil {
+				return false, fmt.Sprintf("inbound %d: %v", port, err)
+			}
+		}
+		return true, ""
 	})
+}
+
+func dialFixturePort(port int) error {
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 150*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
 }
 
 func (p *panel) stop() {

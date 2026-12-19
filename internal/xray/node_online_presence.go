@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"slices"
 	"time"
 )
 
@@ -56,28 +55,49 @@ func (poll NodeOnlinePoll) current(p *Process) bool {
 	return !p.nodePresenceCapable[poll.nodeID] && p.nodeOnlineGenerations[poll.nodeID] == poll.generation
 }
 
-func (poll NodeOnlinePoll) AllowLegacy(p *Process) {
-	if p == nil || p != poll.process || !poll.presence {
-		return
+// NodePresenceOutcome describes what happened at the in-memory publication fence.
+type NodePresenceOutcome string
+
+const (
+	PresenceComplete       NodePresenceOutcome = "published_complete"
+	PresencePartial        NodePresenceOutcome = "published_partial"
+	PresenceUnavailable    NodePresenceOutcome = "source_unavailable"
+	PresenceExpired        NodePresenceOutcome = "source_expired"
+	PresenceSuperseded     NodePresenceOutcome = "superseded"
+	PresenceProcessChanged NodePresenceOutcome = "process_changed"
+	PresenceLegacyNoFence  NodePresenceOutcome = "legacy_no_fence"
+	PresenceLegacyAllowed  NodePresenceOutcome = "legacy_allowed"
+)
+
+func (poll NodeOnlinePoll) AllowLegacy(p *Process) NodePresenceOutcome {
+	if p == nil || p != poll.process {
+		return PresenceProcessChanged
+	}
+	if !poll.presence {
+		return PresenceSuperseded
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
-	if poll.current(p) {
-		// Keep the last observation, but require a new poll from either source.
-		delete(p.nodePresenceGenerations, poll.nodeID)
-		delete(p.nodePresenceCapable, poll.nodeID)
-		p.beginNodeOnlinePollLocked(poll.nodeID)
+	if !poll.current(p) {
+		return PresenceSuperseded
 	}
+	// Keep the last observation, but require a new poll from either source.
+	delete(p.nodePresenceGenerations, poll.nodeID)
+	delete(p.nodePresenceCapable, poll.nodeID)
+	p.beginNodeOnlinePollLocked(poll.nodeID)
+	return PresenceLegacyAllowed
 }
 
-func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, received time.Time, hostTimes map[string]time.Time, partial bool) {
+func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, ownAt time.Time, hostTimes map[string]time.Time, partial bool) NodePresenceOutcome {
 	failure := ""
 	at := hostTimes[ownKey]
+	if at.IsZero() {
+		at = ownAt
+	}
 	if at.IsZero() || partial {
 		failure = "unavailable"
-		at = received
 	}
-	poll.publish(p, tree, active, ownKey, total, at, hostTimes, failure)
+	return poll.publish(p, tree, active, ownKey, total, at, hostTimes, failure)
 }
 
 func (p *Process) nodeHostLiveAt(nodeID int, guid string, now time.Time) bool {
@@ -127,7 +147,12 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 	}
 	ms := now.UnixMilli()
 	if p.hasFreshXrayOnlineSample(ms, graceMs) {
-		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-p.localXraySampleAt), Emails: slices.Clone(p.onlineClients), Coverage: true, Active: slices.Clone(p.localActiveInbounds)}
+		hosts[guid] = NodeOnlineHost{
+			AgeMs:    max(0, ms-p.localXraySampleAt),
+			Emails:   liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, ms, graceMs),
+			Coverage: true,
+			Active:   liveOnlineKeys(p.localActiveInbounds, p.localInboundLastActive, p.localInboundMinAt, ms, graceMs),
+		}
 	} else if tags := recentOnlineObservations(p.localSidecarInboundLastActive, ms, graceMs); len(tags) > 0 {
 		oldest := ms
 		for _, tag := range tags {
@@ -137,7 +162,7 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 		for _, email := range emails {
 			oldest = min(oldest, p.localSidecarLastOnline[email])
 		}
-		hosts[guid] = NodeOnlineHost{AgeMs: ms - oldest, Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
+		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-oldest), Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
 	}
 	return NodeOnlineReport{Hosts: hosts}
 }

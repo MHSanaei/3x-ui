@@ -19,6 +19,11 @@ export const NodeRecordSchema = z
     hasApiToken: z.boolean().optional(),
     enable: z.boolean().optional(),
     status: z.string().optional(),
+    configDirty: z.boolean().optional(),
+    // Shared routing: the operator's choice, the hash the node confirmed, and its refusal.
+    sharedRouting: z.boolean().optional(),
+    routingHash: z.string().optional(),
+    routingError: z.string().optional(),
     latencyMs: z.number().optional(),
     cpuPct: z.number().optional(),
     memPct: z.number().optional(),

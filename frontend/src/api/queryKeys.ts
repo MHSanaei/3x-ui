@@ -9,6 +9,7 @@ export const keys = {
     root: () => ['nodes'] as const,
     list: () => ['nodes', 'list'] as const,
     overview: () => ['nodes', 'overview'] as const,
+    routing: () => ['nodes', 'routing'] as const,
   },
   hosts: {
     root: () => ['hosts'] as const,
@@ -38,6 +39,11 @@ export const keys = {
     options: () => ['inbounds', 'options'] as const,
     amneziawgKernelReadiness: () => ['inbounds', 'amneziawgKernelReadiness'] as const,
   },
+  // Outside the inbounds root and keyed by the inbound's own fields: an edit of the inbound
+  // asks again, an unrelated inbound broadcast does not redraw CIDR Host addresses.
+  mixedLinks: {
+    byInbound: (id: number, revision: string) => ['mixedLinks', id, revision] as const,
+  },
   clients: {
     root: () => ['clients'] as const,
     subLinks: (selection: { email: string; id: number }[]) =>
@@ -56,6 +62,8 @@ export const keys = {
     root: () => ['xray'] as const,
     config: () => ['xray', 'config'] as const,
     outboundsTraffic: () => ['xray', 'outboundsTraffic'] as const,
+    openvpnStatus: () => ['xray', 'openvpnStatus'] as const,
+    masterRouting: () => ['xray', 'masterRouting'] as const,
     geodata: {
       root: () => ['xray', 'geodata'] as const,
       files: () => ['xray', 'geodata', 'files'] as const,

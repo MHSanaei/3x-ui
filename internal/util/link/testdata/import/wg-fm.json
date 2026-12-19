@@ -1,0 +1,40 @@
+{
+  "link": "wireguard://priv@example.com:51820?publickey=pub&address=10.0.0.2/32&fm=%7B%22udp%22%3A%5B%7B%22type%22%3A%22noise%22%2C%22settings%22%3A%7B%22noise%22%3A%5B%7B%22type%22%3A%22rand%22%2C%22packet%22%3A%2210-20%22%7D%5D%7D%7D%5D%7D#wg-fm",
+  "outbound": {
+    "protocol": "wireguard",
+    "tag": "wg-fm",
+    "settings": {
+      "secretKey": "priv",
+      "address": [
+        "10.0.0.2/32"
+      ],
+      "peers": [
+        {
+          "publicKey": "pub",
+          "endpoint": "example.com:51820",
+          "allowedIPs": [
+            "0.0.0.0/0",
+            "::/0"
+          ]
+        }
+      ]
+    },
+    "streamSettings": {
+      "finalmask": {
+        "udp": [
+          {
+            "type": "noise",
+            "settings": {
+              "noise": [
+                {
+                  "type": "rand",
+                  "packet": "10-20"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

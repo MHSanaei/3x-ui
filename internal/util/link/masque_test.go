@@ -105,7 +105,6 @@ func TestParseMasqueLinkWarpForm(t *testing.T) {
 			"tlsSettings": map[string]any{
 				"serverName": "consumer-masque.cloudflareclient.com", "alpn": []string{"h3"}, "fingerprint": "",
 				"echConfigList": "", "verifyPeerCertByName": "verify.example.test", "pinnedPeerCertSha256": "abcd",
-				"cipherSuites": "",
 			},
 		},
 	}

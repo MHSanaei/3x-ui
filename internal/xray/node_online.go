@@ -27,6 +27,7 @@ type nodeOnlineSample struct {
 	observation NodeOnlineObservation
 	observedAt  time.Time
 	liveAt      time.Time
+	ownAt       time.Time
 	hostTimes   map[string]time.Time
 }
 
@@ -60,21 +61,22 @@ func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string,
 	poll.publish(p, tree, active, ownKey, total, observedAt, nil, failure)
 }
 
-func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) {
+func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) NodePresenceOutcome {
 	if p == nil || p != poll.process {
-		return
+		return PresenceProcessChanged
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	id := poll.nodeID
 	if !poll.current(p) {
-		return
+		return PresenceSuperseded
 	}
 	if poll.presence {
 		if p.nodePresenceCapable == nil {
 			p.nodePresenceCapable = make(map[int]bool)
 		}
 		p.nodePresenceCapable[id] = true
+		return poll.publishPresenceLocked(p, tree, active, ownKey, total, observedAt, hostTimes, failure)
 	}
 	p.setNodeOnlineTree(id, tree)
 	p.setNodeActiveInboundTree(id, active)
@@ -93,9 +95,10 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 		sample := p.nodeOnlineSamples[id]
 		sample.observation.Failure = failure
 		sample.liveAt = liveAt
+		sample.ownAt = time.Time{}
 		sample.hostTimes = hostTimes
 		p.nodeOnlineSamples[id] = sample
-		return
+		return PresencePartial
 	}
 	p.nodeOnlineSamples[id] = nodeOnlineSample{
 		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(tree[ownKey]), Total: total},
@@ -103,6 +106,85 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 		liveAt:      liveAt,
 		hostTimes:   hostTimes,
 	}
+	return PresenceComplete
+}
+
+func (poll NodeOnlinePoll) publishPresenceLocked(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) NodePresenceOutcome {
+	id := poll.nodeID
+	now := time.Now()
+	expired := !observedAt.IsZero() && now.Sub(observedAt) >= nodeOnlineFreshFor
+	freshTree, freshActive, freshTimes, liveAt := filterFreshPresenceHosts(tree, active, hostTimes, now)
+	if expired && len(freshTimes) == 0 {
+		return PresenceExpired
+	}
+	ownAt := freshTimes[ownKey]
+	if ownAt.IsZero() {
+		total = 0
+		failure = "unavailable"
+	}
+	p.setNodeOnlineTree(id, freshTree)
+	p.setNodeActiveInboundTree(id, freshActive)
+	p.setNodeOnlineTotal(id, total)
+	if p.nodeOnlineSamples == nil {
+		p.nodeOnlineSamples = make(map[int]nodeOnlineSample)
+	}
+	if failure != "" {
+		sample := p.nodeOnlineSamples[id]
+		sample.observation.Failure = failure
+		sample.liveAt = liveAt
+		sample.ownAt = ownAt
+		sample.hostTimes = freshTimes
+		p.nodeOnlineSamples[id] = sample
+		if expired {
+			return PresenceExpired
+		}
+		if ownAt.IsZero() {
+			return PresenceUnavailable
+		}
+		return PresencePartial
+	}
+	p.nodeOnlineSamples[id] = nodeOnlineSample{
+		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(freshTree[ownKey]), Total: total},
+		observedAt:  observedAt,
+		liveAt:      liveAt,
+		ownAt:       ownAt,
+		hostTimes:   freshTimes,
+	}
+	return PresenceComplete
+}
+
+func filterFreshPresenceHosts(tree, active map[string][]string, hostTimes map[string]time.Time, now time.Time) (map[string][]string, map[string][]string, map[string]time.Time, time.Time) {
+	if len(hostTimes) == 0 {
+		return nil, nil, nil, time.Time{}
+	}
+	var freshTree, freshActive map[string][]string
+	var freshTimes map[string]time.Time
+	var liveAt time.Time
+	for key, at := range hostTimes {
+		if at.IsZero() || now.Sub(at) >= nodeOnlineFreshFor {
+			continue
+		}
+		if freshTimes == nil {
+			freshTimes = make(map[string]time.Time, len(hostTimes))
+		}
+		freshTimes[key] = at
+		if at.After(liveAt) {
+			liveAt = at
+		}
+		if emails, ok := tree[key]; ok {
+			if freshTree == nil {
+				freshTree = make(map[string][]string, len(tree))
+			}
+			freshTree[key] = emails
+		}
+		if tags, ok := active[key]; ok {
+			if freshActive == nil {
+				freshActive = make(map[string][]string, len(active))
+			}
+			freshActive[key] = tags
+		}
+	}
+	return freshTree, freshActive, freshTimes, liveAt
 }
 
 func (poll NodeOnlinePoll) Fail(p *Process, reason string) {

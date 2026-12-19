@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -65,30 +67,40 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				boundDelete := path == "/panel/api/clients/del" && response.Request.Method == http.MethodDelete &&
 					response.Request.URL.Query().Get("email") == "matrix-added"
 				if version.compact && (path == "/panel/api/clients/del/matrix-added" || boundDelete) {
-					body, err := matrixResponseJSON(response)
+					body, err := matrixResponseBody(response)
 					if err != nil {
 						return err
 					}
-					var result struct {
-						Obj struct {
-							DeleteOutcome       string `json:"deleteOutcome"`
-							DeletePendingReason string `json:"deletePendingReason"`
-						} `json:"obj"`
+					var outcome, pending string
+					if wirecodec.IsProtobufMediaType(response.Header.Get("Content-Type")) {
+						env, err := nodepb.UnmarshalEnvelopeBounded(body, nodepb.DefaultEnvelopeLimits)
+						if err != nil {
+							return err
+						}
+						result := env.GetClientApply()
+						outcome, pending = result.GetDeleteOutcome(), result.GetDeletePendingReason()
+					} else {
+						var result struct {
+							Obj struct {
+								DeleteOutcome       string `json:"deleteOutcome"`
+								DeletePendingReason string `json:"deletePendingReason"`
+							} `json:"obj"`
+						}
+						if json.Unmarshal(body, &result) == nil {
+							outcome, pending = result.Obj.DeleteOutcome, result.Obj.DeletePendingReason
+						}
 					}
-					if json.Unmarshal(body, &result) == nil {
-						outcome := result.Obj.DeleteOutcome
-						if outcome == "pending" && result.Obj.DeletePendingReason == string(runtime.DeleteLegacyMembership) {
-							receiverPending.Store(true)
-						}
-						if (outcome == "applied" || outcome == "verified_absent") && dropDeleteReply.Swap(false) {
-							interruptSnapshot.Store(true)
-							holdSnapshots.Store(payloadTarget != nil)
-							holdDeleteReplay.Store(payloadTarget != nil)
-							return fmt.Errorf("fixture dropped a verified client-delete response")
-						}
-						if outcome == "verified_absent" {
-							verifiedDelete.Store(true)
-						}
+					if outcome == "pending" && pending == string(runtime.DeleteLegacyMembership) {
+						receiverPending.Store(true)
+					}
+					if (outcome == "applied" || outcome == "verified_absent") && dropDeleteReply.Swap(false) {
+						interruptSnapshot.Store(true)
+						holdSnapshots.Store(payloadTarget != nil)
+						holdDeleteReplay.Store(payloadTarget != nil)
+						return fmt.Errorf("fixture dropped a verified client-delete response")
+					}
+					if outcome == "verified_absent" {
+						verifiedDelete.Store(true)
 					}
 					return nil
 				}
@@ -107,19 +119,29 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					interruptedSnapshot.Store(true)
 					return nil
 				}
-				data, err := matrixResponseJSON(response)
+				data, err := matrixResponseBody(response)
 				if err != nil {
 					return err
 				}
-				var env struct {
-					Obj struct {
-						Structure json.RawMessage `json:"structure"`
-					} `json:"obj"`
+				var hasStructure bool
+				if wirecodec.IsProtobufMediaType(response.Header.Get("Content-Type")) {
+					env, err := nodepb.UnmarshalEnvelopeBounded(data, nodepb.DefaultEnvelopeLimits)
+					if err != nil {
+						return err
+					}
+					hasStructure = env.GetTrafficSnapshot().GetStructure() != nil
+				} else {
+					var env struct {
+						Obj struct {
+							Structure json.RawMessage `json:"structure"`
+						} `json:"obj"`
+					}
+					if err := json.Unmarshal(data, &env); err != nil {
+						return err
+					}
+					hasStructure = len(env.Obj.Structure) > 0 && string(env.Obj.Structure) != "null"
 				}
-				if err := json.Unmarshal(data, &env); err != nil {
-					return err
-				}
-				if len(env.Obj.Structure) > 0 && string(env.Obj.Structure) != "null" {
+				if hasStructure {
 					full.Add(1)
 				} else {
 					unchanged.Add(1)
@@ -415,7 +437,7 @@ func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffec
 	}
 }
 
-func matrixResponseJSON(response *http.Response) ([]byte, error) {
+func matrixResponseBody(response *http.Response) ([]byte, error) {
 	data, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {

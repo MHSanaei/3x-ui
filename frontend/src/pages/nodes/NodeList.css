@@ -1,24 +1,6 @@
 .nodes-overview {
   min-width: 0;
 }
-/* card-toolbar and card-empty are global classes owned by lazily-loaded page
-   stylesheets: re-declared so a direct /nodes load is styled like the others. */
-.nodes-card .card-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 0;
-}
-.card-empty {
-  text-align: center;
-  color: var(--ant-color-text-secondary);
-  padding: 24px 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
 .nodes-card .nodes-search {
   width: min(220px, 100%);
 }
@@ -160,6 +142,18 @@
   gap: 4px;
   max-width: 190px;
 }
+/* Wrapped and stacked: translated labels or two tags at once would widen the table. */
+.node-config-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 112px;
+}
+.node-config-status .ant-tag {
+  margin: 0;
+  white-space: normal;
+}
 @container (width < 720px) {
   .nodes-table .ant-table-content > table {
     display: block;
@@ -210,8 +204,14 @@
   .nodes-table .ant-table-row > .node-name-cell {
     grid-row: 1;
   }
-  .node-name {
+  .node-name,
+  .node-config-status {
     max-width: none;
+  }
+  .node-status-button,
+  .node-status-text {
+    white-space: normal;
+    text-align: start;
   }
   .nodes-table td[data-label]::before {
     display: block;

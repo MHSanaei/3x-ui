@@ -1,0 +1,23 @@
+{
+  "link": "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&fm=%5B%5D#fm-array",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "fm-array",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}
