@@ -37,7 +37,19 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-const remoteHTTPTimeout = 10 * time.Second
+const (
+	remoteHTTPTimeout           = 10 * time.Second
+	inboundReconcileHTTPTimeout = 25 * time.Second
+)
+
+func inboundPushTimeout(ctx context.Context) time.Duration {
+	if ctx != nil {
+		if attempt, _ := ctx.Value(inboundReconcileAttemptKey{}).(*bool); attempt != nil {
+			return inboundReconcileHTTPTimeout
+		}
+	}
+	return remoteHTTPTimeout
+}
 
 // zstdMinBodyBytes is the smallest body worth compressing; below it the framing
 // overhead can outweigh the savings.
@@ -848,7 +860,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	} else {
 		payload = wireInbound(ib, r.node.Id)
 	}
-	env, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/add", payload)
+	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
 		return err
 	}
@@ -902,7 +914,7 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	} else {
 		payload = wireInbound(newIb, r.node.Id)
 	}
-	if _, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload); err != nil {
+	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
 		return err
 	}
 	if oldIb.Tag != newIb.Tag {
