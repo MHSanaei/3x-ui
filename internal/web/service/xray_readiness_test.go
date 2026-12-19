@@ -651,6 +651,10 @@ func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
 			{Tag: "unix-pad", Listen: []byte(`"@@xui-pad"`), Protocol: "vless"},
 			{Tag: "socks-udp", Port: 20445, Protocol: "socks", Settings: []byte(`{"auth":"noauth","udp":true}`)},
 			{Tag: "tun-nonlisten", Port: 20446, Protocol: "tun"},
+			{Tag: "xdrive-nonlisten", Listen: []byte(`"127.0.0.1"`), Port: 23889, Protocol: "vless", StreamSettings: []byte(`{"network":"xdrive","security":"none"}`)},
+			{Tag: "xdrive-method-nonlisten", Listen: []byte(`"127.0.0.1"`), Port: 23890, Protocol: "vless", StreamSettings: []byte(`{"network":"tcp","method":"xdrive","security":"none"}`)},
+			{Tag: "xdrive-overridden-tcp", Listen: []byte(`"127.0.0.1"`), Port: 23891, Protocol: "vless", StreamSettings: []byte(`{"network":"xdrive","method":"tcp","security":"none"}`)},
+			{Tag: "xdrive-unix-nonlisten", Listen: []byte(`"/dev/shm/xdrive.sock"`), Protocol: "vless", StreamSettings: []byte(`{"network":"XDRIVE","security":"none"}`)},
 		},
 	}
 	got := expectedXrayListeners(cfg)
@@ -660,6 +664,18 @@ func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
 	}
 	if _, hasTun := byTag["tun-nonlisten"]; hasTun {
 		t.Fatal("non-listening tun handler was required as a bound socket")
+	}
+	if _, hasXDrive := byTag["xdrive-nonlisten"]; hasXDrive {
+		t.Fatal("non-listening xdrive inbound was required as a bound socket")
+	}
+	if _, hasXDriveMethod := byTag["xdrive-method-nonlisten"]; hasXDriveMethod {
+		t.Fatal("non-listening xdrive inbound using method key was required as a bound socket")
+	}
+	if ov, hasOverridden := byTag["xdrive-overridden-tcp"]; !hasOverridden || !ov.tcp || ov.udp {
+		t.Fatalf("xdrive-overridden-tcp = (present=%v, tcp=%v, udp=%v), want (true, true, false)", hasOverridden, ov.tcp, ov.udp)
+	}
+	if _, hasXDriveUnix := byTag["xdrive-unix-nonlisten"]; hasXDriveUnix {
+		t.Fatal("non-listening xdrive unix inbound was required as a bound socket")
 	}
 	if h3 := byTag["xhttp-h3"]; h3.tcp || !h3.udp {
 		t.Fatalf("xhttp-h3 transports = (tcp=%v, udp=%v), want (false, true)", h3.tcp, h3.udp)
