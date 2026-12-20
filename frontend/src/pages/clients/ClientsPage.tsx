@@ -56,6 +56,11 @@ import { activateOnKey } from '@/utils/a11y';
 
 import { useTheme } from '@/hooks/useTheme';
 import { formatInboundLabel } from '@/lib/inbounds/label';
+import {
+  clientUrgency,
+  DEFAULT_EXPIRY_WARNING_MS,
+  DEFAULT_TRAFFIC_WARNING_RATIO,
+} from '@/lib/clients/urgency';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
@@ -606,18 +611,14 @@ export default function ClientsPage() {
   const clientBucket = useCallback(
     (row: ClientRecord | null | undefined): Bucket | null => {
       if (!row) return null;
-      const traffic = row.traffic || {};
-      const used = (traffic.up || 0) + (traffic.down || 0);
-      const total = row.totalGB || 0;
-      const now = Date.now();
-      const expired = (row.expiryTime ?? 0) > 0 && (row.expiryTime ?? 0) <= now;
-      const exhausted = total > 0 && used >= total;
-      if (expired || exhausted) return 'depleted';
+      const urgency = clientUrgency(row, {
+        now: Date.now(),
+        expireDiffMs: expireDiff,
+        trafficDiffBytes: trafficDiff,
+      });
+      if (urgency === 'depleted') return 'depleted';
       if (!row.enable) return 'deactive';
-      const nearExpiry =
-        (row.expiryTime ?? 0) > 0 && (row.expiryTime ?? 0) - now < (expireDiff || 0);
-      const nearLimit = total > 0 && total - used < (trafficDiff || 0);
-      if (nearExpiry || nearLimit) return 'expiring';
+      if (urgency === 'expiring') return 'expiring';
       return 'active';
     },
     [expireDiff, trafficDiff],
@@ -658,9 +659,10 @@ export default function ClientsPage() {
     const total = row.totalGB || 0;
     if (total <= 0) return 'purple';
     const used = (row.traffic?.up || 0) + (row.traffic?.down || 0);
-    const ratio = used / total;
-    if (ratio >= 1) return 'red';
-    if (ratio >= 0.85) return 'orange';
+    const remaining = total - used;
+    if (remaining <= 0) return 'red';
+    const warningThreshold = Math.max(trafficDiff, total * DEFAULT_TRAFFIC_WARNING_RATIO);
+    if (remaining < warningThreshold) return 'orange';
     return 'green';
   }
 
@@ -687,7 +689,7 @@ export default function ClientsPage() {
     if (row.expiryTime < 0) return 'blue';
     const now = Date.now();
     if (row.expiryTime <= now) return 'red';
-    if (row.expiryTime - now < 86400 * 1000 * 3) return 'orange';
+    if (row.expiryTime - now < Math.max(expireDiff, DEFAULT_EXPIRY_WARNING_MS)) return 'orange';
     return 'green';
   }
 
@@ -1259,6 +1261,7 @@ export default function ClientsPage() {
       allGroups,
       datepicker,
       trafficDiff,
+      expireDiff,
       clientSpeed,
     ],
   );
