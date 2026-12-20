@@ -37,6 +37,8 @@ func TestClientTrafficLifecyclePostgres(t *testing.T) {
 		{"sibling lifecycle", TestNodeInboundPushDisablingASharedClientRemovesItFromEveryHandler},
 		{"detached lifecycle", TestUpdate_NoInbound_SyncsEnforcementRow},
 		{"reattachment", TestAddClientStat_MultiInboundReattachStaysIdempotent},
+		{"narrow idle delayed start", TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart},
+		{"queued bump cancellation", TestBumpClientsLastOnlineContextQueuedCancellationLeavesNoLateWrite},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("client_traffic_lifecycle")
