@@ -162,98 +162,134 @@ func TestClientHwidUnblockRefusedWhileSlotsAreFull(t *testing.T) {
 // Single final delete must preserve shared-subscription HWIDs (allowed and banned)
 // while any normalized owner survives, and clean them once the final owner is deleted (#7660).
 func TestClientDelete_SharedSubIDPreservesSurvivingHWIDs(t *testing.T) {
+	const subID = "shared-sub-7660"
+	modes := []struct {
+		name           string
+		survivorSubID  string
+		exactKeyLimit1 bool
+	}{
+		{"exact_subId", subID, true},
+		{"whitespace_legacy_subId", "  " + subID + " \t", false},
+	}
 	for _, keepTraffic := range []bool{false, true} {
-		t.Run(fmt.Sprintf("keepTraffic=%t", keepTraffic), func(t *testing.T) {
-			initClientHwidTestDB(t)
-			db := database.GetDB()
-			svc := &ClientService{}
-			inboundSvc := &InboundService{}
+		for _, mode := range modes {
+			t.Run(fmt.Sprintf("keepTraffic=%t/%s", keepTraffic, mode.name), func(t *testing.T) {
+				initClientHwidTestDB(t)
+				db := database.GetDB()
+				svc := &ClientService{}
+				inboundSvc := &InboundService{}
 
-			const subID = "shared-sub-7660"
-			ownerA := &model.ClientRecord{
-				Email:     "owner-a@shared",
-				SubID:     subID,
-				UUID:      "11111111-2222-4333-8444-555555555601",
-				Enable:    true,
-				LimitHwid: 2,
-			}
-			// Disabled, unattached survivor with legacy whitespace around the shared SubID.
-			ownerB := &model.ClientRecord{
-				Email:     "owner-b@shared",
-				SubID:     "  " + subID + " \t",
-				UUID:      "11111111-2222-4333-8444-555555555602",
-				Enable:    false,
-				LimitHwid: 2,
-			}
-			if err := db.Create(ownerA).Error; err != nil {
-				t.Fatalf("seed ownerA: %v", err)
-			}
-			if err := db.Create(ownerB).Error; err != nil {
-				t.Fatalf("seed ownerB: %v", err)
-			}
-
-			if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-allowed"}); err != nil || !r.Allowed {
-				t.Fatalf("register allowed: %+v, %v", r, err)
-			}
-			if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-banned"}); err != nil || !r.Allowed {
-				t.Fatalf("register banned: %+v, %v", r, err)
-			}
-			var initialRows []model.ClientHwid
-			if err := db.Where("sub_id = ?", subID).Order("id").Find(&initialRows).Error; err != nil || len(initialRows) != 2 {
-				t.Fatalf("initial hwids: %+v, %v", initialRows, err)
-			}
-			var allowedID, bannedID int
-			for _, row := range initialRows {
-				if row.HwidHash == hashHwid("dev-banned") {
-					bannedID = row.Id
-				} else {
-					allowedID = row.Id
+				ownerA := &model.ClientRecord{
+					Email:     "owner-a@shared",
+					SubID:     subID,
+					UUID:      "11111111-2222-4333-8444-555555555601",
+					Enable:    true,
+					LimitHwid: 2,
 				}
-			}
-			if err := svc.SetClientHwidBlocked(ownerA.Email, bannedID, true); err != nil {
-				t.Fatalf("block dev-banned: %v", err)
-			}
+				ownerB := &model.ClientRecord{
+					Email:     "owner-b@shared",
+					SubID:     mode.survivorSubID,
+					UUID:      "11111111-2222-4333-8444-555555555602",
+					Enable:    true,
+					LimitHwid: 1,
+				}
+				if err := db.Create(ownerA).Error; err != nil {
+					t.Fatalf("seed ownerA: %v", err)
+				}
+				if err := db.Create(ownerB).Error; err != nil {
+					t.Fatalf("seed ownerB: %v", err)
+				}
+				// ClientRecord.Enable has default:true; persist disabled explicitly via UpdateColumn.
+				if err := db.Model(&model.ClientRecord{}).Where("id = ?", ownerB.Id).UpdateColumn("enable", false).Error; err != nil {
+					t.Fatalf("disable ownerB: %v", err)
+				}
+				var reloadedB model.ClientRecord
+				if err := db.First(&reloadedB, ownerB.Id).Error; err != nil {
+					t.Fatalf("reload ownerB: %v", err)
+				}
+				if reloadedB.Enable || reloadedB.SubID != mode.survivorSubID {
+					t.Fatalf("persisted ownerB = {Enable:%t SubID:%q}, want {false %q}", reloadedB.Enable, reloadedB.SubID, mode.survivorSubID)
+				}
+				var attachCount int64
+				if err := db.Model(&model.ClientInbound{}).Where("client_id = ?", ownerB.Id).Count(&attachCount).Error; err != nil || attachCount != 0 {
+					t.Fatalf("ownerB attachments = %d (%v), want 0", attachCount, err)
+				}
 
-			if _, err := svc.Delete(inboundSvc, ownerA.Id, keepTraffic); err != nil {
-				t.Fatalf("Delete(ownerA): %v", err)
-			}
+				if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-allowed"}); err != nil || !r.Allowed {
+					t.Fatalf("register allowed: %+v, %v", r, err)
+				}
+				if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-banned"}); err != nil || !r.Allowed {
+					t.Fatalf("register banned: %+v, %v", r, err)
+				}
+				var initialRows []model.ClientHwid
+				if err := db.Where("sub_id = ?", subID).Order("id").Find(&initialRows).Error; err != nil || len(initialRows) != 2 {
+					t.Fatalf("initial hwids: %+v, %v", initialRows, err)
+				}
+				var allowedID, bannedID int
+				for _, row := range initialRows {
+					if row.HwidHash == hashHwid("dev-banned") {
+						bannedID = row.Id
+					} else {
+						allowedID = row.Id
+					}
+				}
+				if err := svc.SetClientHwidBlocked(ownerA.Email, bannedID, true); err != nil {
+					t.Fatalf("block dev-banned: %v", err)
+				}
 
-			var surviving []model.ClientHwid
-			if err := db.Where("sub_id = ?", subID).Order("id").Find(&surviving).Error; err != nil {
-				t.Fatalf("load surviving hwids: %v", err)
-			}
-			if len(surviving) != 2 {
-				t.Fatalf("surviving hwids after deleting one co-owner = %d, want 2 (%+v)", len(surviving), surviving)
-			}
-			byID := make(map[int]bool, len(surviving))
-			for _, row := range surviving {
-				byID[row.Id] = row.Blocked
-			}
-			if blocked, ok := byID[allowedID]; !ok || blocked {
-				t.Fatalf("allowed row %d missing or blocked: %+v", allowedID, byID)
-			}
-			if blocked, ok := byID[bannedID]; !ok || !blocked {
-				t.Fatalf("banned row %d missing or unblocked: %+v", bannedID, byID)
-			}
-			if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-banned"}); err != nil || r.Allowed || !r.Blocked {
-				t.Fatalf("gate for banned device after co-owner delete = %+v, %v", r, err)
-			}
-			if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-allowed"}); err != nil || !r.Allowed || r.Blocked {
-				t.Fatalf("gate for allowed device after co-owner delete = %+v, %v", r, err)
-			}
+				if _, err := svc.Delete(inboundSvc, ownerA.Id, keepTraffic); err != nil {
+					t.Fatalf("Delete(ownerA): %v", err)
+				}
 
-			// Deleting the final normalized owner must remove all HWID rows for the subscription.
-			if _, err := svc.Delete(inboundSvc, ownerB.Id, keepTraffic); err != nil {
-				t.Fatalf("Delete(ownerB): %v", err)
-			}
-			var remaining int64
-			if err := db.Model(&model.ClientHwid{}).Where("sub_id = ?", subID).Count(&remaining).Error; err != nil {
-				t.Fatalf("count remaining hwids: %v", err)
-			}
-			if remaining != 0 {
-				t.Fatalf("remaining hwids after deleting final owner = %d, want 0", remaining)
-			}
-		})
+				if err := db.First(&reloadedB, ownerB.Id).Error; err != nil || reloadedB.Enable || reloadedB.SubID != mode.survivorSubID {
+					t.Fatalf("surviving ownerB after delete = {Enable:%t SubID:%q} (%v), want disabled %q", reloadedB.Enable, reloadedB.SubID, err, mode.survivorSubID)
+				}
+				var surviving []model.ClientHwid
+				if err := db.Where("sub_id = ?", subID).Order("id").Find(&surviving).Error; err != nil {
+					t.Fatalf("load surviving hwids: %v", err)
+				}
+				if len(surviving) != 2 {
+					t.Fatalf("surviving hwids after deleting one co-owner = %d, want 2 (%+v)", len(surviving), surviving)
+				}
+				byID := make(map[int]bool, len(surviving))
+				for _, row := range surviving {
+					byID[row.Id] = row.Blocked
+				}
+				if blocked, ok := byID[allowedID]; !ok || blocked {
+					t.Fatalf("allowed row %d missing or blocked: %+v", allowedID, byID)
+				}
+				if blocked, ok := byID[bannedID]; !ok || !blocked {
+					t.Fatalf("banned row %d missing or unblocked: %+v", bannedID, byID)
+				}
+				if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-banned"}); err != nil || r.Allowed || !r.Blocked {
+					t.Fatalf("gate for banned device after co-owner delete = %+v, %v", r, err)
+				}
+				if mode.exactKeyLimit1 {
+					if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-allowed"}); err != nil || !r.Allowed || r.Blocked || !r.Active || r.Limit != 1 {
+						t.Fatalf("gate for allowed device under survivor limit=1 = %+v, %v", r, err)
+					}
+					if r, err := svc.EnforceHwidForSubID(subID, HwidRequest{Hwid: "dev-third"}); err != nil || r.Allowed || !r.MaxDevicesReached || r.Limit != 1 {
+						t.Fatalf("gate for third device under survivor limit=1 = %+v, %v", r, err)
+					}
+					var afterThird int64
+					if err := db.Model(&model.ClientHwid{}).Where("sub_id = ?", subID).Count(&afterThird).Error; err != nil || afterThird != 2 {
+						t.Fatalf("hwid count after denied third device = %d (%v), want 2", afterThird, err)
+					}
+				}
+
+				// Deleting the final normalized owner must remove both original HWID rows.
+				if _, err := svc.Delete(inboundSvc, ownerB.Id, keepTraffic); err != nil {
+					t.Fatalf("Delete(ownerB): %v", err)
+				}
+				var remaining int64
+				if err := db.Model(&model.ClientHwid{}).Where("sub_id = ?", subID).Count(&remaining).Error; err != nil {
+					t.Fatalf("count remaining hwids: %v", err)
+				}
+				if remaining != 0 {
+					t.Fatalf("remaining hwids after deleting final owner = %d, want 0", remaining)
+				}
+			})
+		}
 	}
 }
 

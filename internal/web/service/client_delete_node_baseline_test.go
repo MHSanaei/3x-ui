@@ -263,7 +263,10 @@ func TestClientDelete_LifecycleFencesAndFinalTxRollback(t *testing.T) {
 		seedFiveTrafficTables(t, db, email, ib.Id)
 
 		const cbName = "test:recreate_client_incarnation"
-		var swapped atomic.Bool
+		var (
+			swapped       atomic.Bool
+			replacementID atomic.Int64
+		)
 		if err := db.Callback().Update().After("gorm:update").Register(cbName, func(tx *gorm.DB) {
 			if tx.Statement == nil || tx.Statement.Table != "inbounds" || !swapped.CompareAndSwap(false, true) {
 				return
@@ -278,6 +281,7 @@ func TestClientDelete_LifecycleFencesAndFinalTxRollback(t *testing.T) {
 				_ = tx.AddError(err)
 				return
 			}
+			replacementID.Store(int64(replacement.Id))
 			// Seed fresh rows owned by the recreated incarnation after fan-out detached the old one.
 			for _, row := range []any{
 				&xray.ClientTraffic{InboundId: ib.Id, Email: email, Enable: true, Up: 77, Down: 88},
@@ -304,6 +308,29 @@ func TestClientDelete_LifecycleFencesAndFinalTxRollback(t *testing.T) {
 			t.Fatal("incarnation swap callback did not fire")
 		}
 		assertFiveTrafficCounts(t, db, email, 1, 1, 1, 2, 2)
+
+		var gotRec model.ClientRecord
+		if err := db.Where("email = ?", email).First(&gotRec).Error; err != nil || gotRec.Id != int(replacementID.Load()) || gotRec.Id == rec.Id || gotRec.UUID != "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a099" {
+			t.Fatalf("replacement record = %+v (%v), want id=%d uuid=5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a099", gotRec, err, replacementID.Load())
+		}
+		var gotLocal xray.ClientTraffic
+		if err := db.Where("email = ?", email).First(&gotLocal).Error; err != nil || gotLocal.Up != 77 || gotLocal.Down != 88 {
+			t.Fatalf("replacement client_traffics = (%d,%d) (%v), want (77,88)", gotLocal.Up, gotLocal.Down, err)
+		}
+		var gotGlobal model.ClientGlobalTraffic
+		if err := db.Where("email = ?", email).First(&gotGlobal).Error; err != nil || gotGlobal.Up != 77 || gotGlobal.Down != 88 {
+			t.Fatalf("replacement client_global_traffics = (%d,%d) (%v), want (77,88)", gotGlobal.Up, gotGlobal.Down, err)
+		}
+		var gotFlat model.InboundClientIps
+		if err := db.Where("client_email = ?", email).First(&gotFlat).Error; err != nil || gotFlat.Ips != `[{"ip":"203.0.113.77","timestamp":1700000000}]` {
+			t.Fatalf("replacement inbound_client_ips = %q (%v)", gotFlat.Ips, err)
+		}
+		var gotNodeIPs []model.NodeClientIp
+		if err := db.Where("email = ?", email).Order("node_guid").Find(&gotNodeIPs).Error; err != nil || len(gotNodeIPs) != 2 ||
+			gotNodeIPs[0].NodeGuid != "node-guid-1" || gotNodeIPs[0].Ips != `[{"ip":"198.51.100.1","timestamp":1700000000}]` ||
+			gotNodeIPs[1].NodeGuid != "node-guid-2" || gotNodeIPs[1].Ips != `[{"ip":"198.51.100.2","timestamp":1700000000}]` {
+			t.Fatalf("preserved node_client_ips = %+v (%v)", gotNodeIPs, err)
+		}
 	})
 
 	t.Run("final tx failure after earlier deletes rolls back and retry succeeds", func(t *testing.T) {
