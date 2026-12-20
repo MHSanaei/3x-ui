@@ -105,55 +105,17 @@ const initialUltra = readUltra();
 const initialDark = resolveDark(initialMode, systemPrefersDark());
 applyDom(initialDark, initialUltra && initialDark);
 
-const DARK_TOKENS = {
-  colorBgBase: '#1a1b1f',
-  colorBgLayout: '#1a1b1f',
-  colorBgContainer: '#23252b',
-  colorBgElevated: '#2d2f37',
+const BRAND = '#6366f1';
+const RADIUS_TOKENS = {
+  borderRadius: 10,
+  borderRadiusLG: 16,
+  borderRadiusSM: 8,
+  borderRadiusXS: 6,
 };
-const ULTRA_DARK_TOKENS = {
-  colorBgBase: '#000',
-  colorBgLayout: '#000',
-  colorBgContainer: '#101013',
-  colorBgElevated: '#1a1a1e',
-};
-const DARK_LAYOUT_TOKENS = {
-  bodyBg: '#1a1b1f',
-  headerBg: '#15161a',
-  headerColor: '#ffffff',
-  footerBg: '#1a1b1f',
-  siderBg: '#15161a',
-  triggerBg: '#23252b',
-  triggerColor: '#ffffff',
-};
-const ULTRA_DARK_LAYOUT_TOKENS = {
-  bodyBg: '#000',
-  headerBg: '#050507',
-  headerColor: '#ffffff',
-  footerBg: '#000',
-  siderBg: '#050507',
-  triggerBg: '#1a1a1e',
-  triggerColor: '#ffffff',
-};
-const DARK_MENU_TOKENS = {
-  darkItemBg: '#15161a',
-  darkSubMenuItemBg: '#1a1b1f',
-  darkPopupBg: '#23252b',
-};
-const ULTRA_DARK_MENU_TOKENS = {
-  darkItemBg: '#050507',
-  darkSubMenuItemBg: '#000',
-  darkPopupBg: '#101013',
-};
-const DARK_CARD_TOKENS = {
-  colorBorderSecondary: 'rgba(255, 255, 255, 0.06)',
-};
-const ULTRA_DARK_CARD_TOKENS = {
-  colorBorderSecondary: 'rgba(255, 255, 255, 0.04)',
-};
-const STATISTIC_TOKENS = {
-  contentFontSize: 17,
-  titleFontSize: 11,
+const CONTROL_TOKENS = {
+  controlHeight: 36,
+  controlHeightLG: 42,
+  controlHeightSM: 28,
 };
 const LIGHT_CONTRAST_TOKENS = {
   colorTextDescription: 'rgba(0, 0, 0, 0.58)',
@@ -163,12 +125,132 @@ const LIGHT_CONTRAST_TOKENS = {
   colorErrorText: '#cf1322',
   colorSuccessText: '#237804',
 };
-const LIGHT_BUTTON_TOKENS = {
-  colorPrimary: '#0958d9',
-  colorPrimaryHover: '#2468e5',
-  colorPrimaryActive: '#073ea8',
-};
 
+const LIGHT_TOKENS = {
+  colorPrimary: BRAND,
+  colorPrimaryHover: '#7c80f7',
+  colorPrimaryActive: '#4f46e5',
+  colorInfo: BRAND,
+  colorLink: '#4f46e5',
+  colorLinkHover: '#8b5cf6',
+  colorBgLayout: '#f4f5fb',
+  colorBgContainer: '#ffffff',
+  colorBgElevated: '#ffffff',
+  colorBorder: '#dfe3f0',
+  colorBorderSecondary: '#e9ecf6',
+  colorText: '#101322',
+  colorTextSecondary: '#4b5268',
+  boxShadowSecondary: '0 18px 44px -12px rgb(15 23 42 / 22%)',
+  ...RADIUS_TOKENS,
+  ...CONTROL_TOKENS,
+  ...LIGHT_CONTRAST_TOKENS,
+};
+const DARK_TOKENS = {
+  colorPrimary: '#818cf8',
+  colorPrimaryHover: '#a5b4fc',
+  colorPrimaryActive: '#6366f1',
+  colorInfo: '#818cf8',
+  colorLink: '#a5b4fc',
+  colorBgBase: '#0e1018',
+  colorBgLayout: '#0e1018',
+  colorBgContainer: '#151827',
+  colorBgElevated: '#1b1f33',
+  colorBorder: '#2a3049',
+  colorBorderSecondary: '#222640',
+  boxShadowSecondary: '0 24px 56px -16px rgb(0 0 0 / 70%)',
+  ...RADIUS_TOKENS,
+  ...CONTROL_TOKENS,
+};
+const ULTRA_DARK_TOKENS = {
+  ...DARK_TOKENS,
+  colorBgBase: '#05060b',
+  colorBgLayout: '#05060b',
+  colorBgContainer: '#0c0e18',
+  colorBgElevated: '#11131f',
+  colorBorder: '#1f2438',
+  colorBorderSecondary: '#181c2e',
+};
+const LIGHT_LAYOUT_TOKENS = {
+  bodyBg: '#f4f5fb',
+  headerBg: '#f4f5fb',
+  headerColor: '#101322',
+  footerBg: '#f4f5fb',
+  siderBg: '#ffffff',
+  triggerBg: '#eef0fb',
+  triggerColor: '#4f46e5',
+};
+const DARK_LAYOUT_TOKENS = {
+  bodyBg: '#0e1018',
+  headerBg: '#0e1018',
+  headerColor: '#eef1ff',
+  footerBg: '#0e1018',
+  siderBg: '#111422',
+  triggerBg: '#1b1f33',
+  triggerColor: '#c7d2fe',
+};
+const ULTRA_DARK_LAYOUT_TOKENS = {
+  bodyBg: '#05060b',
+  headerBg: '#05060b',
+  headerColor: '#eef1ff',
+  footerBg: '#05060b',
+  siderBg: '#070812',
+  triggerBg: '#11131f',
+  triggerColor: '#c7d2fe',
+};
+const LIGHT_MENU_TOKENS = {
+  itemBg: 'transparent',
+  itemColor: '#4b5268',
+  itemHoverBg: 'rgb(99 102 241 / 8%)',
+  itemHoverColor: '#4f46e5',
+  itemSelectedBg: 'rgb(99 102 241 / 12%)',
+  itemSelectedColor: '#4f46e5',
+  itemBorderRadius: 10,
+  itemHeight: 40,
+  subMenuItemBg: 'transparent',
+};
+const DARK_MENU_TOKENS = {
+  itemBg: 'transparent',
+  itemColor: '#a8b1d4',
+  itemHoverBg: 'rgb(129 140 248 / 10%)',
+  itemHoverColor: '#c7d2fe',
+  itemSelectedBg: 'rgb(129 140 248 / 16%)',
+  itemSelectedColor: '#c7d2fe',
+  itemBorderRadius: 10,
+  itemHeight: 40,
+  subMenuItemBg: 'transparent',
+  darkItemBg: '#111422',
+  darkSubMenuItemBg: '#0e1018',
+  darkPopupBg: '#1b1f33',
+};
+const ULTRA_DARK_MENU_TOKENS = {
+  ...DARK_MENU_TOKENS,
+  darkItemBg: '#070812',
+  darkSubMenuItemBg: '#05060b',
+  darkPopupBg: '#0c0e18',
+};
+const LIGHT_TABLE_TOKENS = {
+  headerBg: '#f7f8fd',
+  headerColor: '#5b6178',
+  borderColor: '#e9ecf6',
+  headerSplitColor: 'transparent',
+  rowHoverBg: 'rgb(99 102 241 / 5%)',
+};
+const DARK_TABLE_TOKENS = {
+  headerBg: '#1a1e31',
+  headerColor: '#9aa3c7',
+  borderColor: '#222640',
+  headerSplitColor: 'transparent',
+  rowHoverBg: 'rgb(129 140 248 / 8%)',
+};
+const STATISTIC_TOKENS = {
+  contentFontSize: 17,
+  titleFontSize: 11,
+};
+const BUTTON_TOKENS = {
+  borderRadius: 10,
+  borderRadiusSM: 8,
+  borderRadiusLG: 12,
+};
 // hashed:false drops the `:where(.css-<hash>)` wrapper antd puts around every
 // rule. It costs nothing in specificity — `:where()` contributes zero, so the
 // panel's own `.ant-*` overrides still win — and it removes roughly 5,700
@@ -188,10 +270,16 @@ export function buildAntdThemeConfig(isDark: boolean, isUltra: boolean): ThemeCo
     return {
       ...SHARED_STYLE_CONFIG,
       algorithm: antdTheme.defaultAlgorithm,
-      token: LIGHT_CONTRAST_TOKENS,
+      token: LIGHT_TOKENS,
       components: {
+        Layout: LIGHT_LAYOUT_TOKENS,
+        Menu: LIGHT_MENU_TOKENS,
+        Table: LIGHT_TABLE_TOKENS,
+        Card: { headerBg: 'transparent' },
         Statistic: STATISTIC_TOKENS,
-        Button: LIGHT_BUTTON_TOKENS,
+        Button: BUTTON_TOKENS,
+        Modal: { borderRadiusLG: 20 },
+        Segmented: { itemSelectedBg: '#ffffff', trackBg: '#eef0fb' },
       },
     };
   }
@@ -202,8 +290,15 @@ export function buildAntdThemeConfig(isDark: boolean, isUltra: boolean): ThemeCo
     components: {
       Layout: isUltra ? ULTRA_DARK_LAYOUT_TOKENS : DARK_LAYOUT_TOKENS,
       Menu: isUltra ? ULTRA_DARK_MENU_TOKENS : DARK_MENU_TOKENS,
-      Card: isUltra ? ULTRA_DARK_CARD_TOKENS : DARK_CARD_TOKENS,
+      Table: DARK_TABLE_TOKENS,
+      Card: {
+        headerBg: 'transparent',
+        colorBorderSecondary: isUltra ? 'rgba(255, 255, 255, 0.04)' : 'rgba(255, 255, 255, 0.07)',
+      },
       Statistic: STATISTIC_TOKENS,
+      Button: BUTTON_TOKENS,
+      Modal: { borderRadiusLG: 20 },
+      Segmented: { itemSelectedBg: '#232a48', trackBg: '#111422' },
     },
   };
 }

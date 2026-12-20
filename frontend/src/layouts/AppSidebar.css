@@ -379,3 +379,58 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
   background-color: color-mix(in srgb, var(--ant-color-primary) 10%, transparent) !important;
   color: var(--ant-color-primary) !important;
 }
+
+/* Redesigned brand rail: gradient wordmark, tinted dividers, gradient active pill. */
+.sider-brand,
+.drawer-header {
+  border-bottom-color: var(--xui-border);
+}
+
+.brand-text,
+.drawer-brand {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--xui-brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.brand-text {
+  font-size: 21px;
+}
+
+.sider-nav .ant-menu,
+.sider-utility .ant-menu {
+  padding-inline: 10px;
+}
+
+.sider-nav .ant-menu-item,
+.sider-utility .ant-menu-item,
+.drawer-menu .ant-menu-item {
+  border-radius: 10px;
+}
+
+.sider-nav .ant-menu-item-selected,
+.sider-utility .ant-menu-item-selected,
+.drawer-menu .ant-menu-item-selected {
+  background: var(--xui-brand-gradient) !important;
+  color: #fff !important;
+  box-shadow: 0 10px 22px -10px rgb(99 102 241 / 70%);
+}
+
+.sider-nav .ant-menu-item-selected .anticon,
+.sider-utility .ant-menu-item-selected .anticon,
+.drawer-menu .ant-menu-item-selected .anticon {
+  color: #fff !important;
+}
+
+.ant-sidebar > .ant-layout-sider {
+  border-right: 1px solid var(--xui-border);
+}
+
+.drawer-handle {
+  background: var(--xui-brand-gradient);
+  box-shadow: 0 10px 24px -8px rgb(99 102 241 / 70%);
+}
+
