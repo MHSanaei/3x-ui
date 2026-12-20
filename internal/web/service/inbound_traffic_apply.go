@@ -139,6 +139,8 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var removed map[string]map[string]struct{}
+	// Renewals can re-add many clients of one inbound; read its testseed once.
+	testseeds := make(map[int][]uint32)
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
@@ -157,7 +159,12 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		if err == nil {
 			switch plan.action {
 			case trafficAddUser:
-				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
+				testseed, cached := testseeds[plan.inbound.Id]
+				if !cached {
+					testseed = xray.InboundTestseed(string(plan.inbound.Protocol), plan.inbound.Settings)
+					testseeds[plan.inbound.Id] = testseed
+				}
+				err = rt.AddUser(context.Background(), &plan.inbound, xray.WithTestseed(plan.client, testseed))
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
 				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {

@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -36,7 +37,7 @@ func TestDisconnectClientTemporarilySkipsReverseClient(t *testing.T) {
 	}
 	clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Reverse: &model.ClientReverse{Tag: "rev-out"}}}
 
-	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
+	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients, xray.InboundTestseed(string(inbound.Protocol), inbound.Settings))
 
 	var skipped, attempted bool
 	for _, line := range logger.GetLogs(500, "warning") {
@@ -69,7 +70,7 @@ func TestDisconnectClientTemporarilyAllowsHysteria(t *testing.T) {
 	}
 	clients := []model.Client{{Email: email, Auth: "secret"}}
 
-	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
+	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients, xray.InboundTestseed(string(inbound.Protocol), inbound.Settings))
 
 	var unsupported, attempted bool
 	for _, line := range logger.GetLogs(500, "warning") {
@@ -95,7 +96,7 @@ type fakeCoreAPI struct {
 	mu       sync.Mutex
 	ops      []string
 	onOp     func(op string)
-	testseed []uint32
+	testseed map[string][]uint32
 }
 
 func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -112,7 +113,10 @@ func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundR
 	if add, ok := operation.(*command.AddUserOperation); ok {
 		if account, err := add.GetUser().GetAccount().GetInstance(); err == nil {
 			if vlessAccount, ok := account.(*vless.Account); ok {
-				f.testseed = vlessAccount.GetTestseed()
+				if f.testseed == nil {
+					f.testseed = make(map[string][]uint32)
+				}
+				f.testseed[add.GetUser().GetEmail()] = vlessAccount.GetTestseed()
 			}
 		}
 	}
@@ -188,7 +192,7 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 			startFakeCoreAPI(t, core)
 
 			clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Enable: true}}
-			(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
+			(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients, xray.InboundTestseed(string(inbound.Protocol), inbound.Settings))
 
 			core.mu.Lock()
 			defer core.mu.Unlock()
@@ -200,32 +204,89 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 }
 
 // The re-add must carry the inbound's settings.testseed, as a restart does, or the
-// client comes back with the default Vision padding.
+// client comes back with the default Vision padding. The seed is read once per inbound.
 func TestDisconnectClientTemporarilyKeepsInboundTestseed(t *testing.T) {
 	setupIntegrationDB(t)
 	db := database.GetDB()
-	const email = "testseed-probe"
-	inbound := seedLinkedInboundWithClient(t, "testseed-probe-tag", email, 1)
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", true).Error; err != nil {
-		t.Fatal(err)
+	seedA, seedB := []uint32{800, 400, 800, 128}, []uint32{900, 500, 900, 256}
+	inbounds := []struct {
+		tag, settings string
+		protocol      model.Protocol
+		emails        []string
+		want          []uint32
+	}{
+		{"seed-a", `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`, model.VLESS, []string{"a1", "a2", "a3"}, seedA},
+		{"seed-b", `{"clients":[],"decryption":"none","TestSeed":[900,500,900,256]}`, model.VLESS, []string{"b1"}, seedB},
+		{"no-seed", `{"clients":[],"decryption":"none"}`, model.VLESS, []string{"n1"}, nil},
+		{"vmess", `{"clients":[],"testseed":[800,400,800,128]}`, model.VMESS, []string{"v1"}, nil},
 	}
-	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: email, Enable: true}).Error; err != nil {
-		t.Fatal(err)
-	}
-	inbound.Settings = `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`
 
 	core := &fakeCoreAPI{}
 	startFakeCoreAPI(t, core)
-
-	clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Flow: "xtls-rprx-vision", Enable: true}}
-	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
+	cache := make(map[int]disconnectInbound)
+	var wantOps []string
+	for _, ib := range inbounds {
+		inbound := seedLinkedInboundWithClient(t, ib.tag, ib.emails[0], 1)
+		inbound.Protocol, inbound.Settings = ib.protocol, ib.settings
+		for i, email := range ib.emails {
+			if i > 0 {
+				client := &model.ClientRecord{Email: email, LimitIP: 1}
+				if err := db.Create(client).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&model.ClientInbound{ClientId: client.Id, InboundId: inbound.Id}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", true).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: email, Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Flow: "xtls-rprx-vision", Enable: true}}
+			entry := cachedDisconnectInbound(cache, inbound)
+			(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients, entry.testseed)
+			wantOps = append(wantOps, "remove", "add")
+		}
+	}
 
 	core.mu.Lock()
 	defer core.mu.Unlock()
-	if !slices.Equal(core.ops, []string{"remove", "add"}) {
-		t.Fatalf("core saw %v, want [remove add]", core.ops)
+	if !slices.Equal(core.ops, wantOps) {
+		t.Fatalf("core saw %v, want %v", core.ops, wantOps)
 	}
-	if want := []uint32{800, 400, 800, 128}; !slices.Equal(core.testseed, want) {
-		t.Fatalf("re-added testseed = %v, want %v", core.testseed, want)
+	for _, ib := range inbounds {
+		for _, email := range ib.emails {
+			if got := core.testseed[email]; ib.protocol == model.VLESS && !slices.Equal(got, ib.want) {
+				t.Errorf("%s re-added with testseed %v, want %v", email, got, ib.want)
+			}
+		}
+	}
+	if len(cache) != len(inbounds) {
+		t.Fatalf("cache holds %d inbounds, want %d", len(cache), len(inbounds))
+	}
+}
+
+// One scan can re-add many clients of one large inbound; its settings must be read
+// once for all of them, not once per client.
+func BenchmarkCachedDisconnectInbound(b *testing.B) {
+	clients := make([]map[string]any, 20000)
+	for i := range clients {
+		clients[i] = map[string]any{"id": fmt.Sprintf("%08d-1111-4111-8111-111111111111", i), "email": fmt.Sprintf("user-%d@example.test", i), "flow": "xtls-rprx-vision", "enable": true}
+	}
+	data, _ := json.Marshal(map[string]any{"clients": clients, "decryption": "none", "testseed": []int{800, 400, 800, 128}})
+	inbound := &model.Inbound{Id: 1, Protocol: model.VLESS, Settings: string(data)}
+	for _, readds := range []int{1, 100} {
+		b.Run(fmt.Sprintf("%d re-adds", readds), func(b *testing.B) {
+			for b.Loop() {
+				cache := make(map[int]disconnectInbound)
+				for range readds {
+					if entry := cachedDisconnectInbound(cache, inbound); len(entry.testseed) != 4 {
+						b.Fatal("testseed not read")
+					}
+				}
+			}
+		})
 	}
 }

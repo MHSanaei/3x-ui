@@ -416,14 +416,10 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	// Xray disconnects run after the commit so their network round-trips never
 	// extend the scan's write transaction (node syncs upsert the same table).
 	shouldCleanLog = shouldCleanLog || len(published) > 0
-	clientsCache := make(map[int][]model.Client)
+	clientsCache := make(map[int]disconnectInbound)
 	for _, d := range published {
-		clients, cached := clientsCache[d.inbound.Id]
-		if !cached {
-			clients, _ = service.ParseInboundSettingsClients(d.inbound.Settings)
-			clientsCache[d.inbound.Id] = clients
-		}
-		j.disconnectClientTemporarily(d.inbound, d.email, clients)
+		entry := cachedDisconnectInbound(clientsCache, d.inbound)
+		j.disconnectClientTemporarily(d.inbound, d.email, entry.clients, entry.testseed)
 	}
 
 	j.recordLocalAttribution(attribution)
@@ -758,9 +754,26 @@ func (j *CheckClientIpJob) recordBannedSeen(email string, banned, published []mo
 	}
 }
 
+// disconnectInbound is what the IP-limit re-add needs from an inbound's settings,
+// read once per inbound and scan instead of once per disconnected client.
+type disconnectInbound struct {
+	clients  []model.Client
+	testseed []uint32
+}
+
+func cachedDisconnectInbound(cache map[int]disconnectInbound, inbound *model.Inbound) disconnectInbound {
+	entry, cached := cache[inbound.Id]
+	if !cached {
+		entry.clients, _ = service.ParseInboundSettingsClients(inbound.Settings)
+		entry.testseed = xray.InboundTestseed(string(inbound.Protocol), inbound.Settings)
+		cache[inbound.Id] = entry
+	}
+	return entry
+}
+
 // disconnectClientTemporarily drops a client's credential for a moment, so new
 // handshakes are refused; the fail2ban ban is what ends live traffic.
-func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, clientEmail string, clients []model.Client) {
+func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, clientEmail string, clients []model.Client, testseed []uint32) {
 	var xrayAPI xray.XrayAPI
 	apiPort := j.resolveXrayAPIPort()
 	process := service.XrayCredentialEndpoint(apiPort)
@@ -788,7 +801,7 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	if clientConfig == nil {
 		return
 	}
-	clientConfig = xray.WithTestseed(clientConfig, xray.InboundTestseed(string(inbound.Protocol), inbound.Settings))
+	clientConfig = xray.WithTestseed(clientConfig, testseed)
 
 	// Protocols XrayAPI can remove and re-add from a marshaled model.Client.
 	// wireguard stays out: keepAlive marshals as a number, AddUser wants a string.

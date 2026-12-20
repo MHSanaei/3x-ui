@@ -546,7 +546,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	userMap = xray.WithTestseed(userMap, xray.InboundTestseed(string(ib.Protocol), ib.Settings))
+	userMap = xray.WithInboundTestseed(string(ib.Protocol), ib.Settings, userMap)
 	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
