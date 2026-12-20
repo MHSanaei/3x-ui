@@ -213,28 +213,16 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 		idleEmails = append(idleEmails, traffic.Email)
 	}
 	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(activeEmails))
-	// Observed 0/0 rows can still start a negative delayed-start expiry (#7536):
-	// scope single-chunk batches directly; project negative rows for large rosters.
-	if len(idleEmails) > 0 && len(idleEmails) <= sqlInChunk {
+	// Observed 0/0 rows can still start a negative delayed-start expiry (#7536);
+	// scope every idle chunk directly so unrelated dormant rows are never scanned.
+	for _, batch := range chunkStrings(idleEmails, sqlInChunk) {
 		var page []*xray.ClientTraffic
-		if err = tx.Model(xray.ClientTraffic{}).Where("email IN ? AND expiry_time < 0", idleEmails).Find(&page).Error; err != nil {
+		if err = tx.Model(xray.ClientTraffic{}).
+			Where("email IN ? AND expiry_time < 0", batch).
+			Find(&page).Error; err != nil {
 			return err
 		}
 		dbClientTraffics = append(dbClientTraffics, page...)
-	} else if len(idleEmails) > sqlInChunk {
-		idleSet := make(map[string]struct{}, len(idleEmails))
-		for _, email := range idleEmails {
-			idleSet[email] = struct{}{}
-		}
-		var delayedEmails []string
-		if err = tx.Model(xray.ClientTraffic{}).Where("expiry_time < 0").Pluck("email", &delayedEmails).Error; err != nil {
-			return err
-		}
-		for _, email := range delayedEmails {
-			if _, observed := idleSet[email]; observed {
-				activeEmails = append(activeEmails, email)
-			}
-		}
 	}
 	// Match purely by email. client_traffics is email-keyed (one shared row per
 	// email regardless of how many inbounds the client is attached to), and these

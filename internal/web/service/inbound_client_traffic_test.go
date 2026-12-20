@@ -338,8 +338,8 @@ func TestAddClientTrafficResolvesRenamedTuicClientByStableIdentity(t *testing.T)
 	}
 }
 
-// Observed 0/0 rows convert delayed-start expiry without scanning unrelated dormant rows
-// on small batches or loading ordinary idle rows on small/large batches (#7536).
+// Observed 0/0 rows convert delayed-start expiry using only observed-scoped chunks
+// across every batch size without scanning unrelated dormant rows (#7536).
 func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T) {
 	setupBulkDB(t)
 	db := database.GetDB()
@@ -354,7 +354,16 @@ func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T
 	activeUp := model.Client{Email: "active-up@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d107", Enable: true}
 	largeDelayed := model.Client{Email: "large-delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d108", Enable: true, ExpiryTime: -sevenDays}
 	retryDelayed := model.Client{Email: "retry-delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d105", Enable: true, ExpiryTime: -sevenDays}
-	vlessClients := []model.Client{delayed, unobserved, dupDelayed, activeDown, activeUp, largeDelayed, retryDelayed}
+	chunkDelayed := make([]model.Client, 16)
+	for i := range chunkDelayed {
+		chunkDelayed[i] = model.Client{
+			Email:      fmt.Sprintf("chunk-delayed-%02d@zero", i),
+			ID:         fmt.Sprintf("ce8d33df-3a64-4f10-8f9b-91c3a8e0d2%02d", i),
+			Enable:     true,
+			ExpiryTime: -sevenDays,
+		}
+	}
+	vlessClients := append([]model.Client{delayed, unobserved, dupDelayed, activeDown, activeUp, largeDelayed, retryDelayed}, chunkDelayed...)
 
 	ib := &model.Inbound{
 		UserId: 1, Tag: "zero-in", Enable: true, Port: 45101, Protocol: model.VLESS,
@@ -371,12 +380,12 @@ func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T
 	if err := db.Create(&xray.ClientTraffic{InboundId: 99999, Email: delayed.Email, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
 		t.Fatalf("seed delayed traffic: %v", err)
 	}
-	for _, c := range []model.Client{unobserved, dupDelayed, activeDown, activeUp, largeDelayed, retryDelayed} {
+	for _, c := range vlessClients[1:] {
 		if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: c.Email, Enable: true, ExpiryTime: c.ExpiryTime}).Error; err != nil {
 			t.Fatalf("seed %s: %v", c.Email, err)
 		}
 	}
-	// Seed many unobserved dormant negative-expiry rows plus ordinary idle rows.
+	// Seed many unobserved dormant negative-expiry rows plus 2*sqlInChunk ordinary idle rows.
 	dormantRows := make([]xray.ClientTraffic, 50)
 	for i := range dormantRows {
 		dormantRows[i] = xray.ClientTraffic{
@@ -386,7 +395,7 @@ func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T
 	if err := db.CreateInBatches(&dormantRows, 50).Error; err != nil {
 		t.Fatalf("seed dormant rows: %v", err)
 	}
-	idleRows := make([]xray.ClientTraffic, sqlInChunk+5)
+	idleRows := make([]xray.ClientTraffic, 2*sqlInChunk)
 	for i := range idleRows {
 		idleRows[i] = xray.ClientTraffic{InboundId: ib.Id, Email: fmt.Sprintf("idle-%03d@zero", i), Enable: true}
 	}
@@ -626,26 +635,69 @@ func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T
 		t.Fatalf("activeUpRow = (%d,%d) err=%v, want (256,0)", activeUpRow.Up, activeUpRow.Down, err)
 	}
 
-	// Tick 5: large idle roster (> sqlInChunk) projects negative rows once and loads only active + matched delayed rows.
+	// Tick 5: boundary sizes (399, 400, 401, 800) always issue ceil(idle/sqlInChunk) scoped selects and 0 global selects.
+	for _, size := range []int{sqlInChunk - 1, sqlInChunk} {
+		resetCounters()
+		batch := make([]*xray.ClientTraffic, size)
+		for i := range size {
+			batch[i] = &xray.ClientTraffic{Email: idleRows[i].Email}
+		}
+		if _, _, err := svc.AddXrayTrafficBatch(fmt.Sprintf("batch-boundary-%d", size), nil, batch); err != nil {
+			t.Fatalf("AddXrayTrafficBatch(%d): %v", size, err)
+		}
+		if scopedIdleSelects.Load() != 1 || scopedIdleRows.Load() != 0 || globalNegSelects.Load() != 0 || moverSelects.Load() != 0 {
+			t.Fatalf("boundary %d = scoped:%d(%d) globalNeg:%d mover:%d, want 1(0)/0/0",
+				size, scopedIdleSelects.Load(), scopedIdleRows.Load(), globalNegSelects.Load(), moverSelects.Load())
+		}
+	}
+
+	// 401 unique idle emails (400 ordinary idle + largeDelayed) plus 1 active mover: 2 scoped selects, 1 mover select.
 	resetCounters()
-	largeClients := make([]*xray.ClientTraffic, 0, len(idleRows)+2)
-	largeClients = append(largeClients,
+	batch401 := make([]*xray.ClientTraffic, 0, sqlInChunk+2)
+	batch401 = append(batch401,
 		&xray.ClientTraffic{Email: activeUp.Email, Up: 64, Down: 0},
 		&xray.ClientTraffic{Email: largeDelayed.Email},
 	)
-	for i := range idleRows {
-		largeClients = append(largeClients, &xray.ClientTraffic{Email: idleRows[i].Email})
+	for i := range sqlInChunk {
+		batch401 = append(batch401, &xray.ClientTraffic{Email: idleRows[i].Email})
 	}
-	if _, _, err := svc.AddXrayTrafficBatch("batch-large-roster", nil, largeClients); err != nil {
-		t.Fatalf("AddXrayTrafficBatch(tick 5): %v", err)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-boundary-401", nil, batch401); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(401): %v", err)
 	}
-	if globalNegSelects.Load() != 1 || scopedIdleSelects.Load() != 0 || moverSelects.Load() != 1 || moverRowsReturned.Load() != 2 {
-		t.Fatalf("tick 5 = globalNeg:%d scoped:%d mover:%d(%d), want 1/0/1(2)",
-			globalNegSelects.Load(), scopedIdleSelects.Load(), moverSelects.Load(), moverRowsReturned.Load())
+	if scopedIdleSelects.Load() != 2 || scopedIdleRows.Load() != 1 || globalNegSelects.Load() != 0 || moverSelects.Load() != 1 || moverRowsReturned.Load() != 1 {
+		t.Fatalf("boundary 401 = scoped:%d(%d) globalNeg:%d mover:%d(%d), want 2(1)/0/1(1)",
+			scopedIdleSelects.Load(), scopedIdleRows.Load(), globalNegSelects.Load(), moverSelects.Load(), moverRowsReturned.Load())
 	}
 	assertExpiryPositive(largeDelayed.Email, ib.Id)
+	if err := db.Where("email = ?", activeUp.Email).First(&activeUpRow).Error; err != nil || activeUpRow.Up != 320 || activeUpRow.Down != 0 {
+		t.Fatalf("activeUpRow after 401 batch = (%d,%d) err=%v, want (320,0)", activeUpRow.Up, activeUpRow.Down, err)
+	}
+
+	// 800 unique idle emails (16 delayed-start + 784 ordinary idle): 2 scoped selects materializing exactly 16 rows.
+	resetCounters()
+	batch800 := make([]*xray.ClientTraffic, 0, 2*sqlInChunk)
+	for _, c := range chunkDelayed {
+		batch800 = append(batch800, &xray.ClientTraffic{Email: c.Email})
+	}
+	for i := range 2*sqlInChunk - len(chunkDelayed) {
+		batch800 = append(batch800, &xray.ClientTraffic{Email: idleRows[i].Email})
+	}
+	if _, _, err := svc.AddXrayTrafficBatch("batch-boundary-800", nil, batch800); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(800): %v", err)
+	}
+	if scopedIdleSelects.Load() != 2 || scopedIdleRows.Load() != int64(len(chunkDelayed)) || globalNegSelects.Load() != 0 || moverSelects.Load() != 0 {
+		t.Fatalf("boundary 800 = scoped:%d(%d) globalNeg:%d mover:%d, want 2(%d)/0/0",
+			scopedIdleSelects.Load(), scopedIdleRows.Load(), globalNegSelects.Load(), moverSelects.Load(), len(chunkDelayed))
+	}
+	for _, c := range chunkDelayed {
+		assertExpiryPositive(c.Email, ib.Id)
+	}
 	if err := db.Model(&xray.ClientTraffic{}).Where("email LIKE ? AND expiry_time = ?", "dormant-%@zero", -sevenDays).Count(&dormantStillNegative).Error; err != nil || dormantStillNegative != 50 {
-		t.Fatalf("dormant negative count after large batch = %d (%v), want 50", dormantStillNegative, err)
+		t.Fatalf("dormant negative count after boundary batches = %d (%v), want 50", dormantStillNegative, err)
+	}
+	var idleRow700 xray.ClientTraffic
+	if err := db.Where("email = ?", "idle-700@zero").First(&idleRow700).Error; err != nil || idleRow700.Up != 0 || idleRow700.Down != 0 || idleRow700.LastOnline != 0 {
+		t.Fatalf("ordinary idle row mutated after boundary batches: %+v (%v)", idleRow700, err)
 	}
 
 	// Tick 6: fail outbound Save AFTER client bytes and delayed-start expiry writes inside the same tx;
@@ -793,8 +845,12 @@ func BenchmarkAddClientTrafficMostlyIdle(b *testing.B) {
 	}{
 		{"sparse_dormant_tiny_2", 3, 2, 0},
 		{"dense_dormant_tiny_2", 2000, 2, 0},
-		{"sparse_dormant_large_2000", 3, 2000, 10},
-		{"dense_dormant_large_2000", 2000, 2000, 10},
+		{"sparse_dormant_401", 3, 401, 0},
+		{"dense_dormant_401", 2000, 401, 0},
+		{"sparse_dormant_800", 3, 800, 0},
+		{"dense_dormant_800", 2000, 800, 0},
+		{"sparse_dormant_2000", 3, 2000, 10},
+		{"dense_dormant_2000", 2000, 2000, 10},
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
