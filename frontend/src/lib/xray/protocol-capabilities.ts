@@ -103,7 +103,10 @@ export function canEnableTlsFlow(values: CapabilityProtocolSlice): boolean {
   if (network === 'xdrive') return false;
 
   // Classic XTLS Vision: raw TCP carried over TLS or REALITY.
-  if (network === 'tcp' && (security === 'tls' || security === 'reality')) return true;
+  const normalizedNetwork = network?.toLowerCase();
+  if ((normalizedNetwork === 'tcp' || normalizedNetwork === 'raw') && (security === 'tls' || security === 'reality')) {
+    return true;
+  }
 
   // xray-core runs Vision inside VLESS encryption (encryption.CommonConn) on any transport.
   return hasVlessEncryption(values.settings);

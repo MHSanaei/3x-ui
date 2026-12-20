@@ -1488,13 +1488,18 @@ func vlessClientEncryption(settings map[string]any) string {
 	return "none"
 }
 
+// isTCPTransport matches xray-core's two names for raw TCP transport ("tcp" and "raw").
+func isTCPTransport(network string) bool {
+	return strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
+}
+
 // vlessFlowAllowed mirrors inboundCanEnableTlsFlow in internal/web/service: Vision runs over
 // TLS/REALITY on raw TCP, or inside VLESS encryption on any transport but XDRIVE.
 func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	if network == "xdrive" {
 		return false
 	}
-	if network == "tcp" && (security == "tls" || security == "reality") {
+	if isTCPTransport(network) && (security == "tls" || security == "reality") {
 		return true
 	}
 	return vlessEncryptionEnabled(settings)
@@ -1583,7 +1588,7 @@ func (s *SubService) genTrojanLink(inbound *model.Inbound, email string) string 
 		applyShareTLSParams(stream, params)
 	case "reality":
 		applyShareRealityParams(stream, params, subKey(client))
-		if streamNetwork == "tcp" && len(client.Flow) > 0 && !inbound.DisableFlow {
+		if isTCPTransport(streamNetwork) && len(client.Flow) > 0 && !inbound.DisableFlow {
 			params["flow"] = client.Flow
 		}
 	default:

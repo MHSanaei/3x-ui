@@ -25,6 +25,9 @@ func TestVlessFlowAllowed(t *testing.T) {
 	}{
 		{"tcp tls", "tcp", "tls", noEnc, true},
 		{"tcp reality", "tcp", "reality", noEnc, true},
+		{"raw tls", "raw", "tls", noEnc, true},
+		{"raw reality", "raw", "reality", noEnc, true},
+		{"raw none", "raw", "none", noEnc, false},
 		{"tcp none", "tcp", "none", noEnc, false},
 		{"tcp none vlessenc", "tcp", "none", enc, true},
 		{"ws none vlessenc", "ws", "none", enc, true},
