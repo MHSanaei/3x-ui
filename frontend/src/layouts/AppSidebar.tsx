@@ -20,7 +20,6 @@ import {
   MenuOutlined,
   MoonFilled,
   MoonOutlined,
-  NotificationOutlined,
   PushpinFilled,
   PushpinOutlined,
   ReadOutlined,
@@ -253,11 +252,6 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         key: '/settings#subscription',
         icon: <CloudServerOutlined aria-hidden />,
         label: t('pages.settings.subSettings'),
-      },
-      {
-        key: '/settings#subscription-placeholder',
-        icon: <NotificationOutlined aria-hidden />,
-        label: t('pages.settings.subPlaceholder'),
       },
     ];
     if (showSubFormats) {

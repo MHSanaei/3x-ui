@@ -428,7 +428,7 @@ export default function CommandPalette() {
         icon: <CloudServerOutlined aria-hidden />,
       },
       {
-        path: '/settings#subscription-placeholder',
+        path: '/settings?subscriptionTab=placeholder#subscription',
         title: `${t('menu.settings')} · ${t('pages.settings.subPlaceholder')}`,
         subtitle: t('pages.settings.subPlaceholder'),
         keywords: ['placeholder', 'expired', 'depleted', 'disabled', 'subscription message'],

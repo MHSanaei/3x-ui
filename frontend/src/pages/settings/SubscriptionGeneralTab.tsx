@@ -5,6 +5,7 @@ import {
   IdcardOutlined,
   InfoCircleOutlined,
   NodeIndexOutlined,
+  NotificationOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
@@ -20,6 +21,7 @@ import { catTabLabel } from './catTabLabel';
 import { sanitizePath, normalizePath } from './uriPath';
 import HappSettingsContent from './HappSettingsContent';
 import IncySettingsContent from './IncySettingsContent';
+import SubscriptionPlaceholderTab from './SubscriptionPlaceholderTab';
 import { remoteSourceBadge } from './subscriptionShared';
 
 interface SubscriptionGeneralTabProps {
@@ -39,8 +41,13 @@ export default function SubscriptionGeneralTab({
   const [searchParams] = useSearchParams();
   const { isMobile } = useMediaQuery();
   // Keep the URL semantic while mapping to the legacy numeric key used by these inner tabs.
+  const requestedTab = searchParams.get('subscriptionTab');
   const initialTab =
-    searchParams.get('subscriptionTab') === 'happ' ? HAPP_SETTINGS_TAB : PANEL_SETTINGS_TAB;
+    requestedTab === 'happ'
+      ? HAPP_SETTINGS_TAB
+      : requestedTab === 'placeholder'
+        ? '8'
+        : PANEL_SETTINGS_TAB;
 
   return (
     <Tabs
@@ -253,30 +260,6 @@ export default function SubscriptionGeneralTab({
                 <Switch
                   checked={allSetting.subCalendarExpireInclusive}
                   onChange={(v) => updateSetting({ subCalendarExpireInclusive: v })}
-                />
-              </SettingListItem>
-
-              <SettingListItem
-                paddings="small"
-                title={t('pages.settings.subExpiredTemplate')}
-                description={t('pages.settings.subExpiredTemplateDesc')}
-              >
-                <RemarkTemplateField
-                  value={allSetting.subExpiredTemplate}
-                  onChange={(v) => updateSetting({ subExpiredTemplate: v })}
-                  maxLength={256}
-                />
-              </SettingListItem>
-
-              <SettingListItem
-                paddings="small"
-                title={t('pages.settings.subTrafficDepletedTemplate')}
-                description={t('pages.settings.subTrafficDepletedTemplateDesc')}
-              >
-                <RemarkTemplateField
-                  value={allSetting.subTrafficDepletedTemplate}
-                  onChange={(v) => updateSetting({ subTrafficDepletedTemplate: v })}
-                  maxLength={256}
                 />
               </SettingListItem>
 
@@ -548,6 +531,17 @@ export default function SubscriptionGeneralTab({
               isMobile={isMobile}
               remoteSourceBadge={remoteSourceBadge}
             />
+          ),
+        },
+        {
+          key: '8',
+          label: catTabLabel(
+            <NotificationOutlined aria-hidden />,
+            t('pages.settings.subPlaceholder'),
+            isMobile,
+          ),
+          children: (
+            <SubscriptionPlaceholderTab allSetting={allSetting} updateSetting={updateSetting} />
           ),
         },
       ]}

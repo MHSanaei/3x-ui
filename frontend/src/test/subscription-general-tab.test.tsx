@@ -232,3 +232,34 @@ describe('SubscriptionGeneralTab', () => {
     expect(updateSetting).not.toHaveBeenCalled();
   });
 });
+
+describe('Placeholder tab', () => {
+  it('sits after Incy and hides the old info templates', () => {
+    renderWithProviders(
+      <MemoryRouter initialEntries={['/settings?subscriptionTab=placeholder#subscription']}>
+        <SubscriptionGeneralTab
+          allSetting={new AllSetting({ subPlaceholderEnable: true })}
+          updateSetting={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      expect.stringContaining('General'),
+      expect.stringContaining('Information'),
+      expect.stringContaining('Profile'),
+      expect.stringContaining('Certificates'),
+      expect.stringContaining('Happ'),
+      expect.stringContaining('Clash / Mihomo'),
+      expect.stringContaining('Incy'),
+      expect.stringContaining('Placeholder'),
+    ]);
+    expect(tabs.at(-1)?.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('switch', { name: 'Enable placeholder message' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Information/ }));
+    expect(screen.queryByText('Expired Template')).toBeNull();
+    expect(screen.queryByText('Traffic Depleted Template')).toBeNull();
+  });
+});
