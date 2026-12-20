@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -815,4 +816,20 @@ func apiTagFromConfig(api json_util.RawMessage) string {
 		return parsed.Tag
 	}
 	return "api"
+}
+
+// InboundTestseed returns the settings.testseed of a VLESS inbound, or nil when
+// the inbound is not VLESS or has no valid testseed.
+func InboundTestseed(protocol, settings string) []uint32 {
+	if protocol != "vless" || !strings.Contains(settings, `"testseed"`) {
+		return nil
+	}
+	return vlessSettingsTestseed([]byte(settings))
+}
+
+// WithTestseed gives a VLESS user the inbound testseed when the user has no
+// testseed of its own, as Xray-core's config loader does on a restart. The
+// input map is not changed.
+func WithTestseed(user map[string]any, testseed []uint32) map[string]any {
+	return userWithInboundDefaults(user, "", testseed)
 }

@@ -546,6 +546,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
+	userMap = xray.WithTestseed(userMap, xray.InboundTestseed(string(ib.Protocol), ib.Settings))
 	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
@@ -610,14 +611,15 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 		}
 		return errs
 	}
+	testseed := xray.InboundTestseed(string(ib.Protocol), ib.Settings)
 	xrayOps := make([]xray.UserAddOp, len(ops))
 	for i, op := range ops {
-		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
+		xrayOps[i] = xray.UserAddOp{User: xray.WithTestseed(op.User, testseed), Replace: op.Replace}
 	}
 	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI, target userMutationTarget) []error {
 		results := api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 		retired := target.process != nil && target.process.Retired()
-		for i, op := range ops {
+		for i, op := range xrayOps {
 			target.recordAdd(ib.Tag, string(ib.Protocol), op.User, results[i])
 			if results[i] == nil && retired {
 				results[i] = xray.ErrXrayNotRunning
