@@ -4,6 +4,7 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -571,7 +572,7 @@ func validateHandlerSettings(settings *serial.TypedMessage) error {
 	case *wireguard.DeviceConfig:
 		return validateWireguardClient(config)
 	case *vlessOutbound.Config:
-		return validateVlessEncryption(config)
+		return validateVlessOutbound(config)
 	case *shadowsocks_2022.ClientConfig:
 		return validateShadowsocks2022Key(config)
 	}
@@ -611,9 +612,9 @@ func validateWireguardClient(device *wireguard.DeviceConfig) error {
 	return nil
 }
 
-// validateVlessEncryption mirrors proxy/vless/outbound.New, which parses the padding spec
-// and the X25519 / ML-KEM-768 keys of "encryption" through ClientInstance.Init.
-func validateVlessEncryption(config *vlessOutbound.Config) error {
+// validateVlessOutbound mirrors proxy/vless/outbound.New and XtlsPadding,
+// rejecting unusable encryption keys and zero testseed random bounds (#7693).
+func validateVlessOutbound(config *vlessOutbound.Config) error {
 	if config.Vnext == nil || config.Vnext.User == nil {
 		return nil
 	}
@@ -622,7 +623,13 @@ func validateVlessEncryption(config *vlessOutbound.Config) error {
 		return err
 	}
 	account, ok := user.Account.(*vless.MemoryAccount)
-	if !ok || account.Encryption == "" || account.Encryption == "none" {
+	if !ok {
+		return nil
+	}
+	if len(account.Testseed) >= 4 && (account.Testseed[1] == 0 || account.Testseed[3] == 0) {
+		return common.NewError("VLESS testseed[1] and testseed[3] must be positive integers (0 panics Xray-core XtlsPadding)")
+	}
+	if account.Encryption == "" || account.Encryption == "none" {
 		return nil
 	}
 	var keys [][]byte
@@ -1284,6 +1291,37 @@ func masqueUserPassword(user map[string]any) (string, error) {
 		return pass, err
 	}
 	return getRequiredUserString(user, "password")
+}
+
+// ValidateVLESSTestseedJSON rejects non-uint32 values, wrong lengths, and zero
+// random bounds at indices 1 or 3 that panic Xray-core's XtlsPadding (#7693).
+func ValidateVLESSTestseedJSON(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &elems); err != nil {
+		return common.NewError("VLESS testseed must be an array of 4 non-negative 32-bit integers")
+	}
+	if len(elems) == 0 {
+		return nil
+	}
+	if len(elems) != 4 {
+		return common.NewErrorf("VLESS testseed must have 4 elements, got %d", len(elems))
+	}
+	var seed [4]uint32
+	for i, elem := range elems {
+		u, err := strconv.ParseUint(string(bytes.TrimSpace(elem)), 10, 32)
+		if err != nil {
+			return common.NewErrorf("VLESS testseed[%d] must be a non-negative 32-bit integer", i)
+		}
+		seed[i] = uint32(u)
+	}
+	if seed[1] == 0 || seed[3] == 0 {
+		return common.NewError("VLESS testseed[1] and testseed[3] must be positive integers (0 panics Xray-core XtlsPadding)")
+	}
+	return nil
 }
 
 // parseVLESSTestseed validates a VLESS testseed and rejects zero random bounds

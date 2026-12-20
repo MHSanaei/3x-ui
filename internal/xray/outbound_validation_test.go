@@ -220,3 +220,47 @@ func TestCountXMCMasksFollowsTheStreamsTheCoreBuilds(t *testing.T) {
 		t.Fatalf("CountXMCMasks = %d, want 2 (one top-level, one in the download stream inside extra)", got)
 	}
 }
+
+// Xray-core's XtlsPadding passes testseed[1] and testseed[3] to crypto/rand.Int,
+// which panics when either bound is 0 (#7693).
+func TestValidateOutboundConfig_RejectsVlessTestseedZeroRandomBounds(t *testing.T) {
+	cases := []struct {
+		name     string
+		outbound string
+		wantErr  string
+	}{
+		{
+			name:     "simplified outbound zero at index 1",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,0,900,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantErr:  "testseed",
+		},
+		{
+			name:     "vnext outbound zero at index 3",
+			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,0]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantErr:  "testseed",
+		},
+		{
+			name:     "valid positive random bounds with zero at indices 0 and 2",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "valid default testseed",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateOutboundConfig([]byte(tc.outbound))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateOutboundConfig = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ValidateOutboundConfig = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -426,6 +426,9 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		if stripped, ok := StripVlessInboundEncryption(settings); ok {
 			settings = stripped
 		}
+		if sanitized, ok := SanitizeVlessInboundTestseed(settings); ok {
+			settings = sanitized
+		}
 	case WireGuard:
 		if converted, ok := WireguardClientsToPeers(settings); ok {
 			settings = converted
@@ -626,6 +629,56 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 	}
 	delete(parsed, "encryption")
 	out, err := json.MarshalIndent(parsed, "", "  ")
+	if err != nil {
+		return settings, false
+	}
+	return string(out), true
+}
+
+// SanitizeVlessInboundTestseed strips invalid VLESS testseed entries from
+// legacy or hand-edited settings so Xray-core falls back to safe defaults (#7693).
+func SanitizeVlessInboundTestseed(settings string) (string, bool) {
+	if settings == "" || !strings.Contains(settings, `"testseed"`) {
+		return settings, false
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settings), &top); err != nil {
+		return settings, false
+	}
+	changed := false
+	if raw, has := top["testseed"]; has && xray.ValidateVLESSTestseedJSON(raw) != nil {
+		delete(top, "testseed")
+		changed = true
+	}
+	for _, key := range []string{"clients", "users"} {
+		rawList, has := top[key]
+		if !has || !bytes.Contains(rawList, []byte(`"testseed"`)) {
+			continue
+		}
+		var entries []map[string]json.RawMessage
+		if err := json.Unmarshal(rawList, &entries); err != nil {
+			continue
+		}
+		listChanged := false
+		for _, entry := range entries {
+			if raw, ok := entry["testseed"]; ok && xray.ValidateVLESSTestseedJSON(raw) != nil {
+				delete(entry, "testseed")
+				listChanged = true
+			}
+		}
+		if listChanged {
+			encoded, err := json.Marshal(entries)
+			if err != nil {
+				return settings, false
+			}
+			top[key] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return settings, false
+	}
+	out, err := json.MarshalIndent(top, "", "  ")
 	if err != nil {
 		return settings, false
 	}

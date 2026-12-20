@@ -331,3 +331,56 @@ func TestGenXrayInboundConfigDropsVlessEncryption(t *testing.T) {
 		})
 	}
 }
+
+// Legacy or hand-edited VLESS rows carrying an invalid testseed (such as 0 at
+// index 1 or 3) must have testseed stripped before reaching Xray-core (#7693).
+func TestGenXrayInboundConfigSanitizesInvalidVlessTestseed(t *testing.T) {
+	tests := []struct {
+		name, settings, want string
+	}{
+		{
+			name:     "zero bound at index 1 dropped",
+			settings: `{"decryption":"none","testseed":[900,0,900,256],"clients":[]}`,
+			want:     "{\n  \"clients\": [],\n  \"decryption\": \"none\"\n}",
+		},
+		{
+			name:     "zero bound at index 3 dropped",
+			settings: `{"decryption":"none","testseed":[900,500,900,0],"clients":[]}`,
+			want:     "{\n  \"clients\": [],\n  \"decryption\": \"none\"\n}",
+		},
+		{
+			name:     "wrong length dropped",
+			settings: `{"decryption":"none","testseed":[900,500],"clients":[]}`,
+			want:     "{\n  \"clients\": [],\n  \"decryption\": \"none\"\n}",
+		},
+		{
+			name:     "non-integer element dropped",
+			settings: `{"decryption":"none","testseed":[900,"bad",900,256],"clients":[]}`,
+			want:     "{\n  \"clients\": [],\n  \"decryption\": \"none\"\n}",
+		},
+		{
+			name:     "client-level invalid testseed dropped",
+			settings: `{"decryption":"none","clients":[{"id":"u","testseed":[900,0,900,256]}]}`,
+			want:     "{\n  \"clients\": [\n    {\n      \"id\": \"u\"\n    }\n  ],\n  \"decryption\": \"none\"\n}",
+		},
+		{
+			name:     "valid testseed kept verbatim",
+			settings: `{"decryption":"none", "testseed":[900,500,900,256], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[900,500,900,256], "clients":[]}`,
+		},
+		{
+			name:     "zero at indices 0 and 2 kept verbatim",
+			settings: `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := Inbound{Protocol: VLESS, Port: 443, Settings: tt.settings}
+			if got := string(in.GenXrayInboundConfig().Settings); got != tt.want {
+				t.Fatalf("core settings = %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+}

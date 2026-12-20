@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -675,6 +676,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
 		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamUDPHop)
 	xrayConfig.OutboundConfigs = dropXDriveOutboundsRefusedByCore(xrayConfig.OutboundConfigs)
+	sanitizeVlessInboundTestseeds(xrayConfig.InboundConfigs)
 	// Bridge amneziawg outbounds before anything else reads OutboundConfigs;
 	// the core has no amneziawg proxy and would reject the raw entry.
 	if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
@@ -921,6 +923,12 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 				inbound.Settings = healed
 			}
 		}
+		if inbound.Protocol == model.VLESS {
+			if sanitized, ok := model.SanitizeVlessInboundTestseed(inbound.Settings); ok {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", inbound.Tag)
+				inbound.Settings = sanitized
+			}
+		}
 
 		inboundConfig := inbound.GenXrayInboundConfig()
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
@@ -942,6 +950,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 	}
+	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
 	if redactOpenVPN {
 		managed, err := panelOpenVPN.TransformRedacted(json.RawMessage(xrayConfig.OutboundConfigs))
 		if err != nil {
@@ -3430,6 +3439,99 @@ func dropInboundsRefusedByXDrive(inbounds []xray.InboundConfig) []xray.InboundCo
 		}
 		return err != nil
 	})
+}
+
+// sanitizeVlessInboundTestseeds strips invalid testseed entries from template
+// VLESS inbounds so legacy rows cannot panic Xray-core's XtlsPadding (#7693).
+func sanitizeVlessInboundTestseeds(inbounds []xray.InboundConfig) {
+	for i := range inbounds {
+		if inbounds[i].Protocol != string(model.VLESS) {
+			continue
+		}
+		if sanitized, ok := model.SanitizeVlessInboundTestseed(string(inbounds[i].Settings)); ok {
+			logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", inbounds[i].Tag)
+			inbounds[i].Settings = json_util.RawMessage(sanitized)
+		}
+	}
+}
+
+// sanitizeVlessOutboundTestseeds drops invalid VLESS testseed values from
+// template or subscription outbounds, keeping original bytes when unchanged (#7693).
+func sanitizeVlessOutboundTestseeds(raw json_util.RawMessage) json_util.RawMessage {
+	if len(raw) == 0 || !bytes.Contains(raw, []byte(`"testseed"`)) {
+		return raw
+	}
+	var outbounds []map[string]json.RawMessage
+	if json.Unmarshal(raw, &outbounds) != nil {
+		return raw
+	}
+	changed := false
+	for i, ob := range outbounds {
+		var protocol, tag string
+		_ = json.Unmarshal(ob["protocol"], &protocol)
+		if protocol != string(model.VLESS) || !bytes.Contains(ob["settings"], []byte(`"testseed"`)) {
+			continue
+		}
+		_ = json.Unmarshal(ob["tag"], &tag)
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(ob["settings"], &settings) != nil {
+			continue
+		}
+		obChanged := false
+		if ts, has := settings["testseed"]; has && xray.ValidateVLESSTestseedJSON(ts) != nil {
+			delete(settings, "testseed")
+			obChanged = true
+		}
+		if vnextRaw, has := settings["vnext"]; has && bytes.Contains(vnextRaw, []byte(`"testseed"`)) {
+			var vnext []map[string]json.RawMessage
+			if json.Unmarshal(vnextRaw, &vnext) == nil {
+				vnextChanged := false
+				for _, rec := range vnext {
+					usersRaw, ok := rec["users"]
+					if !ok || !bytes.Contains(usersRaw, []byte(`"testseed"`)) {
+						continue
+					}
+					var users []map[string]json.RawMessage
+					if json.Unmarshal(usersRaw, &users) != nil {
+						continue
+					}
+					usersChanged := false
+					for _, u := range users {
+						if ts, has := u["testseed"]; has && xray.ValidateVLESSTestseedJSON(ts) != nil {
+							delete(u, "testseed")
+							usersChanged = true
+						}
+					}
+					if usersChanged {
+						if enc, err := json.Marshal(users); err == nil {
+							rec["users"] = enc
+							vnextChanged = true
+						}
+					}
+				}
+				if vnextChanged {
+					if enc, err := json.Marshal(vnext); err == nil {
+						settings["vnext"] = enc
+						obChanged = true
+					}
+				}
+			}
+		}
+		if obChanged {
+			if enc, err := json.Marshal(settings); err == nil {
+				logger.Warningf("Outbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", tag)
+				outbounds[i]["settings"] = enc
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	if rewritten, err := json.Marshal(outbounds); err == nil {
+		return rewritten
+	}
+	return raw
 }
 
 // dropXDriveOutboundsRefusedByCore keeps out an XDRIVE outbound stored before xray-core 26.10.17
