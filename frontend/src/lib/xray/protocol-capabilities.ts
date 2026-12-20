@@ -104,7 +104,10 @@ export function canEnableTlsFlow(values: CapabilityProtocolSlice): boolean {
 
   // Classic XTLS Vision: raw TCP carried over TLS or REALITY.
   const normalizedNetwork = network?.toLowerCase();
-  if ((normalizedNetwork === 'tcp' || normalizedNetwork === 'raw') && (security === 'tls' || security === 'reality')) {
+  if (
+    (normalizedNetwork === 'tcp' || normalizedNetwork === 'raw') &&
+    (security === 'tls' || security === 'reality')
+  ) {
     return true;
   }
 

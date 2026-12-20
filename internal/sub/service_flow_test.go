@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -28,6 +29,8 @@ func TestVlessFlowAllowed(t *testing.T) {
 		{"raw tls", "raw", "tls", noEnc, true},
 		{"raw reality", "raw", "reality", noEnc, true},
 		{"raw none", "raw", "none", noEnc, false},
+		{"uppercase raw tls", "RAW", "tls", noEnc, true},
+		{"uppercase tcp reality", "TCP", "reality", noEnc, true},
 		{"tcp none", "tcp", "none", noEnc, false},
 		{"tcp none vlessenc", "tcp", "none", enc, true},
 		{"ws none vlessenc", "ws", "none", enc, true},
@@ -111,5 +114,86 @@ func TestGenVlessLink_FlowTcpRealityStillWorks(t *testing.T) {
 	link := s.genVlessLink(flowTestInbound(stream, "none"), "user")
 	if !strings.Contains(link, "flow=xtls-rprx-vision") {
 		t.Fatalf("tcp+reality link must keep the vision flow, got %q", link)
+	}
+}
+
+func decodedLinkQuery(t *testing.T, link string) url.Values {
+	t.Helper()
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatalf("parse link %q: %v", link, err)
+	}
+	return u.Query()
+}
+
+func TestGenVlessLink_RawVisionFlow(t *testing.T) {
+	rawTLS := `{"network":"raw","security":"tls","tlsSettings":{"serverName":"example.com"}}`
+	rawReality := `{"network":"raw","security":"reality","realitySettings":{"serverNames":["example.com"],"shortIds":["abcd"],"settings":{"publicKey":"pub","fingerprint":"chrome"}}}`
+	rawNone := `{"network":"raw","security":"none"}`
+	rawUpperTLS := `{"network":"RAW","security":"tls","tlsSettings":{"serverName":"example.com"}}`
+	for _, tc := range []struct {
+		name, stream, encryption, wantFlow string
+		disableFlow                        bool
+	}{
+		{"raw tls", rawTLS, "none", "xtls-rprx-vision", false},
+		{"raw reality", rawReality, "none", "xtls-rprx-vision", false},
+		{"uppercase raw tls", rawUpperTLS, "none", "xtls-rprx-vision", false},
+		{"raw none", rawNone, "none", "", false},
+		{"raw disableFlow", rawTLS, "none", "", true},
+		{"raw none vlessenc", rawNone, testMlkemEncryption, "xtls-rprx-vision", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ib := flowTestInbound(tc.stream, tc.encryption)
+			ib.DisableFlow = tc.disableFlow
+			link := (&SubService{}).genVlessLink(ib, "user")
+			if got := decodedLinkQuery(t, link).Get("flow"); got != tc.wantFlow {
+				t.Fatalf("flow = %q, want %q (link %q)", got, tc.wantFlow, link)
+			}
+		})
+	}
+}
+
+func TestGenTrojanLink_RawRealityDoesNotEmitUnsupportedFlow(t *testing.T) {
+	stream := `{"network":"raw","security":"reality","realitySettings":{"serverNames":["example.com"],"shortIds":["abcd"],"settings":{"publicKey":"pub","fingerprint":"chrome"}}}`
+	inbound := &model.Inbound{
+		Listen: "203.0.113.1", Port: 443, Protocol: model.Trojan, Remark: "trojan",
+		Settings:       `{"clients":[{"email":"user","password":"pw","flow":"xtls-rprx-vision"}]}`,
+		StreamSettings: stream,
+	}
+	link := (&SubService{}).genTrojanLink(inbound, "user")
+	if got := decodedLinkQuery(t, link).Get("flow"); got != "" {
+		t.Fatalf("Trojan REALITY must not emit flow, got %q (link %q)", got, link)
+	}
+}
+
+func TestClashVlessRawVisionFlowAndRawSettingsPrecedence(t *testing.T) {
+	inbound := &model.Inbound{
+		Listen: "203.0.113.1", Port: 443, Protocol: model.VLESS,
+		Settings: `{"clients":[],"encryption":"none","decryption":"none"}`,
+		StreamSettings: `{"network":"raw","security":"tls","tlsSettings":{"serverName":"example.com"},
+			"rawSettings":{"header":{"type":"none"}},
+			"tcpSettings":{"header":{"type":"http","request":{"path":["/"]}}}}`,
+	}
+	client := model.Client{Email: "user", ID: "11111111-2222-4333-8444-555555555555", Flow: "xtls-rprx-vision"}
+	proxies := (&SubClashService{}).getProxies(&SubService{}, inbound, client, "203.0.113.1")
+	if len(proxies) != 1 {
+		t.Fatalf("raw proxy count = %d, want 1", len(proxies))
+	}
+	if proxies[0]["network"] != "tcp" || proxies[0]["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("raw proxy = %#v, want network tcp and Vision flow", proxies[0])
+	}
+
+	unsupported := *inbound
+	unsupported.StreamSettings = `{"network":"raw","security":"tls","tlsSettings":{"serverName":"example.com"},
+		"rawSettings":{"header":{"type":"http","request":{"path":["/custom"]}}}}`
+	if got := (&SubClashService{}).getProxies(&SubService{}, &unsupported, client, "203.0.113.1"); len(got) != 0 {
+		t.Fatalf("unsupported raw http header produced %d proxies", len(got))
+	}
+
+	disabled := *inbound
+	disabled.DisableFlow = true
+	disabledProxies := (&SubClashService{}).getProxies(&SubService{}, &disabled, client, "203.0.113.1")
+	if len(disabledProxies) != 1 || disabledProxies[0]["flow"] != nil {
+		t.Fatalf("DisableFlow raw proxy = %#v, want no flow", disabledProxies)
 	}
 }

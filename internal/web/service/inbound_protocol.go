@@ -50,7 +50,7 @@ func inboundCanEnableTlsFlowIdx(protocol, streamSettings, settings string, idx *
 	if stream.Network == "xdrive" {
 		return false
 	}
-	if isTCPTransport(stream.Network) && (stream.Security == "tls" || stream.Security == "reality") {
+	if common.IsTCPTransport(stream.Network) && (stream.Security == "tls" || stream.Security == "reality") {
 		return true
 	}
 	if idx != nil {
