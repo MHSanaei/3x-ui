@@ -7,6 +7,11 @@
   width: 100%;
 }
 
+/* The library's fixed popup has no border; give it the same framed edge as the time columns. */
+.jdp-wrap div[style*='position: fixed'] {
+  border: 1px solid var(--ant-color-border) !important;
+}
+
 .jdp-wrap input {
   direction: ltr;
   text-align: left;
