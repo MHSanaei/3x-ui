@@ -763,6 +763,7 @@
         "scanRescan": "再スキャン",
         "spiderX": "SpiderX",
         "spiderXHint": "クライアントごとのシード。パネルはこれから各クライアント固有の spx パスを生成します。再生成で全員のパスを更新します",
+        "pathRegenerateHint": "既存のパスを再生成すると、配布済みのクライアントリンクとリバースプロキシのルールが使えなくなります。",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY は Shadowsocks のネットワークを TCP のみにする必要があります。ネイティブ UDP は REALITY で保護されません。",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY は Xray JSON サブスクリプションでのみ配布されます。ss://、QR、Clash/Mihomo などの URI エクスポートでは、ダウングレードせずにこの inbound を省略します。",
         "getNewCert": "新しい証明書を取得",
