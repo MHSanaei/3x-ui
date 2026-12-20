@@ -2,6 +2,7 @@ package amneziawg
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -78,6 +79,28 @@ func TestInstanceFromInboundCopiesAWG30Fields(t *testing.T) {
 	}
 	if inst.Obfuscation.ContentPaddingAddition != "50-100" {
 		t.Fatalf("ContentPaddingAddition = %q, want it copied from ServerSettings", inst.Obfuscation.ContentPaddingAddition)
+	}
+}
+
+// Rows saved before H1-H4 were canonicalised on save still carry spaces the device refuses.
+func TestInstanceFromInboundCanonicalizesStoredRanges(t *testing.T) {
+	server := validServer()
+	server.H1, server.H2 = "100 - 800", "900 "
+	server.ContentPaddingAddition, server.RekeyTimeout = "8 - 16", " 5-10"
+	settings := mkInboundSettings(t, server, []model.Client{
+		{Email: "a@x", Enable: true, PublicKey: "pubA", AllowedIPs: []string{"10.8.1.2/32"}},
+	})
+	ib := &model.Inbound{Id: 7, Protocol: model.AmneziaWG, Port: 51820, Settings: settings}
+
+	inst, ok := InstanceFromInbound(ib)
+	if !ok {
+		t.Fatal("expected a usable instance")
+	}
+	o := inst.Obfuscation
+	got := []string{o.H1, o.H2, o.ContentPaddingAddition, o.RekeyTimeout}
+	want := []string{"100-800", "900", "8-16", "5-10"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("H1, H2, padding, rekey timeout = %q, want %q", got, want)
 	}
 }
 

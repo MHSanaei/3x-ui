@@ -78,15 +78,15 @@ describe('hostToExternalProxyEntry', () => {
 
 describe('withHostEndpoints', () => {
   const inbound = inboundFromDb({
-    protocol: 'mtproto',
+    protocol: 'wireguard',
     port: 4060,
     listen: '127.0.0.1',
-    settings: { clients: [] },
+    settings: { secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=', peers: [], clients: [] },
     streamSettings: {},
     sniffing: {},
   });
 
-  it('projects enabled raw Hosts onto MTProto share endpoints', () => {
+  it('projects enabled raw Hosts onto WireGuard peer endpoints', () => {
     const got = withHostEndpoints(
       inbound,
       7,
@@ -133,6 +133,23 @@ describe('withHostEndpoints', () => {
           hosts: ['b.example.com:443'],
           excludeFromSubTypes: ['raw'],
         },
+        { groupId: 'other', inboundIds: [8], hosts: ['c.example.com:443'] },
+        { groupId: 'served', inboundIds: [7], hosts: ['d.example.com:443'] },
+      ],
+      '',
+      'panel.example.com',
+    );
+    expect(got.streamSettings?.externalProxy).toEqual([
+      { forceTls: 'same', dest: 'd.example.com', port: 443, remark: '' },
+    ]);
+  });
+
+  it('keeps the inbound as is when it has no enabled Host of its own', () => {
+    const got = withHostEndpoints(
+      inbound,
+      7,
+      [
+        { groupId: 'disabled', inboundIds: [7], hosts: ['a.example.com:443'], isDisabled: true },
         { groupId: 'other', inboundIds: [8], hosts: ['c.example.com:443'] },
       ],
       '',

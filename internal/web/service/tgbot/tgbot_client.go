@@ -219,7 +219,7 @@ func (t *Tgbot) buildSubscriptionURLs(email string) (string, string, error) {
 
 // clientSubLinks builds the subscription's links in-process for the host subURL
 // names; fetching subURL instead fails whenever that host does not resolve here.
-func (t *Tgbot) clientSubLinks(email, subURL string) ([]string, error) {
+func (t *Tgbot) clientSubLinks(chatID int64, email, subURL string) ([]string, error) {
 	u, err := url.Parse(subURL)
 	if err != nil {
 		return nil, err
@@ -228,12 +228,61 @@ func (t *Tgbot) clientSubLinks(email, subURL string) ([]string, error) {
 	if err != nil || client == nil {
 		return nil, errors.New("client not found")
 	}
-	// A client stored without a subId has no subscription to look up; build
-	// its own links by email, as the panel's client page does.
-	if strings.TrimSpace(client.SubID) == "" {
-		return t.inboundService.GetAllClientLinks(u.Hostname(), email)
+	access := t.configAccessFor(chatID, client.SubID)
+	var links []string
+	switch {
+	case access == service.SubConfigsNone:
+		return nil, nil
+	case access == service.SubConfigsHandImport:
+		links, err = t.inboundService.GetHandImportSubLinks(u.Hostname(), client.SubID)
+	case strings.TrimSpace(client.SubID) == "":
+		// A client stored without a subId has no subscription to look up; build
+		// its own links by email, as the panel's client page does.
+		links, err = t.inboundService.GetAllClientLinks(u.Hostname(), email)
+	default:
+		links, err = t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
 	}
-	return t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
+	if err != nil {
+		return nil, err
+	}
+	// The setting or the limit can change while the links are built; the sub page checks again too.
+	final := t.configAccessFor(chatID, client.SubID)
+	if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
+		return nil, nil
+	}
+	return links, nil
+}
+
+// configAccessFor gives an admin every config and a customer what its sub page lists,
+// since the bot is not a registered device either.
+func (t *Tgbot) configAccessFor(chatID int64, subID string) service.SubConfigAccess {
+	if checkAdmin(chatID) {
+		return service.SubConfigsAll
+	}
+	access, err := t.clientService.ConfigAccessWithoutDevice(subID)
+	if err != nil {
+		logger.Warning("decide which configs the bot may send failed:", err)
+	}
+	return access
+}
+
+// configsWithheldFrom lets a screen leave out the buttons clientSubLinks would answer with nothing.
+func (t *Tgbot) configsWithheldFrom(chatID int64, email string) bool {
+	_, client, err := t.inboundService.GetClientByEmail(email)
+	if err != nil || client == nil {
+		return false
+	}
+	switch t.configAccessFor(chatID, client.SubID) {
+	case service.SubConfigsNone:
+		return true
+	case service.SubConfigsHandImport:
+		links, err := t.individualLinks(chatID, email)
+		if err != nil {
+			logger.Warning("build the bot's hand-imported links failed:", err)
+		}
+		return err != nil || len(links) == 0
+	}
+	return false
 }
 
 // clientInfoMsg formats client information message based on traffic and flags.
@@ -366,7 +415,7 @@ func (t *Tgbot) clientOwnedByTgUser(tgUserID int64, email string) bool {
 }
 
 // getClientUsage retrieves and sends client usage information to the chat.
-func (t *Tgbot) getClientUsage(chatId int64, tgUserID int64, email ...string) {
+func (t *Tgbot) getClientUsage(chatId int64, tgUserID int64, delivery screenDelivery, email ...string) {
 	traffics, err := t.inboundService.GetClientTrafficTgBot(tgUserID)
 	if err != nil {
 		logger.Warning(err)
@@ -383,7 +432,7 @@ func (t *Tgbot) getClientUsage(chatId int64, tgUserID int64, email ...string) {
 	// A client sees only its own card, and never the admin keyboard: every button
 	// on it (reset traffic, limits, IP limit, enable/disable) acts on an account.
 	if t.levelOf(tgUserID) != levelAdmin {
-		t.screenClientHome(chatId, tgUserID)
+		t.screenClientHome(chatId, tgUserID, delivery)
 		return
 	}
 
@@ -416,7 +465,7 @@ func (t *Tgbot) getClientUsage(chatId int64, tgUserID int64, email ...string) {
 	} else if len(traffics) > 0 {
 		rows = t.clientRows(traffics[0].Email)
 	}
-	t.renderScreen(chatId, t.newScreen("client", output, rows...))
+	t.renderScreen(chatId, t.newScreen("client", output, rows...), delivery)
 }
 
 // getCommonClientButtons returns the shared inline keyboard rows for the

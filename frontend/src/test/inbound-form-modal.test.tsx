@@ -1,11 +1,20 @@
 import { describe, it, expect, onTestFinished, vi } from 'vitest';
-import { screen, act, render, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { screen, act, render, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 
 import InboundFormModal from '@/pages/inbounds/form/InboundFormModal';
 import { DBInbound } from '@/models/dbinbound';
 import { ThemeProvider } from '@/hooks/useTheme';
-import { HttpUtil } from '@/utils';
-import { Protocols } from '@/schemas/primitives';
+import { AntdRootConfig } from '@/i18n/AntdRootConfig';
+import { HttpUtil, Wireguard } from '@/utils';
+import {
+  AWG_CLIENT_VERSIONS,
+  type AwgClientVersion,
+  awgClientVersion,
+  generateAwgObfuscation,
+} from '@/lib/xray/amneziawg-obfuscation';
+import { genAmneziaWGConfig } from '@/lib/xray/inbound-link';
+import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
+
 import {
   renderWithProviders,
   fieldLabels,
@@ -21,7 +30,7 @@ vi.mock('antd', async (importOriginal) => {
     ...actual,
     message: {
       ...actual.message,
-      useMessage: () => [{ error: messageError }, null],
+      useMessage: () => [{ error: messageError, success: vi.fn() }, null],
     },
   };
 });
@@ -40,20 +49,8 @@ function renderModal() {
   );
 }
 
-// The protocol dropdown is virtualized, so jsdom renders only its first options; step
-// the active option by keyboard from the current protocol in the options' own order.
-function chooseVirtualizedProtocol(optionText: string) {
-  const input = document.getElementById('protocol') as HTMLElement;
-  const select = input.closest('.ant-select') as HTMLElement;
-  const current = (select.textContent ?? '').trim();
-  const order = Object.values(Protocols) as string[];
-  const steps = order.indexOf(optionText) - order.indexOf(current);
-  if (order.indexOf(optionText) < 0 || order.indexOf(current) < 0 || steps < 0) {
-    throw new Error(`cannot step from '${current}' to '${optionText}'`);
-  }
-  fireEvent.mouseDown(select.querySelector('.ant-select-selector') ?? select);
-  for (let i = 0; i < steps; i++) fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 40 });
-  fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+function chooseProtocol(optionText: string) {
+  chooseSelectOption('protocol', optionText);
 }
 
 function primaryButton(): HTMLElement {
@@ -99,7 +96,7 @@ function cloneLikeVlessInbound(target: string) {
   });
 }
 
-function renderCloneLikeEdit(dbInbound: DBInbound) {
+async function renderCloneLikeEdit(dbInbound: DBInbound) {
   renderWithProviders(
     <InboundFormModal
       open
@@ -111,15 +108,10 @@ function renderCloneLikeEdit(dbInbound: DBInbound) {
       onSaved={() => {}}
     />,
   );
+  await act(async () => {});
 }
 
 describe('InboundFormModal', () => {
-  it('renders add mode without crashing', () => {
-    renderModal();
-    expect(document.querySelector('.ant-modal')).toBeTruthy();
-    expect(fieldLabels().length).toBeGreaterThan(0);
-  });
-
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal();
     const protocols = listSelectOptions('protocol');
@@ -142,9 +134,8 @@ describe('InboundFormModal', () => {
     expect(distinctShapes.size).toBeGreaterThan(1);
 
     // Spot-check a protocol-distinguishing field that must appear after the switch.
-    if (labelsByProto.shadowsocks) {
-      expect(labelsByProto.shadowsocks).toContain('Encryption method');
-    }
+    expect(labelsByProto.shadowsocks).toContain('Encryption method');
+    expect(labelsByProto.vless).not.toContain('Encryption method');
   }, 30000); // iterates every protocol, re-rendering a heavy modal each time — slow on CI runners
 
   it('preserves custom share address strategy when editing a local inbound', async () => {
@@ -240,27 +231,31 @@ describe('InboundFormModal', () => {
         await new Promise((r) => setTimeout(r, 0));
       });
     };
-    const strategyItem = (title: string) =>
-      document.querySelector(`.ant-select-content[title="${title}"]`);
+    const selectedStrategy = () =>
+      within(screen.getByRole('combobox', { name: 'Share address strategy' })).getByRole('option', {
+        selected: true,
+      }).textContent;
     const modal = (nodes: never[], fetched: boolean) => (
-      <ThemeProvider>
-        <InboundFormModal
-          open
-          mode="edit"
-          dbInbound={buildInbound()}
-          dbInbounds={[]}
-          availableNodes={nodes}
-          availableNodesFetched={fetched}
-          onClose={() => {}}
-          onSaved={() => {}}
-        />
-      </ThemeProvider>
+      <AntdRootConfig>
+        <ThemeProvider>
+          <InboundFormModal
+            open
+            mode="edit"
+            dbInbound={buildInbound()}
+            dbInbounds={[]}
+            availableNodes={nodes}
+            availableNodesFetched={fetched}
+            onClose={() => {}}
+            onSaved={() => {}}
+          />
+        </ThemeProvider>
+      </AntdRootConfig>
     );
 
     // Baseline: nodes already loaded, so the node option is offered and selected.
     render(modal([node], true));
     await flush();
-    expect(strategyItem('Node address')).toBeTruthy();
+    expect(selectedStrategy()).toBe('Node address');
     cleanup();
 
     // Race: the modal mounts before /nodes/list resolves (empty placeholder),
@@ -270,15 +265,14 @@ describe('InboundFormModal', () => {
     await flush();
     rerender(modal([node], true));
     await flush();
-    expect(strategyItem('Node address')).toBeTruthy();
-    expect(strategyItem('Inbound listen')).toBeFalsy();
+    expect(selectedStrategy()).toBe('Node address');
   });
 
   it('surfaces a Reality validation error and switches to its tab', async () => {
     const post = vi.mocked(HttpUtil.post);
     post.mockClear();
     messageError.mockClear();
-    renderCloneLikeEdit(cloneLikeVlessInbound('example.com'));
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com'));
 
     fireEvent.click(primaryButton());
 
@@ -323,7 +317,7 @@ describe('InboundFormModal', () => {
   it('submits a valid clone-like Reality inbound', async () => {
     const post = vi.mocked(HttpUtil.post);
     post.mockClear();
-    renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
 
     fireEvent.click(primaryButton());
 
@@ -340,19 +334,12 @@ describe('InboundFormModal', () => {
   it('switches a REALITY inbound to an XDRIVE stream with security none', async () => {
     const post = vi.mocked(HttpUtil.post);
     post.mockClear();
-    renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
 
     fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
-    const transmission = Array.from(document.querySelectorAll('.ant-form-item')).find(
-      (el) =>
-        el.querySelector('.ant-form-item-label label')?.textContent?.trim() === 'Transmission',
-    );
-    const select = transmission?.querySelector('.ant-select') as HTMLElement;
-    fireEvent.mouseDown(select.querySelector('.ant-select-selector') ?? select);
-    const option = Array.from(document.querySelectorAll('.ant-select-item-option')).find(
-      (o) => (o.getAttribute('title') ?? o.textContent ?? '').trim() === 'XDRIVE',
-    ) as HTMLElement;
-    fireEvent.click(option);
+    const transport = screen.getByRole('combobox', { name: 'Transmission' });
+    const option = within(transport).getByRole('option', { name: 'XDRIVE' }) as HTMLOptionElement;
+    fireEvent.change(transport, { target: { value: option.value } });
     for (const [label, value] of [
       ['Remote folder', 'xray-tunnel'],
       ['Client ID', 'id.apps.googleusercontent.com'],
@@ -386,7 +373,7 @@ describe('InboundFormModal', () => {
     post.mockClear();
     renderModal();
 
-    chooseVirtualizedProtocol('masque');
+    chooseProtocol('masque');
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
@@ -448,7 +435,7 @@ describe('InboundFormModal', () => {
       shareAddrStrategy: 'listen',
       shareAddr: '',
     });
-    renderCloneLikeEdit(hysteria);
+    await renderCloneLikeEdit(hysteria);
     // Form watches flush in a macrotask; save only once the hop fields have emitted.
     await screen.findByDisplayValue('20000-30000');
     await act(async () => {
@@ -501,7 +488,7 @@ describe('InboundFormModal', () => {
       shareAddrStrategy: 'listen',
       shareAddr: '',
     });
-    renderCloneLikeEdit(hysteria);
+    await renderCloneLikeEdit(hysteria);
     await screen.findByText('geoip:cn');
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
@@ -541,7 +528,7 @@ describe('InboundFormModal', () => {
       shareAddrStrategy: 'listen',
       shareAddr: '',
     });
-    renderCloneLikeEdit(tun);
+    await renderCloneLikeEdit(tun);
 
     fireEvent.change(document.getElementById('tun-desc')!, { target: { value: 'MyTun' } });
     fireEvent.click(document.getElementById('tun-auto-dns-gateway')!);
@@ -560,6 +547,60 @@ describe('InboundFormModal', () => {
 
   // Clients and enable change through their own endpoints; the server keeps the
   // stored ones, so the edit form must neither send nor validate its stale copy.
+  // The editor saves the whole form, so a form left on the old target undid the switch.
+  it('saves the target a REALITY watch switch moved to, not the one it opened with', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    const get = vi.mocked(HttpUtil.get);
+    const realPost = post.getMockImplementation();
+    const realGet = get.getMockImplementation();
+    onTestFinished(() => {
+      post.mockImplementation(realPost!);
+      get.mockImplementation(realGet!);
+    });
+    const status = (target: string, serverNames: string[], spares: string[]) => ({
+      success: true,
+      msg: '',
+      obj: {
+        inboundId: 42,
+        target,
+        serverNames,
+        spares,
+        auto: false,
+        checkedAt: 0,
+        ok: false,
+        fails: 0,
+        reason: '',
+        latencyMs: 0,
+        events: [],
+      },
+    });
+    get.mockImplementation(async (url: string) =>
+      url.startsWith('/panel/api/realityWatch/status/')
+        ? status('example.com:443', ['example.com'], ['spare.example:443'])
+        : realGet!(url),
+    );
+    post.mockImplementation(async (url: string) =>
+      url.startsWith('/panel/api/realityWatch/switch/')
+        ? status('spare.example:443', ['spare.example'], ['example.com:443'])
+        : { success: true, msg: '', obj: {} },
+    );
+    post.mockClear();
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
+    expect(await screen.findByDisplayValue('spare.example:443')).toBeTruthy();
+    fireEvent.click(primaryButton());
+
+    await waitFor(() =>
+      expect(post.mock.calls.some(([url]) => String(url).includes('/inbounds/update/'))).toBe(true),
+    );
+    const update = post.mock.calls.find(([url]) => String(url).includes('/inbounds/update/'))!;
+    const stream = JSON.parse((update[1] as { streamSettings: string }).streamSettings);
+    expect(stream.realitySettings.target).toBe('spare.example:443');
+    expect(stream.realitySettings.serverNames).toEqual(['spare.example']);
+  }, 20_000);
+
   it('edit save neither sends nor validates the clients it loaded', async () => {
     const post = vi.mocked(HttpUtil.post);
     post.mockClear();
@@ -571,7 +612,7 @@ describe('InboundFormModal', () => {
         clients: [{ email: 'legacy', id: '' }],
       },
     });
-    renderCloneLikeEdit(legacy);
+    await renderCloneLikeEdit(legacy);
 
     fireEvent.click(primaryButton());
 
@@ -580,11 +621,368 @@ describe('InboundFormModal', () => {
     expect(JSON.parse(payload.settings)).not.toHaveProperty('clients');
   });
 
-  it('offers the enable switch when adding an inbound but not when editing one', () => {
+  it('offers the enable switch when adding an inbound but not when editing one', async () => {
     renderModal();
     expect(document.getElementById('inbound-enable')).not.toBeNull();
     cleanup();
-    renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
     expect(document.getElementById('inbound-enable')).toBeNull();
   });
+});
+
+describe('VLESS fallback safety', () => {
+  it('disables adding fallbacks with server decryption and keeps removal available', async () => {
+    vi.mocked(HttpUtil.get).mockResolvedValueOnce({
+      success: true,
+      msg: '',
+      obj: [{ dest: '8080' }],
+    });
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = {
+      clients: [],
+      decryption: 'mlkem768x25519plus.native.600s.key',
+      encryption: 'none',
+    };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
+    expect(
+      (screen.getByRole('button', { name: /Add fallback$/i }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+    expect(
+      screen.getByText(/Remove and save fallback rules before enabling VLESS decryption/),
+    ).toBeTruthy();
+  });
+  it('uses server decryption rather than outbound encryption for eligibility', async () => {
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], decryption: 'none', encryption: 'link-only-key' };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: /Add fallback$/i }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+  });
+
+  it('retains unsaved fallback rows when decryption becomes incompatible', async () => {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    await renderCloneLikeEdit(cloneLikeVlessInbound('example.com:443'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    fireEvent.click(screen.getByRole('button', { name: /Add fallback$/i }));
+    fireEvent.change(screen.getByLabelText('Dest'), { target: { value: '8080' } });
+    fireEvent.change(screen.getByLabelText('Decryption'), {
+      target: { value: 'mlkem768x25519plus.native.600s.key' },
+    });
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(
+        expect.stringContaining('Remove and save fallback rules'),
+      ),
+    );
+    expect(screen.getByDisplayValue('8080')).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('requests legacy fallback removal in the same save as active decryption', async () => {
+    vi.mocked(HttpUtil.get).mockResolvedValueOnce({
+      success: true,
+      msg: '',
+      obj: [{ dest: '8080' }],
+    });
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = {
+      clients: [],
+      decryption: 'mlkem768x25519plus.native.600s.key',
+      encryption: 'none',
+    };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/update/42',
+      expect.objectContaining({ protocol: 'vless' }),
+      { params: { clearFallbacks: true } },
+    );
+    const payload = post.mock.calls[0][1] as { settings: string };
+    expect(JSON.parse(payload.settings).decryption).toBe('mlkem768x25519plus.native.600s.key');
+  });
+
+  it('keeps a TLS to None draft when the atomic update is rejected', async () => {
+    vi.mocked(HttpUtil.get).mockResolvedValueOnce({
+      success: true,
+      msg: '',
+      obj: [{ dest: '8080' }],
+    });
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    post.mockResolvedValueOnce({ success: false, msg: 'port conflict', obj: null });
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], decryption: 'none', encryption: 'none', fallbacks: [] };
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'None' }));
+
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/update/42',
+      expect.objectContaining({ protocol: 'vless' }),
+      { params: { clearFallbacks: true } },
+    );
+    const payload = post.mock.calls[0][1] as { streamSettings: string };
+    expect(JSON.parse(payload.streamSettings).security).toBe('none');
+    expect(post.mock.calls.map(([url]) => url)).toEqual(['/panel/api/inbounds/update/42']);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(primaryButton().className).not.toContain('ant-btn-loading'));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1][2]).toEqual({ params: { clearFallbacks: true } });
+  });
+
+  it('keeps the draft open when saving fallback rules fails', async () => {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post
+      .mockResolvedValueOnce({ success: true, msg: '', obj: { id: 42 } })
+      .mockResolvedValueOnce({ success: false, msg: 'save failed', obj: null });
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    fireEvent.click(screen.getByRole('button', { name: /Add fallback$/i }));
+    fireEvent.change(screen.getByLabelText('Dest'), { target: { value: '8080' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(
+        expect.stringContaining('Could not load or save fallback rules'),
+      ),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('8080')).toBeTruthy();
+  });
+});
+
+function shadowsocksRealityInbound(network: string) {
+  return new DBInbound({
+    id: 43,
+    port: 8388,
+    listen: '',
+    protocol: 'shadowsocks',
+    remark: 'ss reality',
+    enable: true,
+    settings: { method: 'aes-256-gcm', password: 'pass', network, clients: [] },
+    streamSettings: {
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: {
+        show: false,
+        target: 'example.com:443',
+        dest: 'example.com:443',
+        xver: 0,
+        serverNames: ['example.com'],
+        privateKey: 'private',
+        shortIds: ['abcd1234'],
+        settings: { publicKey: 'public', fingerprint: 'chrome', spiderX: '/' },
+      },
+    },
+    sniffing: { enabled: false },
+    nodeId: null,
+    shareAddrStrategy: 'listen',
+    shareAddr: '',
+  });
+}
+
+describe('Shadowsocks REALITY form', () => {
+  function renderReality(network: string) {
+    const inbound = shadowsocksRealityInbound(network);
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+  }
+
+  it('explains that distribution is JSON-only for a TCP listener', async () => {
+    await act(async () => {});
+    renderReality('tcp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    expect(screen.getByText(/distributed through the Xray JSON subscription only/)).toBeTruthy();
+  });
+
+  it('rejects an unsafe non-TCP listener before saving', async () => {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    await act(async () => {});
+    renderReality('tcp,udp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    expect(screen.getByText(/requires the Shadowsocks network to be TCP only/)).toBeTruthy();
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(
+        expect.stringContaining('Shadowsocks REALITY requires'),
+      ),
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('AmneziaWG version preset on a saved inbound', () => {
+  const keys = Wireguard.generateKeypair();
+  const tunnel = {
+    privateKey: keys.privateKey,
+    publicKey: keys.publicKey,
+    subnetIp: '10.66.0.0',
+    subnetCidr: 22,
+    mtu: 1380,
+    primaryDns: '9.9.9.9',
+    secondaryDns: '149.112.112.112',
+    clientAllowedIPs: '10.66.0.0/22',
+    externalInterface: 'eth1',
+    ipv6Enabled: false,
+    ipv6Subnet: '',
+    ipv6ExternalInterface: '',
+    kernelMode: false,
+  };
+
+  function awgInbound(server: Record<string, unknown>) {
+    return new DBInbound({
+      id: 45,
+      port: 51820,
+      listen: '',
+      protocol: 'amneziawg',
+      remark: 'awg',
+      enable: true,
+      settings: { server, clients: [{ email: 'peer-1', allowedIPs: ['10.66.0.2/32'] }] },
+      streamSettings: {},
+      sniffing: { enabled: false },
+      nodeId: null,
+      shareAddrStrategy: 'listen',
+      shareAddr: '',
+    });
+  }
+
+  async function saveServer(): Promise<Record<string, unknown>> {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/45';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { settings: string };
+    return (JSON.parse(payload.settings) as { server: Record<string, unknown> }).server;
+  }
+
+  async function openEditor(server: Record<string, unknown>) {
+    await renderCloneLikeEdit(awgInbound(server));
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+  }
+
+  const versionRadio = (version: AwgClientVersion) =>
+    screen.getByRole('radio', { name: version }) as HTMLInputElement;
+
+  const previous: Record<AwgClientVersion, AwgClientVersion> = {
+    '1.0': '3.1',
+    '2.0': '3.1',
+    '3.1': '1.0',
+  };
+
+  const KEYS_NEWER_THAN_2_0 = [
+    'HeaderProtectionKey',
+    'ContentPaddingAddition',
+    'RekeyAfterTime',
+    'RekeyTimeout',
+    'RejectAfterTime',
+    'KeepaliveTimeout',
+    'MaxHandshakeAttempts',
+    'RandomTrailers',
+    'DisableCookies',
+  ];
+  const CONF_KEYS_NEWER_THAN: Record<AwgClientVersion, string[]> = {
+    '1.0': ['S3', 'S4', 'I1', 'I2', 'I3', 'I4', 'I5', ...KEYS_NEWER_THAN_2_0],
+    '2.0': KEYS_NEWER_THAN_2_0,
+    '3.1': [],
+  };
+
+  it.each(AWG_CLIENT_VERSIONS)(
+    'saves a switch to %s and reopens on it with the rest of the tunnel unchanged',
+    async (version) => {
+      await openEditor({ ...tunnel, ...generateAwgObfuscation(previous[version]) });
+
+      fireEvent.click(versionRadio(version));
+      const title = await screen.findByText('Generate new obfuscation parameters?', {
+        selector: '.ant-modal-confirm-title',
+      });
+      await act(async () => {
+        const dialog = title.closest('.ant-modal-confirm') as HTMLElement;
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Regenerate' }));
+      });
+      const saved = await saveServer();
+
+      expect(saved).toMatchObject(tunnel);
+      expect(awgClientVersion(saved)).toBe(version);
+      const conf = genAmneziaWGConfig({
+        settings: {
+          server: saved,
+          clients: [{ email: 'peer-1', privateKey: 'k', allowedIPs: ['10.66.0.2/32'] }],
+        } as unknown as AmneziawgInboundSettings,
+        address: 'awg.example.test',
+        port: 51820,
+        peerIndex: 0,
+      });
+      const confKeys = conf.split('\n').map((line) => line.split(' = ')[0]);
+      for (const key of CONF_KEYS_NEWER_THAN[version]) expect(confKeys).not.toContain(key);
+
+      // Opening the saved inbound and saving it untouched must not regenerate anything.
+      cleanup();
+      await openEditor(saved);
+      expect(versionRadio(version).checked).toBe(true);
+      expect(await saveServer()).toEqual(saved);
+    },
+  );
 });

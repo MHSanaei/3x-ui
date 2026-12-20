@@ -2,7 +2,7 @@
 
 ## Line icons — Arcticons (CC BY-SA 4.0)
 
-`happ.svg`, `sing-box.svg`, `v2rayng.svg` and `v2raytun.svg` come from
+`happ.svg`, `v2rayng.svg` and `v2raytun.svg` come from
 [Arcticons](https://github.com/Arcticons-Team/Arcticons) by Donnnno and the
 Arcticons contributors (as listed on svgicons.com), licensed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

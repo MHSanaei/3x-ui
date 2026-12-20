@@ -30,3 +30,7 @@ func TestSyncInboundClientsOnPostgres(t *testing.T) {
 		t.Fatalf("SyncInbound on PostgreSQL: %v", err)
 	}
 }
+
+func TestSyncInboundClientWritesTimestampOncePostgres(t *testing.T) {
+	testSyncInboundClientWritesTimestampOnce(t, durablePostgresDB(t))
+}

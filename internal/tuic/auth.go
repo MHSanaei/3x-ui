@@ -57,6 +57,17 @@ func NewUserRegistry() *UserRegistry {
 	}
 }
 
+func (ur *UserRegistry) hasClient(email string) bool {
+	ur.mu.RLock()
+	defer ur.mu.RUnlock()
+	for _, user := range ur.users {
+		if user.Email == email {
+			return true
+		}
+	}
+	return false
+}
+
 // SetUsers updates the user list atomically in memory, preserving counters and
 // pointer stability for active sessions. It returns any users removed from the registry.
 func (ur *UserRegistry) SetUsers(clients []TuicClientSettings) (revoked []*User) {

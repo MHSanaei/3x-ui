@@ -35,7 +35,10 @@ func TestNodeTrafficSyncDropsOnlineClientsOfUnsyncedNodes(t *testing.T) {
 	process.SetNodeOnlineTree(disabled.Id, map[string][]string{"g-disabled": {"a@x"}})
 	process.SetNodeOnlineTree(disabled.Id+100, map[string][]string{"g-deleted": {"b@x"}})
 
-	NewNodeTrafficSyncJob().Run()
+	job := NewNodeTrafficSyncJob()
+	job.Run()
+	job.workers.Wait()
+	job.Close()
 
 	if got := process.GetMergedNodeTrees(); len(got) != 0 {
 		t.Fatalf("online sets after a sync tick = %v, want none for a disabled or deleted node", got)

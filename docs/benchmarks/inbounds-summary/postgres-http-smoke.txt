@@ -1,0 +1,26 @@
+=== RUN   TestAuthenticatedInboundSummaryScale
+=== RUN   TestAuthenticatedInboundSummaryScale/1000/shared
+    inbound_summary_scale_test.go:116: summary-metadata revision=dc8fbfebe09096536d7092228a93f81413583211 tracked_changes=false go=go1.27.4 os=linux/amd64 engine=postgres db_version="16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" gomaxprocs=2 gomemlimit="4GiB" fixture=sequential-v1 layout=shared memberships=1000 inbounds=20 samples=1 warmups=1
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=shared members=1000 mode=cold route=list/slim sample=1 position=1 {"decodedBytes":335605,"gzipBytes":5059,"requestNs":25073505,"ttfbNs":24736158,"sqlCalls":13}
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=shared members=1000 mode=cold route=summary sample=1 position=2 {"decodedBytes":11378,"gzipBytes":707,"requestNs":14592257,"ttfbNs":14552038,"sqlCalls":8}
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=1000 mode=cold route=list/slim samples=1 errors=0 http_ms=25.07/25.07/25.07 ttfb_ms=24.74/24.74/24.74
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=1000 mode=cold route=summary samples=1 errors=0 http_ms=14.59/14.59/14.59 ttfb_ms=14.55/14.55/14.55
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=shared members=1000 mode=warm route=list/slim sample=1 position=1 {"decodedBytes":335605,"gzipBytes":5059,"requestNs":12338813,"ttfbNs":12289883,"sqlCalls":12}
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=shared members=1000 mode=warm route=summary sample=1 position=2 {"decodedBytes":11378,"gzipBytes":707,"requestNs":6135104,"ttfbNs":6097629,"sqlCalls":7}
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=1000 mode=warm route=list/slim samples=1 errors=0 http_ms=12.34/12.34/12.34 ttfb_ms=12.29/12.29/12.29
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=1000 mode=warm route=summary samples=1 errors=0 http_ms=6.13/6.13/6.13 ttfb_ms=6.10/6.10/6.10
+=== RUN   TestAuthenticatedInboundSummaryScale/1000/mixed
+    inbound_summary_scale_test.go:116: summary-metadata revision=dc8fbfebe09096536d7092228a93f81413583211 tracked_changes=false go=go1.27.4 os=linux/amd64 engine=postgres db_version="16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" gomaxprocs=2 gomemlimit="4GiB" fixture=sequential-v1 layout=mixed memberships=800 inbounds=20 samples=1 warmups=1
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=mixed members=800 mode=cold route=list/slim sample=1 position=1 {"decodedBytes":270439,"gzipBytes":4693,"requestNs":21529992,"ttfbNs":21473705,"sqlCalls":13}
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=mixed members=800 mode=cold route=summary sample=1 position=2 {"decodedBytes":11229,"gzipBytes":749,"requestNs":11893188,"ttfbNs":11862386,"sqlCalls":8}
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=800 mode=cold route=list/slim samples=1 errors=0 http_ms=21.53/21.53/21.53 ttfb_ms=21.47/21.47/21.47
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=800 mode=cold route=summary samples=1 errors=0 http_ms=11.89/11.89/11.89 ttfb_ms=11.86/11.86/11.86
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=mixed members=800 mode=warm route=list/slim sample=1 position=1 {"decodedBytes":270439,"gzipBytes":4693,"requestNs":9985198,"ttfbNs":9922531,"sqlCalls":12}
+    inbound_summary_scale_test.go:159: summary-sample engine=postgres layout=mixed members=800 mode=warm route=summary sample=1 position=2 {"decodedBytes":11229,"gzipBytes":750,"requestNs":5553848,"ttfbNs":5515079,"sqlCalls":7}
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=800 mode=warm route=list/slim samples=1 errors=0 http_ms=9.98/9.98/9.98 ttfb_ms=9.92/9.92/9.92
+    inbound_summary_scale_test.go:169: summary-ab engine=postgres members=800 mode=warm route=summary samples=1 errors=0 http_ms=5.55/5.55/5.55 ttfb_ms=5.51/5.51/5.51
+--- PASS: TestAuthenticatedInboundSummaryScale (2.20s)
+    --- PASS: TestAuthenticatedInboundSummaryScale/1000/shared (1.04s)
+    --- PASS: TestAuthenticatedInboundSummaryScale/1000/mixed (1.02s)
+PASS
+ok  	github.com/mhsanaei/3x-ui/v3/internal/web/controller	2.221s

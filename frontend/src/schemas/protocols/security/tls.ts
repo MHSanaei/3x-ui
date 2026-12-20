@@ -78,6 +78,20 @@ export function tlsCertUsesFiles(cert: {
   return !!cert.certificateFile || !!cert.keyFile || !hasInline;
 }
 
+// xray-core hex-decodes each comma-separated pin (OpenSSL colons allowed) into a 32-byte
+// SHA-256 and refuses the whole config otherwise (infra/conf/transport_security.go).
+export function isCertPinList(value: string): boolean {
+  return value
+    .split(',')
+    .map((pin) => pin.trim().replaceAll(':', ''))
+    .every((pin) => pin === '' || /^[0-9a-f]{64}$/i.test(pin));
+}
+
+export const CertPinListSchema = z
+  .string()
+  .default('')
+  .refine(isCertPinList, 'pages.xray.outboundForm.pinnedSha256Invalid');
+
 export const TlsClientSettingsSchema = z.object({
   // '' = None. Hysteria rejects uTLS fingerprints, and a chrome default
   // silently flipped the form's None back to chrome on every save.

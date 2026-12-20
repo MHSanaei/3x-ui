@@ -133,6 +133,12 @@
   }
 }
 
+.ov-bar-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .ov-bar-sep {
   width: 1px;
   height: 20px;
@@ -213,14 +219,19 @@
 }
 
 .ov-tile {
+  position: relative;
   overflow: hidden;
+}
+
+.ov-wide-card {
+  position: relative;
 }
 
 .ov-tile-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 14px var(--ov-pad) 0;
+  padding: 14px calc(var(--ov-pad) + 82px + 12px) 0 var(--ov-pad);
   color: var(--ov-accent);
 }
 
@@ -267,8 +278,29 @@
   color: var(--ov-faint);
 }
 
+.ov-tile-foot > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
+
 .ov-tile-chart {
   margin-top: 6px;
+}
+
+.ov-range-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ov-label);
+}
+
+.ov-range-select {
+  width: 82px;
 }
 
 /* — throughput + connections — */

@@ -35,6 +35,30 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *traf
 	return false, count, err
 }
 
+// quotaDisabledInboundCond matches local inbounds their own cap switched off (args: enable, nowMs);
+// expired or hand-disabled ones never match, so a reset cannot bring them back.
+const quotaDisabledInboundCond = `enable = ? AND node_id IS NULL AND total > 0 AND up + down >= total AND (expiry_time <= 0 OR expiry_time > ?)`
+
+// quotaDisabledInboundIDs lists the inbounds a traffic cap switched off.
+func quotaDisabledInboundIDs(db *gorm.DB, nowMs int64) ([]int, error) {
+	var ids []int
+	err := db.Model(model.Inbound{}).
+		Where("user_id > ?", 0).
+		Where(quotaDisabledInboundCond, false, nowMs).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// quotaDisabledInbound reports whether a traffic cap switched this inbound off.
+func quotaDisabledInbound(db *gorm.DB, id int, nowMs int64) (bool, error) {
+	var count int64
+	err := db.Model(model.Inbound{}).
+		Where("id = ?", id).
+		Where(quotaDisabledInboundCond, false, nowMs).
+		Count(&count).Error
+	return count > 0, err
+}
+
 const globalTrafficFreshWindow = 24 * time.Hour
 
 func globalTrafficFreshSince(now time.Time) int64 {
@@ -55,32 +79,39 @@ const depletedClientsCond = `((total > 0 AND up + down >= total)
 			AND g.up + g.down >= client_traffics.total
 	)))`
 
-// depletedClientsCondLocal is depletedClientsCond without the cross-panel
-// client_global_traffics check. The EXISTS branch is a correlated subquery that
-// turns every traffic poll into a full client_traffics scan; on a panel no
-// master pushes to (the common case) client_global_traffics is empty, so the
-// branch can never match and is pure CPU cost (#5392). Placeholders: now.
+// depletedClientsScanCond is depletedClientsCond for the scan of every enabled client:
+// one set of over-quota ids, not a lookup per row; masters are never summed (#7008).
+const depletedClientsScanCond = `((total > 0 AND up + down >= total)
+	OR (expiry_time > 0 AND expiry_time <= ?)
+	OR id IN (
+		SELECT c.id FROM client_traffics c
+		JOIN client_global_traffics g ON g.email = c.email
+		WHERE c.total > 0 AND g.updated_at >= ? AND g.up + g.down >= c.total
+	))`
+
+// depletedClientsCondLocal drops the client_global_traffics check, which cannot match
+// on a panel no master pushes to (the common case, #5392). Placeholders: now.
 const depletedClientsCondLocal = `((total > 0 AND up + down >= total)
 	OR (expiry_time > 0 AND expiry_time <= ?))`
 
 // depletedCond includes cross-panel quota usage only while a master's row is fresh.
-// Without fresh global rows, the local-only predicate avoids a correlated EXISTS scan.
+// Without fresh global rows, the local-only predicate skips global lookups.
 func depletedCond(tx *gorm.DB) (string, []any) {
+	return depletedCondWithGlobal(tx, depletedClientsCond)
+}
+
+func depletedCondWithGlobal(tx *gorm.DB, globalCond string) (string, []any) {
 	now := tx.NowFunc()
 	freshSince := globalTrafficFreshSince(now)
-	var probe int64
-	err := tx.Model(&model.ClientGlobalTraffic{}).
-		Where("updated_at >= ?", freshSince).
-		Limit(1).Count(&probe).Error
-	if err == nil && probe > 0 {
-		return depletedClientsCond, []any{now.UnixMilli(), freshSince}
+	if hasFreshGlobalTraffic(tx, freshSince) {
+		return globalCond, []any{now.UnixMilli(), freshSince}
 	}
 	return depletedClientsCondLocal, []any{now.UnixMilli()}
 }
 
-func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, []int, error) {
+func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, map[int][]string, error) {
 	now := time.Now().UnixMilli()
-	cond, condArgs := depletedCond(tx)
+	cond, condArgs := depletedCondWithGlobal(tx, depletedClientsScanCond)
 
 	var depletedRows []xray.ClientTraffic
 	err := tx.Model(xray.ClientTraffic{}).
@@ -131,7 +162,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		byInbound[t.InboundID] = append(byInbound[t.InboundID], t)
 	}
 
-	disabledNodeIDs := make(map[int]struct{})
+	disabledNodeEmails := make(map[int]map[string]struct{})
 	for inboundID, group := range byInbound {
 		emails := make(map[string]struct{}, len(group))
 		for _, t := range group {
@@ -146,7 +177,16 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 				oldInbound: *oldInbound, newInbound: *inbound,
 			})
 			mutationBatch.addNode(*inbound.NodeID)
-			disabledNodeIDs[*inbound.NodeID] = struct{}{}
+			if removalLeavesXraySessions(oldInbound) {
+				set := disabledNodeEmails[*inbound.NodeID]
+				if set == nil {
+					set = make(map[string]struct{}, len(emails))
+					disabledNodeEmails[*inbound.NodeID] = set
+				}
+				for email := range emails {
+					set[email] = struct{}{}
+				}
+			}
 			continue
 		}
 		for email := range emails {
@@ -182,12 +222,17 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		}
 	}
 
-	nodeIDs := make([]int, 0, len(disabledNodeIDs))
-	for nodeID := range disabledNodeIDs {
-		nodeIDs = append(nodeIDs, nodeID)
+	nodeEmails := make(map[int][]string, len(disabledNodeEmails))
+	for nodeID, set := range disabledNodeEmails {
+		list := make([]string, 0, len(set))
+		for email := range set {
+			list = append(list, email)
+		}
+		slices.Sort(list)
+		nodeEmails[nodeID] = list
 	}
 
-	return false, count, nodeIDs, nil
+	return false, count, nodeEmails, nil
 }
 
 // markClientsDisabledInSettings flips client.enable=false in the inbound's
@@ -249,6 +294,49 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 	// A just-disabled client must leave subscriptions within this tick.
 	InvalidateSubData()
 	return &snapshot, &ib, nil
+}
+
+// markClientEnabledInSettings is the re-enable twin of
+// markClientsDisabledInSettings: flip one email's stored entry back on.
+func (s *InboundService) markClientEnabledInSettings(tx *gorm.DB, inboundID int, email string) error {
+	var ib model.Inbound
+	if err := tx.Model(&model.Inbound{}).Select("settings").Where("id = ?", inboundID).
+		First(&ib).Error; err != nil {
+		return err
+	}
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
+		return err
+	}
+	clients, _ := settings["clients"].([]any)
+	now := time.Now().Unix() * 1000
+	mutated := false
+	for i := range clients {
+		entry, ok := clients[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if e, _ := entry["email"].(string); e != email {
+			continue
+		}
+		if cur, _ := entry["enable"].(bool); cur {
+			continue
+		}
+		entry["enable"] = true
+		entry["updated_at"] = now
+		clients[i] = entry
+		mutated = true
+	}
+	if !mutated {
+		return nil
+	}
+	settings["clients"] = clients
+	bs, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
+		Update("settings", string(bs)).Error
 }
 
 // trafficDisabledEmails reports which emails have a switched-off stats row. The

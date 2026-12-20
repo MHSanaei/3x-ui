@@ -1,12 +1,149 @@
 package sub
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 )
+
+func TestVmessRealityShareLink(t *testing.T) {
+	const reality = `"security":"reality","realitySettings":{
+		"serverNames":["reality.example.test"],"shortIds":["ab12cd"],
+		"privateKey":"server-only","mldsa65Seed":"server-seed",
+		"settings":{"publicKey":"client-public","fingerprint":"chrome","spiderX":"/?p=1","mldsa65Verify":"client-verify"}
+	}`
+	decode := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "vmess://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+	for _, tc := range []struct {
+		network, transport, path, modeKey, mode string
+	}{
+		{"xhttp", `"xhttpSettings":{"path":"/vm","mode":"stream-up"}`, "/vm", "mode", "stream-up"},
+		{"grpc", `"grpcSettings":{"serviceName":"vm-svc","multiMode":true}`, "vm-svc", "type", "multi"},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			in := shareLinkInbound(`{"network":"` + tc.network + `",` + tc.transport + `,` + reality + `}`)
+			in.Protocol = model.VMESS
+			s := &SubService{}
+			raw := s.genVmessLink(in, "user")
+			obj := decode(t, raw)
+			for key, want := range map[string]string{
+				"tls": "reality", "pbk": "client-public", "sid": "ab12cd", "sni": "reality.example.test", "fp": "chrome",
+				"pqv": "client-verify", "net": tc.network, "path": tc.path, tc.modeKey: tc.mode,
+			} {
+				if got := obj[key]; got != want {
+					t.Errorf("%s = %v, want %q", key, got, want)
+				}
+			}
+			spx, _ := obj["spx"].(string)
+			if !strings.HasPrefix(spx, "/") || !strings.HasSuffix(spx, "?p=1") ||
+				strings.Contains(rawJSON(t, obj), "server-only") || strings.Contains(rawJSON(t, obj), "server-seed") {
+				t.Fatalf("unexpected REALITY client parameters: %v", obj)
+			}
+			parsed, err := link.ParseLink(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := parsed.Outbound["streamSettings"].(map[string]any)
+			if stream["security"] != "reality" {
+				t.Fatalf("imported security = %v", stream["security"])
+			}
+			if tc.network == "xhttp" {
+				xhttp := stream["xhttpSettings"].(map[string]any)
+				if xhttp["mode"] != "stream-up" || xhttp["path"] != "/vm" {
+					t.Fatalf("incorrect imported XHTTP settings: %v", xhttp)
+				}
+			} else {
+				grpc := stream["grpcSettings"].(map[string]any)
+				if grpc["serviceName"] != "vm-svc" || grpc["multiMode"] != true {
+					t.Fatalf("incorrect imported gRPC settings: %v", grpc)
+				}
+			}
+			settings := stream["realitySettings"].(map[string]any)
+			if settings["publicKey"] != "client-public" || settings["shortId"] != "ab12cd" ||
+				settings["serverName"] != "reality.example.test" || settings["fingerprint"] != "chrome" ||
+				settings["spiderX"] != spx || settings["mldsa65Verify"] != "client-verify" {
+				t.Fatalf("incorrect imported REALITY settings: %v", settings)
+			}
+			in.StreamSettings = strings.TrimSuffix(in.StreamSettings, "}") + `,"externalProxy":[
+				{"dest":"same.example.test","port":443,"forceTls":"same"},
+				{"dest":"tls.example.test","port":443,"forceTls":"tls","sni":"override.example.test","fingerprint":"firefox"},
+				{"dest":"plain.example.test","port":80,"forceTls":"none"}]}`
+			parts := strings.Split(s.genVmessLink(in, "user"), "\n")
+			if len(parts) != 3 {
+				t.Fatalf("expected 3 external endpoints, got %d", len(parts))
+			}
+			same, tls, none := decode(t, parts[0]), decode(t, parts[1]), decode(t, parts[2])
+			if same["tls"] != "reality" || same["pbk"] != obj["pbk"] || same["sid"] != obj["sid"] || same["spx"] != spx {
+				t.Errorf("inherited endpoint lost REALITY: %v", same)
+			}
+			if tls["tls"] != "tls" || tls["sni"] != "override.example.test" || tls["fp"] != "firefox" ||
+				none["tls"] != "none" || none["sni"] != nil || none["fp"] != nil {
+				t.Errorf("incorrect endpoint override: TLS=%v none=%v", tls, none)
+			}
+			for _, variant := range []map[string]any{tls, none} {
+				for _, key := range []string{"pbk", "sid", "spx", "pqv"} {
+					if _, ok := variant[key]; ok {
+						t.Errorf("endpoint security %v leaked %s", variant["tls"], key)
+					}
+				}
+			}
+			delete(obj, "pbk")
+			if _, err := link.ParseLink(buildVmessLink(obj)); err == nil || err.Error() != "vmess REALITY link missing public key" {
+				t.Errorf("incomplete REALITY link should not be downgraded: %v", err)
+			}
+		})
+	}
+}
+
+// v2rayN reads a VMess XHTTP mode from "type" only; "none" left it on auto, which dials
+// packet-up over TLS or none, and a stream-one or stream-up inbound refuses that.
+func TestVmessXhttpShareLinkCarriesModeAsType(t *testing.T) {
+	for _, tc := range []struct{ name, xhttp, want string }{
+		{"stream-one", `{"path":"/vm","mode":"stream-one"}`, "stream-one"},
+		{"mode unset", `{"path":"/vm"}`, "auto"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := shareLinkInbound(`{"network":"xhttp","security":"none","xhttpSettings":` + tc.xhttp + `}`)
+			in.Protocol = model.VMESS
+			raw := (&SubService{}).genVmessLink(in, "user")
+			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "vmess://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(data, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj["type"] != tc.want || obj["mode"] != tc.want {
+				t.Errorf("type = %v, mode = %v, want both %q", obj["type"], obj["mode"], tc.want)
+			}
+		})
+	}
+}
+
+func rawJSON(t *testing.T, obj map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
 
 // shareLinkInbound builds a VLESS inbound with one client and the given stream
 // settings, mirroring flowTestInbound but without forcing a flow.
@@ -179,8 +316,8 @@ func TestDeriveSpiderX(t *testing.T) {
 	}
 }
 
-// Cross-language vectors shared with frontend/src/test/spider-x.test.ts: the
-// panel builds these links in TS, so both derivations must agree byte-for-byte.
+// Fixed vectors, once shared with the panel's TS copy: the derived spx is in links
+// clients already imported, so the derivation must not drift.
 func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	vectors := map[string]struct{ seed, clientKey, want string }{
 		"seed and subId": {"/seed", "subAlice", "/c252fbc3ecd3e3c"},
@@ -193,7 +330,7 @@ func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	for name, v := range vectors {
 		t.Run(name, func(t *testing.T) {
 			if got := deriveSpiderX(v.seed, v.clientKey); got != v.want {
-				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q (must match frontend/src/lib/xray/spider-x.ts)", v.seed, v.clientKey, got, v.want)
+				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q", v.seed, v.clientKey, got, v.want)
 			}
 		})
 	}

@@ -28,10 +28,16 @@ type CopyClientsResult struct {
 // enrichClientStats refreshes identities from clients while preserving sibling-owned traffic.
 // The clients table, not the embedded settings JSON, matches the running Xray config (#6436).
 func (s *InboundService) enrichClientStats(db *gorm.DB, inbounds []*model.Inbound) {
-	if len(inbounds) == 0 {
-		return
+	if err := s.enrichClientStatsComplete(db, inbounds); err != nil {
+		logger.Warning("backfillClientStats:", err)
 	}
-	clientsByInbound := s.backfillClientStats(db, inbounds)
+}
+
+func (s *InboundService) enrichClientStatsComplete(db *gorm.DB, inbounds []*model.Inbound) error {
+	if len(inbounds) == 0 {
+		return nil
+	}
+	clientsByInbound, err := s.loadBackfilledClientStats(db, inbounds)
 	for _, inbound := range inbounds {
 		clients := clientsByInbound[inbound.Id]
 		if len(clients) == 0 || len(inbound.ClientStats) == 0 {
@@ -49,18 +55,26 @@ func (s *InboundService) enrichClientStats(db *gorm.DB, inbounds []*model.Inboun
 			}
 		}
 	}
+	return err
 }
 
 // backfillClientStats loads identities once, then appends missing sibling-owned traffic.
 func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbound) map[int][]clientStatsIdentity {
+	identities, err := s.loadBackfilledClientStats(db, inbounds)
+	if err != nil {
+		logger.Warning("backfillClientStats:", err)
+	}
+	return identities
+}
+
+func (s *InboundService) loadBackfilledClientStats(db *gorm.DB, inbounds []*model.Inbound, columns ...string) (map[int][]clientStatsIdentity, error) {
 	ids := make([]int, 0, len(inbounds))
 	for _, inbound := range inbounds {
 		ids = append(ids, inbound.Id)
 	}
-	clientsByInbound, err := s.clientService.listStatsIdentitiesForInbounds(db, ids)
+	clientsByInbound, err := s.clientService.listStatsIdentitiesForInbounds(db, ids, len(columns) != 0)
 	if err != nil {
-		logger.Warning("backfillClientStats:", err)
-		return nil
+		return nil, err
 	}
 	seenByInbound := make([]map[string]struct{}, len(inbounds))
 	missing := make(map[string]struct{})
@@ -91,14 +105,14 @@ func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbo
 		var loadErr error
 		for _, batch := range chunkStrings(emails, sqlInChunk) {
 			var page []xray.ClientTraffic
-			if err := db.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&page).Error; err != nil {
+			if err := db.Model(xray.ClientTraffic{}).Select(columns).Where("email IN ?", batch).Find(&page).Error; err != nil {
 				loadErr = err
 				break
 			}
 			extra = append(extra, page...)
 		}
 		if loadErr != nil {
-			logger.Warning("backfillClientStats:", loadErr)
+			return clientsByInbound, loadErr
 		} else {
 			byEmail := make(map[string]xray.ClientTraffic, len(extra))
 			for _, st := range extra {
@@ -121,12 +135,12 @@ func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbo
 			}
 		}
 	}
-	return clientsByInbound
+	return clientsByInbound, nil
 }
 
-// emailSpellings returns the arguments a "LOWER(col) IN ? OR col IN ?" match
+// EmailSpellings returns the arguments a "LOWER(col) IN ? OR col IN ?" match
 // needs: SQLite's LOWER() folds ASCII only, so non-ASCII capitals get every case.
-func emailSpellings(emails []string) []string {
+func EmailSpellings(emails []string) []string {
 	seen := make(map[string]struct{}, len(emails))
 	out := make([]string, 0, len(emails))
 	for _, e := range emails {
@@ -151,7 +165,7 @@ func emailSpellings(emails []string) []string {
 // emailUsedByOtherInbounds reports whether email lives in any inbound other than
 // exceptInboundId. Inside a transaction pass tx: a pool query there starves the pool.
 func (s *InboundService) emailUsedByOtherInbounds(db *gorm.DB, email string, exceptInboundId int) (bool, error) {
-	spellings := emailSpellings([]string{email})
+	spellings := EmailSpellings([]string{email})
 	if len(spellings) == 0 {
 		return false, nil
 	}
@@ -171,7 +185,7 @@ func (s *InboundService) emailUsedByOtherInbounds(db *gorm.DB, email string, exc
 // is keyed by the lower-cased email.
 func (s *InboundService) emailsUsedByOtherInbounds(db *gorm.DB, emails []string, exceptInboundId int) (map[string]bool, error) {
 	shared := make(map[string]bool, len(emails))
-	for _, batch := range chunkStrings(emailSpellings(emails), sqlInChunk) {
+	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
 		var rows []struct{ Email string }
 		err := db.Table("client_inbounds").
 			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
@@ -379,32 +393,43 @@ func (s *InboundService) CopyInboundClients(targetInboundID int, sourceInboundID
 	return result, needRestart, nil
 }
 
-func (s *InboundService) GetClientInboundByTrafficID(trafficId int) (traffic *xray.ClientTraffic, inbound *model.Inbound, err error) {
+// getClientInboundIDByTrafficID resolves the inbound id for a traffic row without loading
+// its settings; a stale inbound_id falls back to the first client_inbounds link.
+func (s *InboundService) getClientInboundIDByTrafficID(trafficId int) (traffic *xray.ClientTraffic, inboundID int, err error) {
 	db := database.GetDB()
 	var traffics []*xray.ClientTraffic
 	err = db.Model(xray.ClientTraffic{}).Where("id = ?", trafficId).Find(&traffics).Error
 	if err != nil {
 		logger.Warningf("Error retrieving ClientTraffic with trafficId %d: %v", trafficId, err)
-		return nil, nil, err
+		return nil, 0, err
 	}
 	if len(traffics) == 0 {
-		return nil, nil, nil
+		return nil, 0, nil
 	}
 	traffic = traffics[0]
 
-	inbound, err = s.GetInbound(traffic.InboundId)
+	var ref model.Inbound
+	err = db.Model(model.Inbound{}).Select("id").First(&ref, traffic.InboundId).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// client_traffics.inbound_id goes stale when an inbound is deleted and
 		// recreated; fall back to the authoritative client_inbounds link by email.
 		ids, idErr := s.clientService.GetInboundIdsForEmail(db, traffic.Email)
 		if idErr != nil {
-			return traffic, nil, idErr
+			return traffic, 0, idErr
 		}
 		if len(ids) > 0 {
-			inbound, err = s.GetInbound(ids[0])
+			var fallback model.Inbound
+			if fbErr := db.Model(model.Inbound{}).Select("id").First(&fallback, ids[0]).Error; fbErr != nil {
+				return traffic, 0, fbErr
+			}
+			return traffic, fallback.Id, nil
 		}
+		return traffic, 0, err
 	}
-	return traffic, inbound, err
+	if err != nil {
+		return traffic, 0, err
+	}
+	return traffic, ref.Id, nil
 }
 
 func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.ClientTraffic, inbound *model.Inbound, err error) {

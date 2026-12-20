@@ -269,7 +269,7 @@ func (s *HostService) GetHostsByInbound(inboundId int) ([]*entity.HostGroup, err
 		return nil, err
 	}
 	if len(groupIds) == 0 {
-		return nil, nil
+		return []*entity.HostGroup{}, nil
 	}
 	var hosts []*model.Host
 	if err := database.GetDB().Where("group_id IN ?", groupIds).Order("sort_order asc, id asc").Find(&hosts).Error; err != nil {
@@ -401,7 +401,7 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 				return err
 			}
 		}
-		return nil
+		return database.PruneHostGroupClientGroupsTx(tx)
 	})
 	if err != nil {
 		return nil, err
@@ -409,8 +409,45 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 	return desired, nil
 }
 
+// MoveInboundSni follows a REALITY inbound to a new SNI: a Host's own SNI overrides serverNames in
+// links. Only this inbound's rows change, because a shared group's other inbounds keep their target.
+func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni string) error {
+	move := func(sni string) string {
+		if slices.Contains(oldNames, sni) {
+			return newSni
+		}
+		return sni
+	}
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var rows []*model.Host
+		if err := tx.Where("inbound_id = ? AND security IN ?", inboundId, []string{"", "same", "reality"}).Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, h := range rows {
+			sni := move(h.Sni)
+			pool := make([]string, 0, len(h.Snis))
+			for _, name := range h.Snis {
+				pool = append(pool, move(name))
+			}
+			pool = cleanSnis(pool)
+			if sni == h.Sni && slices.Equal(pool, h.Snis) {
+				continue
+			}
+			h.Sni, h.Snis = sni, pool
+			if err := tx.Save(h).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *HostService) DeleteHostGroup(groupId string) error {
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("host_group_id = ?", groupId).
+			Delete(&model.HostGroupClientGroup{}).Error; err != nil {
+			return err
+		}
 		_, err := database.DeleteHosts(tx, "group_id = ?", groupId)
 		return err
 	})
@@ -432,6 +469,10 @@ func (s *HostService) DeleteHostsGroup(groupIds []string) error {
 		return nil
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("host_group_id IN ?", groupIds).
+			Delete(&model.HostGroupClientGroup{}).Error; err != nil {
+			return err
+		}
 		_, err := database.DeleteHosts(tx, "group_id IN ?", groupIds)
 		return err
 	})

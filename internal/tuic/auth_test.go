@@ -22,6 +22,9 @@ func TestUserRegistryBasic(t *testing.T) {
 			Email:    "test@example.com",
 		},
 	})
+	if !reg.hasClient("test@example.com") || reg.hasClient("unrelated@example.test") {
+		t.Fatal("runtime account lookup did not isolate the requested email")
+	}
 
 	var fakeUUID [16]byte
 	copy(fakeUUID[:], testUUID[:])
@@ -31,6 +34,10 @@ func TestUserRegistryBasic(t *testing.T) {
 	_, err := reg.Authenticate(&tls.ConnectionState{}, unknownUUID, [32]byte{})
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("expected ErrUserNotFound, got %v", err)
+	}
+	reg.SetUsers(nil)
+	if reg.hasClient("test@example.com") {
+		t.Fatal("removed user is still in the authentication registry")
 	}
 }
 

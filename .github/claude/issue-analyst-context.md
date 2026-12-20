@@ -105,18 +105,23 @@ question it already answers.
   A test must FAIL without its fix; one that passes either way certifies
   nothing and then gets cited as proof the fix works.
 
-## The three link implementations
+## The link implementations
 
-Link and subscription generation is implemented three times, independently:
+Share links are rendered by the subscription engine in `internal/sub/`; the
+panel UI shows that output through `/panel/api/clients/subLinks/:subId`,
+`/panel/api/clients/links/:email` and `/panel/api/inbounds/allLinks`. What
+still exists more than once:
 
-| language | path | what it feeds |
+| language | path | what it does |
 | --- | --- | --- |
-| Go | `internal/util/link/`, `internal/sub/` | what the panel serves |
-| TS | `frontend/src/lib/xray/` | what the panel UI shows |
+| Go | `internal/sub/` | every share link and subscription the panel serves or shows |
+| TS | `frontend/src/lib/xray/inbound-link.ts` | WireGuard/AmneziaWG peer links and `.conf` files only |
+| Go | `internal/util/link/` | every link import, the outbound form's included |
 | TS | `docs/lib/xray/` | what the docs site shows |
 
-A change to share-link or subscription output that touches one and not the
-others is how they drift apart.
+A change that touches one side of a pair and not the other is how they drift
+apart. `frontend/src/test/golden/fixtures/share-link/` pins the Go output and
+the remaining TS WireGuard and AmneziaWG output to the same expected links.
 
 AmneziaWG's 3.1 obfuscation parameters are a second such pair: generated in Go by
 `GenerateObfuscation31` (`internal/amneziawg/params.go`) and in TS by
@@ -148,6 +153,7 @@ It is paths-filtered, so a docs-only or workflow-only change produces no run.
 | `go-test` | `go test -shuffle=on -count=1` over every package except `frontend/node_modules` |
 | `race` | the same set under `-race -shuffle=on` |
 | `postgres-durable-first` | live PostgreSQL 16: the `PostgresCommitFailure` tests plus `TestHostAutoMigrateCreatesColumns_Postgres` and `TestMigrate_Postgres`. Both steps COUNT passes rather than assert on SKIP, so a renamed or deleted test fails the job |
+| `xray-e2e` | `make xray-e2e`: the `XRAY_E2E_BINARY` tests in `internal/xray/`, `internal/web/service/` and `internal/amneziawgnet/` against the core pinned in `go.mod`, run as a real child process. A skip naming the binary fails the job |
 | `govulncheck` | known vulnerabilities |
 | `golangci` | `golangci-lint` |
 | `fuzz-smoke` | 30s each on `FuzzParseLink` and `FuzzDecodeCertPin` |
@@ -155,13 +161,14 @@ It is paths-filtered, so a docs-only or workflow-only change produces no run.
 | `frontend` | lint, format:check, typecheck, `npm test` (Vitest + headless-Chromium Storybook), build, build-storybook, `npm audit` |
 
 **What CI does NOT prove.** These test families `t.Skip` unless an environment
-variable is set, and CI sets only the PostgreSQL ones above:
+variable is set. CI sets the PostgreSQL ones in `postgres-durable-first` and
+`XRAY_E2E_BINARY` in `xray-e2e` only, so every other job still skips them:
 
 | gate | covers |
 | --- | --- |
 | `XUI_TEST_PG_DSN` | PostgreSQL-specific paths |
 | `XUI_DB_TYPE` + `XUI_DB_DSN` | dialect-dependent behaviour |
-| `XRAY_E2E_BINARY` | the Xray gRPC end-to-end tests in `internal/xray/` |
+| `XRAY_E2E_BINARY` | the real-core tests: Xray gRPC API, hot apply, balancer overrides, the AmneziaWG relay |
 | `XUI_SCALE_TEST` | scale tests in `internal/sub/`, `internal/web/job/`, `internal/web/service/` |
 
 Mutation testing (`mutation.yml`) runs nightly and never on a pull request, so a

@@ -169,6 +169,16 @@ func TestClientIpSyncPostgresScanner(t *testing.T) {
 		{"CanonicalWriters", clientIpWritersPreserveCanonicalBytes},
 		{"CreateConflict", processObservedCreateConflictPreservesUnion},
 		{"ConcurrentWriter", processObservedKeepsNodeSyncWrite},
+		{"LimitProbe", checkLimitIpProbe},
+		{"RepeatedStaleLookup", checkCachesStaleEmailMiss},
+		{"LegacyMissInvalidation", checkLegacyMissOnInboundRevision},
+		{"NewIPRowRevalidation", checkRevalidatesBeforeDeletingNewIPRow},
+		{"RevisionReadRecovery", checkRetriesAfterInboundRevisionReadError},
+		{"InboundRowReadRecovery", checkAbortsTickOnInboundRowQueryError},
+		{"LiteralSettingsProbe", checkSettingsFallbackPattern},
+		{"LeadingQuoteLegacyEmail", checkLegacyEmailStartingWithQuote},
+		{"LongUTF8SettingsProbe", checkLongUTF8Fallback},
+		{"DisconnectCachedTestseed", checkProcessObservedDisconnectsCarryCachedInboundTestseed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("job_ip_sync")

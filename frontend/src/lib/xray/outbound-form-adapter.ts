@@ -1,13 +1,15 @@
-import { XHttpXmuxSchema } from '@/schemas/protocols/stream/xhttp';
+import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import { normalizeOpenVPNServerName } from '@/schemas/protocols/outbound/openvpn';
 import { canEnableTlsFlow } from '@/lib/xray/protocol-capabilities';
 import {
   dropEmptyFinalMask,
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
-import { Wireguard } from '@/utils';
+import { OutboundProtocols } from '@/schemas/primitives/outbound-protocol';
+import { deriveWireguardPublicKey } from '@/utils';
 import type { Sniffing, SniffingDest } from '@/schemas/primitives';
 import type { OutboundDomainStrategy } from '@/schemas/protocols/outbound';
 
@@ -241,7 +243,7 @@ function httpFromWire(raw: Raw): HttpOutboundFormSettings {
 
 function wireguardFromWire(raw: Raw): WireguardOutboundFormSettings {
   const secretKey = asString(raw.secretKey);
-  const pubKey = secretKey.length > 0 ? Wireguard.generateKeypair(secretKey).publicKey : '';
+  const pubKey = deriveWireguardPublicKey(secretKey);
   const addressArr = asArray(raw.address).map((x) =>
     typeof x === 'number' ? String(x) : asString(x),
   );
@@ -354,14 +356,23 @@ function freedomFromWire(
       network,
       port: asString(rr.port),
       ip: asArray(rr.ip).map((x) => asString(x)),
-      blockDelay: asString(rr.blockDelay),
+      // The deprecated blockDelay wins over delay, as it does in xray-core 26.11.9.
+      delay: asString(rr.blockDelay) || asString(rr.delay),
+      logLevel: asString(rr.logLevel),
     };
   });
   // Legacy ipsBlocked → finalRule(block) backfill
   if (finalRules.length === 0) {
     const ipsBlocked = asArray(raw.ipsBlocked).map((x) => asString(x));
     if (ipsBlocked.length > 0) {
-      finalRules.push({ action: 'block', network: '', port: '', ip: ipsBlocked, blockDelay: '' });
+      finalRules.push({
+        action: 'block',
+        network: '',
+        port: '',
+        ip: ipsBlocked,
+        delay: '',
+        logLevel: '',
+      });
     }
   }
   // Wire fragment is either missing or a populated object. Mirror the
@@ -454,10 +465,10 @@ function amneziawgPeerFromWire(p: unknown): AmneziaWGOutboundFormSettings['peers
   };
 }
 
-// The form state IS the wire shape; hydrate only to apply defaults for keys
-// an older template may omit.
+// Hydrate defaults for older templates via safeParse so out-of-range numeric
+// fields still open in the editor instead of crashing.
 function amneziawgFromWire(raw: Raw): AmneziaWGOutboundFormSettings {
-  return AmneziaWGOutboundSettingsSchema.parse({
+  const candidate: AmneziaWGOutboundFormSettings = {
     mtu: asNumber(raw.mtu, 0),
     secretKey: asString(raw.secretKey),
     address: asArray(raw.address).map((x) => asString(x)),
@@ -489,7 +500,9 @@ function amneziawgFromWire(raw: Raw): AmneziaWGOutboundFormSettings {
     randomTrailers: raw.randomTrailers === undefined ? false : asBool(raw.randomTrailers),
     disableCookies: raw.disableCookies === undefined ? true : asBool(raw.disableCookies),
     peers: asArray(raw.peers).map(amneziawgPeerFromWire),
-  });
+  };
+  const parsed = AmneziaWGOutboundSettingsSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : candidate;
 }
 
 function amneziawgToWire(s: AmneziaWGOutboundFormSettings): Raw {
@@ -518,7 +531,8 @@ function amneziawgToWire(s: AmneziaWGOutboundFormSettings): Raw {
       keepAlive: p.keepAlive || undefined,
     })),
   };
-  if (s.listenPort > 0) out.listenPort = s.listenPort;
+  // Keep invalid legacy ports visible in the JSON editor until repaired.
+  if (s.listenPort) out.listenPort = s.listenPort;
   if (s.dns && s.dns.length > 0) out.dns = s.dns;
   const optionalStrings = [
     'i1',
@@ -563,8 +577,6 @@ export interface RawOutboundRow {
   mux?: unknown;
 }
 
-const XMUX_DEFAULTS = XHttpXmuxSchema.parse({});
-
 function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
   const next = { ...stream };
   if (typeof next.method === 'string' && next.method !== '') {
@@ -574,11 +586,11 @@ function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
   liftLegacyXDriveService(next);
   const xh = next.xhttpSettings;
   if (xh && typeof xh === 'object' && !Array.isArray(xh)) {
-    const xhttp = { ...(xh as Raw) };
+    const xhttp = flattenXhttpExtra(xh as Raw);
     const xmux = xhttp.xmux;
     if (xmux && typeof xmux === 'object' && !Array.isArray(xmux)) {
       xhttp.enableXmux = true;
-      xhttp.xmux = { ...XMUX_DEFAULTS, ...(xmux as Raw) };
+      xhttp.xmux = { ...(xmux as Raw) };
     }
     next.xhttpSettings = xhttp;
   }
@@ -626,6 +638,20 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
       break;
     case 'amneziawg':
       typed = { protocol: 'amneziawg', settings: amneziawgFromWire(settings) };
+      break;
+    case 'openvpn':
+      typed = {
+        protocol: 'openvpn',
+        settings: {
+          profile: asString(settings.profile),
+          username: asString(settings.username),
+          password: asString(settings.password),
+          disabled: settings.disabled === true,
+          ...(settings.serverName !== undefined && {
+            serverName: asString(settings.serverName),
+          }),
+        },
+      };
       break;
     case 'hysteria':
       typed = { protocol: 'hysteria', settings: hysteriaFromWire(settings) };
@@ -828,7 +854,8 @@ function freedomToWire(s: FreedomOutboundFormSettings) {
             network: r.network || undefined,
             port: r.port || undefined,
             ip: r.ip.length > 0 ? r.ip : undefined,
-            blockDelay: r.action === 'block' && r.blockDelay ? r.blockDelay : undefined,
+            delay: r.action === 'block' && r.delay ? r.delay : undefined,
+            logLevel: r.action === 'block' && r.logLevel ? r.logLevel : undefined,
           }))
         : undefined,
   };
@@ -963,6 +990,19 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     case 'amneziawg':
       settings = amneziawgToWire(values.settings);
       break;
+    case 'openvpn': {
+      const { profileMode: _deprecatedMode, serverName, ...settings } = values.settings;
+      const parsedServerName = normalizeOpenVPNServerName(serverName);
+      return {
+        tag: values.tag,
+        protocol: values.protocol,
+        settings: {
+          ...settings,
+          ...(parsedServerName.valid &&
+            parsedServerName.value && { serverName: parsedServerName.value }),
+        },
+      };
+    }
     case 'hysteria':
       settings = hysteriaToWire(values.settings);
       break;
@@ -1034,4 +1074,11 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     result.mux = values.mux;
   }
   return result;
+}
+
+const SUPPORTED_OUTBOUND_PROTOCOLS = new Set<string>(Object.values(OutboundProtocols));
+
+// Guards imports against unknown protocols that rawOutboundToFormValues would coerce to vless.
+export function isSupportedOutboundProtocol(protocol: unknown): boolean {
+  return typeof protocol === 'string' && SUPPORTED_OUTBOUND_PROTOCOLS.has(protocol.toLowerCase());
 }

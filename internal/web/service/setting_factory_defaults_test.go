@@ -2,6 +2,7 @@ package service
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/reflect_util"
@@ -12,7 +13,7 @@ func allSettingJSONTags(t *testing.T) map[string]bool {
 	t.Helper()
 	tags := make(map[string]bool)
 	for _, field := range reflect_util.GetFields(reflect.TypeFor[entity.AllSetting]()) {
-		if tag := field.Tag.Get("json"); tag != "" {
+		if tag, _, _ := strings.Cut(field.Tag.Get("json"), ","); tag != "" {
 			tags[tag] = true
 		}
 	}
@@ -28,6 +29,8 @@ func TestGetFactoryDefaultsExposesBrowserSafeKeys(t *testing.T) {
 	}{
 		{key: "webPort", want: "2053"},
 		{key: "subPort", want: "2096"},
+		{key: restartOnDepletedKey, want: "true"},
+		{key: nodeFetchTimeoutKey, want: "4"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.key, func(t *testing.T) {

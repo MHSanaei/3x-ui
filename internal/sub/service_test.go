@@ -3,10 +3,15 @@ package sub
 import (
 	"encoding/base64"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -313,6 +318,19 @@ func TestSearchKey_FoundInsideArray(t *testing.T) {
 	}
 	if got != "found" {
 		t.Fatalf("got %v, want found", got)
+	}
+}
+
+// A negative XMUX keep-alive turns the HTTP/2 idle ping off; the extra builder
+// must carry it through unchanged.
+func TestBuildXhttpExtraKeepsNegativeKeepAlive(t *testing.T) {
+	extra := buildXhttpExtra(map[string]any{
+		"path": "/xhttp",
+		"xmux": map[string]any{"hKeepAlivePeriod": float64(-1)},
+	})
+	xmux, ok := extra["xmux"].(map[string]any)
+	if !ok || xmux["hKeepAlivePeriod"] != float64(-1) {
+		t.Fatalf("xmux = %#v, want hKeepAlivePeriod -1", extra["xmux"])
 	}
 }
 
@@ -1424,5 +1442,72 @@ func TestGenHysteriaLinkKeepsHopPortsWithExternalProxy(t *testing.T) {
 		if !strings.Contains(link, "mport=20000-50000") {
 			t.Fatalf("external-proxy link lost the UDP hop range: %s", link)
 		}
+	}
+}
+
+func assertSubscriptionInboundLookupStartsFromSubscriber(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var query string
+	var vars []any
+	const capture = "test:capture_subscription_inbounds"
+	if err := db.Callback().Query().After("gorm:query").Register(capture, func(tx *gorm.DB) {
+		if sql := tx.Statement.SQL.String(); strings.Contains(sql, "clients.sub_id") {
+			query, vars = sql, tx.Statement.Vars
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Callback().Query().Remove(capture) }()
+
+	if _, err := NewSubService("").loadInboundsBySubId("any-sub"); err != nil {
+		t.Fatalf("loadInboundsBySubId: %v", err)
+	}
+	if query == "" {
+		t.Fatal("the subscription inbound query was not issued")
+	}
+	var plan []struct{ Detail string }
+	if err := db.Raw("EXPLAIN QUERY PLAN "+query, vars...).Scan(&plan).Error; err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	const want = "SEARCH client_inbounds USING COVERING INDEX sqlite_autoindex_client_inbounds_1 (client_id=? AND inbound_id=?)"
+	var steps []string
+	for _, row := range plan {
+		if row.Detail == want {
+			return
+		}
+		steps = append(steps, row.Detail)
+	}
+	t.Fatalf("membership lookup is not by (client_id, inbound_id):\n%s", strings.Join(steps, "\n"))
+}
+
+// Every subscription fetch runs this lookup, so it must reach the memberships through the
+// subscriber: an index on client_inbounds led by inbound_id makes SQLite scan each inbound's instead.
+func TestSubscriptionInboundLookupStartsFromTheSubscriber(t *testing.T) {
+	initSubDB(t)
+	if database.IsPostgres() {
+		t.Skip("the plan shape is SQLite's; PostgreSQL plans from table statistics")
+	}
+	assertSubscriptionInboundLookupStartsFromSubscriber(t, database.GetDB())
+}
+
+func TestSubscriptionInboundLookupRecoversFromLegacySQLiteReverseIndex(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy-reverse-index.db")
+	dbtest.InitDB(t, dbPath)
+	if database.IsPostgres() {
+		t.Skip("SQLite-only leftover index cleanup check")
+	}
+	if err := database.GetDB().Exec("CREATE INDEX idx_client_inbounds_inbound_client ON client_inbounds (inbound_id, client_id)").Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		database.CloseDB()
+		if err := database.InitDB(dbPath); err != nil {
+			t.Fatal(err)
+		}
+		db := database.GetDB()
+		if db.Migrator().HasIndex(&model.ClientInbound{}, "idx_client_inbounds_inbound_client") {
+			t.Fatal("reopen left idx_client_inbounds_inbound_client behind on SQLite")
+		}
+		assertSubscriptionInboundLookupStartsFromSubscriber(t, db)
 	}
 }

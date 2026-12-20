@@ -1,0 +1,32 @@
+{
+  "link": "wireguard://%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fv7%2B%2Fs%3D@example.com:51820?publickey=sPub%2Bkey%2Fxyz%3D&address=10.0.0.2%2F32%2Cfd00%3A%3A2%2F128&mtu=1420&reserved=1%2C2%2C3&presharedkey=psk%2B%2F%3D&keepalive=25#wg",
+  "outbound": {
+    "protocol": "wireguard",
+    "tag": "wg",
+    "settings": {
+      "secretKey": "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s=",
+      "address": [
+        "10.0.0.2/32",
+        "fd00::2/128"
+      ],
+      "peers": [
+        {
+          "publicKey": "sPub+key/xyz=",
+          "endpoint": "example.com:51820",
+          "allowedIPs": [
+            "0.0.0.0/0",
+            "::/0"
+          ],
+          "preSharedKey": "psk+/=",
+          "keepAlive": 25
+        }
+      ],
+      "mtu": 1420,
+      "reserved": [
+        1,
+        2,
+        3
+      ]
+    }
+  }
+}

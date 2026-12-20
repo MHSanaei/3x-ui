@@ -62,8 +62,8 @@ export const MtprotoInboundSettingsSchema = z.object({
   routeThroughXray: z.boolean().optional(),
   outboundTag: z.string().optional(),
   routeXrayPort: z.number().int().min(0).max(65535).optional(),
-  // publicIpv4/publicIpv6 pin this server's reachable address the Telegram
-  // middle proxy needs when clients carry ad-tags; blank = mtg auto-detects.
+  // publicIpv4/publicIpv6: the address Telegram's middle proxy sees for ad-tagged
+  // clients; blank = mtg uses its socket's local address, wrong behind NAT.
   publicIpv4: z.string().optional(),
   publicIpv6: z.string().optional(),
 });

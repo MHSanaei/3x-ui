@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -28,6 +29,11 @@ import (
 const (
 	subMihomoPath      = "/mihomo/"
 	subClashLegacyPath = "/clash-legacy/"
+
+	// Which subscription format the route that rendered the page serves.
+	subPageFormatRaw   = "raw"
+	subPageFormatJSON  = "json"
+	subPageFormatClash = "clash"
 )
 
 // writeSubError translates a service-layer result into an HTTP response.
@@ -35,7 +41,7 @@ const (
 // client, never-existed id) and becomes 404. A real error becomes 500. No
 // body — VPN clients only look at the status.
 func writeSubError(c *gin.Context, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, errWireguardDeviceUnavailable) {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -52,6 +58,7 @@ type cachedSubTemplate struct {
 
 // SUBController handles HTTP requests for subscription links and JSON configurations.
 type SUBController struct {
+	fetchCursors        subscriptionFetchCursors
 	subTitle            string
 	subSupportUrl       string
 	subProfileMode      string
@@ -90,6 +97,9 @@ type SUBController struct {
 	subTemplateCache map[string]*cachedSubTemplate
 
 	releaseSettingsCache func()
+
+	rateLimiter       *subRateLimiter
+	trustedProxyCIDRs string
 }
 
 type subControllerConfig struct {
@@ -132,9 +142,21 @@ type subControllerConfig struct {
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
+
+	rateLimiter       *subRateLimiter
+	trustedProxyCIDRs string
 }
 
 type SUBControllerOption func(*subControllerConfig)
+
+// WithSUBRateLimit installs the per-client subscription rate limit guard.
+// A nil limiter keeps the historical unlimited behavior.
+func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBControllerOption {
+	return func(c *subControllerConfig) {
+		c.rateLimiter = limiter
+		c.trustedProxyCIDRs = trustedProxyCIDRs
+	}
+}
 
 func WithSUBPath(value string) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subPath = value }
@@ -336,6 +358,9 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 
 		subTemplateCache:     map[string]*cachedSubTemplate{},
 		releaseSettingsCache: releaseSettingsCache,
+
+		rateLimiter:       config.rateLimiter,
+		trustedProxyCIDRs: config.trustedProxyCIDRs,
 	}
 	a.initRouter(g)
 	return a
@@ -344,6 +369,8 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 // initRouter registers HTTP routes for subscription links and JSON endpoints
 // on the provided router group.
 func (a *SUBController) initRouter(g *gin.RouterGroup) {
+	// Static assets mount on the engine outside this group: cheap, no DB reads, intentionally unguarded.
+	g.Use(subRateLimitGuard(a.rateLimiter, a.trustedProxyCIDRs))
 	gLink := g.Group(a.subPath, setNoCacheHeaders)
 	gLink.GET(":subid", a.subs)
 	gLink.HEAD(":subid", a.subs)
@@ -400,16 +427,17 @@ func (a *SUBController) configuredSubscriptionPathOwner(candidate string) string
 // info is for the content a client app imports — the raw subscription body. A
 // browser viewing the HTML info page gets clean, name-only remarks (usage is
 // shown in the page summary).
-func (a *SUBController) maybeServeSubPage(c *gin.Context) bool {
+func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	accept := c.GetHeader("Accept")
 	wantsHTML := strings.Contains(strings.ToLower(accept), "text/html") || c.Query("html") == "1" || strings.EqualFold(c.Query("view"), "html")
 	if !wantsHTML {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
 	}
+	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
 	return true
 }
@@ -418,22 +446,39 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, false)
 	if !ok {
 		return true
 	}
 	info := a.subPageContext(page)
 	delete(info, "links")
+	delete(info, "linkRemarks")
+	delete(info, "subFormat")
 	info["emails"] = dedupeEmails(page.Emails)
 	c.JSON(http.StatusOK, info)
 	return true
 }
 
-func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
+func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (PageData, bool) {
 	subId := c.Param("subid")
 	_, host, _, hostHeader := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
+	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
+	subReq.linkRemarks = map[string]string{}
+	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+	// only what a reader without a device may get: the hand-imported configs or none.
+	access := service.SubConfigsAll
+	if includeLinks {
+		var err error
+		if access, err = a.clientService.ConfigAccessWithoutDevice(subId); err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+		if access == service.SubConfigsHandImport {
+			subReq.linkFilter = handImportLinkFilter()
+		}
+	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -454,6 +499,17 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
+	if includeLinks {
+		// Decide again: a limit set while the page was built must not let its configs through.
+		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
+		if err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
+			page.Result, page.LinkRemarks = []string{}, []string{}
+		}
+	}
 	return page, true
 }
 
@@ -476,40 +532,60 @@ func dedupeEmails(emails []string) []string {
 // subs handles HTTP requests for subscription links, returning either HTML page or base64-encoded subscription data.
 func (a *SUBController) subs(c *gin.Context) {
 	userAgent := c.GetHeader("User-Agent")
+	requestedFormat := c.Query("format")
+	loon := strings.EqualFold(requestedFormat, "loon") ||
+		requestedFormat == "" && strings.HasPrefix(strings.ToLower(userAgent), "loon/")
+	c.Writer.Header().Add("Vary", "User-Agent")
 	if a.maybeServeSubInfo(c) {
 		logSubscriptionRoute(userAgent, "info")
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if !loon && a.maybeServeSubPage(c, subPageFormatRaw) {
 		logSubscriptionRoute(userAgent, "html")
 		return
 	}
-	if !a.enforceHwid(c) {
+	format := hwidLinks
+	if !loon && shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) {
+		format = hwidClash
+	} else if !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) {
+		format = hwidJSONArray
+	}
+	if !a.enforceHwid(c, format) {
 		return
 	}
-	if shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) && a.serveClashBody(c, false, false) {
-		a.recordSubscriptionFetch(c)
+	if format == hwidClash && a.serveClashBody(c, false, false) {
 		logSubscriptionRoute(userAgent, "clash")
 		return
 	}
-	if shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) && a.serveJsonBody(c, true, "application/json; charset=utf-8", false) {
-		a.recordSubscriptionFetch(c)
+	if !loon && shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) && a.serveJsonBody(c, true, "application/json; charset=utf-8", false) {
 		logSubscriptionRoute(userAgent, "json")
 		return
 	}
-	logSubscriptionRoute(userAgent, "raw")
+	if loon {
+		logSubscriptionRoute(userAgent, "loon")
+	} else {
+		logSubscriptionRoute(userAgent, "raw")
+	}
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
+	subReq.fetchObservation = a.fetchCursors.observe(subId)
+	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = true
+	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
+	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
 	subs, _, _, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
 	} else {
 		var result strings.Builder
-		for _, sub := range subs {
-			result.WriteString(sub)
-			result.WriteString("\n")
+		if loon {
+			result.WriteString(loonSubscription(subs))
+		} else {
+			for _, sub := range subs {
+				result.WriteString(sub)
+				result.WriteByte('\n')
+			}
 		}
 
 		// Add headers
@@ -518,7 +594,7 @@ func (a *SUBController) subs(c *gin.Context) {
 		a.ApplyCommonHeaders(c, header, a.updateInterval, metadata.Title, metadata.SupportURL, metadata.ProfileURL, metadata.Announce, a.subEnableRouting, a.subRoutingRules, a.subHideSettings)
 
 		// Incy's profile rides the raw body; other clients must not see that line (#6062).
-		if IsIncyClient(userAgent) && a.subIncyEnableRouting && a.subIncyRoutingRules != "" {
+		if !loon && IsIncyClient(userAgent) && a.subIncyEnableRouting && a.subIncyRoutingRules != "" {
 			incyRules, _, err := resolveIncyRoutingSource(a.subIncyRoutingRules)
 			if err == nil && strings.TrimSpace(incyRules) != "" {
 				result.WriteString(incyRules)
@@ -534,16 +610,17 @@ func (a *SUBController) subs(c *gin.Context) {
 		} else {
 			c.String(200, result.String())
 		}
-		a.recordSubscriptionFetch(c)
+		a.recordSubscriptionFetch(c, subReq.fetchObservation)
 	}
 }
 
-func (a *SUBController) recordSubscriptionFetch(c *gin.Context) {
-	if c.Request == nil || c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
+func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *subscriptionFetchObservation) {
+	if c.Request == nil || observation == nil || c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
-	if err := a.subService.RecordSubscriptionFetch(c.Param("subid")); err != nil {
-		logger.Warning("Failed to record subscription fetch:", err)
+	last := service.QueueSubscriptionFetch(c.Request.Context(), observation.generation, observation.identities, time.Now().UnixMilli(), observation.omitted)
+	if observation.omitted > 0 && last > 0 {
+		a.fetchCursors.advance(observation, last)
 	}
 }
 
@@ -622,8 +699,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	// loads from `<basePath>assets/...` where the static handler is
 	// actually mounted.
 	if basePath != "/" && basePath != "" {
-		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+basePath+`assets/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+basePath+`assets/`))
+		escapedAttrBase := html.EscapeString(basePath)
+		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+escapedAttrBase+`assets/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+escapedAttrBase+`assets/`))
 	}
 
 	subData := a.subPageContext(page)
@@ -653,20 +731,11 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		subDataJSON = []byte("{}")
 	}
 
-	// Defense-in-depth string-escape for the basePath embed — admin-
-	// controlled but cheap to harden.
-	jsEscape := strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"<", `<`,
-		">", `>`,
-		"&", `&`,
-	)
-	escapedBase := jsEscape.Replace(basePath)
+	// Encode as a JSON string literal so <, >, &, and line separators cannot
+	// break out of the inline <script> tag.
+	escapedBase, _ := json.Marshal(basePath)
 
-	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
+	inject := []byte(`<script>window.X_UI_BASE_PATH=` + string(escapedBase) + `;` +
 		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 
@@ -703,17 +772,19 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"subUrl":        page.SubUrl,
 		"subJsonUrl":    page.SubJsonUrl,
 		"subClashUrl":   page.SubClashUrl,
+		"subFormat":     page.Format,
 		"subTitle":      page.SubTitle,
 		"subSupportUrl": page.SubSupportUrl,
 		"subUpdates":    updateHours,
 		"links":         page.Result,
 		"emails":        page.Emails,
+		"linkRemarks":   page.LinkRemarks,
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
 	}
 }
 
-func (a *SUBController) enforceHwid(c *gin.Context) bool {
+func (a *SUBController) enforceHwid(c *gin.Context, format hwidResponseFormat) bool {
 	result, err := a.clientService.EnforceHwidForSubID(c.Param("subid"), service.HwidRequest{
 		Hwid:        c.GetHeader("X-HWID"),
 		UserAgent:   c.GetHeader("User-Agent"),
@@ -725,17 +796,20 @@ func (a *SUBController) enforceHwid(c *gin.Context) bool {
 		writeSubError(c, err)
 		return false
 	}
-	applyHwidHeaders(c, result)
 	if !result.Allowed {
-		c.Status(http.StatusNotFound)
+		a.writeHwidRejection(c, result, format)
 		return false
 	}
+	applyHwidHeaders(c, result)
 	return true
 }
 
 func applyHwidHeaders(c *gin.Context, result service.HwidGateResult) {
 	if result.Active {
 		c.Header("X-Hwid-Active", "true")
+	}
+	if result.Blocked {
+		c.Header("X-Hwid-Blocked", "true")
 	}
 	if result.NotSupported {
 		c.Header("X-Hwid-Not-Supported", "true")
@@ -814,19 +888,18 @@ func (a *SUBController) loadSubTemplate(themeDir string) (*template.Template, er
 // device limit is enforced on every body route, ?view=raw included (#GHSA-7ww3).
 func (a *SUBController) subJsons(c *gin.Context) {
 	if strings.EqualFold(c.Query("view"), "raw") {
-		if !a.enforceHwid(c) {
+		if !a.enforceHwid(c, hwidJSON) {
 			return
 		}
 		if !a.serveJsonBody(c, a.jsonAlwaysArray, "application/json; charset=utf-8", true) {
 			writeSubError(c, nil)
 		}
-		a.recordSubscriptionFetch(c)
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if a.maybeServeSubPage(c, subPageFormatJSON) {
 		return
 	}
-	if !a.enforceHwid(c) {
+	if !a.enforceHwid(c, hwidJSON) {
 		return
 	}
 	a.serveJson(c, a.jsonAlwaysArray, "text/plain; charset=utf-8")
@@ -836,13 +909,13 @@ func (a *SUBController) serveJson(c *gin.Context, alwaysReturnArray bool, conten
 	if !a.serveJsonBody(c, alwaysReturnArray, contentType, false) {
 		writeSubError(c, nil)
 	}
-	a.recordSubscriptionFetch(c)
 }
 
 func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, contentType string, rawDownload bool) bool {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	jsonSub, header, err := a.subJsonService.GetJson(subId, host, alwaysReturnArray)
+	observation := a.fetchCursors.observe(subId)
+	jsonSub, header, err := a.subJsonService.getJSON(subId, host, alwaysReturnArray, observation, c.Query("wgDevice"))
 	if err != nil {
 		writeSubError(c, err)
 		return true
@@ -863,6 +936,7 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 	}
 
 	c.Data(200, contentType, []byte(jsonSub))
+	a.recordSubscriptionFetch(c, observation)
 	return true
 }
 
@@ -876,37 +950,32 @@ func (a *SUBController) subClashLegacy(c *gin.Context) {
 
 func (a *SUBController) subClash(c *gin.Context, legacy bool) {
 	if strings.EqualFold(c.Query("view"), "raw") {
-		if !a.enforceHwid(c) {
+		if !a.enforceHwid(c, hwidClash) {
 			return
 		}
 		if !a.serveClashBody(c, true, legacy) {
 			writeSubError(c, nil)
 		}
-		a.recordSubscriptionFetch(c)
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if a.maybeServeSubPage(c, subPageFormatClash) {
 		return
 	}
-	if !a.enforceHwid(c) {
+	if !a.enforceHwid(c, hwidClash) {
 		return
 	}
 	if !a.serveClashBody(c, false, legacy) {
 		writeSubError(c, nil)
 	}
-	a.recordSubscriptionFetch(c)
 }
 
 func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy bool) bool {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	var clashSub, header string
-	var err error
-	if legacy {
-		clashSub, header, err = a.subClashService.GetClashLegacy(subId, host)
-	} else {
-		clashSub, header, err = a.subClashService.GetClash(subId, host)
-	}
+	observation := a.fetchCursors.observe(subId)
+	clashService := *a.subClashService
+	clashService.SubService = a.subClashService.SubService.ForWireguardDevice(c.Query("wgDevice"))
+	clashSub, header, err := clashService.getClash(subId, host, legacy, observation)
 	if err != nil {
 		if errors.Is(err, errNoLegacyClashProxies) {
 			c.String(http.StatusUnprocessableEntity, err.Error())
@@ -933,12 +1002,17 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 		c.Writer.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename*=UTF-8''%s`, url.PathEscape(metadata.Title)))
 	}
 	c.Data(200, "application/yaml; charset=utf-8", []byte(clashSub))
+	a.recordSubscriptionFetch(c, observation)
 	return true
 }
 
 func builtinProfileURL(c *gin.Context, scheme, hostWithPort string) string {
 	// Drop download/format selectors so the opt-in link always opens the HTML page.
-	return fmt.Sprintf("%s://%s%s?html=1", scheme, hostWithPort, c.Request.URL.EscapedPath())
+	profileURL := fmt.Sprintf("%s://%s%s?html=1", scheme, hostWithPort, c.Request.URL.EscapedPath())
+	if device := c.Query("wgDevice"); device != "" {
+		profileURL += "&wgDevice=" + url.QueryEscape(device)
+	}
+	return profileURL
 }
 
 // ApplyCommonHeaders sets common HTTP headers for subscription responses including user info, update interval, and profile title.

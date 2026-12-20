@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { Form } from 'antd';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import type { FieldValues } from 'react-hook-form';
@@ -44,14 +44,13 @@ export default function OutboundSubtreeJsonForm({
     return nestAtPath(path, hasInitial ? initial : undefined) as FieldValues;
   });
   const methods = useForm<FieldValues>({ defaultValues });
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  const reportChange = useEffectEvent((next: string) => onChange?.(next));
 
   const subtree = useWatch({ control: methods.control, name: path.join('.') });
 
   useEffect(() => {
     const next = serialize(subtree);
-    if (next !== value) onChangeRef.current?.(next);
+    if (next !== value) reportChange(next);
     /* serialize is logically stable; re-run only when the edited subtree changes. */
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [subtree, value]);

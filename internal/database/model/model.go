@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -51,8 +52,9 @@ type User struct {
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
 type Inbound struct {
+	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`
 	Id                   int                  `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`                                                                                                     // Unique identifier
-	UserId               int                  `json:"-"`                                                                                                                                                            // Associated user ID
+	UserId               int                  `json:"-" gorm:"index:idx_inbounds_user_id"`                                                                                                                          // Associated user ID
 	Up                   int64                `json:"up" form:"up"`                                                                                                                                                 // Upload traffic in bytes
 	Down                 int64                `json:"down" form:"down"`                                                                                                                                             // Download traffic in bytes
 	Total                int64                `json:"total" form:"total"`                                                                                                                                           // Total traffic limit in bytes
@@ -65,6 +67,9 @@ type Inbound struct {
 	TrafficResetDay      int                  `json:"trafficResetDay" form:"trafficResetDay" gorm:"default:1" validate:"omitempty,gte=1,lte=31" example:"1"`                                                        // Day of month for monthly traffic resets
 	LastTrafficResetTime int64                `json:"lastTrafficResetTime" form:"lastTrafficResetTime" gorm:"default:0"`                                                                                            // Last traffic reset timestamp
 	ClientStats          []xray.ClientTraffic `gorm:"foreignKey:InboundId;references:Id" json:"clientStats" form:"clientStats"`                                                                                     // Client traffic statistics
+
+	// Older snapshots omit this field.
+	PreserveClientTraffic *bool `json:"preserveClientTraffic,omitempty" form:"preserveClientTraffic" gorm:"not null;default:false"` // Keep client usage during scheduled inbound resets
 
 	// Xray configuration fields
 	Listen            string   `json:"listen" form:"listen"`
@@ -189,6 +194,16 @@ type ApiToken struct {
 	ExpiresAt int64  `json:"expiresAt" gorm:"not null;default:0"`
 }
 
+// PreservesClientTraffic reports whether a scheduled inbound reset keeps client usage.
+func (i Inbound) PreservesClientTraffic() bool {
+	return i.PreserveClientTraffic != nil && *i.PreserveClientTraffic
+}
+
+// HasTrafficResetSchedule reports whether the inbound has periodic resets enabled.
+func (i *Inbound) HasTrafficResetSchedule() bool {
+	return i.TrafficReset != "" && i.TrafficReset != "never"
+}
+
 // MarshalJSON emits settings, streamSettings, and sniffing as nested JSON
 // objects rather than escaped strings, so API consumers don't need to JSON.parse
 // a string inside a string. Empty fields render as null; fields whose stored
@@ -229,6 +244,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	i.StreamSettings = jsonStringFieldFromRaw(aux.StreamSettings)
 	i.Sniffing = jsonStringFieldFromRaw(aux.Sniffing)
 	return nil
+}
+
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
 }
 
 func jsonStringFieldToRaw(s string) json.RawMessage {
@@ -308,6 +335,31 @@ func healVersionField(raw string, path []string) (string, bool) {
 	return string(out), true
 }
 
+// NormalizeXhttpExtra applies Xray's replacement semantics to a decoded stream.
+func NormalizeXhttpExtra(stream map[string]any) bool {
+	xh, _ := stream["xhttpSettings"].(map[string]any)
+	raw, wrapped := xh["extra"]
+	if !wrapped {
+		return false
+	}
+	inner, ok := raw.(map[string]any)
+	if !ok && raw != nil {
+		return false
+	}
+	flat := make(map[string]any, len(inner)+3)
+	for k, v := range inner {
+		flat[k] = v
+	}
+	for _, k := range []string{"host", "path", "mode"} {
+		delete(flat, k)
+		if v, ok := xh[k]; ok {
+			flat[k] = v
+		}
+	}
+	stream["xhttpSettings"] = flat
+	return true
+}
+
 // StripInboundXhttpClientFields removes xHTTP knobs that belong on the
 // client dialer and subscription share-link extras only. xray-core's XHTTP
 // inbound listener does not consume them; the panel still stores them on
@@ -323,8 +375,9 @@ func StripInboundXhttpClientFields(streamSettings string) (string, bool) {
 	if stream["network"] != "xhttp" {
 		return streamSettings, false
 	}
+	changed := NormalizeXhttpExtra(stream)
 	xhttp, ok := stream["xhttpSettings"].(map[string]any)
-	if !ok || len(xhttp) == 0 {
+	if !ok {
 		return streamSettings, false
 	}
 	clientOnly := []string{
@@ -334,7 +387,6 @@ func StripInboundXhttpClientFields(streamSettings string) (string, bool) {
 		"uplinkChunkSize",
 		"noGRPCHeader",
 	}
-	changed := false
 	for _, key := range clientOnly {
 		if _, has := xhttp[key]; has {
 			delete(xhttp, key)
@@ -372,6 +424,14 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 			settings = stripped
 		}
 	case VLESS:
+		// Sanitize testseed before StripVlessInboundEncryption so duplicate keys
+		// resolve in original document order rather than map-sorted order.
+		if sanitized, ok := SanitizeVlessInboundTestseed(settings); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", i.Tag)
+			}
+			settings = sanitized
+		}
 		if stripped, ok := StripVlessInboundEncryption(settings); ok {
 			settings = stripped
 		}
@@ -546,7 +606,7 @@ func WireguardClientsToPeers(settings string) (string, bool) {
 		if err := json.Unmarshal(encoded, &c); err != nil {
 			continue
 		}
-		peers = append(peers, WireguardPeerFromClient(c))
+		peers = append(peers, WireguardPeersFromClient(c)...)
 	}
 	delete(parsed, "clients")
 	parsed["peers"] = peers
@@ -561,11 +621,16 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 	if settings == "" {
 		return settings, false
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
+	// Looking for the key at the top level first skips the client list instead of decoding it.
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(settings), &top); err != nil {
 		return settings, false
 	}
-	if _, has := parsed["encryption"]; !has {
+	if _, has := top["encryption"]; !has {
+		return settings, false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
 		return settings, false
 	}
 	delete(parsed, "encryption")
@@ -574,6 +639,19 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 		return settings, false
 	}
 	return string(out), true
+}
+
+// SanitizeVlessInboundTestseed strips invalid VLESS testseed entries from
+// legacy or hand-edited settings so Xray-core falls back to safe defaults (#7693).
+func SanitizeVlessInboundTestseed(settings string) (string, bool) {
+	if settings == "" {
+		return settings, false
+	}
+	sanitized, changed := xray.SanitizeVLESSInboundTestseed([]byte(settings))
+	if !changed {
+		return settings, false
+	}
+	return string(sanitized), true
 }
 
 // ReplaceRemovedShadowsocksCipher maps ciphers that xray-core v26.7.11
@@ -878,10 +956,11 @@ type Node struct {
 	MemPct        float64 `json:"memPct" example:"45.1"`
 	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
 	// Nil on legacy rows and responses: zero remains a valid measured value.
-	UnavailableMetrics []string `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
-	NetUp              uint64   `json:"netUp" gorm:"column:net_up" example:"1048576"`
-	NetDown            uint64   `json:"netDown" gorm:"column:net_down" example:"2097152"`
-	LastError          string   `json:"lastError"`
+	UnavailableMetrics []string       `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
+	Telemetry          *NodeTelemetry `json:"telemetry,omitempty" gorm:"serializer:json;type:text"`
+	NetUp              uint64         `json:"netUp" gorm:"column:net_up" example:"1048576"`
+	NetDown            uint64         `json:"netDown" gorm:"column:net_down" example:"2097152"`
+	LastError          string         `json:"lastError"`
 
 	// XrayState and XrayError are captured from the remote node's /panel/api/server/status
 	// during heartbeats. They let the central panel distinguish "panel API reachable"
@@ -892,18 +971,27 @@ type Node struct {
 	ConfigDirty   bool  `json:"configDirty" gorm:"default:false"`
 	ConfigDirtyAt int64 `json:"configDirtyAt"`
 
+	// SharedRouting is the operator's choice; RoutingHash is what the node last
+	// confirmed it holds, and RoutingError why the last delivery was refused.
+	SharedRouting bool   `json:"sharedRouting" gorm:"column:shared_routing;default:false"`
+	RoutingHash   string `json:"routingHash" gorm:"column:routing_hash"`
+	RoutingError  string `json:"routingError" gorm:"column:routing_error"`
+
 	// InboundsAdoptedAt is the clean sync that imported the node's inbounds; a
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
 
 	DownNotified bool `json:"-" gorm:"column:down_notified;default:false"`
 
-	InboundCount  int `json:"inboundCount" gorm:"-" example:"5"`
-	ClientCount   int `json:"clientCount" gorm:"-" example:"27"`
-	OnlineCount   int `json:"onlineCount" gorm:"-" example:"3"`
-	ActiveCount   int `json:"activeCount" gorm:"-" example:"23"`
-	DisabledCount int `json:"disabledCount" gorm:"-" example:"3"`
-	DepletedCount int `json:"depletedCount" gorm:"-" example:"1"`
+	InboundCount int `json:"inboundCount" gorm:"-" example:"5"`
+	ClientCount  int `json:"clientCount" gorm:"-" example:"27"`
+	OnlineCount  int `json:"onlineCount" gorm:"-" example:"3"`
+	// OnlineTotalCount also counts clients on inbounds this panel does not sync.
+	OnlineTotalCount  int                         `json:"onlineTotalCount" gorm:"-" example:"7"`
+	OnlineObservation *xray.NodeOnlineObservation `json:"-" gorm:"-"`
+	ActiveCount       int                         `json:"activeCount" gorm:"-" example:"23"`
+	DisabledCount     int                         `json:"disabledCount" gorm:"-" example:"3"`
+	DepletedCount     int                         `json:"depletedCount" gorm:"-" example:"1"`
 
 	// ParentGuid + Transitive are set only when a node is surfaced as part of a
 	// node tree (#4983): direct nodes carry the master panel's own GUID, a
@@ -934,8 +1022,11 @@ type NodeSummary struct {
 	PanelVersion  string `json:"panelVersion"`
 	XrayVersion   string `json:"xrayVersion"`
 	// XrayState/XrayError forwarded so masters can surface xray failure on transitive sub-nodes too.
-	XrayState string `json:"xrayState"`
-	XrayError string `json:"xrayError,omitempty"`
+	XrayState string         `json:"xrayState"`
+	XrayError string         `json:"xrayError,omitempty"`
+	Enabled   *bool          `json:"enabled,omitempty"`
+	BasePath  string         `json:"basePath,omitempty"`
+	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
 }
 
 type ClientReverse struct {
@@ -944,15 +1035,17 @@ type ClientReverse struct {
 
 // Client represents a client configuration for Xray inbounds with traffic limits and settings.
 type Client struct {
-	ID         string         `json:"id,omitempty"`       // Unique client identifier
-	Security   string         `json:"security"`           // Security method (e.g., "auto", "aes-128-gcm")
-	Password   string         `json:"password,omitempty"` // Client password
-	Flow       string         `json:"flow,omitempty"`     // Flow control (XTLS)
-	Reverse    *ClientReverse `json:"reverse,omitempty"`  // VLESS simple reverse proxy settings
-	Auth       string         `json:"auth,omitempty"`     // Auth password (Hysteria)
-	PrivateKey string         `json:"privateKey,omitempty"`
-	PublicKey  string         `json:"publicKey,omitempty"`
-	AllowedIPs []string       `json:"allowedIPs,omitempty"`
+	ID               string            `json:"id,omitempty"`       // Unique client identifier
+	Security         string            `json:"security"`           // Security method (e.g., "auto", "aes-128-gcm")
+	Password         string            `json:"password,omitempty"` // Client password
+	Flow             string            `json:"flow,omitempty"`     // Flow control (XTLS)
+	Reverse          *ClientReverse    `json:"reverse,omitempty"`  // VLESS simple reverse proxy settings
+	Auth             string            `json:"auth,omitempty"`     // Auth password (Hysteria)
+	WireguardDevices []WireguardDevice `json:"wireguardDevices,omitempty"`
+	WgDeviceLimit    int               `json:"wgDeviceLimit,omitempty"`
+	PrivateKey       string            `json:"privateKey,omitempty"`
+	PublicKey        string            `json:"publicKey,omitempty"`
+	AllowedIPs       []string          `json:"allowedIPs,omitempty"`
 	// ClientHostRuleIds binds the client to these host rules, one link each; nil preserves, empty
 	// clears, and bindings with no usable host leave that inbound out of the subscription.
 	ClientHostRuleIds []int `json:"clientHostRuleIds,omitempty" example:"[1,2]"`
@@ -990,47 +1083,54 @@ type Client struct {
 }
 
 type ClientRecord struct {
-	Id                int            `json:"id" gorm:"primaryKey;autoIncrement"`
-	Email             string         `json:"email" gorm:"uniqueIndex;not null"`
-	SubID             string         `json:"subId" gorm:"index;column:sub_id"`
-	UUID              string         `json:"uuid" gorm:"column:uuid"`
-	Password          string         `json:"password"`
-	Auth              string         `json:"auth"`
-	Flow              string         `json:"flow"`
-	Security          string         `json:"security"`
-	Reverse           string         `json:"reverse" gorm:"column:reverse"`
-	ClientHostRuleIds []int          `json:"clientHostRuleIds,omitempty" gorm:"serializer:json;column:client_host_rule_ids" example:"[1,2]"`
-	PrivateKey        string         `json:"privateKey" gorm:"column:wg_private_key"`
-	PublicKey         string         `json:"publicKey" gorm:"column:wg_public_key"`
-	AllowedIPs        string         `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
-	PreSharedKey      string         `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
-	KeepAlive         KeepAliveValue `json:"keepAlive" gorm:"-"` // Numeric values or AmneziaWG ranges.
-	KeepAliveLegacy   int            `json:"-" gorm:"column:wg_keep_alive;default:0"`
-	KeepAliveRange    KeepAliveValue `json:"-" gorm:"column:wg_keep_alive_range;type:text;default:''"`
-	ForwardedPorts    string         `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
-	Secret            string         `json:"secret" gorm:"column:secret"`
-	AdTag             string         `json:"adTag" gorm:"column:ad_tag;default:''"`
-	LimitIP           int            `json:"limitIp" gorm:"column:limit_ip"`
-	LimitHwid         int            `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
-	TotalGB           int64          `json:"totalGB" gorm:"column:total_gb"`
-	ExpiryTime        int64          `json:"expiryTime" gorm:"column:expiry_time"`
-	Enable            bool           `json:"enable" gorm:"default:true"`
-	TgID              int64          `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
-	Group             string         `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
-	Comment           string         `json:"comment"`
-	Reset             int            `json:"reset" gorm:"default:0"`
-	ResetDay          int            `json:"resetDay" gorm:"column:reset_day;default:0"`
-	ResetWeekday      int            `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
-	ResetMax          int            `json:"resetMax" gorm:"column:reset_max;default:0"`
-	TrafficReset      string         `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
-	TrafficResetDay   int            `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
-	CreatedAt         int64          `json:"createdAt" gorm:"autoCreateTime:milli"`
-	UpdatedAt         int64          `json:"updatedAt" gorm:"autoUpdateTime:milli"`
+	SnapshotRevision  string            `json:"-" gorm:"->;not null;default:''"`
+	Id                int               `json:"id" gorm:"primaryKey;autoIncrement"`
+	Email             string            `json:"email" gorm:"uniqueIndex;not null"`
+	SubID             string            `json:"subId" gorm:"index;column:sub_id"`
+	UUID              string            `json:"uuid" gorm:"column:uuid"`
+	Password          string            `json:"password"`
+	Auth              string            `json:"auth"`
+	Flow              string            `json:"flow"`
+	Security          string            `json:"security"`
+	Reverse           string            `json:"reverse" gorm:"column:reverse"`
+	ClientHostRuleIds []int             `json:"clientHostRuleIds,omitempty" gorm:"serializer:json;column:client_host_rule_ids" example:"[1,2]"`
+	WireguardDevices  []WireguardDevice `json:"wireguardDevices" gorm:"serializer:json;column:wg_devices"`
+	WgDeviceLimit     int               `json:"wgDeviceLimit" gorm:"column:wg_device_limit;default:0"`
+	PrivateKey        string            `json:"privateKey" gorm:"column:wg_private_key"`
+	PublicKey         string            `json:"publicKey" gorm:"column:wg_public_key"`
+	AllowedIPs        string            `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
+	PreSharedKey      string            `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
+	KeepAlive         KeepAliveValue    `json:"keepAlive" gorm:"-"` // Numeric values or AmneziaWG ranges.
+	KeepAliveLegacy   int               `json:"-" gorm:"column:wg_keep_alive;default:0"`
+	KeepAliveRange    KeepAliveValue    `json:"-" gorm:"column:wg_keep_alive_range;type:text;default:''"`
+	ForwardedPorts    string            `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
+	Secret            string            `json:"secret" gorm:"column:secret"`
+	AdTag             string            `json:"adTag" gorm:"column:ad_tag;default:''"`
+	LimitIP           int               `json:"limitIp" gorm:"column:limit_ip"`
+	LimitHwid         int               `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
+	TotalGB           int64             `json:"totalGB" gorm:"column:total_gb"`
+	ExpiryTime        int64             `json:"expiryTime" gorm:"column:expiry_time"`
+	Enable            bool              `json:"enable" gorm:"default:true"`
+	TgID              int64             `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
+	Group             string            `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
+	Comment           string            `json:"comment"`
+	Reset             int               `json:"reset" gorm:"default:0"`
+	ResetDay          int               `json:"resetDay" gorm:"column:reset_day;default:0"`
+	ResetWeekday      int               `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
+	ResetMax          int               `json:"resetMax" gorm:"column:reset_max;default:0"`
+	TrafficReset      string            `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
+	TrafficResetDay   int               `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
+	CreatedAt         int64             `json:"createdAt" gorm:"autoCreateTime:milli"`
+	UpdatedAt         int64             `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 	// Owned solely by the node-snapshot sweep, which soft-orphans instead of
 	// deleting; orphans from any other cause stay at zero and are never reaped.
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// Receiver-side upstream ownership provenance for conditional replica retirement.
+	// Empty on all historical pre-upgrade rows and never backfilled by assumption.
+	ReplicaOwnerGuid  string `json:"-" gorm:"column:replica_owner_guid;not null;default:'';index:idx_clients_replica_owner"`
+	ReplicaProvenance string `json:"-" gorm:"column:replica_provenance;not null;default:''"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }
@@ -1087,6 +1187,20 @@ type ClientGroup struct {
 
 func (ClientGroup) TableName() string { return "client_groups" }
 
+// HostGroupClientGroup binds a host group (hosts.group_id) to a client group.
+// Rows added later to the host group inherit the binding; no FK cascade.
+type HostGroupClientGroup struct {
+	HostGroupId   string `json:"hostGroupId" gorm:"column:host_group_id;primaryKey"`
+	ClientGroupId int    `json:"clientGroupId" gorm:"column:client_group_id;primaryKey;index"`
+}
+
+func (HostGroupClientGroup) TableName() string { return "host_group_client_groups" }
+
+// ReverseJSON returns the reverse column encoded as raw JSON (or null).
+func (r ClientRecord) ReverseJSON() json.RawMessage {
+	return jsonStringFieldToRaw(r.Reverse)
+}
+
 // MarshalJSON emits the reverse column as a nested JSON object rather than an
 // escaped JSON-text string, matching the same convention Inbound uses for its
 // JSON-text columns. Empty storage renders as null.
@@ -1123,16 +1237,19 @@ type ClientInbound struct {
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
+	// Incarnation identifies a local membership across ordinary edits.
+	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
 
 func (ClientInbound) TableName() string { return "client_inbounds" }
 
 type ClientHwid struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	SubID       string `json:"subId" gorm:"column:sub_id;not null;index;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
+	SubID       string `json:"subId" gorm:"column:sub_id;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
 	HwidHash    string `json:"-" gorm:"column:hwid_hash;size:64;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:2"`
+	Blocked     bool   `json:"blocked" gorm:"not null;default:false"`
 	FirstSeen   int64  `json:"firstSeen" gorm:"column:first_seen;not null"`
-	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null;index"`
+	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null"`
 	UserAgent   string `json:"userAgent" gorm:"column:user_agent"`
 	DeviceOS    string `json:"deviceOs" gorm:"column:device_os"`
 	OsVersion   string `json:"osVersion" gorm:"column:os_version"`
@@ -1331,14 +1448,16 @@ func (c *Client) ToRecord() *ClientRecord {
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 
-		PrivateKey:     c.PrivateKey,
-		PublicKey:      c.PublicKey,
-		AllowedIPs:     strings.Join(c.AllowedIPs, ","),
-		PreSharedKey:   c.PreSharedKey,
-		KeepAlive:      keepAliveValue(c.KeepAlive),
-		ForwardedPorts: c.ForwardedPortsSpec(),
-		Secret:         c.Secret,
-		AdTag:          c.AdTag,
+		WireguardDevices: CloneWireguardDevices(c.WireguardDevices),
+		WgDeviceLimit:    c.WgDeviceLimit,
+		PrivateKey:       c.PrivateKey,
+		PublicKey:        c.PublicKey,
+		AllowedIPs:       strings.Join(c.AllowedIPs, ","),
+		PreSharedKey:     c.PreSharedKey,
+		KeepAlive:        keepAliveValue(c.KeepAlive),
+		ForwardedPorts:   c.ForwardedPortsSpec(),
+		Secret:           c.Secret,
+		AdTag:            c.AdTag,
 	}
 	if c.Reverse != nil {
 		if b, err := json.Marshal(c.Reverse); err == nil {
@@ -1391,14 +1510,16 @@ func (r *ClientRecord) ToClient() *Client {
 		CreatedAt:         r.CreatedAt,
 		UpdatedAt:         r.UpdatedAt,
 
-		PrivateKey:     r.PrivateKey,
-		PublicKey:      r.PublicKey,
-		AllowedIPs:     splitWireguardAllowedIPs(r.AllowedIPs),
-		PreSharedKey:   r.PreSharedKey,
-		KeepAlive:      keepAlivePtr(r.KeepAlive),
-		ForwardedPorts: nonEmptyForwardedPorts(r.ForwardedPorts),
-		Secret:         r.Secret,
-		AdTag:          r.AdTag,
+		WireguardDevices: CloneWireguardDevices(r.WireguardDevices),
+		WgDeviceLimit:    r.WgDeviceLimit,
+		PrivateKey:       r.PrivateKey,
+		PublicKey:        r.PublicKey,
+		AllowedIPs:       splitWireguardAllowedIPs(r.AllowedIPs),
+		PreSharedKey:     r.PreSharedKey,
+		KeepAlive:        keepAlivePtr(r.KeepAlive),
+		ForwardedPorts:   nonEmptyForwardedPorts(r.ForwardedPorts),
+		Secret:           r.Secret,
+		AdTag:            r.AdTag,
 	}
 	if r.Reverse != "" {
 		var rev ClientReverse
@@ -1671,6 +1792,12 @@ func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientM
 			keep("reverse", existing.Reverse, incoming.Reverse, incoming.Reverse)
 			existing.Reverse = incoming.Reverse
 		}
+	}
+	if incoming.WireguardDevices != nil && (incomingNewer || existing.WireguardDevices == nil) {
+		existing.WireguardDevices = CloneWireguardDevices(incoming.WireguardDevices)
+	}
+	if incoming.WgDeviceLimit > 0 && (incomingNewer || existing.WgDeviceLimit == 0) {
+		existing.WgDeviceLimit = incoming.WgDeviceLimit
 	}
 	if existing.PrivateKey != incoming.PrivateKey && incoming.PrivateKey != "" {
 		if incomingNewer || existing.PrivateKey == "" {

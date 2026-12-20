@@ -24,7 +24,6 @@ describe('NodeList desktop table row keys', () => {
     renderWithProviders(
       <NodeList
         nodes={sampleNodes()}
-        isMobile={false}
         selectedIds={[]}
         onSelectionChange={noop}
         onAdd={noop}
@@ -35,6 +34,7 @@ describe('NodeList desktop table row keys', () => {
         onToggleEnable={noop}
         onUpdateNode={noop}
         onUpdateSelected={noop}
+        onRestart={noop}
       />,
     );
 

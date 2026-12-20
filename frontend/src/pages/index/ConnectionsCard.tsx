@@ -20,7 +20,8 @@ export default function ConnectionsCard({
   labels,
   isMobile,
 }: ConnectionsCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const count = new Intl.NumberFormat(i18n.language);
   const { token } = theme.useToken();
   const accent = token.colorPrimary;
   const udpColor = token.colorTextTertiary;
@@ -34,11 +35,11 @@ export default function ConnectionsCard({
   );
 
   return (
-    <Card hoverable styles={{ body: { padding: 0 } }}>
+    <Card hoverable className="ov-wide-card" styles={{ body: { padding: 0 } }}>
       <div className="ov-wide-head ov-wide-head-stack">
         <div className="ov-kicker">{t('pages.index.connectionCount')}</div>
         <div className="ov-conn-total">
-          <span className="ov-tile-number">{status.tcpCount + status.udpCount}</span>
+          <span className="ov-tile-number">{count.format(status.tcpCount + status.udpCount)}</span>
           <span className="ov-tile-unit">{t('pages.index.openSockets')}</span>
         </div>
       </div>
@@ -47,12 +48,12 @@ export default function ConnectionsCard({
         <div className="ov-legend-label">
           <span className="ov-swatch" style={{ background: accent }} />
           TCP
-          <span className="ov-legend-num">{status.tcpCount.toLocaleString()}</span>
+          <span className="ov-legend-num">{count.format(status.tcpCount)}</span>
         </div>
         <div className="ov-legend-label">
           <span className="ov-swatch" style={{ background: udpColor }} />
           UDP
-          <span className="ov-legend-num">{status.udpCount.toLocaleString()}</span>
+          <span className="ov-legend-num">{count.format(status.udpCount)}</span>
         </div>
       </div>
 
@@ -71,7 +72,7 @@ export default function ConnectionsCard({
           stroke2={udpColor}
           name1="TCP"
           name2="UDP"
-          yFormatter={(v) => Math.round(v).toLocaleString()}
+          yFormatter={(v) => count.format(Math.round(v))}
           referenceLines={referenceLines}
         />
       </div>

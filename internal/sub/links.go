@@ -23,8 +23,19 @@ func (p *LinkProvider) build(host string) *SubService {
 }
 
 func (p *LinkProvider) SubLinksForSubId(host, subId string) ([]string, error) {
+	return subLinks(p.build(host), subId)
+}
+
+// HandImportSubLinksForSubId lists only what the device-limited sub page lists when opted in.
+func (p *LinkProvider) HandImportSubLinksForSubId(host, subId string) ([]string, error) {
 	svc := p.build(host)
-	links, _, _, _, err := svc.GetSubs(subId, host)
+	svc.linkFilter = handImportLinkFilter()
+	return subLinks(svc, subId)
+}
+
+// subLinks reads a prepared service directly: GetSubs would prepare it again and drop the filter.
+func subLinks(svc *SubService, subId string) ([]string, error) {
+	links, _, _, _, err := svc.getSubs(subId)
 	if err != nil {
 		return nil, err
 	}
@@ -37,10 +48,38 @@ func (p *LinkProvider) SubLinksForSubId(host, subId string) ([]string, error) {
 
 func (p *LinkProvider) LinksForClient(host string, inbound *model.Inbound, email string) []string {
 	svc := p.build(host)
+	return p.linksForClientWithService(svc, inbound, email)
+}
+
+func (p *LinkProvider) LinksForClientInbounds(host string, inbounds []*model.Inbound, rec *model.ClientRecord, flowByInbound map[int]string) []string {
+	if len(inbounds) == 0 || rec == nil {
+		return nil
+	}
+	svc := p.build(host)
+	_ = svc.loadSubscriptionHosts(inbounds)
+	baseClient := rec.ToClient()
+	for _, inbound := range inbounds {
+		if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG && inbound.Protocol != model.TUIC {
+			c := *baseClient
+			c.Flow = flowByInbound[inbound.Id]
+			svc.primeLinkClients(inbound.Id, []model.Client{c}, true)
+		}
+	}
+	var out []string
+	for _, inbound := range inbounds {
+		out = append(out, p.linksForClientWithService(svc, inbound, rec.Email)...)
+	}
+	return out
+}
+
+func (p *LinkProvider) linksForClientWithService(svc *SubService, inbound *model.Inbound, email string) []string {
 	svc.projectThroughFallbackMaster(inbound)
-	baseEps := svc.hostEndpoints(inbound, "raw")
+	baseEps, closed := svc.hostEndpoints(inbound, "raw")
+	if closed {
+		return nil
+	}
 	if client, ok := svc.clientForLink(inbound, email); ok {
-		effectiveEps, bound := svc.clientHostEndpoints(inbound, client, "raw", baseEps)
+		effectiveEps, bound := svc.selectHostEndpoints(inbound, client, "raw", baseEps)
 		if bound && len(effectiveEps) == 0 {
 			return nil
 		}

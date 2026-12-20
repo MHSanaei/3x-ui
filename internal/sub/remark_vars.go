@@ -364,24 +364,27 @@ func clientStatus(st xray.ClientTraffic) string {
 	return "active"
 }
 
-// daysLeftLabel is the whole-days form of remainingTimeLabel: "∞" for unlimited,
-// "0" once past expiry.
+// daysLeftLabel is the whole-days form of remainingTimeLabel, rounded up like
+// the panel's daysUntil so a fresh 30-day client reads 30, not 29: "∞" unlimited, "0" expired.
 func daysLeftLabel(expiryMs int64) string {
+	return daysLeftLabelAt(expiryMs, time.Now().Unix())
+}
+
+func daysLeftLabelAt(expiryMs, now int64) string {
 	if expiryMs == 0 {
 		return unlimitedMark
 	}
 	exp := expiryMs / 1000
 	var secs int64
 	if exp > 0 {
-		secs = exp - time.Now().Unix()
+		secs = exp - now
 	} else {
 		secs = -exp // delayed-start: value is the duration itself
 	}
-	days := secs / 86400
-	if days < 0 {
+	if secs <= 0 {
 		return "0"
 	}
-	return strconv.FormatInt(days, 10)
+	return strconv.FormatInt((secs+86399)/86400, 10)
 }
 
 // expireDateLabel renders a fixed expiry as YYYY-MM-DD (local time). Unlimited

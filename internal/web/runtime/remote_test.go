@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -303,17 +305,23 @@ func TestIsNonEmptySlice(t *testing.T) {
 }
 
 func TestWireInboundTrafficReset(t *testing.T) {
-	with := wireInbound(&model.Inbound{TrafficReset: "monthly", TrafficResetDay: 15}, 0)
+	with := wireInbound(&model.Inbound{TrafficReset: "monthly", TrafficResetDay: 15, PreserveClientTraffic: new(true)}, 0)
 	if got := with.Get("trafficReset"); got != "monthly" {
 		t.Fatalf("trafficReset = %q, want monthly", got)
 	}
 	if got := with.Get("trafficResetDay"); got != "15" {
 		t.Fatalf("trafficResetDay = %q, want 15", got)
 	}
+	if got := with.Get("preserveClientTraffic"); got != "true" {
+		t.Fatalf("preserveClientTraffic = %q, want true", got)
+	}
 	// Empty TrafficReset must be omitted entirely, not sent as an empty field.
 	without := wireInbound(&model.Inbound{}, 0)
 	if without.Has("trafficReset") {
 		t.Fatalf("trafficReset must be omitted when empty, got %q", without.Get("trafficReset"))
+	}
+	if got := without.Get("preserveClientTraffic"); got != "false" {
+		t.Fatalf("preserveClientTraffic = %q, want false", got)
 	}
 }
 
@@ -566,5 +574,138 @@ func TestDecodeCappedValuesCountsValuesOnly(t *testing.T) {
 	}
 	if err := decodeCappedValues(raw, &got, 5); !errors.Is(err, errRemoteListTooLong) {
 		t.Fatalf("six values under a cap of five: err = %v, want errRemoteListTooLong", err)
+	}
+}
+
+// Master pushing a legacy DB row with an invalid VLESS testseed must heal it on
+// both Form and Protobuf wire payloads so the remote node converges cleanly.
+func TestWireInboundSanitizesLegacyInvalidVlessTestseed(t *testing.T) {
+	legacy := &model.Inbound{
+		Tag:      "n2-in-443-vless",
+		Port:     443,
+		Protocol: model.VLESS,
+		Settings: `{"decryption":"none","Testseed":[900,500,0,256],"clients":[{"id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333","email":"a@test","flow":"xtls-rprx-vision"}]}`,
+	}
+	formSettings := wireInbound(legacy, 2).Get("settings")
+	pbSettings := InboundConfigPushToProto(legacy, 2).GetSettings()
+	if formSettings != pbSettings {
+		t.Fatalf("form vs proto wire settings mismatch:\nform:  %s\nproto: %s", formSettings, pbSettings)
+	}
+	if strings.Contains(strings.ToLower(formSettings), "testseed") {
+		t.Fatalf("wire settings still carries invalid legacy testseed: %s", formSettings)
+	}
+
+	valid := &model.Inbound{
+		Tag:      "n2-in-444-vless",
+		Port:     444,
+		Protocol: model.VLESS,
+		Settings: `{"decryption":"none","testseed":[900,500,899,256],"clients":[]}`,
+	}
+	if got := wireInbound(valid, 2).Get("settings"); got != valid.Settings {
+		t.Fatalf("valid VLESS testseed altered on wire: got %s want %s", got, valid.Settings)
+	}
+
+	// Local runtime PrepareAddInbound must also build a valid Xray inbound for a legacy row.
+	if _, err := (&Local{}).PrepareAddInbound(legacy); err != nil {
+		t.Fatalf("Local.PrepareAddInbound(legacy) = %v, want nil", err)
+	}
+}
+
+type roundTripDeadlineRecorder struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	seen map[string]time.Duration
+}
+
+func (r *roundTripDeadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if deadline, ok := req.Context().Deadline(); ok {
+		r.mu.Lock()
+		if r.seen == nil {
+			r.seen = make(map[string]time.Duration)
+		}
+		r.seen[req.URL.Path] = time.Until(deadline)
+		r.mu.Unlock()
+	}
+	return r.base.RoundTrip(req)
+}
+
+func (r *roundTripDeadlineRecorder) recorded(path string) (time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.seen[path]
+	return d, ok
+}
+
+// Reconcile inbound pushes use up to 25s (bounded by caller pushCtx), while direct
+// interactive pushes keep the 10s remoteHTTPTimeout (#7648).
+func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/panel/api/inbounds/list":
+			_, _ = w.Write([]byte(`{"success":true,"obj":[{"id":42,"tag":"t-update"}]}`))
+		case "/panel/api/inbounds/add":
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"id":41,"tag":"t-add"}}`))
+		case "/panel/api/inbounds/update/42":
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"id":42,"tag":"t-update"}}`))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+
+	newRecordedRemote := func() (*Remote, *roundTripDeadlineRecorder) {
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		client, err := r.httpClient()
+		if err != nil {
+			t.Fatalf("httpClient: %v", err)
+		}
+		rec := &roundTripDeadlineRecorder{base: client.Transport}
+		client.Transport = rec
+		return r, rec
+	}
+
+	ibAdd := &model.Inbound{Id: 1, Tag: "t-add", Port: 40001, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	ibUpd := &model.Inbound{Id: 2, Tag: "t-update", Port: 40002, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+
+	// Direct interactive Add/Update keep remoteHTTPTimeout (10s).
+	rDirect, recDirect := newRecordedRemote()
+	if err := rDirect.AddInbound(context.Background(), ibAdd); err != nil {
+		t.Fatalf("direct AddInbound: %v", err)
+	}
+	if err := rDirect.UpdateInbound(context.Background(), ibUpd, ibUpd); err != nil {
+		t.Fatalf("direct UpdateInbound: %v", err)
+	}
+	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
+		d, ok := recDirect.recorded(path)
+		if !ok || d > remoteHTTPTimeout+500*time.Millisecond || d < remoteHTTPTimeout-2*time.Second {
+			t.Fatalf("direct %s deadline = %v (ok=%t), want ~%v", path, d, ok, remoteHTTPTimeout)
+		}
+	}
+
+	// Reconcile Add/Update get up to inboundReconcileHTTPTimeout (25s).
+	rRec, recRec := newRecordedRemote()
+	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, false); err != nil {
+		t.Fatalf("ReconcileInbound add: %v", err)
+	}
+	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, true); err != nil {
+		t.Fatalf("ReconcileInbound update: %v", err)
+	}
+	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
+		d, ok := recRec.recorded(path)
+		if !ok || d <= remoteHTTPTimeout+5*time.Second || d > inboundReconcileHTTPTimeout+500*time.Millisecond {
+			t.Fatalf("reconcile %s deadline = %v (ok=%t), want ~%v", path, d, ok, inboundReconcileHTTPTimeout)
+		}
+	}
+
+	// A tighter caller pushCtx deadline must still bound the reconcile push.
+	rBound, recBound := newRecordedRemote()
+	shortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, true); err != nil {
+		t.Fatalf("bounded ReconcileInbound: %v", err)
+	}
+	if d, ok := recBound.recorded("/panel/api/inbounds/update/42"); !ok || d > 3*time.Second+500*time.Millisecond {
+		t.Fatalf("bounded reconcile deadline = %v (ok=%t), want <= 3s", d, ok)
 	}
 }

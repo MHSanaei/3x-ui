@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { act, render, renderHook } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,7 +22,7 @@ describe('node-reported values stay one URL path segment', () => {
     post.mockClear();
   });
 
-  it('encodes the client email in the inbound info IP-log request', () => {
+  it('encodes the client email in the inbound info IP-log request', async () => {
     const dbInbound = new DBInbound({
       id: 2,
       protocol: 'http',
@@ -35,7 +35,11 @@ describe('node-reported values stay one URL path segment', () => {
 
     render(<InboundInfoModal open onClose={() => {}} dbInbound={dbInbound} ipLimitEnable />);
 
-    expect(post).toHaveBeenCalledWith(`/panel/api/clients/ips/${encoded}`);
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(`/panel/api/clients/ips/${encoded}`, undefined, {
+        signal: expect.any(AbortSignal),
+      });
+    });
   });
 
   it('encodes the host group id in the host mutations', async () => {

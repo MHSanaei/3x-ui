@@ -11,6 +11,7 @@ import {
   ClusterOutlined,
   CodeOutlined,
   DatabaseOutlined,
+  DesktopOutlined,
   DiscordOutlined,
   GithubOutlined,
   HeartOutlined,
@@ -27,11 +28,14 @@ import {
   SettingOutlined,
   SunOutlined,
   TelegramFilled,
+  WechatOutlined,
 } from '@ant-design/icons';
 
+import { endPanelSession } from '@/api/inboundInvalidation';
 import { HttpUtil } from '@/utils';
 import { formatPanelVersion } from '@/lib/panel-version';
-import { pauseAnimationsUntilLeave, useTheme } from '@/hooks/useTheme';
+import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
+import type { ThemeMode } from '@/hooks/useTheme';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { useCommandPalette } from '@/components/command-palette/useCommandPalette';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
@@ -100,24 +104,29 @@ function VersionBadge({ version, collapsed }: { version: string; collapsed?: boo
 
 function ThemeCycleButton({
   id,
+  mode,
   isDark,
   isUltra,
   onCycle,
   ariaLabel,
 }: {
   id: string;
+  mode: ThemeMode;
   isDark: boolean;
   isUltra: boolean;
   onCycle: () => void;
   ariaLabel: string;
 }) {
-  const icon = !isDark ? (
-    <SunOutlined aria-hidden />
-  ) : !isUltra ? (
-    <MoonOutlined aria-hidden />
-  ) : (
-    <MoonFilled aria-hidden />
-  );
+  const icon =
+    mode === 'system' ? (
+      <DesktopOutlined aria-hidden />
+    ) : !isDark ? (
+      <SunOutlined aria-hidden />
+    ) : !isUltra ? (
+      <MoonOutlined aria-hidden />
+    ) : (
+      <MoonFilled aria-hidden />
+    );
   return (
     <button
       id={id}
@@ -146,9 +155,13 @@ function saveSidebarPinned(pinned: boolean) {
   } catch {}
 }
 
-export default function AppSidebar() {
+export interface AppSidebarProps {
+  confirmLeave?: (action: () => void | Promise<void>) => void;
+}
+
+export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const { t } = useTranslation();
-  const { isDark, isUltra, toggleTheme, toggleUltra } = useTheme();
+  const { mode, isDark, isUltra, cycleTheme: advanceTheme } = useTheme();
   const { open: openCommandPalette } = useCommandPalette();
   const navigate = useNavigate();
   const { pathname, hash } = useLocation();
@@ -231,6 +244,11 @@ export default function AppSidebar() {
         label: t('pages.settings.discordSettings'),
       },
       {
+        key: '/settings#wechat',
+        icon: <WechatOutlined aria-hidden />,
+        label: t('pages.settings.wechatSettings'),
+      },
+      {
         key: '/settings#subscription',
         icon: <CloudServerOutlined aria-hidden />,
         label: t('pages.settings.subSettings'),
@@ -287,8 +305,12 @@ export default function AppSidebar() {
 
   const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : null;
   const [openKeys, setOpenKeys] = useState<string[]>(() => (openSubmenu ? [openSubmenu] : []));
-  if (openSubmenu && !openKeys.includes(openSubmenu)) {
-    setOpenKeys([...openKeys, openSubmenu]);
+  const [prevOpenSubmenu, setPrevOpenSubmenu] = useState(openSubmenu);
+  if (openSubmenu !== prevOpenSubmenu) {
+    setPrevOpenSubmenu(openSubmenu);
+    if (openSubmenu && !openKeys.includes(openSubmenu)) {
+      setOpenKeys([...openKeys, openSubmenu]);
+    }
   }
 
   const toMenuItems = useCallback(
@@ -317,15 +339,23 @@ export default function AppSidebar() {
   );
 
   const openLink = useCallback(
-    async (key: string) => {
+    (key: string) => {
       if (key === LOGOUT_KEY) {
-        await HttpUtil.post('/logout');
-        window.location.href = window.X_UI_BASE_PATH || '/';
+        const logout = async () => {
+          endPanelSession();
+          await HttpUtil.post('/logout');
+          window.location.href = window.X_UI_BASE_PATH || '/';
+        };
+        if (confirmLeave) {
+          confirmLeave(logout);
+        } else {
+          void logout();
+        }
         return;
       }
       navigate(key);
     },
-    [navigate],
+    [confirmLeave, navigate],
   );
 
   const onMenuClick = useCallback<NonNullable<MenuProps['onClick']>>(
@@ -338,18 +368,12 @@ export default function AppSidebar() {
   const cycleTheme = useCallback(
     (id: string) => {
       pauseAnimationsUntilLeave(id);
-      if (!isDark) {
-        toggleTheme();
-        if (isUltra) toggleUltra();
-      } else if (!isUltra) {
-        toggleUltra();
-      } else {
-        toggleUltra();
-        toggleTheme();
-      }
+      advanceTheme();
     },
-    [isDark, isUltra, toggleTheme, toggleUltra],
+    [advanceTheme],
   );
+
+  const themeLabel = `${t('menu.theme')}: ${t(themeModeKey(mode, isUltra))}`;
 
   return (
     <div
@@ -385,10 +409,11 @@ export default function AppSidebar() {
               <DonateButton ariaLabel={t('menu.donate') || 'Donate'} />
               <ThemeCycleButton
                 id="theme-cycle"
+                mode={mode}
                 isDark={isDark}
                 isUltra={isUltra}
                 onCycle={() => cycleTheme('theme-cycle')}
-                ariaLabel={t('menu.theme')}
+                ariaLabel={themeLabel}
               />
             </div>
           )}
@@ -422,7 +447,9 @@ export default function AppSidebar() {
           mode="inline"
           selectedKeys={[selectedKey]}
           openKeys={railCollapsed ? undefined : openKeys}
-          onOpenChange={(keys) => setOpenKeys(keys as string[])}
+          onOpenChange={(keys) => {
+            if (!railCollapsed) setOpenKeys(keys as string[]);
+          }}
           className="sider-nav"
           items={toMenuItems(navItems)}
           onClick={onMenuClick}
@@ -462,10 +489,11 @@ export default function AppSidebar() {
             <DonateButton ariaLabel={t('menu.donate') || 'Donate'} />
             <ThemeCycleButton
               id="theme-cycle-drawer"
+              mode={mode}
               isDark={isDark}
               isUltra={isUltra}
               onCycle={() => cycleTheme('theme-cycle-drawer')}
-              ariaLabel={t('menu.theme')}
+              ariaLabel={themeLabel}
             />
             <button
               className="drawer-close"

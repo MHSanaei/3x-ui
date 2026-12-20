@@ -24,40 +24,33 @@ type ClientWithAttachments struct {
 	Traffic    *xray.ClientTraffic `json:"traffic,omitempty"`
 }
 
-// MarshalJSON is required because model.ClientRecord defines its own
-// MarshalJSON. Go promotes the embedded method to the outer struct, so without
-// this the encoder would call ClientRecord.MarshalJSON for the whole value and
-// silently drop InboundIds and Traffic from the API response.
+// MarshalJSON avoids promoting model.ClientRecord.MarshalJSON, which would
+// drop InboundIds and Traffic, while encoding everything in a single pass.
 func (c ClientWithAttachments) MarshalJSON() ([]byte, error) {
-	rec, err := json.Marshal(c.ClientRecord)
-	if err != nil {
-		return nil, err
-	}
-	extras := struct {
+	type recordAlias model.ClientRecord
+	return json.Marshal(struct {
+		recordAlias
+		Reverse    json.RawMessage     `json:"reverse"`
 		InboundIds []int               `json:"inboundIds"`
 		Traffic    *xray.ClientTraffic `json:"traffic,omitempty"`
-	}{InboundIds: c.InboundIds, Traffic: c.Traffic}
-	extra, err := json.Marshal(extras)
-	if err != nil {
-		return nil, err
-	}
-	if len(rec) < 2 || rec[len(rec)-1] != '}' || len(extra) <= 2 {
-		return rec, nil
-	}
-	const maxMarshalSize = 256 << 20
-	if len(rec) > maxMarshalSize || len(extra) > maxMarshalSize {
-		return rec, nil
-	}
-	out := make([]byte, 0, len(rec)+len(extra))
-	out = append(out, rec[:len(rec)-1]...)
-	if len(rec) > 2 {
-		out = append(out, ',')
-	}
-	out = append(out, extra[1:]...)
-	return out, nil
+	}{
+		recordAlias: recordAlias(c.ClientRecord),
+		Reverse:     c.ReverseJSON(),
+		InboundIds:  c.InboundIds,
+		Traffic:     c.Traffic,
+	})
 }
 
-type ClientService struct{}
+type ClientService struct {
+	nodeApplies *clientNodeApplyReport
+	// FromNodeSync marks a master push: the names were judged where the operator
+	// acted, and a node that refuses a stored one only falls out of sync.
+	FromNodeSync bool
+	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
+	MasterGuid string
+	// WriteOrigin specifies who initiated a client mutation for provenance transitions.
+	WriteOrigin ClientWriteOrigin
+}
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located
 // in an inbound's settings during deletion. Deletion treats it as non-fatal so
@@ -66,10 +59,11 @@ type ClientService struct{}
 var ErrClientNotInInbound = errors.New("client not found in inbound")
 
 type ClientCreatePayload struct {
-	Client     model.Client           `json:"client"`
-	InboundIds []int                  `json:"inboundIds"`
-	LimitHwid  int                    `json:"-"`
-	Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+	Client      model.Client           `json:"client"`
+	InboundIds  []int                  `json:"inboundIds"`
+	LimitHwid   int                    `json:"-"`
+	Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
+	SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
 }
 
 const sqlInChunk = 400
@@ -81,9 +75,10 @@ type clientPayloadWithHwid struct {
 
 func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Client     json.RawMessage        `json:"client"`
-		InboundIds []int                  `json:"inboundIds"`
-		Traffic    *ClientPortableTraffic `json:"traffic"`
+		Client      json.RawMessage        `json:"client"`
+		InboundIds  []int                  `json:"inboundIds"`
+		Traffic     *ClientPortableTraffic `json:"traffic"`
+		SubIDPrefix string                 `json:"subIdPrefix"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -98,6 +93,7 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.InboundIds = raw.InboundIds
 	p.LimitHwid = withHwid.LimitHwid
 	p.Traffic = raw.Traffic
+	p.SubIDPrefix = raw.SubIDPrefix
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
 	var keys map[string]json.RawMessage
 	if len(raw.Client) > 0 && json.Unmarshal(raw.Client, &keys) == nil {
@@ -110,12 +106,14 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client     clientPayloadWithHwid  `json:"client"`
-		InboundIds []int                  `json:"inboundIds"`
-		Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+		Client      clientPayloadWithHwid  `json:"client"`
+		InboundIds  []int                  `json:"inboundIds"`
+		Traffic     *ClientPortableTraffic `json:"traffic,omitempty"`
+		SubIDPrefix string                 `json:"subIdPrefix,omitempty"`
 	}{
-		Client:     clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
-		InboundIds: p.InboundIds,
-		Traffic:    p.Traffic,
+		Client:      clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
+		InboundIds:  p.InboundIds,
+		Traffic:     p.Traffic,
+		SubIDPrefix: p.SubIDPrefix,
 	})
 }

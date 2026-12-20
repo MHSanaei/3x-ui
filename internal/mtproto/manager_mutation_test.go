@@ -41,10 +41,11 @@ func TestScrapeStats(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	users, ok := scrapeStats(serverPort(t, srv), "sesame")
+	stats, ok := scrapeStats(serverPort(t, srv), "sesame")
 	if !ok {
 		t.Fatal("scrapeStats should succeed against a valid /stats endpoint")
 	}
+	users := stats.Users
 	if len(users) != 2 {
 		t.Fatalf("expected 2 users, got %d: %+v", len(users), users)
 	}

@@ -2,11 +2,40 @@
 
 package sys
 
+/*
+#cgo LDFLAGS: -framework IOKit -framework CoreFoundation
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+
+static CFDataRef copyPCoreVoltageStates(void) {
+	io_iterator_t devices;
+	if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("AppleARMIODevice"), &devices) != KERN_SUCCESS) {
+		return NULL;
+	}
+	CFDataRef states = NULL;
+	io_object_t device;
+	while (states == NULL && (device = IOIteratorNext(devices)) != 0) {
+		CFTypeRef value = IORegistryEntryCreateCFProperty(device, CFSTR("voltage-states5-sram"), kCFAllocatorDefault, 0);
+		if (value != NULL && CFGetTypeID(value) == CFDataGetTypeID()) {
+			states = value;
+		} else if (value != NULL) {
+			CFRelease(value);
+		}
+		IOObjectRelease(device);
+	}
+	IOObjectRelease(devices);
+	return states;
+}
+*/
+import "C"
+
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 	"syscall"
+	"unsafe"
 
 	"github.com/shirou/gopsutil/v4/net"
 	"golang.org/x/sys/unix"
@@ -88,4 +117,34 @@ func CPUPercentRaw() (float64, error) {
 		pct = 100
 	}
 	return pct, nil
+}
+
+// gopsutil reads the table only from the "pmgr" node; M6 moved it to
+// "pmgr-child", so every AppleARMIODevice is searched for it here.
+func platformCPUSpeedMHz() (float64, error) {
+	states := C.copyPCoreVoltageStates()
+	if states == 0 {
+		return 0, errors.New("no AppleARMIODevice carries voltage-states5-sram")
+	}
+	defer C.CFRelease(C.CFTypeRef(states))
+	return appleSiliconMaxMHz(C.GoBytes(unsafe.Pointer(C.CFDataGetBytePtr(states)), C.int(C.CFDataGetLength(states))))
+}
+
+// No core clocks below 100 MHz, so a smaller frequency word is in kHz.
+const appleSiliconKHzCeiling = 100_000_000
+
+// appleSiliconMaxMHz reads a voltage-states table of little-endian
+// (frequency, millivolt) pairs: Hz through M3, kHz from M4 on.
+func appleSiliconMaxMHz(states []byte) (float64, error) {
+	var fastest uint64
+	for pair := 0; pair+8 <= len(states); pair += 8 {
+		fastest = max(fastest, uint64(binary.LittleEndian.Uint32(states[pair:])))
+	}
+	if fastest == 0 {
+		return 0, errors.New("voltage-states table holds no frequency")
+	}
+	if fastest < appleSiliconKHzCeiling {
+		fastest *= 1000
+	}
+	return float64(fastest) / 1_000_000, nil
 }

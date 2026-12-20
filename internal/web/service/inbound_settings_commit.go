@@ -3,11 +3,18 @@ package service
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
 	"gorm.io/gorm"
 )
+
+type inboundSettingsUpdate struct {
+	inboundId   int
+	newSettings string
+	newIdx      *fastSettingsIndex
+}
 
 // commitInboundClientSettings writes a client op's edit (base → ib.Settings) onto
 // the settings committed now: a traffic tick after the op's read must survive.
@@ -25,6 +32,78 @@ func commitInboundClientSettings(tx *gorm.DB, ib *model.Inbound, base string) er
 		ib.Settings = merged
 	}
 	return tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error
+}
+
+// commitInboundSettingsDirectWithIdx writes settings already patched inside
+// the active serialized transaction and stages the updated index for commit.
+func commitInboundSettingsDirectWithIdx(tx *gorm.DB, inboundId int, newSettings string, newIdx *fastSettingsIndex) error {
+	defer InvalidateSubData()
+	db := tx
+	if state := serializedTxOf(tx); state != nil {
+		db = withSkipSettingsCacheInvalidation(tx)
+		if newIdx != nil {
+			state.stageSettingsCache(inboundId, newIdx)
+		} else {
+			state.markSettingsDirty(inboundId)
+		}
+	}
+	return db.Model(&model.Inbound{}).Where("id = ?", inboundId).Update("settings", newSettings).Error
+}
+
+// commitInboundsSettingsBatch writes updated settings blobs across multiple
+// inbounds in chunked CASE UPDATE statements to avoid per-inbound SQL round-trips.
+func commitInboundsSettingsBatch(tx *gorm.DB, updates []inboundSettingsUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	if len(updates) == 1 {
+		return commitInboundSettingsDirectWithIdx(tx, updates[0].inboundId, updates[0].newSettings, updates[0].newIdx)
+	}
+	defer InvalidateSubData()
+
+	db := tx
+	state := serializedTxOf(tx)
+	if state != nil {
+		db = withSkipSettingsCacheInvalidation(tx)
+	}
+
+	const batchChunk = 50
+	for start := 0; start < len(updates); start += batchChunk {
+		end := min(start+batchChunk, len(updates))
+		chunk := updates[start:end]
+
+		var sb strings.Builder
+		sb.Grow(64 + len(chunk)*24)
+		args := make([]any, 0, len(chunk)*3)
+		sb.WriteString("UPDATE inbounds SET settings = CASE id")
+		for _, u := range chunk {
+			sb.WriteString(" WHEN ? THEN ?")
+			args = append(args, u.inboundId, u.newSettings)
+		}
+		sb.WriteString(" END WHERE id IN (")
+		for i, u := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args = append(args, u.inboundId)
+		}
+		sb.WriteByte(')')
+
+		if err := db.Exec(sb.String(), args...).Error; err != nil {
+			return err
+		}
+		if state != nil {
+			for _, u := range chunk {
+				if u.newIdx != nil {
+					state.stageSettingsCache(u.inboundId, u.newIdx)
+				} else {
+					state.markSettingsDirty(u.inboundId)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // rebaseClientSettings three-way merges settings JSON: every key and client field
@@ -143,23 +222,56 @@ func mergeClientLists(base, ours, current []any) []any {
 
 // keepStoredClients puts the stored client list back into an inbound save's
 // payload: clients change through the client endpoints, never this form.
-func keepStoredClients(payload, stored string) string {
-	var payloadM, storedM map[string]any
-	if json.Unmarshal([]byte(payload), &payloadM) != nil || json.Unmarshal([]byte(stored), &storedM) != nil {
-		return payload
-	}
-	storedClients, has := storedM["clients"]
-	if reflect.DeepEqual(payloadM["clients"], storedClients) {
-		return payload
+func keepStoredClients(payload, stored map[string]any) bool {
+	storedClients, has := stored["clients"]
+	if reflect.DeepEqual(payload["clients"], storedClients) {
+		return false
 	}
 	if has {
-		payloadM["clients"] = storedClients
+		payload["clients"] = storedClients
 	} else {
-		delete(payloadM, "clients")
+		delete(payload, "clients")
 	}
-	b, err := json.MarshalIndent(payloadM, "", "  ")
-	if err != nil {
-		return payload
+	return true
+}
+
+// stampClientTimestamps preserves stored client timestamps without decoding
+// stored.Settings into a generic map[string]any on node sync (#7652).
+func stampClientTimestamps(clients []any, stored []model.Client, now int64) bool {
+	storedCreated := make(map[string]int64, len(stored))
+	storedUpdated := make(map[string]int64, len(stored))
+	for i := range stored {
+		if stored[i].Email == "" {
+			continue
+		}
+		if stored[i].CreatedAt > 0 {
+			storedCreated[stored[i].Email] = stored[i].CreatedAt
+		}
+		if stored[i].UpdatedAt > 0 {
+			storedUpdated[stored[i].Email] = stored[i].UpdatedAt
+		}
 	}
-	return string(b)
+	changed := false
+	for _, entry := range clients {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		email, _ := m["email"].(string)
+		if _, has := m["created_at"]; !has {
+			if v := storedCreated[email]; v > 0 {
+				m["created_at"] = v
+			} else {
+				m["created_at"] = now
+			}
+			changed = true
+		}
+		if _, has := m["updated_at"]; !has {
+			if v := storedUpdated[email]; v > 0 {
+				m["updated_at"] = v
+				changed = true
+			}
+		}
+	}
+	return changed
 }

@@ -40,6 +40,10 @@ icon: ArrowDownToLine
 
 选择 `monthly` 时，可以指定每月 1 至 31 日重置。如果当月没有指定日期，
 则在该月最后一天重置。
+
+开启**保留客户端用量**后，定时任务仅清零入站计数，客户端继续按自己的周期累计用量。
+关闭时，定时任务也会清零关联客户端在所有入站上的累计用量。
+为纳管入站开启此选项前，请先升级主面板及承载该入站的节点。
 </Step>
 
 </Steps>
@@ -62,7 +66,7 @@ icon: ArrowDownToLine
 | **Dokodemo-door / Tunnel** | 端口转发 / 流量重定向。                                               |
 | **MTProto**            | Telegram MTProto 代理，由内置的 `mtg` 进程提供（而非 Xray）。             |
 | **TUIC**               | 基于 QUIC 的代理协议（v5），由进程内原生 Go 服务器提供。参见 [TUIC](/docs/config/tuic)。 |
-| **MASQUE**             | 基于 HTTP/3 或 HTTP/2 的 CONNECT-IP 隧道，始终使用 TLS；通过 JSON 订阅下发给客户端。参见 [MASQUE](/docs/config/masque)。 |
+| **MASQUE**             | 基于 HTTP/3 或 HTTP/2 的 CONNECT-IP 隧道，始终使用 TLS；通过 `masque://` 分享链接或 JSON 订阅下发给客户端。参见 [MASQUE](/docs/config/masque)。 |
 
 <Callout type="info">
   在内部，Hysteria2 并不是一个独立的协议——它是把传输版本设为 2 的 `hysteria`

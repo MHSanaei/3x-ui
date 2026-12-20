@@ -138,9 +138,9 @@ func TestMergeFinalMask_EmptyExtraTcpKeepsBase(t *testing.T) {
 	}
 }
 
-// --- service.go:69-77 — configuredPublicHost priority: subDomain > webDomain > "" ---
+// --- link host of a wildcard-listen inbound: subDomain > webDomain > request host ---
 
-func TestConfiguredPublicHost_Priority(t *testing.T) {
+func TestWildcardInboundLinkHost_Priority(t *testing.T) {
 	initMutDB(t)
 	db := database.GetDB()
 	set := func(key, val string) {
@@ -148,23 +148,23 @@ func TestConfiguredPublicHost_Priority(t *testing.T) {
 			t.Fatalf("save %s: %v", key, err)
 		}
 	}
-
-	s := &SubService{}
-
-	// Both empty → "".
-	if got := s.configuredPublicHost(); got != "" {
-		t.Fatalf("no domains configured: got %q, want empty", got)
+	linkHost := func() string {
+		s := &SubService{}
+		s.PrepareForRequest("192.168.1.50")
+		return s.resolveInboundAddress(&model.Inbound{Listen: ""})
 	}
 
-	// Only webDomain → webDomain wins (exercises the second branch, service.go:73).
+	if got := linkHost(); got != "192.168.1.50" {
+		t.Fatalf("no domains configured: got %q, want the request host", got)
+	}
+
 	set("webDomain", "web.example.com")
-	if got := s.configuredPublicHost(); got != "web.example.com" {
+	if got := linkHost(); got != "web.example.com" {
 		t.Fatalf("webDomain fallback: got %q, want web.example.com", got)
 	}
 
-	// subDomain set → subDomain takes precedence over webDomain (service.go:70).
 	set("subDomain", "sub.example.com")
-	if got := s.configuredPublicHost(); got != "sub.example.com" {
+	if got := linkHost(); got != "sub.example.com" {
 		t.Fatalf("subDomain priority: got %q, want sub.example.com", got)
 	}
 }
@@ -478,24 +478,21 @@ func TestEnsureUniqueProxyNames_SuffixSequence(t *testing.T) {
 	}
 }
 
-// --- clash_service.go:422,447 — empty transport opts must NOT add the *-opts key ---
-
 func TestApplyTransport_EmptyOptsOmitted(t *testing.T) {
 	svc := &SubClashService{}
 
-	// httpupgrade with no path/host → opts empty → no http-upgrade-opts key (clash:422).
-	huProxy := map[string]any{}
-	if !svc.applyTransport(huProxy, "httpupgrade", map[string]any{"httpupgradeSettings": map[string]any{}}) {
-		t.Fatal("httpupgrade must still be buildable")
-	}
-	if huProxy["network"] != "httpupgrade" {
-		t.Fatalf("network = %v, want httpupgrade", huProxy["network"])
-	}
-	if _, ok := huProxy["http-upgrade-opts"]; ok {
-		t.Fatalf("empty opts must not set http-upgrade-opts: %#v", huProxy["http-upgrade-opts"])
+	// HTTPUpgrade still needs the mode flag without a configured Host or path.
+	for _, stream := range []map[string]any{nil, {"httpupgradeSettings": map[string]any{}}} {
+		huProxy := map[string]any{}
+		if !svc.applyTransport(huProxy, "httpupgrade", stream) || huProxy["network"] != "ws" {
+			t.Fatalf("HTTPUpgrade must use ws even without options: %#v", huProxy)
+		}
+		if opts, ok := huProxy["ws-opts"].(map[string]any); !ok || len(opts) != 1 || opts["v2ray-http-upgrade"] != true {
+			t.Fatalf("HTTPUpgrade must always set the mode flag: %#v", huProxy)
+		}
 	}
 
-	// xhttp with no path/host/mode → opts empty → no xhttp-opts key (clash:447).
+	// xhttp with no path, Host or mode requires no options block.
 	xhProxy := map[string]any{}
 	if !svc.applyTransport(xhProxy, "xhttp", map[string]any{"xhttpSettings": map[string]any{}}) {
 		t.Fatal("xhttp must still be buildable")

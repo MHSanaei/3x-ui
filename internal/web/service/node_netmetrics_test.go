@@ -14,9 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestProbeParsesNetIO(t *testing.T) {
@@ -33,7 +37,7 @@ func TestProbeParsesNetIO(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	n := &model.Node{Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "t", AllowPrivateAddress: true}
 
-	patch, err := (&NodeService{}).probe(context.Background(), n, "")
+	patch, err := (&NodeService{}).probe(context.Background(), n, "", false)
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -120,8 +124,8 @@ func unavailableMetricsOf(t *testing.T, value any) []string {
 }
 
 const (
-	unavailableStatusBody = `{"success":true,"obj":{"cpu":0,"uptime":0,"unavailableMetrics":["cpu","uptime"],"mem":{"current":1,"total":2},"xray":{"state":"running"}}}`
-	zeroStatusBody        = `{"success":true,"obj":{"cpu":0,"uptime":0,"mem":{"current":1,"total":2},"xray":{"state":"running"}}}`
+	unavailableStatusBody = `{"success":true,"obj":{"cpu":0,"uptime":0,"unavailableMetrics":["cpu","uptime"],"mem":{"current":1,"total":2},"netIO":{"up":0,"down":0},"xray":{"state":"running"}}}`
+	zeroStatusBody        = `{"success":true,"obj":{"cpu":0,"uptime":0,"mem":{"current":1,"total":2},"netIO":{"up":0,"down":0},"xray":{"state":"running"}}}`
 )
 
 func TestProbeKeepsMetricAvailability(t *testing.T) {
@@ -132,6 +136,33 @@ func TestProbeKeepsMetricAvailability(t *testing.T) {
 	}
 	if got := unavailableMetricsOf(t, patch.ToUI(true)); !reflect.DeepEqual(got, []string{"cpu", "uptime"}) {
 		t.Fatalf("probe availability=%v, want cpu+uptime unavailable", got)
+	}
+}
+
+func TestNodeHeartbeatSkipsUnavailableNetworkHistory(t *testing.T) {
+	body := `{"success":true,"obj":{"unavailableMetrics":["netUp","netDown"],"netIO":{"up":0,"down":0}}}`
+	svc, n, setBody := availabilityNodeFixture(t, body)
+	for _, available := range []bool{false, true} {
+		if available {
+			setBody(`{"success":true,"obj":{"netIO":{"up":0,"down":0}}}`)
+		}
+		patch, err := svc.Probe(context.Background(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch.Status = "online"
+		if err := svc.UpdateHeartbeat(n.Id, patch); err != nil {
+			t.Fatal(err)
+		}
+		for _, metric := range []string{"netUp", "netDown"} {
+			points := nodeMetrics.aggregate(nodeMetricKey(n.Id, metric), 2, 60)
+			if !available && len(points) != 0 {
+				t.Fatalf("unavailable %s history=%v", metric, points)
+			}
+			if available && (len(points) != 1 || points[0]["v"] != float64(0)) {
+				t.Fatalf("valid zero %s history=%v", metric, points)
+			}
+		}
 	}
 }
 
@@ -201,5 +232,217 @@ func TestNodeAvailabilityColumnKeepsLegacyRows(t *testing.T) {
 	}
 	if stored.Name != "legacy" || stored.CpuPct != 0 || stored.UptimeSecs != 0 || len(stored.UnavailableMetrics) != 0 {
 		t.Fatalf("legacy row changed: id=%d availability=%v", stored.Id, stored.UnavailableMetrics)
+	}
+}
+
+func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
+	svc, n, setBody := availabilityNodeFixture(t, `{"success":true,"obj":{"panelGuid":"legacy"}}`)
+	patch, err := svc.Probe(context.Background(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(patch.UnavailableMetrics, []string{"netUp", "netDown"}) {
+		t.Fatalf("legacy metric availability = %v, want missing throughput directions", patch.UnavailableMetrics)
+	}
+	setBody(`{"success":true,"obj":{"panelGuid":"legacy","netIO":{"up":0}}}`)
+	patch, err = svc.Probe(context.Background(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.NetUp != 0 || !slices.Equal(patch.UnavailableMetrics, []string{"netDown"}) {
+		t.Fatalf("zero upload or missing download was lost: %+v", patch)
+	}
+	setBody(`{"success":true,"obj":{"panelGuid":"legacy","netIO":{"up":-1,"down":250}}}`)
+	patch, err = svc.Probe(context.Background(), n)
+	if err != nil || patch.NetDown != 250 || !slices.Equal(patch.UnavailableMetrics, []string{"netUp"}) {
+		t.Fatalf("one invalid rate should not hide the valid direction: %+v, %v", patch, err)
+	}
+}
+
+func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
+	_ = setupSettingMtlsDB(t)
+	var mode atomic.Int32
+	var usedProtobuf atomic.Bool
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedProtobuf.Store(wirecodec.AcceptsProtobuf(r.Header.Get("Accept")))
+		switch mode.Load() {
+		case 1:
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		case 2:
+			w.WriteHeader(http.StatusNotAcceptable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"stable-peer","uptime":42}}`))
+	}))
+	defer peer.Close()
+	node := reconcileTestNode(t, peer, "caps-peer", "all", nil)
+	node.Guid = "stable-peer"
+	if err := database.GetDB().Save(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := runtime.GetManager()
+	manager := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(manager)
+	t.Cleanup(func() { runtime.SetManager(original) })
+	if _, err := manager.RemoteFor(node); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &NodeService{}
+	now := time.Now().Unix()
+	probe := func(at int64, wantErr bool) HeartbeatPatch {
+		t.Helper()
+		patch, err := svc.probe(t.Context(), node, "", false)
+		if (err != nil) != wantErr {
+			t.Fatalf("probe = %v, want error=%t", err, wantErr)
+		}
+		patch.LastHeartbeat = at
+		if err == nil {
+			patch.Status = "online"
+		} else {
+			patch.Status = "offline"
+		}
+		return patch
+	}
+	commit := func(sample *model.Node, patch HeartbeatPatch, want bool) {
+		t.Helper()
+		ok, err := svc.UpdateHeartbeatForEnrollment(t.Context(), sample, patch)
+		if err != nil || ok != want {
+			t.Fatalf("heartbeat accepted=%t err=%v, want %t", ok, err, want)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		if got := manager.NodeSupportsProtobuf(node); got != want {
+			t.Fatalf("negotiated protobuf=%t, want %t", got, want)
+		}
+	}
+
+	mode.Store(1)
+	positive := probe(now, false)
+	check(false)
+	wrongBinding := *node
+	wrongBinding.Port++
+	commit(&wrongBinding, positive, false)
+	wrongBinding = *node
+	wrongBinding.ApiToken = "old-token"
+	commit(&wrongBinding, positive, false)
+	wrongBinding = *node
+	wrongBinding.CreatedAt++
+	commit(&wrongBinding, positive, false)
+	check(false)
+	commit(node, positive, true)
+	check(true)
+
+	mode.Store(2)
+	rejected := probe(now-1, true)
+	check(true)
+	commit(node, rejected, false)
+	check(true)
+
+	mode.Store(0)
+	lost := probe(now+1, false) // old binary with no capability header
+	check(true)
+	commit(node, lost, true)
+	check(false)
+	_ = probe(now+1, false)
+	if usedProtobuf.Load() {
+		t.Fatal("probe used Protobuf after the accepted capability loss")
+	}
+	commit(node, positive, false)
+	check(false)
+
+	mode.Store(1)
+	commit(node, probe(now+2, false), true)
+	check(true)
+	restart := probe(now+3, false)
+	restart.UptimeSecs = 1
+	commit(node, restart, true)
+	check(false)
+	recovered := probe(now+4, false)
+	recovered.UptimeSecs = 2
+	commit(node, recovered, true)
+	check(true)
+
+	// Interleave a control-plane change after the telemetry CAS but before
+	// capability publication. Both mutations invalidate the old cached Remote.
+	db := database.GetDB()
+	const callback = "test:change_enrollment_after_heartbeat"
+	var change func() error
+	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		updates, _ := tx.Statement.Dest.(map[string]any)
+		if change != nil && tx.RowsAffected == 1 && updates["last_heartbeat"] != nil {
+			mutate := change
+			change = nil
+			_ = tx.AddError(mutate())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+
+	rotated := *node
+	rotated.ApiToken = "rotated-token"
+	change = func() error { return svc.Update(node.Id, &rotated) }
+	commit(node, probe(now+5, false), true)
+	check(false)
+	commit(node, probe(now+6, false), false)
+	node, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.RuntimeFor(&node.Id); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+
+	change = func() error { return svc.SetEnable(node.Id, false) }
+	commit(node, probe(now+7, false), true)
+	if rt, err := manager.RuntimeFor(&node.Id); rt != nil || err == nil {
+		t.Fatalf("runtime acquisition after disable during heartbeat: %T, %v", rt, err)
+	}
+}
+
+func TestManualProbeDoesNotEnrollDisabledNode(t *testing.T) {
+	_ = setupSettingMtlsDB(t)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"success\":true,\"obj\":{\"panelGuid\":\"disabled-peer\",\"netIO\":{\"up\":19,\"down\":23}}}"))
+	}))
+	defer peer.Close()
+	svc := &NodeService{}
+	node := reconcileTestNode(t, peer, "disabled", "all", nil)
+	original := runtime.GetManager()
+	manager := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(manager)
+	t.Cleanup(func() { runtime.SetManager(original) })
+	if err := svc.SetEnable(node.Id, false); err != nil {
+		t.Fatal(err)
+	}
+	node, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := svc.Probe(t.Context(), node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch.Status = "online"
+	if ok, err := svc.UpdateHeartbeatForManualProbe(t.Context(), node, patch); err != nil || !ok {
+		t.Fatalf("manual heartbeat accepted=%t err=%v", ok, err)
+	}
+	stored, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Enable || stored.Status != "online" || stored.Guid != "disabled-peer" ||
+		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.LastHeartbeat {
+		t.Fatalf("manual heartbeat was not stored on the disabled node: enabled=%t status=%q guid=%q up=%d down=%d heartbeat=%d",
+			stored.Enable, stored.Status, stored.Guid, stored.NetUp, stored.NetDown, stored.LastHeartbeat)
+	}
+	if rt, err := manager.RuntimeFor(&node.Id); rt != nil || err == nil {
+		t.Fatalf("runtime acquisition after disabled node probe: %T, %v", rt, err)
 	}
 }

@@ -7,6 +7,7 @@ import { HttpUtil, FileManager, PromiseUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { parseLogLine } from './logParse';
+import './log-viewer.css';
 import './LogModal.css';
 
 interface LogModalProps {
@@ -15,6 +16,11 @@ interface LogModalProps {
 }
 
 const AUTO_UPDATE_INTERVAL = 5000;
+
+async function loadLogs(rows: string, level: string, syslog: boolean): Promise<string[] | null> {
+  const msg = await HttpUtil.post<string[]>(`/panel/api/server/logs/${rows}`, { level, syslog });
+  return msg?.success ? msg.obj || [] : null;
+}
 
 export default function LogModal({ open, onClose }: LogModalProps) {
   const { t } = useTranslation();
@@ -26,25 +32,16 @@ export default function LogModal({ open, onClose }: LogModalProps) {
   const [loading, setLoading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
 
-  const runRefresh = useCallback(async () => {
+  const refresh = useCallback(async () => {
+    setLoading(true);
     try {
-      const msg = await HttpUtil.post<string[]>(`/panel/api/server/logs/${rows}`, {
-        level,
-        syslog,
-      });
-      if (msg?.success) {
-        setLogs(msg.obj || []);
-      }
+      const next = await loadLogs(rows, level, syslog);
+      if (next) setLogs(next);
       await PromiseUtil.sleep(300);
     } finally {
       setLoading(false);
     }
   }, [rows, level, syslog]);
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    void runRefresh();
-  }, [runRefresh]);
 
   const refreshRef = useRef(refresh);
   useEffect(() => {
@@ -61,8 +58,22 @@ export default function LogModal({ open, onClose }: LogModalProps) {
   }
 
   useEffect(() => {
-    if (open) void runRefresh();
-  }, [open, runRefresh]);
+    if (!open) return;
+    let superseded = false;
+    void (async () => {
+      try {
+        const next = await loadLogs(rows, level, syslog);
+        if (superseded) return;
+        if (next) setLogs(next);
+        await PromiseUtil.sleep(300);
+      } finally {
+        if (!superseded) setLoading(false);
+      }
+    })();
+    return () => {
+      superseded = true;
+    };
+  }, [open, rows, level, syslog]);
 
   useEffect(() => {
     if (!open || !autoUpdate) return;
@@ -152,7 +163,7 @@ export default function LogModal({ open, onClose }: LogModalProps) {
         </Form.Item>
       </Form>
 
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
+      <div className={`log-container panel-log ${isMobile ? 'log-container-mobile' : ''}`}>
         {parsedLogs.length === 0 ? (
           <div className="log-empty">No Record...</div>
         ) : isMobile ? (

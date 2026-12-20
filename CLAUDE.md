@@ -52,17 +52,25 @@ file locations when it can answer in one hop.
 - `internal/pia/` — PIA WireGuard protocol client (auth, signed server list, `/addKey`).
 - `internal/sub/` — subscription server (raw / JSON / Clash).
 - `internal/eventbus/` — in-process pub/sub (outbound/node health, xray.crash,
-  cpu.high, memory.high, login.attempt).
+  cpu.high, memory.high, login.attempt, client.traffic.high).
+- `internal/trafficalert/` — in-memory sliding-window detector behind the
+  client.traffic.high alert, fed once a minute from the committed usage counters.
 - `internal/logger/`, `internal/util/` (link, crypto, sys, ldap, …),
   `internal/tunnelmonitor/` — shared infrastructure.
 - `internal/web/` — Gin server (embeds `dist/` + `translation/`).
   - `controller/` — panel + REST API handlers; OpenAPI at /panel/api/openapi.json.
   - `service/` — business logic (InboundService, SettingService, XrayService,
     node sync); subpackages tgbot/, discord/, email/, outbound/, panel/, integration/.
-  - `job/` — 19 cron jobs (traffic, fail2ban IP-limit, node heartbeat/sync, LDAP,
-    CPU/memory watchdogs, …); full table in `docs/architecture.md` §5.4.
+  - `job/` — 20 cron jobs (traffic, fail2ban IP-limit, node heartbeat/sync, LDAP,
+    CPU/memory watchdogs, client traffic alert, …); full table in `docs/architecture.md` §5.4.
   - `middleware/`, `entity/`, `global/`, `session/` (CSRF), `network/`,
     `runtime/` (master/sub-node over mTLS), `websocket/`.
+  - `mcp/` — MCP server at `POST /panel/api/mcp` (official go-sdk, stateless).
+    Tools never call services: each re-enters the router via `dispatcher.call`
+    with the caller's credentials, so auth, scopes and `runtime.Runtime` apply.
+    One file per toolset (`tools_<set>.go`, `?toolsets=` filter); every tool
+    needs a `toolCase`, or `TestToolsHitDocumentedRoutes` fails. Niche routes
+    stay reachable through `call_api` instead of getting their own tool.
   - `locale/` + `translation/` — i18n, 14 embedded locale JSON files.
 - `frontend/` — React + TS source (see `frontend/CLAUDE.md`).
 - `tools/openapigen/` — Go generator that emits frontend types + Zod/JSON schemas
@@ -70,7 +78,7 @@ file locations when it can answer in one hop.
   (`frontend/public/openapi.json`) is assembled from those + `endpoints.ts` by
   `frontend/scripts/build-openapi.mjs`.
 - `docs/` — separate Next.js/Fumadocs site (pnpm, own CI in `docs-ci.yml`,
-  outside `make verify`). Holds a THIRD independent implementation of
+  outside `make verify`). Holds its OWN independent implementation of
   link/subscription generation in `docs/lib/xray/` — check it whenever
   share-link or install-command output changes.
 
@@ -194,9 +202,11 @@ reads as a broken repo, not a missing step. Run `make dist-stub` once; every
 
 That is the *fast* gate, not all of CI. `ci.yml` also runs `make race`,
 `make vulncheck`, a live-Postgres job (where a SKIP counts as a failure),
-`make node-e2e` (a real master and node panel, `internal/nodee2e/`) and a
-30s fuzz smoke on `FuzzParseLink`/`FuzzDecodeCertPin` — run those locally when
-you touch DB/dialect, node sync or parser code. Node sync has two layers: every
+`make node-e2e` (a real master and node panel, `internal/nodee2e/`),
+`make xray-e2e` (the `XRAY_E2E_BINARY` tests against the core pinned in `go.mod`,
+run as a real child process) and a 30s fuzz smoke on
+`FuzzParseLink`/`FuzzDecodeCertPin` — run those locally when you touch
+DB/dialect, node sync, the Xray gRPC API or hot apply, or parser code. Node sync has two layers: every
 `runtime.Remote` call gets a cell in `internal/web/node_contract_test.go` (fast,
 in `make test-go`; a method without one fails it), and a multi-tick flow (cron,
 adopt, node down) gets one in `internal/nodee2e/node_sync_test.go`.

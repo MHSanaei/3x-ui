@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -103,17 +104,36 @@ func probeModeLabel(mode string) string {
 	}
 }
 
+// probeDNS is the panel's dns section as the throwaway instance can load it: "tag" names
+// routing the probe config does not have, and the core refuses a "script" beside servers.
+func probeDNS(panelDNS json_util.RawMessage) json_util.RawMessage {
+	var dns map[string]any
+	if len(panelDNS) == 0 || json.Unmarshal(panelDNS, &dns) != nil {
+		return nil
+	}
+	delete(dns, "tag")
+	delete(dns, "script")
+	if len(dns) == 0 {
+		return nil
+	}
+	cleaned, err := json.Marshal(dns)
+	if err != nil {
+		return nil
+	}
+	return cleaned
+}
+
 // TestOutbound probes a single outbound; legacy single-test API kept for the
 // /testOutbound endpoint. Dispatch matches TestOutbounds: mode "tcp" dials
 // the outbound's endpoints directly, anything else routes a real HTTP request
 // through a temp xray instance (UDP-transport outbounds are always forced to
 // the HTTP probe — a raw dial can't measure them).
-func (s *OutboundService) TestOutbound(outboundJSON string, testURL string, allOutboundsJSON string, mode string) (*TestOutboundResult, error) {
+func (s *OutboundService) TestOutbound(outboundJSON string, testURL string, allOutboundsJSON string, mode string, panelDNS json_util.RawMessage) (*TestOutboundResult, error) {
 	var ob map[string]any
 	if err := json.Unmarshal([]byte(outboundJSON), &ob); err != nil {
 		return &TestOutboundResult{Mode: probeModeLabel(mode), Success: false, Error: fmt.Sprintf("Invalid outbound JSON: %v", err)}, nil
 	}
-	results := s.testOutboundsParsed([]map[string]any{ob}, testURL, allOutboundsJSON, mode)
+	results := s.testOutboundsParsed([]map[string]any{ob}, testURL, allOutboundsJSON, mode, panelDNS)
 	return results[0], nil
 }
 
@@ -121,7 +141,7 @@ func (s *OutboundService) TestOutbound(outboundJSON string, testURL string, allO
 // input, in input order, each carrying the outbound's tag. allOutboundsJSON
 // supplies the config context (sockopt.dialerProxy chains); testURL falls
 // back to the default probe URL when empty.
-func (s *OutboundService) TestOutbounds(outboundsJSON string, testURL string, allOutboundsJSON string, mode string) ([]*TestOutboundResult, error) {
+func (s *OutboundService) TestOutbounds(outboundsJSON string, testURL string, allOutboundsJSON string, mode string, panelDNS json_util.RawMessage) ([]*TestOutboundResult, error) {
 	var raw []json.RawMessage
 	if err := json.Unmarshal([]byte(outboundsJSON), &raw); err != nil {
 		return nil, fmt.Errorf("invalid outbounds JSON: %w", err)
@@ -136,13 +156,13 @@ func (s *OutboundService) TestOutbounds(outboundsJSON string, testURL string, al
 			items[i] = ob
 		}
 	}
-	return s.testOutboundsParsed(items, testURL, allOutboundsJSON, mode), nil
+	return s.testOutboundsParsed(items, testURL, allOutboundsJSON, mode, panelDNS), nil
 }
 
 // testOutboundsParsed splits items into the TCP lane (direct dials, bounded
 // worker pool) and the HTTP lane (one shared temp xray instance), runs both,
 // and returns results aligned with items. A nil item marks unparseable input.
-func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL string, allOutboundsJSON string, mode string) []*TestOutboundResult {
+func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL string, allOutboundsJSON string, mode string, panelDNS json_util.RawMessage) []*TestOutboundResult {
 	results := make([]*TestOutboundResult, len(items))
 
 	modeLabel := probeModeLabel(mode)
@@ -169,7 +189,8 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 		// UDP protocols (wireguard, hysteria, kcp/quic transports) ignore
 		// unauthenticated packets, so a raw dial can't tell "reachable" from
 		// "dead" — route them through the real xray probe.
-		if mode == "tcp" && !outboundTransportIsUDP(ob) {
+		protocol, _ := ob["protocol"].(string)
+		if mode == "tcp" && !outboundTransportIsUDP(ob) && !strings.EqualFold(protocol, "openvpn") {
 			tcpLane = append(tcpLane, tcpEntry{idx: i, ob: ob})
 			continue
 		}
@@ -177,7 +198,6 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 		tag, _ := ob["tag"].(string)
 		r := &TestOutboundResult{Tag: tag, Mode: probeLabel}
 		results[i] = r
-		protocol, _ := ob["protocol"].(string)
 		// The core lowercases the id before it resolves the handler.
 		protocol = strings.ToLower(protocol)
 		switch {
@@ -250,7 +270,8 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 	}
 	defer httpTestSemaphore.Unlock()
 
-	retryPerItem, err := runHTTPProbeBatch(httpItems, allOutbounds, testURL, realDelay)
+	dns := probeDNS(panelDNS)
+	retryPerItem, err := s.runHTTPProbeBatch(httpItems, allOutbounds, testURL, realDelay, dns)
 	if err == nil {
 		return results
 	}
@@ -263,7 +284,7 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 	// instance so the broken outbound reports xray's real error and the
 	// rest still get tested. Serial: the poisoned case fails fast (~1s).
 	for _, it := range httpItems {
-		if _, ferr := runHTTPProbeBatch([]*httpBatchItem{it}, allOutbounds, testURL, realDelay); ferr != nil {
+		if _, ferr := s.runHTTPProbeBatch([]*httpBatchItem{it}, allOutbounds, testURL, realDelay, dns); ferr != nil {
 			it.result.Success = false
 			it.result.Error = ferr.Error()
 		}
@@ -277,7 +298,7 @@ func (s *OutboundService) testOutboundsParsed(items []map[string]any, testURL st
 // whether splitting the batch into per-item instances could help (true for
 // start failures / early exits that a poisoned config would explain, false
 // for environmental failures like a missing binary or no free ports).
-func runHTTPProbeBatch(items []*httpBatchItem, allOutbounds []any, testURL string, realDelay bool) (retryPerItem bool, err error) {
+func (s *OutboundService) runHTTPProbeBatch(items []*httpBatchItem, allOutbounds []any, testURL string, realDelay bool, dns json_util.RawMessage) (retryPerItem bool, err error) {
 	ports, release, err := reserveLoopbackPorts(len(items))
 	if err != nil {
 		return false, fmt.Errorf("Failed to reserve test ports: %w", err)
@@ -285,6 +306,20 @@ func runHTTPProbeBatch(items []*httpBatchItem, allOutbounds []any, testURL strin
 	defer release()
 
 	cfg := buildBatchTestConfig(items, allOutbounds, ports)
+	managed, plan := s.OpenVPN.TransformProbe(json.RawMessage(cfg.OutboundConfigs))
+	cfg.OutboundConfigs, cfg.OpenVPN = json_util.RawMessage(managed), plan
+	var auth *url.Userinfo
+	if plan != nil {
+		password := rand.Text()
+		auth = url.UserPassword("probe", password)
+		settings, _ := json.Marshal(map[string]any{
+			"auth": "password", "accounts": []map[string]string{{"user": "probe", "pass": password}},
+		})
+		for index := range cfg.InboundConfigs {
+			cfg.InboundConfigs[index].Settings = json_util.RawMessage(settings)
+		}
+	}
+	cfg.DNSConfig = dns
 
 	configPath, err := createTestConfigPath()
 	if err != nil {
@@ -323,7 +358,7 @@ func runHTTPProbeBatch(items []*httpBatchItem, allOutbounds []any, testURL strin
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			probeThroughSocks(port, testURL, httpProbeTimeout, realDelay, it.result)
+			probeThroughSocks(port, testURL, httpProbeTimeout, realDelay, it.result, auth)
 		}(items[i], ports[i])
 	}
 	wg.Wait()
@@ -490,8 +525,11 @@ func outboundsContainTag(outbounds []any, tag string) bool {
 // the established tunnel — falling back to the cold total if the warm request
 // fails. The test URL's hostname is resolved by xray (Go's SOCKS5 client
 // sends the domain to the proxy), so DNS goes through the outbound too.
-func probeThroughSocks(port int, testURL string, timeout time.Duration, realDelay bool, result *TestOutboundResult) {
+func probeThroughSocks(port int, testURL string, timeout time.Duration, realDelay bool, result *TestOutboundResult, authentication ...*url.Userinfo) {
 	proxyURL := &url.URL{Scheme: "socks5", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	if len(authentication) > 0 {
+		proxyURL.User = authentication[0]
+	}
 	tr := &http.Transport{
 		Proxy:               http.ProxyURL(proxyURL),
 		MaxIdleConns:        1,

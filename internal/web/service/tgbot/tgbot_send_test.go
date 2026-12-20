@@ -11,7 +11,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 
-	"github.com/mymmrac/telego"
 	tu "github.com/mymmrac/telego/telegoutil"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 )
@@ -55,13 +54,7 @@ func TestEditMessageTgBotSkipsNotModified(t *testing.T) {
 	defer mock.Close()
 
 	// Point the package-level bot at the mock.
-	origBot := liveBot()
-	t.Cleanup(func() { setTestBot(origBot) })
-	var err error
-	bot, err = telego.NewBot(testBotToken, telego.WithAPIServer(mock.URL))
-	if err != nil {
-		t.Fatalf("NewBot: %v", err)
-	}
+	swapTestBot(t, mock.URL)
 
 	// Snapshot warning count before the edit call.
 	before := logger.GetLogs(100, "warning")
@@ -87,13 +80,7 @@ func TestEditMessageCallbackTgBotSkipsNotModified(t *testing.T) {
 	}))
 	defer mock.Close()
 
-	origBot := liveBot()
-	t.Cleanup(func() { setTestBot(origBot) })
-	var err error
-	bot, err = telego.NewBot(testBotToken, telego.WithAPIServer(mock.URL))
-	if err != nil {
-		t.Fatalf("NewBot: %v", err)
-	}
+	swapTestBot(t, mock.URL)
 
 	before := logger.GetLogs(100, "warning")
 

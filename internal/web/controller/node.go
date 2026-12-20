@@ -2,8 +2,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -18,6 +20,7 @@ import (
 type NodeController struct {
 	nodeService service.NodeService
 	xrayService service.XrayService
+	localStatus func() *service.Status
 }
 
 func NewNodeController(g *gin.RouterGroup) *NodeController {
@@ -28,6 +31,7 @@ func NewNodeController(g *gin.RouterGroup) *NodeController {
 
 func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.list)
+	g.GET("/overview", a.overview)
 	g.GET("/get/:id", a.get)
 	g.GET("/webCert/:id", a.webCert)
 
@@ -41,7 +45,11 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/inbounds", a.inbounds)
 	g.POST("/probe/:id", a.probe)
 	g.POST("/updatePanel", a.updatePanel)
+	g.POST("/restartXray/:id", a.restartXray)
+	g.POST("/restartPanel/:id", a.restartPanel)
 	g.GET("/history/:id/:metric/:bucket", a.history)
+	g.GET("/routing", a.sharedRouting)
+	g.POST("/routing", a.saveSharedRouting)
 	g.POST("/mtls/ca", a.mtlsCa)
 	g.POST("/mtls/trustCA", a.setMtlsTrustCA)
 	g.POST("/mtls/reloadClient", a.reloadMtlsClient)
@@ -108,6 +116,15 @@ func (a *NodeController) get(c *gin.Context) {
 		return
 	}
 	jsonObj(c, n, nil)
+}
+
+func (a *NodeController) overview(c *gin.Context) {
+	var local *service.Status
+	if a.localStatus != nil {
+		local = a.localStatus()
+	}
+	view, err := a.nodeService.GetNodeOverview(local)
+	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.list"), view, err)
 }
 
 // webCert returns the node's own web TLS certificate/key file paths so the
@@ -325,8 +342,13 @@ func (a *NodeController) probe(c *gin.Context) {
 	} else {
 		patch.Status = "online"
 	}
-	if err := a.nodeService.UpdateHeartbeat(id, patch); err != nil {
+	updated, err := a.nodeService.UpdateHeartbeatForManualProbe(c.Request.Context(), n, patch)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), err)
+		return
+	}
+	if !updated {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), service.ErrStaleNodeHeartbeat)
 		return
 	}
 	jsonObj(c, patch.ToUI(probeErr == nil), nil)
@@ -349,6 +371,34 @@ func (a *NodeController) updatePanel(c *gin.Context) {
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.updateStarted"), results, err)
 }
 
+func (a *NodeController) restartXray(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.restartXray"), fmt.Errorf("invalid node ID"))
+		return
+	}
+	err = a.nodeService.RestartXray(c.Request.Context(), id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.restartXray"), err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.xrayRestarted"), nil)
+}
+
+func (a *NodeController) restartPanel(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.restartPanel"), fmt.Errorf("invalid node ID"))
+		return
+	}
+	err = a.nodeService.RestartPanel(c.Request.Context(), id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.restartPanel"), err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.panelRestartAccepted"), nil)
+}
+
 func (a *NodeController) history(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -366,4 +416,34 @@ func (a *NodeController) history(c *gin.Context) {
 		return
 	}
 	jsonObj(c, a.nodeService.AggregateNodeMetric(id, metric, bucket, 60), nil)
+}
+
+// sharedRouting returns the routing rules this panel keeps on its selected nodes.
+func (a *NodeController) sharedRouting(c *gin.Context) {
+	shared, err := a.nodeService.GetSharedRouting()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	jsonObj(c, shared, nil)
+}
+
+// saveSharedRouting stores the rule list and the nodes that must hold it; the node
+// sync job then delivers it and removes it from the nodes that were deselected.
+func (a *NodeController) saveSharedRouting(c *gin.Context) {
+	var req struct {
+		Rules   json.RawMessage `json:"rules"`
+		NodeIds []int           `json:"nodeIds"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, sharedRoutingBodyLimit)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.routing.saved"), err)
+		return
+	}
+	shared, err := a.nodeService.SaveSharedRouting(req.Rules, req.NodeIds)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.routing.saved"), err)
+		return
+	}
+	jsonMsgObj(c, I18nWeb(c, "pages.nodes.routing.saved"), shared, nil)
 }

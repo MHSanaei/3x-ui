@@ -1,10 +1,13 @@
 package service
 
 import (
+	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"runtime/debug"
 	"slices"
@@ -15,16 +18,20 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/mattn/go-sqlite3"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func hasForbiddenClientChar(s string) bool {
@@ -37,8 +44,23 @@ func hasForbiddenClientChar(s string) bool {
 }
 
 func validateClientEmail(email string) error {
+	if email == "." || email == ".." {
+		return common.NewError("client email must not be '.' or '..'")
+	}
 	if hasForbiddenClientChar(email) {
 		return common.NewError("client email contains an invalid character:", email)
+	}
+	return nil
+}
+
+func validateClientsNames(clients []model.Client) error {
+	for _, client := range clients {
+		if err := validateClientEmail(client.Email); err != nil {
+			return err
+		}
+		if err := validateClientSubID(client.SubID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -185,9 +207,16 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 	return emails, nil
 }
 
+var errFallbackSlowPath = errors.New("fallback to per-inbound path")
+
 // Create applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
+	return s.CreateWithContext(context.Background(), inboundSvc, payload)
+}
+
+// CreateWithContext applies the request context to delivery after the local commits.
+func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	if payload == nil {
 		return false, common.NewError("empty payload")
 	}
@@ -197,11 +226,10 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	if strings.TrimSpace(client.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if err := validateClientEmail(client.Email); err != nil {
-		return false, err
-	}
-	if err := validateClientSubID(client.SubID); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientsNames([]model.Client{client}); err != nil {
+			return false, err
+		}
 	}
 	if err := validateClientRenewal(client); err != nil {
 		return false, err
@@ -232,8 +260,14 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	}
 	client.UpdatedAt = now
 
+	if allLocalNonTunnelInbounds(payload.InboundIds) {
+		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, nil); handled {
+			return needRestart, err
+		}
+	}
+
 	existing := &model.ClientRecord{}
-	err := database.GetDB().Where("email = ?", client.Email).First(existing).Error
+	err := database.GetDB().Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
@@ -242,6 +276,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if existing.SubID == "" || existing.SubID != client.SubID {
 			return false, common.NewError("email already in use:", client.Email)
 		}
+		client.Email = existing.Email
 		// Reuse stored credentials when re-adding an existing identity, or
 		// fillProtocolDefaults mints a fresh UUID that desyncs other inbounds.
 		if client.ID == "" {
@@ -261,7 +296,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	if client.SubID != "" {
 		var subTaken int64
 		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("sub_id = ? AND email <> ?", client.SubID, client.Email).
+			Where("sub_id = ? AND LOWER(email) <> LOWER(?)", client.SubID, client.Email).
 			Count(&subTaken).Error; err != nil {
 			return false, err
 		}
@@ -273,60 +308,586 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	// Prepared before any inbound is written: fillProtocolDefaults mints the
 	// shared credentials on the first inbound and every later one reuses them.
 	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
+	prepared := make(map[int]model.Client, len(payload.InboundIds))
 	for _, ibId := range payload.InboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
-		if err := s.fillProtocolDefaults(&client, inbound); err != nil {
+		clientForInbound := client
+		if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		clientForInbound := client
+		propagateMintedCredentials(&client, clientForInbound)
 		if ips, ok := client.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
 		} else if !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
-			// The shared AllowedIPs value (e.g. from a single-field legacy
-			// caller) came from a different subnet than this inbound's own --
-			// clear it so defaultAmneziaWGClients allocates a fresh, correct
-			// address for THIS inbound instead of persisting an unroutable
-			// peer. Same reasoning as addressesFitAmneziaWGInbound's own doc
-			// comment on the Attach path.
+			// Clear foreign-subnet AllowedIPs so defaultAmneziaWGClients allocates
+			// a fresh routable peer address for this inbound.
 			clientForInbound.AllowedIPs = nil
 		}
-		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}); err != nil {
+		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID, Protocol: inbound.Protocol})
+		prepared[ibId] = clientForInbound
 	}
-	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
-	if fanoutErr != nil {
-		// Never on a failed create: this retrims the devices of an email that
-		// already existed, and a create the panel reported as failed must not.
-		return needRestart, fanoutErr
-	}
-	// nil means omitted and preserves the stored binding.
-	if client.ClientHostRuleIds != nil {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
+	pushes := make([]queuedClientCreate, len(adds))
+	needRestart, saveErr := s.createMixedInboundBatches(inboundSvc, client, adds, prepared, pushes, now)
+	// Finish create metadata before remote delivery can overlap a later rename.
+	if saveErr == nil && client.ClientHostRuleIds != nil {
+		saveErr = database.GetDB().Model(&model.ClientRecord{}).
 			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
-			return needRestart, err
+			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
+	}
+	if saveErr == nil && (payload.LimitHwid > 0 || (emailTaken && existing.LimitHwid != payload.LimitHwid)) {
+		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	}
+	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
+	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
+}
+
+type createWritePlan struct {
+	inbound      *model.Inbound
+	prevSettings string
+	newSettings  string
+	client       model.Client
+	ssMethod     string
+	pruned       bool
+}
+
+type createNodeBatch struct {
+	nodeID    *int
+	prepared  map[int]model.Client
+	protocols map[int]model.Protocol
+	pushes    map[int]*queuedClientCreate
+}
+
+func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, client model.Client, adds []*model.Inbound, prepared map[int]model.Client, pushes []queuedClientCreate, now int64) (bool, error) {
+	const batchTargets = 12
+	groups := make(map[int][]int)
+	eligible := make(map[int]bool)
+	var applies []inboundApply
+	for i, add := range adds {
+		nodeID := 0
+		if add.NodeID != nil {
+			nodeID = *add.NodeID
+		}
+		if !isTunnelCreateProtocol(add.Protocol) {
+			if _, checked := eligible[nodeID]; !checked {
+				rt, push, _, err := inboundSvc.nodePushPlan(add)
+				_, remote := rt.(*runtime.Remote)
+				eligible[nodeID] = err == nil && (nodeID == 0 || !push || remote)
+			}
+			if eligible[nodeID] {
+				groups[nodeID] = append(groups[nodeID], i)
+				continue
+			}
+		}
+		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
+			return s.addInboundClient(inboundSvc, add, true, &pushes[i], nil)
+		}})
+	}
+	for _, nodeID := range slices.Sorted(maps.Keys(groups)) {
+		for positions := range slices.Chunk(groups[nodeID], batchTargets) {
+			ids := make([]int, len(positions))
+			batch := createNodeBatch{
+				nodeID: adds[positions[0]].NodeID, prepared: prepared,
+				protocols: make(map[int]model.Protocol, len(positions)),
+				pushes:    make(map[int]*queuedClientCreate, len(positions)),
+			}
+			for j, i := range positions {
+				ids[j] = adds[i].Id
+				batch.protocols[ids[j]] = adds[i].Protocol
+				batch.pushes[ids[j]] = &pushes[i]
+			}
+			applies = append(applies, inboundApply{id: ids[0], nodeID: batch.nodeID, batch: true, run: func() (bool, error) {
+				var errs []error
+				remaining := ids
+				for {
+					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, &batch)
+					if !handled {
+						break
+					}
+					var invalid *inboundClientValidationError
+					if len(remaining) > 1 && errors.As(err, &invalid) {
+						if rejected := slices.Index(remaining, invalid.inboundID); rejected >= 0 {
+							// Validation rejected the transaction before commit. Retry only the remaining targets.
+							errs = append(errs, err)
+							remaining = slices.Delete(remaining, rejected, rejected+1)
+							continue
+						}
+					}
+					if len(errs) == 0 {
+						return restart, err
+					}
+					return restart, errors.Join(append(errs, err)...)
+				}
+				var restart bool
+				for _, i := range positions {
+					if !slices.Contains(remaining, adds[i].Id) {
+						continue
+					}
+					nr, err := s.addInboundClient(inboundSvc, adds[i], true, &pushes[i], nil)
+					restart = restart || nr
+					if err != nil {
+						errs = append(errs, fmt.Errorf("inbound %d: %w", adds[i].Id, err))
+					}
+				}
+				return restart, errors.Join(errs...)
+			}})
 		}
 	}
-	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	return fanoutInboundApplies(applies)
+}
+
+func isTunnelCreateProtocol(protocol model.Protocol) bool {
+	return protocol == model.WireGuard || protocol == model.AmneziaWG
+}
+
+func isCreateBatchConstraint(err error) bool {
+	var sqliteErr sqlite3.Error
+	var postgresErr interface{ SQLState() string }
+	return (errors.As(err, &sqliteErr) && sqliteErr.Code == sqlite3.ErrConstraint) ||
+		(errors.As(err, &postgresErr) && (strings.HasPrefix(postgresErr.SQLState(), "23") || postgresErr.SQLState() == "P0001"))
+}
+
+// allLocalNonTunnelInbounds checks metadata without reading settings or taking
+// inbound locks, so remote/tunnel operations fall back without blocking on peers.
+func allLocalNonTunnelInbounds(ids []int) bool {
+	if len(ids) == 0 {
+		return false
+	}
+	found := 0
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		var rows []struct {
+			Id       int
+			Protocol model.Protocol
+			NodeID   *int
+		}
+		if err := database.GetDB().Model(&model.Inbound{}).
+			Select("id, protocol, node_id").
+			Where("id IN ?", batch).
+			Find(&rows).Error; err != nil {
+			return false
+		}
+		for _, r := range rows {
+			found++
+			if r.NodeID != nil || isTunnelCreateProtocol(r.Protocol) {
+				return false
+			}
+		}
+	}
+	return found == len(ids)
+}
+
+func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now int64, batch *createNodeBatch) (bool, bool, error) {
+	defer InvalidateSubData()
+	locks, unlock := lockInboundsSortedWithLocks(uniqueIDs)
+	defer unlock()
+
+	var plans []createWritePlan
+	var errs []error
+	var nextOrphanOffsets map[int]int
+	var expectedNode *int
+	if batch != nil {
+		expectedNode = batch.nodeID
+	}
+	turns := make(map[int]*nodeConfigTurn)
+	defer func() {
+		for _, turn := range turns {
+			turn.release()
+		}
+	}()
+	txErr := runSerializedTxThen(func(tx *gorm.DB) error {
+		existing := &model.ClientRecord{}
+		err := tx.Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		emailTaken := !errors.Is(err, gorm.ErrRecordNotFound)
+		if emailTaken {
+			if existing.SubID == "" || existing.SubID != client.SubID {
+				return common.NewError("email already in use:", client.Email)
+			}
+			client.Email = existing.Email
+			if client.ID == "" {
+				client.ID = existing.UUID
+			}
+			if client.Password == "" {
+				client.Password = existing.Password
+			}
+			if client.Auth == "" {
+				client.Auth = existing.Auth
+			}
+			if client.Secret == "" {
+				client.Secret = existing.Secret
+			}
+		}
+
+		if client.SubID != "" {
+			var subTaken int64
+			if err := tx.Model(&model.ClientRecord{}).
+				Where("sub_id = ? AND LOWER(email) <> LOWER(?)", client.SubID, client.Email).
+				Count(&subTaken).Error; err != nil {
+				return err
+			}
+			if subTaken > 0 {
+				return common.NewError("subId already in use:", client.SubID)
+			}
+		}
+
+		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id"), uniqueIDs)
+		if err != nil {
+			return err
+		}
+		for _, ibId := range uniqueIDs {
+			ib := inboundsByID[ibId]
+			if ib == nil {
+				if batch != nil {
+					return errFallbackSlowPath
+				}
+				return fmt.Errorf("inbound %d: %w", ibId, gorm.ErrRecordNotFound)
+			}
+			if differentInboundHosts(ib.NodeID, expectedNode) || isTunnelCreateProtocol(ib.Protocol) {
+				return errFallbackSlowPath
+			}
+			if batch != nil && ib.Protocol != batch.protocols[ibId] {
+				return errFallbackSlowPath
+			}
+		}
+		for _, ids := range chunkInts(uniqueIDs, sqlInChunk) {
+			if err := inboundmove.CheckInboundFences(tx.Statement.Context, tx, ids); err != nil {
+				if batch != nil && errors.Is(err, inboundmove.ErrReserved) {
+					return errFallbackSlowPath
+				}
+				return err
+			}
+		}
+
+		var prunedOrphans map[int]bool
+		idxByID, nextOrphanOffsets, prunedOrphans, err = compactAddOrphansBatched(tx, idxByID, locks, uniqueIDs)
+		if err != nil {
+			return err
+		}
+
+		settingsUpdates := make([]inboundSettingsUpdate, 0, len(uniqueIDs))
+		deltas := make([]inboundClientDelta, 0, len(uniqueIDs))
+		for _, ibId := range uniqueIDs {
+			ib := inboundsByID[ibId]
+			idx := idxByID[ibId]
+			clientForInbound := client
+			if batch != nil {
+				clientForInbound = batch.prepared[ibId]
+				clientForInbound.Email = client.Email
+				// A concurrent create or edit can establish credentials after preparation.
+				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
+				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)
+				clientForInbound.Auth = cmp.Or(existing.Auth, clientForInbound.Auth)
+				clientForInbound.Secret = cmp.Or(existing.Secret, clientForInbound.Secret)
+			}
+			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
+				if batch == nil {
+					return fmt.Errorf("inbound %d: %w", ibId, err)
+				}
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
+				continue
+			}
+			propagateMintedCredentials(&client, clientForInbound)
+			if err := validateTuicClientEmails(ib.Protocol, []model.Client{clientForInbound}); err != nil {
+				if batch == nil {
+					return fmt.Errorf("inbound %d: %w", ibId, err)
+				}
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
+				continue
+			}
+			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
+			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
+				continue
+			}
+
+			if idx != nil && idx.canSplice() {
+				if idx.hasFoldEmail(finalClient.Email) {
+					if prunedOrphans[ibId] {
+						settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+							inboundId:   ib.Id,
+							newSettings: idx.raw,
+							newIdx:      idx,
+						})
+					}
+					continue
+				}
+				ssMethod := ""
+				if ib.Protocol == model.Shadowsocks {
+					ssMethod = idx.topMethod
+				}
+				encoded, sp, mErr := marshalClientWire(finalClient, ssMethod, now)
+				if mErr != nil {
+					errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, mErr))
+					continue
+				}
+				newSettings, newIdx := idx.spliceAppend([][]byte{encoded}, []clientSpan{sp})
+				prevSettings := ib.Settings
+				ibCopy := *ib
+				ibCopy.Settings = newSettings
+				plans = append(plans, createWritePlan{
+					inbound:      &ibCopy,
+					prevSettings: prevSettings,
+					newSettings:  newSettings,
+					client:       finalClient,
+					ssMethod:     ssMethod,
+					pruned:       prunedOrphans[ibId],
+				})
+				settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+					inboundId:   ib.Id,
+					newSettings: newSettings,
+					newIdx:      newIdx,
+				})
+				deltas = append(deltas, inboundClientDelta{
+					inboundId: ib.Id,
+					protocol:  ib.Protocol,
+					nodeID:    ib.NodeID,
+					hasMeta:   true,
+					changed:   []model.Client{finalClient},
+				})
+				continue
+			}
+
+			doc, dErr := parseRawSettingsDoc(ib.Settings)
+			if dErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, dErr))
+				continue
+			}
+			dupOnInbound := false
+			for i := range doc.rawClients {
+				if em := doc.clientHeaderAt(i).Email; em != "" && strings.EqualFold(em, finalClient.Email) {
+					dupOnInbound = true
+					break
+				}
+			}
+			if dupOnInbound {
+				continue
+			}
+			ssMethod := ""
+			if ib.Protocol == model.Shadowsocks {
+				ssMethod = doc.topString("method")
+			}
+			encoded, _, mErr := marshalClientWire(finalClient, ssMethod, now)
+			if mErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, mErr))
+				continue
+			}
+			doc.hasClients = true
+			doc.rawClients = append(doc.rawClients, json.RawMessage(encoded))
+			newSettings, eErr := doc.encodeCompact()
+			if eErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, eErr))
+				continue
+			}
+			prevSettings := ib.Settings
+			ibCopy := *ib
+			ibCopy.Settings = newSettings
+			plans = append(plans, createWritePlan{
+				inbound:      &ibCopy,
+				prevSettings: prevSettings,
+				newSettings:  newSettings,
+				client:       finalClient,
+				ssMethod:     ssMethod,
+			})
+			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+				inboundId:   ib.Id,
+				newSettings: newSettings,
+			})
+			deltas = append(deltas, inboundClientDelta{
+				inboundId: ib.Id,
+				protocol:  ib.Protocol,
+				nodeID:    ib.NodeID,
+				hasMeta:   true,
+				changed:   []model.Client{finalClient},
+			})
+		}
+
+		if len(plans) > 0 {
+			if err := inboundSvc.AddClientStat(tx, plans[0].inbound.Id, &plans[0].client); err != nil {
+				return err
+			}
+		}
+		if err := commitInboundsSettingsBatch(tx, settingsUpdates); err != nil {
+			// A rejected statement returns from the transaction callback before any commit attempt.
+			if batch != nil && len(uniqueIDs) > 1 && isCreateBatchConstraint(err) {
+				return errFallbackSlowPath
+			}
+			return err
+		}
+		if len(deltas) > 0 {
+			if err := s.ApplyMultiInboundClientDelta(tx, deltas); err != nil {
+				return err
+			}
+		}
+
+		if expectedNode != nil && len(settingsUpdates) > 0 {
+			return (&NodeService{}).MarkNodeDirtyTx(tx, *expectedNode)
+		}
+		if batch == nil && len(errs) == 0 {
+			if client.ClientHostRuleIds != nil {
+				if err := tx.Model(&model.ClientRecord{}).
+					Where("email = ?", client.Email).
+					Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
+					return err
+				}
+			}
+			if limitHwid > 0 || (emailTaken && existing.LimitHwid != limitHwid) {
+				if err := s.setClientLimitHwidByEmailTx(tx, client.Email, limitHwid); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, func() {
+		if expectedNode != nil {
+			for _, plan := range plans {
+				if turn := reserveNodeConfigTurn(*expectedNode, plan.inbound.Id, nodeClientDelta); turn != nil {
+					turns[plan.inbound.Id] = turn
+				}
+			}
+		}
+	})
+	if errors.Is(txErr, errFallbackSlowPath) {
+		return false, false, nil
+	}
+	if txErr != nil {
+		var invalid *inboundClientValidationError
+		if batch != nil && errors.As(txErr, &invalid) && slices.Contains(uniqueIDs, invalid.inboundID) {
+			txErr = fmt.Errorf("inbound %d: %w", invalid.inboundID, txErr)
+			if len(uniqueIDs) > 1 {
+				return false, true, txErr
+			}
+		}
+		s.recordClientNodeFailure(expectedNode, &txErr)
+		return false, true, txErr
+	}
+	for ibId, next := range nextOrphanOffsets {
+		if lk := locks[ibId]; lk != nil {
+			lk.orphanOffset = next
+		}
+	}
+	if expectedNode != nil {
+		s.queueBatchedNodeCreates(inboundSvc, batch, plans, turns)
+		saveErr := errors.Join(errs...)
+		s.recordClientNodeFailure(expectedNode, &saveErr)
+		return false, true, saveErr
+	}
+	needRestart := false
+	if len(plans) > 0 {
+		planIDs := make([]int, len(plans))
+		for i := range plans {
+			planIDs[i] = plans[i].inbound.Id
+		}
+		outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+			wp := plans[i]
+			rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
+			if perr != nil {
+				return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, perr)}
+			}
+			var out inboundApplyOutcome
+			if !push {
+				out.needRestart = true
+			} else if wp.inbound.Protocol == model.MTProto {
+				inboundSvc.applyLocalMtproto(wp.inbound.Id)
+			} else if wp.inbound.Protocol == model.TUIC {
+				inboundSvc.applyLocalTuic(wp.inbound.Id)
+			} else if wp.client.Enable {
+				// Keep Replace=true so legacy Shadowsocks always pre-removes any stale live
+				// registration (e.g., an orphan pruned from settings without a core reload).
+				op := runtime.UserAddOp{
+					User:    coreUserFromClient(&wp.client, wp.ssMethod),
+					Replace: true,
+				}
+				if localBatchAddUsers(rt, wp.inbound, []runtime.UserAddOp{op}) {
+					out.needRestart = true
+				}
+			}
+			return out
+		})
+		for i, out := range outcomes {
+			if panics[i] != nil {
+				needRestart = true
+				errs = append(errs, panics[i])
+				continue
+			}
+			if out.needRestart {
+				needRestart = true
+			}
+			if out.err != nil {
+				errs = append(errs, out.err)
+			}
+		}
+	}
+	return needRestart, true, errors.Join(errs...)
+}
+
+func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batch *createNodeBatch, plans []createWritePlan, turns map[int]*nodeConfigTurn) {
+	if len(plans) == 0 {
+		return
+	}
+	rt, push, _, err := inboundSvc.nodePushPlan(plans[0].inbound)
+	remote, remoteOK := rt.(*runtime.Remote)
+	for _, plan := range plans {
+		id := plan.inbound.Id
+		turn := turns[id]
+		if turn == nil || err != nil || !push || !remoteOK || !plan.client.Enable {
+			s.recordClientNodeDeferred(batch.nodeID)
+			continue
+		}
+		client := plan.client
+		client.AllowedIPsByInbound = nil
+		raw, err := json.Marshal(client)
+		if err != nil {
+			s.recordClientNodePush(*batch.nodeID, true, runtime.ClientApplyResult{}, err)
+			continue
+		}
+		previous := *plan.inbound
+		previous.Settings = plan.prevSettings
+		batch.pushes[id].prepare(turn, remote, &previous, plan.inbound, string(raw), plan.pruned)
+		delete(turns, id)
+	}
+}
+
+// getInboundForClientPreparation returns the settings blob only for protocols
+// that need it to prepare the client before any writes.
+func getInboundForClientPreparation(id int, generateSecret bool) (*model.Inbound, error) {
+	protocolsWithSettings := []model.Protocol{model.Shadowsocks, model.AmneziaWG}
+	if generateSecret {
+		protocolsWithSettings = append(protocolsWithSettings, model.MTProto)
+	}
+	var inbound model.Inbound
+	if err := database.GetDB().Select(
+		"id, node_id, protocol, enable, listen, CASE WHEN protocol IN ? THEN settings ELSE '' END AS settings",
+		protocolsWithSettings,
+	).First(&inbound, id).Error; err != nil {
+		return nil, err
+	}
+	return &inbound, nil
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at
 // once, so a client spanning many of them can't start an unbounded RPC burst.
 const inboundFanoutConcurrency = 4
 
+// localFanoutConcurrency caps concurrent local-only HTTP/2 gRPC pushes across inbounds.
+const localFanoutConcurrency = 16
+
 // inboundApply is one inbound's share of a client op, ready to run.
 type inboundApply struct {
-	id  int
-	run func() (bool, error)
+	id     int
+	nodeID *int
+	batch  bool
+	run    func() (bool, error)
 }
 
 // fanoutInboundApplies runs the applies with the node pushes overlapping, so a
@@ -335,8 +896,9 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	var needRestart atomic.Bool
 	errs := make([]error, len(applies))
 	sem := make(chan struct{}, inboundFanoutConcurrency)
+	indices := nodeFairOrder(len(applies), func(i int) *int { return applies[i].nodeID })
 	var wg sync.WaitGroup
-	for i := range applies {
+	for _, i := range indices {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -358,7 +920,11 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 				needRestart.Store(true)
 			}
 			if err != nil {
-				errs[i] = fmt.Errorf("inbound %d: %w", applies[i].id, err)
+				if applies[i].batch {
+					errs[i] = err
+				} else {
+					errs[i] = fmt.Errorf("inbound %d: %w", applies[i].id, err)
+				}
 			}
 		}()
 	}
@@ -367,22 +933,60 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	return needRestart.Load(), errors.Join(errs...)
 }
 
-// fanoutInboundClientAdds applies one payload per inbound.
-func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
+func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound, bindings *clientAttachBindings) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
 	for _, add := range adds {
-		applies = append(applies, inboundApply{id: add.Id, run: func() (bool, error) {
-			return s.AddInboundClient(inboundSvc, add)
+		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
+			return s.addInboundClient(inboundSvc, add, true, nil, bindings)
 		}})
 	}
 	return fanoutInboundApplies(applies)
+}
+
+// Give each node a turn before admitting a second inbound from any node.
+func nodeFairOrder(count int, nodeAt func(int) *int) []int {
+	indices := make([]int, count)
+	order := make([]int, count)
+	seen := make(map[int]int)
+	for i := range indices {
+		indices[i] = i
+		nodeID := 0
+		if id := nodeAt(i); id != nil {
+			nodeID = *id
+		}
+		order[i] = seen[nodeID]
+		seen[nodeID]++
+	}
+	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
+	return indices
+}
+
+func fanoutClientInboundResults[T any](inboundIDs []int, limit int, run func(int) T) ([]T, []error) {
+	if limit < 2 || len(inboundIDs) <= limit {
+		return fanoutInboundResults(inboundIDs, limit, run)
+	}
+	db := database.GetDB()
+	nodes := make(map[int]*int, len(inboundIDs))
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		var rows []model.Inbound
+		if err := db.Select("id", "node_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			logger.Warning("Cannot order bulk client applies across nodes:", err)
+			return fanoutInboundResults(inboundIDs, limit, run)
+		}
+		for _, row := range rows {
+			nodes[row.Id] = row.NodeID
+		}
+	}
+	return fanoutInboundResults(inboundIDs, limit, run, nodeFairOrder(len(inboundIDs), func(i int) *int {
+		return nodes[inboundIDs[i]]
+	})...)
 }
 
 // fanoutInboundResults runs one job per inbound with the node pushes
 // overlapping, so a bulk op costs one RPC round-trip instead of one per node.
 // limit is the caller's own cap: an op that allocates tunnel addresses passes 1,
 // because allocation reads a cross-inbound used-set before it writes.
-func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T) ([]T, []error) {
+func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T, order ...int) ([]T, []error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -390,7 +994,11 @@ func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T)
 	errs := make([]error, len(inboundIds))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
-	for i := range inboundIds {
+	for pos := range inboundIds {
+		i := pos
+		if len(order) != 0 {
+			i = order[pos]
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -466,11 +1074,28 @@ func (s *ClientService) fillProtocolDefaults(c *model.Client, ib *model.Inbound)
 	return s.fillProtocolDefaultsAgainstExisting(c, ib, nil)
 }
 
+func (s *ClientService) fillProtocolDefaultsWithIdx(c *model.Client, ib *model.Inbound, idx *fastSettingsIndex) error {
+	if idx != nil && ib.Protocol == model.Shadowsocks {
+		if c.Password == "" || !validShadowsocksClientKey(idx.topMethod, c.Password) {
+			c.Password = randomShadowsocksClientKey(idx.topMethod)
+		}
+		return nil
+	}
+	return s.fillProtocolDefaults(c, ib)
+}
+
 func (s *ClientService) fillProtocolDefaultsAgainstExisting(c *model.Client, ib *model.Inbound, existing []model.Client, identityEmail ...string) error {
 	if err := validateClientKeepAliveAgainstExisting(ib.Protocol, *c, existing, identityEmail...); err != nil {
 		return err
 	}
 	switch ib.Protocol {
+	case model.WireGuard:
+		c.WireguardDevices = model.CloneWireguardDevices(c.WireguardDevices)
+		for i := range c.WireguardDevices {
+			if err := defaultWireguardDeviceIdentity(&c.WireguardDevices[i]); err != nil {
+				return err
+			}
+		}
 	case model.VMESS, model.VLESS:
 		if c.ID == "" {
 			c.ID = uuid.NewString()
@@ -516,9 +1141,13 @@ const defaultMtprotoDomain = "www.cloudflare.com"
 func mtprotoDomainFromSettings(settings string) string {
 	domain := ""
 	if settings != "" {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(settings), &m); err == nil {
-			domain, _ = m["fakeTlsDomain"].(string)
+		if d, _, ok := scanTopLevelStringFields(settings, "fakeTlsDomain", ""); ok {
+			domain = d
+		} else {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(settings), &m); err == nil {
+				domain, _ = m["fakeTlsDomain"].(string)
+			}
 		}
 	}
 	domain = strings.TrimSpace(domain)
@@ -529,21 +1158,17 @@ func mtprotoDomainFromSettings(settings string) string {
 }
 
 func clientWithInboundFlow(c model.Client, ib *model.Inbound) model.Client {
-	if ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings) {
+	if c.Flow != "" && (ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings)) {
 		c.Flow = ""
 	}
 	return c
 }
 
 func shadowsocksMethodFromSettings(settings string) string {
-	if settings == "" {
-		return ""
+	if method, _, ok := scanTopLevelStringFields(settings, "method", ""); ok {
+		return method
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(settings), &m); err != nil {
-		return ""
-	}
-	method, _ := m["method"].(string)
+	method, _ := settingsField(settings, "method").(string)
 	return method
 }
 
@@ -613,13 +1238,14 @@ func normalizeShadowsocksClientKeys(settings string) (string, bool) {
 	if shadowsocksKeyBytes(method) == 0 {
 		return settings, false
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(settings), &m); err != nil {
-		return settings, false
-	}
-	clients, ok := m["clients"].([]any)
-	if !ok {
-		return settings, false
+	return rewriteSettingsClients(settings, func(clients []any) bool {
+		return regenerateMismatchedShadowsocksKeys(method, clients)
+	})
+}
+
+func regenerateMismatchedShadowsocksKeys(method string, clients []any) bool {
+	if shadowsocksKeyBytes(method) == 0 {
+		return false
 	}
 	changed := false
 	for i := range clients {
@@ -631,18 +1257,9 @@ func normalizeShadowsocksClientKeys(settings string) (string, bool) {
 			continue
 		}
 		c["password"] = randomShadowsocksClientKey(method)
-		clients[i] = c
 		changed = true
 	}
-	if !changed {
-		return settings, false
-	}
-	m["clients"] = clients
-	bs, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return settings, false
-	}
-	return string(bs), true
+	return changed
 }
 
 func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
@@ -672,10 +1289,17 @@ func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
 }
 
 func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, inboundFilter ...int) (bool, error) {
+	return s.update(inboundSvc, id, updated, limitHwid, false, inboundFilter)
+}
+
+// keepInboundFlows: the caller sent no flow, so every inbound keeps its own and an
+// unlinked record keeps its stored one.
+func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, limitHwid int, keepInboundFlows bool, inboundFilter []int) (bool, error) {
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
 	}
+	defer watchClientChanges(clientChangeSourcePanel, existing.Email).record()
 	inboundIds, err := s.GetInboundIdsForRecord(id)
 	if err != nil {
 		return false, err
@@ -700,8 +1324,10 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	if strings.TrimSpace(updated.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if err := validateClientEmail(updated.Email); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientEmail(updated.Email); err != nil {
+			return false, err
+		}
 	}
 	if emailErr := tuic.ValidateRelayEmail(updated.Email); emailErr != nil {
 		var attached int64
@@ -714,8 +1340,10 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 			return false, emailErr
 		}
 	}
-	if err := validateClientSubID(updated.SubID); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientSubID(updated.SubID); err != nil {
+			return false, err
+		}
 	}
 	if err := validateClientRenewal(updated); err != nil {
 		return false, err
@@ -745,6 +1373,13 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	}
 	normalizeClientTrafficReset(&updated)
 	updated.ClientHostRuleIds = model.NormalizeClientHostRuleIds(updated.ClientHostRuleIds)
+	if groupName := strings.TrimSpace(updated.Group); groupName != "" {
+		group, err := database.EnsureClientGroup(database.GetDB(), groupName)
+		if err != nil {
+			return false, err
+		}
+		updated.Group = group.Name
+	}
 	if updated.SubID == "" {
 		updated.SubID = existing.SubID
 	}
@@ -773,6 +1408,12 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		updated.Secret = existing.Secret
 	}
 
+	// A client the quota loop switched off comes back on when this update
+	// restores a usable window, as BulkAdjust already does on a renewal (#5619).
+	if !updated.Enable && s.renewalReenables(existing.Email, updated.TotalGB, updated.ExpiryTime) {
+		updated.Enable = true
+	}
+
 	if updated.Email != existing.Email {
 		var collisionCount int64
 		if err := database.GetDB().Model(&model.ClientRecord{}).
@@ -797,16 +1438,50 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
+	var inboundFlows map[int]string
+	if keepInboundFlows {
+		updated.Flow = existing.Flow
+		if inboundFlows, err = inboundFlowOverrides(id); err != nil {
+			return false, err
+		}
+	}
+
 	tunnelCount, tcErr := tunnelInboundCount(inboundIds)
 	if tcErr != nil {
 		return false, tcErr
+	}
+
+	if tunnelCount == 0 && len(inboundIds) > 0 && existing.Email != "" && updated.Email == existing.Email {
+		if nr, handled, bErr := s.updateBatchedNonTunnel(inboundSvc, id, existing, updated, limitHwid, keepInboundFlows, inboundFlows, inboundIds, attachedIds); handled {
+			return nr, bErr
+		}
+	}
+
+	// Snapshot traffic-disabled state before fanning out so inbound #1 flipping
+	// client_traffics.enable cannot mask runtime re-add on sibling inbounds.
+	forceRuntimeSync := false
+	if updated.Enable && existing.Email != "" {
+		if disabled, tErr := isClientTrafficDisabled(database.GetDB(), existing.Email); tErr == nil && disabled {
+			forceRuntimeSync = true
+		}
 	}
 
 	// Built before any inbound is written, as in Create: fillProtocolDefaults
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		requestedFlow := updated.Flow
+		if keepInboundFlows {
+			requestedFlow = inboundFlows[ibId]
+		}
+
+		var inbound *model.Inbound
+		var getErr error
+		if requestedFlow == "" {
+			inbound, getErr = getInboundForClientPreparation(ibId, updated.Secret == "")
+		} else {
+			inbound, getErr = inboundSvc.GetInbound(ibId)
+		}
 		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				if err := database.GetDB().
@@ -821,10 +1496,15 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 		if existing.Email == "" {
 			continue
 		}
-		if err := s.fillProtocolDefaultsAgainstExisting(&updated, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
+		clientForInbound := updated
+		if err := s.fillProtocolDefaultsAgainstExisting(&clientForInbound, inbound, existingClientsByInbound[ibId], existing.Email); err != nil {
 			return false, err
 		}
-		clientForInbound := updated
+		propagateMintedCredentials(&updated, clientForInbound)
+		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
+			clientForInbound.WireguardDevices = nil
+		}
+		clientForInbound.Flow = requestedFlow
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
 		} else if tunnelCount > 1 && (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) {
@@ -846,7 +1526,7 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 			// instead.
 			clientForInbound.AllowedIPs = nil
 		}
-		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}); err != nil {
+		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, existing.Email); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
@@ -854,8 +1534,8 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 			return false, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			return s.UpdateInboundClient(inboundSvc, data, existing.Email)
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
+			return s.updateInboundClient(inboundSvc, data, existing.Email, forceRuntimeSync)
 		}})
 	}
 	// Each apply marks only its OWN node dirty, so between the first and last
@@ -871,49 +1551,76 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	// UpdateInboundClient renames the record atomically with each inbound's
 	// settings JSON; this direct write only covers records with no inbound left.
 	if updated.Email != existing.Email {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("id = ? AND email = ?", id, existing.Email).
-			Update("email", updated.Email).Error; err != nil {
+		// Zero rows when the inbound fan-out above already renamed the record and its history.
+		if err := runSerializedTx(func(tx *gorm.DB) error {
+			renamed := tx.Model(&model.ClientRecord{}).
+				Where("id = ? AND email = ?", id, existing.Email).
+				Update("email", updated.Email)
+			if renamed.Error != nil || renamed.RowsAffected == 0 {
+				return renamed.Error
+			}
+			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel, true)
+		}); err != nil {
 			return needRestart, err
 		}
 	}
 
 	if len(inboundIds) == 0 {
 		merged := *existing
+		merged.Email = updated.Email
 		applyClientRecordMerge(&merged, updated.ToRecord())
 		keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
 		if keepAliveErr != nil {
 			return needRestart, keepAliveErr
 		}
+		updateFields := map[string]any{
+			"sub_id":               merged.SubID,
+			"uuid":                 merged.UUID,
+			"password":             merged.Password,
+			"auth":                 merged.Auth,
+			"secret":               merged.Secret,
+			"flow":                 merged.Flow,
+			"security":             merged.Security,
+			"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
+			"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
+			"wg_device_limit":      merged.WgDeviceLimit,
+			"wg_private_key":       merged.PrivateKey,
+			"wg_public_key":        merged.PublicKey,
+			"wg_allowed_ips":       merged.AllowedIPs,
+			"wg_pre_shared_key":    merged.PreSharedKey,
+			"wg_keep_alive":        keepAliveLegacy,
+			"wg_keep_alive_range":  keepAliveRange,
+			"limit_ip":             merged.LimitIP,
+			"total_gb":             merged.TotalGB,
+			"expiry_time":          merged.ExpiryTime,
+			"tg_id":                merged.TgID,
+			"comment":              merged.Comment,
+			"reset":                merged.Reset,
+			"reset_day":            merged.ResetDay,
+			"reset_weekday":        merged.ResetWeekday,
+			"reset_max":            merged.ResetMax,
+			"traffic_reset":        merged.TrafficReset,
+			"traffic_reset_day":    merged.TrafficResetDay,
+		}
+		provenanceNext := *existing
+		transitionExistingClientProvenance(&provenanceNext, *existing, s.effectiveWriteOrigin(), s.MasterGuid, false, true, false)
+		if provenanceNext.ReplicaOwnerGuid != existing.ReplicaOwnerGuid || provenanceNext.ReplicaProvenance != existing.ReplicaProvenance {
+			updateFields["replica_owner_guid"] = provenanceNext.ReplicaOwnerGuid
+			updateFields["replica_provenance"] = provenanceNext.ReplicaProvenance
+		}
 		if err := database.GetDB().Model(&model.ClientRecord{}).
 			Where("id = ?", id).
-			Updates(map[string]any{
-				"sub_id":               merged.SubID,
-				"uuid":                 merged.UUID,
-				"password":             merged.Password,
-				"auth":                 merged.Auth,
-				"secret":               merged.Secret,
-				"flow":                 merged.Flow,
-				"security":             merged.Security,
-				"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
-				"wg_private_key":       merged.PrivateKey,
-				"wg_public_key":        merged.PublicKey,
-				"wg_allowed_ips":       merged.AllowedIPs,
-				"wg_pre_shared_key":    merged.PreSharedKey,
-				"wg_keep_alive":        keepAliveLegacy,
-				"wg_keep_alive_range":  keepAliveRange,
-				"limit_ip":             merged.LimitIP,
-				"total_gb":             merged.TotalGB,
-				"expiry_time":          merged.ExpiryTime,
-				"tg_id":                merged.TgID,
-				"comment":              merged.Comment,
-				"reset":                merged.Reset,
-				"reset_day":            merged.ResetDay,
-				"reset_weekday":        merged.ResetWeekday,
-				"reset_max":            merged.ResetMax,
-				"traffic_reset":        merged.TrafficReset,
-				"traffic_reset_day":    merged.TrafficResetDay,
-			}).Error; err != nil {
+			Updates(updateFields).Error; err != nil {
+			return needRestart, err
+		}
+		if oldSub := strings.TrimSpace(existing.SubID); oldSub != "" && oldSub != strings.TrimSpace(merged.SubID) {
+			if err := runSerializedTx(func(tx *gorm.DB) error { return deleteUnownedOrphanHWIDs(tx, []string{oldSub}) }); err != nil {
+				return needRestart, err
+			}
+		}
+		// No inbound left, so UpdateInboundClient never syncs the enforcement row the
+		// renewal and auto-disable loops read (#7160).
+		if err := inboundSvc.UpdateClientStat(database.GetDB(), merged.Email, merged.ToClient()); err != nil {
 			return needRestart, err
 		}
 	}
@@ -988,11 +1695,364 @@ func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model
 	return needRestart, nil
 }
 
+type updateWritePlan struct {
+	inbound      *model.Inbound
+	prevSettings string
+	newSettings  string
+	oldClient    model.Client
+	newClient    model.Client
+	ssMethod     string
+	changed      bool
+}
+
+func mapNumToInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (s *ClientService) updateBatchedNonTunnel(
+	inboundSvc *InboundService,
+	id int,
+	existing *model.ClientRecord,
+	updated model.Client,
+	limitHwid int,
+	keepInboundFlows bool,
+	inboundFlows map[int]string,
+	inboundIds []int,
+	attachedIds []int,
+) (bool, bool, error) {
+	if !allLocalNonTunnelInbounds(inboundIds) {
+		return false, false, nil
+	}
+	defer InvalidateSubData()
+	unlock := lockInboundsSorted(inboundIds)
+	defer unlock()
+
+	var plans []updateWritePlan
+	wasTrafficDisabled := false
+	nowMs := time.Now().UnixMilli()
+
+	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx, inboundIds)
+		if err != nil {
+			return err
+		}
+		for _, ibId := range inboundIds {
+			ib := inboundsByID[ibId]
+			idx := idxByID[ibId]
+			if ib == nil || ib.NodeID != nil || ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG || idx == nil || !idx.canSplice() {
+				return errFallbackSlowPath
+			}
+			if _, found := idx.findFoldIndex(existing.Email); !found {
+				return errFallbackSlowPath
+			}
+		}
+
+		settingsUpdates := make([]inboundSettingsUpdate, 0, len(inboundIds))
+		deltas := make([]inboundClientDelta, 0, len(inboundIds))
+		plans = make([]updateWritePlan, 0, len(inboundIds))
+
+		for _, ibId := range inboundIds {
+			ib := inboundsByID[ibId]
+			idx := idxByID[ibId]
+			pos, _ := idx.findFoldIndex(existing.Email)
+			sp := idx.spans[pos]
+			rawSlice := idx.raw[sp.start:sp.end]
+
+			var oldClient model.Client
+			if err := json.Unmarshal([]byte(rawSlice), &oldClient); err != nil {
+				return errFallbackSlowPath
+			}
+			var oldClientMap map[string]any
+			if err := json.Unmarshal([]byte(rawSlice), &oldClientMap); err != nil {
+				return errFallbackSlowPath
+			}
+
+			clientForInbound := updated
+			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
+				return err
+			}
+			propagateMintedCredentials(&updated, clientForInbound)
+			if keepInboundFlows {
+				clientForInbound.Flow = inboundFlows[ibId]
+			}
+			clientForInbound = clientWithInboundFlowIdx(clientForInbound, ib, idx)
+			if err := validateTuicClientEmails(ib.Protocol, []model.Client{clientForInbound}); err != nil {
+				return err
+			}
+			if err := validateClientRequiredCredentials(ib.Protocol, clientForInbound); err != nil {
+				return err
+			}
+
+			preservedCreated, hasPreservedCreated := oldClientMap["created_at"]
+			if hasPreservedCreated {
+				if cInt, okNum := mapNumToInt64(preservedCreated); okNum {
+					clientForInbound.CreatedAt = cInt
+				}
+			} else {
+				clientForInbound.CreatedAt = nowMs
+			}
+			if strings.TrimSpace(clientForInbound.SubID) == "" {
+				if prevSub, _ := oldClientMap["subId"].(string); strings.TrimSpace(prevSub) != "" {
+					clientForInbound.SubID = prevSub
+				} else {
+					clientForInbound.SubID = random.NumLower(16)
+				}
+			}
+
+			ssMethod := ""
+			if ib.Protocol == model.Shadowsocks {
+				ssMethod = idx.topMethod
+			}
+			encoded, newSpan, mErr := marshalClientWire(clientForInbound, ssMethod, nowMs)
+			if mErr != nil {
+				return mErr
+			}
+			var newMap map[string]any
+			if err := json.Unmarshal(encoded, &newMap); err != nil {
+				return err
+			}
+			if hasPreservedCreated {
+				newMap["created_at"] = preservedCreated
+			}
+			if sameClientConfigExceptUpdatedAt(oldClientMap, newMap) {
+				ibCopy := *ib
+				plans = append(plans, updateWritePlan{
+					inbound:      &ibCopy,
+					prevSettings: ib.Settings,
+					newSettings:  ib.Settings,
+					oldClient:    oldClient,
+					newClient:    clientForInbound,
+					ssMethod:     ssMethod,
+					changed:      false,
+				})
+				continue
+			}
+
+			clientForInbound.UpdatedAt = nowMs
+			if hasPreservedCreated {
+				if _, okNum := mapNumToInt64(preservedCreated); !okNum {
+					newMap["updated_at"] = nowMs
+					encoded, mErr = json.Marshal(newMap)
+					if mErr != nil {
+						return mErr
+					}
+				}
+			}
+			newSettings, newIdx, okSplice := idx.spliceReplaceOne(pos, encoded, newSpan, ib.Protocol == model.VLESS)
+			if !okSplice {
+				return errFallbackSlowPath
+			}
+			ibCopy := *ib
+			ibCopy.Settings = newSettings
+			plans = append(plans, updateWritePlan{
+				inbound:      &ibCopy,
+				prevSettings: ib.Settings,
+				newSettings:  newSettings,
+				oldClient:    oldClient,
+				newClient:    clientForInbound,
+				ssMethod:     ssMethod,
+				changed:      true,
+			})
+			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+				inboundId:   ib.Id,
+				newSettings: newSettings,
+				newIdx:      newIdx,
+			})
+			deltas = append(deltas, inboundClientDelta{
+				inboundId: ib.Id,
+				protocol:  ib.Protocol,
+				nodeID:    ib.NodeID,
+				hasMeta:   true,
+				changed:   []model.Client{clientForInbound},
+			})
+		}
+
+		disabled, dErr := isClientTrafficDisabled(tx, existing.Email)
+		if dErr != nil {
+			return dErr
+		}
+		wasTrafficDisabled = disabled
+
+		if err := inboundSvc.UpdateClientStat(tx, existing.Email, &updated); err != nil {
+			return err
+		}
+		if err := commitInboundsSettingsBatch(tx, settingsUpdates); err != nil {
+			return err
+		}
+		if err := s.ApplyMultiInboundClientDelta(tx, deltas); err != nil {
+			return err
+		}
+
+		if len(attachedIds) > 0 {
+			var nodeIDs []int
+			for _, batch := range chunkInts(attachedIds, sqlInChunk) {
+				var ids []int
+				if err := tx.Model(&model.Inbound{}).
+					Where("id IN ? AND node_id IS NOT NULL", batch).
+					Distinct().Pluck("node_id", &ids).Error; err != nil {
+					return err
+				}
+				nodeIDs = append(nodeIDs, ids...)
+			}
+			if len(nodeIDs) > 0 {
+				nodeSvc := &NodeService{}
+				for _, nid := range uniqueInts(nodeIDs) {
+					if err := nodeSvc.MarkNodeDirtyTx(tx, nid); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		reverseStr := ""
+		if updated.Reverse != nil && strings.TrimSpace(updated.Reverse.Tag) != "" {
+			if b, mErr := json.Marshal(updated.Reverse); mErr == nil {
+				reverseStr = string(b)
+			}
+		}
+		recCols := map[string]any{
+			"reverse":    reverseStr,
+			"group_name": strings.TrimSpace(updated.Group),
+			"ad_tag":     updated.AdTag,
+			"enable":     updated.Enable,
+			"updated_at": nowMs,
+		}
+		if updated.ForwardedPorts != nil {
+			recCols["wg_forwarded_ports"] = updated.ForwardedPortsSpec()
+		}
+		if updated.ClientHostRuleIds != nil {
+			recCols["client_host_rule_ids"] = model.EncodeClientHostRuleIds(updated.ClientHostRuleIds)
+		}
+		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", id).Updates(recCols).Error; err != nil {
+			return err
+		}
+		if limitHwid > 0 || existing.LimitHwid != limitHwid {
+			if err := s.setClientLimitHwidByEmailTx(tx, updated.Email, limitHwid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if errors.Is(txErr, errFallbackSlowPath) {
+		return false, false, nil
+	}
+	if txErr != nil {
+		return false, true, txErr
+	}
+	activePlans := make([]updateWritePlan, 0, len(plans))
+	for i := range plans {
+		wp := plans[i]
+		if !wp.changed && (!wasTrafficDisabled || !wp.newClient.Enable) {
+			continue
+		}
+		if wp.inbound.Protocol != model.MTProto &&
+			wp.inbound.Protocol != model.TUIC &&
+			wp.oldClient.Enable && wp.newClient.Enable &&
+			wp.oldClient.Reverse == nil && wp.newClient.Reverse == nil &&
+			!wasTrafficDisabled &&
+			!clientRuntimeConfigChanged(&wp.oldClient, &wp.newClient) {
+			continue
+		}
+		activePlans = append(activePlans, wp)
+	}
+	if len(activePlans) == 0 {
+		return false, true, nil
+	}
+
+	planIDs := make([]int, len(activePlans))
+	for i := range activePlans {
+		planIDs[i] = activePlans[i].inbound.Id
+	}
+	needRestart := false
+	var errs []error
+	outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+		wp := activePlans[i]
+		revoking := clientEditRevokesAccess(&wp.oldClient, &wp.newClient)
+		rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
+		if perr != nil {
+			if revoking {
+				noteLocalXrayRevocation(wp.inbound)
+			}
+			return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, perr)}
+		}
+		var out inboundApplyOutcome
+		if !push {
+			if revoking {
+				noteLocalXrayRevocation(wp.inbound)
+			}
+			out.needRestart = true
+		} else if wp.inbound.Protocol == model.MTProto {
+			inboundSvc.applyLocalMtproto(wp.inbound.Id)
+		} else if wp.inbound.Protocol == model.TUIC {
+			inboundSvc.applyLocalTuic(wp.inbound.Id)
+		} else {
+			if wp.oldClient.Enable {
+				err1 := rt.RemoveUser(context.Background(), wp.inbound, existing.Email)
+				if err1 == nil {
+					if !wp.newClient.Enable && endDroppedClientSessions(wp.inbound) {
+						out.needRestart = true
+					}
+				} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", existing.Email)) {
+					if revoking {
+						noteLocalXrayRevocation(wp.inbound)
+					}
+					out.needRestart = true
+				}
+			}
+			if wp.newClient.Enable {
+				if err1 := rt.AddUser(context.Background(), wp.inbound, coreUserFromClient(&wp.newClient, wp.ssMethod)); err1 != nil {
+					out.needRestart = true
+				}
+			}
+		}
+		return out
+	})
+	for i, out := range outcomes {
+		if panics[i] != nil {
+			needRestart = true
+			errs = append(errs, panics[i])
+			continue
+		}
+		if out.needRestart {
+			needRestart = true
+		}
+		if out.err != nil {
+			errs = append(errs, out.err)
+		}
+	}
+	return needRestart, true, errors.Join(errs...)
+}
+
+var errClientDeleteIncarnationChanged = errors.New("client changed while deletion was in progress")
+
 func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic bool) (bool, error) {
+	return s.deleteClient(context.Background(), inboundSvc, id, keepTraffic, "", "")
+}
+
+func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundService, id int, keepTraffic bool, email, identity string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
 	}
+	if identity != "" && (existing.Email != email || existing.ClientDeleteVersion() != identity) {
+		return false, errClientDeleteIncarnationChanged
+	}
+	target := clientDeleteTarget{id: id, identity: identity}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)
@@ -1003,31 +2063,39 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 
 	applies := make([]inboundApply, 0, len(inboundIds))
 	var delErrs []error
-	for _, ibId := range inboundIds {
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
-			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+	if existing.Email != "" && len(inboundIds) > 0 {
+		nodeByID := make(map[int]*int, len(inboundIds))
+		existsByID := make(map[int]struct{}, len(inboundIds))
+		for _, batch := range chunkInts(uniqueInts(inboundIds), sqlInChunk) {
+			var rows []struct {
+				Id     int
+				NodeID *int
+			}
+			if qErr := database.GetDB().Model(&model.Inbound{}).Select("id, node_id").Where("id IN ?", batch).Find(&rows).Error; qErr != nil {
+				withdrawClientTombstones(existing.Email)
+				return false, qErr
+			}
+			for _, r := range rows {
+				existsByID[r.Id] = struct{}{}
+				nodeByID[r.Id] = r.NodeID
+			}
+		}
+		for _, ibId := range inboundIds {
+			if _, ok := existsByID[ibId]; !ok {
 				continue
 			}
-			delErrs = append(delErrs, fmt.Errorf("inbound %d: %w", ibId, getErr))
-			continue
+			// Delete by email, the stable identity: it removes every matching entry even when
+			// the stored credential drifted from the inbound JSON or the email is duplicated.
+			applies = append(applies, inboundApply{id: ibId, nodeID: nodeByID[ibId], run: func() (bool, error) {
+				nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target)
+				// The client is already absent from this inbound (data drift or a
+				// retried delete). Skip it — deletion stays idempotent.
+				if errors.Is(delErr, ErrClientNotInInbound) {
+					return nr, nil
+				}
+				return nr, delErr
+			}})
 		}
-
-		// Always delete by email — the client's stable identity. This removes
-		// every matching entry from the inbound's settings even when the stored
-		// credential (UUID/password/auth) drifted from the inbound JSON, or a
-		// duplicate entry with the same email exists.
-		if existing.Email == "" {
-			continue
-		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, keepTraffic, true)
-			// The client is already absent from this inbound (data drift or a
-			// retried delete). Skip it — deletion stays idempotent.
-			if errors.Is(delErr, ErrClientNotInInbound) {
-				return nr, nil
-			}
-			return nr, delErr
-		}})
 	}
 	needRestart, applyErr := fanoutInboundApplies(applies)
 	if applyErr != nil {
@@ -1040,8 +2108,58 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		withdrawClientTombstones(existing.Email)
 		return needRestart, errors.Join(delErrs...)
 	}
+	if identity != "" {
+		if needRestart {
+			// The caller can schedule the restart while the bound row still carries the UUID.
+			withdrawClientTombstones(existing.Email)
+			return true, runtime.DeleteInventoryUnavailable
+		}
+		if err := s.removeBoundVLESSRemnants(ctx, existing, target); err != nil {
+			withdrawClientTombstones(existing.Email)
+			return false, err
+		}
+	}
 
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	var promotedReplicaNodes []int
+	if err := runSerializedTxThen(func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A later create can commit while this delete's node turn is waiting.
+		var current struct {
+			ID    int
+			SubID string
+		}
+		if err := tx.Model(&model.ClientRecord{}).Select("id", "sub_id").Where("email = ?", existing.Email).Scan(&current).Error; err != nil {
+			return err
+		}
+		if current.ID == 0 {
+			return nil
+		}
+		if current.ID != id {
+			return errClientDeleteIncarnationChanged
+		}
+		if identity != "" {
+			if err := target.check(tx, existing.Email); err != nil {
+				return err
+			}
+		}
+		var attached []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.id = ? OR clients.email = ?", id, existing.Email).
+			Limit(1).Pluck("client_inbounds.client_id", &attached).Error; err != nil {
+			return err
+		}
+		if len(attached) != 0 {
+			return nil
+		}
+		var promoteErr error
+		promotedReplicaNodes, promoteErr = promoteClientReplicaRetirementsTx(tx, []int{id})
+		if promoteErr != nil {
+			return promoteErr
+		}
 		if existing.Email != "" {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{existing.Email}); err != nil {
 				return err
@@ -1053,25 +2171,23 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		if err := tx.Where("client_id = ?", id).Delete(&model.ClientExternalLink{}).Error; err != nil {
 			return err
 		}
-		if err := clearClientHwidsBySubIDTx(tx, existing.SubID); err != nil {
-			return err
+		res := tx.Delete(&model.ClientRecord{}, id)
+		if res.Error != nil {
+			return res.Error
 		}
-		if !keepTraffic && existing.Email != "" {
-			if err := tx.Where("email = ?", existing.Email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-				return err
-			}
-			if err := clearGlobalTraffic(tx, existing.Email); err != nil {
-				return err
-			}
-			if err := tx.Where("client_email = ?", existing.Email).Delete(&model.InboundClientIps{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("email = ?", existing.Email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
+		if res.RowsAffected != 1 {
+			return errors.New("client record missing during final deletion")
+		}
+		if trimmedSubID := strings.TrimSpace(current.SubID); trimmedSubID != "" {
+			if err := deleteUnownedOrphanHWIDs(tx, []string{trimmedSubID}); err != nil {
 				return err
 			}
 		}
-		return tx.Delete(&model.ClientRecord{}, id).Error
-	}); err != nil {
+		if !keepTraffic && existing.Email != "" {
+			return deleteFinalOrphanTraffic(tx, []string{existing.Email})
+		}
+		return nil
+	}, func() { NotifyReplicaRetirementsPending(promotedReplicaNodes...) }); err != nil {
 		withdrawClientTombstones(existing.Email)
 		return needRestart, err
 	}
@@ -1082,17 +2198,12 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 // existing WireGuard or AmneziaWG inbound. Inbounds that fail to load are
 // skipped rather than treated as an error -- Attach's own loop already
 // surfaces a real error for any inbound it can't load when it gets there.
-func (s *ClientService) hasTunnelAttachment(inboundSvc *InboundService, inboundIds []int) bool {
-	for _, ibId := range inboundIds {
-		inbound, err := inboundSvc.GetInbound(ibId)
-		if err != nil {
-			continue
-		}
-		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
-			return true
-		}
+func (s *ClientService) hasTunnelAttachment(_ *InboundService, inboundIds []int) bool {
+	if len(inboundIds) == 0 {
+		return false
 	}
-	return false
+	cnt, err := tunnelInboundCount(inboundIds)
+	return err == nil && cnt > 0
 }
 
 // tunnelInboundCount reports how many of inboundIds are WireGuard/AmneziaWG,
@@ -1151,15 +2262,56 @@ func addressesFitAmneziaWGInbound(addrs []string, ib *model.Inbound) bool {
 	return true
 }
 
+func propagateMintedCredentials(dst *model.Client, src model.Client) {
+	if dst.ID == "" {
+		dst.ID = src.ID
+	}
+	if dst.Password == "" {
+		dst.Password = src.Password
+	}
+	if dst.Auth == "" {
+		dst.Auth = src.Auth
+	}
+	if dst.Secret == "" {
+		dst.Secret = src.Secret
+	}
+	propagateMintedDeviceCredentials(dst.WireguardDevices, src.WireguardDevices)
+}
+
+func propagateMintedDeviceCredentials(dst, src []model.WireguardDevice) {
+	if len(dst) != len(src) {
+		return
+	}
+	for i := range dst {
+		if dst[i].Id == "" {
+			dst[i].Id = src[i].Id
+		}
+		if dst[i].PrivateKey == "" {
+			dst[i].PrivateKey = src[i].PrivateKey
+		}
+		if dst[i].PublicKey == "" {
+			dst[i].PublicKey = src[i].PublicKey
+		}
+		if dst[i].PreSharedKey == "" {
+			dst[i].PreSharedKey = src[i].PreSharedKey
+		}
+	}
+}
+
 // Attach applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []int) (bool, error) {
-	inboundIds = uniqueInts(inboundIds)
+	generation := database.ConnectionGeneration()
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
 	}
-	currentIds, err := s.GetInboundIdsForRecord(id)
+	return s.attachRecord(inboundSvc, existing, inboundIds, generation)
+}
+
+func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model.ClientRecord, inboundIds []int, generation uint64) (bool, error) {
+	inboundIds = uniqueInts(inboundIds)
+	currentIds, err := s.GetInboundIdsForRecord(existing.Id)
 	if err != nil {
 		return false, err
 	}
@@ -1167,32 +2319,42 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 	for _, x := range currentIds {
 		have[x] = struct{}{}
 	}
+	targetIDs := make([]int, 0, len(inboundIds))
+	for _, ibId := range inboundIds {
+		if _, attached := have[ibId]; !attached {
+			targetIDs = append(targetIDs, ibId)
+		}
+	}
+	if len(targetIDs) == 0 {
+		return false, nil
+	}
 
 	clientWire := existing.ToClient()
-	flow, ffErr := s.EffectiveFlow(nil, id)
+	flow, ffErr := s.EffectiveFlow(nil, existing.Id)
 	if ffErr != nil {
 		return false, ffErr
 	}
 	clientWire.Flow = flow
 	clientWire.UpdatedAt = time.Now().UnixMilli()
+	clientWire.ForwardedPorts = nil
+	bindings := newClientAttachBindings(generation, []*model.ClientRecord{existing})
+	bindings.prepare(clientWire)
 
-	// If this identity has no CURRENT WireGuard/AmneziaWG attachment,
-	// clientWire.AllowedIPs (from the ClientRecord) is a leftover from
-	// whenever it last had one -- nothing reserves it anymore. Clear it so
-	// attaching to a tunnel inbound now allocates a fresh address instead
-	// of resurrecting the old one, which may no longer even be the lowest
-	// free slot. Left untouched when the identity already has an active
-	// tunnel elsewhere, so extending it to a second protocol still keeps
-	// the same address on both.
-	if !s.hasTunnelAttachment(inboundSvc, currentIds) {
-		clientWire.AllowedIPs = nil
+	if nr, handled, bErr := s.attachBatchedNonTunnel(inboundSvc, *clientWire, targetIDs, bindings); handled {
+		return nr, bErr
 	}
 
-	adds := make([]*model.Inbound, 0, len(inboundIds))
-	for _, ibId := range inboundIds {
-		if _, attached := have[ibId]; attached {
-			continue
+	if !s.hasTunnelAttachment(inboundSvc, currentIds) {
+		clientWire.AllowedIPs = nil
+		clientWire.WireguardDevices = model.CloneWireguardDevices(clientWire.WireguardDevices)
+		for i := range clientWire.WireguardDevices {
+			clientWire.WireguardDevices[i].AllowedIPs = nil
 		}
+	}
+
+	trafficDisabled, _ := isClientTrafficDisabled(database.GetDB(), existing.Email)
+	adds := make([]*model.Inbound, 0, len(targetIDs))
+	for _, ibId := range targetIDs {
 		inbound, getErr := inboundSvc.GetInbound(ibId)
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
@@ -1201,19 +2363,271 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		// A forward is a listener on the target inbound's host, set per inbound: carried over, it
 		// would let a node-reported client choose ports on this host.
 		copyClient.ForwardedPorts = nil
+		prepareWireguardDeviceAddresses(&copyClient, inbound)
 		if !addressesFitAmneziaWGInbound(copyClient.AllowedIPs, inbound) {
 			copyClient.AllowedIPs = nil
 		}
-		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
+		if err := s.fillAttachProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(copyClient, inbound)}})
+		propagateMintedCredentials(clientWire, copyClient)
+		clientWire.PrivateKey, clientWire.PublicKey = copyClient.PrivateKey, copyClient.PublicKey
+		if trafficDisabled {
+			copyClient.Enable = false
+		}
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {copyClient}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	return s.fanoutInboundClientAdds(inboundSvc, adds)
+	return s.fanoutInboundClientAdds(inboundSvc, adds, bindings)
+}
+
+func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, client model.Client, targetIDs []int, bindings *clientAttachBindings) (bool, bool, error) {
+	if !allLocalNonTunnelInbounds(targetIDs) {
+		return false, false, nil
+	}
+	locks, unlock := lockInboundsSortedWithLocks(targetIDs)
+	defer unlock()
+
+	var plans []createWritePlan
+	var errs []error
+	var nextOrphanOffsets map[int]int
+	trafficEnabled := client.Enable
+	nowMs := client.UpdatedAt
+
+	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		if err := bindings.check(tx, []string{client.Email}); err != nil {
+			return err
+		}
+		inboundsByID, idxByID, err := loadInboundsForClientWrite(tx, targetIDs)
+		if err != nil {
+			return err
+		}
+		for _, ibId := range targetIDs {
+			ib := inboundsByID[ibId]
+			if ib == nil {
+				return fmt.Errorf("inbound %d: %w", ibId, gorm.ErrRecordNotFound)
+			}
+			if ib.NodeID != nil || ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
+				return errFallbackSlowPath
+			}
+		}
+
+		var prunedOrphans map[int]bool
+		idxByID, nextOrphanOffsets, prunedOrphans, err = compactAddOrphansBatched(tx, idxByID, locks, targetIDs)
+		if err != nil {
+			return err
+		}
+
+		hasTrafficRow := false
+		if client.Email != "" {
+			var enables []bool
+			if err := tx.Model(xray.ClientTraffic{}).Where("email = ?", client.Email).Limit(1).Pluck("enable", &enables).Error; err != nil {
+				return err
+			}
+			if len(enables) > 0 {
+				hasTrafficRow = true
+				trafficEnabled = enables[0]
+			}
+		}
+
+		settingsUpdates := make([]inboundSettingsUpdate, 0, len(targetIDs))
+		deltas := make([]inboundClientDelta, 0, len(targetIDs))
+		for _, ibId := range targetIDs {
+			ib := inboundsByID[ibId]
+			idx := idxByID[ibId]
+			clientForInbound := client
+			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, err)
+			}
+			propagateMintedCredentials(&client, clientForInbound)
+			if err := validateTuicClientEmails(ib.Protocol, []model.Client{clientForInbound}); err != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, err)
+			}
+			finalClient := clientWithInboundFlowIdx(clientForInbound, ib, idx)
+			if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, err))
+				continue
+			}
+
+			if idx != nil && idx.canSplice() {
+				if idx.hasFoldEmail(finalClient.Email) {
+					if prunedOrphans[ibId] {
+						settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+							inboundId:   ib.Id,
+							newSettings: idx.raw,
+							newIdx:      idx,
+						})
+					}
+					continue
+				}
+				ssMethod := ""
+				if ib.Protocol == model.Shadowsocks {
+					ssMethod = idx.topMethod
+				}
+				encoded, sp, mErr := marshalClientWire(finalClient, ssMethod, nowMs)
+				if mErr != nil {
+					errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, mErr))
+					continue
+				}
+				newSettings, newIdx := idx.spliceAppend([][]byte{encoded}, []clientSpan{sp})
+				prevSettings := ib.Settings
+				ibCopy := *ib
+				ibCopy.Settings = newSettings
+				plans = append(plans, createWritePlan{
+					inbound:      &ibCopy,
+					prevSettings: prevSettings,
+					newSettings:  newSettings,
+					client:       finalClient,
+					ssMethod:     ssMethod,
+				})
+				settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+					inboundId:   ib.Id,
+					newSettings: newSettings,
+					newIdx:      newIdx,
+				})
+				deltas = append(deltas, inboundClientDelta{
+					inboundId: ib.Id,
+					protocol:  ib.Protocol,
+					nodeID:    ib.NodeID,
+					hasMeta:   true,
+					changed:   []model.Client{finalClient},
+				})
+				continue
+			}
+
+			doc, dErr := parseRawSettingsDoc(ib.Settings)
+			if dErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, dErr))
+				continue
+			}
+			dupOnInbound := false
+			for i := range doc.rawClients {
+				if em := doc.clientHeaderAt(i).Email; em != "" && strings.EqualFold(em, finalClient.Email) {
+					dupOnInbound = true
+					break
+				}
+			}
+			if dupOnInbound {
+				continue
+			}
+			ssMethod := ""
+			if ib.Protocol == model.Shadowsocks {
+				ssMethod = doc.topString("method")
+			}
+			encoded, _, mErr := marshalClientWire(finalClient, ssMethod, nowMs)
+			if mErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, mErr))
+				continue
+			}
+			doc.hasClients = true
+			doc.rawClients = append(doc.rawClients, json.RawMessage(encoded))
+			newSettings, eErr := doc.encodeCompact()
+			if eErr != nil {
+				errs = append(errs, fmt.Errorf("inbound %d: %w", ibId, eErr))
+				continue
+			}
+			prevSettings := ib.Settings
+			ibCopy := *ib
+			ibCopy.Settings = newSettings
+			plans = append(plans, createWritePlan{
+				inbound:      &ibCopy,
+				prevSettings: prevSettings,
+				newSettings:  newSettings,
+				client:       finalClient,
+				ssMethod:     ssMethod,
+			})
+			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+				inboundId:   ib.Id,
+				newSettings: newSettings,
+			})
+			deltas = append(deltas, inboundClientDelta{
+				inboundId: ib.Id,
+				protocol:  ib.Protocol,
+				nodeID:    ib.NodeID,
+				hasMeta:   true,
+				changed:   []model.Client{finalClient},
+			})
+		}
+
+		if len(plans) > 0 {
+			if !hasTrafficRow && plans[0].client.Email != "" {
+				if err := inboundSvc.AddClientStat(tx, plans[0].inbound.Id, &plans[0].client); err != nil {
+					return err
+				}
+			}
+			if err := commitInboundsSettingsBatch(tx, settingsUpdates); err != nil {
+				return err
+			}
+			if err := s.ApplyMultiInboundClientDelta(tx, deltas); err != nil {
+				return err
+			}
+		} else if len(settingsUpdates) > 0 {
+			if err := commitInboundsSettingsBatch(tx, settingsUpdates); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if errors.Is(txErr, errFallbackSlowPath) {
+		return false, false, nil
+	}
+	if txErr != nil {
+		return false, true, txErr
+	}
+	defer InvalidateSubData()
+	for ibId, next := range nextOrphanOffsets {
+		if lk := locks[ibId]; lk != nil {
+			lk.orphanOffset = next
+		}
+	}
+	needRestart := false
+	if len(plans) > 0 {
+		planIDs := make([]int, len(plans))
+		for i := range plans {
+			planIDs[i] = plans[i].inbound.Id
+		}
+		outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+			wp := plans[i]
+			rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
+			if perr != nil {
+				return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, perr)}
+			}
+			var out inboundApplyOutcome
+			if !push {
+				out.needRestart = true
+			} else if wp.inbound.Protocol == model.MTProto {
+				inboundSvc.applyLocalMtproto(wp.inbound.Id)
+			} else if wp.inbound.Protocol == model.TUIC {
+				inboundSvc.applyLocalTuic(wp.inbound.Id)
+			} else if wp.client.Enable && trafficEnabled {
+				op := runtime.UserAddOp{
+					User:    coreUserFromClient(&wp.client, wp.ssMethod),
+					Replace: true,
+				}
+				if localBatchAddUsers(rt, wp.inbound, []runtime.UserAddOp{op}) {
+					out.needRestart = true
+				}
+			}
+			return out
+		})
+		for i, out := range outcomes {
+			if panics[i] != nil {
+				needRestart = true
+				errs = append(errs, panics[i])
+				continue
+			}
+			if out.needRestart {
+				needRestart = true
+			}
+			if out.err != nil {
+				errs = append(errs, out.err)
+			}
+		}
+	}
+	return needRestart, true, errors.Join(errs...)
 }
 
 func (s *ClientService) CreateOne(inboundSvc *InboundService, inboundId int, client model.Client) (bool, error) {
@@ -1238,11 +2652,12 @@ func (s *ClientService) AttachByEmail(inboundSvc *InboundService, email string, 
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
+	generation := database.ConnectionGeneration()
 	rec, err := s.GetRecordByEmail(nil, email)
 	if err != nil {
 		return false, err
 	}
-	return s.Attach(inboundSvc, rec.Id, inboundIds)
+	return s.attachRecord(inboundSvc, rec, inboundIds, generation)
 }
 
 func (s *ClientService) DetachByEmailMany(inboundSvc *InboundService, email string, inboundIds []int) (bool, error) {
@@ -1257,27 +2672,40 @@ func (s *ClientService) DetachByEmailMany(inboundSvc *InboundService, email stri
 }
 
 func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, keepTraffic bool) (bool, error) {
+	return s.DeleteByEmailContext(context.Background(), inboundSvc, email, keepTraffic)
+}
+
+// DeleteByEmailContext checks request cancellation before committing each deletion.
+func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *InboundService, email string, keepTraffic bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
 	rec, err := s.GetRecordByEmail(nil, email)
 	if err == nil {
-		return s.Delete(inboundSvc, rec.Id, keepTraffic)
+		return s.deleteClient(ctx, inboundSvc, rec.Id, keepTraffic, "", "")
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
-	inboundIds, idsErr := s.findInboundIdsByClientEmail(email)
+	return s.deleteLegacyClientByEmail(ctx, inboundSvc, email, keepTraffic, clientDeleteTarget{})
+}
+
+// deleteLegacyClientByEmail handles settings-only memberships after the canonical row is gone.
+func (s *ClientService) deleteLegacyClientByEmail(ctx context.Context, inboundSvc *InboundService, email string, keepTraffic bool, noClientRecord clientDeleteTarget) (bool, error) {
+	inboundIds, idsErr := s.findInboundIdsByClientEmail(database.GetDB().WithContext(ctx), email)
 	if idsErr != nil {
 		return false, idsErr
 	}
 	if len(inboundIds) == 0 {
-		return false, common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))
+		return false, &clientAlreadyAbsentError{common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))}
 	}
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, email, keepTraffic, true)
+			nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, email, keepTraffic, true, &noClientRecord)
 			if errors.Is(delErr, ErrClientNotInInbound) {
 				return nr, nil
 			}
@@ -1288,22 +2716,22 @@ func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, 
 	if delErr != nil {
 		return needRestart, delErr
 	}
-	if !keepTraffic {
-		db := database.GetDB()
-		if err := db.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-			return needRestart, err
-		}
-		if err := clearGlobalTraffic(db, email); err != nil {
-			return needRestart, err
-		}
-		if err := db.Where("client_email = ?", email).Delete(&model.InboundClientIps{}).Error; err != nil {
-			return needRestart, err
-		}
-		if err := db.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-			return needRestart, err
-		}
+	if keepTraffic {
+		return needRestart, nil
 	}
-	return needRestart, nil
+	return needRestart, runSerializedTx(func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var currentID int
+		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", email).Scan(&currentID).Error; err != nil {
+			return err
+		}
+		if currentID != 0 {
+			return errClientDeleteIncarnationChanged
+		}
+		return deleteFinalOrphanTraffic(tx, []string{email})
+	})
 }
 
 func (s *ClientService) UpdateByEmail(inboundSvc *InboundService, email string, updated model.Client, limitHwid int, inboundFilter ...int) (bool, error) {
@@ -1332,24 +2760,42 @@ func (s *ClientService) Detach(inboundSvc *InboundService, id int, inboundIds []
 	}
 
 	applies := make([]inboundApply, 0, len(inboundIds))
-	for _, ibId := range inboundIds {
-		if _, attached := have[ibId]; !attached {
-			continue
-		}
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
-			return false, getErr
-		}
-		// Detach by email — the client's stable identity (see Delete).
-		if existing.Email == "" {
-			continue
-		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, true, false)
-			if errors.Is(delErr, ErrClientNotInInbound) {
-				return nr, nil
+	if existing.Email != "" {
+		targetIDs := make([]int, 0, len(inboundIds))
+		for _, ibId := range inboundIds {
+			if _, attached := have[ibId]; attached {
+				targetIDs = append(targetIDs, ibId)
 			}
-			return nr, delErr
-		}})
+		}
+		if len(targetIDs) > 0 {
+			nodeByID := make(map[int]*int, len(targetIDs))
+			existsByID := make(map[int]struct{}, len(targetIDs))
+			for _, batch := range chunkInts(uniqueInts(targetIDs), sqlInChunk) {
+				var rows []struct {
+					Id     int
+					NodeID *int
+				}
+				if qErr := database.GetDB().Model(&model.Inbound{}).Select("id, node_id").Where("id IN ?", batch).Find(&rows).Error; qErr != nil {
+					return false, qErr
+				}
+				for _, r := range rows {
+					existsByID[r.Id] = struct{}{}
+					nodeByID[r.Id] = r.NodeID
+				}
+			}
+			for _, ibId := range targetIDs {
+				if _, ok := existsByID[ibId]; !ok {
+					return false, gorm.ErrRecordNotFound
+				}
+				applies = append(applies, inboundApply{id: ibId, nodeID: nodeByID[ibId], run: func() (bool, error) {
+					nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, true, false)
+					if errors.Is(delErr, ErrClientNotInInbound) {
+						return nr, nil
+					}
+					return nr, delErr
+				}})
+			}
+		}
 	}
 	return fanoutInboundApplies(applies)
 }

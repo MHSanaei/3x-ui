@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -28,6 +29,11 @@ func runBotHandler(fn func()) {
 	messageWorkerPool <- struct{}{}
 	defer func() { <-messageWorkerPool }()
 	defer recoverBotPanic()
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
+		return
+	}
+	defer end()
 	fn()
 }
 
@@ -94,6 +100,14 @@ func (t *Tgbot) OnReceive() {
 		registerTerminalCallbacks(cbHome, cbCatServer, cbCatClients, cbCatTraffic, cbCatMaintenance)
 
 		refuseGroups(h, t)
+		h.Use(func(ctx *th.Context, update telego.Update) error {
+			end, ok := service.BeginDatabaseWork()
+			if !ok {
+				return service.ErrDatabaseRestoring
+			}
+			defer end()
+			return ctx.Next(update)
+		})
 
 		// A picked inline item is the user's own message, caught before the wizard
 		// and broadcast handlers; the predicate must not match every ":" message.
@@ -276,13 +290,13 @@ func (t *Tgbot) answerCommand(message *telego.Message, chatId int64, isAdmin boo
 			return
 		}
 		t.clearBroadcastPrompt(messageActor(*message))
-		t.screenHome(chatId, message.From.ID)
+		t.screenHome(chatId, message.From.ID, screenSendNew)
 		return
 	case "status":
 		// The full server screen carries the host addresses and versions, so it
 		// stays admin-only; a client asking for status gets liveness alone.
 		if isAdmin {
-			t.screenServer(chatId)
+			t.screenServer(chatId, screenSendNew)
 			return
 		}
 		t.sendNotice(chatId, t.I18nBot("tgbot.commands.statusOk"))
@@ -293,12 +307,12 @@ func (t *Tgbot) answerCommand(message *telego.Message, chatId int64, isAdmin boo
 	case "usage":
 		if len(commandArgs) > 0 {
 			if isAdmin {
-				t.searchClientScreen(chatId, commandArgs[0])
+				t.searchClientScreen(chatId, commandArgs[0], screenSendNew)
 			} else {
-				t.getClientUsage(chatId, message.From.ID, commandArgs[0])
+				t.getClientUsage(chatId, message.From.ID, screenSendNew, commandArgs[0])
 			}
 		} else {
-			t.getClientUsage(chatId, message.From.ID)
+			t.getClientUsage(chatId, message.From.ID, screenSendNew)
 		}
 		return
 	case "inbound":
@@ -329,7 +343,7 @@ func (t *Tgbot) answerCommand(message *telego.Message, chatId int64, isAdmin boo
 		}
 	case "clearall":
 		if isAdmin {
-			t.renderScreen(chatId, t.resetAllConfirm())
+			t.renderScreen(chatId, t.resetAllConfirm(), screenSendNew)
 			return
 		}
 		handleUnknownCommand()
@@ -424,6 +438,19 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 				return
 			case "client_qr_links":
 				t.screenClientQR(chatId, email)
+				return
+			case "client_one_link":
+				t.answerSilent(callbackQuery.ID)
+				t.screenOneLinkPicker(chatId, email)
+				return
+			case "link_one":
+				_, target, index, ok := splitClientLinkCallback(decodedQuery)
+				if !ok {
+					t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.errorOperation"))
+					return
+				}
+				t.answerSilent(callbackQuery.ID)
+				t.screenOneLink(chatId, target, index)
 				return
 			case "client_get_usage":
 				t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.messages.email", "Email=="+email))
@@ -1000,6 +1027,8 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 	case "bkp", "get_backup":
 		t.answerSilent(callbackQuery.ID)
 		t.sendBackupScreen(chatId)
+		// The files landed under the menu; bring it back below them so it stays in view.
+		t.screenCategory(chatId, "maintenance", screenSendNew)
 	case "ban", "get_banlogs":
 		t.answerSilent(callbackQuery.ID)
 		t.screenBanLogs(chatId)
@@ -1028,11 +1057,14 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		t.renderScreen(chatId, t.resetAllConfirm())
 	case "client_traffic":
 		t.answerSilent(callbackQuery.ID)
-		t.getClientUsage(chatId, callbackQuery.From.ID)
-	case "client_sub_links", "client_individual_links", "client_qr_links":
+		t.getClientUsage(chatId, callbackQuery.From.ID, screenEditOrReplace)
+	case "client_sub_links", "client_individual_links", "client_qr_links", "client_one_link":
 		// A client tapped its own link button: its identity already says which
 		// subscription, so it opens directly. A second one still needs a choice.
 		t.openOwnClientScreen(chatId, callbackQuery.From.ID, callbackQuery.Data)
+	case cbClientGuide:
+		t.answerSilent(callbackQuery.ID)
+		t.screenGuide(chatId, "")
 	case "add_client_ch_default_email":
 		userStateMgr.set(actor, "awaiting_email")
 		t.wizardPrompt(chatId, draft, t.I18nBot("tgbot.messages.email_prompt", "ClientEmail=="+draft.email))
@@ -1203,7 +1235,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		// only button being the one just pressed.
 		t.screenHome(chatId, callbackQuery.From.ID)
 	default:
-		action, email, ok := splitClientLinkCallback(callbackQuery.Data)
+		if messageKey, ok := parseGuideCallback(callbackQuery.Data); ok {
+			t.answerSilent(callbackQuery.ID)
+			t.screenGuide(chatId, messageKey)
+			return
+		}
+		action, email, index, ok := splitClientLinkCallback(callbackQuery.Data)
 		if !ok {
 			// Nothing matched: an unknown button still has to be answered, or it
 			// keeps spinning until Telegram times the callback out.
@@ -1223,6 +1260,12 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 			t.screenIndividualLinks(chatId, email)
 		case "client_qr_links":
 			t.screenClientQR(chatId, email)
+		case "client_one_link":
+			t.answerSilent(callbackQuery.ID)
+			t.screenOneLinkPicker(chatId, email)
+		case "link_one":
+			t.answerSilent(callbackQuery.ID)
+			t.screenOneLink(chatId, email, index)
 		}
 	}
 }
@@ -1239,22 +1282,38 @@ func isClientSelfCallback(data string) bool {
 	// "hide" is how any recipient puts a message away: it carries no target of its
 	// own (it is the message it sits on), so it is safe for anyone to reach.
 	case "home", "hide", "client_traffic", "client_commands", "client_sub_links",
-		"client_individual_links", "client_qr_links":
+		"client_individual_links", "client_qr_links", "client_one_link", cbClientGuide:
+		return true
+	// Paging only turns the screen already tracked for the caller's own chat.
+	case cbPageNext, cbPagePrev, cbPageNone:
 		return true
 	}
-	_, _, ok := splitClientLinkCallback(data)
+	if _, ok := parseGuideCallback(data); ok {
+		return true
+	}
+	_, _, _, ok := splitClientLinkCallback(data)
 	return ok
 }
 
+// clientLinkActions are the callbacks that name one client, so each must pass
+// the ownership check before a customer is served.
+var clientLinkActions = []string{"client_sub_links", "client_individual_links", "client_qr_links", "client_one_link", "link_one"}
+
 // splitClientLinkCallback splits "<action> <email>" for the per-client link
-// callbacks; ok is false for every other data.
-func splitClientLinkCallback(data string) (action, email string, ok bool) {
-	for _, candidate := range []string{"client_sub_links", "client_individual_links", "client_qr_links"} {
-		if rest, found := strings.CutPrefix(data, candidate+" "); found && rest != "" {
-			return candidate, rest, true
+// callbacks; link_one also carries the link's index, which is never the client.
+func splitClientLinkCallback(data string) (action, email string, index int, ok bool) {
+	for _, candidate := range clientLinkActions {
+		rest, found := strings.CutPrefix(data, candidate+" ")
+		if !found || rest == "" {
+			continue
 		}
+		if candidate == "link_one" {
+			email, index, ok = splitEmailIndex(rest)
+			return candidate, email, index, ok
+		}
+		return candidate, rest, 0, true
 	}
-	return "", "", false
+	return "", "", 0, false
 }
 
 // refuseGroups keeps every update in a private chat: a group shares one screen and keyboard among its

@@ -15,9 +15,11 @@ import {
   message,
 } from 'antd';
 import { ApiOutlined, SafetyOutlined, UserOutlined } from '@ant-design/icons';
+import { endPanelSession } from '@/api/inboundInvalidation';
 import { ClipboardManager, HttpUtil, IntlUtil, RandomUtil } from '@/utils';
 import type { AllSetting } from '@/models/setting';
 import { SettingListItem } from '@/components/ui';
+import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
 import TwoFactorModal from './TwoFactorModal';
@@ -44,9 +46,15 @@ interface SecurityTabProps {
   allSetting: AllSetting;
   updateSetting: (patch: Partial<AllSetting>) => void;
   saveSetting: (payload: Partial<AllSetting> & Record<string, unknown>) => Promise<unknown>;
+  confirmLeave?: (action: () => void | Promise<void>) => void;
 }
 
 const UNIX_MILLISECONDS_THRESHOLD = 100_000_000_000;
+
+// The panel serves MCP under its URI path, so the bare /panel/api/mcp is wrong there.
+function mcpEndpointUrl(): string {
+  return new URL(`${window.X_UI_BASE_PATH || '/'}panel/api/mcp`, window.location.origin).href;
+}
 
 function apiTokenCreatedAtMilliseconds(createdAt: number): number {
   return createdAt < UNIX_MILLISECONDS_THRESHOLD ? createdAt * 1000 : createdAt;
@@ -72,10 +80,22 @@ const TFA_INITIAL: TfaState = {
   onConfirm: () => {},
 };
 
-export default function SecurityTab({ allSetting, updateSetting, saveSetting }: SecurityTabProps) {
+async function fetchApiTokenRows(): Promise<ApiTokenRow[] | null> {
+  const msg = (await HttpUtil.get('/panel/api/setting/apiTokens')) as ApiMsg<ApiTokenRow[]>;
+  if (!msg?.success) return null;
+  return Array.isArray(msg.obj) ? msg.obj : [];
+}
+
+export default function SecurityTab({
+  allSetting,
+  updateSetting,
+  saveSetting,
+  confirmLeave,
+}: SecurityTabProps) {
   const { t } = useTranslation();
   const uid = useId();
   const { isMobile } = useMediaQuery();
+  const { datepicker } = useDatepicker();
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
 
@@ -120,6 +140,7 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
           twoFactorCode,
         })) as ApiMsg;
         if (msg?.success) {
+          endPanelSession();
           await HttpUtil.post('/logout');
           const basePath = window.X_UI_BASE_PATH || '/';
           window.location.replace(basePath);
@@ -131,7 +152,7 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
     [user],
   );
 
-  function onUpdateUserClick() {
+  function startUpdateUser() {
     if (allSetting.twoFactorEnable) {
       openTfa({
         title: t('pages.settings.security.twoFactorModalChangeCredentialsTitle'),
@@ -143,33 +164,48 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
         },
       });
     } else {
-      sendUpdateUser();
+      void sendUpdateUser();
     }
   }
 
-  const fetchApiTokens = useCallback(async () => {
+  function onUpdateUserClick() {
+    if (confirmLeave) {
+      confirmLeave(startUpdateUser);
+    } else {
+      startUpdateUser();
+    }
+  }
+
+  const loadApiTokens = useCallback(async () => {
+    setApiTokensLoading(true);
     try {
-      const msg = (await HttpUtil.get('/panel/api/setting/apiTokens')) as ApiMsg<ApiTokenRow[]>;
-      if (msg?.success) setApiTokens(Array.isArray(msg.obj) ? msg.obj : []);
+      const rows = await fetchApiTokenRows();
+      if (rows) setApiTokens(rows);
     } finally {
       setApiTokensLoading(false);
     }
   }, []);
 
-  const loadApiTokens = useCallback(async () => {
-    setApiTokensLoading(true);
-    await fetchApiTokens();
-  }, [fetchApiTokens]);
-
   useEffect(() => {
-    void fetchApiTokens();
-  }, [fetchApiTokens]);
+    let unmounted = false;
+    void (async () => {
+      try {
+        const rows = await fetchApiTokenRows();
+        if (!unmounted && rows) setApiTokens(rows);
+      } finally {
+        if (!unmounted) setApiTokensLoading(false);
+      }
+    })();
+    return () => {
+      unmounted = true;
+    };
+  }, []);
 
-  async function copyToken(token: string) {
-    if (!token) return;
-    const ok = await ClipboardManager.copyText(token);
+  async function copyText(text: string) {
+    if (!text) return;
+    const ok = await ClipboardManager.copyText(text);
     if (ok) messageApi.success(t('copySuccess'));
-    else messageApi.error(t('copyFail') ?? 'Copy failed');
+    else messageApi.error(t('copyFail'));
   }
 
   function openCreateModal() {
@@ -233,7 +269,7 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
 
   function formatTokenDate(ts: number): string {
     if (!ts) return '';
-    return IntlUtil.formatDate(apiTokenCreatedAtMilliseconds(ts));
+    return IntlUtil.formatDate(apiTokenCreatedAtMilliseconds(ts), datepicker);
   }
 
   const scopeMeta: Record<ApiTokenScope, { label: string; description: string; color: string }> = {
@@ -374,56 +410,92 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
             key: '3',
             label: catTabLabel(<ApiOutlined aria-hidden />, t('pages.nodes.apiToken'), isMobile),
             children: (
-              <div className="api-token-section">
-                <div className="api-token-header">
-                  <p className="api-token-hint">{t('pages.nodes.apiTokenHint')}</p>
-                  <Button type="primary" size="small" onClick={openCreateModal}>
-                    + {t('pages.settings.security.apiTokenNew') || 'New token'}
-                  </Button>
-                </div>
-                <Spin aria-live="off" spinning={apiTokensLoading}>
-                  {!apiTokens.length && !apiTokensLoading && (
-                    <Empty
-                      description={t('pages.settings.security.apiTokenEmpty') || 'No tokens yet'}
-                    />
-                  )}
-                  {apiTokens.map((row) => (
-                    <div key={row.id} className={`api-token-row${row.enabled ? '' : ' disabled'}`}>
-                      <div className="api-token-row-head">
-                        <div className="api-token-name-wrap">
-                          <div className="api-token-name-line">
-                            <span id={`${uid}-token-${row.id}`} className="api-token-name">
-                              {row.name}
+              <>
+                <SettingListItem
+                  paddings="small"
+                  title={t('pages.settings.security.mcpEnable')}
+                  description={t('pages.settings.security.mcpEnableDesc')}
+                >
+                  <Switch
+                    checked={allSetting.mcpEnable}
+                    onChange={(v) => updateSetting({ mcpEnable: v })}
+                  />
+                </SettingListItem>
+                {allSetting.mcpEnable && (
+                  <SettingListItem
+                    paddings="small"
+                    title={t('pages.settings.security.mcpEndpoint')}
+                    description={t('pages.settings.security.mcpEndpointDesc')}
+                  >
+                    <>
+                      <div className="api-token-value-wrap">
+                        <code className="api-token-value" dir="ltr">
+                          {mcpEndpointUrl()}
+                        </code>
+                        <Button size="small" onClick={() => copyText(mcpEndpointUrl())}>
+                          {t('copy')}
+                        </Button>
+                      </div>
+                      <code className="mcp-auth-header" dir="ltr">
+                        Authorization: Bearer &lt;token&gt;
+                      </code>
+                    </>
+                  </SettingListItem>
+                )}
+                <div className="api-token-section">
+                  <div className="api-token-header">
+                    <p className="api-token-hint">{t('pages.settings.security.apiTokenHint')}</p>
+                    <Button type="primary" size="small" onClick={openCreateModal}>
+                      + {t('pages.settings.security.apiTokenNew') || 'New token'}
+                    </Button>
+                  </div>
+                  <Spin aria-live="off" spinning={apiTokensLoading}>
+                    {!apiTokens.length && !apiTokensLoading && (
+                      <Empty
+                        description={t('pages.settings.security.apiTokenEmpty') || 'No tokens yet'}
+                      />
+                    )}
+                    {apiTokens.map((row) => (
+                      <div
+                        key={row.id}
+                        className={`api-token-row${row.enabled ? '' : ' disabled'}`}
+                      >
+                        <div className="api-token-row-head">
+                          <div className="api-token-name-wrap">
+                            <div className="api-token-name-line">
+                              <span id={`${uid}-token-${row.id}`} className="api-token-name">
+                                {row.name}
+                              </span>
+                              <Tag color={scopeMeta[row.scope].color}>
+                                {scopeMeta[row.scope].label}
+                              </Tag>
+                            </div>
+                            <span className="api-token-created">
+                              {formatTokenDate(row.createdAt)}
                             </span>
-                            <Tag color={scopeMeta[row.scope].color}>
-                              {scopeMeta[row.scope].label}
-                            </Tag>
                           </div>
-                          <span className="api-token-created">
-                            {formatTokenDate(row.createdAt)}
-                          </span>
-                        </div>
-                        <div className="api-token-actions">
-                          <Switch
-                            size="small"
-                            aria-labelledby={`${uid}-token-${row.id}`}
-                            checked={row.enabled}
-                            onChange={() => toggleTokenEnabled(row)}
-                          />
-                          <Button
-                            size="small"
-                            danger
-                            type="text"
-                            onClick={() => confirmDeleteToken(row)}
-                          >
-                            {t('delete')}
-                          </Button>
+                          <div className="api-token-actions">
+                            <Switch
+                              size="small"
+                              aria-labelledby={`${uid}-token-${row.id}`}
+                              checked={row.enabled}
+                              onChange={() => toggleTokenEnabled(row)}
+                            />
+                            <Button
+                              size="small"
+                              danger
+                              type="text"
+                              onClick={() => confirmDeleteToken(row)}
+                            >
+                              {t('delete')}
+                            </Button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </Spin>
-              </div>
+                    ))}
+                  </Spin>
+                </div>
+              </>
             ),
           },
         ]}
@@ -490,7 +562,7 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
           <Button
             size="small"
             type="primary"
-            onClick={() => createdToken && copyToken(createdToken.token)}
+            onClick={() => createdToken && copyText(createdToken.token)}
           >
             {t('copy')}
           </Button>

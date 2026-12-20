@@ -18,6 +18,7 @@ as v2rayNG, Hiddify, and Mihomo import these links to configure themselves.
 | `hysteria2://` | `hysteria2://<auth>@<host>:<port>?<params>#<remark>`            |
 | `tg://proxy`   | `tg://proxy?server=…&port=…&secret=…` (MTProto)                 |
 | `tuic://`      | `tuic://<uuid>:<password>@<host>:<port>?<params>#<remark>` (TUIC v5) |
+| `masque://`    | `masque://<host>:<port>?<params>#<remark>` (v2rayNG form; the client login rides the `headers` param) |
 
 The query parameters carry the transport and security settings — `security`,
 `sni`, `fp`, `pbk`, `sid`, `spx`, `flow`, `type`, `path`, `host`, `alpn`, and
@@ -34,6 +35,27 @@ browser** — the link is never sent over the network.
   Share links contain everything needed to connect as a client, including the
   client's credential. Treat them like passwords.
 </Callout>
+
+## Import a SOCKS or HTTP proxy
+
+In the outbound editor, open **JSON**, paste a proxy URL and choose **Import**.
+Review the server, credentials and tag under **Basics** before saving.
+
+| Example URL | Outbound | Default port | Target Strategy |
+| --- | --- | --- | --- |
+| `socks5://alice:example%40pass@proxy.example.com:1080#Office` | SOCKS | 1080 | `ForceIP` |
+| `socks5h://proxy.example.com` | SOCKS | 1080 | `AsIs` |
+| `http://proxy.example.com:8080` | HTTP | 80 | Default |
+
+With `socks5://`, Xray resolves destination hostnames before contacting the
+proxy. If resolution fails, the connection fails. With `socks5h://`, Xray
+passes destination hostnames to the proxy for resolution. If the client
+already supplied an IP address, both schemes use that address.
+
+Omit the username and password for anonymous proxies. For authenticated
+proxies, encode special characters in each field separately, such as `%40`
+for `@`. An optional `#Office` sets the tag. Use a proxy address without a
+path or query string.
 
 ## Remark template variables
 

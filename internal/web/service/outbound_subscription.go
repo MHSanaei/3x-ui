@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -10,15 +11,20 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
@@ -30,7 +36,8 @@ import (
 // vless/trojan outbounds to public addresses — because one such outbound in
 // the merged config would keep the whole core from starting. When the running
 // core predates that rejection, unencrypted outbounds are kept, mirroring
-// CheckXrayConfig's version gate.
+// CheckXrayConfig's version gate. The core has no amneziawg protocol (it gets a
+// socks bridge), so those are checked by amneziawg's own validator instead.
 func filterOutboundsRejectedByCore(label string, outbounds []any) ([]any, []string) {
 	coreVersion := "Unknown"
 	if process := currentXrayProcess(); process != nil {
@@ -41,7 +48,17 @@ func filterOutboundsRejectedByCore(label string, outbounds []any) ([]any, []stri
 	for _, ob := range outbounds {
 		raw, err := json.Marshal(ob)
 		if err == nil {
-			if buildErr := xray.ValidateOutboundConfig(raw); buildErr != nil && !shouldSkipLegacyUnencryptedOutboundRejection(coreVersion, raw, buildErr) {
+			var buildErr error
+			if openvpn.IsOutbound(raw) {
+				dropped = append(dropped, "managed OpenVPN is only supported in the local panel template")
+				continue
+			}
+			if amneziawg.IsAmneziaWGOutbound(raw) {
+				buildErr = amneziawg.ValidateAmneziaWGOutbound("subscription", raw) // tags may be unassigned yet
+			} else if buildErr = xray.ValidateOutboundConfig(raw); buildErr != nil && shouldSkipLegacyUnencryptedOutboundRejection(coreVersion, raw, buildErr) {
+				buildErr = nil
+			}
+			if buildErr != nil {
 				tag := ""
 				if m, ok := ob.(map[string]any); ok {
 					tag, _ = m["tag"].(string)
@@ -216,6 +233,19 @@ func (s *OutboundSubscriptionService) Create(remark, rawURL, tagPrefix, userAgen
 	return sub, nil
 }
 
+// normalizedSubscriptionPrefix is what link.SuggestTag puts in front of every tag of the
+// subscription: the prefix with one trailing dash, or nothing for a dash-only prefix.
+func normalizedSubscriptionPrefix(subID int, tagPrefix string) string {
+	prefix := strings.TrimSpace(tagPrefix)
+	if prefix == "" {
+		prefix = fmt.Sprintf("sub%d-", subID)
+	}
+	if p := strings.TrimSuffix(prefix, "-"); p != "" {
+		return p + "-"
+	}
+	return ""
+}
+
 // Update updates editable fields.
 func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, userAgent string, enabled bool, updateInterval int, allowPrivate, prepend, allowInsecure bool) error {
 	sub, err := s.Get(id)
@@ -233,15 +263,18 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		updateInterval = 600
 	}
 	prefix := strings.TrimSpace(tagPrefix)
-	if prefix == "" {
+	if prefix == "" && sub.TagPrefix != "" {
 		prefix, err = s.nextDefaultSubPrefix(sub.Id)
 		if err != nil {
 			return err
 		}
 	}
+	oldEffective := normalizedSubscriptionPrefix(sub.Id, sub.TagPrefix)
+	newEffective := normalizedSubscriptionPrefix(sub.Id, prefix)
+
 	// Only the editable columns: a whole-row save would put back fetch results that a
 	// refresh stored meanwhile, or re-create a row deleted meanwhile.
-	return database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(map[string]any{
+	updates := map[string]any{
 		"remark":          strings.TrimSpace(remark),
 		"url":             cleanURL,
 		"enabled":         enabled,
@@ -251,7 +284,74 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		"prepend":         prepend,
 		"tag_prefix":      prefix,
 		"update_interval": updateInterval,
-	}).Error
+	}
+	if oldEffective != newEffective {
+		s.rewriteStoredPrefix(sub, oldEffective, newEffective, updates)
+	}
+	return database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(updates).Error
+}
+
+// rewriteStoredPrefix moves the stored tags and identities to the new prefix at edit time,
+// so the panel shows them at once and the next refresh finds nothing stale to reuse.
+func (s *OutboundSubscriptionService) rewriteStoredPrefix(sub *model.OutboundSubscription, oldPrefix, newPrefix string, updates map[string]any) {
+	if strings.TrimSpace(sub.LinkIdentities) == "" && strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
+		return
+	}
+	externalUsed := s.reservedExternalTags(sub.Id)
+	used := make(map[string]bool)
+	renamed := make(map[string]string)
+
+	allocate := func(oldTag string) string {
+		if oldTag == "" {
+			return ""
+		}
+		if mapped, ok := renamed[oldTag]; ok {
+			return mapped
+		}
+		base := oldTag
+		if strings.HasPrefix(oldTag, oldPrefix) {
+			rest := strings.TrimPrefix(oldTag, oldPrefix)
+			if rest != "" {
+				base = newPrefix + rest
+			}
+		}
+		final := base
+		for k := 1; used[final] || externalUsed[final]; k++ {
+			final = fmt.Sprintf("%s-%d", base, k)
+		}
+		used[final] = true
+		renamed[oldTag] = final
+		return final
+	}
+
+	if strings.TrimSpace(sub.LastFetchedOutbounds) != "" {
+		var obs []any
+		if json.Unmarshal([]byte(sub.LastFetchedOutbounds), &obs) == nil {
+			for _, item := range obs {
+				if m, ok := item.(map[string]any); ok {
+					if t, _ := m["tag"].(string); t != "" {
+						m["tag"] = allocate(t)
+					}
+				}
+			}
+			if b, err := json.Marshal(obs); err == nil {
+				updates["last_fetched_outbounds"] = string(b)
+			}
+		}
+	}
+	if strings.TrimSpace(sub.LinkIdentities) != "" {
+		var prev map[string]string
+		if json.Unmarshal([]byte(sub.LinkIdentities), &prev) == nil {
+			for id, t := range prev {
+				if t != "" {
+					prev[id] = allocate(t)
+				}
+			}
+			if b, err := json.Marshal(prev); err == nil {
+				updates["link_identities"] = string(b)
+			}
+		}
+	}
 }
 
 // Delete removes a subscription.
@@ -283,33 +383,35 @@ func (s *OutboundSubscriptionService) Refresh(id int) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	outbounds, err := s.fetchAndStore(sub)
+	outbounds, _, err := s.fetchAndStore(sub)
 	return outbounds, err
 }
 
-// RefreshAllEnabled fetches every enabled subscription whose due time has passed
-// (lastUpdated + updateInterval <= now). It returns the number of subscriptions
-// that were actually refreshed.
-func (s *OutboundSubscriptionService) RefreshAllEnabled() (int, error) {
+// RefreshAllEnabled fetches due enabled subscriptions (lastUpdated + interval <= now),
+// returning how many were refreshed and how many carried changed content.
+func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed int, err error) {
 	db := database.GetDB()
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Find(&subs).Error; err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	now := time.Now().Unix()
-	refreshed := 0
+	refreshed, changed = 0, 0
 	for _, sub := range subs {
 		due := sub.LastUpdated + int64(sub.UpdateInterval)
 		if sub.LastUpdated == 0 || due <= now {
-			if _, err := s.fetchAndStore(sub); err != nil {
-				logger.Warningf("outbound sub %d (%s) refresh failed: %v", sub.Id, sub.Remark, err)
+			if _, contentChanged, ferr := s.fetchAndStore(sub); ferr != nil {
+				logger.Warningf("outbound sub %d (%s) refresh failed: %v", sub.Id, sub.Remark, ferr)
 				// continue with others
 			} else {
 				refreshed++
+				if contentChanged {
+					changed++
+				}
 			}
 		}
 	}
-	return refreshed, nil
+	return refreshed, changed, nil
 }
 
 // subscriptionFetchClient builds the HTTP client used to fetch a subscription.
@@ -350,33 +452,91 @@ type subscriptionFetch struct {
 	lastError  string
 }
 
-// fetchAndStore downloads a subscription and stores the result on its row.
-func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, error) {
+// fetchAndStore downloads a subscription, stores the result on its row, and
+// reports whether the parsed outbounds differ from the stored column.
+func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, bool, error) {
 	readURL := sub.Url
 	fetched, err := s.fetchOutbounds(sub)
 	if err != nil {
 		s.recordError(sub, err)
-		return nil, err
+		return nil, false, err
 	}
-	obsJSON, _ := json.Marshal(fetched.outbounds)
-	// Only the fetch's own columns, and only while the row still points where it was read:
-	// the download takes as long as the provider likes, and the admin may edit or delete meanwhile.
+	obsJSON, err := json.Marshal(fetched.outbounds)
+	if err != nil {
+		s.recordError(sub, err)
+		return nil, false, err
+	}
+	changed := !storedOutboundsUnchanged(sub.LastFetchedOutbounds, obsJSON)
+	updates := map[string]any{
+		"url":          fetched.url,
+		"last_updated": time.Now().Unix(),
+		"last_error":   common.TruncateStatusText(fetched.lastError),
+	}
+	// Config generation reads only last_fetched_outbounds, so an identical parse
+	// must not rewrite content or re-queue reconciliation.
+	if changed {
+		updates["last_fetched_outbounds"] = string(obsJSON)
+	}
+	// The identity map only drives tag stability: a link's identity can change while
+	// its outbound stays identical, and the next real change must still reuse its tag.
+	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
+		updates["link_identities"] = fetched.identities
+	}
+	// Only the fetch's own columns, and only while the row still holds the snapshot
+	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
-		Updates(map[string]any{
-			"url":                    fetched.url,
-			"last_fetched_outbounds": string(obsJSON),
-			"link_identities":        fetched.identities,
-			"last_updated":           time.Now().Unix(),
-			"last_error":             common.TruncateStatusText(fetched.lastError),
-		})
+		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
+		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
+		Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
+		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
+		Updates(updates)
 	if res.Error != nil {
-		return nil, res.Error
+		return nil, false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, common.NewError("subscription was deleted or pointed at another URL during the fetch")
+		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
 	}
-	return fetched.outbounds, nil
+	return fetched.outbounds, changed, nil
+}
+
+// storedOutboundsUnchanged reports whether a fresh parse reproduces the stored column:
+// byte-equal canonical output wins; else both sides parse with UseNumber (""/"null"/"[]" empty).
+func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
+	// Both sides are this code's own deterministic json.Marshal output: equal bytes
+	// are equal documents, and only differing pairs need the canonical compare.
+	trimmed := strings.Trim(stored, " \t\r\n") // only JSON whitespace is ignorable; an NBSP-prefixed column is corrupt, not blank.
+	if bytes.Equal([]byte(trimmed), freshJSON) {
+		return true
+	}
+	var freshCanonical []any
+	freshDecoder := json.NewDecoder(bytes.NewReader(freshJSON))
+	freshDecoder.UseNumber()
+	if err := freshDecoder.Decode(&freshCanonical); err != nil {
+		return false
+	}
+	var trailing any
+	// A second decode must end in io.EOF: a stray ] or } after the document must
+	// not pose as the end and defeat the rewrite self-heal.
+	if err := freshDecoder.Decode(&trailing); err != io.EOF {
+		return false
+	}
+	var storedCanonical []any
+	if trimmed == "" {
+		storedCanonical = nil
+	} else {
+		storedDecoder := json.NewDecoder(strings.NewReader(trimmed))
+		storedDecoder.UseNumber()
+		if err := storedDecoder.Decode(&storedCanonical); err != nil {
+			return false
+		}
+		if err := storedDecoder.Decode(&trailing); err != io.EOF {
+			return false
+		}
+	}
+	return slices.EqualFunc(storedCanonical, freshCanonical, func(a, b any) bool {
+		return reflect.DeepEqual(a, b)
+	})
 }
 
 // Preview downloads and parses a subscription URL without storing anything.
@@ -507,11 +667,13 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		keptIdentities = append(keptIdentities, identities[i])
 	}
 
-	// Assign tags with stability (identity reuse, positional fallback, then a
-	// fresh allocation), keeping tags unique within this batch. Extracted into a
-	// pure function so it can be unit-tested without network/DB. Tags are written
-	// back into the parsed outbounds in place.
-	assigned := assignStableTags(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix)
+	// Identity reuse, positional fallback, then a fresh allocation; tags stay unique in the
+	// batch and against the template and the other subscriptions.
+	var externalUsed map[string]bool
+	if sub.Id > 0 {
+		externalUsed = s.reservedExternalTags(sub.Id)
+	}
+	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed)
 
 	// Persist identities for next time
 	newIdent := map[string]string{}
@@ -601,10 +763,23 @@ func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscriptio
 // written back into parsed[i]["tag"]. The returned slice holds the assigned tags
 // in order. When tagPrefix is empty a "sub<subID>-" prefix is used for fresh tags.
 func assignStableTags(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string) []string {
+	return assignStableTagsWithExternal(parsed, identities, prev, prevTagByIndex, subID, tagPrefix, nil)
+}
+
+func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string, externalUsed map[string]bool) []string {
+	prefix := tagPrefix
+	if prefix == "" {
+		prefix = fmt.Sprintf("sub%d-", subID)
+	}
+	expectedPrefix := normalizedSubscriptionPrefix(subID, prefix)
+
 	reservedStableTags := map[string]bool{}
 	for i := range parsed {
 		if i < len(identities) && prev[identities[i]] != "" {
-			reservedStableTags[prev[identities[i]]] = true
+			tag := prev[identities[i]]
+			if strings.HasPrefix(tag, expectedPrefix) && !externalUsed[tag] {
+				reservedStableTags[tag] = true
+			}
 		}
 	}
 
@@ -617,31 +792,27 @@ func assignStableTags(parsed []link.Outbound, identities []string, prev map[stri
 		}
 		candidate := ""
 		identityTag := ""
-		if old, ok := prev[id]; ok && old != "" {
+		if old, ok := prev[id]; ok && old != "" && strings.HasPrefix(old, expectedPrefix) {
 			candidate = old
 			identityTag = old
 		}
 		if candidate == "" {
 			// try to reuse by rough positional match from previous fetch (best effort)
-			if old, ok := prevTagByIndex[i]; ok && old != "" && !reservedStableTags[old] {
+			if old, ok := prevTagByIndex[i]; ok && old != "" && strings.HasPrefix(old, expectedPrefix) && !reservedStableTags[old] {
 				candidate = old
 			}
 		}
 		if candidate == "" {
 			// fresh allocation
-			prefix := tagPrefix
-			if prefix == "" {
-				prefix = fmt.Sprintf("sub%d-", subID)
-			}
 			remark := ""
 			if m, ok := parsed[i]["tag"].(string); ok {
 				remark = m
 			}
 			candidate = link.SuggestTag(prefix, remark, i)
 		}
-		// ensure local uniqueness inside this batch
+		// ensure uniqueness inside this batch and against template / other subscriptions
 		final := candidate
-		for k := 1; used[final] || (reservedStableTags[final] && final != identityTag); k++ {
+		for k := 1; used[final] || externalUsed[final] || (reservedStableTags[final] && final != identityTag); k++ {
 			final = fmt.Sprintf("%s-%d", candidate, k)
 		}
 		used[final] = true
@@ -653,11 +824,102 @@ func assignStableTags(parsed []link.Outbound, identities []string, prev map[stri
 	return assigned
 }
 
+// templateOutboundTags is the set of tags the stored Xray template's own outbounds use.
+func (s *OutboundSubscriptionService) templateOutboundTags() map[string]bool {
+	tpl, _ := s.settingService.GetXrayConfigTemplate()
+	return templateOutboundTags(tpl)
+}
+
+func templateOutboundTags(tpl string) map[string]bool {
+	used := make(map[string]bool)
+	var cfg xray.Config
+	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil || len(cfg.OutboundConfigs) == 0 {
+		return used
+	}
+	var templateOutbounds []any
+	if err := json.Unmarshal(cfg.OutboundConfigs, &templateOutbounds); err != nil {
+		return used
+	}
+	for _, item := range templateOutbounds {
+		if ob, ok := item.(map[string]any); ok {
+			if tag, _ := ob["tag"].(string); tag != "" {
+				used[tag] = true
+			}
+		}
+	}
+	return used
+}
+
+// reservedExternalTags is every tag the template and the other subscriptions hold, so a
+// refresh or prefix edit stores tags that already collide with none of them.
+func (s *OutboundSubscriptionService) reservedExternalTags(excludeSubID int) map[string]bool {
+	used := s.templateOutboundTags()
+	db := database.GetDB()
+	if db == nil {
+		return used
+	}
+	var subs []*model.OutboundSubscription
+	if err := db.Where("id <> ?", excludeSubID).Order("priority asc, id asc").Find(&subs).Error; err != nil {
+		return used
+	}
+	for _, sub := range subs {
+		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
+			continue
+		}
+		var arr []any
+		if json.Unmarshal([]byte(sub.LastFetchedOutbounds), &arr) != nil {
+			continue
+		}
+		for _, item := range arr {
+			if ob, ok := item.(map[string]any); ok {
+				if tag, _ := ob["tag"].(string); tag != "" {
+					used[tag] = true
+				}
+			}
+		}
+	}
+	return used
+}
+
+// dedupeSubscriptionOutboundList gives a colliding outbound a "-N" tag on a copy; Xray
+// refuses to start on a duplicate tag ("existing tag found").
+func dedupeSubscriptionOutboundList(list []any, usedTags map[string]bool) []any {
+	out := make([]any, len(list))
+	for i, item := range list {
+		ob, ok := item.(map[string]any)
+		if !ok {
+			out[i] = item
+			continue
+		}
+		tag, _ := ob["tag"].(string)
+		if tag == "" {
+			out[i] = item
+			continue
+		}
+		if !usedTags[tag] {
+			usedTags[tag] = true
+			out[i] = item
+			continue
+		}
+		cloned := make(map[string]any, len(ob))
+		for k, v := range ob {
+			cloned[k] = v
+		}
+		final := tag
+		for k := 1; usedTags[final]; k++ {
+			final = fmt.Sprintf("%s-%d", tag, k)
+		}
+		usedTags[final] = true
+		cloned["tag"] = final
+		logger.Debugf("outbound subscription tag %q collides with an existing outbound, renamed to %q", tag, final)
+		out[i] = cloned
+	}
+	return out
+}
+
 // AllActiveOutbounds returns the concatenation of the last-fetched outbounds
 // for every enabled subscription. This is the set that should be merged into
-// the final Xray config. Order: subscription creation order (by id asc) so
-// that later subscriptions can shadow earlier ones if the admin uses colliding
-// prefixes (last writer wins inside xray, but we try to keep tags unique).
+// the final Xray config.
 func (s *OutboundSubscriptionService) AllActiveOutbounds() ([]any, error) {
 	prepend, appendList, err := s.activeOutboundsSplit()
 	if err != nil {
@@ -666,24 +928,60 @@ func (s *OutboundSubscriptionService) AllActiveOutbounds() ([]any, error) {
 	return append(prepend, appendList...), nil
 }
 
+// ActiveAmneziaWGOutbounds returns the subscribed amneziawg outbounds config generation keeps,
+// without xray-core builds or drop logs: the AmneziaWG job calls it every tick.
+func (s *OutboundSubscriptionService) ActiveAmneziaWGOutbounds() ([]json.RawMessage, error) {
+	var subs []*model.OutboundSubscription
+	if err := database.GetDB().Where("enabled = ?", true).Find(&subs).Error; err != nil {
+		return nil, err
+	}
+	ownPorts := xrayOwnPorts()
+	var out []json.RawMessage
+	for _, sub := range subs {
+		var stored []json.RawMessage
+		if json.Unmarshal([]byte(sub.LastFetchedOutbounds), &stored) != nil {
+			continue
+		}
+		for _, raw := range stored {
+			if !amneziawg.IsAmneziaWGOutbound(raw) || amneziawg.ValidateAmneziaWGOutbound("subscription", raw) != nil {
+				continue
+			}
+			var ob map[string]any
+			if json.Unmarshal(raw, &ob) == nil && internalDialTarget(ob, sub.AllowPrivate, ownPorts) == "" {
+				out = append(out, raw)
+			}
+		}
+	}
+	return out, nil
+}
+
 // activeOutboundsSplit returns the active subscription outbounds split into those
 // that should be placed BEFORE the manual template outbounds (Prepend) and those
 // placed AFTER. Within each group, subscriptions are ordered by Priority (then id)
 // so the admin can control the merged order.
 func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, appendList []any, err error) {
-	db := database.GetDB()
+	template, _ := s.settingService.GetXrayConfigTemplate()
+	return activeOutboundsSplitOn(database.GetDB(), template)
+}
+
+func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, appendList []any, err error) {
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Order("priority asc, id asc").Find(&subs).Error; err != nil {
 		return nil, nil, err
 	}
-	ownPorts := xrayOwnPorts()
+	ownPorts := xrayPortsFromTemplate(template)
 	for _, sub := range subs {
 		xmcBudget := maxSubscriptionXMCMasks
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
 			continue
 		}
+		// Heal legacy stored VLESS testseed entries on raw bytes before map decoding.
+		sanitized, healedTags := xray.SanitizeVLESSOutboundsTestseed([]byte(sub.LastFetchedOutbounds))
+		for _, tag := range healedTags {
+			logger.Warningf("outbound sub %d: dropping invalid VLESS testseed on stored outbound %q so Xray-core falls back to defaults", sub.Id, tag)
+		}
 		var arr []any
-		if err := json.Unmarshal([]byte(sub.LastFetchedOutbounds), &arr); err != nil {
+		if err := json.Unmarshal(sanitized, &arr); err != nil {
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
 		}
@@ -708,6 +1006,9 @@ func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, app
 			appendList = append(appendList, arr...)
 		}
 	}
+	usedTags := templateOutboundTags(template)
+	prepend = dedupeSubscriptionOutboundList(prepend, usedTags)
+	appendList = dedupeSubscriptionOutboundList(appendList, usedTags)
 	return prepend, appendList, nil
 }
 
@@ -807,8 +1108,13 @@ outbounds are always injected at runtime in GetXrayConfig.
 // xrayOwnPorts lists the ports of Xray's gRPC API and metrics listeners, which ask
 // for no credentials: being reachable from loopback only is their whole protection.
 func xrayOwnPorts() []string {
-	ports := []string{strconv.Itoa(reservedAPIPort())}
-	metrics, _ := (&XrayMetricsService{}).discoverListen()
+	tmpl, _ := (&SettingService{}).GetXrayConfigTemplate()
+	return xrayPortsFromTemplate(tmpl)
+}
+
+func xrayPortsFromTemplate(tmpl string) []string {
+	ports := []string{strconv.Itoa(templateAPIPort(tmpl))}
+	metrics, _ := templateMetricsListen(tmpl)
 	if _, port, err := net.SplitHostPort(metrics); err == nil {
 		ports = append(ports, port)
 	}

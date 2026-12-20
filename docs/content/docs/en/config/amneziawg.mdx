@@ -30,6 +30,7 @@ fingerprint gets through.
 | **Subnet**                | The tunnel's IPv4 subnet (e.g. `10.8.1.0/24`); each client gets an address from it. |
 | **MTU**                   | Interface MTU. Leave at the default unless you have a reason to change it. |
 | **DNS (primary/secondary)** | Seeded into downloadable client configs; the server's own interface doesn't need one. |
+| **Client AllowedIPs**     | Comma-separated IPs/CIDRs written to `[Peer] AllowedIPs` in downloaded configs, QR codes and `vpn://` links, for split tunnelling. Blank keeps `0.0.0.0/0, ::/0`. Server-side peers are not affected. Another 3x-ui panel importing such a link as an outbound only passes these ranges; traffic its routing sends there for other destinations is dropped. |
 | **External interface**    | The host NIC a peer's IPv6 address gets aliased onto when IPv6 is enabled (see below). Leave blank to auto-detect. |
 
 ### Obfuscation (AmneziaWG 3.1)
@@ -62,11 +63,28 @@ value defeats the point, since DPI can fingerprint it over time.
 </Callout>
 
 <Callout type="warn">
-  The 3.1 parameters need a **3.1-capable client**. Clients must run a
-  3.1-capable Amnezia app; blanking the 3.1 fields renders a config older
-  clients still understand. There is no host-side version requirement —
-  the panel ships its own pinned `amneziawg-go`, not whatever happens to be
-  installed on the system.
+  The 3.1 parameters need a **3.1-capable client**. For older clients, pick
+  the AmneziaWG version next to **Regenerate**: **2.0** drops
+  HeaderProtectionKey, ContentPaddingAddition, the timing fields,
+  RandomTrailers and DisableCookies, and turns `H1`-`H4` into ranges;
+  **1.0** also drops `S3`, `S4` and `I1`-`I5` and keeps single `H1`-`H4`
+  values. Picking a version generates a fresh set. The editor shows the
+  oldest version whose config lines cover the values that will be saved (a
+  cleared `S3` or `S4` is saved as its default, so it counts), and
+  **Regenerate** stays on it. The version describes which parameters are
+  set, not whether a particular app or router firmware accepts them: issue
+  #6557 reports Keenetic OS 5.0 reading 1.0 configs and 5.1 reading 2.0, but
+  the presets have not been tested on a Keenetic router, and they do not
+  address the Keenetic traffic problem reported in that issue. There is no
+  host-side version requirement — the panel ships its own pinned
+  `amneziawg-go`, not whatever happens to be installed on the system.
+</Callout>
+
+<Callout type="warn">
+  On a saved inbound, picking another version or pressing **Regenerate** asks
+  for confirmation first. The new parameters take effect when you save the
+  inbound, and every existing client then has to import its configuration
+  again: configs exported before the change stop connecting.
 </Callout>
 
 ## Set it up in the panel
@@ -83,9 +101,10 @@ subnet.
 <Step>
 ### Leave obfuscation on defaults (or regenerate)
 
-The panel fills in a randomized, kernel-valid obfuscation set automatically.
-Use **Regenerate** if you want a fresh one; there's no need to hand-edit these
-unless you have a specific reason to.
+The panel fills in a randomized, kernel-valid AmneziaWG 3.1 obfuscation set
+automatically. If your clients run an older AmneziaWG, pick **1.0** or **2.0**
+instead. Use **Regenerate** if you want a fresh set; there's no need to
+hand-edit these unless you have a specific reason to.
 </Step>
 
 <Step>
@@ -163,6 +182,33 @@ surviving interfaces; traffic between the crash and the first counter read
 after it is not charged. Interfaces and configs the panel cannot prove are its
 own — a same-named link with a different key, or an unmarked, non-regular or
 symlinked config file — are never changed or removed.
+
+### Reboots and kernel module updates
+
+The installer registers amneziawg in `/etc/modules-load.d/amneziawg.conf` so the
+host loads it during boot. If you installed it with an older panel build and
+kernel mode stops working after reboot, rerun the `install-awg-kernel` command
+above using a build that includes boot registration.
+
+Run these checks on the host to identify the installed and loaded module.
+
+```sh
+modinfo amneziawg
+lsmod | grep '^amneziawg '
+awg --version
+```
+
+`modinfo` looks up the module built for the running kernel. `lsmod` lists the
+module only after the kernel has loaded it. The panel's systemd service cannot
+load kernel modules itself, so kernel mode requires the host to load amneziawg
+before the panel starts.
+
+Use the same `install-awg-kernel` command to update the module and tools to the
+versions pinned by your panel build. The installer prints the source tags.
+`modinfo` reports the version declared by the compiled module, which can differ
+from its source tag. An in-use module stays loaded during the install. Schedule
+a maintenance reboot to load the updated module and allow for tunnel
+interruption.
 
 ## Keepalive ranges
 

@@ -2,6 +2,7 @@ package amneziawg
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
@@ -250,6 +251,41 @@ func TestInstanceFromOutbound_RejectsUnparseableAllowedIP(t *testing.T) {
 	}
 	if _, ok := InstanceFromOutbound("t", wrapOutboundSettings(bs)); ok {
 		t.Fatal("unparseable allowedIP must make InstanceFromOutbound return false")
+	}
+}
+
+// wg/awg read a bare address as a single host, and the panel's own vpn:// links
+// carry one when Client AllowedIPs lists it; the import must not drop the outbound.
+func TestAmneziaWGOutboundAcceptsBareAllowedIPAddress(t *testing.T) {
+	m := validOutboundMapT(t)
+	peer(m)["allowedIPs"] = []string{"1.2.3.4", "10.0.0.0/8", "fd00::1"}
+	bs, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateAmneziaWGOutbound("t", wrapOutboundSettings(bs)); err != nil {
+		t.Fatalf("ValidateAmneziaWGOutbound: %v", err)
+	}
+	inst, ok := InstanceFromOutbound("t", wrapOutboundSettings(bs))
+	if !ok {
+		t.Fatal("InstanceFromOutbound dropped an outbound with a bare allowedIPs address")
+	}
+	want := []string{"1.2.3.4/32", "10.0.0.0/8", "fd00::1/128"}
+	if got := inst.Peers[0].AllowedIPs; !slices.Equal(got, want) {
+		t.Fatalf("AllowedIPs = %v, want %v", got, want)
+	}
+}
+
+// wg-quick parses AllowedIPs with inet_pton, which rejects a zone suffix.
+func TestValidateAmneziaWGOutbound_RejectsScopedAllowedIP(t *testing.T) {
+	m := validOutboundMapT(t)
+	peer(m)["allowedIPs"] = []string{"fe80::1%eth0"}
+	bs, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateAmneziaWGOutbound("t", wrapOutboundSettings(bs)); err == nil {
+		t.Fatal("scoped allowedIPs address must be rejected")
 	}
 }
 

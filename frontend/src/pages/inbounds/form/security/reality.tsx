@@ -1,3 +1,4 @@
+import { NativeSelect } from '@/components/form/NativeSelect';
 import { useState, useId } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -18,14 +19,16 @@ import { RadarChartOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/
 import dayjs from 'dayjs';
 
 import { selectTagRender } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField } from '@/components/form/rhf';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
 import {
   validateRealityClientVer,
   validateRealityMaxClientVer,
   validateRealityTarget,
 } from '@/lib/xray/stream-wire-normalize';
-import type { RealityScanResult } from '@/generated/types';
+import type { RealityScanResult, RealityWatchEntry } from '@/generated/types';
+import type { MessageInstance } from 'antd/es/message/interface';
+import RealityWatchSection from './RealityWatchSection';
 import RealityTargetScannerModal, {
   MLDSA65_MIN_CERT_CHAIN_BYTES,
 } from './RealityTargetScannerModal';
@@ -43,6 +46,11 @@ interface RealityFormProps {
   clearRealityKeypair: () => void;
   genMldsa65: () => void;
   clearMldsa65: () => void;
+  inboundId?: number | null;
+  onNode?: boolean;
+  messageApi?: MessageInstance;
+  onWatchDraftChange?: (entry: RealityWatchEntry) => void;
+  onWatchSwitched?: (target: string, serverNames: string[]) => void;
 }
 
 export default function RealityForm({
@@ -58,6 +66,11 @@ export default function RealityForm({
   clearRealityKeypair,
   genMldsa65,
   clearMldsa65,
+  inboundId = null,
+  onNode = false,
+  messageApi,
+  onWatchDraftChange,
+  onWatchSwitched,
 }: RealityFormProps) {
   const { t } = useTranslation();
   const uid = useId();
@@ -95,6 +108,12 @@ export default function RealityForm({
   };
   return (
     <>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 12 }}
+        title={t('pages.inbounds.form.realityMlkemNote')}
+      />
       <FormField
         name={['streamSettings', 'realitySettings', 'show']}
         label={t('pages.inbounds.form.show')}
@@ -112,7 +131,9 @@ export default function RealityForm({
         name={['streamSettings', 'realitySettings', 'settings', 'fingerprint']}
         label="uTLS"
       >
-        <Select options={Object.values(UTLS_FINGERPRINT).map((fp) => ({ value: fp, label: fp }))} />
+        <NativeSelect
+          options={Object.values(UTLS_FINGERPRINT).map((fp) => ({ value: fp, label: fp }))}
+        />
       </FormField>
       <Form.Item
         htmlFor={`${uid}-target`}
@@ -269,29 +290,12 @@ export default function RealityForm({
           />
         </Space.Compact>
       </Form.Item>
-      <Form.Item
-        htmlFor={`${uid}-spiderX`}
+      <RegeneratableInputField
+        name={['streamSettings', 'realitySettings', 'settings', 'spiderX']}
         label={t('pages.inbounds.form.spiderX')}
         tooltip={t('pages.inbounds.form.spiderXHint')}
-      >
-        <Space.Compact block style={{ display: 'flex' }}>
-          <FormField name={['streamSettings', 'realitySettings', 'settings', 'spiderX']} noStyle>
-            <Input
-              id={`${uid}-spiderX`}
-              aria-describedby={`${uid}-spiderX-hint`}
-              style={{ flex: 1 }}
-            />
-          </FormField>
-          <Button
-            aria-label={t('regenerate')}
-            icon={<ReloadOutlined aria-hidden />}
-            onClick={randomizeSpiderX}
-          />
-        </Space.Compact>
-        <span id={`${uid}-spiderX-hint`} hidden>
-          {t('pages.inbounds.form.spiderXHint')}
-        </span>
-      </Form.Item>
+        onRegenerate={randomizeSpiderX}
+      />
       <FormField
         name={['streamSettings', 'realitySettings', 'settings', 'publicKey']}
         label={t('pages.inbounds.publicKey')}
@@ -383,6 +387,14 @@ export default function RealityForm({
             ),
           },
         ]}
+      />
+      <RealityWatchSection
+        inboundId={inboundId}
+        onNode={onNode}
+        scanRealityCandidates={scanRealityCandidates}
+        message={messageApi}
+        onDraftChange={onWatchDraftChange}
+        onSwitched={onWatchSwitched}
       />
       <RealityTargetScannerModal
         open={scannerOpen}

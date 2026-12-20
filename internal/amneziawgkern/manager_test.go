@@ -3,9 +3,11 @@ package amneziawgkern
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -129,6 +131,9 @@ func (h *fakeHost) awg(args []string) (string, error) {
 	}
 	switch args[0] {
 	case "show":
+		if len(args) == 3 && args[2] == "peers" {
+			return strings.Join(slices.Sorted(maps.Keys(kernelPeerNames(l.conf))), "\n"), nil
+		}
 		if l.publicKey == "" {
 			return "(none)", nil
 		}
@@ -146,6 +151,27 @@ func (h *fakeHost) awg(args []string) (string, error) {
 		return "", nil
 	}
 	return "", fmt.Errorf("fake host: unexpected awg %v", args)
+}
+
+func TestKernelClientPresenceChecksOnlyRunningPeerKeys(t *testing.T) {
+	m, host, dir := newTestManager(t)
+	desired := managerDesired(1)
+	desired.Instance.Peers[0].Email = "kept@example.test"
+	if err := m.Ensure(desired); err != nil {
+		t.Fatal(err)
+	}
+	// A new panel process can observe the interface that survived the old manager.
+	recovered := newManager(host, dir)
+	if present, err := recovered.HasClient(t.Context(), "kept@example.test"); err != nil || !present {
+		t.Fatalf("running peer was not attributed: present=%v err=%v", present, err)
+	}
+	if present, err := recovered.HasClient(t.Context(), "unrelated@example.test"); err != nil || present {
+		t.Fatalf("unrelated peer prevented verification: present=%v err=%v", present, err)
+	}
+	delete(host.links, ownedInterfaceName(1))
+	if present, err := recovered.HasClient(t.Context(), "kept@example.test"); err != nil || present {
+		t.Fatalf("stopped interface counted as active: present=%v err=%v", present, err)
+	}
 }
 
 func (h *fakeHost) nftApply(tx string) {
@@ -248,6 +274,39 @@ func forwardRulesFor(h *fakeHost, name string) []string {
 		}
 	}
 	return out
+}
+
+func TestEnsureLegacySubnetMismatchPreservesAvailabilityAndPeerRevocation(t *testing.T) {
+	for _, coldStart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("coldStart=%t", coldStart), func(t *testing.T) {
+			m, h, _ := newTestManager(t)
+			d := managerDesired(1)
+			aliceKey := d.Instance.Peers[0].PublicKey
+			bobKey := d.Instance.Peers[1].PublicKey
+			if !coldStart {
+				if err := m.Ensure(d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.Instance.Peers[1].AllowedIPs = []string{"10.9.1.2/32"}
+			if !coldStart {
+				d.Instance.Peers = d.Instance.Peers[1:]
+			}
+			if err := m.Ensure(d); err != nil {
+				t.Fatalf("a legacy stray peer must not block startup or peer revocation: %v", err)
+			}
+			link := h.links["xui-awg1"]
+			if link == nil || !link.up || strings.Join(link.addresses, ",") != "10.8.1.1/24" {
+				t.Fatalf("legacy configuration lost the interface: %+v", link)
+			}
+			if strings.Contains(link.conf, "PublicKey = "+aliceKey+"\n") != coldStart {
+				t.Fatalf("valid peer was lost at startup or remained after revocation: %s", link.conf)
+			}
+			if !strings.Contains(link.conf, "PublicKey = "+bobKey+"\n") || !strings.Contains(h.nat["xui_awg1"], "ip saddr 10.8.1.0/24") {
+				t.Fatalf("legacy runtime configuration was unexpectedly changed: interface=%+v NAT=%s", link, h.nat["xui_awg1"])
+			}
+		})
+	}
 }
 
 // TestEnsureBuildsInterfaceWithoutShell: every step is a direct exec, so no

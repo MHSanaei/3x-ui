@@ -119,6 +119,34 @@ describe('rawInboundToFormValues', () => {
     const result = InboundFormSchema.safeParse(values);
     expect(result.success).toBe(true);
   });
+
+  it('keeps already stored signed keep-alive values through a save', () => {
+    const row = {
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/app',
+          mode: 'auto',
+          enableXmux: true,
+          xmux: { hKeepAlivePeriod: -2 },
+        },
+        sockopt: { tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 },
+      },
+    };
+    const values = rawInboundToFormValues(row);
+    expect(InboundFormSchema.safeParse(values).success).toBe(true);
+
+    const payload = formValuesToWirePayload(values);
+    const stream = JSON.parse(payload.streamSettings) as {
+      sockopt: Record<string, unknown>;
+      xhttpSettings: { xmux: Record<string, unknown> };
+    };
+    expect(stream.sockopt.tcpKeepAliveIdle).toBe(-1);
+    expect(stream.sockopt.tcpKeepAliveInterval).toBe(-2);
+    expect(stream.xhttpSettings.xmux.hKeepAlivePeriod).toBe(-2);
+  });
 });
 
 // Regression: wireguard (UDP-only) and tunnel (dokodemo-door) have no
@@ -271,7 +299,7 @@ describe('formValuesToWirePayload', () => {
     // the wire payload prunes empty arrays and collapses disabled sniffing
     // to `{ enabled: false }`. Top-level scalars and the protocol picker
     // must still survive the round trip without loss.
-    const original = rawInboundToFormValues(vlessRow);
+    const original = rawInboundToFormValues({ ...vlessRow, preserveClientTraffic: true });
     const payload = formValuesToWirePayload(original);
     const replay = rawInboundToFormValues({
       port: payload.port,
@@ -289,6 +317,7 @@ describe('formValuesToWirePayload', () => {
       expiryTime: payload.expiryTime,
       trafficReset: payload.trafficReset,
       trafficResetDay: payload.trafficResetDay,
+      preserveClientTraffic: payload.preserveClientTraffic,
       lastTrafficResetTime: payload.lastTrafficResetTime,
       nodeId: payload.nodeId ?? null,
     });
@@ -299,6 +328,7 @@ describe('formValuesToWirePayload', () => {
     expect(replay.up).toBe(original.up);
     expect(replay.down).toBe(original.down);
     expect(replay.trafficResetDay).toBe(original.trafficResetDay);
+    expect(replay.preserveClientTraffic).toBe(true);
     expect(replay.streamSettings).toEqual(original.streamSettings);
   });
 
@@ -306,6 +336,12 @@ describe('formValuesToWirePayload', () => {
     expect(
       rawInboundToFormValues({ ...vlessRow, trafficResetDay: undefined }).trafficResetDay,
     ).toBe(1);
+  });
+
+  it('keeps the existing reset behavior for older inbounds', () => {
+    const values = rawInboundToFormValues(vlessRow);
+    expect(values.preserveClientTraffic).toBe(false);
+    expect(formValuesToWirePayload(values).preserveClientTraffic).toBe(false);
   });
 });
 
@@ -476,7 +512,7 @@ describe('xhttp xmux maxConcurrency survives a load/re-save round-trip', () => {
     expect(xhttp.enableXmux).toBe(true);
     const xmux = xhttp.xmux as Record<string, unknown>;
     expect(xmux.maxConcurrency).toBe('1-2');
-    expect(xmux.maxConnections).toBe(0);
+    expect(xmux).not.toHaveProperty('maxConnections');
   });
 
   it('formValuesToWirePayload keeps maxConcurrency on an unedited re-save', () => {
@@ -487,3 +523,102 @@ describe('xhttp xmux maxConcurrency survives a load/re-save round-trip', () => {
     expect(xmux.maxConcurrency).toBe('1-2');
   });
 });
+
+describe('XHTTP separate download', () => {
+  const downloadSettings = {
+    address: 'download.example.org',
+    port: 443,
+    network: 'xhttp',
+    security: 'tls',
+    tlsSettings: { serverName: 'download.example.org', alpn: ['h2'] },
+    xhttpSettings: { path: '/down' },
+  };
+
+  it.each([
+    ['stream-one', downloadSettings, 'Separate download is incompatible with stream-one.'],
+    ['auto', { ...downloadSettings, network: 'tcp' }, 'Select XHTTP for the download transport.'],
+    [
+      'auto',
+      { ...downloadSettings, security: 'reality', realitySettings: { password: 'abc' } },
+      'Enter a 32-byte unpadded base64url REALITY public key.',
+    ],
+  ] as const)('rejects invalid separate download settings before save', (mode, download, why) => {
+    const form = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: { mode, extra: { downloadSettings: download } },
+      },
+    });
+    const result = InboundFormSchema.safeParse(form);
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([why]);
+  });
+
+  it.each([true, false])('retains the entire download stream (wrapped=%s)', (wrapped) => {
+    const tuning = {
+      downloadSettings,
+      noGRPCHeader: true,
+      uplinkChunkSize: '512-1024',
+      scMinPostsIntervalMs: '60',
+      xmux: { maxConnections: 4 },
+    };
+    const advanced = { ...tuning, futureOption: { weights: [1, 2] } };
+    const xhttpSettings = { path: '/up', ...(wrapped ? { extra: advanced } : advanced) };
+    const stream = { network: 'xhttp', security: 'none', xhttpSettings };
+    const form = rawInboundToFormValues({ ...vlessRow, streamSettings: JSON.stringify(stream) });
+    const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
+    expect(saved.xhttpSettings).toMatchObject({ path: '/up', ...advanced });
+  });
+});
+
+it.each([true, false])(
+  'saves an unrelated edit with numeric XHTTP ranges (wrapped=%s)',
+  (wrapped) => {
+    const ranges = {
+      xPaddingBytes: 512,
+      scMinPostsIntervalMs: 60,
+      scMaxEachPostBytes: 32768,
+      scStreamUpServerSecs: 25,
+      sessionIDLength: 12,
+      sessionIDTable: 'Base62',
+      xmux: { maxConcurrency: 4, hMaxRequestTimes: 700, hMaxReusableSecs: 2400 },
+    };
+    const form = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: wrapped ? { extra: ranges } : ranges,
+      },
+    });
+    const parsed = InboundFormSchema.parse({ ...form, remark: 'edited' });
+    const payload = formValuesToWirePayload(parsed);
+    expect(payload.remark).toBe('edited');
+    expect(JSON.parse(payload.streamSettings).xhttpSettings).toMatchObject({
+      xPaddingBytes: '512',
+      scMinPostsIntervalMs: '60',
+      scMaxEachPostBytes: '32768',
+      scStreamUpServerSecs: '25',
+      sessionIDLength: '12',
+      xmux: { maxConcurrency: 4, hMaxRequestTimes: 700, hMaxReusableSecs: 2400 },
+    });
+  },
+);
+
+it.each([true, false])(
+  'treats explicit null downloadSettings as disabled (wrapped=%s)',
+  (wrapped) => {
+    const tuning = { downloadSettings: null, xPaddingBytes: '200-300' };
+    const stream = {
+      network: 'xhttp',
+      security: 'none',
+      xhttpSettings: wrapped ? { extra: tuning } : tuning,
+    };
+    const form = rawInboundToFormValues({ ...vlessRow, streamSettings: JSON.stringify(stream) });
+    const parsed = InboundFormSchema.parse({ ...form, remark: 'edited' });
+    const saved = JSON.parse(formValuesToWirePayload(parsed).streamSettings);
+    expect(saved.xhttpSettings).not.toHaveProperty('downloadSettings');
+    expect(saved.xhttpSettings.xPaddingBytes).toBe('200-300');
+  },
+);
