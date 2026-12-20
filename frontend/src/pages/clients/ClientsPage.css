@@ -1,7 +1,3 @@
-.clients-page .ant-table-tbody > tr > td.client-actions-cell {
-  padding-inline: 4px;
-}
-
 .clients-page .ant-pagination-options-size-changer,
 .clients-page .ant-pagination-options-size-changer .ant-select-selector {
   min-width: 100px;
@@ -200,21 +196,13 @@
   }
 }
 
-/* The Client column takes the width the other columns leave: its lines claim none
-   of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
 .email-cell {
   display: flex;
   flex-direction: column;
-  min-width: 140px;
 }
 
 .email-cell .email {
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  width: 0;
-  min-width: 100%;
 }
 
 .email-cell .sub {
@@ -224,13 +212,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  width: 0;
-  min-width: 100%;
-}
-
-/* Translated status and relative-expiry labels wrap at spaces instead of widening the table. */
-.clients-page .client-label-col .ant-tag {
-  white-space: normal;
+  max-width: 220px;
 }
 
 .client-cards {

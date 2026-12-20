@@ -34,7 +34,6 @@ import {
   DeleteOutlined,
   DisconnectOutlined,
   DownloadOutlined,
-  CopyOutlined,
   EditOutlined,
   FilterOutlined,
   InfoCircleOutlined,
@@ -398,16 +397,13 @@ export default function ClientsPage() {
 
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
-  const formIntent = useRef({ latest: 0, active: 0 });
-  const [formSession, setFormSession] = useState<{
-    id: number;
-    mode: 'add' | 'edit';
-    client: ClientRecord | null;
-    cloneOf?: ClientRecord;
-    attachedIds?: number[];
-    externalLinks?: ExternalLink[];
-    tunnelAllowedIPs?: Record<number, string>;
-  }>({ id: 0, mode: 'add', client: null });
+  const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
+  const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
+  const [editingAttachedIds, setEditingAttachedIds] = useState<number[]>([]);
+  const [editingExternalLinks, setEditingExternalLinks] = useState<ExternalLink[]>([]);
+  const [editingTunnelAllowedIPs, setEditingTunnelAllowedIPs] = useState<Record<number, string>>(
+    {},
+  );
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
@@ -707,59 +703,32 @@ export default function ClientsPage() {
     }
   }
 
-  const onAdd = useCallback(() => {
-    const intent = formIntent.current;
-    const id = ++intent.latest;
-    intent.active = id;
-    setFormSession({ id, mode: 'add', client: null });
+  function onAdd() {
+    setFormMode('add');
+    setEditingClient(null);
+    setEditingAttachedIds([]);
+    setEditingExternalLinks([]);
+    setEditingTunnelAllowedIPs({});
     setFormOpen(true);
-  }, []);
+  }
 
-  const hydrateForm = useCallback(
-    async (email: string, mode: 'edit' | 'clone') => {
+  const onEdit = useCallback(
+    async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      const intent = formIntent.current;
-      const id = ++intent.latest;
-      const full = await hydrate(email, true).catch(() => null);
-      if (id !== intent.latest) return;
-      if (!full) {
-        messageApi.error(t('somethingWentWrong'));
-        return;
-      }
-
-      const attachedIds = [...full.inboundIds];
-      const nextSession: typeof formSession =
-        mode === 'edit'
-          ? {
-              id,
-              mode: 'edit',
-              client: { ...row, ...full.client },
-              attachedIds,
-              externalLinks: full.externalLinks,
-              tunnelAllowedIPs: full.tunnelAllowedIPs,
-            }
-          : { id, mode: 'add', client: null, cloneOf: full.client, attachedIds };
-
-      intent.active = id;
-      setFormSession(nextSession);
+      setFormMode('edit');
+      // Paged list omits per-client secrets to keep the row payload tiny;
+      // edit needs them, so fetch the full record first.
+      const full = await hydrate(row.email);
+      const merged: ClientRecord = full ? { ...row, ...full.client } : { ...row };
+      setEditingClient(merged);
+      const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
+      setEditingAttachedIds([...ids]);
+      setEditingExternalLinks(Array.isArray(full?.externalLinks) ? [...full.externalLinks] : []);
+      setEditingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setFormOpen(true);
     },
-    [hydrate, messageApi, t],
-  );
-
-  const onEdit = useCallback((email: string) => hydrateForm(email, 'edit'), [hydrateForm]);
-  const onClone = useCallback((email: string) => hydrateForm(email, 'clone'), [hydrateForm]);
-
-  const onFormOpenChange = useCallback(
-    (open: boolean) => {
-      const intent = formIntent.current;
-      if (open || intent.active !== formSession.id) return;
-      intent.latest++;
-      intent.active = 0;
-      setFormOpen(false);
-    },
-    [formSession.id],
+    [hydrate],
   );
 
   const onDelete = useCallback(
@@ -1113,8 +1082,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.actions'),
         key: 'actions',
-        width: 152,
-        className: 'client-actions-cell',
+        width: 200,
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
@@ -1122,7 +1090,6 @@ export default function ClientsPage() {
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
             onEdit={onEdit}
-            onClone={onClone}
             onDelete={onDelete}
           />
         ),
@@ -1130,7 +1097,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.enabled'),
         key: 'enable',
-        width: 68,
+        width: 80,
         render: (_v, record) => (
           <Switch
             checked={!!record.enable}
@@ -1144,8 +1111,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.online'),
         key: 'online',
-        width: 80,
-        className: 'client-label-col',
+        width: 90,
         render: (_v, record) => {
           const bucket = clientBucket(record);
           const lastOnline = record.traffic?.lastOnline ?? 0;
@@ -1176,12 +1142,10 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.client'),
         key: 'email',
-        // No width: this column absorbs what the others leave (see .email-cell).
+        width: 220,
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email" title={record.email}>
-              {record.email}
-            </span>
+            <span className="email">{record.email}</span>
             {record.subId && (
               <span className="sub" title={record.subId}>
                 {record.subId}
@@ -1194,7 +1158,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.group'),
         key: 'group',
-        width: 90,
+        width: 130,
         hidden: allGroups.length === 0,
         render: (_v, record) => {
           if (!record.group) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -1205,16 +1169,7 @@ export default function ClientsPage() {
           return (
             <Tag
               color="geekblue"
-              title={record.group}
-              style={{
-                margin: 0,
-                cursor: 'pointer',
-                opacity: isActive ? 0.6 : 1,
-                maxWidth: 74,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                verticalAlign: 'bottom',
-              }}
+              style={{ margin: 0, cursor: 'pointer', opacity: isActive ? 0.6 : 1 }}
               role="button"
               tabIndex={0}
               onClick={(e) => {
@@ -1231,7 +1186,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.attachedInbounds'),
         key: 'inboundIds',
-        width: 140,
+        width: 170,
         render: (_v, record) => {
           return (
             <ClientInboundChips
@@ -1246,7 +1201,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.traffic'),
         key: 'traffic',
-        width: 244,
+        width: 300,
         render: (_v, record) => (
           <ClientTrafficCell
             up={record.traffic?.up}
@@ -1277,14 +1232,13 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.remaining'),
         key: 'remaining',
-        width: 90,
+        width: 130,
         render: (_v, record) => <Tag color={remainingColor(record)}>{remainingLabel(record)}</Tag>,
       },
       {
         title: t('pages.clients.duration'),
         key: 'expiryTime',
-        width: 94,
-        className: 'client-label-col',
+        width: 130,
         render: (_v, record) => (
           <Tooltip title={expiryLabel(record)}>
             <Tag color={expiryColor(record)}>
@@ -1796,7 +1750,7 @@ export default function ClientsPage() {
                           rowClassName={rowClassName}
                           pagination={tablePagination}
                           size="small"
-                          scroll={{ x: true }}
+                          scroll={{ x: 'max-content' }}
                           onChange={onTableChange}
                           locale={{
                             emptyText: (
@@ -1934,16 +1888,6 @@ export default function ClientsPage() {
                                               onClick: () => onEdit(row.email),
                                             },
                                             {
-                                              key: 'clone',
-                                              label: (
-                                                <>
-                                                  <CopyOutlined aria-hidden />{' '}
-                                                  {t('pages.inbounds.clone')}
-                                                </>
-                                              ),
-                                              onClick: () => onClone(row.email),
-                                            },
-                                            {
                                               key: 'delete',
                                               danger: true,
                                               label: (
@@ -2000,20 +1944,18 @@ export default function ClientsPage() {
 
         <LazyMount when={formOpen}>
           <ClientFormModal
-            key={formSession.id}
             open={formOpen}
-            mode={formSession.mode}
-            cloneOf={formSession.cloneOf}
-            client={formSession.client}
-            attachedIds={formSession.attachedIds}
-            attachedExternalLinks={formSession.externalLinks}
-            tunnelAllowedIPs={formSession.tunnelAllowedIPs}
+            mode={formMode}
+            client={editingClient}
+            attachedIds={editingAttachedIds}
+            attachedExternalLinks={editingExternalLinks}
+            tunnelAllowedIPs={editingTunnelAllowedIPs}
             inbounds={inbounds}
             tgBotEnable={tgBotEnable}
             groups={allGroups}
             save={onSave}
             resetTraffic={resetTraffic}
-            onOpenChange={onFormOpenChange}
+            onOpenChange={setFormOpen}
           />
         </LazyMount>
         <LazyMount when={infoOpen}>
