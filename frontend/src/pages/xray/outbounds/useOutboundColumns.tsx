@@ -46,7 +46,7 @@ interface OutboundColumnsParams {
   testMode: OutboundTestMode;
   rows: OutboundRow[];
   outboundsTraffic: OutboundTrafficRow[];
-  outboundTestStates: Record<number, OutboundTestState>;
+  outboundTestStates: Record<string, OutboundTestState>;
   openEdit: (idx: number) => void;
   setFirst: (idx: number) => void;
   moveUp: (idx: number) => void;
@@ -252,7 +252,7 @@ export function useOutboundColumns({
         align: 'left',
         width: 210,
         render: (_v, record) => {
-          const egress = testResult(outboundTestStates, record.key)?.egress;
+          const egress = testResult(outboundTestStates, record.testKey)?.egress;
           const addresses = [
             egress?.ipv4 ? { label: 'v4', value: egress.ipv4 } : null,
             egress?.ipv6 ? { label: 'v6', value: egress.ipv6 } : null,
@@ -290,7 +290,7 @@ export function useOutboundColumns({
         align: 'left',
         width: 160,
         render: (_v, record) => {
-          const egress = testResult(outboundTestStates, record.key)?.egress;
+          const egress = testResult(outboundTestStates, record.testKey)?.egress;
           if (!egress?.country) {
             return (
               <Tooltip title={t('pages.xray.outbound.egressHint')}>
@@ -331,9 +331,9 @@ export function useOutboundColumns({
         align: 'left',
         width: 140,
         render: (_v, record) => {
-          const r = testResult(outboundTestStates, record.key);
+          const r = testResult(outboundTestStates, record.testKey);
           if (!r)
-            return isTesting(outboundTestStates, record.key) ? (
+            return isTesting(outboundTestStates, record.testKey) ? (
               <LoadingOutlined aria-label={t('loading')} />
             ) : (
               <span className="empty">—</span>
@@ -353,8 +353,8 @@ export function useOutboundColumns({
             <Button
               type="primary"
               shape="circle"
-              loading={isTesting(outboundTestStates, record.key)}
-              disabled={isUntestable(record) || isTesting(outboundTestStates, record.key)}
+              loading={isTesting(outboundTestStates, record.testKey)}
+              disabled={isUntestable(record) || isTesting(outboundTestStates, record.testKey)}
               icon={<ThunderboltOutlined aria-hidden />}
               aria-label={t('check')}
               onClick={() => onTest(record.key, testMode)}

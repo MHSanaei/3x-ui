@@ -1,5 +1,5 @@
 import i18next from 'i18next';
-import { httpRequest } from '@/api/http-init';
+import { httpRequest, NetworkError } from '@/api/http-init';
 import type { HttpResponse } from '@/api/http-init';
 import { getMessage } from './messageBus';
 
@@ -67,6 +67,16 @@ export class HttpUtil {
     return typeof data === 'object' ? (data as Msg) : new Msg(false, 'unknown data:', data);
   }
 
+  static _errorToMsg<T>(error: unknown): Msg<T> {
+    if (error instanceof NetworkError) return new Msg<T>(false, i18next.t('panelNoResponse'));
+    const err = error as {
+      response?: { data?: { msg?: string; message?: string } };
+      message?: string;
+    };
+    const data = err.response?.data;
+    return new Msg<T>(false, data?.msg || data?.message || err.message || 'Request failed');
+  }
+
   static async get<T = unknown>(
     url: string,
     params?: unknown,
@@ -79,15 +89,7 @@ export class HttpUtil {
       if (!silent) this._handleMsg(msg, silentSuccess);
       return msg;
     } catch (error) {
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) {
         console.error('GET request failed:', error);
         this._handleMsg(errorMsg);
@@ -108,15 +110,7 @@ export class HttpUtil {
       if (!silent) this._handleMsg(msg, silentSuccess);
       return msg;
     } catch (error) {
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) {
         console.error('POST request failed:', error);
         this._handleMsg(errorMsg);
@@ -134,15 +128,7 @@ export class HttpUtil {
       return msg;
     } catch (error) {
       console.error('DELETE request failed:', error);
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) this._handleMsg(errorMsg);
       return errorMsg;
     }
@@ -254,9 +240,9 @@ export class RandomUtil {
     return Array.from(randomValues, (v) => seq[v % seqLength]).join('');
   }
 
-  static randomShortIds(): string {
+  static randomShortIds(): string[] {
     const lengths = [2, 4, 6, 8, 10, 12, 14, 16].sort(() => Math.random() - 0.5);
-    return lengths.map((len) => this.randomSeq(len, { type: 'hex' })).join(',');
+    return lengths.map((len) => this.randomSeq(len, { type: 'hex' }));
   }
 
   static randomLowerAndNum(len: number): string {
@@ -323,6 +309,10 @@ export class RandomUtil {
     }
 
     return result;
+  }
+
+  static randomURLPath(length: number = 16): string {
+    return `/${this.randomLowerAndNum(length)}`;
   }
 }
 
@@ -660,6 +650,17 @@ export class Wireguard {
   }
 }
 
+export function deriveWireguardPublicKey(secretKey: unknown): string {
+  if (typeof secretKey !== 'string' || !secretKey) return '';
+  try {
+    const privateKey = Wireguard.keyFromBase64(secretKey);
+    if (privateKey.length !== 32) return '';
+    return Wireguard.keyToBase64(Wireguard.generatePublicKey(privateKey));
+  } catch {
+    return '';
+  }
+}
+
 export class ClipboardManager {
   static async copyText(content: unknown = ''): Promise<boolean> {
     const text = String(content ?? '');
@@ -965,6 +966,7 @@ export class LanguageManager {
 
       const simularLangs: [string, string][] = [
         ['ar', LanguageManager.supportedLanguages[0].value],
+        ['en', LanguageManager.supportedLanguages[1].value],
         ['fa', LanguageManager.supportedLanguages[2].value],
         ['ja', LanguageManager.supportedLanguages[5].value],
         ['ru', LanguageManager.supportedLanguages[6].value],
@@ -977,21 +979,15 @@ export class LanguageManager {
         ['sk', LanguageManager.supportedLanguages[13].value],
       ];
 
-      simularLangs.forEach((pair) => {
-        if (lang === pair[0]) {
-          lang = pair[1];
-        }
-      });
-
-      if (LanguageManager.isSupportLanguage(lang)) {
-        CookieManager.setCookie(cookieName, lang, 365);
-      } else {
-        CookieManager.setCookie(cookieName, 'en-US', 365);
-        window.location.reload();
+      if (!LanguageManager.isSupportLanguage(lang)) {
+        const baseLang = lang.split('-')[0].toLowerCase();
+        const match = simularLangs.find((pair) => lang === pair[0] || baseLang === pair[0]);
+        lang = match ? match[1] : 'en-US';
       }
+      CookieManager.setCookie(cookieName, lang, 365);
     } else {
-      CookieManager.setCookie(cookieName, 'en-US', 365);
-      window.location.reload();
+      lang = 'en-US';
+      CookieManager.setCookie(cookieName, lang, 365);
     }
 
     return lang;

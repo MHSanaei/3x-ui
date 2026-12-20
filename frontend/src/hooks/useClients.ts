@@ -417,7 +417,7 @@ export function useClients(options: UseClientsOptions = {}) {
         externalLinks?: ExternalLinkInput[];
       },
     ): Promise<Msg<BulkAdjustResult>> => {
-      if (payload.externalLinks !== undefined) await ExternalLinksAppendSchema.parseAsync(payload);
+      if (payload.externalLinks !== undefined) ExternalLinksAppendSchema.parse(payload);
       const raw = await HttpUtil.post('/panel/api/clients/bulkAdjust', payload, JSON_HEADERS);
       return parseMsg(raw, BulkAdjustResultSchema, 'clients/bulkAdjust');
     },

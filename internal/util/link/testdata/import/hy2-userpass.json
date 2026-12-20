@@ -1,0 +1,31 @@
+{
+  "link": "hy2://user:pass@example.com:443?sni=example.com#hy2-userpass",
+  "outbound": {
+    "protocol": "hysteria",
+    "tag": "hy2-userpass",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "version": 2
+    },
+    "streamSettings": {
+      "network": "hysteria",
+      "security": "tls",
+      "hysteriaSettings": {
+        "version": 2,
+        "auth": "user:pass",
+        "udpIdleTimeout": 60
+      },
+      "tlsSettings": {
+        "serverName": "example.com",
+        "alpn": [
+          "h3"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

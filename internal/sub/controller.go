@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -432,7 +433,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
 	}
@@ -445,7 +446,7 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, false)
 	if !ok {
 		return true
 	}
@@ -458,13 +459,26 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	return true
 }
 
-func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
+func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (PageData, bool) {
 	subId := c.Param("subid")
 	_, host, _, hostHeader := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
+	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+	// only what a reader without a device may get: the hand-imported configs or none.
+	access := service.SubConfigsAll
+	if includeLinks {
+		var err error
+		if access, err = a.clientService.ConfigAccessWithoutDevice(subId); err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+		if access == service.SubConfigsHandImport {
+			subReq.linkFilter = handImportLinkFilter()
+		}
+	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -485,15 +499,16 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
-	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
-	if err != nil {
-		writeSubError(c, err)
-		return PageData{}, false
-	}
-	// A browser sends no X-HWID and cannot pass the device gate, so the page lists
-	// the gated subscription URLs and leaves the configs to the body routes.
-	if deviceLimited {
-		page.Result, page.LinkRemarks = []string{}, []string{}
+	if includeLinks {
+		// Decide again: a limit set while the page was built must not let its configs through.
+		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
+		if err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
+			page.Result, page.LinkRemarks = []string{}, []string{}
+		}
 	}
 	return page, true
 }
@@ -684,8 +699,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	// loads from `<basePath>assets/...` where the static handler is
 	// actually mounted.
 	if basePath != "/" && basePath != "" {
-		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+basePath+`assets/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+basePath+`assets/`))
+		escapedAttrBase := html.EscapeString(basePath)
+		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+escapedAttrBase+`assets/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+escapedAttrBase+`assets/`))
 	}
 
 	subData := a.subPageContext(page)
@@ -715,20 +731,11 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		subDataJSON = []byte("{}")
 	}
 
-	// Defense-in-depth string-escape for the basePath embed — admin-
-	// controlled but cheap to harden.
-	jsEscape := strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"<", `<`,
-		">", `>`,
-		"&", `&`,
-	)
-	escapedBase := jsEscape.Replace(basePath)
+	// Encode as a JSON string literal so <, >, &, and line separators cannot
+	// break out of the inline <script> tag.
+	escapedBase, _ := json.Marshal(basePath)
 
-	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
+	inject := []byte(`<script>window.X_UI_BASE_PATH=` + string(escapedBase) + `;` +
 		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 

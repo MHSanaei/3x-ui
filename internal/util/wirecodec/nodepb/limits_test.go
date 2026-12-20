@@ -303,3 +303,54 @@ func TestEnvelopeRejectsDuplicateCollectionContainers(t *testing.T) {
 		t.Fatalf("duplicate snapshot structure: %v", err)
 	}
 }
+
+func TestUnmarshalEnvelopeBoundedSnapshotInboundRefsAndSingularStats(t *testing.T) {
+	limits := DefaultEnvelopeLimits
+	limits.MaxSnapshotInboundRefs = 2
+	marshal := func(env *Envelope) []byte {
+		t.Helper()
+		b, err := proto.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	atLimit := &Envelope{Success: true, Obj: &Envelope_TrafficSnapshot{TrafficSnapshot: &NodeTrafficSnapshotV1{
+		Version: 1,
+		Structure: &NodeSnapshotStructure{
+			InboundRefsPresent: true,
+			InboundRefs: []*NodeSnapshotInboundRef{
+				{Id: 1, Token: "aa"},
+				{Id: 2, Token: "bb"},
+			},
+		},
+	}}}
+	if _, err := UnmarshalEnvelopeBounded(marshal(atLimit), limits); err != nil {
+		t.Fatalf("inboundRefs at limit rejected: %v", err)
+	}
+	overLimit := &Envelope{Success: true, Obj: &Envelope_TrafficSnapshot{TrafficSnapshot: &NodeTrafficSnapshotV1{
+		Version: 1,
+		Structure: &NodeSnapshotStructure{
+			InboundRefsPresent: true,
+			InboundRefs: []*NodeSnapshotInboundRef{
+				{Id: 1, Token: "aa"},
+				{Id: 2, Token: "bb"},
+				{Id: 3, Token: "cc"},
+			},
+		},
+	}}}
+	if _, err := UnmarshalEnvelopeBounded(marshal(overLimit), limits); !errors.Is(err, ErrListTooLong) {
+		t.Fatalf("inboundRefs over limit err = %v, want ErrListTooLong", err)
+	}
+
+	withoutStats := marshal(&Envelope{Success: true, Obj: &Envelope_Inbound{Inbound: &Inbound{Id: 7, Tag: "in-7"}}})
+	if HasSingularInboundStats(withoutStats) {
+		t.Fatal("HasSingularInboundStats reported true for inbound without client_stats")
+	}
+	withStats := marshal(&Envelope{Success: true, Obj: &Envelope_Inbound{Inbound: &Inbound{
+		Id: 7, Tag: "in-7", ClientStatsPresent: true, ClientStats: []*ClientTraffic{{Id: 1, Email: "a@x"}},
+	}}})
+	if !HasSingularInboundStats(withStats) {
+		t.Fatal("HasSingularInboundStats missed client_stats on singular inbound")
+	}
+}

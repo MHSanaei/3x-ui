@@ -32,10 +32,15 @@ type OpenVPNPreflightReport struct {
 // validation as Save. It does not mutate the template or start a tunnel.
 func Preflight(settings Settings) OpenVPNPreflightReport {
 	result := OpenVPNPreflightReport{Entries: make([]OpenVPNFinding, 0)}
-	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) {
-		opts := settings.parserOptions()
-		report, err := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
-		result.Inspected = err == nil && !report.Incomplete
+	if settings.validProfileInput() && looksLikeWireGuardProfile(settings.Profile) {
+		result.Inspected = true
+		result.Terminal = &OpenVPNFinding{Capability: string(profile.Rejected), Code: string(errWireGuardProfile.code)}
+		return result
+	}
+	config, opts, err := settings.parseClientConfig()
+	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) && settings.validServerName() {
+		report, inspectErr := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
+		result.Inspected = inspectErr == nil && !report.Incomplete
 		result.Truncated = len(report.Entries) > maxPreflightEntries
 		// Preserve warning and failure visibility when there are many valid lines.
 		for _, supported := range []bool{false, true} {
@@ -46,9 +51,6 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 				if (entry.Capability == profile.Supported) != supported {
 					continue
 				}
-				if entry.Capability == profile.Ignored && !allowsHint(entry.Directive, opts.ExpressVPNManual) {
-					entry.Capability, entry.Code = profile.PolicyDisabled, profile.CodeUnsupported
-				}
 				// The library emits only names from its registry, never raw tokens.
 				result.Entries = append(result.Entries, OpenVPNFinding{
 					Line: entry.Line, Directive: entry.Directive, Capability: string(entry.Capability), Code: string(entry.Code),
@@ -58,7 +60,6 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 		slices.SortStableFunc(result.Entries, func(a, b OpenVPNFinding) int { return a.Line - b.Line })
 	}
 
-	config, err := settings.clientConfig()
 	if err == nil {
 		err = validateRuntime(config)
 	}

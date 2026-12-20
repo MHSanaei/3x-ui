@@ -1,4 +1,5 @@
 import { splitCsv, splitMatcherCsv } from '@/lib/xray/csv';
+import type { RoutingRule } from './RuleFormModal';
 import type { RuleRow } from './types';
 
 export function arrJoin(v: unknown): string | undefined {
@@ -115,6 +116,28 @@ export function inboundTagChipPreview(
   remarkByTag: Record<string, string> = {},
 ): string {
   return chipPreviewParts(formatInboundTagList(tags, remarkByTag));
+}
+
+export function toRuleRow(rule: RoutingRule, key: number): RuleRow {
+  const row: RuleRow = { key };
+  row.enabled = rule.enabled !== false;
+  row.domain = arrJoin(resolveEffectiveRuleDomain(rule));
+  row.ip = arrJoin(rule.ip);
+  row.port = rule.port != null ? String(rule.port) : undefined;
+  row.sourcePort = rule.sourcePort != null ? String(rule.sourcePort) : undefined;
+  row.vlessRoute = rule.vlessRoute != null ? String(rule.vlessRoute) : undefined;
+  row.network = rule.network;
+  row.sourceIP = arrJoin(resolveEffectiveRuleSource(rule));
+  row.user = arrJoin(rule.user);
+  row.inboundTag = arrJoin(rule.inboundTag);
+  row.protocol = arrJoin(rule.protocol);
+  if (rule.attrs && typeof rule.attrs === 'object' && !Array.isArray(rule.attrs)) {
+    row.attrs = JSON.stringify(rule.attrs, null, 2);
+  }
+  row.comment = rule.comment || undefined;
+  row.outboundTag = rule.outboundTag;
+  row.balancerTag = rule.balancerTag;
+  return row;
 }
 
 /** The internal api rule (stats traffic) — its enabled state must stay locked on. */

@@ -5,7 +5,15 @@ import InboundFormModal from '@/pages/inbounds/form/InboundFormModal';
 import { DBInbound } from '@/models/dbinbound';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
-import { HttpUtil } from '@/utils';
+import { HttpUtil, Wireguard } from '@/utils';
+import {
+  AWG_CLIENT_VERSIONS,
+  type AwgClientVersion,
+  awgClientVersion,
+  generateAwgObfuscation,
+} from '@/lib/xray/amneziawg-obfuscation';
+import { genAmneziaWGConfig } from '@/lib/xray/inbound-link';
+import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
 
 import {
   renderWithProviders,
@@ -863,4 +871,118 @@ describe('Shadowsocks REALITY form', () => {
     );
     expect(post).not.toHaveBeenCalled();
   });
+});
+
+describe('AmneziaWG version preset on a saved inbound', () => {
+  const keys = Wireguard.generateKeypair();
+  const tunnel = {
+    privateKey: keys.privateKey,
+    publicKey: keys.publicKey,
+    subnetIp: '10.66.0.0',
+    subnetCidr: 22,
+    mtu: 1380,
+    primaryDns: '9.9.9.9',
+    secondaryDns: '149.112.112.112',
+    clientAllowedIPs: '10.66.0.0/22',
+    externalInterface: 'eth1',
+    ipv6Enabled: false,
+    ipv6Subnet: '',
+    ipv6ExternalInterface: '',
+    kernelMode: false,
+  };
+
+  function awgInbound(server: Record<string, unknown>) {
+    return new DBInbound({
+      id: 45,
+      port: 51820,
+      listen: '',
+      protocol: 'amneziawg',
+      remark: 'awg',
+      enable: true,
+      settings: { server, clients: [{ email: 'peer-1', allowedIPs: ['10.66.0.2/32'] }] },
+      streamSettings: {},
+      sniffing: { enabled: false },
+      nodeId: null,
+      shareAddrStrategy: 'listen',
+      shareAddr: '',
+    });
+  }
+
+  async function saveServer(): Promise<Record<string, unknown>> {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/45';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { settings: string };
+    return (JSON.parse(payload.settings) as { server: Record<string, unknown> }).server;
+  }
+
+  async function openEditor(server: Record<string, unknown>) {
+    await renderCloneLikeEdit(awgInbound(server));
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+  }
+
+  const versionRadio = (version: AwgClientVersion) =>
+    screen.getByRole('radio', { name: version }) as HTMLInputElement;
+
+  const previous: Record<AwgClientVersion, AwgClientVersion> = {
+    '1.0': '3.1',
+    '2.0': '3.1',
+    '3.1': '1.0',
+  };
+
+  const KEYS_NEWER_THAN_2_0 = [
+    'HeaderProtectionKey',
+    'ContentPaddingAddition',
+    'RekeyAfterTime',
+    'RekeyTimeout',
+    'RejectAfterTime',
+    'KeepaliveTimeout',
+    'MaxHandshakeAttempts',
+    'RandomTrailers',
+    'DisableCookies',
+  ];
+  const CONF_KEYS_NEWER_THAN: Record<AwgClientVersion, string[]> = {
+    '1.0': ['S3', 'S4', 'I1', 'I2', 'I3', 'I4', 'I5', ...KEYS_NEWER_THAN_2_0],
+    '2.0': KEYS_NEWER_THAN_2_0,
+    '3.1': [],
+  };
+
+  it.each(AWG_CLIENT_VERSIONS)(
+    'saves a switch to %s and reopens on it with the rest of the tunnel unchanged',
+    async (version) => {
+      await openEditor({ ...tunnel, ...generateAwgObfuscation(previous[version]) });
+
+      fireEvent.click(versionRadio(version));
+      const title = await screen.findByText('Generate new obfuscation parameters?', {
+        selector: '.ant-modal-confirm-title',
+      });
+      await act(async () => {
+        const dialog = title.closest('.ant-modal-confirm') as HTMLElement;
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Regenerate' }));
+      });
+      const saved = await saveServer();
+
+      expect(saved).toMatchObject(tunnel);
+      expect(awgClientVersion(saved)).toBe(version);
+      const conf = genAmneziaWGConfig({
+        settings: {
+          server: saved,
+          clients: [{ email: 'peer-1', privateKey: 'k', allowedIPs: ['10.66.0.2/32'] }],
+        } as unknown as AmneziawgInboundSettings,
+        address: 'awg.example.test',
+        port: 51820,
+        peerIndex: 0,
+      });
+      const confKeys = conf.split('\n').map((line) => line.split(' = ')[0]);
+      for (const key of CONF_KEYS_NEWER_THAN[version]) expect(confKeys).not.toContain(key);
+
+      // Opening the saved inbound and saving it untouched must not regenerate anything.
+      cleanup();
+      await openEditor(saved);
+      expect(versionRadio(version).checked).toBe(true);
+      expect(await saveServer()).toEqual(saved);
+    },
+  );
 });

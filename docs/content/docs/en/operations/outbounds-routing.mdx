@@ -166,6 +166,18 @@ put specific rules above general ones.
 }
 ```
 
+### Regional geo databases
+
+`geoip.dat` and `geosite.dat` ship with the panel. The Iran and Russia databases
+(`geoip_IR.dat`, `geosite_IR.dat`, `geoip_RU.dat`, `geosite_RU.dat`) do not. The panel
+downloads one the first time a config names it, for example through the **Iran**
+preset or a rule with `ext:geoip_IR.dat:ir`, and checks it against the checksum its
+source publishes. Until the file is on disk Xray keeps running its previous config and
+the status page says that the download is in progress; a failed download is retried.
+
+The server has to reach GitHub at that moment. In Docker these files are not part of the
+image, so they are downloaded again after the container is recreated.
+
 ### Lua scripts
 
 Xray 26.10.10 can hand routing and DNS to Lua. **Basics → Routing Script** takes the
@@ -225,14 +237,19 @@ empty. Use the existing page-level **Save** to apply edits, enablement or
 deletion. **Reconnect OpenVPN** replaces just the selected active session.
 The panel starts a tunnel only for a configured and enabled OpenVPN outbound.
 
-**Generic** is the default for new and existing profiles. Choose **ExpressVPN
-Manual Configuration** only for a trusted ExpressVPN manual UDP export.
-This mode requires inline CA, a client certificate and matching key, server
-identity verification, the provider’s fragmentation and uncompressed framing
-settings, and separate OpenVPN credentials. The profile parser requires inline
-TLS-auth for ExpressVPN fragmentation. Advisory
-directives such as `fast-io` and `mssfix` are shown as ignored. Both modes reject
-scripts, plugins, external private files, weakened verification and compression.
+Curated compatibility hints (such as `fast-io`, `mssfix`, `block-outside-dns`,
+`setenv CLIENT_CERT 0`, advisory `cipher` hints, and the inert
+`/etc/openvpn/update-resolv-conf` triplet) as well as `comp-lzo no`,
+`ns-cert-type server`, and authorized UDP `fragment` exports are handled
+automatically without selecting a provider mode. Advisory hints are shown as
+ignored warnings; arbitrary scripts, plugins, external files, active
+compression, weakened verification, and non-AEAD data ciphers remain blocked.
+Ordinary `verify-x509-name ... name-prefix` profiles still verify the remote's
+DNS or IP SAN. CN-prefix fallback without a SAN applies only to authorized
+legacy UDP `fragment` exports.
+If a profile uses a raw IP remote without `verify-x509-name` or an IP SAN,
+supply the exact **Server certificate name (optional)** in the form. Pasting a
+WireGuard `.conf` file returns a direct prompt to use the WireGuard protocol.
 
 Use **Check profile** to see redacted line-by-line findings and the result of
 strict validation. Structural and syntax errors can prevent checks that depend

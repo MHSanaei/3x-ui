@@ -209,7 +209,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 
 	if webDomain != "" {
-		engine.Use(middleware.DomainValidatorMiddleware(webDomain))
+		trustedProxyCIDRs := service.DefaultTrustedProxyCIDRs
+		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+			trustedProxyCIDRs = value
+		}
+		engine.Use(middleware.DomainValidatorMiddleware(webDomain, trustedProxyCIDRs))
 	}
 
 	secret, err := s.settingService.GetSecret()
@@ -381,6 +385,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
+
+	// The cadence is the job's own period: its window counts checks, not seconds.
+	_, _ = s.cron.AddJob("@every "+job.ClientTrafficAlertPeriod.String(), job.NewClientTrafficAlertJob())
 	var moveRunning atomic.Bool
 	_, _ = s.cron.AddFunc("@every 2s", func() {
 		if !moveRunning.CompareAndSwap(false, true) {

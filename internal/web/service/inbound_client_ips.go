@@ -386,7 +386,7 @@ func (s *InboundService) PruneStaleClientIps() error {
 		}
 		kept := mergeClientIpEntries(nil, entries, cutoff)
 		if len(kept) == 0 {
-			if err := db.Delete(&model.InboundClientIps{}, row.Id).Error; err != nil {
+			if err := db.Where(clientIpSnapshot(row.Id, row.Ips)).Delete(&model.InboundClientIps{}).Error; err != nil {
 				return err
 			}
 			continue
@@ -395,11 +395,21 @@ func (s *InboundService) PruneStaleClientIps() error {
 			continue
 		}
 		encoded, _ := model.MarshalClientIpEntries(kept)
-		if err := db.Model(&model.InboundClientIps{}).Where("id = ?", row.Id).Update("ips", encoded).Error; err != nil {
+		if err := db.Model(&model.InboundClientIps{}).Where(clientIpSnapshot(row.Id, row.Ips)).Update("ips", encoded).Error; err != nil {
 			return err
 		}
 	}
 	return pruneStaleNodeClientIps(cutoff)
+}
+
+func clientIpSnapshot(id int, ips string) clause.Expression {
+	idCol := clause.Column{Table: clause.CurrentTable, Name: "id"}
+	ipsCol := clause.Column{Table: clause.CurrentTable, Name: "ips"}
+	content := clause.Expression(clause.Eq{Column: ipsCol, Value: ips})
+	if ips == "" {
+		content = clause.Or(content, clause.Eq{Column: ipsCol, Value: nil})
+	}
+	return clause.And(clause.Eq{Column: idCol, Value: id}, content)
 }
 
 func isPostgresText(s string) bool {

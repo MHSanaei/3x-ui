@@ -59,8 +59,9 @@ the comment.
   links, subscription/Clash YAML, mtg-multi TOML, AmneziaWG obfuscation
   parameters — that a downstream client would reject or read differently, or
   that makes two independent implementations of the same output diverge: the
-  three link implementations (Go `internal/util/link/` + `internal/sub/`, TS
-  `frontend/src/lib/xray/`, TS `docs/lib/xray/`), and the AmneziaWG 3.1
+  link code that still exists twice (WireGuard/AmneziaWG peer links and configs
+  in `internal/sub/` versus `frontend/src/lib/xray/inbound-link.ts`; the docs
+  site's `docs/lib/xray/`), and the AmneziaWG 3.1
   generator in Go (`internal/amneziawg/params.go`) versus TS
   (`frontend/src/lib/xray/amneziawg-obfuscation.ts`).
 - Any edit to `.github/workflows/`: this repository runs workflows with
@@ -93,8 +94,9 @@ the comment.
 - No second copy of logic the repository already has. A parse, guard,
   formatter or type the change writes afresh usually exists in
   `internal/util/`, in the service it sits in, or in `frontend/src/lib/` —
-  grep for the behaviour, not the name. Two copies drift apart; the three link
-  implementations are what that costs. Rate it by what the drift would break.
+  grep for the behaviour, not the name. Two copies drift apart; the panel's
+  own share-link generator, retired after drifting from the subscription one,
+  is what that costs. Rate it by what the drift would break.
 
 ## Try to break it
 
@@ -108,6 +110,9 @@ than the happy path the author had in mind:
   from input and compared with one stored earlier: change how it is computed
   and every stored one stops matching. And the way back, because there are no
   down-migrations — an operator who rolls the binary back reads the same rows.
+  Both ends of that trip are releases: before rating an upgrade or a rollback,
+  read the code at the latest release tag. A state only development builds ever
+  wrote is LOW at most, and the finding says so.
 - **A restart.** Anything held only in memory is gone when the panel or the
   Xray child restarts, and the cron jobs in `internal/web/job/` then fire
   against whatever survived.
@@ -195,9 +200,12 @@ near-certain about and that actually breaks something:
   file, identifier). If you cannot verify it, keep the finding but say
   explicitly that it is unverified instead of asserting it.
 - A claim about what Go's standard library or a dependency does is read in the
-  source this repository pins; the prompt says where it is unpacked. A release
-  note or a rule recalled from memory is not a reading. Unread, it is an open
-  question in the coverage list, never a finding with a severity.
+  source this repository pins; the prompt says where it is. A release note or a
+  rule recalled from memory is not a reading. Only what could not be read there
+  is an open question in the coverage list, never a finding with a severity.
+- A claim that nothing does something — no check enforces it, nobody calls it —
+  names the search that came back empty, run over the whole package or module.
+  The files opened so far are not that search.
 - "CI passed" is a claim too, and needs the same evidence: say it only of a run
   you actually read. A green one proves less here than it looks — only
   `postgres-migration`, `postgres-durable-first` (a named list of tests) and
@@ -209,7 +217,11 @@ near-certain about and that actually breaks something:
 
 ## When the diff is too large to read whole
 
-Read in this order, so what runs out is the part that matters least:
+Under 1,500 changed lines, generated and lock files not counted, it is not too
+large: read every hunk, the repetitive ones included. A file list is not a
+reading.
+
+Above that, read in this order, so what runs out is the part that matters least:
 
 1. `.github/workflows/` and anything else that runs with secrets.
 2. The exposed surfaces: `internal/web/controller/`, session and middleware

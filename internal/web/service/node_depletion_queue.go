@@ -158,6 +158,7 @@ func dispatchRemoteDepletion() {
 		due := time.Now().Add(-depletionRetryInterval).UnixMilli()
 		var ids []int
 		if err := db.Model(&model.NodePendingDepletion{}).Where("last_attempt_at <= ?", due).
+			Where("NOT EXISTS (SELECT 1 FROM nodes WHERE nodes.id = node_pending_depletions.node_id AND nodes.enable = ?)", false).
 			Group("node_id").Order("MIN(last_attempt_at), node_id").Limit(128).Pluck("node_id", &ids).Error; err != nil {
 			logger.Warning("read pending node depletion:", err)
 			return
@@ -175,22 +176,30 @@ func dispatchRemoteDepletion() {
 }
 
 func updateDepletionPage(db *gorm.DB, rows []model.NodePendingDepletion, attempt int64, remove bool) error {
-	generations := make(map[string][]string)
-	for _, row := range rows {
-		generations[row.Generation] = append(generations[row.Generation], row.Email)
+	if len(rows) == 0 {
+		return nil
 	}
-	for generation, emails := range generations {
-		for _, batch := range chunkStrings(emails, sqlInChunk) {
-			query := db.Model(&model.NodePendingDepletion{}).Where("node_id = ? AND generation = ? AND email IN ?", rows[0].NodeID, generation, batch)
-			var err error
-			if remove {
-				err = query.Delete(&model.NodePendingDepletion{}).Error
-			} else {
-				err = query.Update("last_attempt_at", attempt).Error
+	nodeID := rows[0].NodeID
+	for start := 0; start < len(rows); start += sqlInChunk {
+		batch := rows[start:min(start+sqlInChunk, len(rows))]
+		query := db.Model(&model.NodePendingDepletion{})
+		if len(batch) == 1 {
+			query = query.Where("node_id = ? AND email = ? AND generation = ?", nodeID, batch[0].Email, batch[0].Generation)
+		} else {
+			pairs := make([][]any, len(batch))
+			for i, row := range batch {
+				pairs[i] = []any{row.Email, row.Generation}
 			}
-			if err != nil {
-				return err
-			}
+			query = query.Where("node_id = ? AND (email, generation) IN ?", nodeID, pairs)
+		}
+		var err error
+		if remove {
+			err = query.Delete(&model.NodePendingDepletion{}).Error
+		} else {
+			err = query.Update("last_attempt_at", attempt).Error
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -392,6 +401,9 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 		}
 		return err
 	}
+	if !node.Enable {
+		return nil
+	}
 	var rows []model.NodePendingDepletion
 	if err := queue().Where("last_attempt_at <= ?", due).Order("last_attempt_at, email").Limit(depletionDeliveryPage).Find(&rows).Error; err != nil {
 		return err
@@ -399,7 +411,7 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := updateDepletionPage(db, rows, time.Now().UnixMilli(), false); err != nil || !node.Enable {
+	if err := updateDepletionPage(db, rows, time.Now().UnixMilli(), false); err != nil {
 		return err
 	}
 
@@ -496,7 +508,7 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 		case errors.Is(err, runtime.ErrDepletionDesiredStatePending):
 			retryOffset = depletionPendingRetryOffset
 			recordPending = true
-		case errors.Is(err, runtime.ErrDepletionReceiverBusy):
+		case errors.Is(err, runtime.ErrDepletionReceiverBusy), errors.Is(err, context.DeadlineExceeded):
 			retryOffset = depletionBusyRetryOffset
 		}
 		if retryOffset > 0 {

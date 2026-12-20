@@ -7,8 +7,10 @@ import (
 	"errors"
 	"net"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1101,5 +1103,246 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 				t.Fatalf("target still authorized = %t, want %t", lost, tc.wantRestart)
 			}
 		})
+	}
+}
+
+func TestDepletionReceiverFastPathHelpers(t *testing.T) {
+	db := setupDepletionConvergenceDB(t, "depletion_fastpath_helpers")
+	nodeID := 42
+	node := &model.Node{Id: nodeID, Name: "peer", Scheme: "http", Address: "127.0.0.1", Port: 2053, ApiToken: "tok", Enable: true}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	makeInbound := func(tag string, port int, enable bool, remote *int, proto model.Protocol, stream string) *model.Inbound {
+		ib := &model.Inbound{
+			UserId: 1, NodeID: remote, Tag: tag, Enable: true, Port: port,
+			Protocol: proto, Settings: `{"clients":[]}`, StreamSettings: stream,
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !enable {
+			if err := db.Model(ib).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ib
+	}
+
+	localVLESS := makeInbound("local-vless", 42001, true, nil, model.VLESS, `{"network":"tcp"}`)
+	localSecond := makeInbound("local-trojan", 42002, true, nil, model.Trojan, `{"network":"tcp"}`)
+	disabledInbound := makeInbound("disabled-vless", 42003, false, nil, model.VLESS, `{"network":"tcp"}`)
+	remoteInbound := makeInbound("remote-vless", 42004, true, &nodeID, model.VLESS, `{"network":"tcp"}`)
+	wgInbound := makeInbound("local-wg", 42005, true, nil, model.WireGuard, `{}`)
+	badSSInbound := makeInbound("bad-ss-reality", 42006, true, nil, model.Shadowsocks, `{"network":"tcp","security":"reality"}`)
+
+	attach := func(email string, enable bool, inbounds ...*model.Inbound) {
+		cl := &model.ClientRecord{Email: email, UUID: "00000000-0000-4000-8000-000000000001", Password: "pw", Enable: true}
+		if err := db.Create(cl).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !enable {
+			if err := db.Model(cl).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ib := range inbounds {
+			if err := db.Create(&model.ClientInbound{ClientId: cl.Id, InboundId: ib.Id}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	attach("active@test", true, localVLESS)
+	attach("no-traffic-row@test", true, localSecond)
+	attach("client-disabled@test", false, localVLESS)
+	attach("traffic-disabled@test", true, localVLESS)
+	attach("mixed-traffic@test", true, localVLESS, localSecond)
+	attach("inbound-disabled@test", true, disabledInbound)
+	attach("remote-only@test", true, remoteInbound)
+	attach("wg-only@test", true, wgInbound)
+	attach("bad-ss@test", true, badSSInbound)
+
+	// Disable client_traffics on localVLESS for traffic-disabled and mixed-traffic.
+	for _, em := range []string{"traffic-disabled@test", "mixed-traffic@test"} {
+		ct := &xray.ClientTraffic{InboundId: localVLESS.Id, Email: em, Enable: true, Total: 1000}
+		if err := db.Create(ct).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(ct).Update("enable", false).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: localVLESS.Id, Email: "active@test", Enable: true, Total: 1000, Up: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	all := []string{
+		"active@test", "no-traffic-row@test", "client-disabled@test", "traffic-disabled@test", "mixed-traffic@test",
+		"inbound-disabled@test", "remote-only@test", "wg-only@test", "bad-ss@test", "missing@test",
+	}
+	got, err := activeDepletionEmails(t.Context(), all)
+	if err != nil {
+		t.Fatalf("activeDepletionEmails: %v", err)
+	}
+	cfg, err := (&XrayService{}).getXrayConfig(db, false)
+	if err != nil {
+		t.Fatalf("getXrayConfig: %v", err)
+	}
+	wantFull := xray.ClientEmails(cfg)
+	want := make(map[string]struct{})
+	for _, em := range all {
+		if _, ok := wantFull[em]; ok {
+			want[em] = struct{}{}
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("activeDepletionEmails = %v, want %v (must match getXrayConfig)", got, want)
+	}
+
+	// shouldMaintainBeforeDepletion: empty falls back to true, healthy & disabled rows skip writer.
+	if ok, err := shouldMaintainBeforeDepletion(t.Context(), nil); err != nil || !ok {
+		t.Fatalf("empty emails maintain = (%t, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := shouldMaintainBeforeDepletion(t.Context(), []string{"active@test", "traffic-disabled@test"}); err != nil || ok {
+		t.Fatalf("non-depleted maintain = (%t, %v), want (false, nil)", ok, err)
+	}
+	// Exceeding local quota triggers maintenance.
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "active@test").Update("up", 1000).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := shouldMaintainBeforeDepletion(t.Context(), []string{"active@test"}); err != nil || !ok {
+		t.Fatalf("over-quota maintain = (%t, %v), want (true, nil)", ok, err)
+	}
+	// Fresh global traffic exceeding quota also triggers maintenance; stale does not.
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "active@test").Update("up", 10).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	gt := &model.ClientGlobalTraffic{Email: "active@test", Up: 1200, UpdatedAt: now}
+	if err := db.Create(gt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := shouldMaintainBeforeDepletion(t.Context(), []string{"active@test"}); err != nil || !ok {
+		t.Fatalf("fresh global quota maintain = (%t, %v), want (true, nil)", ok, err)
+	}
+	if err := db.Model(gt).Where("email = ?", "active@test").UpdateColumn("updated_at", now-int64((globalTrafficFreshWindow+time.Minute)/time.Millisecond)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := shouldMaintainBeforeDepletion(t.Context(), []string{"active@test"}); err != nil || ok {
+		t.Fatalf("stale global quota maintain = (%t, %v), want (false, nil)", ok, err)
+	}
+}
+
+func TestDepletionStrictConfirmFastPathSkipsConfigAndTrafficWriter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "fastpath-strict@test"
+	inbound, previous := setupDepletionCoreFixture(t, email)
+	db := database.GetDB()
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: email, Enable: true, Total: 1000, Up: 10}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var fullInboundReads atomic.Int32
+	const readHook = "test:count_full_inbound_reads"
+	if err := db.Callback().Query().After("gorm:query").Register(readHook, func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		sql := tx.Statement.SQL.String()
+		if tx.Statement.Table == "inbounds" && (strings.Contains(sql, "SELECT * FROM \"inbounds\"") || strings.Contains(sql, "SELECT * FROM `inbounds`")) {
+			fullInboundReads.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(readHook) })
+
+	parkWriter := func() func() {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = submitTrafficWriteContext(context.Background(), func() error {
+				close(entered)
+				<-release
+				return nil
+			}, false)
+		}()
+		<-entered
+		return func() {
+			close(release)
+			<-done
+		}
+	}
+
+	svc := &XrayService{}
+	// 1. Dirty/pending peer: still-active client returns pending fast while writer is blocked.
+	unpark := parkWriter()
+	shortCtx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	err := svc.dropDepletedSessionsContext(shortCtx, []string{email}, true)
+	cancel()
+	unpark()
+	if !errors.Is(err, ErrDepletionDesiredStatePending) {
+		t.Fatalf("dirty peer strict confirm err = %v, want ErrDepletionDesiredStatePending", err)
+	}
+	if fullInboundReads.Load() != 0 {
+		t.Fatalf("dirty peer strict confirm read full inbounds %d times, want 0", fullInboundReads.Load())
+	}
+	if XrayProcess() != previous {
+		t.Fatal("dirty peer strict confirm restarted core unexpectedly")
+	}
+
+	// 2. Disable client: real cutoff reads full inbounds and replaces core once.
+	disableClientInInbound(t, inbound, email)
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil {
+		t.Fatalf("cutoff after disable failed: %v", err)
+	}
+	after := XrayProcess()
+	if after == previous || after == nil || !after.IsRunning() {
+		t.Fatal("cutoff after disable did not replace running core")
+	}
+	if fullInboundReads.Load() == 0 {
+		t.Fatal("expected full inbounds read during actual core replacement")
+	}
+
+	// 3. Post-cutoff replay acknowledges fast while writer is blocked, with 0 full inbound reads.
+	fullInboundReads.Store(0)
+	unpark = parkWriter()
+	shortCtx, cancel = context.WithTimeout(t.Context(), 500*time.Millisecond)
+	err = svc.dropDepletedSessionsContext(shortCtx, []string{email}, true)
+	cancel()
+	unpark()
+	if err != nil {
+		t.Fatalf("post-cutoff replay err = %v, want nil", err)
+	}
+	if fullInboundReads.Load() != 0 || XrayProcess() != after {
+		t.Fatalf("post-cutoff replay reads=%d sameCore=%t, want 0 and true", fullInboundReads.Load(), XrayProcess() == after)
+	}
+
+	// 4. Unapplied over-quota client_traffics still runs maintenance, disables, and replaces core.
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	enabled := model.Client{Email: email, Enable: true, ID: "00000000-0000-4000-8000-000000000011"}
+	if err := db.Model(inbound).Update("settings", clientsSettings(t, []model.Client{enabled})).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("restart with re-enabled client: %v", err)
+	}
+	servingAgain := XrayProcess()
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Updates(map[string]any{"enable": true, "up": 1500}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil {
+		t.Fatalf("over-quota strict cutoff failed: %v", err)
+	}
+	if XrayProcess() == servingAgain {
+		t.Fatal("over-quota client was not cut off after maintenance")
 	}
 }

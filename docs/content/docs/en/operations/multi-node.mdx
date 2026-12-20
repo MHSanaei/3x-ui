@@ -57,6 +57,47 @@ also present an explicit `node-admin` bearer token. Update older nodes before
 using `node-admin` for panel restart. The master-side node actions retain the
 normal Nodes API permissions.
 
+### Shared routing rules
+
+One list of Xray routing rules can run on several nodes. Open **Nodes → Shared
+routing**, add the rules, tick the nodes that must run them, and save.
+
+On each selected node the rules run right after the node's stats rule and
+**before** the node's own routing rules, so a node-local rule cannot bypass them.
+The node's own Routing page lists them, read-only, under **Rules from a master
+panel**.
+
+| Status       | Meaning                                                                                |
+| ------------ | -------------------------------------------------------------------------------------- |
+| **In sync**  | The node holds exactly the enabled rules.                                              |
+| **Pending**  | Not delivered yet, usually because the node is offline.                                |
+| **Refused**  | The node rejected the rules. The reason is shown and the node keeps its previous rules. |
+| **Removing** | The node was deselected and still holds the rules.                                     |
+
+The master keeps trying: a node that was offline, added later, or restored from a
+backup receives the rules once it is reachable, and a deselected node has them
+removed. Changes apply to the running Xray without a restart.
+
+Limits:
+
+- A shared rule cannot use `inboundTag`, because inbound tags differ on every node.
+- The rule's `outboundTag` or `balancerTag` must exist on each selected node
+  (`direct` and `blocked` exist in the default template). A node without it
+  refuses the whole list. If the node's admin later deletes that outbound or
+  balancer, the node skips the rule and the master shows the refusal within five
+  minutes.
+- Each node tests the rules with its own Xray and geo files before storing them. It first
+  downloads a [regional geo database](/docs/operations/outbounds-routing#regional-geo-databases)
+  the rules name; if that fails, the node refuses the list until a later sync.
+- The node's API token needs the `node-admin` or `admin` scope; a `node-sync`
+  token is refused. mTLS connections must also present a `node-admin` token.
+- At most 200 rules and 256 KiB.
+
+The node's own admin can remove the rules on its Routing page. A master that
+still selects the node sends them again within five minutes; deselect the node
+on the master to remove them for good. Deleting a node from the master removes
+its rules when the node is reachable.
+
 ### Mutual TLS (mTLS) between master and node
 
 For the strongest trust, use `tlsVerifyMode = mtls` (requires `https`):
@@ -211,6 +252,13 @@ New peers request scoped presence on the existing authenticated heartbeat with `
 The heartbeat carries the age of each reporting host's sample, including when it is relayed through another node. The master checks the enrolled peer, move state and current memberships before attributing any online identities. An empty measured sample can report zero. Missing, expired or incomplete coverage remains distinguishable. An oversized report leaves the prior sample to age normally. Membership validation runs outside the writer. The final revision check and publication share the writer's ordering with membership edits.
 
 New snapshot consumers request `omitLastOnline=1` on compact fetches because they do not consume the duplicate last-online map. The response still carries every client counter and its last-online timestamp. Older consumers receive the original map.
+
+### Oversized cold snapshots and `size_limit` diagnostics
+
+Every single node RPC keeps a 64 MiB decoded response cap (`decoded_limit_bytes=67108864`). When a cold or changed-structure snapshot exceeds 64 MiB:
+
+- **Split-capable peer (`traffic-snapshot-structure-parts-v1`):** the first `result=size_limit` (`parts=0`, `next_retry=missing`) switches that peer to split structure mode (`mode=cold_parts`, `response=parts`) on the next poll without entering cooldown, fetching one revision-bound inbound part per RPC within a 128 MiB aggregate decoded budget and 256-part cap. Only one cold split assembly runs at a time across peers; other peers hitting the busy slot report `result=busy` (visible on sampled Debug logs without inflating failure streaks or blocking warm polls). A concurrent structural edit during part assembly reports `result=stale_part` and retries cleanly on the next poll. If an admitted split assembly exceeds its fetch deadline (`result=deadline` with `next_retry`), the master reuses the same bounded cooldown (`15s` -> `30s` -> `60s` + jitter) while keeping its adaptive fetch budget so one slow peer does not monopolize the shared split slot ahead of other waiting peers.
+- **Unupgraded peer or terminal split cap:** if the peer does not advertise split structure parts, or if a single inbound part or the manifest exceeds 64 MiB or total split assembly exceeds 128 MiB / 256 parts, the master logs `result=size_limit` with `decoded_limit_bytes` and `next_retry`, arms the same bounded cooldown (`15s` -> `30s` -> `60s` + jitter; `result=cooldown` skips remain non-actionable, visible on sampled Debug logs, and keep resets and global counter pushes active), and never falls back to `/inbounds/list`. Upgrade the peer panel to enable split structure parts, or reduce per-inbound / total client settings size if a single inbound or aggregate snapshot exceeds the cap.
 
 ## Related
 

@@ -28,6 +28,17 @@
     "schemas": {
       "AllSetting": {
         "properties": {
+          "clientTrafficAlertMB": {
+            "description": "A client is reported for using more than this many MB within this many minutes; 0 turns it off.",
+            "maximum": 104857600,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "clientTrafficAlertMinutes": {
+            "maximum": 1440,
+            "minimum": 0,
+            "type": "integer"
+          },
           "datepicker": {
             "type": "string"
           },
@@ -401,6 +412,9 @@
             "example": "inbound-first",
             "type": "string"
           },
+          "subHwidManualImportOnPage": {
+            "type": "boolean"
+          },
           "subHwidRejectWithConfig": {
             "type": "boolean"
           },
@@ -703,6 +717,8 @@
           }
         },
         "required": [
+          "clientTrafficAlertMB",
+          "clientTrafficAlertMinutes",
           "datepicker",
           "discordAdminIds",
           "discordBotBackup",
@@ -813,6 +829,7 @@
           "subHappTunType",
           "subHideSettings",
           "subHostSortMode",
+          "subHwidManualImportOnPage",
           "subHwidRejectWithConfig",
           "subIncyAnnounceUrl",
           "subIncyAppAutoDetect",
@@ -911,6 +928,17 @@
       },
       "AllSettingView": {
         "properties": {
+          "clientTrafficAlertMB": {
+            "description": "A client is reported for using more than this many MB within this many minutes; 0 turns it off.",
+            "maximum": 104857600,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "clientTrafficAlertMinutes": {
+            "maximum": 1440,
+            "minimum": 0,
+            "type": "integer"
+          },
           "datepicker": {
             "type": "string"
           },
@@ -1314,6 +1342,9 @@
             "example": "inbound-first",
             "type": "string"
           },
+          "subHwidManualImportOnPage": {
+            "type": "boolean"
+          },
           "subHwidRejectWithConfig": {
             "type": "boolean"
           },
@@ -1616,6 +1647,8 @@
           }
         },
         "required": [
+          "clientTrafficAlertMB",
+          "clientTrafficAlertMinutes",
           "datepicker",
           "discordAdminIds",
           "discordBotBackup",
@@ -1736,6 +1769,7 @@
           "subHappTunType",
           "subHideSettings",
           "subHostSortMode",
+          "subHwidManualImportOnPage",
           "subHwidRejectWithConfig",
           "subIncyAnnounceUrl",
           "subIncyAppAutoDetect",
@@ -5286,6 +5320,151 @@
         ],
         "type": "object"
       },
+      "MasterRouting": {
+        "description": "MasterRouting holds the routing rules one master panel sent to this panel;\nRules is the JSON array merged ahead of this panel's own rules.",
+        "properties": {
+          "hash": {
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "type": "string"
+          },
+          "masterGuid": {
+            "example": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",
+            "type": "string"
+          },
+          "rules": {
+            "example": "[{\"type\":\"field\",\"domain\":[\"geosite:category-ads-all\"],\"outboundTag\":\"blocked\"}]",
+            "type": "string"
+          },
+          "updatedAt": {
+            "example": 1700000000000,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hash",
+          "masterGuid",
+          "rules",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "MasterRoutingAck": {
+        "description": "MasterRoutingAck is a node's answer to a routing push: the hash it now holds.",
+        "properties": {
+          "hash": {
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash"
+        ],
+        "type": "object"
+      },
+      "MixedProxyAccount": {
+        "description": "MixedProxyAccount is one usable settings.accounts entry; Number is its 1-based position\nthere, so a malformed entry skipped before it leaves the numbering of the editor intact.",
+        "properties": {
+          "number": {
+            "example": 1,
+            "type": "integer"
+          },
+          "pass": {
+            "example": "example@pass",
+            "type": "string"
+          },
+          "user": {
+            "example": "alice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "pass",
+          "user"
+        ],
+        "type": "object"
+      },
+      "MixedProxyEndpoint": {
+        "description": "MixedProxyEndpoint is one address the subscription advertises for the inbound, written\nhost:port with an IPv6 host in brackets.",
+        "properties": {
+          "address": {
+            "example": "proxy.example.com:8080",
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/MixedProxyLink"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "address",
+          "links"
+        ],
+        "type": "object"
+      },
+      "MixedProxyLink": {
+        "description": "MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous\nset of a noauth inbound, and Plain is \"\" when a colon would make it ambiguous.",
+        "properties": {
+          "account": {
+            "example": 1,
+            "type": "integer"
+          },
+          "http": {
+            "example": "http://alice:example%40pass@proxy.example.com:8080",
+            "type": "string"
+          },
+          "plain": {
+            "example": "proxy.example.com:8080:alice:example@pass",
+            "type": "string"
+          },
+          "socks5": {
+            "example": "socks5://alice:example%40pass@proxy.example.com:8080",
+            "type": "string"
+          },
+          "socks5h": {
+            "example": "socks5h://alice:example%40pass@proxy.example.com:8080",
+            "type": "string"
+          },
+          "telegram": {
+            "example": "https://t.me/socks?server=proxy.example.com&port=8080&user=alice&pass=example%40pass",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "http",
+          "plain",
+          "socks5",
+          "socks5h",
+          "telegram"
+        ],
+        "type": "object"
+      },
+      "MixedProxyLinks": {
+        "description": "MixedProxyLinks is what the inbound info window copies for a Mixed (SOCKS/HTTP) inbound.",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/MixedProxyAccount"
+            },
+            "type": "array"
+          },
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/MixedProxyEndpoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts",
+          "endpoints"
+        ],
+        "type": "object"
+      },
       "Msg": {
         "properties": {
           "msg": {
@@ -5519,6 +5698,12 @@
           "remark": {
             "type": "string"
           },
+          "routingError": {
+            "type": "string"
+          },
+          "routingHash": {
+            "type": "string"
+          },
           "scheme": {
             "enum": [
               "http",
@@ -5526,6 +5711,10 @@
             ],
             "example": "https",
             "type": "string"
+          },
+          "sharedRouting": {
+            "description": "SharedRouting is the operator's choice; RoutingHash is what the node last\nconfirmed it holds, and RoutingError why the last delivery was refused.",
+            "type": "boolean"
           },
           "status": {
             "description": "Heartbeat-updated fields. UpdatedAt advances on every probe even when\nthe row is otherwise unchanged so the UI's \"last seen\" tooltip is\ntruthful without us having to read LastHeartbeat separately.\nonline|offline|unknown",
@@ -5619,7 +5808,10 @@
           "pinnedCertSha256",
           "port",
           "remark",
+          "routingError",
+          "routingHash",
           "scheme",
+          "sharedRouting",
           "status",
           "tlsVerifyMode",
           "updatedAt",
@@ -5982,6 +6174,23 @@
         ],
         "type": "object"
       },
+      "NodeSnapshotInboundRef": {
+        "properties": {
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "token": {
+            "example": "0000000000000000000000000000000000000000000000000000000000000001",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token"
+        ],
+        "type": "object"
+      },
       "NodeSnapshotStructure": {
         "properties": {
           "attachments": {
@@ -5990,21 +6199,17 @@
             },
             "type": "array"
           },
+          "inboundRefs": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSnapshotInboundRef"
+            },
+            "type": "array"
+          },
           "inbounds": {
             "items": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/Inbound"
-                },
-                {
-                  "enum": [
-                    null
-                  ],
-                  "nullable": true,
-                  "type": "object"
-                }
-              ]
+              "$ref": "#/components/schemas/Inbound"
             },
+            "nullable": true,
             "type": "array"
           }
         },
@@ -6360,9 +6565,19 @@
             "example": "Primary edge",
             "type": "string"
           },
+          "routingError": {
+            "type": "string"
+          },
+          "routingHash": {
+            "type": "string"
+          },
           "scheme": {
             "example": "https",
             "type": "string"
+          },
+          "sharedRouting": {
+            "example": false,
+            "type": "boolean"
           },
           "status": {
             "example": "online",
@@ -6451,7 +6666,10 @@
           "pinnedCertSha256",
           "port",
           "remark",
+          "routingError",
+          "routingHash",
           "scheme",
+          "sharedRouting",
           "status",
           "tlsVerifyMode",
           "updatedAt",
@@ -7219,6 +7437,43 @@
         ],
         "type": "object"
       },
+      "SharedRouting": {
+        "description": "SharedRouting is the rule list this panel keeps on the nodes it selects. Hash names\nthe enabled rules and is what a node's routingHash is compared with.",
+        "properties": {
+          "hash": {
+            "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "type": "string"
+          },
+          "nodeIds": {
+            "example": [
+              1,
+              2
+            ],
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "example": [
+              {
+                "comment": "Block ads",
+                "domain": [
+                  "geosite:category-ads-all"
+                ],
+                "outboundTag": "blocked",
+                "type": "field"
+              }
+            ]
+          }
+        },
+        "required": [
+          "hash",
+          "nodeIds",
+          "rules"
+        ],
+        "type": "object"
+      },
       "Sponsor": {
         "description": "Sponsor is one paid placement published in the repo's sponsors.json.",
         "properties": {
@@ -7780,6 +8035,194 @@
         ],
         "type": "object"
       },
+      "NodeSnapshotInboundPart": {
+        "description": "Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).",
+        "properties": {
+          "clientStats": {
+            "type": "array",
+            "nullable": true,
+            "maxItems": 0,
+            "description": "Always null (or empty) on structurePart responses; never carries client stats.",
+            "items": {
+              "$ref": "#/components/schemas/ClientTraffic"
+            }
+          },
+          "disableFlow": {
+            "example": false,
+            "type": "boolean"
+          },
+          "down": {
+            "description": "Download traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "description": "Whether the inbound is enabled",
+            "example": true,
+            "type": "boolean"
+          },
+          "excludeFromSub": {
+            "description": "Whether to omit this inbound from subscription output while keeping it operational",
+            "example": false,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "description": "Expiration timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fallbackParent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FallbackParentInfo"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "FallbackParent is populated by the API layer when this inbound is\nattached as a fallback child of a VLESS/Trojan TCP-TLS master.\nThe frontend uses it to rewrite client-share links so they advertise\nthe master's externally reachable endpoint instead of the child's\nloopback listen. Not persisted."
+          },
+          "id": {
+            "description": "Unique identifier",
+            "example": 1,
+            "type": "integer"
+          },
+          "lastTrafficResetTime": {
+            "description": "Last traffic reset timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "listen": {
+            "description": "Xray configuration fields",
+            "type": "string"
+          },
+          "nodeId": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "originNodeGuid": {
+            "description": "OriginNodeGuid is the panelGuid of the node that physically hosts this\ninbound, propagated up across hops (#4983). Empty for an inbound that\nlives on this panel's own xray; set to the originating node's GUID when\nthe inbound was synced from a node (kept as-is across further hops). Lets\nthe master attribute a deeply nested inbound to the real node instead of\nthe intermediate one it was fetched through.",
+            "type": "string"
+          },
+          "port": {
+            "example": 443,
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preserveClientTraffic": {
+            "description": "Older snapshots omit this field.\nKeep client usage during scheduled inbound resets",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "protocol": {
+            "enum": [
+              "vmess",
+              "vless",
+              "trojan",
+              "shadowsocks",
+              "wireguard",
+              "hysteria",
+              "http",
+              "mixed",
+              "tunnel",
+              "tun",
+              "mtproto",
+              "amneziawg",
+              "tuic",
+              "masque"
+            ],
+            "example": "vless",
+            "type": "string"
+          },
+          "remark": {
+            "description": "Human-readable remark",
+            "example": "VLESS-443",
+            "type": "string"
+          },
+          "settings": {},
+          "shareAddr": {
+            "type": "string"
+          },
+          "shareAddrStrategy": {
+            "enum": [
+              "node",
+              "listen",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "sniffing": {},
+          "streamSettings": {},
+          "subSortIndex": {
+            "description": "Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)",
+            "example": 1,
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443-tcp",
+            "type": "string"
+          },
+          "total": {
+            "description": "Total traffic limit in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "description": "Traffic reset schedule",
+            "enum": [
+              "never",
+              "hourly",
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "description": "Day of month for monthly traffic resets",
+            "example": 1,
+            "maximum": 31,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "up": {
+            "description": "Upload traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientStats",
+          "disableFlow",
+          "down",
+          "enable",
+          "excludeFromSub",
+          "expiryTime",
+          "id",
+          "lastTrafficResetTime",
+          "listen",
+          "port",
+          "protocol",
+          "remark",
+          "settings",
+          "shareAddr",
+          "shareAddrStrategy",
+          "sniffing",
+          "streamSettings",
+          "subSortIndex",
+          "tag",
+          "total",
+          "trafficReset",
+          "trafficResetDay",
+          "up"
+        ],
+        "type": "object"
+      },
       "WebSocketEnvelope": {
         "type": "object",
         "required": [
@@ -7865,7 +8308,7 @@
     },
     {
       "name": "API Tokens",
-      "description": "Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation."
+      "description": "Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update and shared routing rules from a master to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation."
     },
     {
       "name": "Xray Settings",
@@ -9068,14 +9511,15 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Internal node sync v1: complete raw local counters and online state on every poll. Send the last validated revision to omit unchanged structure. Omitted structure requires a matching cached catalog; a present structure with empty arrays is authoritative. Uses admin, node-admin or node-sync authorization.",
+        "summary": "Internal node sync v1: complete raw local counters and online state on every poll, or one revision-bound inbound structure part.",
         "operationId": "get_panel_api_inbounds_trafficSnapshot",
+        "description": "Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`, never carrying nonempty stats), sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: \"SNAPSHOT_PART_STALE\"` when the inbound changed, was deleted, or the peer restarted.",
         "parameters": [
           {
             "name": "revision",
             "in": "query",
             "required": false,
-            "description": "Opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
+            "description": "Snapshot mode: opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
             "schema": {
               "type": "string"
             }
@@ -9084,15 +9528,72 @@
             "name": "structureRevision",
             "in": "query",
             "required": false,
-            "description": "Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.",
+            "description": "Snapshot mode: structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "omitLastOnline",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to 1 to omit the duplicate top-level lastOnlineMap.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          },
+          {
+            "name": "structureMode",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to parts-v1 on capable peers to receive inboundRefs instead of inline inbound settings.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "parts-v1"
+              ]
+            }
+          },
+          {
+            "name": "structurePart",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): positive inbound ID from structure.inboundRefs. Requires partToken.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "partToken",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): 64-char lowercase hex token issued in structure.inboundRefs for structurePart.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`NodeSnapshotInboundPart`, `clientStats: null`, no nonempty stats) in part mode.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Set to `no-store` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-3x-Snapshot-Part-Token": {
+                "description": "Echoes the validated `partToken` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9105,48 +9606,75 @@
                       "type": "string"
                     },
                     "obj": {
-                      "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                        },
+                        {
+                          "$ref": "#/components/schemas/NodeSnapshotInboundPart"
+                        }
+                      ]
                     }
                   }
                 },
                 "example": {
                   "success": true,
+                  "msg": "",
                   "obj": {
-                    "activeInboundTree": {},
-                    "clients": [
-                      {
-                        "down": 2097152,
-                        "email": "user1",
-                        "enable": true,
-                        "expiryTime": 1735689600000,
-                        "id": 14825,
-                        "inboundId": 1,
-                        "lastOnline": 1735680000000,
-                        "reset": 0,
-                        "resetCount": 0,
-                        "resetDay": 0,
-                        "resetMax": 0,
-                        "resetWeekday": 0,
-                        "total": 10737418240,
-                        "up": 1048576
-                      }
-                    ],
-                    "inboundTraffic": [
-                      {
-                        "down": 0,
-                        "id": 1,
-                        "up": 0
-                      }
-                    ],
-                    "lastOnlineMap": {},
-                    "onlineEmails": [
-                      ""
-                    ],
-                    "onlineTree": {},
+                    "version": 1,
                     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
-                    "structure": null,
-                    "structureRevision": "",
-                    "version": 1
+                    "structure": {
+                      "inbounds": [],
+                      "attachments": []
+                    },
+                    "inboundTraffic": [],
+                    "clients": [],
+                    "onlineEmails": [],
+                    "onlineTree": {},
+                    "activeInboundTree": {},
+                    "lastOnlineMap": {}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid structureMode, malformed structurePart/partToken, or mixed snapshot and part parameters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Requested structurePart token is stale (`code: \"SNAPSHOT_PART_STALE\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "code": {
+                      "type": "string",
+                      "example": "SNAPSHOT_PART_STALE"
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -9448,6 +9976,17 @@
         ],
         "summary": "Return every protocol URL (vless://, vmess://, trojan://, ss://, hysteria://, mtproto) across all inbounds and all of their clients. Links are rendered through the subscription engine, so the configured remark template (name-only display part) is applied per client — the same output the client info/QR pages use. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing. Used by the panel’s \"Export all inbound links\" action.",
         "operationId": "get_panel_api_inbounds_allLinks",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "query",
+            "required": false,
+            "description": "Only this inbound of the authenticated user. Used by the per-inbound \"Export links\" action.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",
@@ -9680,6 +10219,77 @@
                     "revision": "",
                     "stale": false,
                     "total": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/mixedLinks": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "List the proxy links of an owned Mixed inbound.",
+        "operationId": "get_panel_api_inbounds_id_mixedLinks",
+        "description": "Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/MixedProxyLinks"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accounts": [
+                      {
+                        "number": 1,
+                        "pass": "example@pass",
+                        "user": "alice"
+                      }
+                    ],
+                    "endpoints": [
+                      {
+                        "address": "proxy.example.com:8080",
+                        "links": [
+                          {
+                            "account": 1,
+                            "http": "http://alice:example%40pass@proxy.example.com:8080",
+                            "plain": "proxy.example.com:8080:alice:example@pass",
+                            "socks5": "socks5://alice:example%40pass@proxy.example.com:8080",
+                            "socks5h": "socks5h://alice:example%40pass@proxy.example.com:8080",
+                            "telegram": "https://t.me/socks?server=proxy.example.com&port=8080&user=alice&pass=example%40pass"
+                          }
+                        ]
+                      }
+                    ]
                   }
                 }
               }
@@ -17923,7 +18533,10 @@
                       "pinnedCertSha256": "",
                       "port": 2053,
                       "remark": "Primary edge",
+                      "routingError": "",
+                      "routingHash": "",
                       "scheme": "https",
+                      "sharedRouting": false,
                       "status": "online",
                       "telemetry": null,
                       "tlsVerifyMode": "verify",
@@ -18196,7 +18809,10 @@
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
+                    "routingError": "",
+                    "routingHash": "",
                     "scheme": "https",
+                    "sharedRouting": false,
                     "status": "online",
                     "telemetry": null,
                     "tlsVerifyMode": "verify",
@@ -18353,7 +18969,10 @@
                     "pinnedCertSha256": "",
                     "port": 2053,
                     "remark": "Primary edge",
+                    "routingError": "",
+                    "routingHash": "",
                     "scheme": "https",
+                    "sharedRouting": false,
                     "status": "online",
                     "telemetry": null,
                     "tlsVerifyMode": "verify",
@@ -18888,6 +19507,154 @@
                       "error": "node is offline"
                     }
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/nodes/routing": {
+      "get": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Read the shared routing rules this panel keeps on its selected nodes. rules is the list as edited, including disabled rules and comments. hash names the enabled rules: a node is in sync when its routingHash equals it and its routingError is empty.",
+        "operationId": "get_panel_api_nodes_routing",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/SharedRouting"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    "nodeIds": [
+                      1,
+                      2
+                    ],
+                    "rules": [
+                      {
+                        "comment": "Block ads",
+                        "domain": [
+                          "geosite:category-ads-all"
+                        ],
+                        "outboundTag": "blocked",
+                        "type": "field"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Replace the shared routing rules and the set of nodes that must hold them. The node sync job delivers the enabled rules to every selected node, retries nodes that are offline or refuse them, and removes the rules from nodes that left the set. On a node the rules run right after its stats rule and before its own rules. A rule cannot use inboundTag, and its outboundTag or balancerTag must exist on each selected node. Delivery needs an admin or node-admin token on the node. Each node reports the outcome in routingHash and routingError.",
+        "operationId": "post_panel_api_nodes_routing",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "Xray routing rules. At most 200 rules and 256 KiB. A rule with \"enabled\": false is kept here but not sent."
+                  },
+                  "nodeIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "IDs of the nodes that must hold the rules. Nodes left out lose them."
+                  }
+                },
+                "required": [
+                  "rules",
+                  "nodeIds"
+                ]
+              },
+              "example": {
+                "rules": [
+                  {
+                    "type": "field",
+                    "comment": "Block ads",
+                    "domain": [
+                      "geosite:category-ads-all"
+                    ],
+                    "outboundTag": "blocked"
+                  }
+                ],
+                "nodeIds": [
+                  1,
+                  2
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/SharedRouting"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    "nodeIds": [
+                      1,
+                      2
+                    ],
+                    "rules": [
+                      {
+                        "comment": "Block ads",
+                        "domain": [
+                          "geosite:category-ads-all"
+                        ],
+                        "outboundTag": "blocked",
+                        "type": "field"
+                      }
+                    ]
+                  }
                 }
               }
             }
@@ -21009,7 +21776,7 @@
                       "node-sync",
                       "node-admin"
                     ],
-                    "description": "admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update."
+                    "description": "admin (default), monitor, node-sync, or node-admin. node-admin inherits node-sync and may also start a panel update and accept routing rules from a master."
                   },
                   "expiresAt": {
                     "type": "integer",
@@ -21645,13 +22412,19 @@
                     "writeOnly": true,
                     "description": "Separate OpenVPN password, up to 255 bytes."
                   },
+                  "serverName": {
+                    "type": "string",
+                    "description": "Optional server certificate common name for raw-IP profiles without verify-x509-name or IP SAN."
+                  },
                   "profileMode": {
                     "type": "string",
                     "enum": [
                       "",
                       "expressvpn-manual"
                     ],
-                    "default": ""
+                    "default": "",
+                    "deprecated": true,
+                    "description": "Deprecated. Compatibility hints are enabled automatically."
                   },
                   "disabled": {
                     "type": "boolean",
@@ -21824,6 +22597,98 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/parseOutboundLink": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Parse a share link into an outbound without saving it.",
+        "operationId": "post_panel_api_xray_parseOutboundLink",
+        "description": "Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import, and by the client form to check external links before it saves anything.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "link": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The share link to parse (required)."
+                  },
+                  "includeProxy": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also accept socks5://, socks5h:// and http:// proxy URLs, as the outbound form’s import does. Client external links and subscriptions never take them. Default false."
+                  }
+                },
+                "required": [
+                  "link"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "protocol": "trojan",
+                    "tag": "edge",
+                    "settings": {
+                      "servers": [
+                        {
+                          "address": "example.com",
+                          "port": 443,
+                          "password": "secret"
+                        }
+                      ]
+                    },
+                    "streamSettings": {
+                      "network": "tcp",
+                      "security": "tls",
+                      "tcpSettings": {
+                        "header": {
+                          "type": "none"
+                        }
+                      },
+                      "tlsSettings": {
+                        "serverName": "example.com",
+                        "alpn": [],
+                        "fingerprint": "",
+                        "echConfigList": "",
+                        "verifyPeerCertByName": "",
+                        "pinnedPeerCertSha256": ""
+                      }
+                    }
                   }
                 }
               }
@@ -22020,6 +22885,176 @@
                 },
                 "required": [
                   "tag"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/masterRouting": {
+      "get": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "List the routing rules that master panels sent to this panel, one entry per master. They run right after the stats rule and before the rules of the Xray template.",
+        "operationId": "get_panel_api_xray_masterRouting",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MasterRouting"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                      "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",
+                      "rules": "[{\"type\":\"field\",\"domain\":[\"geosite:category-ads-all\"],\"outboundTag\":\"blocked\"}]",
+                      "updatedAt": 1700000000000
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Internal node protocol. Make this panel hold exactly the given routing rules for one master; an empty list removes them. The rules are stored only when every outboundTag or balancerTag exists here and the installed Xray accepts them; otherwise success is false and msg is the reason. Repeating the same rules changes nothing. Requires an admin or node-admin token.",
+        "operationId": "post_panel_api_xray_masterRouting",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "masterGuid": {
+                    "type": "string",
+                    "description": "panelGuid of the master that owns these rules."
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    },
+                    "description": "Xray routing rules without inboundTag. At most 200 rules and 256 KiB."
+                  }
+                },
+                "required": [
+                  "masterGuid",
+                  "rules"
+                ]
+              },
+              "example": {
+                "masterGuid": "6f0c2f0e-8a52-4b0e-9d5e-3f1c2a7b9e10",
+                "rules": [
+                  {
+                    "type": "field",
+                    "domain": [
+                      "geosite:category-ads-all"
+                    ],
+                    "outboundTag": "blocked"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/MasterRoutingAck"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/masterRouting/remove": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Remove the routing rules one master sent to this panel. A master that still selects this panel sends them again within a few minutes.",
+        "operationId": "post_panel_api_xray_masterRouting_remove",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "masterGuid": {
+                    "type": "string",
+                    "description": "panelGuid of the master whose rules are removed."
+                  }
+                },
+                "required": [
+                  "masterGuid"
                 ]
               }
             }
@@ -24343,7 +25378,10 @@
                   "pinnedCertSha256": "",
                   "port": 2053,
                   "remark": "Primary edge",
+                  "routingError": "",
+                  "routingHash": "",
                   "scheme": "https",
+                  "sharedRouting": false,
                   "status": "online",
                   "telemetry": null,
                   "tlsVerifyMode": "verify",
