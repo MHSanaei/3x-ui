@@ -176,6 +176,7 @@ func TestClientIpSyncPostgresScanner(t *testing.T) {
 		{"RevisionReadRecovery", checkRetriesAfterInboundRevisionReadError},
 		{"InboundRowReadRecovery", checkAbortsTickOnInboundRowQueryError},
 		{"LiteralSettingsProbe", checkSettingsFallbackPattern},
+		{"LeadingQuoteLegacyEmail", checkLegacyEmailStartingWithQuote},
 		{"LongUTF8SettingsProbe", checkLongUTF8Fallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

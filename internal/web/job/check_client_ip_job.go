@@ -1006,7 +1006,13 @@ func getAPIPortFromConfigData(configData []byte) (int, error) {
 
 func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*model.Inbound, error) {
 	var candidates []model.Inbound
-	pattern := `%"` + service.EscapeLikeLiteral(service.SettingsEmailProbe(clientEmail)) + "%"
+	probe := service.SettingsEmailProbe(clientEmail)
+	prefix := `%"`
+	// A leading quote inside the JSON value is preceded by a backslash.
+	if strings.HasPrefix(probe, `"`) {
+		prefix = "%"
+	}
+	pattern := prefix + service.EscapeLikeLiteral(probe) + "%"
 	if err := database.GetDB().Where(`settings LIKE ? ESCAPE '\'`, pattern).Find(&candidates).Error; err != nil {
 		return nil, err
 	}

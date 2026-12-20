@@ -854,6 +854,38 @@ func checkSettingsFallbackPattern(t *testing.T) {
 	}
 }
 
+func TestProcessObservedTracksLegacyEmailStartingWithQuote(t *testing.T) {
+	setupIntegrationDB(t)
+	checkLegacyEmailStartingWithQuote(t)
+}
+
+func checkLegacyEmailStartingWithQuote(t *testing.T) {
+	t.Helper()
+	const email = `"legacy@example.test`
+	seedInboundOnlyWithClient(t, "quote-decoy", "legacy@example.test", 0)
+	want := seedInboundOnlyWithClient(t, "quote-legacy", email, 0)
+	job := NewCheckClientIpJob()
+	got, err := job.findInboundBySettingsFallback(email)
+	if err != nil || got == nil || got.Id != want.Id {
+		t.Errorf("quoted email resolved to %v: %v, want inbound %d", got, err, want.Id)
+	}
+
+	const ip = "203.0.113.1"
+	now := time.Now().Unix()
+	row := seedClientIps(t, email, []model.ClientIpEntry{{IP: ip, Timestamp: now - 1}})
+	job.processObserved(map[string]map[string]int64{email: {ip: now}}, false, true)
+	var stored model.InboundClientIps
+	if err := database.GetDB().First(&stored, row.Id).Error; err != nil {
+		t.Fatalf("read original tracking row: %v", err)
+	}
+	if got := readClientIps(t, email); len(got) != 1 || got[0] != (model.ClientIpEntry{IP: ip, Timestamp: now}) {
+		t.Fatalf("unexpected IP data for quoted email: %v", got)
+	}
+	if _, cached := job.missingInbounds[email]; cached {
+		t.Fatal("quoted email was recorded as missing")
+	}
+}
+
 func TestFindInboundBySettingsFallbackTruncatesLongUTF8Probe(t *testing.T) {
 	setupIntegrationDB(t)
 	checkLongUTF8Fallback(t)
