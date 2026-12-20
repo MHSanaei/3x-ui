@@ -184,6 +184,15 @@ func streamSupportsFallbacks(streamSettings string) bool {
 	return stream.Security == "tls" || stream.Security == "reality"
 }
 
+// validateVlessTestseed rejects invalid VLESS Vision testseed values at save
+// before they can reach Xray-core's XtlsPadding (#7693).
+func validateVlessTestseed(protocol, settings string) error {
+	if !strings.EqualFold(protocol, string(model.VLESS)) || settings == "" {
+		return nil
+	}
+	return xray.ValidateVLESSInboundTestseed([]byte(settings))
+}
+
 // validateTunWfpBlockLeak refuses at save the autoSystemWfpBlockLeak values xray-core 26.10.31
 // (#7288) refuses when the core starts, which stops every inbound with it.
 func validateTunWfpBlockLeak(protocol, settings string) error {

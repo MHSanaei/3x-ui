@@ -555,6 +555,9 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	if err != nil {
 		return false, err
 	}
+	if err := validateVlessTestseed(string(oldInbound.Protocol), data.Settings); err != nil {
+		return false, err
+	}
 	existingClients, err := inboundSvc.GetClients(oldInbound)
 	if err != nil {
 		return false, err
@@ -896,6 +899,9 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
+		return false, err
+	}
+	if err := validateVlessTestseed(string(oldInbound.Protocol), data.Settings); err != nil {
 		return false, err
 	}
 	var settings map[string]any

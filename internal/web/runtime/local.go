@@ -536,7 +536,23 @@ func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI, target userMu
 	return errs
 }
 
-func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
+func (l *Local) AddUser(ctx context.Context, ib *model.Inbound, userMap map[string]any) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithInboundTestseed(string(ib.Protocol), ib.Settings, userMap)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+// AddUserWithResolvedTestseed adds a user using a caller-resolved VLESS testseed;
+// a nil seed is authoritative and does not re-parse ib.Settings.
+func (l *Local) AddUserWithResolvedTestseed(ctx context.Context, ib *model.Inbound, userMap map[string]any, testseed []uint32) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithTestseed(userMap, testseed)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+func (l *Local) addPreparedUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
 			l.deps.RequestReconcile()
@@ -610,14 +626,15 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 		}
 		return errs
 	}
+	testseed := xray.InboundTestseed(string(ib.Protocol), ib.Settings)
 	xrayOps := make([]xray.UserAddOp, len(ops))
 	for i, op := range ops {
-		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
+		xrayOps[i] = xray.UserAddOp{User: xray.WithTestseed(op.User, testseed), Replace: op.Replace}
 	}
 	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI, target userMutationTarget) []error {
 		results := api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 		retired := target.process != nil && target.process.Retired()
-		for i, op := range ops {
+		for i, op := range xrayOps {
 			target.recordAdd(ib.Tag, string(ib.Protocol), op.User, results[i])
 			if results[i] == nil && retired {
 				results[i] = xray.ErrXrayNotRunning
