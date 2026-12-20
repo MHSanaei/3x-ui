@@ -10,6 +10,7 @@ import {
   isPostQuantumLink,
   preferPublicHost,
   resolveAddr,
+  wireguardServerPublicKey,
 } from '@/lib/xray/inbound-link';
 import { InboundSchema } from '@/schemas/api/inbound';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -31,6 +32,21 @@ function fromBase64Url(value: string): string {
 const fullFixtures = import.meta.glob<unknown>('./golden/fixtures/inbound-full/*.json', {
   eager: true,
   import: 'default',
+});
+
+describe('wireguardServerPublicKey', () => {
+  it.each(['bad!', btoa('x'.repeat(31)), btoa('x'.repeat(33))])(
+    'rejects malformed or wrong-length key %s',
+    (secret) => {
+      expect(wireguardServerPublicKey(secret)).toBe('');
+    },
+  );
+
+  it('derives the RFC 7748 section 6.1 public key', () => {
+    expect(wireguardServerPublicKey('dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=')).toBe(
+      'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=',
+    );
+  });
 });
 
 function fixtureName(path: string): string {
