@@ -411,31 +411,6 @@ func SanitizeVLESSOutboundTestseed(settings []byte) ([]byte, bool) {
 	return out, changed
 }
 
-// ValidateVLESSOutboundRaw validates a single raw outbound JSON object before
-// map[string]any decoding can rewrite numeric tokens or reorder duplicate keys.
-func ValidateVLESSOutboundRaw(outbound []byte) error {
-	if !mayContainTestseedKey(outbound) {
-		return nil
-	}
-	members, ok := decodeJSONObject(outbound)
-	if !ok {
-		return nil
-	}
-	var protocol string
-	settingsIdx := -1
-	for i, m := range members {
-		if strings.EqualFold(m.key, "protocol") {
-			_ = json.Unmarshal(m.val, &protocol)
-		} else if strings.EqualFold(m.key, "settings") {
-			settingsIdx = i
-		}
-	}
-	if !strings.EqualFold(protocol, "vless") || settingsIdx < 0 {
-		return nil
-	}
-	return ValidateVLESSOutboundTestseed(members[settingsIdx].val)
-}
-
 // SanitizeVLESSOutboundsTestseed heals invalid VLESS testseed entries across an
 // outbounds JSON array, returning original bytes when nothing changed.
 func SanitizeVLESSOutboundsTestseed(raw []byte) ([]byte, []string) {

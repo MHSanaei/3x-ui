@@ -718,7 +718,8 @@ func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
 		],
 		"routing": {
 			"rules": [
-				{"type":"field","outboundTag":"out-dup-safe-order","domain":["example.test"]}
+				{"type":"field","outboundTag":"out-dup-safe-order","domain":["example.test"]},
+				{"type":"field","outboundTag":"sub-float-seed","domain":["sub.example.test"]}
 			]
 		}
 	}`
@@ -728,14 +729,39 @@ func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
 	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: tmpl}).Error; err != nil {
 		t.Fatal(err)
 	}
-	// Stored subscription with a disallowed raw numeric token (100.0) must be dropped, not coerced.
-	const subJSON = `[{"tag":"sub-float-seed","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100.0,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},{"tag":"sub-healthy","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}}]`
-	if err := database.GetDB().Create(&model.OutboundSubscription{
-		Remark:               "legacy-sub",
-		Url:                  "https://example.test/sub",
+	// Stored subscription snapshots heal malformed or duplicate seeds in place so
+	// routing targets and prepended default order survive, while unrelated rejections stay dropped.
+	const prependSubJSON = `[{"tag":"sub-prepend-healed","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256],"Testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}}]`
+	const prependSubIdentities = `{"vless-prepend-1":"sub-prepend-healed"}`
+	prependSub := &model.OutboundSubscription{
+		Remark:               "legacy-prepend-sub",
+		Url:                  "https://example.test/sub-prepend",
 		Enabled:              true,
-		LastFetchedOutbounds: subJSON,
-	}).Error; err != nil {
+		Prepend:              true,
+		Priority:             0,
+		LastFetchedOutbounds: prependSubJSON,
+		LinkIdentities:       prependSubIdentities,
+	}
+	if err := database.GetDB().Create(prependSub).Error; err != nil {
+		t.Fatal(err)
+	}
+	const appendSubJSON = `[` +
+		`{"tag":"sub-float-seed","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100.0,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},` +
+		`{"tag":"sub-dup-same","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30],"Testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},` +
+		`{"tag":"sub-dup-order","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256],"Testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},` +
+		`{"tag":"sub-unencrypted-rejected","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none"},"streamSettings":{"network":"tcp","security":"none"}},` +
+		`{"tag":"sub-healthy","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}}` +
+		`]`
+	const appendSubIdentities = `{"vless-append-1":"sub-float-seed"}`
+	appendSub := &model.OutboundSubscription{
+		Remark:               "legacy-append-sub",
+		Url:                  "https://example.test/sub-append",
+		Enabled:              true,
+		Priority:             1,
+		LastFetchedOutbounds: appendSubJSON,
+		LinkIdentities:       appendSubIdentities,
+	}
+	if err := database.GetDB().Create(appendSub).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -786,24 +812,39 @@ func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
 		}
 		gotSeeds[detour.Tag] = memUser.Account.(*vless.MemoryAccount).Testseed
 	}
-	wantOrder := []string{"out-dup-safe-order", "out-raw-float-token", "out-legacy-xhttp", "direct", "sub-healthy"}
+	wantOrder := []string{
+		"sub-prepend-healed",
+		"out-dup-safe-order",
+		"out-raw-float-token",
+		"out-legacy-xhttp",
+		"direct",
+		"sub-float-seed",
+		"sub-dup-same",
+		"sub-dup-order",
+		"sub-healthy",
+	}
 	if !slices.Equal(gotOrder, wantOrder) {
 		t.Fatalf("outbound tags/order = %v, want %v", gotOrder, wantOrder)
 	}
 	if !xhttpHealed {
 		t.Fatal("expected out-legacy-xhttp stream settings to be healed")
 	}
-	if !slices.Equal(gotSeeds["out-dup-safe-order"], []uint32{100, 50, 100, 30}) {
-		t.Fatalf("out-dup-safe-order Testseed = %v, want document-order effective [100 50 100 30]", gotSeeds["out-dup-safe-order"])
+	wantSeeds := map[string][]uint32{
+		"sub-prepend-healed":  {100, 50, 100, 30},
+		"out-dup-safe-order":  {100, 50, 100, 30},
+		"out-raw-float-token": nil,
+		"sub-float-seed":      nil,
+		"sub-dup-same":        {100, 50, 100, 30},
+		"sub-dup-order":       {100, 50, 100, 30},
+		"sub-healthy":         {100, 50, 100, 30},
 	}
-	if len(gotSeeds["out-raw-float-token"]) != 0 {
-		t.Fatalf("out-raw-float-token Testseed = %v, want empty (disallowed 100.0 token healed)", gotSeeds["out-raw-float-token"])
+	for tag, wantSeed := range wantSeeds {
+		if !slices.Equal(gotSeeds[tag], wantSeed) {
+			t.Fatalf("outbound %s Testseed = %v, want %v", tag, gotSeeds[tag], wantSeed)
+		}
 	}
-	if !slices.Equal(gotSeeds["sub-healthy"], []uint32{100, 50, 100, 30}) {
-		t.Fatalf("sub-healthy Testseed = %v, want [100 50 100 30]", gotSeeds["sub-healthy"])
-	}
-	if !strings.Contains(string(cfg.RouterConfig), `"out-dup-safe-order"`) {
-		t.Fatalf("routing rule lost outbound reference: %s", cfg.RouterConfig)
+	if !strings.Contains(string(cfg.RouterConfig), `"out-dup-safe-order"`) || !strings.Contains(string(cfg.RouterConfig), `"sub-float-seed"`) {
+		t.Fatalf("routing rules lost outbound reference: %s", cfg.RouterConfig)
 	}
 	var tmplRow model.Setting
 	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").First(&tmplRow).Error; err != nil {
@@ -811,6 +852,22 @@ func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
 	}
 	if tmplRow.Value != tmpl {
 		t.Fatal("stored xrayTemplateConfig was unexpectedly modified")
+	}
+	for _, check := range []struct {
+		id         int
+		wantJSON   string
+		wantIdents string
+	}{
+		{prependSub.Id, prependSubJSON, prependSubIdentities},
+		{appendSub.Id, appendSubJSON, appendSubIdentities},
+	} {
+		var subRow model.OutboundSubscription
+		if err := database.GetDB().First(&subRow, check.id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if subRow.LastFetchedOutbounds != check.wantJSON || subRow.LinkIdentities != check.wantIdents {
+			t.Fatalf("stored subscription %d was unexpectedly rewritten", check.id)
+		}
 	}
 }
 

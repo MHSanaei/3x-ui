@@ -975,23 +975,15 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
 			continue
 		}
-		var rawArr []json.RawMessage
-		if err := json.Unmarshal([]byte(sub.LastFetchedOutbounds), &rawArr); err != nil {
+		// Heal legacy stored VLESS testseed entries on raw bytes before map decoding.
+		sanitized, healedTags := xray.SanitizeVLESSOutboundsTestseed([]byte(sub.LastFetchedOutbounds))
+		for _, tag := range healedTags {
+			logger.Warningf("outbound sub %d: dropping invalid VLESS testseed on stored outbound %q so Xray-core falls back to defaults", sub.Id, tag)
+		}
+		var arr []any
+		if err := json.Unmarshal(sanitized, &arr); err != nil {
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
-		}
-		arr := make([]any, 0, len(rawArr))
-		for _, rawItem := range rawArr {
-			// Check raw VLESS testseed before map[string]any decoding coerces numbers or sorts keys.
-			if err := xray.ValidateVLESSOutboundRaw(rawItem); err != nil {
-				logger.Warningf("outbound sub %d: dropping stored outbound with invalid VLESS testseed: %v", sub.Id, err)
-				continue
-			}
-			var item any
-			if err := json.Unmarshal(rawItem, &item); err != nil {
-				continue
-			}
-			arr = append(arr, item)
 		}
 		// Rows stored before the fetch refused these, or while allowPrivate was on.
 		arr = slices.DeleteFunc(arr, func(ob any) bool {
