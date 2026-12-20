@@ -33,6 +33,7 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       name: 'Finland edge',
       status: 'online',
       enable: true,
+      configDirty: false,
       xrayVersion: '26.1.1',
       panelVersion: '3.12.0',
       latencyMs: 42,
@@ -160,16 +161,25 @@ export const Desktop: Story = {
     await waitFor(() => expect(within(tooltip).getByText('42 ms')).toBeVisible());
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
+    const label = within(edge).getByRole('img', { name: 'Master sync clear' });
+    // Larger system text exposes the wrap at the old width cap.
+    label.style.transition = 'none';
+    label.style.fontSize = '14px';
+    const textRange = label.ownerDocument.createRange();
+    textRange.selectNodeContents(label);
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
       container.style.width = `${viewport - 260}px`;
       await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+      await expect(textRange.getClientRects().length).toBe(1);
       const table = container.querySelector('.ant-table-content') as HTMLElement;
       if (viewport >= 1920) {
         await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
       }
       container.style.width = '';
     }
+    label.style.fontSize = '';
+    label.style.transition = '';
     const narrow = canvas.getByRole('region', { name: 'Nodes' });
     narrow.style.width = '360px';
     await expect(narrow.scrollWidth).toBeLessThanOrEqual(narrow.clientWidth + 1);
