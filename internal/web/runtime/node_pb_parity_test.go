@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -200,6 +201,68 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 	gotUnchanged := TrafficSnapshotFromProto(gotUnchangedEnv.GetTrafficSnapshot())
 	if !reflect.DeepEqual(&gotUnchanged, unchanged) {
 		t.Fatalf("Unchanged TrafficSnapshot parity mismatch:\ngot:  %+v\nwant: %+v", &gotUnchanged, unchanged)
+	}
+
+	// Split manifest (InboundRefs without Inbounds) round-trips identically in Protobuf and JSON.
+	manifest := &NodeTrafficSnapshotV1{
+		Version:           1,
+		Revision:          "rev-42",
+		StructureRevision: "0000000000000000000000000000000000000000000000000000000000000007",
+		Structure: &NodeSnapshotStructure{
+			InboundRefs: []NodeSnapshotInboundRef{
+				{ID: 1, Token: "0000000000000000000000000000000000000000000000000000000000000001"},
+				{ID: 2, Token: "0000000000000000000000000000000000000000000000000000000000000002"},
+			},
+			Attachments: []NodeSnapshotAttachment{{InboundID: 1, Email: "u1@example.com"}},
+		},
+		InboundTraffic: []NodeInboundTraffic{{ID: 1, Up: 10}, {ID: 2, Down: 20}},
+		Clients:        []NodeClientTraffic{{ID: 10, InboundID: 1, Email: "u1@example.com"}},
+	}
+	gotManifestEnv := roundTripEnvelope(t, &nodepb.Envelope{
+		Success: true,
+		Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: TrafficSnapshotToProto(manifest)},
+	})
+	gotManifest := TrafficSnapshotFromProto(gotManifestEnv.GetTrafficSnapshot())
+	if !reflect.DeepEqual(&gotManifest, manifest) {
+		t.Fatalf("Split manifest Protobuf parity mismatch:\ngot:  %+v\nwant: %+v", &gotManifest, manifest)
+	}
+	rawManifest, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSONManifest, err := decodeNodeTrafficSnapshot(rawManifest)
+	if err != nil {
+		t.Fatalf("decode JSON split manifest: %v", err)
+	}
+	if !reflect.DeepEqual(&gotJSONManifest, manifest) {
+		t.Fatalf("Split manifest JSON parity mismatch:\ngot:  %+v\nwant: %+v", &gotJSONManifest, manifest)
+	}
+
+	// Ordinary V1 serializer preserves non-null empty inbounds and omits inboundRefs.
+	emptyV1 := &NodeTrafficSnapshotV1{
+		Version: 1, Revision: "rev-empty", StructureRevision: "srev-empty",
+		Structure:      &NodeSnapshotStructure{Inbounds: []*model.Inbound{}, Attachments: []NodeSnapshotAttachment{}},
+		InboundTraffic: []NodeInboundTraffic{},
+		Clients:        []NodeClientTraffic{},
+	}
+	rawEmptyV1, err := json.Marshal(emptyV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawEmptyV1), `"inbounds":[]`) || strings.Contains(string(rawEmptyV1), `"inboundRefs"`) {
+		t.Fatalf("empty V1 JSON = %s, want explicit inbounds:[] without inboundRefs", rawEmptyV1)
+	}
+	gotEmptyV1, err := decodeNodeTrafficSnapshot(rawEmptyV1)
+	if err != nil || gotEmptyV1.Structure == nil || gotEmptyV1.Structure.Inbounds == nil || len(gotEmptyV1.Structure.Inbounds) != 0 || gotEmptyV1.Structure.InboundRefs != nil {
+		t.Fatalf("decoded empty V1 = %+v (%v)", gotEmptyV1.Structure, err)
+	}
+	if !strings.Contains(string(rawManifest), `"inbounds":null`) || !strings.Contains(string(rawManifest), `"inboundRefs":[`) {
+		t.Fatalf("split manifest JSON = %s, want inbounds:null and inboundRefs", rawManifest)
+	}
+	// Mixed non-null inbounds and inboundRefs remain rejected.
+	mixed := `{"version":1,"revision":"r","structure":{"inbounds":[],"inboundRefs":[{"id":1,"token":"` + strings.Repeat("a", 64) + `"}],"attachments":[]},"inboundTraffic":[],"clients":[]}`
+	if _, err := decodeNodeTrafficSnapshot([]byte(mixed)); err == nil {
+		t.Fatal("expected mixed inbounds + inboundRefs JSON to be rejected")
 	}
 }
 
