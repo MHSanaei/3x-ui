@@ -1676,6 +1676,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateShadowsocks2022Inbound(inbound.Protocol, inbound.Settings); err != nil {
 		return inbound, false, err
 	}
+	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
+	}
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
 	}
@@ -2436,6 +2439,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	}
 	if err := validateShadowsocks2022Inbound(inbound.Protocol, inbound.Settings); err != nil {
 		return inbound, false, err
+	}
+	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err

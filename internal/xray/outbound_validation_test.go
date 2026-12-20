@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/vless"
+	vlessOutbound "github.com/xtls/xray-core/proxy/vless/outbound"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 )
@@ -218,5 +223,160 @@ func TestCountXMCMasksFollowsTheStreamsTheCoreBuilds(t *testing.T) {
 	stream := `{"finalmask": {"tcp": [{"type": "XMC"}, {"type": "noise"}]}, "xhttpSettings": {"extra": {"downloadSettings": {"finalmask": {"tcp": [{"type": "xmc"}]}}}}}`
 	if got := CountXMCMasks([]byte(stream)); got != 2 {
 		t.Fatalf("CountXMCMasks = %d, want 2 (one top-level, one in the download stream inside extra)", got)
+	}
+}
+
+// Xray-core's XtlsPadding passes testseed[1] and testseed[3] to crypto/rand.Int,
+// which panics when either bound is 0 (#7693).
+func TestValidateOutboundConfig_RejectsVlessTestseedZeroRandomBounds(t *testing.T) {
+	cases := []struct {
+		name     string
+		outbound string
+		wantErr  string
+	}{
+		{
+			name:     "simplified outbound zero at index 1",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,0,900,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantErr:  "testseed",
+		},
+		{
+			name:     "vnext outbound zero at index 3",
+			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,0]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantErr:  "testseed",
+		},
+		{
+			name:     "valid positive random bounds with zero at indices 0 and 2",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "valid default testseed",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateOutboundConfig([]byte(tc.outbound))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateOutboundConfig = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ValidateOutboundConfig = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// ValidateOutboundConfig must apply the same raw testseed policy as generation
+// before typed []uint32 decoding can coerce nulls or ignore short arrays.
+func TestValidateOutboundConfig_VlessTestseedPolicyConsistency(t *testing.T) {
+	rejectCases := []struct {
+		name     string
+		outbound string
+	}{
+		{
+			name:     "simplified short array",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "vnext short array",
+			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "simplified null element coerced to zero by []uint32",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,null,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "vnext null element coerced to zero by []uint32",
+			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,null]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "mixed-case Testseed key with invalid value",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","Testseed":[900,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "escaped testseed key in vnext users",
+			outbound: `{"protocol":"vless","settings":{"Vnext":[{"address":"1.2.3.4","port":443,"Users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","\u0074estseed":[0,500,null,256]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "duplicate equivalent testseed keys valid then invalid",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256],"Testseed":[900,0,900,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "duplicate equivalent testseed keys both valid ambiguous",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256],"Testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if err := ValidateOutboundConfig([]byte(tc.outbound)); err == nil {
+				t.Fatalf("ValidateOutboundConfig = nil, want error for %s", tc.name)
+			}
+		})
+	}
+
+	acceptCases := []struct {
+		name     string
+		outbound string
+		wantSeed []uint32
+	}{
+		{
+			name:     "whole-field null",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":null},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "empty array",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+		},
+		{
+			name:     "five-element seed with valid tail",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,1]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantSeed: []uint32{100, 50, 100, 30, 1},
+		},
+		{
+			name:     "safe zero base with threshold 1 in vnext",
+			outbound: `{"protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":[1,500,0,256]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantSeed: []uint32{1, 500, 0, 256},
+		},
+		{
+			name:     "single valid mixed-case Testseed",
+			outbound: `{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","Testseed":[900,500,899,256]},"streamSettings":{"network":"tcp","security":"tls"}}`,
+			wantSeed: []uint32{900, 500, 899, 256},
+		},
+	}
+	for _, tc := range acceptCases {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			if err := ValidateOutboundConfig([]byte(tc.outbound)); err != nil {
+				t.Fatalf("ValidateOutboundConfig = %v, want nil", err)
+			}
+			detour := new(conf.OutboundDetourConfig)
+			if err := json.Unmarshal([]byte(tc.outbound), detour); err != nil {
+				t.Fatalf("unmarshal detour: %v", err)
+			}
+			built, err := detour.Build()
+			if err != nil {
+				t.Fatalf("detour.Build: %v", err)
+			}
+			inst, err := built.ProxySettings.GetInstance()
+			if err != nil {
+				t.Fatalf("ProxySettings.GetInstance: %v", err)
+			}
+			cfg := inst.(*vlessOutbound.Config)
+			memUser, err := cfg.Vnext.User.ToMemoryUser()
+			if err != nil {
+				t.Fatalf("ToMemoryUser: %v", err)
+			}
+			gotSeed := memUser.Account.(*vless.MemoryAccount).Testseed
+			if len(tc.wantSeed) == 0 {
+				if len(gotSeed) != 0 {
+					t.Fatalf("decoded Testseed = %v, want empty", gotSeed)
+				}
+			} else if !slices.Equal(gotSeed, tc.wantSeed) {
+				t.Fatalf("decoded Testseed = %v, want %v", gotSeed, tc.wantSeed)
+			}
+		})
 	}
 }

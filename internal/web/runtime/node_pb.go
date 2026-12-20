@@ -209,7 +209,7 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 		Listen:                ib.Listen,
 		Port:                  int32(ib.Port),
 		Protocol:              string(ib.Protocol),
-		Settings:              compactConfigJSON(ib.Settings),
+		Settings:              compactConfigJSON(sanitizeSettingsForRemote(ib.Protocol, ib.Settings)),
 		StreamSettings:        compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)),
 		Tag:                   tag,
 		Sniffing:              compactConfigJSON(ib.Sniffing),

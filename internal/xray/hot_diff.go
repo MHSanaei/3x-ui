@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -416,18 +417,29 @@ func shadowsocksSettingsMethod(rest []byte) string {
 // vlessSettingsTestseed reads the inbound-level testseed that Xray-core's config
 // loader applies to clients whose own testseed has fewer than four values.
 func vlessSettingsTestseed(rest []byte) []uint32 {
-	var settings struct {
-		Testseed []uint32 `json:"testseed"`
-	}
-	if json.Unmarshal(rest, &settings) != nil {
+	members, ok := decodeJSONObject(rest)
+	if !ok {
 		return nil
 	}
-	return parseVLESSTestseed(settings.Testseed)
+	lastIdx := -1
+	for i, m := range members {
+		if strings.EqualFold(m.key, "testseed") {
+			lastIdx = i
+		}
+	}
+	if lastIdx < 0 {
+		return nil
+	}
+	seed, err := parseVLESSTestseedJSON(members[lastIdx].val)
+	if err != nil {
+		return nil
+	}
+	return seed
 }
 
 func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32) map[string]any {
 	needsCipher := cipher != ""
-	needsTestseed := len(vlessTestseed) >= 4 && len(parseVLESSTestseed(user["testseed"])) < 4
+	needsTestseed := len(vlessTestseed) >= 4 && len(parseVLESSTestseed(lookupVLESSTestseedValue(user))) < 4
 	if !needsCipher && !needsTestseed {
 		return user
 	}
@@ -436,6 +448,11 @@ func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed [
 		cloned["cipher"] = cipher
 	}
 	if needsTestseed {
+		for k := range cloned {
+			if strings.EqualFold(k, "testseed") {
+				delete(cloned, k)
+			}
+		}
 		cloned["testseed"] = vlessTestseed
 	}
 	return cloned
