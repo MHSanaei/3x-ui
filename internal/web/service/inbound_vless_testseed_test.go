@@ -54,12 +54,12 @@ func TestAddInbound_ValidatesVlessTestseed(t *testing.T) {
 		{
 			name:     "too few elements",
 			settings: `{"decryption":"none","testseed":[900,500],"clients":[]}`,
-			wantErr:  "testseed must have 4 elements, got 2",
+			wantErr:  "testseed must have at least 4 elements, got 2",
 		},
 		{
-			name:     "too many elements",
-			settings: `{"decryption":"none","testseed":[900,500,900,256,1],"clients":[]}`,
-			wantErr:  "testseed must have 4 elements, got 5",
+			name:     "invalid element beyond index 3",
+			settings: `{"decryption":"none","testseed":[900,500,900,256,"bad"],"clients":[]}`,
+			wantErr:  "testseed[4] must be a non-negative 32-bit integer",
 		},
 		{
 			name:     "not an array",
@@ -107,6 +107,7 @@ func TestAddInbound_ValidatesVlessTestseed(t *testing.T) {
 		settings string
 	}{
 		{name: "standard seed", settings: `{"decryption":"none","testseed":[900,500,900,256],"clients":[]}`},
+		{name: "five-element seed", settings: `{"decryption":"none","testseed":[100,50,100,30,1],"clients":[]}`},
 		{name: "zero at indices 0 and 2", settings: `{"decryption":"none","testseed":[0,500,0,256],"clients":[]}`},
 		{name: "empty array", settings: `{"decryption":"none","testseed":[],"clients":[]}`},
 		{name: "null testseed", settings: `{"decryption":"none","testseed":null,"clients":[]}`},
@@ -209,7 +210,8 @@ func TestGetXrayConfig_HealsInvalidVlessTestseed(t *testing.T) {
 		],
 		"outbounds": [
 			{"tag": "out-vless-bad", "protocol": "vless", "settings": {"address": "1.2.3.4", "port": 443, "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none", "flow": "xtls-rprx-vision", "testseed": [900, 0, 900, 256]}, "streamSettings": {"network": "tcp", "security": "tls"}},
-			{"tag": "out-vless-vnext-bad", "protocol": "vless", "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none", "flow": "xtls-rprx-vision", "testseed": [900, 500, 900, 0]}]}]}, "streamSettings": {"network": "tcp", "security": "tls"}}
+			{"tag": "out-vless-vnext-bad", "protocol": "vless", "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none", "flow": "xtls-rprx-vision", "testseed": [900, 500, 900, 0]}]}]}, "streamSettings": {"network": "tcp", "security": "tls"}},
+			{"tag": "out-vless-five-good", "protocol": "vless", "settings": {"address": "1.2.3.4", "port": 443, "id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none", "flow": "xtls-rprx-vision", "testseed": [100, 50, 100, 30, 1]}, "streamSettings": {"network": "tcp", "security": "tls"}}
 		]
 	}`
 	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
@@ -290,9 +292,14 @@ func TestGetXrayConfig_HealsInvalidVlessTestseed(t *testing.T) {
 			if _, has := users[0].(map[string]any)["testseed"]; has {
 				t.Fatalf("outbound %s vnext user still carries invalid testseed", tag)
 			}
+		case "out-vless-five-good":
+			seenOut[tag] = true
+			if _, has := settings["testseed"]; !has {
+				t.Fatalf("outbound %s lost its valid 5-element testseed", tag)
+			}
 		}
 	}
-	for _, tag := range []string{"out-vless-bad", "out-vless-vnext-bad"} {
+	for _, tag := range []string{"out-vless-bad", "out-vless-vnext-bad", "out-vless-five-good"} {
 		if !seenOut[tag] {
 			t.Fatalf("outbound %s missing from generated config", tag)
 		}

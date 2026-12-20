@@ -373,6 +373,11 @@ func TestGenXrayInboundConfigSanitizesInvalidVlessTestseed(t *testing.T) {
 			settings: `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
 			want:     `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
 		},
+		{
+			name:     "five-element seed kept verbatim to match Xray-core",
+			settings: `{"decryption":"none", "testseed":[100,50,100,30,1], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[100,50,100,30,1], "clients":[]}`,
+		},
 	}
 
 	for _, tt := range tests {
