@@ -457,7 +457,7 @@ func (s *ClientService) findInboundIdsByClientEmail(db *gorm.DB, email string) (
 	var inbounds []model.Inbound
 	if err := db.
 		Select("id, settings").
-		Where("settings LIKE ? ESCAPE '\\'", "%"+escapeLikeLiteral(probe)+"%").
+		Where("settings LIKE ? ESCAPE '\\'", "%"+EscapeLikeLiteral(probe)+"%").
 		Find(&inbounds).Error; err != nil {
 		return nil, err
 	}

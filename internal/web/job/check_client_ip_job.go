@@ -689,7 +689,7 @@ func (j *CheckClientIpJob) sourceCanBeForged(email string, resolved *model.Inbou
 		j.checkError(err)
 		return true
 	}
-	// A client not yet in the relation was resolved by getInboundByEmail's fallback.
+	// A client not yet in the relation was resolved by findInboundBySettingsFallback.
 	if len(inbounds) == 0 && resolved != nil {
 		inbounds = append(inbounds, resolved)
 	}
@@ -956,25 +956,6 @@ func getAPIPortFromConfigData(configData []byte) (int, error) {
 	return 0, errors.New("api inbound port not found")
 }
 
-// Prefer relational ownership and fall back for legacy unlinked clients.
-func (j *CheckClientIpJob) getInboundByEmail(clientEmail string) (*model.Inbound, error) {
-	db := database.GetDB()
-	inbound := &model.Inbound{}
-
-	err := db.Model(&model.Inbound{}).
-		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Where("clients.email = ?", clientEmail).
-		First(inbound).Error
-	if err == nil {
-		return inbound, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-	return j.findInboundBySettingsFallback(clientEmail)
-}
-
 func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*model.Inbound, error) {
 	const settingsFallbackProbeBytes = 64
 	probe := clientEmail
@@ -986,7 +967,7 @@ func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*m
 		probe = probe[:cut]
 	}
 	var candidates []model.Inbound
-	pattern := `%"` + escapeLikePattern(probe) + "%"
+	pattern := `%"` + service.EscapeLikeLiteral(probe) + "%"
 	if err := database.GetDB().Where(`settings LIKE ? ESCAPE '\'`, pattern).Find(&candidates).Error; err != nil {
 		return nil, err
 	}
@@ -1003,10 +984,6 @@ func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*m
 	}
 
 	return nil, gorm.ErrRecordNotFound
-}
-
-func escapeLikePattern(probe string) string {
-	return strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(probe)
 }
 
 // Runs before the apiMode gate: retention must hold for stored rows even

@@ -142,14 +142,14 @@ func caseVariants(s string) []string {
 func clientSearchCond(variants []string) (string, []any) {
 	parts, args := clientTextSearch(variants, clientSearchCols)
 	parts = append(parts, "(COALESCE(c.tg_id, 0) <> 0 AND CAST(c.tg_id AS TEXT) LIKE ? ESCAPE '\\')")
-	args = append(args, "%"+escapeLikeLiteral(variants[0])+"%")
+	args = append(args, "%"+EscapeLikeLiteral(variants[0])+"%")
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
 func clientTextSearch(variants, columns []string) ([]string, []any) {
 	var parts []string
 	var args []any
-	like := func(v string) string { return "%" + escapeLikeLiteral(v) + "%" }
+	like := func(v string) string { return "%" + EscapeLikeLiteral(v) + "%" }
 	for _, col := range columns {
 		parts = append(parts, "LOWER("+col+") LIKE ? ESCAPE '\\'")
 		args = append(args, like(variants[0]))
@@ -656,11 +656,13 @@ func toClientSlim(c ClientWithAttachments) ClientSlim {
 	}
 }
 
-// escapeLikeLiteral neutralises LIKE wildcards so searching for "a_b" keeps
-// matching literally, the way strings.Contains did.
-func escapeLikeLiteral(s string) string {
+// EscapeLikeLiteral preserves literal matches for LIKE patterns using a backslash escape.
+func EscapeLikeLiteral(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
+
+// Keep the existing package test on the shared escaper.
+var escapeLikeLiteral = EscapeLikeLiteral
 
 // emailInCond renders an IN over a possibly large email set, split so no single
 // IN list outgrows the drivers' bind-parameter ceiling.
