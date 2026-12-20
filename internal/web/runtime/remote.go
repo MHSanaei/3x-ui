@@ -37,7 +37,19 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-const remoteHTTPTimeout = 10 * time.Second
+const (
+	remoteHTTPTimeout           = 10 * time.Second
+	inboundReconcileHTTPTimeout = 25 * time.Second
+)
+
+func inboundPushTimeout(ctx context.Context) time.Duration {
+	if ctx != nil {
+		if attempt, _ := ctx.Value(inboundReconcileAttemptKey{}).(*bool); attempt != nil {
+			return inboundReconcileHTTPTimeout
+		}
+	}
+	return remoteHTTPTimeout
+}
 
 // zstdMinBodyBytes is the smallest body worth compressing; below it the framing
 // overhead can outweigh the savings.
@@ -848,7 +860,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	} else {
 		payload = wireInbound(ib, r.node.Id)
 	}
-	env, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/add", payload)
+	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
 		return err
 	}
@@ -902,7 +914,7 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	} else {
 		payload = wireInbound(newIb, r.node.Id)
 	}
-	if _, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload); err != nil {
+	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
 		return err
 	}
 	if oldIb.Tag != newIb.Tag {
@@ -1839,7 +1851,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("listen", ib.Listen)
 	v.Set("port", strconv.Itoa(ib.Port))
 	v.Set("protocol", string(ib.Protocol))
-	v.Set("settings", compactConfigJSON(ib.Settings))
+	v.Set("settings", compactConfigJSON(sanitizeSettingsForRemote(ib.Protocol, ib.Settings)))
 	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
@@ -1864,6 +1876,17 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	}
 	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
 	return v
+}
+
+// sanitizeSettingsForRemote strips legacy invalid VLESS testseed entries on the
+// wire so pre-upgrade Master rows reconcile cleanly instead of stalling nodes.
+func sanitizeSettingsForRemote(protocol model.Protocol, settings string) string {
+	if protocol == model.VLESS {
+		if sanitized, ok := model.SanitizeVlessInboundTestseed(settings); ok {
+			return sanitized
+		}
+	}
+	return settings
 }
 
 // compactConfigJSON removes wire-only whitespace while retaining the original tokens.

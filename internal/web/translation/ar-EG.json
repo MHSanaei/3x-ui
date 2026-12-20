@@ -712,6 +712,7 @@
         "scanRescan": "إعادة الفحص",
         "spiderX": "SpiderX",
         "spiderXHint": "بذرة لكل عميل — تشتق اللوحة مسار spx فريدًا لكل عميل منها؛ أعد التوليد لتدوير مسارات الجميع",
+        "pathRegenerateHint": "إعادة توليد مسار موجود ستُعطّل روابط العملاء الموزعة وقواعد الوكيل العكسي.",
         "shadowsocksRealityTcpOnly": "يتطلب Shadowsocks REALITY أن تكون شبكة Shadowsocks TCP فقط. لا يحمي REALITY حركة UDP الأصلية.",
         "shadowsocksRealityJsonOnly": "يُوزَّع Shadowsocks REALITY عبر اشتراك Xray JSON فقط. تُحذف روابط ss:// ورموز QR وClash/Mihomo وغيرها من تصديرات URI هذا الـ inbound بدلاً من خفض الحماية.",
         "getNewCert": "احصل على شهادة جديدة",

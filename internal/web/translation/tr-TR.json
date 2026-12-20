@@ -712,6 +712,7 @@
         "scanRescan": "Yeniden tara",
         "spiderX": "SpiderX",
         "spiderXHint": "İstemci başına tohum — panel bundan her istemci için benzersiz bir spx yolu türetir; herkesin yolunu döndürmek için yeniden üretin",
+        "pathRegenerateHint": "Mevcut bir yolu yeniden üretmek, dağıtılmış istemci bağlantılarını ve ters proxy kurallarını bozar.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY, Shadowsocks ağının yalnızca TCP olmasını gerektirir. Yerel UDP REALITY tarafından korunmaz.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY yalnızca Xray JSON aboneliğiyle dağıtılır. ss://, QR, Clash/Mihomo ve diğer URI dışa aktarımları bu inbound'u düşürmeden atlar.",
         "getNewCert": "Yeni Sertifika Al",

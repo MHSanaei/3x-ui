@@ -37,6 +37,14 @@ func TestClientTrafficLifecyclePostgres(t *testing.T) {
 		{"sibling lifecycle", TestNodeInboundPushDisablingASharedClientRemovesItFromEveryHandler},
 		{"detached lifecycle", TestUpdate_NoInbound_SyncsEnforcementRow},
 		{"reattachment", TestAddClientStat_MultiInboundReattachStaysIdempotent},
+		{"narrow idle delayed start", TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart},
+		{"queued bump cancellation", TestBumpClientsLastOnlineContextQueuedCancellationLeavesNoLateWrite},
+		{"shared subId single delete", TestClientDelete_SharedSubIDPreservesSurvivingHWIDs},
+		{"subId change and hwid rollback", TestClientDelete_SubIDPreFinalizationChangeAndRollback},
+		{"single delete five tables", TestClientDelete_CleansNodeBaselines},
+		{"single delete keepTraffic", TestClientDelete_KeepTrafficPreservesNodeBaselines},
+		{"legacy delete five tables", TestDeleteByEmail_FallbackCleansNodeBaselines},
+		{"delete fences and rollback", TestClientDelete_LifecycleFencesAndFinalTxRollback},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("client_traffic_lifecycle")
