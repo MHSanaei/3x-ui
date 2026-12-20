@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -525,7 +526,7 @@ func TestTrafficWriterCanceledBacklogLeavesRefillForNextTurn(t *testing.T) {
 	queue <- head
 	queue <- tail
 
-	if servePresenceTurn(queue, nil) {
+	if serveLaneTurn(queue, nil) {
 		t.Fatal("canceled backlog or its refill consumed the current turn")
 	}
 	for _, canceled := range []*trafficWriteRequest{head, tail} {
@@ -533,7 +534,7 @@ func TestTrafficWriterCanceledBacklogLeavesRefillForNextTurn(t *testing.T) {
 			t.Fatalf("canceled completion: %v", err)
 		}
 	}
-	if !servePresenceTurn(queue, nil) {
+	if !serveLaneTurn(queue, nil) {
 		t.Fatal("live refill lost its next turn")
 	}
 	if err := waitTrafficWriterErr(t, live.done); err != nil {
@@ -900,5 +901,192 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 	twMu.Unlock()
 	if dropped != 0 {
 		t.Fatalf("subscription fetch stats.dropped = %d, want 0", dropped)
+	}
+}
+
+// Sustained admin bursts must grant accounting a bounded turn after every 4 admin writes
+// while keeping presence ahead of accounting every 2 admin writes (#7649).
+func TestTrafficWriterAccountingFairAdmissionUnderAdminBurst(t *testing.T) {
+	startSerializedWriter(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWriteBackground(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, started, "holder did not enter writer")
+
+	var mu sync.Mutex
+	var order []string
+	record := func(label string) {
+		mu.Lock()
+		order = append(order, label)
+		mu.Unlock()
+	}
+
+	adminDone := make([]chan error, 6)
+	for i := range adminDone {
+		ch := make(chan error, 1)
+		adminDone[i] = ch
+		label := fmt.Sprintf("admin-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerAdmin); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
+	}
+
+	canceledBgCtx, cancelBg := context.WithCancel(t.Context())
+	canceledBg := make(chan error, 1)
+	go func() {
+		canceledBg <- submitTrafficWriteOnLane(canceledBgCtx, func() error {
+			record("bg-canceled")
+			return nil
+		}, writerAccounting)
+	}()
+	awaitOrphanQueue(t, len(adminDone)+1)
+	cancelBg()
+	if err := waitTrafficWriterErr(t, canceledBg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled bg err = %v, want context.Canceled", err)
+	}
+
+	bgDone := make([]chan error, 2)
+	for i := range bgDone {
+		ch := make(chan error, 1)
+		bgDone[i] = ch
+		label := fmt.Sprintf("bg-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerAccounting); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
+	}
+	pDone := make([]chan error, 2)
+	for i := range pDone {
+		ch := make(chan error, 1)
+		pDone[i] = ch
+		label := fmt.Sprintf("presence-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerPresence); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range append(append(adminDone, bgDone...), pDone...) {
+		if err := waitTrafficWriterErr(t, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := []string{
+		"admin-1", "admin-2", "presence-1",
+		"admin-3", "admin-4", "presence-2",
+		"bg-1", "admin-5", "admin-6", "bg-2",
+	}
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("fair admission order = %v, want %v", got, want)
+	}
+}
+
+// BumpClientsLastOnline must run on the background accounting lane inside one transaction (#7649).
+func TestBumpClientsLastOnlineUsesBackgroundLaneInTransaction(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	db := database.GetDB()
+	for _, email := range []string{"a@bump", "b@bump"} {
+		if err := db.Create(&xray.ClientTraffic{InboundId: 1, Email: email, Enable: true}).Error; err != nil {
+			t.Fatalf("seed %s: %v", email, err)
+		}
+	}
+
+	startSerializedWriter(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWrite(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, started, "holder did not enter writer")
+
+	var mu sync.Mutex
+	var order []string
+	var sawTx atomic.Bool
+	const cbName = "test:bump_last_online_tx_and_order"
+	if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "client_traffics" {
+			if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); ok {
+				sawTx.Store(true)
+			}
+			mu.Lock()
+			order = append(order, "bump")
+			mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+	// Enqueue BumpClientsLastOnline first; a later admin write must still preempt it.
+	bumpDone := make(chan error, 1)
+	go func() {
+		bumpDone <- (&InboundService{}).BumpClientsLastOnline([]string{"a@bump", "b@bump"})
+	}()
+	awaitOrphanQueue(t, 1)
+
+	adminDone := make(chan error, 1)
+	go func() {
+		adminDone <- submitTrafficWrite(func() error {
+			mu.Lock()
+			order = append(order, "admin")
+			mu.Unlock()
+			return nil
+		})
+	}()
+	awaitOrphanQueue(t, 2)
+
+	releaseOnce.Do(func() { close(release) })
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTrafficWriterErr(t, adminDone); err != nil {
+		t.Fatalf("admin write: %v", err)
+	}
+	if err := waitTrafficWriterErr(t, bumpDone); err != nil {
+		t.Fatalf("BumpClientsLastOnline: %v", err)
+	}
+	if !sawTx.Load() {
+		t.Fatal("BumpClientsLastOnline did not run inside a database transaction")
+	}
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	if !slices.Equal(got, []string{"admin", "bump"}) {
+		t.Fatalf("execution order = %v, want [admin bump]", got)
+	}
+
+	var rows []xray.ClientTraffic
+	if err := db.Where("email IN ?", []string{"a@bump", "b@bump"}).Order("email").Find(&rows).Error; err != nil {
+		t.Fatalf("reload rows: %v", err)
+	}
+	if len(rows) != 2 || rows[0].LastOnline == 0 || rows[0].LastOnline != rows[1].LastOnline {
+		t.Fatalf("unexpected last_online values: %+v", rows)
 	}
 }

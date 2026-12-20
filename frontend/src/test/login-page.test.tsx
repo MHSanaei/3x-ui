@@ -10,13 +10,13 @@ import LoginPage from '@/pages/login/LoginPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
-function mockLoginEndpoints(twoFactorEnabled: boolean) {
+function mockLoginEndpoints(twoFactorEnabled: boolean, loginSucceeds = false) {
   return vi.spyOn(HttpUtil, 'post').mockImplementation(async (url: string) => {
     if (url === '/getTwoFactorEnable') {
       return new Msg(true, '', twoFactorEnabled);
     }
     if (url === '/login') {
-      return new Msg(false, '');
+      return new Msg(loginSucceeds, '');
     }
     return new Msg(true, '', {});
   });
@@ -178,6 +178,33 @@ describe('LoginPage', () => {
         twoFactorCode: '123456',
       });
     });
+  });
+
+  it.each([
+    { outcome: 'reloads the requested page after a successful login', succeeds: true, reloads: 1 },
+    { outcome: 'stays on the form after a rejected login', succeeds: false, reloads: 0 },
+  ])('$outcome', async ({ succeeds, reloads }) => {
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!;
+    const requested = 'http://localhost/secret/panel/settings?tab=1#security';
+    const reload = vi.fn();
+    const location = { href: requested, reload };
+    Object.defineProperty(window, 'location', { configurable: true, value: location });
+    try {
+      const user = userEvent.setup();
+      mockLoginEndpoints(false, succeeds);
+      renderWithProviders(<LoginPage />);
+      const submit = await screen.findByRole('button', { name: enUS.login });
+      await user.type(screen.getByPlaceholderText(enUS.username), 'alice');
+      await user.type(screen.getByPlaceholderText(enUS.password), 'hunter2');
+      await user.click(submit);
+
+      await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledWith('/login', expect.anything()));
+      await waitFor(() => expect(submit.className).not.toContain('loading'));
+      expect(reload).toHaveBeenCalledTimes(reloads);
+      expect(location.href).toBe(requested);
+    } finally {
+      Object.defineProperty(window, 'location', originalLocation);
+    }
   });
 
   it('updates the static heading immediately when the language changes without a timer', async () => {

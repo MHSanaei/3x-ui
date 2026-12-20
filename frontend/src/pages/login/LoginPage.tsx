@@ -34,8 +34,6 @@ import './LoginPage.css';
 
 type LoginForm = LoginFormValues;
 
-const basePath = window.X_UI_BASE_PATH || '';
-
 export default function LoginPage() {
   const { t } = useTranslation();
   const { mode, isDark, isUltra, cycleTheme: advanceTheme, antdThemeConfig } = useTheme();
@@ -70,7 +68,8 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const msg = await HttpUtil.post('/login', values);
-      if (msg.success) window.location.href = basePath + 'panel/';
+      // The URL is still the page the user asked for; the bare base path redirects to the panel.
+      if (msg.success) window.location.reload();
     } finally {
       setSubmitting(false);
     }

@@ -17,7 +17,7 @@ const csrfResponse = (token: string): Response =>
 describe('http-init fetch wrapper', () => {
   let http: HttpModule;
   let fetchMock: ReturnType<typeof vi.fn>;
-  let replaceMock: ReturnType<typeof vi.fn>;
+  let reloadMock: ReturnType<typeof vi.fn>;
 
   const initOf = (call = 0): RequestInit => fetchMock.mock.calls[call][1] as RequestInit;
   const urlOf = (call = 0): string => fetchMock.mock.calls[call][0] as string;
@@ -29,11 +29,11 @@ describe('http-init fetch wrapper', () => {
     delete (window as { X_UI_BASE_PATH?: string }).X_UI_BASE_PATH;
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    replaceMock = vi.fn();
+    reloadMock = vi.fn();
     Object.defineProperty(window, 'location', {
       configurable: true,
       value: {
-        replace: replaceMock,
+        reload: reloadMock,
         href: 'http://localhost/',
         origin: 'http://localhost',
         pathname: '/',
@@ -149,7 +149,7 @@ describe('http-init fetch wrapper', () => {
     expect(dataCalls).toBe(2);
   });
 
-  it('redirects once on 401 and never settles', async () => {
+  it('reloads the current page once on 401 and never settles', async () => {
     window.X_UI_BASE_PATH = '/xui';
     document.head.innerHTML = '<meta name="csrf-token" content="tok">';
     http.setupHttp();
@@ -161,15 +161,14 @@ describe('http-init fetch wrapper', () => {
       new Promise((resolve) => setTimeout(() => resolve(pending), 20)),
     ]);
     expect(first).toBe(pending);
-    expect(replaceMock).toHaveBeenCalledTimes(1);
-    expect(replaceMock).toHaveBeenCalledWith('/xui');
+    expect(reloadMock).toHaveBeenCalledTimes(1);
 
     const second = await Promise.race([
       http.httpRequest('POST', '/p', { a: 1 }),
       new Promise((resolve) => setTimeout(() => resolve(pending), 20)),
     ]);
     expect(second).toBe(pending);
-    expect(replaceMock).toHaveBeenCalledTimes(1);
+    expect(reloadMock).toHaveBeenCalledTimes(1);
   });
 
   it('parses empty, 204, non-JSON, and malformed bodies tolerantly', async () => {

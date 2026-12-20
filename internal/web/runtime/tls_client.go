@@ -159,10 +159,12 @@ func newNodeTransport(tlsCfg *tls.Config) *http.Transport {
 // mode or plain http); shared so connections pool across nodes.
 var defaultNodeHTTPClient = &http.Client{Transport: newNodeTransport(nil), CheckRedirect: NoCrossHostRedirect}
 
-// NoCrossHostRedirect keeps a request on the host:port it was sent to: the master presents
-// the same credentials to every node, so a node's Location must not carry them elsewhere.
+// NoCrossHostRedirect keeps a request on the host:port it was sent to and blocks HTTPS
+// downgrades: the master presents credentials to nodes, so redirects must not leak them.
 func NoCrossHostRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+	if len(via) >= 10 ||
+		!strings.EqualFold(req.URL.Host, via[0].URL.Host) ||
+		(strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")) {
 		return http.ErrUseLastResponse
 	}
 	return nil
