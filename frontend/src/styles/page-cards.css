@@ -1,5 +1,16 @@
 /* Shared card styling across panel pages; tokens come from design-tokens.css. */
-:is(.index-page, .clients-page, .inbounds-page, .xray-page, .settings-page, .nodes-page, .groups-page, .api-docs-page, .hosts-page) .ant-card {
+:is(
+    .index-page,
+    .clients-page,
+    .inbounds-page,
+    .xray-page,
+    .settings-page,
+    .nodes-page,
+    .groups-page,
+    .api-docs-page,
+    .hosts-page
+  )
+  .ant-card {
   border-radius: var(--xui-radius-lg);
   box-shadow: var(--xui-shadow-card);
   transition:
@@ -8,12 +19,35 @@
     border-color 0.2s ease;
 }
 
-:is(.index-page, .clients-page, .inbounds-page, .xray-page, .settings-page, .nodes-page, .groups-page, .api-docs-page, .hosts-page) .ant-card.ant-card-hoverable:hover {
+:is(
+    .index-page,
+    .clients-page,
+    .inbounds-page,
+    .xray-page,
+    .settings-page,
+    .nodes-page,
+    .groups-page,
+    .api-docs-page,
+    .hosts-page
+  )
+  .ant-card.ant-card-hoverable:hover {
   cursor: default;
   box-shadow: var(--xui-shadow-card-hover);
 }
 
-:is(.index-page, .clients-page, .inbounds-page, .xray-page, .settings-page, .nodes-page, .groups-page, .api-docs-page, .hosts-page) .ant-card .ant-card-actions {
+:is(
+    .index-page,
+    .clients-page,
+    .inbounds-page,
+    .xray-page,
+    .settings-page,
+    .nodes-page,
+    .groups-page,
+    .api-docs-page,
+    .hosts-page
+  )
+  .ant-card
+  .ant-card-actions {
   background: transparent;
 }
 
