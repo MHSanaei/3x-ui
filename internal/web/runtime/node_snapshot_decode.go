@@ -42,25 +42,10 @@ func decodeSnapshotInbounds(raw json.RawMessage) ([]*model.Inbound, error) {
 		if bytes.Equal(bytes.TrimSpace(row), []byte("null")) {
 			continue
 		}
-		type inboundAlias model.Inbound
-		inbound := &model.Inbound{}
-		fields := struct {
-			*inboundAlias
-			Settings       json.RawMessage `json:"settings"`
-			StreamSettings json.RawMessage `json:"streamSettings"`
-			Sniffing       json.RawMessage `json:"sniffing"`
-			ClientStats    json.RawMessage `json:"clientStats"`
-		}{inboundAlias: (*inboundAlias)(inbound)}
-		if err := json.Unmarshal(row, &fields); err != nil {
+		inbound, err := decodeSnapshotInboundRow(row, false)
+		if err != nil {
 			return nil, err
 		}
-		// These legacy stats are replaced by the separately bounded compact counters.
-		if _, err := json_util.CountCappedList(fields.ClientStats, maxNodeSnapshotClients); err != nil {
-			return nil, err
-		}
-		inbound.Settings = snapshotConfigString(fields.Settings)
-		inbound.StreamSettings = snapshotConfigString(fields.StreamSettings)
-		inbound.Sniffing = snapshotConfigString(fields.Sniffing)
 		result[i] = inbound
 	}
 
@@ -72,6 +57,15 @@ func decodeSnapshotInboundPart(raw json.RawMessage) (*model.Inbound, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("snapshot inbound part must be a JSON object")
 	}
+	inbound, err := decodeSnapshotInboundRow(trimmed, true)
+	if err != nil {
+		return nil, err
+	}
+	inbound.ClientStats = nil
+	return inbound, nil
+}
+
+func decodeSnapshotInboundRow(raw json.RawMessage, rejectStats bool) (*model.Inbound, error) {
 	type inboundAlias model.Inbound
 	inbound := &model.Inbound{}
 	fields := struct {
@@ -81,20 +75,23 @@ func decodeSnapshotInboundPart(raw json.RawMessage) (*model.Inbound, error) {
 		Sniffing       json.RawMessage `json:"sniffing"`
 		ClientStats    json.RawMessage `json:"clientStats"`
 	}{inboundAlias: (*inboundAlias)(inbound)}
-	if err := json.Unmarshal(trimmed, &fields); err != nil {
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
+	// Legacy V1 stats are bounded and discarded; split parts reject nonempty clientStats.
 	statsCount, err := json_util.CountCappedList(fields.ClientStats, maxNodeSnapshotClients)
 	if err != nil {
-		return nil, fmt.Errorf("clientStats: %w", err)
+		if rejectStats {
+			return nil, fmt.Errorf("clientStats: %w", err)
+		}
+		return nil, err
 	}
-	if statsCount > 0 {
+	if rejectStats && statsCount > 0 {
 		return nil, fmt.Errorf("snapshot inbound part must not carry clientStats")
 	}
 	inbound.Settings = snapshotConfigString(fields.Settings)
 	inbound.StreamSettings = snapshotConfigString(fields.StreamSettings)
 	inbound.Sniffing = snapshotConfigString(fields.Sniffing)
-	inbound.ClientStats = nil
 	return inbound, nil
 }
 

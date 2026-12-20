@@ -110,12 +110,8 @@ func run(root, outDir string) error {
 							Kind: KindRef,
 							Name: "nullable",
 							Inner: &TypeRef{
-								Kind: KindArray,
-								Element: &TypeRef{
-									Kind:  KindRef,
-									Name:  "nullable",
-									Inner: &TypeRef{Kind: KindRef, Name: "Inbound"},
-								},
+								Kind:    KindArray,
+								Element: &TypeRef{Kind: KindRef, Name: "Inbound"},
 							},
 						},
 					},

@@ -6207,18 +6207,7 @@
           },
           "inbounds": {
             "items": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/Inbound"
-                },
-                {
-                  "enum": [
-                    null
-                  ],
-                  "nullable": true,
-                  "type": "object"
-                }
-              ]
+              "$ref": "#/components/schemas/Inbound"
             },
             "nullable": true,
             "type": "array"
@@ -9074,14 +9063,15 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Internal node sync v1: complete raw local counters and online state on every poll. Send the last validated revision to omit unchanged structure. Omitted structure requires a matching cached catalog; a present structure with empty arrays is authoritative. Uses admin, node-admin or node-sync authorization.",
+        "summary": "Internal node sync v1: complete raw local counters and online state on every poll, or one revision-bound inbound structure part.",
         "operationId": "get_panel_api_inbounds_trafficSnapshot",
+        "description": "Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` without `clientStats`, sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: \"SNAPSHOT_PART_STALE\"` when the inbound changed, was deleted, or the peer restarted.",
         "parameters": [
           {
             "name": "revision",
             "in": "query",
             "required": false,
-            "description": "Opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
+            "description": "Snapshot mode: opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
             "schema": {
               "type": "string"
             }
@@ -9090,15 +9080,72 @@
             "name": "structureRevision",
             "in": "query",
             "required": false,
-            "description": "Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.",
+            "description": "Snapshot mode: structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "omitLastOnline",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to 1 to omit the duplicate top-level lastOnlineMap.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          },
+          {
+            "name": "structureMode",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to parts-v1 on capable peers to receive inboundRefs instead of inline inbound settings.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "parts-v1"
+              ]
+            }
+          },
+          {
+            "name": "structurePart",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): positive inbound ID from structure.inboundRefs. Requires partToken.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "partToken",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): 64-char lowercase hex token issued in structure.inboundRefs for structurePart.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`Inbound` without `clientStats`) in part mode.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Set to `no-store` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-3x-Snapshot-Part-Token": {
+                "description": "Echoes the validated `partToken` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9111,48 +9158,71 @@
                       "type": "string"
                     },
                     "obj": {
-                      "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                        },
+                        {
+                          "$ref": "#/components/schemas/Inbound"
+                        }
+                      ]
                     }
                   }
                 },
                 "example": {
                   "success": true,
+                  "msg": "",
                   "obj": {
-                    "activeInboundTree": {},
-                    "clients": [
-                      {
-                        "down": 2097152,
-                        "email": "user1",
-                        "enable": true,
-                        "expiryTime": 1735689600000,
-                        "id": 14825,
-                        "inboundId": 1,
-                        "lastOnline": 1735680000000,
-                        "reset": 0,
-                        "resetCount": 0,
-                        "resetDay": 0,
-                        "resetMax": 0,
-                        "resetWeekday": 0,
-                        "total": 10737418240,
-                        "up": 1048576
-                      }
-                    ],
-                    "inboundTraffic": [
-                      {
-                        "down": 0,
-                        "id": 1,
-                        "up": 0
-                      }
-                    ],
-                    "lastOnlineMap": {},
-                    "onlineEmails": [
-                      ""
-                    ],
-                    "onlineTree": {},
+                    "version": 1,
                     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
-                    "structure": null,
-                    "structureRevision": "",
-                    "version": 1
+                    "structure": {
+                      "inbounds": [],
+                      "attachments": []
+                    },
+                    "inboundTraffic": [],
+                    "clients": []
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid structureMode, malformed structurePart/partToken, or mixed snapshot and part parameters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Requested structurePart token is stale (`code: \"SNAPSHOT_PART_STALE\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "code": {
+                      "type": "string",
+                      "example": "SNAPSHOT_PART_STALE"
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
                   }
                 }
               }

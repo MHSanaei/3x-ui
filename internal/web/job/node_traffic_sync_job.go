@@ -679,7 +679,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		acquired := outcome == "success" || outcome == "partial_accounting"
 		actionable := !acquired && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move" && outcome != "cooldown" && outcome != "busy"
 		warn := state.snapshotSampling.Finish(acquired, actionable)
-		if warn || (diagnostic.Selected && outcome != "cooldown" && outcome != "busy") {
+		if warn || diagnostic.Selected {
 			logNodeSnapshotAttempt(n.Id, outcome, sqlState, diagnostic, state.snapshotSampling.Failures(), warn)
 		}
 	}

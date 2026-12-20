@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -159,71 +160,126 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 
 	t.Run("exact 64 MiB and 128 MiB boundaries with gzip and content-length", func(t *testing.T) {
 		buildSizedJSONPart := func(id int, targetLen int) []byte {
-			prefix := fmt.Sprintf(`{"success":true,"obj":{"id":%d,"tag":"in-%d","protocol":"vless","settings":"`, id, id)
-			suffix := `"}}`
-			padLen := targetLen - len(prefix) - len(suffix)
-			if padLen < 0 {
+			base := fmt.Sprintf(`{"success":true,"obj":{"id":%d,"tag":"in-%d","protocol":"vless","settings":"{\"clients\":[]}"}}`, id, id)
+			if targetLen < len(base) {
 				t.Fatalf("targetLen %d too small", targetLen)
 			}
-			var b strings.Builder
-			b.Grow(targetLen)
-			b.WriteString(prefix)
-			b.WriteString(strings.Repeat("a", padLen))
-			b.WriteString(suffix)
-			return []byte(b.String())
+			buf := make([]byte, targetLen)
+			copy(buf, base)
+			for i := len(base); i < len(buf); i++ {
+				buf[i] = ' '
+			}
+			return buf
+		}
+		precompressGzip := func(raw []byte) []byte {
+			var out bytes.Buffer
+			gz, err := gzip.NewWriterLevel(&out, gzip.BestSpeed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := gz.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return out.Bytes()
 		}
 
-		// Manifest + 3 parts whose total decoded size hits exact 128 MiB vs 128 MiB + 1.
-		for _, overBy := range []int{0, 1} {
-			t.Run(fmt.Sprintf("aggregate_over_by_%d", overBy), func(t *testing.T) {
+		// Manifest + 3 parts whose total decoded size hits exact 128 MiB vs 128 MiB + 1 (and 64 MiB single part).
+		for _, tc := range []struct {
+			name      string
+			singleCap bool
+			overBy    int
+		}{
+			{name: "json_single_exact_64mib", singleCap: true, overBy: 0},
+			{name: "json_single_over_64mib", singleCap: true, overBy: 1},
+			{name: "aggregate_over_by_0", singleCap: false, overBy: 0},
+			{name: "aggregate_over_by_1", singleCap: false, overBy: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				refs := []NodeSnapshotInboundRef{{ID: 1, Token: testPartToken(1)}}
+				counters := []NodeInboundTraffic{{ID: 1}}
+				if !tc.singleCap {
+					refs = append(refs, NodeSnapshotInboundRef{ID: 2, Token: testPartToken(2)}, NodeSnapshotInboundRef{ID: 3, Token: testPartToken(3)})
+					counters = append(counters, NodeInboundTraffic{ID: 2}, NodeInboundTraffic{ID: 3})
+				}
 				manifest := &NodeTrafficSnapshotV1{
 					Version: 1, Revision: "rev-agg", StructureRevision: testStructRev(9),
-					Structure: &NodeSnapshotStructure{
-						InboundRefs: []NodeSnapshotInboundRef{
-							{ID: 1, Token: testPartToken(1)},
-							{ID: 2, Token: testPartToken(2)},
-							{ID: 3, Token: testPartToken(3)},
-						},
-						Attachments: []NodeSnapshotAttachment{},
-					},
-					InboundTraffic: []NodeInboundTraffic{{ID: 1}, {ID: 2}, {ID: 3}},
+					Structure:      &NodeSnapshotStructure{InboundRefs: refs, Attachments: []NodeSnapshotAttachment{}},
+					InboundTraffic: counters,
 					Clients:        []NodeClientTraffic{},
 				}
 				manifestRaw, _ := json.Marshal(struct {
 					Success bool                   `json:"success"`
 					Obj     *NodeTrafficSnapshotV1 `json:"obj"`
 				}{true, manifest})
-				// Part 1: exact 64 MiB; Part 2: 32 MiB; Part 3: remaining exact (+ overBy).
-				part1 := buildSizedJSONPart(1, maxRemoteResponseBytes)
-				part2 := buildSizedJSONPart(2, 32<<20)
-				rem := maxSnapshotAggregateBytes - len(manifestRaw) - len(part1) - len(part2) + overBy
-				part3 := buildSizedJSONPart(3, rem)
-				bodies := map[int][]byte{1: part1, 2: part2, 3: part3}
 
+				rawParts := make(map[int][]byte, len(refs))
+				gzParts := make(map[int][]byte, len(refs))
+				if tc.singleCap {
+					p1 := buildSizedJSONPart(1, maxRemoteResponseBytes+tc.overBy)
+					if len(p1) != maxRemoteResponseBytes+tc.overBy {
+						t.Fatalf("part1 len = %d, want %d", len(p1), maxRemoteResponseBytes+tc.overBy)
+					}
+					gzParts[1] = precompressGzip(p1)
+				} else {
+					p1 := buildSizedJSONPart(1, maxRemoteResponseBytes)
+					p2 := buildSizedJSONPart(2, 32<<20)
+					rem := maxSnapshotAggregateBytes - len(manifestRaw) - len(p1) - len(p2) + tc.overBy
+					p3 := buildSizedJSONPart(3, rem)
+					if total := len(manifestRaw) + len(p1) + len(p2) + len(p3); total != maxSnapshotAggregateBytes+tc.overBy {
+						t.Fatalf("aggregate raw len = %d, want %d", total, maxSnapshotAggregateBytes+tc.overBy)
+					}
+					// Precompress gzip fixtures outside FetchTrafficSnapshot; keep part 2 plain exact bytes.
+					gzParts[1] = precompressGzip(p1)
+					rawParts[2] = p2
+					gzParts[3] = precompressGzip(p3)
+				}
+
+				var legacyHits atomic.Int64
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if rawID := req.URL.Query().Get("structurePart"); rawID != "" {
-						id, _ := strconv.Atoi(rawID)
-						// Use gzip on part 1 & part 3 so unknown/decompressed body cap is enforced.
-						writeTestSnapshotEnvelope(t, w, req, false, id != 2, splitCaps, testPartToken(id), bodies[id], nil)
+					if req.URL.Path != "/panel/api/inbounds/trafficSnapshot" {
+						legacyHits.Add(1)
+						http.NotFound(w, req)
 						return
 					}
-					writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", manifestRaw, nil)
+					w.Header().Set(wirecodec.CapsHeader, splitCaps)
+					w.Header().Set("Content-Type", "application/json")
+					if rawID := req.URL.Query().Get("structurePart"); rawID != "" {
+						id, _ := strconv.Atoi(rawID)
+						w.Header().Set(wirecodec.SnapshotPartTokenHeader, testPartToken(id))
+						if gz, ok := gzParts[id]; ok {
+							w.Header().Set("Content-Encoding", "gzip")
+							_, _ = w.Write(gz)
+							return
+						}
+						raw := rawParts[id]
+						w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+						_, _ = w.Write(raw)
+						return
+					}
+					w.Header().Set("Content-Length", strconv.Itoa(len(manifestRaw)))
+					_, _ = w.Write(manifestRaw)
 				}))
 				defer srv.Close()
 
 				r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
 				seedSplitRemoteForTest(r, wirecodec.CapTrafficSnapshot+","+wirecodec.CapTrafficSnapshotStructureParts, false, true)
 				snap, err := r.FetchTrafficSnapshot(context.Background())
-				if overBy == 0 {
-					if err != nil || snap == nil || len(snap.Inbounds) != 3 {
-						t.Fatalf("exact 128 MiB aggregate failed: snap=%v err=%v", snap, err)
+				if legacyHits.Load() != 0 {
+					t.Fatalf("unexpected legacy fallback hits = %d", legacyHits.Load())
+				}
+				if tc.overBy == 0 {
+					if err != nil || snap == nil || len(snap.Inbounds) != len(refs) {
+						t.Fatalf("at-limit JSON failed: snap=%v err=%v", snap, err)
 					}
 				} else {
 					if err == nil || snap != nil || SnapshotFetchFailure(err) != "size_limit" {
-						t.Fatalf("128 MiB + 1 got snap=%v err=%v outcome=%q, want size_limit", snap, err, SnapshotFetchFailure(err))
+						t.Fatalf("over-limit JSON got snap=%v err=%v outcome=%q, want size_limit", snap, err, SnapshotFetchFailure(err))
 					}
 					if r.snapshotStructure != nil {
-						t.Fatal("oversize aggregate must not install snapshot cache")
+						t.Fatal("over-limit JSON must not install snapshot cache")
 					}
 				}
 			})
@@ -990,5 +1046,202 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 		if snap, err := rB2.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil || len(snap.Inbounds) != 1 {
 			t.Fatalf("peer B2 after cancel release = snap=%v err=%v", snap, err)
 		}
+		if !rCancel.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("canceled split must not arm cooldown: nextRetry=%v", rCancel.snapshotSizeCooldown.nextRetry)
+		}
 	})
+
+	t.Run("admitted split deadline arms bounded cooldown so waiting peer acquires slot while warm/non-admitted timeouts stay unthrottled", func(t *testing.T) {
+		manifest := &NodeTrafficSnapshotV1{
+			Version: 1, Revision: "rev-dl", StructureRevision: testStructRev(15),
+			Structure: &NodeSnapshotStructure{
+				InboundRefs: []NodeSnapshotInboundRef{{ID: 1, Token: testPartToken(1)}},
+				Attachments: []NodeSnapshotAttachment{},
+			},
+			InboundTraffic: []NodeInboundTraffic{{ID: 1}},
+			Clients:        []NodeClientTraffic{},
+		}
+		manifestJSON, _ := json.Marshal(struct {
+			Success bool                   `json:"success"`
+			Obj     *NodeTrafficSnapshotV1 `json:"obj"`
+		}{true, manifest})
+		partJSON, _ := json.Marshal(struct {
+			Success bool           `json:"success"`
+			Obj     *model.Inbound `json:"obj"`
+		}{true, &model.Inbound{Id: 1, Tag: "in-1", Protocol: model.VLESS, Settings: `{"clients":[]}`}})
+		smallV1 := &NodeTrafficSnapshotV1{
+			Version: 1, Revision: "rev-v1-small", StructureRevision: testStructRev(16),
+			Structure: &NodeSnapshotStructure{
+				Inbounds:    []*model.Inbound{{Id: 1, Tag: "in-1", Protocol: model.VLESS, Settings: `{"clients":[]}`}},
+				Attachments: []NodeSnapshotAttachment{},
+			},
+			InboundTraffic: []NodeInboundTraffic{{ID: 1}},
+			Clients:        []NodeClientTraffic{},
+		}
+		smallJSON, _ := json.Marshal(struct {
+			Success bool                   `json:"success"`
+			Obj     *NodeTrafficSnapshotV1 `json:"obj"`
+		}{true, smallV1})
+
+		var (
+			blockPartA     atomic.Bool
+			blockManifestA atomic.Bool
+			partAEntered   = make(chan struct{}, 4)
+			peerAReqs      atomic.Int64
+			peerBPartReqs  atomic.Int64
+		)
+		blockPartA.Store(true)
+		srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			peerAReqs.Add(1)
+			if req.URL.Query().Get("structurePart") != "" {
+				select {
+				case partAEntered <- struct{}{}:
+				default:
+				}
+				if blockPartA.Load() {
+					<-req.Context().Done()
+					return
+				}
+				writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, testPartToken(1), partJSON, nil)
+				return
+			}
+			if blockManifestA.Load() {
+				<-req.Context().Done()
+				return
+			}
+			writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", manifestJSON, nil)
+		}))
+		defer srvA.Close()
+
+		srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("structurePart") != "" {
+				peerBPartReqs.Add(1)
+				writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, testPartToken(1), partJSON, nil)
+				return
+			}
+			writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", manifestJSON, nil)
+		}))
+		defer srvB.Close()
+
+		var blockV1 atomic.Bool
+		srvWarm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if blockV1.Load() {
+				<-req.Context().Done()
+				return
+			}
+			writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", smallJSON, nil)
+		}))
+		defer srvWarm.Close()
+
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		rA := NewRemote(nodeForPlainServer(t, srvA, "verify", "token"), nil)
+		seedSplitRemoteForTest(rA, splitCaps, false, true)
+		rA.snapshotNow = func() time.Time { return now }
+		rA.snapshotCooldownJitter = func(time.Duration) time.Duration { return 0 }
+
+		rB := NewRemote(nodeForPlainServer(t, srvB, "verify", "token"), nil)
+		seedSplitRemoteForTest(rB, splitCaps, false, true)
+		rB.snapshotNow = func() time.Time { return now }
+		rB.snapshotCooldownJitter = func(time.Duration) time.Duration { return 0 }
+
+		rWarm := NewRemote(nodeForPlainServer(t, srvWarm, "verify", "token"), nil)
+		seedSplitRemoteForTest(rWarm, splitCaps, false, false)
+		rWarm.snapshotNow = func() time.Time { return now }
+
+		// Pre-admission manifest timeout must NOT arm cooldown.
+		blockManifestA.Store(true)
+		preCtx, preCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, preErr := rA.FetchTrafficSnapshot(preCtx)
+		preCancel()
+		blockManifestA.Store(false)
+		if SnapshotFetchFailure(preErr) != "deadline" || !rA.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("pre-admission manifest timeout err=%v nextRetry=%v, want deadline with no cooldown", preErr, rA.snapshotSizeCooldown.nextRetry)
+		}
+
+		// Ordinary V1 timeout must NOT arm cooldown.
+		blockV1.Store(true)
+		v1Ctx, v1Cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, v1Err := rWarm.FetchTrafficSnapshot(v1Ctx)
+		v1Cancel()
+		blockV1.Store(false)
+		if SnapshotFetchFailure(v1Err) != "deadline" || !rWarm.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("ordinary V1 timeout err=%v nextRetry=%v, want deadline with no cooldown", v1Err, rWarm.snapshotSizeCooldown.nextRetry)
+		}
+
+		// Peer A holds slot until bounded deadline; Peer B gets busy (no cooldown) and Peer C (V1) succeeds.
+		aCtx, aCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer aCancel()
+		aDiagCtx, aDiag := snapshotdiag.New(aCtx)
+		aDone := make(chan error, 1)
+		go func() {
+			_, err := rA.FetchTrafficSnapshot(aDiagCtx)
+			aDone <- err
+		}()
+		select {
+		case <-partAEntered:
+		case err := <-aDone:
+			t.Fatalf("rA exited before entering part handler: %v", err)
+		}
+		if _, err := rB.FetchTrafficSnapshot(context.Background()); !errors.Is(err, ErrSnapshotSplitBusy) || !rB.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("peer B while A held slot: err=%v nextRetry=%v, want busy with no cooldown", err, rB.snapshotSizeCooldown.nextRetry)
+		}
+		if snap, err := rWarm.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil {
+			t.Fatalf("ordinary peer C blocked during A split deadline: snap=%v err=%v", snap, err)
+		}
+		if err := <-aDone; SnapshotFetchFailure(err) != "deadline" {
+			t.Fatalf("admitted split A err = %v (outcome=%q), want deadline", err, SnapshotFetchFailure(err))
+		}
+		if rA.snapshotSizeCooldown.nextRetry.IsZero() || aDiag.NextRetry.IsZero() || rA.snapshotBudgetSteps.Load() == 0 {
+			t.Fatalf("admitted split deadline did not arm cooldown & adaptive budget: nextRetry=%v diag=%v steps=%d",
+				rA.snapshotSizeCooldown.nextRetry, aDiag.NextRetry, rA.snapshotBudgetSteps.Load())
+		}
+
+		// Next tick: Peer A is cooling down (zero HTTP requests) while Peer B completes cleanly.
+		reqsBeforeCooldown := peerAReqs.Load()
+		now = now.Add(5 * time.Second)
+		if _, err := rA.FetchTrafficSnapshot(context.Background()); SnapshotFetchFailure(err) != "cooldown" || peerAReqs.Load() != reqsBeforeCooldown {
+			t.Fatalf("peer A during deadline cooldown: err=%v reqs=%d/%d", err, peerAReqs.Load(), reqsBeforeCooldown)
+		}
+		if snapB, err := rB.FetchTrafficSnapshot(context.Background()); err != nil || snapB == nil || len(snapB.Inbounds) != 1 || peerBPartReqs.Load() != 1 {
+			t.Fatalf("peer B while A cooled down: snap=%v err=%v partReqs=%d", snapB, err, peerBPartReqs.Load())
+		}
+
+		// Repeated admitted deadline backs off 15s -> 30s; recovery clears cooldown completely.
+		now = now.Add(snapshotCooldownBase)
+		aCtx2, aCancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		_, err2 := rA.FetchTrafficSnapshot(aCtx2)
+		aCancel2()
+		if SnapshotFetchFailure(err2) != "deadline" || rA.snapshotSizeCooldown.nextRetry.Sub(now) != 2*snapshotCooldownBase {
+			t.Fatalf("second admitted deadline err=%v backoff=%v, want deadline with %v", err2, rA.snapshotSizeCooldown.nextRetry.Sub(now), 2*snapshotCooldownBase)
+		}
+		blockPartA.Store(false)
+		now = now.Add(2*snapshotCooldownBase + time.Second)
+		if snapA, err := rA.FetchTrafficSnapshot(context.Background()); err != nil || snapA == nil || !rA.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("peer A recovery after deadline cooldown: snap=%v err=%v nextRetry=%v", snapA, err, rA.snapshotSizeCooldown.nextRetry)
+		}
+	})
+}
+
+// Verify shared inbound row decoder preserves V1 null/discard semantics and strict part checks (#7646).
+func TestDecodeSnapshotInboundRowParityAndBounds(t *testing.T) {
+	// V1 preserves null rows, object/string/null config values, and bounds legacy clientStats.
+	v1Raw := json.RawMessage(`[null,{"id":1,"tag":"t1","settings":{"clients":[],"extra":1},"streamSettings":"{\"network\":\"tcp\"}","sniffing":null,"clientStats":[{"email":"a@x"}]}]`)
+	inbounds, err := decodeSnapshotInbounds(v1Raw)
+	if err != nil || len(inbounds) != 2 || inbounds[0] != nil || inbounds[1] == nil {
+		t.Fatalf("decodeSnapshotInbounds = %+v (%v)", inbounds, err)
+	}
+	if inbounds[1].Settings != `{"clients":[],"extra":1}` || inbounds[1].StreamSettings != `{"network":"tcp"}` || inbounds[1].Sniffing != "" {
+		t.Fatalf("config preservation mismatch: %+v", inbounds[1])
+	}
+
+	// Part decoder rejects null/non-object and nonempty clientStats, accepts empty clientStats and preserves unknown fields.
+	for _, bad := range []string{`null`, `[]`, `{"id":1,"clientStats":[{"email":"a@x"}]}`} {
+		if _, err := decodeSnapshotInboundPart(json.RawMessage(bad)); err == nil {
+			t.Fatalf("expected decodeSnapshotInboundPart(%s) to fail", bad)
+		}
+	}
+	part, err := decodeSnapshotInboundPart(json.RawMessage(`{"id":2,"tag":"t2","settings":{"clients":[],"opaque":"v"},"streamSettings":null,"clientStats":[]}`))
+	if err != nil || part.Id != 2 || part.Settings != `{"clients":[],"opaque":"v"}` || part.ClientStats != nil {
+		t.Fatalf("decodeSnapshotInboundPart valid = %+v (%v)", part, err)
+	}
 }

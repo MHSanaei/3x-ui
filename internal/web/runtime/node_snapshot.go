@@ -291,7 +291,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		}
 		started := time.Now()
 		deadline, _ := ctx.Deadline()
-		snap, full, err := r.fetchCompactSnapshot(ctx, epochs, wasSplit)
+		snap, full, splitAdmitted, err := r.fetchCompactSnapshot(ctx, epochs, wasSplit)
 		r.mu.RLock()
 		changed := r.snapshotEpochError(epochs, true)
 		if changed != nil {
@@ -320,6 +320,13 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			return snap, nil
 		}
 		if errors.Is(err, ErrSnapshotSplitBusy) || isInterrupted {
+			if splitAdmitted && SnapshotFetchFailure(err) == "deadline" {
+				// Pause after an admitted split deadline so one slow peer cannot monopolize the slot.
+				nextRetry := r.armSnapshotSizeCooldown(r.now())
+				if a != nil {
+					a.NextRetry = nextRetry
+				}
+			}
 			return snap, err
 		}
 		r.invalidateSnapshotCache()
@@ -445,7 +452,7 @@ func (r *Remote) invalidateSnapshotCache() {
 	r.snapshotClients = nil
 }
 
-func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs, useParts bool) (*TrafficSnapshot, bool, error) {
+func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs, useParts bool) (*TrafficSnapshot, bool, bool, error) {
 	structureRevision := r.snapshotStructureRevision
 	if structureRevision == "" {
 		structureRevision = "0"
@@ -456,7 +463,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 	}
 	env, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout, maxRemoteResponseBytes)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	manifestReceivedAt := r.now()
 	a := snapshotdiag.From(ctx)
@@ -464,7 +471,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 		a.Stage = "decode"
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, false, &remoteInterruptedError{err}
+		return nil, false, false, &remoteInterruptedError{err}
 	}
 	started := time.Now()
 	var wire NodeTrafficSnapshotV1
@@ -482,13 +489,13 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 		a.Decode = snapshotdiag.Measure(time.Since(started))
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("decode traffic snapshot: %w", err)
+		return nil, false, false, fmt.Errorf("decode traffic snapshot: %w", err)
 	}
 	if wire.Version != 1 || wire.Revision == "" || wire.Clients == nil || wire.InboundTraffic == nil {
-		return nil, false, fmt.Errorf("incomplete or unsupported traffic snapshot")
+		return nil, false, false, fmt.Errorf("incomplete or unsupported traffic snapshot")
 	}
 	if wire.StructureRevision != "" && !isLowerHexDigest(wire.StructureRevision) {
-		return nil, false, fmt.Errorf("invalid snapshot structure revision")
+		return nil, false, false, fmt.Errorf("invalid snapshot structure revision")
 	}
 	full := wire.Structure != nil
 	if a != nil {
@@ -501,31 +508,33 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, full, &remoteInterruptedError{err}
+		return nil, full, false, &remoteInterruptedError{err}
 	}
 	structure := wire.Structure
 	paged := false
+	splitAdmitted := false
 	if structure != nil {
 		if structure.Inbounds != nil && structure.InboundRefs != nil {
-			return nil, full, fmt.Errorf("traffic snapshot structure must not carry both inbounds and inboundRefs")
+			return nil, full, false, fmt.Errorf("traffic snapshot structure must not carry both inbounds and inboundRefs")
 		}
 		if structure.InboundRefs != nil {
 			if !useParts {
-				return nil, full, fmt.Errorf("unexpected split structure manifest on monolithic request")
+				return nil, full, false, fmt.Errorf("unexpected split structure manifest on monolithic request")
 			}
 			// Hold the admission slot through part fetch, expansion, validation, and cache install.
 			select {
 			case splitSnapshotSlot <- struct{}{}:
+				splitAdmitted = true
 				defer func() { <-splitSnapshotSlot }()
 			default:
 				if a != nil {
 					a.Stage = "busy"
 				}
-				return nil, full, ErrSnapshotSplitBusy
+				return nil, full, false, ErrSnapshotSplitBusy
 			}
 			assembled, partErr := r.fetchSnapshotStructureParts(ctx, epochs, wire, env.decodedBytes, a)
 			if partErr != nil {
-				return nil, full, partErr
+				return nil, full, splitAdmitted, partErr
 			}
 			structure = assembled
 			paged = true
@@ -546,21 +555,21 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 			matchesBase = wire.StructureRevision == r.snapshotStructureRevision
 		}
 		if !matchesBase || r.snapshotStructure == nil {
-			return nil, full, fmt.Errorf("traffic snapshot has no matching structure")
+			return nil, full, splitAdmitted, fmt.Errorf("traffic snapshot has no matching structure")
 		}
 		if len(wire.Clients) != len(r.snapshotClients) {
-			return nil, full, fmt.Errorf("traffic snapshot omitted client counters")
+			return nil, full, splitAdmitted, fmt.Errorf("traffic snapshot omitted client counters")
 		}
 		for _, row := range wire.Clients {
 			if identity, ok := r.snapshotClients[row.ID]; !ok || identity.InboundID != row.InboundID || identity.Email != row.Email {
-				return nil, full, fmt.Errorf("traffic snapshot changed client roster without structure")
+				return nil, full, splitAdmitted, fmt.Errorf("traffic snapshot changed client roster without structure")
 			}
 		}
 		structure = r.snapshotStructure
 	}
 	snap, err := wire.expand(ctx, structure)
 	if err != nil {
-		return nil, full, err
+		return nil, full, splitAdmitted, err
 	}
 	if paged {
 		snap.ObservedAt = manifestReceivedAt
@@ -571,7 +580,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 		identities = make(map[int]snapshotClientIdentity, len(wire.Clients))
 		for _, row := range wire.Clients {
 			if _, duplicate := identities[row.ID]; row.ID <= 0 || duplicate {
-				return nil, full, fmt.Errorf("invalid snapshot client identity")
+				return nil, full, splitAdmitted, fmt.Errorf("invalid snapshot client identity")
 			}
 			identities[row.ID] = snapshotClientIdentity{InboundID: row.InboundID, Email: row.Email}
 		}
@@ -579,20 +588,20 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.snapshotEpochError(epochs, true); err != nil {
-		return nil, full, err
+		return nil, full, splitAdmitted, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, full, &remoteInterruptedError{err}
+		return nil, full, splitAdmitted, &remoteInterruptedError{err}
 	}
 	r.recordCapsLocked(env.caps, env.configLimit)
 	if err := r.snapshotEpochError(epochs, true); err != nil {
-		return nil, full, err
+		return nil, full, splitAdmitted, err
 	}
 	r.snapshotRevision = wire.Revision
 	r.snapshotStructureRevision = wire.StructureRevision
 	r.snapshotStructure = structure
 	r.snapshotClients = identities
-	return snap, full, nil
+	return snap, full, splitAdmitted, nil
 }
 
 func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapshotEpochs, wire NodeTrafficSnapshotV1, manifestBytes int, a *snapshotdiag.Attempt) (*NodeSnapshotStructure, error) {

@@ -1552,7 +1552,7 @@ export type NodeSnapshotInboundRef = z.infer<typeof NodeSnapshotInboundRefSchema
 export const NodeSnapshotStructureSchema = z.object({
   attachments: z.array(z.lazy(() => NodeSnapshotAttachmentSchema)),
   inboundRefs: z.array(z.lazy(() => NodeSnapshotInboundRefSchema)).optional(),
-  inbounds: z.array(z.lazy(() => InboundSchema).nullable()).nullable(),
+  inbounds: z.array(z.lazy(() => InboundSchema)).nullable(),
 });
 export type NodeSnapshotStructure = z.infer<typeof NodeSnapshotStructureSchema>;
 

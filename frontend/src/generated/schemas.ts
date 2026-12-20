@@ -6181,18 +6181,7 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "inbounds": {
         "items": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/Inbound"
-            },
-            {
-              "enum": [
-                null
-              ],
-              "nullable": true,
-              "type": "object"
-            }
-          ]
+          "$ref": "#/components/schemas/Inbound"
         },
         "nullable": true,
         "type": "array"

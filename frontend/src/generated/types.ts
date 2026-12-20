@@ -1430,7 +1430,7 @@ export interface NodeSnapshotInboundRef {
 export interface NodeSnapshotStructure {
   attachments: NodeSnapshotAttachment[];
   inboundRefs?: NodeSnapshotInboundRef[];
-  inbounds: Inbound | null[] | null;
+  inbounds: Inbound[] | null;
 }
 
 export interface NodeTelemetry {
