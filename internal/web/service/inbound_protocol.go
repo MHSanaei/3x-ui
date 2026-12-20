@@ -147,17 +147,21 @@ func vlessEncValueSet(v string) bool {
 // TCP transport with TLS or Reality security. This is intentionally stricter
 // than inboundCanEnableTlsFlow (which also accepts any vlessenc stream): fallbacks
 // are a raw-TCP-only feature.
+func inboundCanHostFallbacksWithDecryption(protocol model.Protocol, streamSettings string, vlessDecryption bool) bool {
+	if protocol != model.VLESS && protocol != model.Trojan {
+		return false
+	}
+	if protocol == model.VLESS && vlessDecryption {
+		return false
+	}
+	return streamSupportsFallbacks(streamSettings)
+}
+
 func inboundCanHostFallbacks(ib *model.Inbound) bool {
 	if ib == nil {
 		return false
 	}
-	if ib.Protocol != model.VLESS && ib.Protocol != model.Trojan {
-		return false
-	}
-	if ib.Protocol == model.VLESS && vlessDecryptionEnabled(ib.Settings) {
-		return false
-	}
-	return streamSupportsFallbacks(ib.StreamSettings)
+	return inboundCanHostFallbacksWithDecryption(ib.Protocol, ib.StreamSettings, ib.Protocol == model.VLESS && vlessDecryptionEnabled(ib.Settings))
 }
 
 // streamSupportsFallbacks reports whether the stream is raw TCP carried over
