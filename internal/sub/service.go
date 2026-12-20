@@ -1430,7 +1430,8 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 	if allowedIPs == "" {
 		allowedIPs = "0.0.0.0/0, ::/0"
 	}
-	lines = append(lines, "AllowedIPs = "+allowedIPs, fmt.Sprintf("Endpoint = %s:%d", host, port))
+	endpoint := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+endpoint)
 	if client.KeepAlive != nil {
 		keepAlive := client.KeepAliveText()
 		if (strings.Contains(keepAlive, "-") && client.KeepAlive.Validate(true) == nil) || client.KeepAlive.Seconds() > 0 {
