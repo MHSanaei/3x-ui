@@ -8035,6 +8035,194 @@
         ],
         "type": "object"
       },
+      "NodeSnapshotInboundPart": {
+        "description": "Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).",
+        "properties": {
+          "clientStats": {
+            "type": "array",
+            "nullable": true,
+            "maxItems": 0,
+            "description": "Always null (or empty) on structurePart responses; never carries client stats.",
+            "items": {
+              "$ref": "#/components/schemas/ClientTraffic"
+            }
+          },
+          "disableFlow": {
+            "example": false,
+            "type": "boolean"
+          },
+          "down": {
+            "description": "Download traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "description": "Whether the inbound is enabled",
+            "example": true,
+            "type": "boolean"
+          },
+          "excludeFromSub": {
+            "description": "Whether to omit this inbound from subscription output while keeping it operational",
+            "example": false,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "description": "Expiration timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fallbackParent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FallbackParentInfo"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "FallbackParent is populated by the API layer when this inbound is\nattached as a fallback child of a VLESS/Trojan TCP-TLS master.\nThe frontend uses it to rewrite client-share links so they advertise\nthe master's externally reachable endpoint instead of the child's\nloopback listen. Not persisted."
+          },
+          "id": {
+            "description": "Unique identifier",
+            "example": 1,
+            "type": "integer"
+          },
+          "lastTrafficResetTime": {
+            "description": "Last traffic reset timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "listen": {
+            "description": "Xray configuration fields",
+            "type": "string"
+          },
+          "nodeId": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "originNodeGuid": {
+            "description": "OriginNodeGuid is the panelGuid of the node that physically hosts this\ninbound, propagated up across hops (#4983). Empty for an inbound that\nlives on this panel's own xray; set to the originating node's GUID when\nthe inbound was synced from a node (kept as-is across further hops). Lets\nthe master attribute a deeply nested inbound to the real node instead of\nthe intermediate one it was fetched through.",
+            "type": "string"
+          },
+          "port": {
+            "example": 443,
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preserveClientTraffic": {
+            "description": "Older snapshots omit this field.\nKeep client usage during scheduled inbound resets",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "protocol": {
+            "enum": [
+              "vmess",
+              "vless",
+              "trojan",
+              "shadowsocks",
+              "wireguard",
+              "hysteria",
+              "http",
+              "mixed",
+              "tunnel",
+              "tun",
+              "mtproto",
+              "amneziawg",
+              "tuic",
+              "masque"
+            ],
+            "example": "vless",
+            "type": "string"
+          },
+          "remark": {
+            "description": "Human-readable remark",
+            "example": "VLESS-443",
+            "type": "string"
+          },
+          "settings": {},
+          "shareAddr": {
+            "type": "string"
+          },
+          "shareAddrStrategy": {
+            "enum": [
+              "node",
+              "listen",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "sniffing": {},
+          "streamSettings": {},
+          "subSortIndex": {
+            "description": "Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)",
+            "example": 1,
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443-tcp",
+            "type": "string"
+          },
+          "total": {
+            "description": "Total traffic limit in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "description": "Traffic reset schedule",
+            "enum": [
+              "never",
+              "hourly",
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "description": "Day of month for monthly traffic resets",
+            "example": 1,
+            "maximum": 31,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "up": {
+            "description": "Upload traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientStats",
+          "disableFlow",
+          "down",
+          "enable",
+          "excludeFromSub",
+          "expiryTime",
+          "id",
+          "lastTrafficResetTime",
+          "listen",
+          "port",
+          "protocol",
+          "remark",
+          "settings",
+          "shareAddr",
+          "shareAddrStrategy",
+          "sniffing",
+          "streamSettings",
+          "subSortIndex",
+          "tag",
+          "total",
+          "trafficReset",
+          "trafficResetDay",
+          "up"
+        ],
+        "type": "object"
+      },
       "WebSocketEnvelope": {
         "type": "object",
         "required": [
@@ -9065,7 +9253,7 @@
         ],
         "summary": "Internal node sync v1: complete raw local counters and online state on every poll, or one revision-bound inbound structure part.",
         "operationId": "get_panel_api_inbounds_trafficSnapshot",
-        "description": "Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` without `clientStats`, sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: \"SNAPSHOT_PART_STALE\"` when the inbound changed, was deleted, or the peer restarted.",
+        "description": "Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`, never carrying nonempty stats), sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: \"SNAPSHOT_PART_STALE\"` when the inbound changed, was deleted, or the peer restarted.",
         "parameters": [
           {
             "name": "revision",
@@ -9131,7 +9319,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`Inbound` without `clientStats`) in part mode.",
+            "description": "Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`NodeSnapshotInboundPart`, `clientStats: null`, no nonempty stats) in part mode.",
             "headers": {
               "Cache-Control": {
                 "description": "Set to `no-store` on structure part responses.",
@@ -9163,7 +9351,7 @@
                           "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
                         },
                         {
-                          "$ref": "#/components/schemas/Inbound"
+                          "$ref": "#/components/schemas/NodeSnapshotInboundPart"
                         }
                       ]
                     }
@@ -9180,7 +9368,11 @@
                       "attachments": []
                     },
                     "inboundTraffic": [],
-                    "clients": []
+                    "clients": [],
+                    "onlineEmails": [],
+                    "onlineTree": {},
+                    "activeInboundTree": {},
+                    "lastOnlineMap": {}
                   }
                 }
               }

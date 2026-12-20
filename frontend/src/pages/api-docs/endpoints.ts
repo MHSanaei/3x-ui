@@ -381,7 +381,7 @@ export const sections: readonly Section[] = [
         description:
           'Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n' +
           '1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n' +
-          '2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` without `clientStats`, sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: "SNAPSHOT_PART_STALE"` when the inbound changed, was deleted, or the peer restarted.',
+          '2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`, never carrying nonempty stats), sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: "SNAPSHOT_PART_STALE"` when the inbound changed, was deleted, or the peer restarted.',
         params: [
           {
             name: 'revision',
@@ -432,7 +432,7 @@ export const sections: readonly Section[] = [
         responses: {
           '200': {
             description:
-              'Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`Inbound` without `clientStats`) in part mode.',
+              'Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`NodeSnapshotInboundPart`, `clientStats: null`, no nonempty stats) in part mode.',
             headers: {
               'Cache-Control': {
                 description: 'Set to `no-store` on structure part responses.',
@@ -453,7 +453,7 @@ export const sections: readonly Section[] = [
                     obj: {
                       oneOf: [
                         { $ref: '#/components/schemas/NodeTrafficSnapshotV1' },
-                        { $ref: '#/components/schemas/Inbound' },
+                        { $ref: '#/components/schemas/NodeSnapshotInboundPart' },
                       ],
                     },
                   },
@@ -467,6 +467,10 @@ export const sections: readonly Section[] = [
                     structure: { inbounds: [], attachments: [] },
                     inboundTraffic: [],
                     clients: [],
+                    onlineEmails: [],
+                    onlineTree: {},
+                    activeInboundTree: {},
+                    lastOnlineMap: {},
                   },
                 },
               },

@@ -392,8 +392,9 @@ _openapi:
 
           2. **Structure part mode** (`structurePart` + `partToken`, mutually
           exclusive with snapshot parameters): returns one stored `Inbound`
-          without `clientStats`, sets `Cache-Control: no-store`, and echoes
-          `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed
+          (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`,
+          never carrying nonempty stats), sets `Cache-Control: no-store`, and
+          echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed
           parameters and `409` with `code: "SNAPSHOT_PART_STALE"` when the
           inbound changed, was deleted, or the peer restarted.
         heading: internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-or-one-revision-bound-inbound-structure-part
