@@ -13,7 +13,7 @@
 }
 
 .ant-sidebar:not(.sidebar-pinned) > .ant-layout-sider:not(.ant-layout-sider-collapsed) {
-  box-shadow: 0 0 32px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.12);
 }
 
 .sider-nav .ant-menu-item .anticon,
@@ -179,7 +179,7 @@
   align-items: center;
   justify-content: center;
   font-size: 18px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
 }
 
 .drawer-header {
@@ -416,7 +416,7 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
 .drawer-menu .ant-menu-item-selected {
   background: var(--xui-brand-gradient) !important;
   color: #fff !important;
-  box-shadow: 0 10px 22px -10px rgb(99 102 241 / 70%);
+  box-shadow: none;
 }
 
 .sider-nav .ant-menu-item-selected .anticon,
@@ -431,6 +431,6 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
 
 .drawer-handle {
   background: var(--xui-brand-gradient);
-  box-shadow: 0 10px 24px -8px rgb(99 102 241 / 70%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 

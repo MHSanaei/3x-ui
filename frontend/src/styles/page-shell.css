@@ -243,7 +243,7 @@ body.dark .ant-dropdown-menu-item-divider {
   background-image: var(--xui-brand-gradient);
   border-color: transparent;
   color: #fff;
-  box-shadow: 0 10px 20px -12px rgb(99 102 241 / 70%);
+  box-shadow: 0 1px 2px rgb(99 102 241 / 22%);
 }
 
 .ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(.ant-btn-link):hover {

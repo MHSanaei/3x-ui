@@ -140,7 +140,7 @@ const LIGHT_TOKENS = {
   colorBorderSecondary: '#e9ecf6',
   colorText: '#101322',
   colorTextSecondary: '#4b5268',
-  boxShadowSecondary: '0 18px 44px -12px rgb(15 23 42 / 22%)',
+  boxShadowSecondary: '0 8px 18px -8px rgb(15 23 42 / 12%)',
   ...RADIUS_TOKENS,
   ...CONTROL_TOKENS,
   ...LIGHT_CONTRAST_TOKENS,
@@ -157,7 +157,7 @@ const DARK_TOKENS = {
   colorBgElevated: '#1b1f33',
   colorBorder: '#2a3049',
   colorBorderSecondary: '#222640',
-  boxShadowSecondary: '0 24px 56px -16px rgb(0 0 0 / 70%)',
+  boxShadowSecondary: '0 8px 20px -8px rgb(0 0 0 / 45%)',
   ...RADIUS_TOKENS,
   ...CONTROL_TOKENS,
 };

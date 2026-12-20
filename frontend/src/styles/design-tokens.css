@@ -37,9 +37,9 @@ body.light {
   --xui-border-strong: #d4d8ea;
   --xui-text: #101322;
   --xui-text-soft: #5b6178;
-  --xui-shadow-card: 0 1px 2px rgb(15 23 42 / 4%), 0 10px 26px -14px rgb(79 70 229 / 18%);
-  --xui-shadow-card-hover: 0 2px 4px rgb(15 23 42 / 5%), 0 18px 38px -14px rgb(79 70 229 / 26%);
-  --xui-shadow-pop: 0 18px 44px -12px rgb(15 23 42 / 22%);
+  --xui-shadow-card: 0 1px 2px rgb(15 23 42 / 4%);
+  --xui-shadow-card-hover: 0 1px 3px rgb(15 23 42 / 8%);
+  --xui-shadow-pop: 0 6px 16px -6px rgb(15 23 42 / 14%);
   --xui-glow: 0 0 0 4px rgb(99 102 241 / 14%);
 }
 
@@ -54,9 +54,9 @@ body.dark {
   --xui-border-strong: #343a5c;
   --xui-text: #eef1ff;
   --xui-text-soft: #9aa3c7;
-  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 14px 34px -18px rgb(0 0 0 / 70%);
-  --xui-shadow-card-hover: 0 1px 0 rgb(255 255 255 / 6%) inset, 0 20px 44px -18px rgb(0 0 0 / 80%);
-  --xui-shadow-pop: 0 24px 56px -16px rgb(0 0 0 / 70%);
+  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 3%) inset;
+  --xui-shadow-card-hover: 0 2px 6px rgb(0 0 0 / 35%);
+  --xui-shadow-pop: 0 8px 20px -8px rgb(0 0 0 / 55%);
   --xui-glow: 0 0 0 4px rgb(129 140 248 / 20%);
 }
 
@@ -69,8 +69,8 @@ html[data-theme='ultra-dark'] body.dark {
   --xui-surface-muted: #11131f;
   --xui-border: #1c2035;
   --xui-border-strong: #2a3050;
-  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 3%) inset, 0 14px 34px -18px rgb(0 0 0 / 80%);
-  --xui-shadow-card-hover: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 20px 44px -18px rgb(0 0 0 / 90%);
+  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 2%) inset;
+  --xui-shadow-card-hover: 0 2px 6px rgb(0 0 0 / 45%);
 }
 
 ::selection {

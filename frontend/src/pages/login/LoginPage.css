@@ -6,7 +6,7 @@
   --color-text-subtle: #5b6178;
   --color-accent: #6366f1;
   --color-border: rgba(99, 102, 241, 0.16);
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 30px 70px -28px rgba(79, 70, 229, 0.45);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 12px 32px -14px rgba(79, 70, 229, 0.2);
   --blob-1: rgba(99, 102, 241, 0.5);
   --blob-2: rgba(139, 92, 246, 0.45);
   --blob-3: rgba(129, 140, 248, 0.35);
@@ -29,7 +29,7 @@
   --color-text-subtle: #9aa3c7;
   --color-accent: #818cf8;
   --color-border: rgba(255, 255, 255, 0.08);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 30px 70px -28px rgba(0, 0, 0, 0.7);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px -14px rgba(0, 0, 0, 0.45);
   --blob-1: rgba(99, 102, 241, 0.35);
   --blob-2: rgba(139, 92, 246, 0.32);
   --blob-3: rgba(129, 140, 248, 0.25);

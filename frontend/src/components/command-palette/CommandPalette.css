@@ -67,8 +67,8 @@ body.light .command-palette-modal {
   color: #1f1f1f;
   border: 1px solid rgba(0, 0, 0, 0.12);
   box-shadow:
-    0 20px 50px rgba(0, 0, 0, 0.16),
-    0 2px 8px rgba(0, 0, 0, 0.08);
+    0 8px 24px rgba(0, 0, 0, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
 .command-palette-modal.dark,
@@ -77,8 +77,8 @@ body.dark .command-palette-modal {
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
-    0 25px 60px rgba(0, 0, 0, 0.65),
-    0 4px 16px rgba(0, 0, 0, 0.4);
+    0 8px 24px rgba(0, 0, 0, 0.35),
+    0 1px 4px rgba(0, 0, 0, 0.25);
 }
 
 .command-palette-modal.ultra,
@@ -86,7 +86,7 @@ html[data-theme='ultra-dark'] .command-palette-modal {
   background: rgba(16, 16, 19, 0.98);
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 /* --------------------------------------------------------------------------
