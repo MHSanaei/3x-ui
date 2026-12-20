@@ -75,7 +75,8 @@ else
 fi
 # The panel sets XUI_UPDATE_PROXY to its egress bridge's socks5h URL for the GitHub downloads.
 # The IP lookups use plain curl so they still report this server's own address.
-[[ -n "${XUI_UPDATE_PROXY}" ]] && curl_bin="${curl_bin} --proxy ${XUI_UPDATE_PROXY}"
+curl_cmd=("${curl_bin}")
+[[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
 
 # Check OS and set release variable
 if [[ -f /etc/os-release ]]; then
@@ -453,7 +454,11 @@ _install_xui_service_unit() {
 
     rm -f "$temp_file"
     if [[ "$source_is_url" == "true" ]]; then
-        ${curl_bin} -fLRo "$temp_file" "$source" > /dev/null 2>&1
+        if (( ${#curl_cmd[@]} == 0 )); then
+            curl_cmd=("${curl_bin:-curl}")
+            [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
+        fi
+        "${curl_cmd[@]}" -fLRo "$temp_file" "$source" > /dev/null 2>&1
     else
         cp -f "$source" "$temp_file" > /dev/null 2>&1
     fi
@@ -485,8 +490,12 @@ require_repo_files() {
     local ref="$1" name status
     shift
     [[ "${ref}" == "main" ]] && return 0
+    if (( ${#curl_cmd[@]} == 0 )); then
+        curl_cmd=("${curl_bin:-curl}")
+        [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
+    fi
     for name in "$@"; do
-        status=$(${curl_bin} -sIL --retry 3 --connect-timeout 15 -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/MHSanaei/3x-ui/${ref}/${name}")
+        status=$("${curl_cmd[@]}" -sIL --retry 3 --connect-timeout 15 -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/MHSanaei/3x-ui/${ref}/${name}")
         if [[ "${status}" != "200" ]]; then
             _fail "ERROR: ${name} is not available for ${ref} (HTTP ${status}). Update to a release that ships it, or to 'dev-latest'. The current installation is untouched."
         fi
@@ -494,12 +503,21 @@ require_repo_files() {
 }
 
 update_x-ui() {
-    cd ${xui_folder%/x-ui}/
-
     load_xui_env
+    [[ -n "${XUI_MAIN_FOLDER:-}" ]] && xui_folder="${XUI_MAIN_FOLDER%/}"
+    if [[ -z "${xui_folder}" || "${xui_folder}" == "/" ]]; then
+        _fail "ERROR: Refusing to update invalid xui_folder: '${xui_folder}'"
+    fi
+    if (( ${#curl_cmd[@]} == 0 )); then
+        curl_cmd=("${curl_bin:-curl}")
+        [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
+    fi
+    local parent_dir
+    parent_dir="$(dirname "${xui_folder}")"
+    cd "${parent_dir}" || _fail "ERROR: Cannot enter parent directory ${parent_dir}"
 
     if [ -f "${xui_folder}/x-ui" ]; then
-        current_xui_version=$(${xui_folder}/x-ui -v)
+        current_xui_version=$("${xui_folder}/x-ui" -v)
         echo -e "${green}Current x-ui version: ${current_xui_version}${plain}"
     else
         _fail "ERROR: Current x-ui version: unknown"
@@ -509,12 +527,14 @@ update_x-ui() {
 
     # XUI_UPDATE_TAG lets the panel target a specific release tag (e.g. the
     # rolling dev-latest pre-release). Empty keeps the default latest-stable flow.
-    if [[ -n "${XUI_UPDATE_TAG}" ]]; then
+    local requested_tag="latest"
+    if [[ -n "${XUI_UPDATE_TAG:-}" ]]; then
         tag_version="${XUI_UPDATE_TAG}"
+        requested_tag="${XUI_UPDATE_TAG}"
         echo -e "${green}Using update tag: ${tag_version}${plain}"
     else
-        tag_version=$(${curl_bin} -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" 2> /dev/null | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-        if [[ ! -n "$tag_version" ]]; then
+        tag_version=$("${curl_cmd[@]}" -Ls "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" 2> /dev/null | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        if [[ -z "$tag_version" ]]; then
             _fail "ERROR: Failed to fetch x-ui version, it may be due to GitHub API restrictions, please try it later"
         fi
     fi
@@ -528,35 +548,55 @@ update_x-ui() {
     # The unit files are only fetched when the release tarball lacks them, so
     # they are checked at that point instead of here.
     [[ $release == "alpine" ]] && require_repo_files "${script_ref}" "x-ui.rc"
-    ${curl_bin} -fLRo ${xui_folder}-linux-$(arch).tar.gz https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz 2> /dev/null
+    local stage_dir
+    stage_dir="$(mktemp -d "${parent_dir}/.x-ui-update-stage.XXXXXX")" || _fail "ERROR: Failed to create staging directory in ${parent_dir}"
+    archive="${stage_dir}/x-ui-linux-$(arch).tar.gz"
+    "${curl_cmd[@]}" -fLRo "${archive}" "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" 2> /dev/null
     if [[ $? -ne 0 ]]; then
+        rm -rf "${stage_dir}"
         _fail "ERROR: Failed to download x-ui, please be sure that your server can access GitHub"
     fi
-    if [[ ! -s ${xui_folder}-linux-$(arch).tar.gz ]]; then
-        rm ${xui_folder}-linux-$(arch).tar.gz -f > /dev/null 2>&1
+    if [[ ! -s "${archive}" ]]; then
+        rm -rf "${stage_dir}"
         _fail "ERROR: Downloaded x-ui release archive is empty, please be sure that your server can access GitHub"
     fi
-    # Releases publish <asset>.sha256 next to each archive. A mismatch or a
-    # failed sidecar download aborts the update; only a 404 (releases
-    # predating the sidecar) is tolerated with a warning.
-    archive="${xui_folder}-linux-$(arch).tar.gz"
+    # Releases since v3.8.0 publish <asset>.sha256 next to each archive. Fail
+    # closed on mismatch or missing sidecar; tolerate HTTP 404 only for pinned
+    # < v3.8.0 tags or when XUI_ALLOW_UNVERIFIED_UPDATE=true is set.
     rm -f "${archive}.sha256"
-    sidecar_code=$(${curl_bin} -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${archive}.sha256" -w '%{http_code}' "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz.sha256" 2> /dev/null)
+    sidecar_code=$("${curl_cmd[@]}" -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${archive}.sha256" -w '%{http_code}' "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz.sha256" 2> /dev/null)
     if [[ "${sidecar_code}" == "200" ]]; then
         expected_sha256=$(awk 'NR == 1 {print $1}' "${archive}.sha256")
         actual_sha256=$(sha256sum "${archive}" | awk '{print $1}')
         rm -f "${archive}.sha256"
         if [[ ! "${expected_sha256}" =~ ^[0-9a-f]{64}$ || "${expected_sha256}" != "${actual_sha256}" ]]; then
-            rm -f "${archive}"
+            rm -rf "${stage_dir}"
             _fail "ERROR: Checksum mismatch for $(basename "${archive}"): expected ${expected_sha256:-<none>}, got ${actual_sha256}"
         fi
         echo -e "${green}Checksum verified: ${actual_sha256}${plain}"
-    elif [[ "${sidecar_code}" == "404" ]]; then
+    elif [[ "${sidecar_code}" == "404" && "${requested_tag}" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([.-][0-9A-Za-z.-]*)?$ ]] &&
+        (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 8) )); then
         rm -f "${archive}.sha256"
-        echo -e "${yellow}No checksum published for this release, skipping verification${plain}"
+        echo -e "${yellow}No checksum published for legacy release ${requested_tag} (pre-v3.8.0), skipping verification${plain}"
+    elif [[ "${XUI_ALLOW_UNVERIFIED_UPDATE:-}" == "true" ]]; then
+        rm -f "${archive}.sha256"
+        echo -e "${yellow}Could not verify checksum for x-ui-linux-$(arch).tar.gz (HTTP ${sidecar_code}); proceeding because XUI_ALLOW_UNVERIFIED_UPDATE=true${plain}"
     else
-        rm -f "${archive}.sha256" "${archive}"
-        _fail "ERROR: Failed to download the checksum for x-ui-linux-$(arch).tar.gz (HTTP ${sidecar_code})"
+        rm -rf "${stage_dir}"
+        _fail "ERROR: Failed to verify checksum for x-ui-linux-$(arch).tar.gz (HTTP ${sidecar_code}). Set XUI_ALLOW_UNVERIFIED_UPDATE=true to override."
+    fi
+
+    # Extract and verify the release archive in staging BEFORE stopping or
+    # modifying the live installation, so corrupt downloads never brick the panel.
+    echo -e "${green}Verifying new x-ui release archive...${plain}"
+    if ! tar -xzf "${archive}" -C "${stage_dir}" > /dev/null 2>&1; then
+        rm -rf "${stage_dir}"
+        _fail "ERROR: Failed to extract the x-ui release archive. The current installation is untouched."
+    fi
+    rm -f "${archive}"
+    if [[ ! -s "${stage_dir}/x-ui/x-ui" ]]; then
+        rm -rf "${stage_dir}"
+        _fail "ERROR: Extracted x-ui archive is missing the x-ui binary. The current installation is untouched."
     fi
 
     # Download everything before x-ui stops, because its Xray and any panel egress bridge
@@ -565,18 +605,18 @@ update_x-ui() {
         echo -e "${green}Downloading startup unit x-ui.rc...${plain}"
         xui_rc_temp="/etc/init.d/x-ui.tmp.$$"
         rm -f "${xui_rc_temp}"
-        ${curl_bin} -fLRo "${xui_rc_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.rc" > /dev/null 2>&1
+        "${curl_cmd[@]}" -fLRo "${xui_rc_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.rc" > /dev/null 2>&1
         if [[ $? -ne 0 ]]; then
-            rm -f "${xui_rc_temp}" "${archive}"
+            rm -rf "${xui_rc_temp}" "${stage_dir}"
             _fail "ERROR: Failed to download startup unit x-ui.rc, please be sure that your server can access GitHub"
         fi
         if [[ ! -s "${xui_rc_temp}" ]]; then
-            rm -f "${xui_rc_temp}" "${archive}"
+            rm -rf "${xui_rc_temp}" "${stage_dir}"
             _fail "ERROR: Downloaded startup unit x-ui.rc is empty, please be sure that your server can access GitHub"
         fi
     fi
 
-    if [[ -e ${xui_folder}/ ]]; then
+    if [[ -e "${xui_folder}/" ]]; then
         echo -e "${green}Stopping x-ui...${plain}"
         # Keep the stopped, disabled unit in place so an update can be retried
         # if migration fails before the replacement unit is installed.
@@ -585,7 +625,7 @@ update_x-ui() {
                 rc-service x-ui stop > /dev/null 2>&1
                 rc-update del x-ui > /dev/null 2>&1
             else
-                rm x-ui-linux-$(arch).tar.gz -f > /dev/null 2>&1
+                rm -rf "${stage_dir}" "${xui_rc_temp:-}" > /dev/null 2>&1
                 _fail "ERROR: x-ui service unit not installed."
             fi
         else
@@ -593,7 +633,7 @@ update_x-ui() {
                 systemctl stop x-ui > /dev/null 2>&1
                 systemctl disable x-ui > /dev/null 2>&1
             else
-                rm x-ui-linux-$(arch).tar.gz -f > /dev/null 2>&1
+                rm -rf "${stage_dir}" > /dev/null 2>&1
                 _fail "ERROR: x-ui systemd unit not installed."
             fi
         fi
@@ -604,39 +644,37 @@ update_x-ui() {
         pkill -f 'mtg-linux-[^ ]* run ' > /dev/null 2>&1 || true
         pkill -f 'tuic-server.*-c .*bin/tuic/tuic_[0-9]+\.json' > /dev/null 2>&1 || true
         echo -e "${green}Removing old x-ui version...${plain}"
-        rm ${xui_folder} -f > /dev/null 2>&1
         local template
         for template in x-ui.service x-ui.service.debian x-ui.service.arch x-ui.service.rhel; do
             if [[ ! "${xui_folder}/${template}" -ef "${xui_service}/x-ui.service" ]]; then
                 rm -f "${xui_folder}/${template}" > /dev/null 2>&1
             fi
         done
-        rm ${xui_folder}/x-ui -f > /dev/null 2>&1
-        rm ${xui_folder}/x-ui.sh -f > /dev/null 2>&1
+        rm -f "${xui_folder}/x-ui" > /dev/null 2>&1
+        rm -f "${xui_folder}/x-ui.sh" > /dev/null 2>&1
         echo -e "${green}Removing old mtg version...${plain}"
-        rm ${xui_folder}/bin/mtg-linux-$(arch) -f > /dev/null 2>&1
+        rm -f "${xui_folder}/bin/mtg-linux-$(arch)" > /dev/null 2>&1
         echo -e "${green}Removing old xray version...${plain}"
-        rm ${xui_folder}/bin/xray-linux-$(arch) -f > /dev/null 2>&1
+        rm -f "${xui_folder}/bin/xray-linux-$(arch)" > /dev/null 2>&1
         echo -e "${green}Removing old README and LICENSE file...${plain}"
-        rm ${xui_folder}/bin/README.md -f > /dev/null 2>&1
-        rm ${xui_folder}/bin/LICENSE -f > /dev/null 2>&1
-        rm ${xui_folder}/bin/tuic-server -f > /dev/null 2>&1
-        rm ${xui_folder}/bin/tuic -rf > /dev/null 2>&1
+        rm -f "${xui_folder}/bin/README.md" > /dev/null 2>&1
+        rm -f "${xui_folder}/bin/LICENSE" > /dev/null 2>&1
+        rm -f "${xui_folder}/bin/tuic-server" > /dev/null 2>&1
+        rm -rf "${xui_folder}/bin/tuic" > /dev/null 2>&1
     else
-        rm x-ui-linux-$(arch).tar.gz -f > /dev/null 2>&1
+        rm -rf "${stage_dir}" "${xui_rc_temp:-}" > /dev/null 2>&1
         _fail "ERROR: x-ui not installed."
     fi
 
     echo -e "${green}Installing new x-ui version...${plain}"
-    tar zxvf x-ui-linux-$(arch).tar.gz > /dev/null 2>&1
-    if [[ $? -ne 0 ]]; then
-        rm x-ui-linux-$(arch).tar.gz -f > /dev/null 2>&1
-        _fail "ERROR: Failed to extract the x-ui release archive -- the previous installation has already been removed, so the panel will not start until this is fixed; try running the update again"
+    if ! cp -a "${stage_dir}/x-ui/." "${xui_folder}/"; then
+        rm -rf "${stage_dir}"
+        _fail "ERROR: Failed to copy staged x-ui files into ${xui_folder}"
     fi
-    rm x-ui-linux-$(arch).tar.gz -f > /dev/null 2>&1
-    cd x-ui > /dev/null 2>&1
-    if [[ $? -ne 0 || ! -s x-ui ]]; then
-        _fail "ERROR: Extracted x-ui archive is missing the x-ui binary -- the previous installation has already been removed, so the panel will not start until this is fixed; try running the update again"
+    rm -rf "${stage_dir}"
+    cd "${xui_folder}" || _fail "ERROR: Failed to enter ${xui_folder}"
+    if [[ ! -s x-ui ]]; then
+        _fail "ERROR: Installed x-ui binary is missing in ${xui_folder}"
     fi
     chmod +x x-ui > /dev/null 2>&1
 

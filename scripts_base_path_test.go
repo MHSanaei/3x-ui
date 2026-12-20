@@ -457,6 +457,7 @@ xui_folder="$TEST_ROOT/x-ui"
 xui_service="$TEST_ROOT/systemd"
 release="$TEST_DISTRO"
 XUI_UPDATE_TAG=test
+XUI_ALLOW_UNVERIFIED_UPDATE=true
 curl_bin=fake_curl
 load_xui_env() { :; }
 setup_fail2ban() { :; }
