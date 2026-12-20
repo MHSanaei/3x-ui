@@ -219,11 +219,14 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
     if (!open || !activeMetric) return undefined;
     let cancelled = false;
     let requestSeq = 0;
+    let lastAppliedSeq = 0;
 
     const runFetch = () => {
       const seq = ++requestSeq;
       void loadBucket(activeMetric, bucket).then((next) => {
-        if (!cancelled && seq === requestSeq) setChart(next);
+        if (cancelled || seq <= lastAppliedSeq) return;
+        lastAppliedSeq = seq;
+        setChart(next);
       });
     };
 

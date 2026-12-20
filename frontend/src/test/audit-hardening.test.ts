@@ -252,6 +252,11 @@ describe('audit hardening — #38.2 CSRF 403 refresh coalescing & meta tag sync'
     setupHttp();
 
     let csrfFetches = 0;
+    let rejectedPosts = 0;
+    let refreshStarted!: () => void;
+    const refreshing = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
     let releaseCsrf: (() => void) | null = null;
     const csrfGate = new Promise<void>((resolve) => {
       releaseCsrf = resolve;
@@ -260,11 +265,13 @@ describe('audit hardening — #38.2 CSRF 403 refresh coalescing & meta tag sync'
     server.use(
       http.get(`${ORIGIN}/csrf-token`, async () => {
         csrfFetches += 1;
+        refreshStarted();
         await csrfGate;
         return HttpResponse.json({ success: true, obj: 'fresh-token' });
       }),
       http.post(`${ORIGIN}/panel/api/mutate`, ({ request }) => {
         if (request.headers.get('X-CSRF-Token') !== 'fresh-token') {
+          rejectedPosts++;
           return new HttpResponse(null, { status: 403 });
         }
         return HttpResponse.json({ success: true, obj: 'ok' });
@@ -274,8 +281,7 @@ describe('audit hardening — #38.2 CSRF 403 refresh coalescing & meta tag sync'
     const p1 = httpRequest('POST', '/panel/api/mutate', { a: 1 });
     const p2 = httpRequest('POST', '/panel/api/mutate', { b: 2 });
 
-    // Wait briefly so both POSTs receive 403 and enter refreshCsrfToken concurrently.
-    await new Promise((r) => setTimeout(r, 25));
+    await refreshing;
     // A third request arriving mid-refresh must wait for the in-flight refresh
     // instead of re-reading the stale meta tag.
     const p3 = httpRequest('POST', '/panel/api/mutate', { c: 3 });
@@ -287,6 +293,7 @@ describe('audit hardening — #38.2 CSRF 403 refresh coalescing & meta tag sync'
     expect(r2.status).toBe(200);
     expect(r3.status).toBe(200);
     expect(csrfFetches).toBe(1);
+    expect(rejectedPosts).toBe(2);
     expect(metaContent).toBe('fresh-token');
   });
 });

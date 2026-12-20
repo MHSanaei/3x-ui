@@ -185,7 +185,7 @@ describe('audit hardening components — #39.1 useInboundFallbacks race guard', 
 });
 
 describe('audit hardening components — #39.2 SystemHistoryModal stale poll guard', () => {
-  it('drops an older poll response that resolves after a newer poll response', async () => {
+  function startPolling() {
     const pending: Array<(msg: Msg) => void> = [];
     vi.spyOn(HttpUtil, 'get').mockImplementation(
       () =>
@@ -196,6 +196,41 @@ describe('audit hardening components — #39.2 SystemHistoryModal stale poll gua
 
     vi.useFakeTimers();
     renderWithProviders(<SystemHistoryModal open status={{} as Status} onClose={() => {}} />);
+    return pending;
+  }
+
+  it('advances on each slow response while the next poll is pending', async () => {
+    const pending = startPolling();
+    for (const [index, value] of [11, 22, 33].entries()) {
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(pending).toHaveLength(index + 2);
+      await act(async () => {
+        pending[index](new Msg(true, '', [{ t: 1000 + index * 2000, v: value }]));
+      });
+      expect(screen.getByTestId('mock-sparkline').textContent).toBe(JSON.stringify([value]));
+    }
+  });
+
+  it('ignores a pending CPU response after switching to Online', async () => {
+    const pending = startPolling();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Online' }));
+    await act(async () => {
+      pending[2](new Msg(true, '', [{ t: 3000, v: 42 }]));
+    });
+    expect(screen.getByTestId('mock-sparkline').textContent).toBe('[42]');
+    await act(async () => {
+      pending[1](new Msg(true, '', [{ t: 2000, v: 99 }]));
+    });
+    expect(screen.getByTestId('mock-sparkline').textContent).toBe('[42]');
+  });
+
+  it('drops an older poll response that resolves after a newer poll response', async () => {
+    const pending = startPolling();
 
     expect(pending).toHaveLength(1);
     await act(async () => {
