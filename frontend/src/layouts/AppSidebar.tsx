@@ -20,6 +20,7 @@ import {
   MenuOutlined,
   MoonFilled,
   MoonOutlined,
+  NotificationOutlined,
   PushpinFilled,
   PushpinOutlined,
   ReadOutlined,
@@ -253,6 +254,11 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         icon: <CloudServerOutlined aria-hidden />,
         label: t('pages.settings.subSettings'),
       },
+      {
+        key: '/settings#subscription-placeholder',
+        icon: <NotificationOutlined aria-hidden />,
+        label: t('pages.settings.subPlaceholder'),
+      },
     ];
     if (showSubFormats) {
       children.push({
@@ -468,11 +474,11 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
       </Layout.Sider>
 
       <Drawer
-        placement="left"
+        placement="bottom"
         closable={false}
         open={drawerOpen}
         rootClassName={currentTheme}
-        size="min(82vw, 320px)"
+        size="min(86vh, 640px)"
         styles={{
           wrapper: { padding: 0 },
           body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' },
@@ -553,16 +559,40 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         </div>
       </Drawer>
 
-      {!drawerOpen && (
+      <nav className="mobile-bottom-nav" aria-label={t('menu.openMenu')}>
+        <div className="mobile-bottom-scroll">
+          {navItems.map((tab) => {
+            const Icon = tab.icon;
+            const active = pathname === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                className={`mobile-bottom-item${active ? ' is-active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(tab.key)}
+              >
+                <span className="mobile-bottom-icon">
+                  <Icon aria-hidden />
+                </span>
+                <span className="mobile-bottom-label">{tab.title}</span>
+              </button>
+            );
+          })}
+        </div>
         <button
-          className="drawer-handle"
           type="button"
+          className="mobile-bottom-item mobile-bottom-more"
           aria-label={t('menu.openMenu')}
+          aria-expanded={drawerOpen}
           onClick={() => setDrawerOpen(true)}
         >
-          <MenuOutlined aria-hidden />
+          <span className="mobile-bottom-icon">
+            <MenuOutlined aria-hidden />
+          </span>
+          <span className="mobile-bottom-label">{t('menu.openMenu')}</span>
         </button>
-      )}
+      </nav>
     </div>
   );
 }

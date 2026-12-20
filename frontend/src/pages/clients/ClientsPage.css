@@ -31,10 +31,10 @@
   margin-bottom: 12px;
 }
 
-/* Sticks below the fixed drawer handle (12px + 40px) rather than under it. */
+/* The compact filter sticks at the top; the bottom dock only covers the page tail. */
 .filter-bar.mobile {
   position: sticky;
-  top: 60px;
+  top: 0;
   z-index: 10;
   gap: 6px;
   margin: 0 -12px 8px;

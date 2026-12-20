@@ -83,18 +83,18 @@
 }
 
 @media (max-width: 768px) {
-  /* Leave top clearance for the fixed mobile .drawer-handle (top: 12px, height: 40px). */
+  /* Keep the last row reachable above the fixed bottom navigation. */
   .clients-page .content-area,
   .inbounds-page .content-area,
   .nodes-page .content-area,
   .groups-page .content-area,
   .hosts-page .content-area {
-    padding: 60px 8px 8px;
+    padding: 8px 8px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   .xray-page .content-area,
   .settings-page .content-area {
-    padding: 60px 12px 12px;
+    padding: 12px 12px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -239,14 +239,18 @@ body.dark .ant-dropdown-menu-item-divider {
 
 /* Global component polish for the redesign: gradient primary actions, softer
    table headers, bordered dialogs. Login shares the tokens but not this file. */
-.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(.ant-btn-link) {
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(
+    .ant-btn-link
+  ) {
   background-image: var(--xui-brand-gradient);
   border-color: transparent;
   color: #fff;
   box-shadow: 0 1px 2px rgb(99 102 241 / 22%);
 }
 
-.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(.ant-btn-link):hover {
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(
+    .ant-btn-link
+  ):hover {
   filter: brightness(1.07);
 }
 
@@ -268,4 +272,3 @@ body.dark .ant-dropdown-menu-item-divider {
 .ant-card {
   border-color: var(--ant-color-border-secondary);
 }
-
