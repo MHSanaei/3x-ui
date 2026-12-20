@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -139,9 +140,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var removed map[string]map[string]struct{}
-	// Renewals can re-add many clients of one inbound; read its testseed once.
-	testseeds := make(map[int][]uint32)
-	for i := range b.localPlans {
+	for i := 0; i < len(b.localPlans); i++ {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
 			s.applyLocalMtproto(plan.inbound.Id)
@@ -159,12 +158,22 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		if err == nil {
 			switch plan.action {
 			case trafficAddUser:
-				testseed, cached := testseeds[plan.inbound.Id]
-				if !cached {
-					testseed = xray.InboundTestseed(string(plan.inbound.Protocol), plan.inbound.Settings)
-					testseeds[plan.inbound.Id] = testseed
+				// Batch contiguous independent same-inbound VLESS adds via AddUsers
+				// so Local resolves settings.testseed once per run even when nil.
+				if end := trafficAddBatchEnd(b.localPlans, i); end-i > 1 {
+					if _, ok := rt.(runtime.UserBatchRuntime); ok {
+						ops := make([]runtime.UserAddOp, end-i)
+						for j := range ops {
+							ops[j] = runtime.UserAddOp{User: b.localPlans[i+j].client, Replace: true}
+						}
+						if localBatchAddUsers(rt, &plan.inbound, ops) {
+							needRestart = true
+						}
+						i = end - 1
+						continue
+					}
 				}
-				err = rt.AddUser(context.Background(), &plan.inbound, xray.WithTestseed(plan.client, testseed))
+				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
 				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {
@@ -205,4 +214,59 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		lock.Unlock()
 	}
 	return needRestart
+}
+
+func sameVLESSInboundSnapshot(a, b *model.Inbound) bool {
+	return a.Id == b.Id &&
+		a.Tag == b.Tag &&
+		a.Protocol == b.Protocol &&
+		a.SnapshotRevision == b.SnapshotRevision &&
+		a.Settings == b.Settings
+}
+
+func vlessAddIdentity(client map[string]any) (email, id string, ok bool) {
+	rawEmail, _ := client["email"].(string)
+	rawID, _ := client["id"].(string)
+	email = strings.ToLower(strings.TrimSpace(rawEmail))
+	id = strings.ToLower(strings.TrimSpace(rawID))
+	if email == "" || id == "" {
+		return "", "", false
+	}
+	return email, id, true
+}
+
+// trafficAddBatchEnd finds the maximal contiguous run [start, end) of VLESS adds
+// on the same inbound snapshot with distinct user emails and UUIDs.
+func trafficAddBatchEnd(plans []trafficLocalApplyPlan, start int) int {
+	first := &plans[start]
+	if first.action != trafficAddUser || first.inbound.Protocol != model.VLESS {
+		return start + 1
+	}
+	firstEmail, firstID, ok := vlessAddIdentity(first.client)
+	if !ok {
+		return start + 1
+	}
+	seenEmails := map[string]struct{}{firstEmail: {}}
+	seenIDs := map[string]struct{}{firstID: {}}
+	end := start + 1
+	for end < len(plans) {
+		p := &plans[end]
+		if p.action != trafficAddUser || !sameVLESSInboundSnapshot(&first.inbound, &p.inbound) {
+			break
+		}
+		email, id, ok := vlessAddIdentity(p.client)
+		if !ok {
+			break
+		}
+		if _, dup := seenEmails[email]; dup {
+			break
+		}
+		if _, dup := seenIDs[id]; dup {
+			break
+		}
+		seenEmails[email] = struct{}{}
+		seenIDs[id] = struct{}{}
+		end++
+	}
+	return end
 }

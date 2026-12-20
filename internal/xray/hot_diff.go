@@ -837,41 +837,10 @@ func apiTagFromConfig(api json_util.RawMessage) string {
 // InboundTestseed returns the settings.testseed of a VLESS inbound, or nil when
 // the inbound is not VLESS or has no valid testseed.
 func InboundTestseed(protocol, settings string) []uint32 {
-	if protocol != "vless" || !mayHaveTestseedKey(settings) {
+	if !strings.EqualFold(protocol, "vless") || !mayContainTestseedKey([]byte(settings)) {
 		return nil
 	}
 	return vlessSettingsTestseed([]byte(settings))
-}
-
-// mayHaveTestseedKey is false only when encoding/json could not match a testseed
-// key in settings: in any letter case, or with letters written as \u escapes.
-func mayHaveTestseedKey(settings string) bool {
-	// U+017F (long s) folds to 's' in encoding/json's key matching.
-	if strings.Contains(settings, "\u017f") {
-		return true
-	}
-	// Go's encoder never escapes letters, so an escape in \u0040-\u007f or of
-	// U+017F means a hand-written key that may spell testseed.
-	for rest := settings; ; {
-		i := strings.Index(rest, `\u0`)
-		if i < 0 || i+5 >= len(rest) {
-			break
-		}
-		if hex := rest[i+3 : i+5]; hex >= "04" && hex <= "07" || strings.EqualFold(rest[i+3:i+6], "17f") {
-			return true
-		}
-		rest = rest[i+3:]
-	}
-	for rest := settings; ; {
-		i := strings.IndexByte(rest, '"')
-		if i < 0 {
-			return false
-		}
-		rest = rest[i+1:]
-		if len(rest) > 8 && rest[8] == '"' && strings.EqualFold(rest[:8], "testseed") {
-			return true
-		}
-	}
 }
 
 // WithTestseed gives a VLESS user without its own testseed the inbound one, as
@@ -881,9 +850,12 @@ func WithTestseed(user map[string]any, testseed []uint32) map[string]any {
 }
 
 // WithInboundTestseed is WithTestseed for callers that hold only the settings;
-// the settings are not read when the user has a testseed of its own.
+// the settings are not read when the user has an unambiguous valid testseed.
 func WithInboundTestseed(protocol, settings string, user map[string]any) map[string]any {
-	if len(parseVLESSTestseed(user["testseed"])) >= 4 {
+	if !strings.EqualFold(protocol, "vless") {
+		return user
+	}
+	if len(parseVLESSTestseed(lookupVLESSTestseedValue(user))) >= 4 {
 		return user
 	}
 	return WithTestseed(user, InboundTestseed(protocol, settings))

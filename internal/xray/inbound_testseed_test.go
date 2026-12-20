@@ -25,6 +25,12 @@ func TestInboundTestseedMatchesTheDecoder(t *testing.T) {
 		{"absent", "vless", `{"clients":[{"email":"a&b"}],"decryption":"none"}`, nil},
 		{"malformed", "vless", `{"testseed":[800,400`, nil},
 		{"zero bound", "vless", `{"testseed":[900,0,900,256]}`, nil},
+		{"negative padding unsafe", "vless", `{"testseed":[900,500,0,256]}`, nil},
+		{"int32 sum overflow unsafe", "vless", `{"testseed":[1,2147483648,1,256]}`, nil},
+		{"null element unsafe", "vless", `{"testseed":[0,500,null,256]}`, nil},
+		{"short legacy array", "vless", `{"testseed":[900,500]}`, nil},
+		{"duplicate raw valid then valid2", "vless", `{"testseed":[900,500,900,256],"Testseed":[800,400,800,128]}`, seed},
+		{"duplicate raw valid then invalid", "vless", `{"testseed":[900,500,900,256],"Testseed":[900,0,900,256]}`, nil},
 		{"not vless", "vmess", `{"testseed":[800,400,800,128]}`, nil},
 	}
 	for _, tc := range cases {
@@ -33,7 +39,7 @@ func TestInboundTestseedMatchesTheDecoder(t *testing.T) {
 				t.Fatalf("InboundTestseed = %v, want %v", got, tc.want)
 			}
 			// The guard must never skip settings the decoder would read a testseed from.
-			if tc.protocol == "vless" && vlessSettingsTestseed([]byte(tc.settings)) != nil && !mayHaveTestseedKey(tc.settings) {
+			if tc.protocol == "vless" && vlessSettingsTestseed([]byte(tc.settings)) != nil && !mayContainTestseedKey([]byte(tc.settings)) {
 				t.Fatal("guard skipped settings that hold a testseed")
 			}
 		})
@@ -41,26 +47,49 @@ func TestInboundTestseedMatchesTheDecoder(t *testing.T) {
 }
 
 // Ordinary settings without a testseed must stay on the fast path, without a decode.
-func TestMayHaveTestseedKeySkipsOrdinarySettings(t *testing.T) {
+func TestMayContainTestseedKeySkipsOrdinarySettings(t *testing.T) {
 	for _, settings := range []string{
 		`{"clients":[{"email":"a\u0026b\u003c","flow":"xtls-rprx-vision"}],"decryption":"none","fallbacks":[]}`,
 		largeSettings(200, ""),
 	} {
-		if mayHaveTestseedKey(settings) {
+		if mayContainTestseedKey([]byte(settings)) {
 			t.Fatalf("guard flagged settings without a testseed: %.80s", settings)
 		}
 	}
 }
 
 func TestWithInboundTestseedKeepsTheUserSeed(t *testing.T) {
+	const seeded = `{"testseed":[800,400,800,128]}`
 	own := map[string]any{"email": "a", "testseed": []any{float64(100), float64(50), float64(100), float64(64)}}
-	if got := WithInboundTestseed("vless", `{"testseed":[800,400,800,128]}`, own); got["testseed"] == nil || got["testseed"].([]any)[0] != float64(100) {
+	if got := WithInboundTestseed("vless", seeded, own); got["testseed"] == nil || got["testseed"].([]any)[0] != float64(100) {
 		t.Fatalf("user seed replaced: %v", got["testseed"])
 	}
+	mixedOwn := map[string]any{"email": "m", "Testseed": []any{float64(100), float64(50), float64(100), float64(64)}}
+	if got := WithInboundTestseed("vless", seeded, mixedOwn); got["Testseed"] == nil || got["testseed"] != nil {
+		t.Fatalf("unique mixed-case user seed replaced: %v", got)
+	}
+	ambiguous := map[string]any{
+		"email":    "amb",
+		"testseed": []any{float64(100), float64(50), float64(100), float64(64)},
+		"Testseed": []any{float64(200), float64(50), float64(200), float64(64)},
+	}
+	gotAmb := WithInboundTestseed("vless", seeded, ambiguous)
+	if !slices.Equal(gotAmb["testseed"].([]uint32), []uint32{800, 400, 800, 128}) {
+		t.Fatalf("ambiguous user map did not inherit inbound seed: %v", gotAmb)
+	}
+	if _, hasAlias := gotAmb["Testseed"]; hasAlias {
+		t.Fatalf("cloned ambiguous map retained alias key: %v", gotAmb)
+	}
+	if _, hasAlias := ambiguous["Testseed"]; !hasAlias {
+		t.Fatal("WithInboundTestseed mutated caller ambiguous map")
+	}
 	user := map[string]any{"email": "b"}
-	got := WithInboundTestseed("vless", `{"testseed":[800,400,800,128]}`, user)
+	got := WithInboundTestseed("vless", seeded, user)
 	if !slices.Equal(got["testseed"].([]uint32), []uint32{800, 400, 800, 128}) || user["testseed"] != nil {
 		t.Fatalf("got %v, input %v", got, user)
+	}
+	if nonVless := WithInboundTestseed("vmess", seeded, user); nonVless["testseed"] != nil {
+		t.Fatalf("non-VLESS user got testseed: %v", nonVless)
 	}
 }
 

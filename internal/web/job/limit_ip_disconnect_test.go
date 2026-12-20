@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -93,10 +94,12 @@ func TestDisconnectClientTemporarilyAllowsHysteria(t *testing.T) {
 // operations it is asked for and runs onOp inside each, where another job would act.
 type fakeCoreAPI struct {
 	command.UnimplementedHandlerServiceServer
-	mu       sync.Mutex
-	ops      []string
-	onOp     func(op string)
-	testseed map[string][]uint32
+	mu        sync.Mutex
+	ops       []string
+	opEmails  []string
+	onOp      func(op string)
+	onOpEmail func(op, email string)
+	testseed  map[string][]uint32
 }
 
 func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -105,24 +108,31 @@ func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundR
 		return nil, err
 	}
 	op := "add"
-	if _, ok := operation.(*command.RemoveUserOperation); ok {
+	email := ""
+	if rem, ok := operation.(*command.RemoveUserOperation); ok {
 		op = "remove"
+		email = rem.GetEmail()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if add, ok := operation.(*command.AddUserOperation); ok {
+		email = add.GetUser().GetEmail()
 		if account, err := add.GetUser().GetAccount().GetInstance(); err == nil {
 			if vlessAccount, ok := account.(*vless.Account); ok {
 				if f.testseed == nil {
 					f.testseed = make(map[string][]uint32)
 				}
-				f.testseed[add.GetUser().GetEmail()] = vlessAccount.GetTestseed()
+				f.testseed[email] = vlessAccount.GetTestseed()
 			}
 		}
 	}
 	f.ops = append(f.ops, op)
+	f.opEmails = append(f.opEmails, op+":"+req.GetTag()+":"+email)
 	if f.onOp != nil {
 		f.onOp(op)
+	}
+	if f.onOpEmail != nil {
+		f.onOpEmail(op, email)
 	}
 	return &command.AlterInboundResponse{}, nil
 }
@@ -265,6 +275,134 @@ func TestDisconnectClientTemporarilyKeepsInboundTestseed(t *testing.T) {
 	}
 	if len(cache) != len(inbounds) {
 		t.Fatalf("cache holds %d inbounds, want %d", len(cache), len(inbounds))
+	}
+}
+
+// Real processObserved scanner integration: publishes bans across multiple inbounds
+// with populated Settings clients and verifies cached seeds, reverse skip, and stale guard.
+func TestProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
+	setupIntegrationDB(t)
+	db := database.GetDB()
+
+	const uid = "11111111-1111-4111-8111-111111111111"
+	type seedSpec struct {
+		tag      string
+		port     int
+		settings string
+		emails   []string
+	}
+	specs := []seedSpec{
+		{
+			tag:  "scan-seed-a",
+			port: 47101,
+			settings: `{"decryption":"none","testseed":[800,400,800,128],"clients":[` +
+				`{"id":"` + uid + `","email":"a1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
+				`{"id":"` + uid + `","email":"a2@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
+				`{"id":"` + uid + `","email":"arev@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true,"reverse":{"tag":"rev-out"}},` +
+				`{"id":"` + uid + `","email":"astale@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}` +
+				`]}`,
+			emails: []string{"a1@scan", "a2@scan", "arev@scan", "astale@scan"},
+		},
+		{
+			tag:      "scan-seed-b",
+			port:     47102,
+			settings: `{"decryption":"none","TestSeed":[900,500,900,256],"clients":[{"id":"` + uid + `","email":"b1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			emails:   []string{"b1@scan"},
+		},
+		{
+			tag:      "scan-no-seed",
+			port:     47103,
+			settings: `{"decryption":"none","clients":[{"id":"` + uid + `","email":"n1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			emails:   []string{"n1@scan"},
+		},
+		{
+			tag:      "scan-bad-seed",
+			port:     47104,
+			settings: `{"decryption":"none","testseed":[900,500,0,256],"clients":[{"id":"` + uid + `","email":"bad1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			emails:   []string{"bad1@scan"},
+		},
+	}
+
+	now := time.Now().Unix()
+	observed := make(map[string]map[string]int64)
+	tagByEmail := make(map[string]string)
+	for _, sp := range specs {
+		ib := &model.Inbound{
+			UserId:   1,
+			Tag:      sp.tag,
+			Port:     sp.port,
+			Listen:   "0.0.0.0",
+			Enable:   true,
+			Protocol: model.VLESS,
+			Settings: sp.settings,
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i, email := range sp.emails {
+			tagByEmail[email] = sp.tag
+			cl := &model.ClientRecord{Email: email, UUID: uid, Flow: "xtls-rprx-vision", LimitIP: 1, Enable: true}
+			if err := db.Create(cl).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.ClientInbound{ClientId: cl.Id, InboundId: ib.Id}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: email, Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			// Seed one prior IP and observe a second IP so LimitIP=1 publishes a ban.
+			ip1 := fmt.Sprintf("198.51.100.%d", sp.port%100*10+i*2+1)
+			ip2 := fmt.Sprintf("198.51.100.%d", sp.port%100*10+i*2+2)
+			seedClientIps(t, email, []model.ClientIpEntry{{IP: ip1, Timestamp: now - 2}})
+			observed[email] = map[string]int64{ip1: now - 1, ip2: now}
+		}
+	}
+
+	core := &fakeCoreAPI{}
+	core.onOpEmail = func(op, email string) {
+		if op == "remove" && email == "astale@scan" {
+			// Simulate concurrent disable while removed so still-served check blocks re-add.
+			_ = db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Update("enable", false).Error
+		}
+	}
+	startFakeCoreAPI(t, core)
+
+	j := NewCheckClientIpJob()
+	if !j.processObserved(observed, true, true) {
+		t.Fatal("expected processObserved to publish bans")
+	}
+
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	wantSeeds := map[string][]uint32{
+		"a1@scan":   {800, 400, 800, 128},
+		"a2@scan":   {800, 400, 800, 128},
+		"b1@scan":   {900, 500, 900, 256},
+		"n1@scan":   nil,
+		"bad1@scan": nil,
+	}
+	for email, want := range wantSeeds {
+		if !slices.Contains(core.opEmails, "remove:"+tagByEmail[email]+":"+email) {
+			t.Errorf("missing remove for %s in %v", email, core.opEmails)
+		}
+		if !slices.Contains(core.opEmails, "add:"+tagByEmail[email]+":"+email) {
+			t.Errorf("missing add for %s in %v", email, core.opEmails)
+		}
+		if got := core.testseed[email]; !slices.Equal(got, want) {
+			t.Errorf("%s re-added with testseed %v, want %v", email, got, want)
+		}
+	}
+	for _, ev := range core.opEmails {
+		if strings.Contains(ev, "arev@scan") {
+			t.Fatalf("reverse client arev@scan was touched: %v", core.opEmails)
+		}
+		if ev == "add:scan-seed-a:astale@scan" {
+			t.Fatalf("disabled client astale@scan was re-added: %v", core.opEmails)
+		}
+	}
+	if !slices.Contains(core.opEmails, "remove:scan-seed-a:astale@scan") {
+		t.Fatalf("expected remove for astale@scan in %v", core.opEmails)
 	}
 }
 
