@@ -1,17 +1,12 @@
-import { useId } from 'react';
-import { useFormContext } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { Button, Form, Input, InputNumber, Space, Switch } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { Input, InputNumber, Switch } from 'antd';
 
 import { HeaderMapEditor } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, RegeneratableInputField } from '@/components/form/rhf';
 import { RandomUtil } from '@/utils';
 
 export default function WsForm() {
   const { t } = useTranslation();
-  const { setValue } = useFormContext();
-  const uid = useId();
   return (
     <>
       <FormField
@@ -24,22 +19,12 @@ export default function WsForm() {
       <FormField name={['streamSettings', 'wsSettings', 'host']} label={t('host')}>
         <Input />
       </FormField>
-      <Form.Item htmlFor={`${uid}-path`} label={t('path')}>
-        <Space.Compact block style={{ display: 'flex' }}>
-          <FormField name={['streamSettings', 'wsSettings', 'path']} noStyle>
-            <Input id={`${uid}-path`} style={{ flex: 1 }} />
-          </FormField>
-          <Button
-            aria-label={t('regenerate')}
-            icon={<ReloadOutlined aria-hidden />}
-            onClick={() =>
-              setValue('streamSettings.wsSettings.path', RandomUtil.randomURLPath(), {
-                shouldDirty: true,
-              })
-            }
-          />
-        </Space.Compact>
-      </Form.Item>
+      <RegeneratableInputField
+        name={['streamSettings', 'wsSettings', 'path']}
+        label={t('path')}
+        regenerateTooltip={t('pages.inbounds.form.pathRegenerateHint')}
+        onGenerate={() => RandomUtil.randomURLPath()}
+      />
       <FormField
         name={['streamSettings', 'wsSettings', 'heartbeatPeriod']}
         label={t('pages.inbounds.form.heartbeatPeriod')}
