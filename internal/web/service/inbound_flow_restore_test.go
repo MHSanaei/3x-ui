@@ -122,72 +122,137 @@ func TestMigrationRestoreVisionFlowRawIsIdempotent(t *testing.T) {
 	db := initFlowTestDB(t)
 	ibSvc := &InboundService{}
 	cs := &ClientService{}
-	const email = "migrate@x"
-	const uid = "ce8d33df-3a64-4f10-8f9b-91c3a8e0d101"
 
-	sibling := &model.Inbound{
-		Tag: "sib-raw", Enable: true, Port: 53101, Protocol: model.VLESS,
+	createInbound := func(inbound *model.Inbound) *model.Inbound {
+		t.Helper()
+		if err := db.Create(inbound).Error; err != nil {
+			t.Fatalf("create inbound %s: %v", inbound.Tag, err)
+		}
+		clients, err := ibSvc.GetClients(inbound)
+		if err != nil {
+			t.Fatalf("parse clients for %s: %v", inbound.Tag, err)
+		}
+		if err := cs.SyncInbound(nil, inbound.Id, clients); err != nil {
+			t.Fatalf("sync clients for %s: %v", inbound.Tag, err)
+		}
+		return inbound
+	}
+	flowOf := func(inboundID int, email string) string {
+		t.Helper()
+		list, err := cs.ListForInbound(nil, inboundID)
+		if err != nil {
+			t.Fatalf("ListForInbound(%d): %v", inboundID, err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("ListForInbound(%d) returned %d clients, want 1", inboundID, len(list))
+		}
+		if list[0].Email != email {
+			t.Fatalf("ListForInbound(%d) client = %q, want %q", inboundID, list[0].Email, email)
+		}
+		return list[0].Flow
+	}
+	embeddedFlow := func(settings, email string) string {
+		t.Helper()
+		flows := clientFlowsInSettings(t, settings)
+		if _, ok := flows[email]; !ok {
+			t.Fatalf("settings missing client %q: %#v", email, flows)
+		}
+		return flows[email]
+	}
+
+	// Scenario A: eligible RAW inbound, empty target flow, sibling has intended Vision.
+	const emailA = "migrate-a@x"
+	const uidA = "ce8d33df-3a64-4f10-8f9b-91c3a8e0d101"
+	siblingA := createInbound(&model.Inbound{
+		Tag: "sib-a", Enable: true, Port: 53101, Protocol: model.VLESS,
 		StreamSettings: `{"network":"raw","security":"reality"}`,
-		Settings:       `{"clients":[{"id":"` + uid + `","email":"` + email + `","flow":"` + visionTest + `","subId":"s1","enable":true}]}`,
-	}
-	if err := db.Create(sibling).Error; err != nil {
-		t.Fatal(err)
-	}
-	sc, _ := ibSvc.GetClients(sibling)
-	if err := cs.SyncInbound(nil, sibling.Id, sc); err != nil {
-		t.Fatal(err)
-	}
+		Settings:       `{"clients":[{"id":"` + uidA + `","email":"` + emailA + `","flow":"` + visionTest + `","subId":"s1","enable":true}]}`,
+	})
+	targetA := createInbound(&model.Inbound{
+		Tag: "tgt-a", Enable: true, Port: 53102, Protocol: model.VLESS,
+		StreamSettings: `{"network":"raw","security":"tls","tlsSettings":{}}`,
+		Settings:       `{"clients":[{"id":"` + uidA + `","email":"` + emailA + `","flow":"","subId":"s1","enable":true}]}`,
+	})
 
-	target := &model.Inbound{
-		Tag: "tgt-raw", Enable: false, Port: 53102, Protocol: model.VLESS,
-		StreamSettings: `{"network":"RAW","security":"tls","tlsSettings":{}}`,
-		Settings:       `{"clients":[{"id":"` + uid + `","email":"` + email + `","flow":"","subId":"s1","enable":true}]}`,
-	}
-	if err := db.Create(target).Error; err != nil {
-		t.Fatal(err)
-	}
-	tc, _ := ibSvc.GetClients(target)
-	if err := cs.SyncInbound(nil, target.Id, tc); err != nil {
-		t.Fatal(err)
-	}
+	// Scenario B: eligible RAW inbound with no Vision evidence anywhere.
+	const emailB = "migrate-b@x"
+	const uidB = "ce8d33df-3a64-4f10-8f9b-91c3a8e0d102"
+	targetB := createInbound(&model.Inbound{
+		Tag: "tgt-b", Enable: true, Port: 53103, Protocol: model.VLESS,
+		StreamSettings: `{"network":"raw","security":"tls","tlsSettings":{}}`,
+		Settings:       `{"clients":[{"id":"` + uidB + `","email":"` + emailB + `","flow":"","subId":"s2","enable":true}]}`,
+	})
 
-	// A second disabled inbound with no Vision intent anywhere must stay untouched.
-	const plainEmail = "plain@x"
-	const plainUID = "ce8d33df-3a64-4f10-8f9b-91c3a8e0d102"
-	plain := &model.Inbound{
-		Tag: "plain-raw", Enable: false, Port: 53103, Protocol: model.VLESS,
-		StreamSettings: `{"network":"raw","security":"none"}`,
-		Settings:       `{"clients":[{"id":"` + plainUID + `","email":"` + plainEmail + `","flow":"","subId":"s2","enable":true}]}`,
-	}
-	if err := db.Create(plain).Error; err != nil {
-		t.Fatal(err)
-	}
-	pc, _ := ibSvc.GetClients(plain)
-	if err := cs.SyncInbound(nil, plain.Id, pc); err != nil {
-		t.Fatal(err)
-	}
-	var plainBefore string
-	if err := db.Model(&model.Inbound{}).Select("settings").Where("id = ?", plain.Id).Scan(&plainBefore).Error; err != nil {
-		t.Fatal(err)
-	}
+	// Scenario C: explicit DisableFlow on an otherwise eligible RAW REALITY inbound.
+	const emailC = "migrate-c@x"
+	const uidC = "ce8d33df-3a64-4f10-8f9b-91c3a8e0d103"
+	siblingC := createInbound(&model.Inbound{
+		Tag: "sib-c", Enable: true, Port: 53104, Protocol: model.VLESS,
+		StreamSettings: `{"network":"raw","security":"reality"}`,
+		Settings:       `{"clients":[{"id":"` + uidC + `","email":"` + emailC + `","flow":"` + visionTest + `","subId":"s3","enable":true}]}`,
+	})
+	targetC := createInbound(&model.Inbound{
+		Tag: "tgt-c", Enable: true, Port: 53105, Protocol: model.VLESS, DisableFlow: true,
+		StreamSettings: `{"network":"raw","security":"reality"}`,
+		Settings:       `{"clients":[{"id":"` + uidC + `","email":"` + emailC + `","flow":"","subId":"s3","enable":true}]}`,
+	})
 
 	ibSvc.MigrationRestoreVisionFlow()
-	reloaded, err := ibSvc.GetInbound(target.Id)
+
+	reloadedA, err := ibSvc.GetInbound(targetA.Id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := clientFlowsInSettings(t, reloaded.Settings)[email]; got != visionTest {
-		t.Fatalf("target flow after migration = %q, want %q", got, visionTest)
+	if got := embeddedFlow(reloadedA.Settings, emailA); got != visionTest {
+		t.Fatalf("Scenario A embedded flow = %q, want %q", got, visionTest)
 	}
-	var plainAfter string
-	if err := db.Model(&model.Inbound{}).Select("settings").Where("id = ?", plain.Id).Scan(&plainAfter).Error; err != nil {
-		t.Fatal(err)
+	if got := flowOf(targetA.Id, emailA); got != visionTest {
+		t.Fatalf("Scenario A normalized flow_override = %q, want %q", got, visionTest)
 	}
-	if plainAfter != plainBefore {
-		t.Fatalf("inbound without intended flow changed during migration: %q -> %q", plainBefore, plainAfter)
+	if got := flowOf(siblingA.Id, emailA); got != visionTest {
+		t.Fatalf("sibling A flow_override = %q, want %q", got, visionTest)
 	}
 
-	targetBefore := reloaded.Settings
+	reloadedB, err := ibSvc.GetInbound(targetB.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := embeddedFlow(reloadedB.Settings, emailB); got != "" {
+		t.Fatalf("Scenario B embedded flow = %q, want empty", got)
+	}
+	if got := flowOf(targetB.Id, emailB); got != "" {
+		t.Fatalf("Scenario B normalized flow_override = %q, want empty", got)
+	}
+
+	reloadedC, err := ibSvc.GetInbound(targetC.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloadedC.DisableFlow {
+		t.Fatal("Scenario C DisableFlow did not remain true")
+	}
+	if got := embeddedFlow(reloadedC.Settings, emailC); got != "" {
+		t.Fatalf("Scenario C embedded flow = %q, want empty", got)
+	}
+	if got := flowOf(targetC.Id, emailC); got != "" {
+		t.Fatalf("Scenario C normalized flow_override = %q, want empty", got)
+	}
+	if got := embeddedFlow(siblingC.Settings, emailC); got != visionTest {
+		t.Fatalf("sibling C embedded flow = %q, want %q", got, visionTest)
+	}
+	if got := flowOf(siblingC.Id, emailC); got != visionTest {
+		t.Fatalf("sibling C flow_override = %q, want %q", got, visionTest)
+	}
+
+	// Scenario D: a second migration writes nothing and leaves every inbound unchanged.
+	snapshot := map[int]string{}
+	for _, id := range []int{targetA.Id, targetB.Id, targetC.Id, siblingA.Id, siblingC.Id} {
+		var ib model.Inbound
+		if err := db.First(&ib, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		snapshot[id] = ib.Settings
+	}
 	var updates int
 	cb := "test:count_flow_migration_updates"
 	if err := db.Callback().Update().Before("gorm:update").Register(cb, func(tx *gorm.DB) {
@@ -198,12 +263,27 @@ func TestMigrationRestoreVisionFlowRawIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Callback().Update().Remove(cb) })
+
 	ibSvc.MigrationRestoreVisionFlow()
-	reloaded2, err := ibSvc.GetInbound(target.Id)
-	if err != nil {
-		t.Fatal(err)
+	if updates != 0 {
+		t.Fatalf("repeated migration wrote %d inbound updates, want 0", updates)
 	}
-	if reloaded2.Settings != targetBefore || updates != 0 {
-		t.Fatalf("repeated migration wrote %d inbound updates or changed settings", updates)
+	for id, want := range snapshot {
+		var ib model.Inbound
+		if err := db.First(&ib, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ib.Settings != want {
+			t.Fatalf("repeated migration changed inbound %d settings", id)
+		}
+	}
+	if got := flowOf(targetA.Id, emailA); got != visionTest {
+		t.Fatalf("Scenario A flow_override after repeat = %q, want %q", got, visionTest)
+	}
+	if got := flowOf(targetB.Id, emailB); got != "" {
+		t.Fatalf("Scenario B flow_override after repeat = %q, want empty", got)
+	}
+	if got := flowOf(targetC.Id, emailC); got != "" {
+		t.Fatalf("Scenario C flow_override after repeat = %q, want empty", got)
 	}
 }

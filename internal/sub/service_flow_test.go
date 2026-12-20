@@ -117,11 +117,20 @@ func TestGenVlessLink_FlowTcpRealityStillWorks(t *testing.T) {
 	}
 }
 
-func decodedLinkQuery(t *testing.T, link string) url.Values {
+func decodedLinkQuery(t *testing.T, link, wantScheme string) url.Values {
 	t.Helper()
+	if strings.TrimSpace(link) == "" {
+		t.Fatalf("empty link, want a %s link", wantScheme)
+	}
 	u, err := url.Parse(link)
 	if err != nil {
 		t.Fatalf("parse link %q: %v", link, err)
+	}
+	if u.Scheme != wantScheme {
+		t.Fatalf("link scheme = %q, want %q (link %q)", u.Scheme, wantScheme, link)
+	}
+	if u.Hostname() == "" {
+		t.Fatalf("link %q has an empty hostname", link)
 	}
 	return u.Query()
 }
@@ -146,7 +155,7 @@ func TestGenVlessLink_RawVisionFlow(t *testing.T) {
 			ib := flowTestInbound(tc.stream, tc.encryption)
 			ib.DisableFlow = tc.disableFlow
 			link := (&SubService{}).genVlessLink(ib, "user")
-			if got := decodedLinkQuery(t, link).Get("flow"); got != tc.wantFlow {
+			if got := decodedLinkQuery(t, link, "vless").Get("flow"); got != tc.wantFlow {
 				t.Fatalf("flow = %q, want %q (link %q)", got, tc.wantFlow, link)
 			}
 		})
@@ -161,7 +170,7 @@ func TestGenTrojanLink_RawRealityDoesNotEmitUnsupportedFlow(t *testing.T) {
 		StreamSettings: stream,
 	}
 	link := (&SubService{}).genTrojanLink(inbound, "user")
-	if got := decodedLinkQuery(t, link).Get("flow"); got != "" {
+	if got := decodedLinkQuery(t, link, "trojan").Get("flow"); got != "" {
 		t.Fatalf("Trojan REALITY must not emit flow, got %q (link %q)", got, link)
 	}
 }
