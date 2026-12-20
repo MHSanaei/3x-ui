@@ -5,6 +5,10 @@
   margin: -8px 0 16px;
 }
 
+.inbound-form-modal .ant-form-item {
+  margin-bottom: 16px;
+}
+
 .vless-auth-state {
   display: block;
   margin-top: 6px;
@@ -58,6 +62,10 @@
 }
 
 @media (max-width: 768px) {
+  .inbound-form-modal .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: 16px;
+  }
+
   .advanced-panel {
     padding: 12px;
     border-radius: 10px;

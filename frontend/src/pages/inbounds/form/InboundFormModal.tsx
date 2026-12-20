@@ -1283,7 +1283,8 @@ export default function InboundFormModal({
         cancelText={t('close')}
         confirmLoading={saving}
         mask={{ closable: false }}
-        width={780}
+        className="inbound-form-modal"
+        width={700}
         onOk={submit}
         onCancel={onClose}
         destroyOnHidden
