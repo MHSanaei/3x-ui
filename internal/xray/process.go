@@ -142,8 +142,9 @@ type process struct {
 	processState *os.ProcessState
 	managed      bool
 
-	version string
-	apiPort int
+	version       string
+	buildIdentity string
+	apiPort       int
 
 	// onlineClients is the set of emails active on THIS panel's own xray
 	// within the online grace window. It is derived from local Xray and sidecar
@@ -438,6 +439,29 @@ func (p *process) GetXrayVersion() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.version
+}
+
+// BuildIdentity returns the source identity embedded in the exact launched child.
+func (p *Process) BuildIdentity() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.RLock()
+	cached, pid := p.buildIdentity, p.pid
+	p.mu.RUnlock()
+	if cached != "" || pid <= 0 || !p.IsRunning() {
+		return cached
+	}
+	identity := runningBuildIdentity(pid)
+	if identity == "" {
+		return ""
+	}
+	p.mu.Lock()
+	if p.pid == pid {
+		p.buildIdentity = identity
+	}
+	p.mu.Unlock()
+	return identity
 }
 
 // GetAPIPort returns the API port used by the Xray process.

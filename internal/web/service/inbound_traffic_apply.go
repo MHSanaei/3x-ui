@@ -28,10 +28,16 @@ type trafficLocalApplyPlan struct {
 	email   string
 }
 
+type trafficLocalApplyOutcome struct {
+	process           *xray.Process
+	removalsConfirmed bool
+}
+
 type trafficMutationBatch struct {
-	localPlans  []trafficLocalApplyPlan
-	remotePlans []trafficInboundUpdatePlan
-	nodeIDs     map[int]struct{}
+	localPlans   []trafficLocalApplyPlan
+	localOutcome trafficLocalApplyOutcome
+	remotePlans  []trafficInboundUpdatePlan
+	nodeIDs      map[int]struct{}
 	// renewedEmails get their MTProto sidecar quota zeroed once the tick commits.
 	renewedEmails []string
 }
@@ -129,7 +135,11 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 }
 
 func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool {
-	if b == nil || len(b.localPlans) == 0 {
+	if b == nil {
+		return false
+	}
+	b.localOutcome = trafficLocalApplyOutcome{}
+	if len(b.localPlans) == 0 {
 		return false
 	}
 	needRestart := false
@@ -138,10 +148,16 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 	if process != nil {
 		original = process.GetConfig()
 	}
+	processCapable := processSupportsTargetedCutoff(process)
+	removePlans := 0
+	removalsConfirmed := true
 	var removed map[string]map[string]struct{}
 	var resolvedSeeds map[int]resolvedTrafficTestseed
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
+		if plan.action == trafficDisableInbound {
+			removalsConfirmed = false
+		}
 		if plan.inbound.Protocol == model.MTProto {
 			s.applyLocalMtproto(plan.inbound.Id)
 			continue
@@ -175,11 +191,38 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 					err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 				}
 			case trafficRemoveUser:
-				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
+				eligible := removalLeavesXraySessions(&plan.inbound)
+				var proofRequested bool
+				if eligible {
+					removePlans++
+					proofRequested = processCapable &&
+						runningInboundSupportsTargetedCutoff(original, plan.inbound.Tag)
+					if !proofRequested {
+						removalsConfirmed = false
+					}
+				}
+				if proofRequested {
+					if localRt, ok := rt.(*runtime.Local); ok {
+						var rawConfirmed bool
+						rawConfirmed, err = localRt.RemoveUserWithCutoffEvidence(context.Background(), &plan.inbound, plan.email, process)
+						if !rawConfirmed {
+							removalsConfirmed = false
+						}
+					} else {
+						removalsConfirmed = false
+						err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
+					}
+				} else {
+					err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
+				}
+				rawErr := err
 				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {
 					err = nil
 				}
-				if err == nil && original != nil && removalLeavesXraySessions(&plan.inbound) {
+				if eligible && rawErr != nil {
+					removalsConfirmed = false
+				}
+				if err == nil && original != nil && eligible {
 					if removed == nil {
 						removed = make(map[string]map[string]struct{})
 					}
@@ -196,6 +239,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 			}
 		}
 		if err != nil {
+			removalsConfirmed = false
 			logger.Debug("traffic post-commit runtime apply failed:", err)
 			if plan.action == trafficRemoveUser || plan.action == trafficDisableInbound {
 				noteLocalXrayRevocation(&plan.inbound)
@@ -212,6 +256,9 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 			persistHotConfig(process)
 		}
 		lock.Unlock()
+	}
+	if removePlans > 0 && removalsConfirmed && !needRestart && processSupportsTargetedCutoff(process) {
+		b.localOutcome = trafficLocalApplyOutcome{process: process, removalsConfirmed: true}
 	}
 	return needRestart
 }
