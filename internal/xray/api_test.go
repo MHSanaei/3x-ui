@@ -2,6 +2,7 @@ package xray
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/common/buf"
+	xrayproxy "github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -352,6 +355,125 @@ func TestComputeHotDiffVLESSTestseedAndInheritance(t *testing.T) {
 	for _, email := range []string{"inherited@example.test", "short@example.test"} {
 		if got := gotByEmail[email].GetTestseed(); !slices.Equal(got, []uint32{800, 400, 800, 128}) {
 			t.Fatalf("%s got testseed=%v, want inherited [800 400 800 128]", email, got)
+		}
+	}
+}
+
+// XtlsPadding uses signed int32 math and unguarded Buffer.Extend, so positive
+// random bounds alone still allow negative padding or int32 wraparound.
+func TestVLESSTestseedPaddingArithmeticSafety(t *testing.T) {
+	invalid := []struct {
+		name string
+		raw  string
+		seed []uint32
+	}{
+		{"negative padding by 1", `[900,500,898,256]`, []uint32{900, 500, 898, 256}},
+		{"zero base with positive threshold", `[900,500,0,256]`, []uint32{900, 500, 0, 256}},
+		{"threshold 2 with zero base", `[2,500,0,256]`, []uint32{2, 500, 0, 256}},
+		{"below buffer ceiling minus 1", `[8172,500,8170,256]`, []uint32{8172, 500, 8170, 256}},
+		{"above buffer ceiling with low base", `[9000,500,8170,256]`, []uint32{9000, 500, 8170, 256}},
+		{"s1-1 + s2 overflows int32 at s1=MaxInt32+1", `[1,2147483648,1,256]`, []uint32{1, 2147483648, 1, 256}},
+		{"s1-1 + s2 overflows int32 at s2=MaxInt32", `[1,2,2147483647,256]`, []uint32{1, 2, 2147483647, 256}},
+		{"s1-1 + s2 overflows int32 default-like", `[900,2147483647,900,256]`, []uint32{900, 2147483647, 900, 256}},
+		{"s1 exceeds exclusive MaxInt32+1", `[0,2147483649,0,256]`, []uint32{0, 2147483649, 0, 256}},
+		{"s3 exceeds exclusive MaxInt32+1", `[0,500,0,2147483649]`, []uint32{0, 500, 0, 2147483649}},
+		{"s0 overflows signed int32", `[2147483648,500,8171,256]`, []uint32{2147483648, 500, 8171, 256}},
+		{"s2 overflows signed int32", `[900,500,2147483648,256]`, []uint32{900, 500, 2147483648, 256}},
+	}
+	for _, tc := range invalid {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if err := ValidateVLESSTestseedJSON(json.RawMessage(tc.raw)); err == nil {
+				t.Fatalf("ValidateVLESSTestseedJSON(%s) = nil, want error", tc.raw)
+			}
+			if got := parseVLESSTestseed(tc.seed); got != nil {
+				t.Fatalf("parseVLESSTestseed(%v) = %v, want nil", tc.seed, got)
+			}
+			ob := fmt.Sprintf(`{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":%s},"streamSettings":{"network":"tcp","security":"tls"}}`, tc.raw)
+			if err := ValidateOutboundConfig([]byte(ob)); err == nil {
+				t.Fatalf("ValidateOutboundConfig(%s) = nil, want error", tc.raw)
+			}
+		})
+	}
+
+	valid := []struct {
+		name string
+		raw  string
+		seed []uint32
+	}{
+		{"default", `[900,500,900,256]`, []uint32{900, 500, 900, 256}},
+		{"exact zero min padding", `[900,500,899,256]`, []uint32{900, 500, 899, 256}},
+		{"zero threshold unreachable long branch", `[0,500,0,256]`, []uint32{0, 500, 0, 256}},
+		{"minimal bounds zero threshold", `[0,1,0,1]`, []uint32{0, 1, 0, 1}},
+		{"threshold 1 zero base", `[1,500,0,256]`, []uint32{1, 500, 0, 256}},
+		{"exclusive MaxInt32+1 random bounds with zero threshold", `[0,2147483648,0,2147483648]`, []uint32{0, 2147483648, 0, 2147483648}},
+		{"max s1 with zero base at threshold 1", `[1,2147483648,0,256]`, []uint32{1, 2147483648, 0, 256}},
+		{"max s2 with s1=1 at threshold 1", `[1,1,2147483647,256]`, []uint32{1, 1, 2147483647, 256}},
+		{"exact buffer ceiling", `[8172,500,8171,256]`, []uint32{8172, 500, 8171, 256}},
+		{"threshold above buffer ceiling with safe base", `[9000,500,8171,256]`, []uint32{9000, 500, 8171, 256}},
+		{"five elements with max uint32 tail", `[100,50,99,30,4294967295]`, []uint32{100, 50, 99, 30, 4294967295}},
+	}
+	contentLens := []int32{0, 1, 899, buf.Size - 21}
+	for _, tc := range valid {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			if err := ValidateVLESSTestseedJSON(json.RawMessage(tc.raw)); err != nil {
+				t.Fatalf("ValidateVLESSTestseedJSON(%s) = %v, want nil", tc.raw, err)
+			}
+			if got := parseVLESSTestseed(tc.seed); !slices.Equal(got, tc.seed) {
+				t.Fatalf("parseVLESSTestseed(%v) = %v, want %v", tc.seed, got, tc.seed)
+			}
+			ob := fmt.Sprintf(`{"protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision","testseed":%s},"streamSettings":{"network":"tcp","security":"tls"}}`, tc.raw)
+			if err := ValidateOutboundConfig([]byte(ob)); err != nil {
+				t.Fatalf("ValidateOutboundConfig(%s) = %v, want nil", tc.raw, err)
+			}
+			// Verify the real pinned XtlsPadding handles boundary lengths without panicking.
+			for _, clen := range contentLens {
+				for _, longPad := range []bool{false, true} {
+					var b *buf.Buffer
+					if clen > 0 {
+						b = buf.New()
+						b.Extend(clen)
+					}
+					uuidBytes := make([]byte, 16)
+					out := xrayproxy.XtlsPadding(b, xrayproxy.CommandPaddingContinue, &uuidBytes, longPad, context.Background(), tc.seed)
+					out.Release()
+				}
+			}
+		})
+	}
+}
+
+func TestComputeHotDiffDropsUnsafeAndNullElementVLESSTestseed(t *testing.T) {
+	oldCfg := &Config{
+		InboundConfigs: []InboundConfig{{
+			Tag:      "vless-443",
+			Protocol: "vless",
+			Port:     443,
+			Settings: []byte(`{"decryption":"none","testseed":[0,500,null,256],"clients":[{"email":"a@test","id":"11111111-1111-1111-1111-111111111111","flow":"xtls-rprx-vision"}]}`),
+		}},
+	}
+	newCfg := &Config{
+		InboundConfigs: []InboundConfig{{
+			Tag:      "vless-443",
+			Protocol: "vless",
+			Port:     443,
+			Settings: []byte(`{"decryption":"none","testseed":[0,500,null,256],"clients":[{"email":"a@test","id":"11111111-1111-1111-1111-111111111111","flow":"xtls-rprx-vision"},{"email":"b@test","id":"22222222-2222-2222-2222-222222222222","flow":"xtls-rprx-vision"},{"email":"c@test","id":"33333333-3333-3333-3333-333333333333","flow":"xtls-rprx-vision","testseed":[900,500,0,256]}]}`),
+		}},
+	}
+	diff, ok := ComputeHotDiff(oldCfg, newCfg)
+	if !ok {
+		t.Fatal("expected hot diff to be API-applicable")
+	}
+	for _, op := range diff.AddedUsers {
+		tm, err := buildUserAccount(op.Protocol, op.User)
+		if err != nil {
+			t.Fatalf("buildUserAccount(%s): %v", op.Email, err)
+		}
+		account := new(vless.Account)
+		if err := proto.Unmarshal(tm.Value, account); err != nil {
+			t.Fatalf("unmarshal(%s): %v", op.Email, err)
+		}
+		if len(account.GetTestseed()) != 0 {
+			t.Fatalf("%s got unsafe/null-coerced testseed %v, want nil", op.Email, account.GetTestseed())
 		}
 	}
 }

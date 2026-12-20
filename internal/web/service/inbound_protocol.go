@@ -181,38 +181,12 @@ func streamSupportsFallbacks(streamSettings string) bool {
 }
 
 // validateVlessTestseed rejects invalid VLESS Vision testseed values at save
-// before they can reach Xray-core's XtlsPadding and panic crypto/rand.Int (#7693).
+// before they can reach Xray-core's XtlsPadding (#7693).
 func validateVlessTestseed(protocol, settings string) error {
-	if protocol != string(model.VLESS) || settings == "" || !strings.Contains(settings, `"testseed"`) {
+	if !strings.EqualFold(protocol, string(model.VLESS)) || settings == "" {
 		return nil
 	}
-	var top map[string]json.RawMessage
-	if json.Unmarshal([]byte(settings), &top) != nil {
-		return nil
-	}
-	if raw, has := top["testseed"]; has {
-		if err := xray.ValidateVLESSTestseedJSON(raw); err != nil {
-			return err
-		}
-	}
-	for _, key := range []string{"clients", "users"} {
-		rawList, has := top[key]
-		if !has {
-			continue
-		}
-		var entries []map[string]json.RawMessage
-		if json.Unmarshal(rawList, &entries) != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if raw, ok := entry["testseed"]; ok {
-				if err := xray.ValidateVLESSTestseedJSON(raw); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	return xray.ValidateVLESSInboundTestseed([]byte(settings))
 }
 
 // validateTunWfpBlockLeak refuses at save the autoSystemWfpBlockLeak values xray-core 26.10.31

@@ -574,3 +574,37 @@ func TestDecodeCappedValuesCountsValuesOnly(t *testing.T) {
 		t.Fatalf("six values under a cap of five: err = %v, want errRemoteListTooLong", err)
 	}
 }
+
+// Master pushing a legacy DB row with an invalid VLESS testseed must heal it on
+// both Form and Protobuf wire payloads so the remote node converges cleanly.
+func TestWireInboundSanitizesLegacyInvalidVlessTestseed(t *testing.T) {
+	legacy := &model.Inbound{
+		Tag:      "n2-in-443-vless",
+		Port:     443,
+		Protocol: model.VLESS,
+		Settings: `{"decryption":"none","Testseed":[900,500,0,256],"clients":[{"id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333","email":"a@test","flow":"xtls-rprx-vision"}]}`,
+	}
+	formSettings := wireInbound(legacy, 2).Get("settings")
+	pbSettings := InboundConfigPushToProto(legacy, 2).GetSettings()
+	if formSettings != pbSettings {
+		t.Fatalf("form vs proto wire settings mismatch:\nform:  %s\nproto: %s", formSettings, pbSettings)
+	}
+	if strings.Contains(strings.ToLower(formSettings), "testseed") {
+		t.Fatalf("wire settings still carries invalid legacy testseed: %s", formSettings)
+	}
+
+	valid := &model.Inbound{
+		Tag:      "n2-in-444-vless",
+		Port:     444,
+		Protocol: model.VLESS,
+		Settings: `{"decryption":"none","testseed":[900,500,899,256],"clients":[]}`,
+	}
+	if got := wireInbound(valid, 2).Get("settings"); got != valid.Settings {
+		t.Fatalf("valid VLESS testseed altered on wire: got %s want %s", got, valid.Settings)
+	}
+
+	// Local runtime PrepareAddInbound must also build a valid Xray inbound for a legacy row.
+	if _, err := (&Local{}).PrepareAddInbound(legacy); err != nil {
+		t.Fatalf("Local.PrepareAddInbound(legacy) = %v, want nil", err)
+	}
+}

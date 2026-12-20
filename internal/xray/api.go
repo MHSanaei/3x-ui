@@ -4,7 +4,6 @@
 package xray
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -497,6 +496,11 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 	if err := checkUntrustedBuildInput(detour.StreamSetting, outbound); err != nil {
 		return err
 	}
+	if strings.EqualFold(detour.Protocol, "vless") && detour.Settings != nil {
+		if err := ValidateVLESSOutboundTestseed(*detour.Settings); err != nil {
+			return err
+		}
+	}
 	localizeNoiseScripts(detour.StreamSetting)
 	built, err := detour.Build()
 	if err != nil {
@@ -626,8 +630,8 @@ func validateVlessOutbound(config *vlessOutbound.Config) error {
 	if !ok {
 		return nil
 	}
-	if len(account.Testseed) >= 4 && (account.Testseed[1] == 0 || account.Testseed[3] == 0) {
-		return common.NewError("VLESS testseed[1] and testseed[3] must be positive integers (0 panics Xray-core XtlsPadding)")
+	if err := validateVLESSTestseedValues(account.Testseed); err != nil {
+		return err
 	}
 	if account.Encryption == "" || account.Encryption == "none" {
 		return nil
@@ -1183,7 +1187,7 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 		if tag := reverseTag(user["reverse"]); tag != "" {
 			vlessAccount.Reverse = &vless.Reverse{Tag: tag}
 		}
-		if testseed := parseVLESSTestseed(user["testseed"]); testseed != nil {
+		if testseed := parseVLESSTestseed(lookupVLESSTestseedValue(user)); testseed != nil {
 			vlessAccount.Testseed = testseed
 		}
 		if testpreVal, ok := user["testpre"]; ok {
@@ -1293,41 +1297,8 @@ func masqueUserPassword(user map[string]any) (string, error) {
 	return getRequiredUserString(user, "password")
 }
 
-// ValidateVLESSTestseedJSON rejects non-uint32 values, short arrays (< 4), and
-// zero random bounds at indices 1 or 3 that panic Xray-core's XtlsPadding (#7693).
-func ValidateVLESSTestseedJSON(raw json.RawMessage) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	var elems []json.RawMessage
-	if err := json.Unmarshal(trimmed, &elems); err != nil {
-		return common.NewError("VLESS testseed must be an array of at least 4 non-negative 32-bit integers")
-	}
-	if len(elems) == 0 {
-		return nil
-	}
-	if len(elems) < 4 {
-		return common.NewErrorf("VLESS testseed must have at least 4 elements, got %d", len(elems))
-	}
-	var seed [4]uint32
-	for i, elem := range elems {
-		u, err := strconv.ParseUint(string(bytes.TrimSpace(elem)), 10, 32)
-		if err != nil {
-			return common.NewErrorf("VLESS testseed[%d] must be a non-negative 32-bit integer", i)
-		}
-		if i < len(seed) {
-			seed[i] = uint32(u)
-		}
-	}
-	if seed[1] == 0 || seed[3] == 0 {
-		return common.NewError("VLESS testseed[1] and testseed[3] must be positive integers (0 panics Xray-core XtlsPadding)")
-	}
-	return nil
-}
-
-// parseVLESSTestseed validates a VLESS testseed and rejects zero random bounds
-// at indices 1 or 3, which panic Xray-core's XtlsPadding via crypto/rand.Int.
+// parseVLESSTestseed validates a VLESS testseed for live/hot-diff updates,
+// returning nil when malformed or unsafe for Xray-core's XtlsPadding.
 func parseVLESSTestseed(v any) []uint32 {
 	var seed []uint32
 	switch arr := v.(type) {
@@ -1351,7 +1322,7 @@ func parseVLESSTestseed(v any) []uint32 {
 	default:
 		return nil
 	}
-	if seed[1] == 0 || seed[3] == 0 {
+	if validateVLESSTestseedValues(seed) != nil {
 		return nil
 	}
 	return seed

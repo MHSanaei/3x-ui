@@ -1839,7 +1839,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("listen", ib.Listen)
 	v.Set("port", strconv.Itoa(ib.Port))
 	v.Set("protocol", string(ib.Protocol))
-	v.Set("settings", compactConfigJSON(ib.Settings))
+	v.Set("settings", compactConfigJSON(sanitizeSettingsForRemote(ib.Protocol, ib.Settings)))
 	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
@@ -1864,6 +1864,17 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	}
 	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
 	return v
+}
+
+// sanitizeSettingsForRemote strips legacy invalid VLESS testseed entries on the
+// wire so pre-upgrade Master rows reconcile cleanly instead of stalling nodes.
+func sanitizeSettingsForRemote(protocol model.Protocol, settings string) string {
+	if protocol == model.VLESS {
+		if sanitized, ok := model.SanitizeVlessInboundTestseed(settings); ok {
+			return sanitized
+		}
+	}
+	return settings
 }
 
 // compactConfigJSON removes wire-only whitespace while retaining the original tokens.
