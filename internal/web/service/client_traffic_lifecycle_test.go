@@ -45,6 +45,7 @@ func TestClientTrafficLifecyclePostgres(t *testing.T) {
 		{"single delete keepTraffic", TestClientDelete_KeepTrafficPreservesNodeBaselines},
 		{"legacy delete five tables", TestDeleteByEmail_FallbackCleansNodeBaselines},
 		{"delete fences and rollback", TestClientDelete_LifecycleFencesAndFinalTxRollback},
+		{"snapshot part revision consistency", TestNodeSnapshotPartRevisionConsistencyAndFailClosed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("client_traffic_lifecycle")

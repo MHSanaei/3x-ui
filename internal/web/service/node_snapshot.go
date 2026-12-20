@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +21,15 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-var nodeSnapshotBootID = uuid.NewString()
+var (
+	nodeSnapshotBootID = uuid.NewString()
+	// ErrSnapshotPartStale reports that a requested structure part no longer matches its manifest.
+	ErrSnapshotPartStale = errors.New("snapshot structure part is stale")
+	// ErrSnapshotRevisionInvalid reports a missing or malformed inbound snapshot_revision column.
+	ErrSnapshotRevisionInvalid = errors.New("inbound snapshot revision is missing or invalid")
+	// ErrSnapshotInvalidRequest reports malformed trafficSnapshot query parameters.
+	ErrSnapshotInvalidRequest = errors.New("invalid snapshot request parameters")
+)
 
 type snapshotInboundVersion struct {
 	ID               int
@@ -37,13 +47,149 @@ type nodeSnapshotOptions struct {
 	// A nonempty value opts in; "0" requests the token with no cached base.
 	knownStructureRevision string
 	omitLastOnline         bool
+	structureMode          string
 }
 
 func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool) (*runtime.NodeTrafficSnapshotV1, error) {
-	return nodeTrafficSnapshot(database.GetDB().WithContext(ctx), userID, knownRevision, s.panelGuid(), nodeSnapshotOptions{knownStructureRevision: knownStructureRevision, omitLastOnline: omitLastOnline})
+	return s.GetNodeTrafficSnapshotWithMode(ctx, userID, knownRevision, knownStructureRevision, omitLastOnline, "")
+}
+
+func (s *InboundService) GetNodeTrafficSnapshotWithMode(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool, structureMode string) (*runtime.NodeTrafficSnapshotV1, error) {
+	if structureMode != "" && structureMode != runtime.SnapshotStructureModePartsV1 {
+		return nil, ErrSnapshotInvalidRequest
+	}
+	dbGen := database.ConnectionGeneration()
+	guid := s.panelGuid()
+	snap, err := nodeTrafficSnapshotWithGen(database.GetDB().WithContext(ctx), dbGen, userID, knownRevision, guid, nodeSnapshotOptions{
+		knownStructureRevision: knownStructureRevision,
+		omitLastOnline:         omitLastOnline,
+		structureMode:          structureMode,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if database.ConnectionGeneration() != dbGen || s.panelGuid() != guid {
+		return nil, ErrSnapshotPartStale
+	}
+	return snap, nil
+}
+
+// GetNodeTrafficSnapshotPart serves one full stored inbound matching a manifest part token.
+func (s *InboundService) GetNodeTrafficSnapshotPart(ctx context.Context, userID, inboundID int, partToken string) (*model.Inbound, error) {
+	if inboundID <= 0 || !IsValidSnapshotPartToken(partToken) {
+		return nil, ErrSnapshotInvalidRequest
+	}
+	dbGen := database.ConnectionGeneration()
+	guid := s.panelGuid()
+	ib, err := nodeTrafficSnapshotPart(database.GetDB().WithContext(ctx), dbGen, guid, userID, inboundID, partToken)
+	if err != nil {
+		return nil, err
+	}
+	if database.ConnectionGeneration() != dbGen || s.panelGuid() != guid {
+		return nil, ErrSnapshotPartStale
+	}
+	return ib, nil
+}
+
+func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inboundID int, partToken string) (*model.Inbound, error) {
+	if inboundID <= 0 || !IsValidSnapshotPartToken(partToken) {
+		return nil, ErrSnapshotInvalidRequest
+	}
+	var ib model.Inbound
+	diagnostic := snapshotdiag.ServerFrom(db.Statement.Context)
+	var started, entered, left time.Time
+	if diagnostic != nil {
+		started = time.Now()
+	}
+	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+		if diagnostic != nil {
+			entered = time.Now()
+			diagnostic.Acquire = snapshotdiag.Measure(entered.Sub(started))
+			defer func() {
+				left = time.Now()
+				diagnostic.Query = snapshotdiag.Measure(left.Sub(entered))
+			}()
+		}
+		if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ?", userID, inboundID).Take(&ib).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSnapshotPartStale
+			}
+			return err
+		}
+		expected, tokErr := snapshotInboundPartToken(dbGen, guid, userID, ib.Id, ib.SnapshotRevision)
+		if tokErr != nil {
+			return tokErr
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(partToken)) != 1 {
+			return ErrSnapshotPartStale
+		}
+		normalizeSnapshotInbound(&ib, guid)
+		return nil
+	})
+	if diagnostic != nil {
+		if entered.IsZero() {
+			diagnostic.Acquire = snapshotdiag.Measure(time.Since(started))
+		} else {
+			diagnostic.Finish = snapshotdiag.Measure(time.Since(left))
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ib, nil
+}
+
+func validInboundSnapshotRevision(rev string) bool {
+	if len(rev) != 32 {
+		return false
+	}
+	var buf [16]byte
+	_, err := hex.Decode(buf[:], []byte(rev))
+	return err == nil
+}
+
+// IsValidSnapshotPartToken checks that token is a 64-char lowercase hex SHA-256 digest.
+func IsValidSnapshotPartToken(token string) bool {
+	if len(token) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func snapshotInboundPartToken(dbGen uint64, guid string, userID, inboundID int, rev string) (string, error) {
+	if !validInboundSnapshotRevision(rev) {
+		return "", ErrSnapshotRevisionInvalid
+	}
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, value := range []any{"snapshot-inbound-part-v1", nodeSnapshotBootID, dbGen, guid, userID, inboundID, rev} {
+		if err := enc.Encode(value); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func normalizeSnapshotInbound(ib *model.Inbound, guid string) {
+	ib.Up = 0
+	ib.Down = 0
+	ib.ClientStats = nil
+	if ib.OriginNodeGuid == "" && ib.NodeID == nil {
+		ib.OriginNodeGuid = guid
+	}
 }
 
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, options ...nodeSnapshotOptions) (*runtime.NodeTrafficSnapshotV1, error) {
+	return nodeTrafficSnapshotWithGen(db, database.ConnectionGeneration(), userID, knownRevision, guid, options...)
+}
+
+func nodeTrafficSnapshotWithGen(db *gorm.DB, dbGen uint64, userID int, knownRevision, guid string, options ...nodeSnapshotOptions) (*runtime.NodeTrafficSnapshotV1, error) {
 	var opts nodeSnapshotOptions
 	if len(options) != 0 {
 		opts = options[0]
@@ -98,7 +244,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, op
 		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
-		for _, value := range []any{"serving-lifecycle-v2", nodeSnapshotBootID, database.ConnectionGeneration(), guid, userID, mode, memberships, len(inboundRows), len(result.Clients)} {
+		for _, value := range []any{"serving-lifecycle-v2", nodeSnapshotBootID, dbGen, guid, userID, mode, memberships, len(inboundRows), len(result.Clients)} {
 			if err := encoder.Encode(value); err != nil {
 				return err
 			}
@@ -152,19 +298,28 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, op
 			diagnostic.Hash = snapshotdiag.Measure(time.Since(hashStarted))
 		}
 		if sendStructure {
-			structure := &runtime.NodeSnapshotStructure{Inbounds: make([]*model.Inbound, 0), Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
-			if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
-				return err
+			structure := &runtime.NodeSnapshotStructure{Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
+			if opts.structureMode == runtime.SnapshotStructureModePartsV1 && len(inboundRows) > 0 {
+				refs := make([]runtime.NodeSnapshotInboundRef, 0, len(inboundRows))
+				for _, row := range inboundRows {
+					token, tokErr := snapshotInboundPartToken(dbGen, guid, userID, row.ID, row.SnapshotRevision)
+					if tokErr != nil {
+						return tokErr
+					}
+					refs = append(refs, runtime.NodeSnapshotInboundRef{ID: row.ID, Token: token})
+				}
+				structure.InboundRefs = refs
+			} else {
+				structure.Inbounds = make([]*model.Inbound, 0)
+				if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
+					return err
+				}
+				for _, ib := range structure.Inbounds {
+					normalizeSnapshotInbound(ib, guid)
+				}
 			}
 			if err := tx.Table("client_inbounds ci").Select("ci.inbound_id, c.email").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&structure.Attachments).Error; err != nil {
 				return err
-			}
-			for _, ib := range structure.Inbounds {
-				ib.Up = 0
-				ib.Down = 0
-				if ib.OriginNodeGuid == "" && ib.NodeID == nil {
-					ib.OriginNodeGuid = guid
-				}
 			}
 			result.Structure = structure
 		}
