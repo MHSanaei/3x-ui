@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -606,5 +608,104 @@ func TestWireInboundSanitizesLegacyInvalidVlessTestseed(t *testing.T) {
 	// Local runtime PrepareAddInbound must also build a valid Xray inbound for a legacy row.
 	if _, err := (&Local{}).PrepareAddInbound(legacy); err != nil {
 		t.Fatalf("Local.PrepareAddInbound(legacy) = %v, want nil", err)
+	}
+}
+
+type roundTripDeadlineRecorder struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	seen map[string]time.Duration
+}
+
+func (r *roundTripDeadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if deadline, ok := req.Context().Deadline(); ok {
+		r.mu.Lock()
+		if r.seen == nil {
+			r.seen = make(map[string]time.Duration)
+		}
+		r.seen[req.URL.Path] = time.Until(deadline)
+		r.mu.Unlock()
+	}
+	return r.base.RoundTrip(req)
+}
+
+func (r *roundTripDeadlineRecorder) recorded(path string) (time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.seen[path]
+	return d, ok
+}
+
+// Reconcile inbound pushes use up to 25s (bounded by caller pushCtx), while direct
+// interactive pushes keep the 10s remoteHTTPTimeout (#7648).
+func TestInboundReconcilePushUsesExtendedTimeoutBoundedByContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/panel/api/inbounds/list":
+			_, _ = w.Write([]byte(`{"success":true,"obj":[{"id":42,"tag":"t-update"}]}`))
+		case "/panel/api/inbounds/add":
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"id":41,"tag":"t-add"}}`))
+		case "/panel/api/inbounds/update/42":
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"id":42,"tag":"t-update"}}`))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+
+	newRecordedRemote := func() (*Remote, *roundTripDeadlineRecorder) {
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		client, err := r.httpClient()
+		if err != nil {
+			t.Fatalf("httpClient: %v", err)
+		}
+		rec := &roundTripDeadlineRecorder{base: client.Transport}
+		client.Transport = rec
+		return r, rec
+	}
+
+	ibAdd := &model.Inbound{Id: 1, Tag: "t-add", Port: 40001, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	ibUpd := &model.Inbound{Id: 2, Tag: "t-update", Port: 40002, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+
+	// Direct interactive Add/Update keep remoteHTTPTimeout (10s).
+	rDirect, recDirect := newRecordedRemote()
+	if err := rDirect.AddInbound(context.Background(), ibAdd); err != nil {
+		t.Fatalf("direct AddInbound: %v", err)
+	}
+	if err := rDirect.UpdateInbound(context.Background(), ibUpd, ibUpd); err != nil {
+		t.Fatalf("direct UpdateInbound: %v", err)
+	}
+	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
+		d, ok := recDirect.recorded(path)
+		if !ok || d > remoteHTTPTimeout+500*time.Millisecond || d < remoteHTTPTimeout-2*time.Second {
+			t.Fatalf("direct %s deadline = %v (ok=%t), want ~%v", path, d, ok, remoteHTTPTimeout)
+		}
+	}
+
+	// Reconcile Add/Update get up to inboundReconcileHTTPTimeout (25s).
+	rRec, recRec := newRecordedRemote()
+	if _, err := rRec.ReconcileInbound(context.Background(), ibAdd, false); err != nil {
+		t.Fatalf("ReconcileInbound add: %v", err)
+	}
+	if _, err := rRec.ReconcileInbound(context.Background(), ibUpd, true); err != nil {
+		t.Fatalf("ReconcileInbound update: %v", err)
+	}
+	for _, path := range []string{"/panel/api/inbounds/add", "/panel/api/inbounds/update/42"} {
+		d, ok := recRec.recorded(path)
+		if !ok || d <= remoteHTTPTimeout+5*time.Second || d > inboundReconcileHTTPTimeout+500*time.Millisecond {
+			t.Fatalf("reconcile %s deadline = %v (ok=%t), want ~%v", path, d, ok, inboundReconcileHTTPTimeout)
+		}
+	}
+
+	// A tighter caller pushCtx deadline must still bound the reconcile push.
+	rBound, recBound := newRecordedRemote()
+	shortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := rBound.ReconcileInbound(shortCtx, ibUpd, true); err != nil {
+		t.Fatalf("bounded ReconcileInbound: %v", err)
+	}
+	if d, ok := recBound.recorded("/panel/api/inbounds/update/42"); !ok || d > 3*time.Second+500*time.Millisecond {
+		t.Fatalf("bounded reconcile deadline = %v (ok=%t), want <= 3s", d, ok)
 	}
 }
