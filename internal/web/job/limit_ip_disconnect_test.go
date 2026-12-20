@@ -282,44 +282,55 @@ func TestDisconnectClientTemporarilyKeepsInboundTestseed(t *testing.T) {
 // with populated Settings clients and verifies cached seeds, reverse skip, and stale guard.
 func TestProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
 	setupIntegrationDB(t)
-	db := database.GetDB()
+	checkProcessObservedDisconnectsCarryCachedInboundTestseed(t)
+}
 
-	const uid = "11111111-1111-4111-8111-111111111111"
+func checkProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
+	db := database.GetDB()
+	type clientFixture struct {
+		email string
+		id    string
+	}
 	type seedSpec struct {
 		tag      string
 		port     int
 		settings string
-		emails   []string
+		clients  []clientFixture
 	}
 	specs := []seedSpec{
 		{
 			tag:  "scan-seed-a",
 			port: 47101,
 			settings: `{"decryption":"none","testseed":[800,400,800,128],"clients":[` +
-				`{"id":"` + uid + `","email":"a1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
-				`{"id":"` + uid + `","email":"a2@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
-				`{"id":"` + uid + `","email":"arev@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true,"reverse":{"tag":"rev-out"}},` +
-				`{"id":"` + uid + `","email":"astale@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}` +
+				`{"id":"11111111-1111-4111-8111-111111110001","email":"a1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
+				`{"id":"11111111-1111-4111-8111-111111110002","email":"a2@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true},` +
+				`{"id":"11111111-1111-4111-8111-111111110003","email":"arev@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true,"reverse":{"tag":"rev-out"}},` +
+				`{"id":"11111111-1111-4111-8111-111111110004","email":"astale@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}` +
 				`]}`,
-			emails: []string{"a1@scan", "a2@scan", "arev@scan", "astale@scan"},
+			clients: []clientFixture{
+				{"a1@scan", "11111111-1111-4111-8111-111111110001"},
+				{"a2@scan", "11111111-1111-4111-8111-111111110002"},
+				{"arev@scan", "11111111-1111-4111-8111-111111110003"},
+				{"astale@scan", "11111111-1111-4111-8111-111111110004"},
+			},
 		},
 		{
 			tag:      "scan-seed-b",
 			port:     47102,
-			settings: `{"decryption":"none","TestSeed":[900,500,900,256],"clients":[{"id":"` + uid + `","email":"b1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
-			emails:   []string{"b1@scan"},
+			settings: `{"decryption":"none","TestSeed":[900,500,900,256],"clients":[{"id":"11111111-1111-4111-8111-111111110005","email":"b1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			clients:  []clientFixture{{"b1@scan", "11111111-1111-4111-8111-111111110005"}},
 		},
 		{
 			tag:      "scan-no-seed",
 			port:     47103,
-			settings: `{"decryption":"none","clients":[{"id":"` + uid + `","email":"n1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
-			emails:   []string{"n1@scan"},
+			settings: `{"decryption":"none","clients":[{"id":"11111111-1111-4111-8111-111111110006","email":"n1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			clients:  []clientFixture{{"n1@scan", "11111111-1111-4111-8111-111111110006"}},
 		},
 		{
 			tag:      "scan-bad-seed",
 			port:     47104,
-			settings: `{"decryption":"none","testseed":[900,500,0,256],"clients":[{"id":"` + uid + `","email":"bad1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
-			emails:   []string{"bad1@scan"},
+			settings: `{"decryption":"none","testseed":[900,500,0,256],"clients":[{"id":"11111111-1111-4111-8111-111111110007","email":"bad1@scan","flow":"xtls-rprx-vision","limitIp":1,"enable":true}]}`,
+			clients:  []clientFixture{{"bad1@scan", "11111111-1111-4111-8111-111111110007"}},
 		},
 	}
 
@@ -339,31 +350,32 @@ func TestProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
 		if err := db.Create(ib).Error; err != nil {
 			t.Fatal(err)
 		}
-		for i, email := range sp.emails {
-			tagByEmail[email] = sp.tag
-			cl := &model.ClientRecord{Email: email, UUID: uid, Flow: "xtls-rprx-vision", LimitIP: 1, Enable: true}
+		for i, cf := range sp.clients {
+			tagByEmail[cf.email] = sp.tag
+			cl := &model.ClientRecord{Email: cf.email, UUID: cf.id, Flow: "xtls-rprx-vision", LimitIP: 1, Enable: true}
 			if err := db.Create(cl).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Create(&model.ClientInbound{ClientId: cl.Id, InboundId: ib.Id}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: email, Enable: true}).Error; err != nil {
+			if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: cf.email, Enable: true}).Error; err != nil {
 				t.Fatal(err)
 			}
-			// Seed one prior IP and observe a second IP so LimitIP=1 publishes a ban.
 			ip1 := fmt.Sprintf("198.51.100.%d", sp.port%100*10+i*2+1)
 			ip2 := fmt.Sprintf("198.51.100.%d", sp.port%100*10+i*2+2)
-			seedClientIps(t, email, []model.ClientIpEntry{{IP: ip1, Timestamp: now - 2}})
-			observed[email] = map[string]int64{ip1: now - 1, ip2: now}
+			seedClientIps(t, cf.email, []model.ClientIpEntry{{IP: ip1, Timestamp: now - 2}})
+			observed[cf.email] = map[string]int64{ip1: now - 1, ip2: now}
 		}
 	}
 
+	var disableErr error
+	var disableRows int64
 	core := &fakeCoreAPI{}
 	core.onOpEmail = func(op, email string) {
 		if op == "remove" && email == "astale@scan" {
-			// Simulate concurrent disable while removed so still-served check blocks re-add.
-			_ = db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Update("enable", false).Error
+			res := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Update("enable", false)
+			disableErr, disableRows = res.Error, res.RowsAffected
 		}
 	}
 	startFakeCoreAPI(t, core)
@@ -371,6 +383,9 @@ func TestProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
 	j := NewCheckClientIpJob()
 	if !j.processObserved(observed, true, true) {
 		t.Fatal("expected processObserved to publish bans")
+	}
+	if disableErr != nil || disableRows != 1 {
+		t.Fatalf("injected disable UPDATE = (rows=%d, err=%v), want (1, nil)", disableRows, disableErr)
 	}
 
 	core.mu.Lock()
@@ -383,11 +398,10 @@ func TestProcessObservedDisconnectsCarryCachedInboundTestseed(t *testing.T) {
 		"bad1@scan": nil,
 	}
 	for email, want := range wantSeeds {
-		if !slices.Contains(core.opEmails, "remove:"+tagByEmail[email]+":"+email) {
-			t.Errorf("missing remove for %s in %v", email, core.opEmails)
-		}
-		if !slices.Contains(core.opEmails, "add:"+tagByEmail[email]+":"+email) {
-			t.Errorf("missing add for %s in %v", email, core.opEmails)
+		remIdx := slices.Index(core.opEmails, "remove:"+tagByEmail[email]+":"+email)
+		addIdx := slices.Index(core.opEmails, "add:"+tagByEmail[email]+":"+email)
+		if remIdx < 0 || addIdx < 0 || remIdx >= addIdx {
+			t.Errorf("%s expected remove before add in %v (rem=%d add=%d)", email, core.opEmails, remIdx, addIdx)
 		}
 		if got := core.testseed[email]; !slices.Equal(got, want) {
 			t.Errorf("%s re-added with testseed %v, want %v", email, got, want)

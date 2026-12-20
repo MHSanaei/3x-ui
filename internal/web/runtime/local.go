@@ -536,7 +536,23 @@ func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI, target userMu
 	return errs
 }
 
-func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
+func (l *Local) AddUser(ctx context.Context, ib *model.Inbound, userMap map[string]any) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithInboundTestseed(string(ib.Protocol), ib.Settings, userMap)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+// AddUserWithResolvedTestseed adds a user using a caller-resolved VLESS testseed;
+// a nil seed is authoritative and does not re-parse ib.Settings.
+func (l *Local) AddUserWithResolvedTestseed(ctx context.Context, ib *model.Inbound, userMap map[string]any, testseed []uint32) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithTestseed(userMap, testseed)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+func (l *Local) addPreparedUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
 			l.deps.RequestReconcile()
@@ -546,7 +562,6 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	userMap = xray.WithInboundTestseed(string(ib.Protocol), ib.Settings, userMap)
 	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {

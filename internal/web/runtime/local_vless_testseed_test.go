@@ -119,6 +119,22 @@ func TestLocalAddsVLESSUsersWithInboundTestseed(t *testing.T) {
 		t.Fatal("ambiguous caller map was mutated")
 	}
 
+	// AddUserWithResolvedTestseed treats nil as authoritative (never re-parses ib.Settings).
+	resolvedNil := user("resolved-nil@test")
+	if err := local.AddUserWithResolvedTestseed(t.Context(), ib, resolvedNil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.seeds["resolved-nil@test"]; len(got) != 0 {
+		t.Errorf("resolved-nil@test testseed = %v, want empty (nil must not re-parse settings)", got)
+	}
+	resolvedExplicit := user("resolved-explicit@test")
+	if err := local.AddUserWithResolvedTestseed(t.Context(), ib, resolvedExplicit, []uint32{700, 300, 700, 128}); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.seeds["resolved-explicit@test"]; !slices.Equal(got, []uint32{700, 300, 700, 128}) {
+		t.Errorf("resolved-explicit@test testseed = %v, want [700 300 700 128]", got)
+	}
+
 	// Live AddUser/AddUsers must match pinned Xray-core GenXrayInboundConfig decoding
 	// across unsafe arithmetic, short/null, escaped, and raw duplicate inbound seeds.
 	const uid = "33333333-3333-4333-8333-333333333333"

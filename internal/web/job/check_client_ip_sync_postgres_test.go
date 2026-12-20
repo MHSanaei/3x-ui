@@ -178,6 +178,7 @@ func TestClientIpSyncPostgresScanner(t *testing.T) {
 		{"LiteralSettingsProbe", checkSettingsFallbackPattern},
 		{"LeadingQuoteLegacyEmail", checkLegacyEmailStartingWithQuote},
 		{"LongUTF8SettingsProbe", checkLongUTF8Fallback},
+		{"DisconnectCachedTestseed", checkProcessObservedDisconnectsCarryCachedInboundTestseed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("job_ip_sync")

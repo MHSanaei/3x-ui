@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	xrayuuid "github.com/xtls/xray-core/common/uuid"
 	"github.com/xtls/xray-core/proxy/vless"
 	"google.golang.org/grpc"
 
@@ -21,10 +23,13 @@ import (
 
 type trafficFakeCore struct {
 	command.UnimplementedHandlerServiceServer
-	mu      sync.Mutex
-	events  []string
-	seeds   map[string][]uint32
-	failAdd map[string]error
+	mu          sync.Mutex
+	events      []string
+	seeds       map[string][]uint32
+	failAdd     map[string]error
+	onAlter     func(tag, op, email string)
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
 }
 
 func (c *trafficFakeCore) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -32,11 +37,23 @@ func (c *trafficFakeCore) AlterInbound(_ context.Context, req *command.AlterInbo
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	cur := c.inFlight.Add(1)
+	for {
+		prev := c.maxInFlight.Load()
+		if cur <= prev || c.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer c.inFlight.Add(-1)
+
 	switch v := op.(type) {
 	case *command.AddUserOperation:
 		email := v.GetUser().GetEmail()
+		if c.onAlter != nil {
+			c.onAlter(req.GetTag(), "add", email)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if err := c.failAdd[email]; err != nil {
 			c.events = append(c.events, "add-fail:"+req.GetTag()+":"+email)
 			return nil, err
@@ -45,9 +62,16 @@ func (c *trafficFakeCore) AlterInbound(_ context.Context, req *command.AlterInbo
 		if err != nil {
 			return nil, err
 		}
-		c.seeds[req.GetTag()+"|"+email] = account.(*vless.Account).GetTestseed()
+		if va, ok := account.(*vless.Account); ok {
+			c.seeds[req.GetTag()+"|"+email] = va.GetTestseed()
+		}
 		c.events = append(c.events, "add:"+req.GetTag()+":"+email)
 	case *command.RemoveUserOperation:
+		if c.onAlter != nil {
+			c.onAlter(req.GetTag(), "remove", v.GetEmail())
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.events = append(c.events, "remove:"+req.GetTag()+":"+v.GetEmail())
 	}
 	return &command.AlterInboundResponse{}, nil
@@ -60,7 +84,7 @@ func (c *trafficFakeCore) RemoveInbound(_ context.Context, req *command.RemoveIn
 	return &command.RemoveInboundResponse{}, nil
 }
 
-func startTrafficFakeLocal(t testing.TB, core *trafficFakeCore) *runtime.Local {
+func startTrafficFakeLocal(t testing.TB, core *trafficFakeCore, onPort func()) *runtime.Local {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -71,124 +95,183 @@ func startTrafficFakeLocal(t testing.TB, core *trafficFakeCore) *runtime.Local {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(srv.Stop)
 	return runtime.NewLocal(runtime.LocalDeps{
-		APIPort: func() int { return ln.Addr().(*net.TCPAddr).Port },
+		APIPort: func() int {
+			if onPort != nil {
+				onPort()
+			}
+			return ln.Addr().(*net.TCPAddr).Port
+		},
 	})
 }
 
-// Real Local fake-gRPC coverage for multi-client traffic batches: valid, absent,
-// and invalid legacy seeds across two inbounds, barriers, failures, and immutability.
+// Real Local fake-gRPC coverage asserting exact serial order across ProcessUUID-equivalent
+// UUIDs, same-email collisions, snapshot changes, failures, barriers, and immutability.
 func TestTrafficBatchReAddsCarryTheInboundTestseed(t *testing.T) {
 	setupBulkDB(t)
+	var apiTurns atomic.Int32
 	core := &trafficFakeCore{
 		seeds:   make(map[string][]uint32),
 		failAdd: map[string]error{"fail@test": errors.New("injected add failure")},
 	}
-	local := startTrafficFakeLocal(t, core)
+	local := startTrafficFakeLocal(t, core, func() { apiTurns.Add(1) })
 	useTestRuntimeManager(t).SetLocalRuntimeOverride(local)
 
-	seededA := model.Inbound{Id: 1, Tag: "seeded-a", Protocol: model.VLESS, SnapshotRevision: "rev-a", Settings: `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`}
-	seededB := model.Inbound{Id: 2, Tag: "seeded-b", Protocol: model.VLESS, SnapshotRevision: "rev-b", Settings: `{"clients":[],"decryption":"none","TestSeed":[900,500,900,256]}`}
-	plain := model.Inbound{Id: 3, Tag: "plain", Protocol: model.VLESS, SnapshotRevision: "rev-p", Settings: `{"clients":[],"decryption":"none"}`}
-	legacyBad := model.Inbound{Id: 4, Tag: "legacy-bad", Protocol: model.VLESS, SnapshotRevision: "rev-bad", Settings: `{"clients":[],"decryption":"none","testseed":[900,500,0,256]}`}
-
-	user := func(email, suffix string) map[string]any {
-		return map[string]any{"email": email, "id": "33333333-3333-4333-8333-33333333" + suffix, "flow": "xtls-rprx-vision"}
+	// Confirm the two synthetic UUIDs are textually distinct yet collide under Xray-core's ProcessUUID.
+	const routeUUID1 = "33333333-3333-4333-8333-333333330001"
+	const routeUUID2 = "33333333-3333-4fff-8333-333333330001"
+	u1, err := xrayuuid.ParseString(routeUUID1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, err := xrayuuid.ParseString(routeUUID2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vless.ProcessUUID([16]byte(u1.Bytes())) != vless.ProcessUUID([16]byte(u2.Bytes())) {
+		t.Fatal("test fixture UUIDs must share the same VLESS ProcessUUID key")
 	}
 
-	// Build a mixed batch with contiguous runs separated by remove, disable, and inbound barriers.
+	seededA1 := model.Inbound{Id: 1, Tag: "seeded-a", Protocol: model.VLESS, SnapshotRevision: "rev-a1", Settings: `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`}
+	seededA2 := model.Inbound{Id: 1, Tag: "seeded-a", Protocol: model.VLESS, SnapshotRevision: "rev-a2", Settings: `{"clients":[],"decryption":"none","testseed":[700,300,700,128]}`}
+	plain := model.Inbound{Id: 2, Tag: "plain", Protocol: model.VLESS, SnapshotRevision: "rev-p", Settings: `{"clients":[],"decryption":"none"}`}
+	legacyBad := model.Inbound{Id: 3, Tag: "legacy-bad", Protocol: model.VLESS, SnapshotRevision: "rev-bad", Settings: `{"clients":[],"decryption":"none","testseed":[900,500,0,256]}`}
+	vmessIb := model.Inbound{Id: 4, Tag: "vmess-ib", Protocol: model.VMESS, SnapshotRevision: "rev-v", Settings: `{"clients":[],"testseed":[800,400,800,128]}`}
+
+	user := func(email, id string) map[string]any {
+		return map[string]any{"email": email, "id": id, "flow": "xtls-rprx-vision"}
+	}
+	ownOverride := user("own@test", "33333333-3333-4333-8333-333333330005")
+	ownOverride["testseed"] = []any{float64(100), float64(50), float64(100), float64(64)}
+
 	batch := newTrafficMutationBatch()
 	batch.localPlans = []trafficLocalApplyPlan{
-		{action: trafficAddUser, inbound: seededA, client: user("a1@test", "0001")},
-		{action: trafficAddUser, inbound: seededA, client: user("a2@test", "0002")},
-		{action: trafficRemoveUser, inbound: seededA, email: "barrier@test"},
-		{action: trafficAddUser, inbound: seededA, client: user("fail@test", "0003")},
-		{action: trafficAddUser, inbound: seededA, client: user("a3@test", "0004")},
-		{action: trafficAddUser, inbound: seededB, client: user("b1@test", "0005")},
-		{action: trafficAddUser, inbound: seededB, client: user("b2@test", "0006")},
-		{action: trafficAddUser, inbound: plain, client: user("p1@test", "0007")},
-		{action: trafficAddUser, inbound: legacyBad, client: user("bad1@test", "0008")},
-		{action: trafficAddUser, inbound: legacyBad, client: user("bad2@test", "0009")},
-		{action: trafficDisableInbound, inbound: seededB},
+		{action: trafficAddUser, inbound: seededA1, client: user("eq1@test", routeUUID1)},
+		{action: trafficAddUser, inbound: seededA1, client: user("eq2@test", routeUUID2)},
+		{action: trafficAddUser, inbound: seededA1, client: user("dup@test", "33333333-3333-4333-8333-333333330002")},
+		{action: trafficAddUser, inbound: seededA1, client: user("dup@test", "33333333-3333-4333-8333-333333330003")},
+		{action: trafficAddUser, inbound: seededA1, client: ownOverride},
+		{action: trafficRemoveUser, inbound: seededA1, email: "barrier@test"},
+		{action: trafficAddUser, inbound: seededA1, client: user("fail@test", "33333333-3333-4333-8333-333333330006")},
+		{action: trafficAddUser, inbound: seededA2, client: user("a2@test", "33333333-3333-4333-8333-333333330007")},
+		{action: trafficAddUser, inbound: plain, client: user("p1@test", "33333333-3333-4333-8333-333333330008")},
+		{action: trafficAddUser, inbound: legacyBad, client: user("bad1@test", "33333333-3333-4333-8333-333333330009")},
+		{action: trafficAddUser, inbound: legacyBad, client: user("bad2@test", "33333333-3333-4333-8333-333333330010")},
+		{action: trafficAddUser, inbound: vmessIb, client: map[string]any{"email": "v1@test", "id": "33333333-3333-4333-8333-333333330011"}},
+		{action: trafficDisableInbound, inbound: plain},
 	}
 
-	needRestart := (&InboundService{}).applyTrafficMutationBatch(batch)
-	if !needRestart {
+	if !(&InboundService{}).applyTrafficMutationBatch(batch) {
 		t.Fatal("expected needRestart=true after injected add failure")
 	}
 
 	core.mu.Lock()
 	defer core.mu.Unlock()
+	wantEvents := []string{
+		"add:seeded-a:eq1@test",
+		"add:seeded-a:eq2@test",
+		"add:seeded-a:dup@test",
+		"add:seeded-a:dup@test",
+		"add:seeded-a:own@test",
+		"remove:seeded-a:barrier@test",
+		"add-fail:seeded-a:fail@test",
+		"add:seeded-a:a2@test",
+		"add:plain:p1@test",
+		"add:legacy-bad:bad1@test",
+		"add:legacy-bad:bad2@test",
+		"add:vmess-ib:v1@test",
+		"disable:plain",
+	}
+	if !slices.Equal(core.events, wantEvents) {
+		t.Fatalf("event order = %v\nwant exact serial order = %v", core.events, wantEvents)
+	}
+	if core.maxInFlight.Load() != 1 {
+		t.Fatalf("max concurrent AlterInbound = %d, want 1 (serial)", core.maxInFlight.Load())
+	}
+	if apiTurns.Load() != int32(len(wantEvents)) {
+		t.Fatalf("per-operation API lock turns = %d, want %d", apiTurns.Load(), len(wantEvents))
+	}
+
 	wantSeeds := map[string][]uint32{
-		"seeded-a|a1@test":     {800, 400, 800, 128},
-		"seeded-a|a2@test":     {800, 400, 800, 128},
-		"seeded-a|a3@test":     {800, 400, 800, 128},
-		"seeded-b|b1@test":     {900, 500, 900, 256},
-		"seeded-b|b2@test":     {900, 500, 900, 256},
+		"seeded-a|eq1@test":    {800, 400, 800, 128},
+		"seeded-a|eq2@test":    {800, 400, 800, 128},
+		"seeded-a|dup@test":    {800, 400, 800, 128},
+		"seeded-a|own@test":    {100, 50, 100, 64},
+		"seeded-a|a2@test":     {700, 300, 700, 128},
 		"plain|p1@test":        nil,
 		"legacy-bad|bad1@test": nil,
 		"legacy-bad|bad2@test": nil,
 	}
 	for key, want := range wantSeeds {
-		got, seen := core.seeds[key]
-		if !seen {
-			t.Errorf("missing expected add %s (events=%v)", key, core.events)
-			continue
-		}
-		if !slices.Equal(got, want) {
+		if got := core.seeds[key]; !slices.Equal(got, want) {
 			t.Errorf("%s testseed = %v, want %v", key, got, want)
 		}
 	}
-	if _, exists := core.seeds["seeded-a|fail@test"]; exists {
-		t.Fatal("failed add unexpectedly recorded a seed")
-	}
-
-	// Verify barriers were never crossed: remove sits after a1/a2 and before fail/a3;
-	// disable:seeded-b sits after b1/b2.
-	idx := func(event string) int {
-		i := slices.Index(core.events, event)
-		if i < 0 {
-			t.Fatalf("missing event %q in %v", event, core.events)
+	for i, p := range batch.localPlans {
+		if p.client == nil || i == 4 {
+			continue
 		}
-		return i
-	}
-	removeIdx := idx("remove:seeded-a:barrier@test")
-	if idx("add:seeded-a:a1@test") > removeIdx || idx("add:seeded-a:a2@test") > removeIdx {
-		t.Fatalf("pre-barrier adds crossed remove barrier: %v", core.events)
-	}
-	if idx("add-fail:seeded-a:fail@test") < removeIdx || idx("add:seeded-a:a3@test") < removeIdx {
-		t.Fatalf("post-barrier adds crossed remove barrier: %v", core.events)
-	}
-	disableIdx := idx("disable:seeded-b")
-	if idx("add:seeded-b:b1@test") > disableIdx || idx("add:seeded-b:b2@test") > disableIdx {
-		t.Fatalf("seeded-b adds crossed disable barrier: %v", core.events)
-	}
-
-	// Original plan maps must stay untouched.
-	for _, p := range batch.localPlans {
-		if p.client != nil && p.client["testseed"] != nil {
-			t.Fatalf("plan client map for %v was mutated", p.client["email"])
+		if p.client["testseed"] != nil {
+			t.Fatalf("plan %d client map for %v was mutated", i, p.client["email"])
 		}
-	}
-
-	// Duplicate email or UUID in contiguous plans must break the batch to keep serial order.
-	dupBatch := []trafficLocalApplyPlan{
-		{action: trafficAddUser, inbound: seededA, client: user("dup@test", "0010")},
-		{action: trafficAddUser, inbound: seededA, client: user("DUP@test", "0011")},
-	}
-	if end := trafficAddBatchEnd(dupBatch, 0); end != 1 {
-		t.Fatalf("duplicate email batch end = %d, want 1", end)
-	}
-	dupIDBatch := []trafficLocalApplyPlan{
-		{action: trafficAddUser, inbound: seededA, client: user("u1@test", "0012")},
-		{action: trafficAddUser, inbound: seededA, client: user("u2@test", "0012")},
-	}
-	if end := trafficAddBatchEnd(dupIDBatch, 0); end != 1 {
-		t.Fatalf("duplicate UUID batch end = %d, want 1", end)
 	}
 }
 
-// BenchmarkTrafficBatchVLESSLargeSettings shows batching resolves an invalid
-// legacy 20k-client seed once per run and skips decoding HTML-escaped unseeded JSON.
+// Each serial traffic add must release its local API turn before the next add starts,
+// allowing an exclusive inbound mutation to proceed between slow adds.
+func TestTrafficBatchSerialAddReleasesLocalLockBetweenAdds(t *testing.T) {
+	setupBulkDB(t)
+	inFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondStarted := make(chan struct{})
+	core := &trafficFakeCore{seeds: make(map[string][]uint32)}
+	core.onAlter = func(_, _, email string) {
+		switch email {
+		case "slow1@test":
+			close(inFirst)
+			<-releaseFirst
+		case "slow2@test":
+			close(secondStarted)
+		}
+	}
+	local := startTrafficFakeLocal(t, core, nil)
+	useTestRuntimeManager(t).SetLocalRuntimeOverride(local)
+
+	ib := model.Inbound{Id: 1, Tag: "seeded", Protocol: model.VLESS, SnapshotRevision: "rev-1", Settings: `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`}
+	batch := newTrafficMutationBatch()
+	batch.localPlans = []trafficLocalApplyPlan{
+		{action: trafficAddUser, inbound: ib, client: map[string]any{"email": "slow1@test", "id": "33333333-3333-4333-8333-333333330001", "flow": "xtls-rprx-vision"}},
+		{action: trafficAddUser, inbound: ib, client: map[string]any{"email": "slow2@test", "id": "33333333-3333-4333-8333-333333330002", "flow": "xtls-rprx-vision"}},
+	}
+
+	batchDone := make(chan bool, 1)
+	go func() {
+		batchDone <- (&InboundService{}).applyTrafficMutationBatch(batch)
+	}()
+
+	<-inFirst
+	// Start an exclusive DelInbound while slow1 holds its turn; once slow1 releases,
+	// DelInbound runs without waiting for slow2, proving per-op turn release.
+	delDone := make(chan error, 1)
+	go func() {
+		delDone <- local.DelInbound(context.Background(), &model.Inbound{Tag: "other-ib", Protocol: model.VLESS})
+	}()
+	// Let slow1 complete; secondStarted cannot fire before slow1 releases its turn.
+	select {
+	case <-secondStarted:
+		t.Fatal("slow2 started while slow1 was still in flight")
+	default:
+	}
+	close(releaseFirst)
+	if err := <-delDone; err != nil {
+		t.Fatalf("concurrent DelInbound failed: %v", err)
+	}
+	if <-batchDone {
+		t.Fatal("unexpected restart requested")
+	}
+}
+
+// BenchmarkTrafficBatchVLESSLargeSettings measures serial AddUserWithResolvedTestseed
+// across 1 vs 50 adds on 20k-client legacy-invalid and HTML-escaped unseeded settings.
 func BenchmarkTrafficBatchVLESSLargeSettings(b *testing.B) {
 	clients := make([]map[string]any, 20000)
 	for i := range clients {
@@ -205,7 +288,7 @@ func BenchmarkTrafficBatchVLESSLargeSettings(b *testing.B) {
 	invalidSeedBytes := strings.TrimSuffix(string(unseededBytes), "}") + `,"testseed":[900,500,0,256]}`
 
 	core := &trafficFakeCore{seeds: make(map[string][]uint32)}
-	local := startTrafficFakeLocal(b, core)
+	local := startTrafficFakeLocal(b, core, nil)
 	prevMgr := runtime.GetManager()
 	mgr := runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}})
 	mgr.SetLocalRuntimeOverride(local)

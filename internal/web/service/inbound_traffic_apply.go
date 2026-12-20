@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -140,7 +139,8 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var removed map[string]map[string]struct{}
-	for i := 0; i < len(b.localPlans); i++ {
+	var resolvedSeeds map[int]resolvedTrafficTestseed
+	for i := range b.localPlans {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
 			s.applyLocalMtproto(plan.inbound.Id)
@@ -158,22 +158,22 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		if err == nil {
 			switch plan.action {
 			case trafficAddUser:
-				// Batch contiguous independent same-inbound VLESS adds via AddUsers
-				// so Local resolves settings.testseed once per run even when nil.
-				if end := trafficAddBatchEnd(b.localPlans, i); end-i > 1 {
-					if _, ok := rt.(runtime.UserBatchRuntime); ok {
-						ops := make([]runtime.UserAddOp, end-i)
-						for j := range ops {
-							ops[j] = runtime.UserAddOp{User: b.localPlans[i+j].client, Replace: true}
+				if localRt, ok := rt.(*runtime.Local); ok && plan.inbound.Protocol == model.VLESS {
+					entry, cached := resolvedSeeds[plan.inbound.Id]
+					if !cached || !sameVLESSInboundSnapshot(&entry.inbound, &plan.inbound) {
+						if resolvedSeeds == nil {
+							resolvedSeeds = make(map[int]resolvedTrafficTestseed)
 						}
-						if localBatchAddUsers(rt, &plan.inbound, ops) {
-							needRestart = true
+						entry = resolvedTrafficTestseed{
+							inbound: plan.inbound,
+							seed:    xray.InboundTestseed(string(plan.inbound.Protocol), plan.inbound.Settings),
 						}
-						i = end - 1
-						continue
+						resolvedSeeds[plan.inbound.Id] = entry
 					}
+					err = localRt.AddUserWithResolvedTestseed(context.Background(), &plan.inbound, plan.client, entry.seed)
+				} else {
+					err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 				}
-				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
 				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {
@@ -216,57 +216,15 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 	return needRestart
 }
 
+type resolvedTrafficTestseed struct {
+	inbound model.Inbound
+	seed    []uint32
+}
+
 func sameVLESSInboundSnapshot(a, b *model.Inbound) bool {
 	return a.Id == b.Id &&
 		a.Tag == b.Tag &&
 		a.Protocol == b.Protocol &&
 		a.SnapshotRevision == b.SnapshotRevision &&
 		a.Settings == b.Settings
-}
-
-func vlessAddIdentity(client map[string]any) (email, id string, ok bool) {
-	rawEmail, _ := client["email"].(string)
-	rawID, _ := client["id"].(string)
-	email = strings.ToLower(strings.TrimSpace(rawEmail))
-	id = strings.ToLower(strings.TrimSpace(rawID))
-	if email == "" || id == "" {
-		return "", "", false
-	}
-	return email, id, true
-}
-
-// trafficAddBatchEnd finds the maximal contiguous run [start, end) of VLESS adds
-// on the same inbound snapshot with distinct user emails and UUIDs.
-func trafficAddBatchEnd(plans []trafficLocalApplyPlan, start int) int {
-	first := &plans[start]
-	if first.action != trafficAddUser || first.inbound.Protocol != model.VLESS {
-		return start + 1
-	}
-	firstEmail, firstID, ok := vlessAddIdentity(first.client)
-	if !ok {
-		return start + 1
-	}
-	seenEmails := map[string]struct{}{firstEmail: {}}
-	seenIDs := map[string]struct{}{firstID: {}}
-	end := start + 1
-	for end < len(plans) {
-		p := &plans[end]
-		if p.action != trafficAddUser || !sameVLESSInboundSnapshot(&first.inbound, &p.inbound) {
-			break
-		}
-		email, id, ok := vlessAddIdentity(p.client)
-		if !ok {
-			break
-		}
-		if _, dup := seenEmails[email]; dup {
-			break
-		}
-		if _, dup := seenIDs[id]; dup {
-			break
-		}
-		seenEmails[email] = struct{}{}
-		seenIDs[id] = struct{}{}
-		end++
-	}
-	return end
 }
