@@ -5,6 +5,7 @@ import { Form } from 'antd';
 import { FormProvider, useForm } from 'react-hook-form';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { RegeneratableInputField } from '@/components/form/rhf';
 import { HttpUpgradeForm, WsForm, XhttpForm } from '@/pages/inbounds/form/transport';
 import type { InboundFormValues } from '@/schemas/forms/inbound-form';
 import { RandomUtil } from '@/utils';
@@ -39,21 +40,77 @@ function renderTransportForm(node: ReactNode, defaultValues: Record<string, unkn
   };
 }
 
+function mockRandomUint32(fill: (index: number) => number) {
+  return vi.spyOn(window.crypto, 'getRandomValues').mockImplementation((array) => {
+    if (array instanceof Uint32Array) {
+      for (let i = 0; i < array.length; i++) {
+        array[i] = fill(i);
+      }
+    }
+    return array;
+  });
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('RandomUtil.randomURLPath', () => {
-  it('generates URL-safe absolute paths with variety', () => {
-    const generated = new Set<string>();
-    for (let i = 0; i < 50; i++) {
-      const path = RandomUtil.randomURLPath();
-      expect(path).toMatch(/^\/[a-z0-9][a-z0-9/_.-]*$/);
-      expect(path).not.toContain('//');
-      expect(path.endsWith('/')).toBe(false);
-      generated.add(path);
-    }
-    expect(generated.size).toBeGreaterThan(10);
+  it('generates a deterministic 16-char URL-safe lowercase path without extensions', () => {
+    mockRandomUint32((i) => i);
+
+    const path = RandomUtil.randomURLPath();
+
+    expect(path).toBe('/0123456789abcdef');
+    expect(path).toMatch(/^\/[a-z0-9]{16}$/);
+    expect(path).not.toContain('.');
+    expect(path).not.toContain('//');
+    expect(path.endsWith('/')).toBe(false);
+  });
+
+  it('uses only lowercase letters and digits across the full alphabet', () => {
+    mockRandomUint32((i) => i);
+
+    const path = RandomUtil.randomURLPath(36);
+
+    expect(path).toBe('/0123456789abcdefghijklmnopqrstuvwxyz');
+    expect(path).toMatch(/^\/[a-z0-9]{36}$/);
+  });
+
+  it('reflects changes in the underlying random bytes', () => {
+    mockRandomUint32(() => 0);
+    const first = RandomUtil.randomURLPath();
+
+    vi.restoreAllMocks();
+    mockRandomUint32(() => 35);
+    const second = RandomUtil.randomURLPath();
+
+    expect(first).toBe('/0000000000000000');
+    expect(second).toBe('/zzzzzzzzzzzzzzzz');
+    expect(first).not.toBe(second);
+  });
+});
+
+describe('RegeneratableInputField', () => {
+  it('delegates to onRegenerate and wires tooltip as an accessible description', async () => {
+    const user = userEvent.setup();
+    const onRegenerate = vi.fn();
+
+    renderTransportForm(
+      <RegeneratableInputField
+        name={['streamSettings', 'realitySettings', 'settings', 'spiderX']}
+        label="SpiderX"
+        tooltip="Per-client seed hint"
+        onRegenerate={onRegenerate}
+      />,
+      { streamSettings: { realitySettings: { settings: { spiderX: '/' } } } },
+    );
+
+    const input = screen.getByRole('textbox', { name: 'SpiderX' });
+    expect(input.getAttribute('aria-describedby')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Regenerate' }));
+    expect(onRegenerate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -63,19 +120,19 @@ describe('transport form path regeneration', () => {
       name: 'WsForm',
       render: () => <WsForm />,
       settingsKey: 'wsSettings',
-      generatedPath: '/api/v2/events/424242',
+      generatedPath: '/a1b2c3d4e5f6g7h8',
     },
     {
       name: 'XhttpForm',
       render: () => <XhttpForm />,
       settingsKey: 'xhttpSettings',
-      generatedPath: '/gateway/v3/stream/918273',
+      generatedPath: '/m9n8p7q6r5s4t3u2',
     },
     {
       name: 'HttpUpgradeForm',
       render: () => <HttpUpgradeForm />,
       settingsKey: 'httpupgradeSettings',
-      generatedPath: '/cdn/updates-551199',
+      generatedPath: '/z0y1x2w3v4u5t6s7',
     },
   ] as const;
 
