@@ -1696,6 +1696,9 @@ export const EXAMPLES: Record<string, unknown> = {
         "inboundId": 1
       }
     ],
+    "inboundRefs": [
+      {}
+    ],
     "inbounds": [
       null
     ]

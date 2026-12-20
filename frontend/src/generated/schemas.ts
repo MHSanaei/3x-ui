@@ -6156,6 +6156,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "inboundRefs": {
+        "items": {},
+        "type": "array"
+      },
       "inbounds": {
         "items": {
           "anyOf": [
@@ -6175,8 +6179,7 @@ export const SCHEMAS: Record<string, unknown> = {
       }
     },
     "required": [
-      "attachments",
-      "inbounds"
+      "attachments"
     ],
     "type": "object"
   },

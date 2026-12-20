@@ -4,14 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,14 +28,57 @@ type snapshotClientIdentity struct {
 	Email     string
 }
 
+const (
+	// SnapshotStructureModePartsV1 requests a refs-only manifest when structure changes.
+	SnapshotStructureModePartsV1 = "parts-v1"
+	// MaxSnapshotInboundRefs caps how many inbound parts one split manifest may declare.
+	MaxSnapshotInboundRefs = 256
+	// maxSnapshotAggregateBytes caps total decoded envelope bytes across one split acquisition.
+	maxSnapshotAggregateBytes = 128 << 20
+)
+
+type NodeSnapshotInboundRef struct {
+	ID    int    `json:"id" example:"1"`
+	Token string `json:"token" example:"0000000000000000000000000000000000000000000000000000000000000001"`
+}
+
 type NodeSnapshotAttachment struct {
 	InboundID int    `json:"inboundId" example:"1"`
 	Email     string `json:"email" example:"user1"`
 }
 
 type NodeSnapshotStructure struct {
-	Inbounds    []*model.Inbound         `json:"inbounds"`
+	Inbounds    []*model.Inbound         `json:"inbounds,omitempty"`
+	InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs,omitempty"`
 	Attachments []NodeSnapshotAttachment `json:"attachments"`
+}
+
+// MarshalJSON preserves explicit empty slices so V1 empty peers keep "inbounds":[]
+// while split manifests emit only "inboundRefs" without a conflicting "inbounds" field.
+func (s NodeSnapshotStructure) MarshalJSON() ([]byte, error) {
+	switch {
+	case s.InboundRefs != nil && s.Inbounds == nil:
+		return json.Marshal(struct {
+			InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs"`
+			Attachments []NodeSnapshotAttachment `json:"attachments"`
+		}{InboundRefs: s.InboundRefs, Attachments: s.Attachments})
+	case s.Inbounds != nil && s.InboundRefs == nil:
+		return json.Marshal(struct {
+			Inbounds    []*model.Inbound         `json:"inbounds"`
+			Attachments []NodeSnapshotAttachment `json:"attachments"`
+		}{Inbounds: s.Inbounds, Attachments: s.Attachments})
+	case s.Inbounds != nil && s.InboundRefs != nil:
+		return json.Marshal(struct {
+			Inbounds    []*model.Inbound         `json:"inbounds"`
+			InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs"`
+			Attachments []NodeSnapshotAttachment `json:"attachments"`
+		}{Inbounds: s.Inbounds, InboundRefs: s.InboundRefs, Attachments: s.Attachments})
+	default:
+		return json.Marshal(struct {
+			Inbounds    []*model.Inbound         `json:"inbounds"`
+			Attachments []NodeSnapshotAttachment `json:"attachments"`
+		}{Inbounds: nil, Attachments: s.Attachments})
+	}
 }
 
 type NodeInboundTraffic struct {
@@ -77,15 +122,63 @@ type NodeTrafficSnapshotV1 struct {
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
 }
 
-const maxSnapshotFetchTimeout = 30 * time.Second
+const (
+	maxSnapshotFetchTimeout   = 30 * time.Second
+	snapshotCooldownBase      = 15 * time.Second
+	snapshotCooldownMax       = 60 * time.Second
+	snapshotCooldownMaxJitter = 2 * time.Second
+)
 
 var (
 	errSnapshotCapabilityChanged = errors.New("node snapshot capability changed")
 	errSnapshotIdentityChanged   = errors.New("node snapshot identity changed")
+	errSnapshotSplitSizeLimit    = errors.New("node snapshot exceeds split transfer limit")
+	errSnapshotPartStale         = errors.New("node snapshot structure part is stale")
+	// ErrSnapshotSizeCoolingDown reports that snapshot polling is backing off after a size cap hit.
+	ErrSnapshotSizeCoolingDown = errors.New("node snapshot size limit cooling down")
+	// ErrSnapshotSplitBusy reports that another peer holds the single split-assembly slot.
+	ErrSnapshotSplitBusy = errors.New("node split snapshot assembly is busy")
+
+	// Bounds concurrent multi-part cold assemblies across peers without blocking warm polls.
+	splitSnapshotSlot = make(chan struct{}, 1)
 )
+
+type snapshotSizeCooldownState struct {
+	attempts  int
+	nextRetry time.Time
+}
 
 type snapshotEpochs struct {
 	capability, identity uint64
+}
+
+func (r *Remote) now() time.Time {
+	if r.snapshotNow != nil {
+		return r.snapshotNow()
+	}
+	return time.Now()
+}
+
+func (r *Remote) cooldownJitter(maxJitter time.Duration) time.Duration {
+	if maxJitter <= 0 {
+		return 0
+	}
+	if r.snapshotCooldownJitter != nil {
+		return r.snapshotCooldownJitter(maxJitter)
+	}
+	return rand.N(maxJitter)
+}
+
+func (r *Remote) armSnapshotSizeCooldown(now time.Time) time.Time {
+	r.snapshotSizeCooldown.attempts = min(r.snapshotSizeCooldown.attempts+1, 30)
+	shift := min(r.snapshotSizeCooldown.attempts-1, 4)
+	delay := min(snapshotCooldownBase<<shift, snapshotCooldownMax) + r.cooldownJitter(snapshotCooldownMaxJitter)
+	r.snapshotSizeCooldown.nextRetry = now.Add(delay)
+	return r.snapshotSizeCooldown.nextRetry
+}
+
+func isSnapshotSizeLimitError(err error) bool {
+	return errors.Is(err, errRemoteResponseTooLarge) || errors.Is(err, errSnapshotSplitSizeLimit)
 }
 
 // SnapshotFetchBudget is the deadline for the next snapshot fetch.
@@ -128,6 +221,14 @@ func SnapshotFetchFailure(err error) string {
 	var request *remoteRequestError
 	var certificate *tls.CertificateVerificationError
 	switch {
+	case errors.Is(err, ErrSnapshotSizeCoolingDown):
+		return "cooldown"
+	case errors.Is(err, ErrSnapshotSplitBusy):
+		return "busy"
+	case errors.Is(err, errSnapshotPartStale):
+		return "stale_part"
+	case isSnapshotSizeLimitError(err):
+		return "size_limit"
 	case errors.Is(err, errSnapshotIdentityChanged):
 		return "identity"
 	case errors.Is(err, errSnapshotCapabilityChanged):
@@ -189,23 +290,37 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	}
 	r.mu.RLock()
 	supported := slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
+	splitSupported := slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshotStructureParts)
 	epochs := r.snapshotEpochs
 	r.mu.RUnlock()
 	if epochs != r.snapshotSeenEpochs {
 		r.snapshotSeenEpochs = epochs
 		r.invalidateSnapshotCache()
 		r.snapshotUnsupportedUntil = time.Time{}
+		r.snapshotUseStructureParts = false
+		r.snapshotSizeCooldown = snapshotSizeCooldownState{}
 	}
-	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
+	now := r.now()
+	if !r.snapshotSizeCooldown.nextRetry.IsZero() && now.Before(r.snapshotSizeCooldown.nextRetry) {
+		if a != nil {
+			a.Stage = "cooldown"
+			a.NextRetry = r.snapshotSizeCooldown.nextRetry
+		}
+		return nil, fmt.Errorf("%w: next retry %s", ErrSnapshotSizeCoolingDown, r.snapshotSizeCooldown.nextRetry.UTC().Format(time.RFC3339))
+	}
+	if supported && now.After(r.snapshotUnsupportedUntil) {
+		wasSplit := r.snapshotUseStructureParts && splitSupported
 		if a != nil {
 			a.Mode = "cold"
 			if r.snapshotStructure != nil {
 				a.Mode = "warm"
+			} else if wasSplit {
+				a.Mode = "cold_parts"
 			}
 		}
 		started := time.Now()
 		deadline, _ := ctx.Deadline()
-		snap, full, err := r.fetchCompactSnapshot(ctx)
+		snap, full, err := r.fetchCompactSnapshot(ctx, epochs, wasSplit)
 		r.mu.RLock()
 		changed := r.snapshotEpochError(epochs, true)
 		if changed != nil {
@@ -229,14 +344,39 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		if changed != nil {
 			return nil, changed
 		}
-		if err == nil || isInterrupted {
+		if err == nil {
+			r.snapshotSizeCooldown = snapshotSizeCooldownState{}
+			return snap, nil
+		}
+		if errors.Is(err, ErrSnapshotSplitBusy) || isInterrupted {
 			return snap, err
 		}
 		r.invalidateSnapshotCache()
-		if !nodeEndpointUnsupported(err) {
+		if errors.Is(err, errSnapshotPartStale) {
 			return nil, err
 		}
-		r.snapshotUnsupportedUntil = time.Now().Add(5 * time.Minute)
+		if isSnapshotSizeLimitError(err) {
+			if !wasSplit && splitSupported {
+				// First oversize V1 response on a capable peer switches to split parts on the next poll.
+				r.snapshotUseStructureParts = true
+				r.forgetSnapshotBudget()
+				return nil, fmt.Errorf("monolithic snapshot exceeded cap; switching to split structure parts on next poll: %w", err)
+			}
+			nextRetry := r.armSnapshotSizeCooldown(r.now())
+			if a != nil {
+				a.NextRetry = nextRetry
+			}
+			if !splitSupported {
+				return nil, fmt.Errorf("snapshot exceeds %d byte cap and peer does not support split structure parts (upgrade peer or reduce inbound payload; next retry %s): %w",
+					maxRemoteResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
+			}
+			return nil, fmt.Errorf("split snapshot exceeded transfer cap (next retry %s): %w",
+				nextRetry.UTC().Format(time.RFC3339), err)
+		}
+		if wasSplit || !nodeEndpointUnsupported(err) {
+			return nil, err
+		}
+		r.snapshotUnsupportedUntil = r.now().Add(5 * time.Minute)
 		// Legacy fetches are not sized from a transfer: they keep the normal window.
 		r.snapshotBudgetSteps.Store(0)
 		r.snapshotBudgetLearned.Store(true)
@@ -266,8 +406,17 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	}
 	if err != nil {
 		r.invalidateSnapshotCache()
+		if isSnapshotSizeLimitError(err) {
+			nextRetry := r.armSnapshotSizeCooldown(r.now())
+			if a != nil {
+				a.NextRetry = nextRetry
+			}
+			return nil, fmt.Errorf("legacy snapshot exceeds %d byte cap (upgrade peer or reduce inbound payload; next retry %s): %w",
+				maxRemoteResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
+		}
 		return nil, err
 	}
+	r.snapshotSizeCooldown = snapshotSizeCooldownState{}
 	return snap, nil
 }
 
@@ -325,16 +474,20 @@ func (r *Remote) invalidateSnapshotCache() {
 	r.snapshotClients = nil
 }
 
-func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bool, error) {
+func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs, useParts bool) (*TrafficSnapshot, bool, error) {
 	structureRevision := r.snapshotStructureRevision
 	if structureRevision == "" {
 		structureRevision = "0"
 	}
 	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision) + "&omitLastOnline=1&structureRevision=" + structureRevision
-	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout)
+	if useParts {
+		path += "&structureMode=" + SnapshotStructureModePartsV1
+	}
+	env, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout, maxRemoteResponseBytes)
 	if err != nil {
 		return nil, false, err
 	}
+	manifestReceivedAt := r.now()
 	a := snapshotdiag.From(ctx)
 	if a != nil {
 		a.Stage = "decode"
@@ -363,24 +516,39 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	if wire.Version != 1 || wire.Revision == "" || wire.Clients == nil || wire.InboundTraffic == nil {
 		return nil, false, fmt.Errorf("incomplete or unsupported traffic snapshot")
 	}
-	if wire.StructureRevision != "" {
-		var token [sha256.Size]byte
-		if len(wire.StructureRevision) != hex.EncodedLen(len(token)) {
-			return nil, false, fmt.Errorf("invalid snapshot structure revision")
-		}
-		if _, err := hex.Decode(token[:], []byte(wire.StructureRevision)); err != nil {
-			return nil, false, fmt.Errorf("invalid snapshot structure revision")
-		}
+	if wire.StructureRevision != "" && !isLowerHexDigest(wire.StructureRevision) {
+		return nil, false, fmt.Errorf("invalid snapshot structure revision")
 	}
 	full := wire.Structure != nil
 	if a != nil {
 		a.Response = "counters"
 		if full {
 			a.Response = "full"
+			if wire.Structure.InboundRefs != nil {
+				a.Response = "parts"
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, full, &remoteInterruptedError{err}
+	}
+	structure := wire.Structure
+	paged := false
+	if structure != nil {
+		if structure.Inbounds != nil && structure.InboundRefs != nil {
+			return nil, full, fmt.Errorf("traffic snapshot structure must not carry both inbounds and inboundRefs")
+		}
+		if structure.InboundRefs != nil {
+			if !useParts {
+				return nil, full, fmt.Errorf("unexpected split structure manifest on monolithic request")
+			}
+			assembled, partErr := r.fetchSnapshotStructureParts(ctx, epochs, wire, env.decodedBytes, a)
+			if partErr != nil {
+				return nil, full, partErr
+			}
+			structure = assembled
+			paged = true
+		}
 	}
 	if a != nil {
 		a.Stage = "expand"
@@ -391,7 +559,6 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 			a.Expand = snapshotdiag.Measure(time.Since(started))
 		}
 	}()
-	structure := wire.Structure
 	if structure == nil {
 		matchesBase := wire.Revision == r.snapshotRevision
 		if wire.StructureRevision != "" {
@@ -414,6 +581,9 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	if err != nil {
 		return nil, full, err
 	}
+	if paged {
+		snap.ObservedAt = manifestReceivedAt
+	}
 	snap.StructuralRevision = fmt.Sprintf("%p/%d/%s", r, r.snapshotGeneration, wire.Revision)
 	identities := r.snapshotClients
 	if wire.Structure != nil {
@@ -427,14 +597,14 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.snapshotEpochError(r.snapshotSeenEpochs, true); err != nil {
+	if err := r.snapshotEpochError(epochs, true); err != nil {
 		return nil, full, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, full, &remoteInterruptedError{err}
 	}
 	r.recordCapsLocked(env.caps, env.configLimit)
-	if err := r.snapshotEpochError(r.snapshotSeenEpochs, true); err != nil {
+	if err := r.snapshotEpochError(epochs, true); err != nil {
 		return nil, full, err
 	}
 	r.snapshotRevision = wire.Revision
@@ -442,6 +612,184 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	r.snapshotStructure = structure
 	r.snapshotClients = identities
 	return snap, full, nil
+}
+
+func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapshotEpochs, wire NodeTrafficSnapshotV1, manifestBytes int, a *snapshotdiag.Attempt) (*NodeSnapshotStructure, error) {
+	if wire.StructureRevision == "" {
+		return nil, fmt.Errorf("split snapshot manifest missing structureRevision")
+	}
+	if wire.Structure.Attachments == nil {
+		return nil, fmt.Errorf("incomplete split snapshot manifest attachments")
+	}
+	refs := wire.Structure.InboundRefs
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("split snapshot manifest has no inboundRefs")
+	}
+	if len(refs) > MaxSnapshotInboundRefs {
+		return nil, fmt.Errorf("%w: manifest declared %d inbound parts (cap %d)", errSnapshotSplitSizeLimit, len(refs), MaxSnapshotInboundRefs)
+	}
+	refIDs := make(map[int]struct{}, len(refs))
+	for _, ref := range refs {
+		if ref.ID <= 0 {
+			return nil, fmt.Errorf("invalid snapshot inbound ref ID %d", ref.ID)
+		}
+		if _, dup := refIDs[ref.ID]; dup {
+			return nil, fmt.Errorf("duplicate snapshot inbound ref ID %d", ref.ID)
+		}
+		if !isLowerHexDigest(ref.Token) {
+			return nil, fmt.Errorf("invalid snapshot inbound ref token for inbound %d", ref.ID)
+		}
+		refIDs[ref.ID] = struct{}{}
+	}
+	if len(wire.InboundTraffic) != len(refs) {
+		return nil, fmt.Errorf("split snapshot inboundTraffic count %d does not match %d inboundRefs", len(wire.InboundTraffic), len(refs))
+	}
+	seenCounters := make(map[int]struct{}, len(wire.InboundTraffic))
+	for _, counter := range wire.InboundTraffic {
+		if _, declared := refIDs[counter.ID]; !declared {
+			return nil, fmt.Errorf("split snapshot inboundTraffic references undeclared inbound %d", counter.ID)
+		}
+		if _, dup := seenCounters[counter.ID]; dup {
+			return nil, fmt.Errorf("duplicate split snapshot inboundTraffic for inbound %d", counter.ID)
+		}
+		seenCounters[counter.ID] = struct{}{}
+	}
+	for _, att := range wire.Structure.Attachments {
+		if att.Email == "" {
+			continue
+		}
+		if _, declared := refIDs[att.InboundID]; !declared {
+			return nil, fmt.Errorf("split snapshot attachment references undeclared inbound %d", att.InboundID)
+		}
+	}
+
+	remaining := int64(maxSnapshotAggregateBytes) - int64(manifestBytes)
+	if remaining < 0 {
+		if a != nil {
+			a.DecodedLimit = maxSnapshotAggregateBytes
+		}
+		return nil, fmt.Errorf("%w: manifest decoded size %d exceeds aggregate cap %d", errSnapshotSplitSizeLimit, manifestBytes, maxSnapshotAggregateBytes)
+	}
+
+	select {
+	case splitSnapshotSlot <- struct{}{}:
+		defer func() { <-splitSnapshotSlot }()
+	default:
+		if a != nil {
+			a.Stage = "busy"
+		}
+		return nil, ErrSnapshotSplitBusy
+	}
+
+	if a != nil {
+		a.Parts = len(refs)
+	}
+	assembled := make([]*model.Inbound, 0, len(refs))
+	for i, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return nil, &remoteInterruptedError{err}
+		}
+		r.mu.RLock()
+		epochErr := r.snapshotEpochError(epochs, true)
+		r.mu.RUnlock()
+		if epochErr != nil {
+			return nil, epochErr
+		}
+		if a != nil {
+			a.PartOrdinal = i + 1
+		}
+		partCap := min(int64(maxRemoteResponseBytes), remaining)
+		if partCap <= 0 {
+			if a != nil {
+				a.DecodedLimit = maxSnapshotAggregateBytes
+			}
+			return nil, fmt.Errorf("%w: aggregate decoded budget %d exhausted before part %d/%d", errSnapshotSplitSizeLimit, maxSnapshotAggregateBytes, i+1, len(refs))
+		}
+		partPath := "panel/api/inbounds/trafficSnapshot?structurePart=" + strconv.Itoa(ref.ID) + "&partToken=" + ref.Token
+		partEnv, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, partPath, nil, maxSnapshotFetchTimeout, partCap)
+		if err != nil {
+			var statusErr *remoteHTTPError
+			if errors.As(err, &statusErr) {
+				if statusErr.code == http.StatusConflict && (statusErr.apiCode == "" || statusErr.apiCode == wirecodec.SnapshotPartStaleCode) {
+					return nil, fmt.Errorf("%w: part %d/%d (inbound %d)", errSnapshotPartStale, i+1, len(refs), ref.ID)
+				}
+				if statusErr.code == http.StatusNotFound || statusErr.code == http.StatusMethodNotAllowed {
+					// Never let a part-level 404/405 trigger legacy /inbounds/list fallback.
+					return nil, fmt.Errorf("snapshot structure part %d/%d rejected with HTTP %d", i+1, len(refs), statusErr.code)
+				}
+			}
+			if errors.Is(err, errRemoteResponseTooLarge) {
+				if partCap < int64(maxRemoteResponseBytes) {
+					if a != nil {
+						a.DecodedLimit = maxSnapshotAggregateBytes
+					}
+					return nil, fmt.Errorf("%w: part %d/%d exceeded aggregate cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), maxSnapshotAggregateBytes, err)
+				}
+				return nil, fmt.Errorf("%w: part %d/%d exceeded per-RPC cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), maxRemoteResponseBytes, err)
+			}
+			return nil, err
+		}
+		remaining -= int64(partEnv.decodedBytes)
+		if remaining < 0 {
+			if a != nil {
+				a.DecodedLimit = maxSnapshotAggregateBytes
+			}
+			return nil, fmt.Errorf("%w: aggregate decoded budget %d exceeded on part %d/%d", errSnapshotSplitSizeLimit, maxSnapshotAggregateBytes, i+1, len(refs))
+		}
+		if partEnv.partToken != ref.Token {
+			return nil, fmt.Errorf("snapshot structure part %d/%d token header mismatch", i+1, len(refs))
+		}
+		r.mu.RLock()
+		partCapChanged := slices.Contains(partEnv.caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) ||
+			slices.Contains(partEnv.caps, wirecodec.CapTrafficSnapshotStructureParts) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshotStructureParts)
+		epochErr = r.snapshotEpochError(epochs, true)
+		r.mu.RUnlock()
+		if epochErr != nil {
+			return nil, epochErr
+		}
+		if partCapChanged {
+			return nil, errSnapshotCapabilityChanged
+		}
+		decodeStarted := time.Now()
+		var part *model.Inbound
+		if partEnv.pb != nil {
+			if partEnv.hasInboundStats {
+				return nil, fmt.Errorf("snapshot structure part %d/%d must not carry client_stats", i+1, len(refs))
+			}
+			pbInbound := partEnv.pb.GetInbound()
+			if pbInbound == nil {
+				return nil, fmt.Errorf("snapshot structure part %d/%d missing inbound payload", i+1, len(refs))
+			}
+			part = InboundPartFromProto(pbInbound)
+		} else {
+			var decErr error
+			part, decErr = decodeSnapshotInboundPart(partEnv.Obj)
+			if decErr != nil {
+				return nil, fmt.Errorf("decode snapshot structure part %d/%d: %w", i+1, len(refs), decErr)
+			}
+		}
+		if a != nil {
+			snapshotdiag.AddDuration(&a.Decode, time.Since(decodeStarted))
+		}
+		if part == nil || part.Id != ref.ID || len(part.ClientStats) > 0 {
+			return nil, fmt.Errorf("snapshot structure part %d/%d returned unexpected inbound", i+1, len(refs))
+		}
+		assembled = append(assembled, part)
+	}
+	return &NodeSnapshotStructure{Inbounds: assembled, Attachments: wire.Structure.Attachments}, nil
+}
+
+func isLowerHexDigest(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *NodeTrafficSnapshotV1) expand(ctx context.Context, structure *NodeSnapshotStructure) (*TrafficSnapshot, error) {

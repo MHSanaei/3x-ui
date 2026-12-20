@@ -201,6 +201,41 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 	if !reflect.DeepEqual(&gotUnchanged, unchanged) {
 		t.Fatalf("Unchanged TrafficSnapshot parity mismatch:\ngot:  %+v\nwant: %+v", &gotUnchanged, unchanged)
 	}
+
+	// Split manifest (InboundRefs without Inbounds) round-trips identically in Protobuf and JSON.
+	manifest := &NodeTrafficSnapshotV1{
+		Version:           1,
+		Revision:          "rev-42",
+		StructureRevision: "0000000000000000000000000000000000000000000000000000000000000007",
+		Structure: &NodeSnapshotStructure{
+			InboundRefs: []NodeSnapshotInboundRef{
+				{ID: 1, Token: "0000000000000000000000000000000000000000000000000000000000000001"},
+				{ID: 2, Token: "0000000000000000000000000000000000000000000000000000000000000002"},
+			},
+			Attachments: []NodeSnapshotAttachment{{InboundID: 1, Email: "u1@example.com"}},
+		},
+		InboundTraffic: []NodeInboundTraffic{{ID: 1, Up: 10}, {ID: 2, Down: 20}},
+		Clients:        []NodeClientTraffic{{ID: 10, InboundID: 1, Email: "u1@example.com"}},
+	}
+	gotManifestEnv := roundTripEnvelope(t, &nodepb.Envelope{
+		Success: true,
+		Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: TrafficSnapshotToProto(manifest)},
+	})
+	gotManifest := TrafficSnapshotFromProto(gotManifestEnv.GetTrafficSnapshot())
+	if !reflect.DeepEqual(&gotManifest, manifest) {
+		t.Fatalf("Split manifest Protobuf parity mismatch:\ngot:  %+v\nwant: %+v", &gotManifest, manifest)
+	}
+	rawManifest, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSONManifest, err := decodeNodeTrafficSnapshot(rawManifest)
+	if err != nil {
+		t.Fatalf("decode JSON split manifest: %v", err)
+	}
+	if !reflect.DeepEqual(&gotJSONManifest, manifest) {
+		t.Fatalf("Split manifest JSON parity mismatch:\ngot:  %+v\nwant: %+v", &gotJSONManifest, manifest)
+	}
 }
 
 func TestNodePBSnapshotConfigMatchesLegacyDecode(t *testing.T) {

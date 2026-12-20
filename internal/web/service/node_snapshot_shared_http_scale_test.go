@@ -26,6 +26,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -53,8 +54,11 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			const nodes = 2
 			inbounds, membershipTarget := 10, 10*n
 			incidentShape := n == 5836
+			splitIncidentShape := n == 7674
 			if incidentShape {
 				inbounds, membershipTarget = 11, 59884
+			} else if splitIncidentShape {
+				inbounds, membershipTarget = 19, 84609
 			}
 			if n < inbounds {
 				t.Fatal("fixture needs at least one client per inbound")
@@ -80,6 +84,9 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				if incidentShape {
 					// Simulate larger client objects without capturing production settings.
 					client.Comment = strings.Repeat("synthetic-profile-", 20)
+				} else if splitIncidentShape {
+					// Match the #7646 >64 MiB multi-inbound snapshot incident payload shape.
+					client.Comment = strings.Repeat("synthetic-profile-", 32)
 				}
 				configured = append(configured, *client)
 			}
@@ -132,10 +139,15 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				defer measurements.Unlock()
 				return measurements.httpMeasurements
 			}
+			sourceDBGen := database.ConnectionGeneration()
 			for i := 1; i <= nodes; i++ {
 				guid := fmt.Sprintf("bench-guid-%d", i)
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+					caps := wirecodec.CapTrafficSnapshot
+					if splitIncidentShape && !v1Only {
+						caps += "," + wirecodec.CapTrafficSnapshotStructureParts
+					}
+					w.Header().Set(wirecodec.CapsHeader, caps)
 					w.Header().Set("Content-Type", "application/json")
 					var obj any
 					var err error
@@ -148,13 +160,40 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					rows := &snapshotBenchmarkRows{Interface: gormlogger.Discard}
 					switch req.URL.Path {
 					case "/panel/api/inbounds/trafficSnapshot":
+						if rawPartID := req.URL.Query().Get("structurePart"); rawPartID != "" {
+							partID, _ := strconv.Atoi(rawPartID)
+							partToken := req.URL.Query().Get("partToken")
+							var ib model.Inbound
+							err = readNodeSnapshot(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), func(tx *gorm.DB) error {
+								if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ?", 1, partID).Take(&ib).Error; err != nil {
+									return ErrSnapshotPartStale
+								}
+								tok, tokErr := snapshotInboundPartToken(sourceDBGen, guid, 1, ib.Id, ib.SnapshotRevision)
+								if tokErr != nil {
+									return tokErr
+								}
+								if tok != partToken {
+									return ErrSnapshotPartStale
+								}
+								normalizeSnapshotInbound(&ib, guid)
+								return nil
+							})
+							if err == nil {
+								w.Header().Set("Cache-Control", "no-store")
+								w.Header().Set(wirecodec.SnapshotPartTokenHeader, partToken)
+								obj, full = &ib, true
+							}
+							break
+						}
 						var snap *noderuntime.NodeTrafficSnapshotV1
 						base := req.URL.Query().Get("structureRevision")
 						if v1Only {
 							base = ""
 						}
-						snap, err = nodeTrafficSnapshot(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), 1, req.URL.Query().Get("revision"), guid, nodeSnapshotOptions{
-							knownStructureRevision: base, omitLastOnline: req.URL.Query().Get("omitLastOnline") == "1",
+						snap, err = nodeTrafficSnapshotWithGen(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), sourceDBGen, 1, req.URL.Query().Get("revision"), guid, nodeSnapshotOptions{
+							knownStructureRevision: base,
+							omitLastOnline:         req.URL.Query().Get("omitLastOnline") == "1",
+							structureMode:          req.URL.Query().Get("structureMode"),
 						})
 						if err == nil {
 							full = snap.Structure != nil
@@ -279,7 +318,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					fetchTimes = append(fetchTimes, durations[i])
 					if errs[i] != nil {
 						switch noderuntime.SnapshotFetchFailure(errs[i]) {
-						case "deadline", "interrupted":
+						case "deadline", "interrupted", "size_limit", "busy":
 							complete = false
 							failed++
 							streak[i]++
@@ -291,7 +330,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					}
 					streak[i] = 0
 					diag := traces[i]
-					if diag.Mode != "warm" && diag.Mode != "cold" {
+					if diag.Mode != "warm" && diag.Mode != "cold" && diag.Mode != "cold_parts" {
 						t.Fatalf("expected real compact snapshot path, got %q", diag.Mode)
 					}
 					if diag.Response == "counters" {

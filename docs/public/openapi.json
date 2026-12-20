@@ -6182,6 +6182,10 @@
             },
             "type": "array"
           },
+          "inboundRefs": {
+            "items": {},
+            "type": "array"
+          },
           "inbounds": {
             "items": {
               "anyOf": [
@@ -6201,8 +6205,7 @@
           }
         },
         "required": [
-          "attachments",
-          "inbounds"
+          "attachments"
         ],
         "type": "object"
       },

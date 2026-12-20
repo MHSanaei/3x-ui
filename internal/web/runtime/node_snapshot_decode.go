@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -66,6 +67,37 @@ func decodeSnapshotInbounds(raw json.RawMessage) ([]*model.Inbound, error) {
 	return result, nil
 }
 
+func decodeSnapshotInboundPart(raw json.RawMessage) (*model.Inbound, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("snapshot inbound part must be a JSON object")
+	}
+	type inboundAlias model.Inbound
+	inbound := &model.Inbound{}
+	fields := struct {
+		*inboundAlias
+		Settings       json.RawMessage `json:"settings"`
+		StreamSettings json.RawMessage `json:"streamSettings"`
+		Sniffing       json.RawMessage `json:"sniffing"`
+		ClientStats    json.RawMessage `json:"clientStats"`
+	}{inboundAlias: (*inboundAlias)(inbound)}
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return nil, err
+	}
+	statsCount, err := json_util.CountCappedList(fields.ClientStats, maxNodeSnapshotClients)
+	if err != nil {
+		return nil, fmt.Errorf("clientStats: %w", err)
+	}
+	if statsCount > 0 {
+		return nil, fmt.Errorf("snapshot inbound part must not carry clientStats")
+	}
+	inbound.Settings = snapshotConfigString(fields.Settings)
+	inbound.StreamSettings = snapshotConfigString(fields.StreamSettings)
+	inbound.Sniffing = snapshotConfigString(fields.Sniffing)
+	inbound.ClientStats = nil
+	return inbound, nil
+}
+
 func snapshotConfigString(raw json.RawMessage) string {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
@@ -102,15 +134,31 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 	if len(fields.Structure) > 0 && !bytes.Equal(bytes.TrimSpace(fields.Structure), []byte("null")) {
 		var structure struct {
 			Inbounds    json.RawMessage `json:"inbounds"`
+			InboundRefs json.RawMessage `json:"inboundRefs"`
 			Attachments json.RawMessage `json:"attachments"`
 		}
 		if err := json.Unmarshal(fields.Structure, &structure); err != nil {
 			return wire, err
 		}
+		hasInbounds := len(structure.Inbounds) > 0 && !bytes.Equal(bytes.TrimSpace(structure.Inbounds), []byte("null"))
+		hasRefs := len(structure.InboundRefs) > 0 && !bytes.Equal(bytes.TrimSpace(structure.InboundRefs), []byte("null"))
+		if hasInbounds && hasRefs {
+			return wire, fmt.Errorf("structure must not contain both inbounds and inboundRefs")
+		}
 		wire.Structure = &NodeSnapshotStructure{}
 		var err error
-		if wire.Structure.Inbounds, err = decodeSnapshotInbounds(structure.Inbounds); err != nil {
-			return wire, fmt.Errorf("structure.inbounds: %w", err)
+		if hasInbounds {
+			if wire.Structure.Inbounds, err = decodeSnapshotInbounds(structure.Inbounds); err != nil {
+				return wire, fmt.Errorf("structure.inbounds: %w", err)
+			}
+		}
+		if hasRefs {
+			if wire.Structure.InboundRefs, err = decodeSnapshotList[NodeSnapshotInboundRef](structure.InboundRefs, MaxSnapshotInboundRefs); err != nil {
+				if errors.Is(err, json_util.ErrListTooLong) {
+					return wire, fmt.Errorf("structure.inboundRefs: %w: %w", errSnapshotSplitSizeLimit, err)
+				}
+				return wire, fmt.Errorf("structure.inboundRefs: %w", err)
+			}
 		}
 		if wire.Structure.Attachments, err = decodeSnapshotList[NodeSnapshotAttachment](structure.Attachments, maxNodeSnapshotClients); err != nil {
 			return wire, fmt.Errorf("structure.attachments: %w", err)

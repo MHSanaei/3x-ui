@@ -1424,7 +1424,8 @@ export interface NodeSnapshotAttachment {
 
 export interface NodeSnapshotStructure {
   attachments: NodeSnapshotAttachment[];
-  inbounds: Inbound | null[];
+  inboundRefs?: NodeSnapshotInboundRef[];
+  inbounds?: Inbound | null[];
 }
 
 export interface NodeTelemetry {
