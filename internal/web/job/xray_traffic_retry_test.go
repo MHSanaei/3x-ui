@@ -1084,3 +1084,315 @@ func TestXrayTrafficPresenceRequiresCompleteLocalFamilies(t *testing.T) {
 		}
 	})
 }
+
+// On commit_failed, publish positive-only live connections without certifying coverage or polling QueryStats (#7536).
+func TestXrayTrafficCommitFailedPublishesPositiveConnectionsWithoutCertifyingCoverage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	setup := func(t *testing.T) (*gorm.DB, *trafficRetryStats, *xray.Process, int, *XrayTrafficJob, *time.Time) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dir)
+		dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+		db := database.GetDB()
+		ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, email := range []string{"retry@example", "conn@example"} {
+			ct := xray.ClientTraffic{Email: email, InboundId: ib.Id, Enable: true}
+			if err := db.Create(&ct).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake, _, backendPort := startTrafficRetryStats(t)
+		core, port := startTrafficRetryCoreFixture(t, backendPort, "core")
+		now := time.Now().Truncate(time.Millisecond)
+		job := NewXrayTrafficJob()
+		job.clockFn = func() time.Time { return now }
+		return db, fake, core, port, job, &now
+	}
+
+	t.Run("publishes positive connections while keeping pending and uncertified coverage", func(t *testing.T) {
+		db, fake, core, _, job, now := setup(t)
+		const failCB = "test:fail_commit_positive_conn"
+		if err := db.Callback().Update().Before("gorm:update").Register(failCB, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				_ = tx.AddError(errors.New("injected inbound commit failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(failCB) })
+
+		fake.counter.Store(100)
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "conn@example"}}
+		fake.mu.Unlock()
+
+		job.Run()
+
+		if job.pending == nil {
+			t.Fatal("job.pending = nil, want failed sample retained")
+		}
+		if got := job.presenceDiag.counts["commit_failed"]; got != 1 {
+			t.Fatalf("commit_failed count = %d, want 1", got)
+		}
+		if live := core.GetOnlineClientsAt(*now, 20_000); !slices.Equal(live, []string{"conn@example"}) {
+			t.Fatalf("GetOnlineClientsAt = %v, want [conn@example]", live)
+		}
+		if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+			t.Fatal("commit_failed falsely certified HasFreshXrayOnlineSample")
+		}
+		if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("commit_failed published own host coverage: %+v", hosts)
+		}
+
+		// Subsequent retry ticks while pending must not issue extra QueryStats RPCs.
+		queriesBeforeRetry := fake.queryCalls.Load()
+		*now = now.Add(5 * time.Second)
+		job.Run()
+		if got := fake.queryCalls.Load(); got != queriesBeforeRetry {
+			t.Fatalf("retry tick issued extra QueryStats calls: before=%d after=%d", queriesBeforeRetry, got)
+		}
+		if got := job.presenceDiag.counts["commit_failed"]; got != 2 {
+			t.Fatalf("commit_failed count after retry = %d, want 2", got)
+		}
+	})
+
+	t.Run("rejects cross-generation connection publication when core swaps mid-query", func(t *testing.T) {
+		db, fake, oldCore, port, job, now := setup(t)
+		const failCB = "test:fail_commit_swap_core"
+		if err := db.Callback().Update().Before("gorm:update").Register(failCB, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				_ = tx.AddError(errors.New("injected commit failure during core swap"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(failCB) })
+
+		dir := t.TempDir()
+		t.Setenv("TESTXRAY_NO_API", "1")
+		replacement := xray.NewTestProcess(&xray.Config{
+			InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+			OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
+		}, filepath.Join(dir, "replacement-commit-fail.json"))
+		if err := replacement.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = replacement.Stop() })
+
+		var swapped atomic.Bool
+		var restoreReplacement atomic.Pointer[func()]
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "conn@example"}}
+		fake.onOnlineQuery = func() {
+			if swapped.CompareAndSwap(false, true) {
+				fn := service.SetXrayProcessForTest(replacement)
+				restoreReplacement.Store(&fn)
+			}
+		}
+		fake.mu.Unlock()
+
+		fake.counter.Store(100)
+		job.Run()
+		if fn := restoreReplacement.Load(); fn != nil {
+			defer (*fn)()
+		}
+		if !swapped.Load() {
+			t.Fatal("GetUsersStats callback did not execute")
+		}
+		if len(replacement.GetOnlineClientsAt(*now, 20_000)) != 0 || len(oldCore.GetOnlineClientsAt(*now, 20_000)) != 0 {
+			t.Fatalf("cross-generation connection leaked on commit_failed: old=%v new=%v",
+				oldCore.GetOnlineClientsAt(*now, 20_000), replacement.GetOnlineClientsAt(*now, 20_000))
+		}
+	})
+}
+
+// Idle last_online bumps must coalesce over 30s, retry on error, and respect bounded timeout (#7536).
+func TestXrayTrafficIdleLastOnlineBumpCoalescesAndBoundsTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	setup := func(t *testing.T) (*gorm.DB, *trafficRetryStats, *xray.Process, *XrayTrafficJob, *time.Time) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dir)
+		dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+		db := database.GetDB()
+		ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, email := range []string{"retry@example", "idle-conn@example"} {
+			ct := xray.ClientTraffic{Email: email, InboundId: ib.Id, Enable: true}
+			if err := db.Create(&ct).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake, _, backendPort := startTrafficRetryStats(t)
+		core, _ := startTrafficRetryCoreFixture(t, backendPort, "core")
+		now := time.Now().Truncate(time.Millisecond)
+		job := NewXrayTrafficJob()
+		job.clockFn = func() time.Time { return now }
+		return db, fake, core, job, &now
+	}
+
+	t.Run("coalescing and retry after failure", func(t *testing.T) {
+		db, fake, _, job, now := setup(t)
+		t0 := *now
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "idle-conn@example"}}
+		fake.mu.Unlock()
+
+		var bumpAttempts atomic.Int64
+		var failNext atomic.Bool
+		const cbName = "test:count_idle_bump_coalesce"
+		if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "client_traffics" {
+				bumpAttempts.Add(1)
+				if failNext.Swap(false) {
+					_ = tx.AddError(errors.New("injected bump failure"))
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+		// T0, T0+5s, T0+25s should trigger only 1 DB bump.
+		job.Run()
+		*now = t0.Add(5 * time.Second)
+		job.Run()
+		*now = t0.Add(25 * time.Second)
+		job.Run()
+		if got := bumpAttempts.Load(); got != 1 {
+			t.Fatalf("bumps across T0..T0+25s = %d, want 1", got)
+		}
+
+		// T0+30s expires the coalesce interval and triggers the 2nd bump.
+		*now = t0.Add(30 * time.Second)
+		job.Run()
+		if got := bumpAttempts.Load(); got != 2 {
+			t.Fatalf("bumps at T0+30s = %d, want 2", got)
+		}
+
+		// Failed bump at T0+60s must not be recorded and must retry at T0+65s.
+		failNext.Store(true)
+		*now = t0.Add(60 * time.Second)
+		job.Run()
+		if got := bumpAttempts.Load(); got != 3 {
+			t.Fatalf("bumps at T0+60s (failed) = %d, want 3", got)
+		}
+		*now = t0.Add(65 * time.Second)
+		job.Run()
+		if got := bumpAttempts.Load(); got != 4 {
+			t.Fatalf("bumps at T0+65s (retry) = %d, want 4", got)
+		}
+	})
+
+	t.Run("bounded timeout returns quickly with presence intact", func(t *testing.T) {
+		db, fake, core, job, now := setup(t)
+		prevTimeout := idleLastOnlineBumpTimeout
+		idleLastOnlineBumpTimeout = 50 * time.Millisecond
+		t.Cleanup(func() { idleLastOnlineBumpTimeout = prevTimeout })
+
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "idle-conn@example"}}
+		fake.mu.Unlock()
+
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		var timedOut atomic.Bool
+		const cbName = "test:block_idle_bump_timeout"
+		if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement == nil || tx.Statement.Table != "client_traffics" {
+				return
+			}
+			select {
+			case <-release:
+			case <-tx.Statement.Context.Done():
+				timedOut.Store(true)
+				_ = tx.AddError(tx.Statement.Context.Err())
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+		started := time.Now()
+		job.Run()
+		elapsed := time.Since(started)
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("job.Run() took %v with 50ms bump timeout, want < 500ms", elapsed)
+		}
+		if !timedOut.Load() {
+			t.Fatal("bump DB context did not honor bounded timeout")
+		}
+		own, ok := core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || !slices.Contains(own.Emails, "idle-conn@example") {
+			t.Fatalf("fresh presence was not preserved across bump timeout: %+v (ok=%t)", own, ok)
+		}
+	})
+}
+
+// Cross-platform verification of idle last_online coalescing and BumpClientsLastOnlineContext timeout (#7536).
+func TestXrayTrafficDueIdleLastOnlineAndBoundedBumpContext(t *testing.T) {
+	job := NewXrayTrafficJob()
+	t0 := time.Unix(1_700_000_000, 0)
+
+	due := job.dueIdleLastOnline([]string{"a@idle", "b@idle"}, t0)
+	if !slices.Equal(due, []string{"a@idle", "b@idle"}) {
+		t.Fatalf("T0 due = %v, want [a@idle b@idle]", due)
+	}
+	job.lastIdleBump = map[string]time.Time{"a@idle": t0, "b@idle": t0}
+
+	if due = job.dueIdleLastOnline([]string{"a@idle"}, t0.Add(25*time.Second)); len(due) != 0 {
+		t.Fatalf("T0+25s due = %v, want empty", due)
+	}
+	if due = job.dueIdleLastOnline([]string{"a@idle"}, t0.Add(30*time.Second)); !slices.Equal(due, []string{"a@idle"}) {
+		t.Fatalf("T0+30s due = %v, want [a@idle]", due)
+	}
+	if _, stillTracked := job.lastIdleBump["b@idle"]; stillTracked {
+		t.Fatal("expired b@idle entry was not pruned from lastIdleBump")
+	}
+
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "bump-timeout.db"))
+	db := database.GetDB()
+	if err := db.Create(&xray.ClientTraffic{InboundId: 1, Email: "idle@timeout", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	const cbName = "test:bump_context_timeout"
+	if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "client_traffics" {
+			return
+		}
+		select {
+		case <-release:
+		case <-tx.Statement.Context.Done():
+			_ = tx.AddError(tx.Statement.Context.Err())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := (&service.InboundService{}).BumpClientsLastOnlineContext(ctx, []string{"idle@timeout"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("BumpClientsLastOnlineContext err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
+		t.Fatalf("BumpClientsLastOnlineContext took %v, want < 500ms", elapsed)
+	}
+}

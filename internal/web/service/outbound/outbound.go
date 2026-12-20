@@ -46,25 +46,25 @@ func (s *OutboundService) AddTrafficTx(tx *gorm.DB, traffics []*xray.Traffic) er
 	var err error
 
 	for _, traffic := range traffics {
-		if traffic.IsOutbound {
+		if traffic == nil || !traffic.IsOutbound || (traffic.Up <= 0 && traffic.Down <= 0) {
+			continue
+		}
+		var outbound model.OutboundTraffics
 
-			var outbound model.OutboundTraffics
+		err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
+			FirstOrCreate(&outbound).Error
+		if err != nil {
+			return err
+		}
 
-			err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
-				FirstOrCreate(&outbound).Error
-			if err != nil {
-				return err
-			}
+		outbound.Tag = traffic.Tag
+		outbound.Up = saturatingAdd(outbound.Up, traffic.Up)
+		outbound.Down = saturatingAdd(outbound.Down, traffic.Down)
+		outbound.Total = saturatingAdd(outbound.Up, outbound.Down)
 
-			outbound.Tag = traffic.Tag
-			outbound.Up = saturatingAdd(outbound.Up, traffic.Up)
-			outbound.Down = saturatingAdd(outbound.Down, traffic.Down)
-			outbound.Total = saturatingAdd(outbound.Up, outbound.Down)
-
-			err = tx.Save(&outbound).Error
-			if err != nil {
-				return err
-			}
+		err = tx.Save(&outbound).Error
+		if err != nil {
+			return err
 		}
 	}
 	return nil

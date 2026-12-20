@@ -172,15 +172,16 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 	var err error
 
 	for _, traffic := range traffics {
-		if traffic.IsInbound {
-			err = tx.Model(&model.Inbound{}).Where("tag = ? AND node_id IS NULL", traffic.Tag).
-				Updates(map[string]any{
-					"up":   gorm.Expr(database.ClampedAddExpr("up"), traffic.Up),
-					"down": gorm.Expr(database.ClampedAddExpr("down"), traffic.Down),
-				}).Error
-			if err != nil {
-				return err
-			}
+		if traffic == nil || !traffic.IsInbound || (traffic.Up <= 0 && traffic.Down <= 0) {
+			continue
+		}
+		err = tx.Model(&model.Inbound{}).Where("tag = ? AND node_id IS NULL", traffic.Tag).
+			Updates(map[string]any{
+				"up":   gorm.Expr(database.ClampedAddExpr("up"), traffic.Up),
+				"down": gorm.Expr(database.ClampedAddExpr("down"), traffic.Down),
+			}).Error
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -189,6 +190,24 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) (err error) {
 	if len(traffics) == 0 {
 		return nil
+	}
+	activeCount := 0
+	for _, t := range traffics {
+		if t != nil && (t.Up > 0 || t.Down > 0) {
+			activeCount++
+		}
+	}
+	if activeCount == 0 {
+		return nil
+	}
+	if activeCount < len(traffics) {
+		filtered := make([]*xray.ClientTraffic, 0, activeCount)
+		for _, t := range traffics {
+			if t != nil && (t.Up > 0 || t.Down > 0) {
+				filtered = append(filtered, t)
+			}
+		}
+		traffics = filtered
 	}
 	traffics, err = canonicalizeClientTraffic(tx, traffics)
 	if err != nil {
@@ -1278,13 +1297,20 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 // last_online on a non-zero delta, so idle-but-connected clients would
 // otherwise show a stale "last online" while being reported online.
 func (s *InboundService) BumpClientsLastOnline(emails []string) error {
+	return s.BumpClientsLastOnlineContext(context.Background(), emails)
+}
+
+func (s *InboundService) BumpClientsLastOnlineContext(ctx context.Context, emails []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	uniq := uniqueNonEmptyStrings(emails)
 	if len(uniq) == 0 {
 		return nil
 	}
 	now := time.Now().UnixMilli()
-	return submitTrafficWriteBackground(func() error {
-		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+	return submitTrafficWriteContext(ctx, func() error {
+		return database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -1295,7 +1321,7 @@ func (s *InboundService) BumpClientsLastOnline(emails []string) error {
 			}
 			return nil
 		})
-	})
+	}, true)
 }
 
 func (s *InboundService) GetActiveClientTraffics(emails []string) ([]*xray.ClientTraffic, error) {

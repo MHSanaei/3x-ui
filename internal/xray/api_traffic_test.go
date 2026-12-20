@@ -3,6 +3,7 @@ package xray
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -342,4 +343,171 @@ func TestGetTrafficWithCoverageDistinguishesPartialAndBaseline(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Zero-delta counters must be omitted without losing baselines, pruning, mixed deltas, or coverage (#7536).
+func TestGetTrafficOmitsZeroDeltaEntriesWhilePreservingBaselinesPruningAndCoverage(t *testing.T) {
+	api := startFakeStats(t, [][]*statsService.Stat{
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 400),
+			stat("user>>>gone-1>>>traffic>>>uplink", 10),
+			stat("user>>>gone-2>>>traffic>>>uplink", 10),
+			stat("user>>>gone-3>>>traffic>>>uplink", 10),
+			stat("user>>>gone-4>>>traffic>>>uplink", 10),
+			stat("user>>>gone-5>>>traffic>>>uplink", 10),
+			stat("user>>>gone-6>>>traffic>>>uplink", 10),
+			stat("user>>>gone-7>>>traffic>>>uplink", 10),
+			stat("user>>>gone-8>>>traffic>>>uplink", 10),
+			stat("user>>>gone-9>>>traffic>>>uplink", 10),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+		// Round 2: all live counters unchanged (zero delta), vanished gone-* stats removed.
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 400),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+		// Round 3: mixed@x moves only downlink (+2048); idle@x and quiet-in/out stay unchanged.
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 2448),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+	})
+
+	if _, _, _, err := api.GetTrafficWithCoverage(); err != nil {
+		t.Fatalf("baseline poll: %v", err)
+	}
+
+	tags, clients, cov, err := api.GetTrafficWithCoverage()
+	if err != nil {
+		t.Fatalf("all-zero poll: %v", err)
+	}
+	if !cov.Complete() {
+		t.Fatalf("all-zero poll coverage = %+v, want complete", cov)
+	}
+	if len(tags) != 0 || len(clients) != 0 {
+		t.Fatalf("all-zero poll returned tags=%+v clients=%+v, want both empty", tags, clients)
+	}
+	if got := api.StatsLastValues["user>>>idle@x>>>traffic>>>uplink"]; got != 100 {
+		t.Fatalf("idle@x baseline = %d, want 100 preserved", got)
+	}
+	if _, stale := api.StatsLastValues["user>>>gone-1>>>traffic>>>uplink"]; stale {
+		t.Fatal("vanished gone-1 stat was not pruned")
+	}
+
+	tags, clients, cov, err = api.GetTrafficWithCoverage()
+	if err != nil {
+		t.Fatalf("mixed poll: %v", err)
+	}
+	if !cov.Complete() {
+		t.Fatalf("mixed poll coverage = %+v, want complete", cov)
+	}
+	if len(tags) != 0 {
+		t.Fatalf("quiet inbound/outbound returned %+v, want empty", tags)
+	}
+	if len(clients) != 1 {
+		t.Fatalf("mixed poll returned %d clients (%+v), want only mixed@x", len(clients), clients)
+	}
+	if clients[0].Email != "mixed@x" || clients[0].Up != 0 || clients[0].Down != 2048 {
+		t.Fatalf("mixed@x = %+v, want Up=0 Down=2048", clients[0])
+	}
+}
+
+type benchStatsServer struct {
+	statsService.UnimplementedStatsServiceServer
+	users     []*statsService.Stat
+	inbounds  []*statsService.Stat
+	outbounds []*statsService.Stat
+	active    int
+}
+
+func (f *benchStatsServer) QueryStats(_ context.Context, req *statsService.QueryStatsRequest) (*statsService.QueryStatsResponse, error) {
+	switch req.Pattern {
+	case "user>>>":
+		for i := 0; i < f.active*2; i += 2 {
+			f.users[i].Value += 128
+			f.users[i+1].Value += 512
+		}
+		return &statsService.QueryStatsResponse{Stat: f.users}, nil
+	case "inbound>>>":
+		f.inbounds[0].Value += 1024
+		return &statsService.QueryStatsResponse{Stat: f.inbounds}, nil
+	case "outbound>>>":
+		return &statsService.QueryStatsResponse{Stat: f.outbounds}, nil
+	default:
+		return &statsService.QueryStatsResponse{}, nil
+	}
+}
+
+func BenchmarkGetTrafficWithCoverageMostlyIdle(b *testing.B) {
+	const (
+		totalUsers  = 25000 // 50,000 user stats (uplink + downlink)
+		activeUsers = 135
+	)
+	users := make([]*statsService.Stat, 0, totalUsers*2)
+	for i := range totalUsers {
+		email := fmt.Sprintf("user-%05d@bench.example", i)
+		users = append(users,
+			stat("user>>>"+email+">>>traffic>>>uplink", 1000),
+			stat("user>>>"+email+">>>traffic>>>downlink", 2000),
+		)
+	}
+	inbounds := make([]*statsService.Stat, 0, 20)
+	for i := range 10 {
+		tag := fmt.Sprintf("in-%02d", i)
+		inbounds = append(inbounds,
+			stat("inbound>>>"+tag+">>>traffic>>>uplink", 1000),
+			stat("inbound>>>"+tag+">>>traffic>>>downlink", 2000),
+		)
+	}
+	outbounds := []*statsService.Stat{
+		stat("outbound>>>direct>>>traffic>>>uplink", 1000),
+		stat("outbound>>>direct>>>traffic>>>downlink", 2000),
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	statsService.RegisterStatsServiceServer(srv, &benchStatsServer{
+		users:     users,
+		inbounds:  inbounds,
+		outbounds: outbounds,
+		active:    activeUsers,
+	})
+	go func() { _ = srv.Serve(lis) }()
+	b.Cleanup(srv.Stop)
+
+	api := &XrayAPI{}
+	if err := api.Init(lis.Addr().(*net.TCPAddr).Port); err != nil {
+		b.Fatalf("api init: %v", err)
+	}
+	b.Cleanup(api.Close)
+	if _, _, _, err := api.GetTrafficWithCoverage(); err != nil {
+		b.Fatalf("baseline poll: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_, clients, cov, err := api.GetTrafficWithCoverage()
+		if err != nil || !cov.Complete() || len(clients) != activeUsers {
+			b.Fatalf("unexpected bench poll: clients=%d cov=%+v err=%v", len(clients), cov, err)
+		}
+	}
 }

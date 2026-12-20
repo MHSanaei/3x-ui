@@ -1,9 +1,14 @@
 package service
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -327,5 +332,143 @@ func TestAddClientTrafficResolvesRenamedTuicClientByStableIdentity(t *testing.T)
 		if got.Up != test.up || got.Down != test.down {
 			t.Errorf("traffic for %s = (%d,%d), want (%d,%d)", test.email, got.Up, got.Down, test.up, test.down)
 		}
+	}
+}
+
+// Zero-delta rows must not issue client_traffics SELECTs or inbound/outbound UPDATEs (#7536).
+func TestAddClientTrafficSkipsZeroDeltaRowsWithoutDBQueries(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	db := database.GetDB()
+
+	const sevenDays = int64(7 * 86400000)
+	delayed := model.Client{Email: "delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d101", Enable: true, ExpiryTime: -sevenDays}
+	active := model.Client{Email: "active@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d102", Enable: true}
+	ib := &model.Inbound{
+		UserId: 1, Tag: "zero-in", Enable: true, Port: 45101, Protocol: model.VLESS,
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+		Settings:       clientsSettings(t, []model.Client{delayed, active}),
+	}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	svc := &InboundService{}
+	if err := svc.clientService.SyncInbound(db, ib.Id, []model.Client{delayed, active}); err != nil {
+		t.Fatalf("SyncInbound: %v", err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: delayed.Email, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
+		t.Fatalf("seed delayed traffic: %v", err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: active.Email, Enable: true}).Error; err != nil {
+		t.Fatalf("seed active traffic: %v", err)
+	}
+	for i := range 100 {
+		if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: fmt.Sprintf("idle-%03d@zero", i), Enable: true}).Error; err != nil {
+			t.Fatalf("seed idle-%03d: %v", i, err)
+		}
+	}
+	if err := db.Create(&model.OutboundTraffics{Tag: "zero-out"}).Error; err != nil {
+		t.Fatalf("seed outbound traffic: %v", err)
+	}
+
+	var clientSelects, inboundUpdates, outboundOps, selectedEmails atomic.Int64
+	const (
+		qCB = "test:count_zero_delta_queries"
+		uCB = "test:count_zero_delta_updates"
+		cCB = "test:count_zero_delta_creates"
+	)
+	if err := db.Callback().Query().After("gorm:query").Register(qCB, func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		sqlLower := strings.ToLower(tx.Statement.SQL.String())
+		if tx.Statement.Table == "client_traffics" && strings.Contains(sqlLower, "email in (") && !strings.Contains(sqlLower, "email in (select") {
+			clientSelects.Add(1)
+			selectedEmails.Add(int64(len(tx.Statement.Vars)))
+		}
+		if tx.Statement.Table == "outbound_traffics" {
+			outboundOps.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(qCB) })
+	if err := db.Callback().Update().After("gorm:update").Register(uCB, func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		sqlLower := strings.ToLower(tx.Statement.SQL.String())
+		switch tx.Statement.Table {
+		case "inbounds":
+			if strings.Contains(sqlLower, "tag =") {
+				inboundUpdates.Add(1)
+			}
+		case "outbound_traffics":
+			outboundOps.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(uCB) })
+	if err := db.Callback().Create().Before("gorm:create").Register(cCB, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "outbound_traffics" {
+			outboundOps.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Create().Remove(cCB) })
+
+	zeroClients := make([]*xray.ClientTraffic, 0, 102)
+	zeroClients = append(zeroClients, &xray.ClientTraffic{Email: delayed.Email}, &xray.ClientTraffic{Email: active.Email})
+	for i := range 100 {
+		zeroClients = append(zeroClients, &xray.ClientTraffic{Email: fmt.Sprintf("idle-%03d@zero", i)})
+	}
+	zeroTraffics := []*xray.Traffic{
+		{Tag: "zero-in", IsInbound: true, Up: 0, Down: 0},
+		{Tag: "zero-out", IsOutbound: true, Up: 0, Down: 0},
+	}
+
+	if _, _, err := svc.AddXrayTrafficBatch("batch-zero-only", zeroTraffics, zeroClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(all-zero): %v", err)
+	}
+	if clientSelects.Load() != 0 || inboundUpdates.Load() != 0 || outboundOps.Load() != 0 {
+		t.Fatalf("all-zero batch ran queries: clientSelects=%d inboundUpdates=%d outboundOps=%d, want all 0",
+			clientSelects.Load(), inboundUpdates.Load(), outboundOps.Load())
+	}
+	var delayedRow xray.ClientTraffic
+	if err := db.Where("email = ?", delayed.Email).First(&delayedRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if delayedRow.ExpiryTime != -sevenDays {
+		t.Fatalf("zero-delta batch converted negative expiry to %d, want %d", delayedRow.ExpiryTime, -sevenDays)
+	}
+
+	// Mixed batch: 1 active client + 100 zero-delta clients must query and update only the 1 active client.
+	clientSelects.Store(0)
+	selectedEmails.Store(0)
+	inboundUpdates.Store(0)
+	outboundOps.Store(0)
+	mixedClients := append([]*xray.ClientTraffic{{Email: active.Email, Up: 0, Down: 512}}, zeroClients[2:]...)
+	mixedTraffics := []*xray.Traffic{
+		{Tag: "zero-in", IsInbound: true, Up: 0, Down: 512},
+		{Tag: "zero-out", IsOutbound: true, Up: 0, Down: 0},
+	}
+	if _, _, err := svc.AddXrayTrafficBatch("batch-mixed", mixedTraffics, mixedClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(mixed): %v", err)
+	}
+	if clientSelects.Load() != 1 || selectedEmails.Load() != 1 {
+		t.Fatalf("mixed batch clientSelects=%d selectedEmails=%d, want 1/1", clientSelects.Load(), selectedEmails.Load())
+	}
+	if inboundUpdates.Load() != 1 || outboundOps.Load() != 0 {
+		t.Fatalf("mixed batch inboundUpdates=%d outboundOps=%d, want 1/0", inboundUpdates.Load(), outboundOps.Load())
+	}
+	var activeRow xray.ClientTraffic
+	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if activeRow.Up != 0 || activeRow.Down != 512 {
+		t.Fatalf("activeRow = (%d,%d), want (0,512)", activeRow.Up, activeRow.Down)
 	}
 }

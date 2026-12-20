@@ -1708,10 +1708,15 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 				lastValue = 0
 			}
 			value := stat.Value - lastValue
-			if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
+			if value <= 0 {
+				continue
+			}
+			if family == "user>>>" {
+				if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
+					processClientTraffic(matches, value, emailTrafficMap)
+				}
+			} else if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
 				processTraffic(matches, value, tagTrafficMap)
-			} else if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
-				processClientTraffic(matches, value, emailTrafficMap)
 			}
 		}
 	}
