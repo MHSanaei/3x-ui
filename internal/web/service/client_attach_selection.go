@@ -129,10 +129,10 @@ func attachFilter(sourceID int, search, group string) (string, []any) {
 		}
 		const like = " LIKE ? ESCAPE '\\'"
 		predicates := []string{"LOWER(c.email)" + like, "LOWER(" + col + ")" + like}
-		pattern := "%" + escapeLikeLiteral(strings.ToLower(search)) + "%"
+		pattern := "%" + EscapeLikeLiteral(strings.ToLower(search)) + "%"
 		args = append(args, pattern, pattern)
 		for _, variant := range caseVariants(search) {
-			pattern := "%" + escapeLikeLiteral(variant) + "%"
+			pattern := "%" + EscapeLikeLiteral(variant) + "%"
 			predicates = append(predicates, "c.email"+like, col+like)
 			args = append(args, pattern, pattern)
 		}

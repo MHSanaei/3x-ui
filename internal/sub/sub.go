@@ -63,7 +63,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 
 	if subDomain != "" {
-		engine.Use(middleware.DomainValidatorMiddleware(subDomain))
+		trustedProxyCIDRs := service.DefaultTrustedProxyCIDRs
+		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+			trustedProxyCIDRs = value
+		}
+		engine.Use(middleware.DomainValidatorMiddleware(subDomain, trustedProxyCIDRs))
 	}
 
 	LinksPath, err := s.settingService.GetSubPath()
