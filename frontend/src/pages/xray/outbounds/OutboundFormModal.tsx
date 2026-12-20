@@ -408,7 +408,12 @@ export default function OutboundFormModal({
       values = methods.getValues();
     }
     if (values.protocol === 'amneziawg') {
-      const result = AmneziaWGOutboundSettingsSchema.safeParse(values.settings);
+      // InputNumber returns null when cleared. Both optional fields use zero for automatic selection.
+      const result = AmneziaWGOutboundSettingsSchema.safeParse({
+        ...values.settings,
+        mtu: values.settings.mtu ?? 0,
+        listenPort: values.settings.listenPort ?? 0,
+      });
       if (!result.success) {
         const issue = result.error.issues[0];
         messageApi.error(

@@ -1501,6 +1501,23 @@ describe('OutboundFormModal JSON tab', () => {
     },
   );
 
+  it('treats cleared optional AWG port and MTU as unset in Basics', async () => {
+    const { onConfirm } = openModal({
+      tag: 'awg',
+      protocol: 'amneziawg',
+      settings: { listenPort: 51820, mtu: 1380, address: ['10.0.0.2/32'] },
+    });
+    for (const value of ['51820', '1380']) {
+      const input = screen.getByDisplayValue(value);
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.blur(input);
+    }
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].settings.listenPort).toBeUndefined();
+    expect(onConfirm.mock.calls[0][0].settings.mtu).toBeUndefined();
+  });
+
   it('keeps an invalid saved AWG port visible across tabs and allows repair in Basics', async () => {
     const { onConfirm } = openModal({
       tag: 'legacy',
