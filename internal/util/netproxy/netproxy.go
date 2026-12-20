@@ -15,6 +15,14 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+const (
+	defaultDialTimeout   = 30 * time.Second
+	defaultDialKeepAlive = 30 * time.Second
+)
+
+// defaultResponseHeaderTimeout bounds proxied requests with zero client Timeout.
+var defaultResponseHeaderTimeout = 30 * time.Second
+
 // NewHTTPClient returns an *http.Client whose transport honors proxyURL.
 //
 // An empty proxyURL yields a plain client (unchanged behavior). socks5/socks5h
@@ -44,7 +52,11 @@ func NewHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error)
 			password, _ := parsed.User.Password()
 			auth = &proxy.Auth{User: parsed.User.Username(), Password: password}
 		}
-		dialer, err := proxy.SOCKS5("tcp", parsed.Host, auth, proxy.Direct)
+		forwardDialer := &net.Dialer{
+			Timeout:   defaultDialTimeout,
+			KeepAlive: defaultDialKeepAlive,
+		}
+		dialer, err := proxy.SOCKS5("tcp", parsed.Host, auth, forwardDialer)
 		if err != nil {
 			return nil, fmt.Errorf("create socks5 dialer: %w", err)
 		}
@@ -65,8 +77,14 @@ func NewHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error)
 }
 
 func baseTransport() *http.Transport {
+	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		return base.Clone()
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
 	}
-	return &http.Transport{}
+	if transport.ResponseHeaderTimeout == 0 {
+		transport.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
+	return transport
 }

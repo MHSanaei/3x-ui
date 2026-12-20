@@ -21,18 +21,24 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
-const inboundMoveCredentialKey = "inbound_move_peer_credential"
+const (
+	inboundMoveCredentialKey = "inbound_move_peer_credential"
+	// MaxMovePeerBodyBytes matches bindMovePeerBody's staging cap for apply and preflight.
+	MaxMovePeerBodyBytes = 16 << 20
+)
 
 // registerInboundMovePeerRoutes authorizes only enrolled node credentials for mutations.
 func (a *APIController) registerInboundMovePeerRoutes(parent *gin.RouterGroup) {
-	peer := parent.Group(runtime.InboundMovePeerPath, a.checkAPIAuth, checkInboundMovePeerAuth, middleware.ConfigEnvelopeMiddleware())
-	peer.GET("/identity", a.inboundMovePeerIdentity)
-	peer.POST("/reserve", a.reserveInboundMovePeer)
-	peer.POST("/status", a.readInboundMovePeerStatus)
-	peer.POST("/apply", a.applyInboundMovePeerStep)
-	peer.POST("/preflight", a.checkInboundMovePeer)
-	peer.POST("/enroll", a.enrollInboundMovePeer)
-	peer.POST("/recoveryStatus", a.readInboundMovePeerRecovery)
+	peer := parent.Group(runtime.InboundMovePeerPath, a.checkAPIAuth, checkInboundMovePeerAuth)
+	standardEnvelope := middleware.ConfigEnvelopeMiddleware()
+	largeEnvelope := middleware.ConfigEnvelopeMiddlewareWithLimit(MaxMovePeerBodyBytes)
+	peer.GET("/identity", standardEnvelope, a.inboundMovePeerIdentity)
+	peer.POST("/reserve", standardEnvelope, a.reserveInboundMovePeer)
+	peer.POST("/status", standardEnvelope, a.readInboundMovePeerStatus)
+	peer.POST("/apply", largeEnvelope, a.applyInboundMovePeerStep)
+	peer.POST("/preflight", largeEnvelope, a.checkInboundMovePeer)
+	peer.POST("/enroll", standardEnvelope, a.enrollInboundMovePeer)
+	peer.POST("/recoveryStatus", standardEnvelope, a.readInboundMovePeerRecovery)
 }
 
 func moveBearerFingerprint(token string) string {
@@ -158,7 +164,7 @@ func bindMovePeerBody(c *gin.Context, req any) error {
 	limit := int64(4096)
 	if strings.HasSuffix(c.FullPath(), runtime.InboundMovePeerPath+"/apply") ||
 		strings.HasSuffix(c.FullPath(), runtime.InboundMovePeerPath+"/preflight") {
-		limit = 16 << 20
+		limit = MaxMovePeerBodyBytes
 	}
 	if isProtobufRequest(c) {
 		switch dst := req.(type) {

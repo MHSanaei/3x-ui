@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -2641,7 +2642,7 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 }
 
 func saveUploadedFile(file multipart.File, dstPath string) error {
-	dst, err := os.Create(dstPath)
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -2789,6 +2790,35 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 	return nil
 }
 
+// geofileMetadataTimeout bounds small geofile tag and checksum HTTP calls.
+var geofileMetadataTimeout = 30 * time.Second
+
+// geofileReadIdleTimeout cancels a geofile download if no bytes arrive in this
+// window, while allowing slow links making steady progress to finish.
+var geofileReadIdleTimeout = 60 * time.Second
+
+// maxGeofileBytes caps any single downloaded geo database so a misbehaving or
+// compromised upstream cannot exhaust disk space.
+var maxGeofileBytes int64 = 128 << 20
+
+type idleTimeoutReader struct {
+	r        io.Reader
+	timer    *time.Timer
+	timeout  time.Duration
+	timedOut *atomic.Bool
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.timeout)
+	}
+	if err != nil && !errors.Is(err, io.EOF) && r.timedOut.Load() {
+		return n, fmt.Errorf("read stalled for %v: %w", r.timeout, context.DeadlineExceeded)
+	}
+	return n, err
+}
+
 // installGeofiles downloads the wanted databases into the asset folder and reports how
 // many it installed, with one message per upstream that failed.
 func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []string) {
@@ -2807,6 +2837,7 @@ func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []
 	}
 	defer os.RemoveAll(stageDir)
 
+	ctx := context.Background()
 	client := s.settingService.NewProxiedHTTPClient(0)
 
 	var errorMessages []string
@@ -2815,7 +2846,7 @@ func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []
 		entries := byRepo[repo]
 		slices.SortFunc(entries, func(a, b geofileEntry) int { return strings.Compare(a.FileName, b.FileName) })
 
-		staged, err := s.stageGeofileRelease(client, entries, binFolder, stageDir)
+		staged, err := s.stageGeofileRelease(ctx, client, entries, binFolder, stageDir)
 		if err != nil {
 			errorMessages = append(errorMessages, err.Error())
 			continue
@@ -2833,13 +2864,16 @@ func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []
 
 // stageGeofileRelease downloads one upstream's databases and verifies each against a
 // digest from the same source, staging all of them or none.
-func (s *ServerService) stageGeofileRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
-	staged, err := s.stageGeofilesFromRelease(client, entries, binFolder, stageDir)
+func (s *ServerService) stageGeofileRelease(ctx context.Context, client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
+	staged, err := s.stageGeofilesFromRelease(ctx, client, entries, binFolder, stageDir)
 	if err == nil {
 		return staged, nil
 	}
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
 	// A release can be published and then fail to upload, leaving `latest` empty.
-	staged, branchErr := s.stageGeofiles(client, entries, binFolder, stageDir, geofileEntry.branchURL)
+	staged, branchErr := s.stageGeofiles(ctx, client, entries, binFolder, stageDir, geofileEntry.branchURL)
 	if branchErr != nil {
 		return nil, common.NewErrorf("%v; the release branch failed as well: %v", err, branchErr)
 	}
@@ -2847,26 +2881,26 @@ func (s *ServerService) stageGeofileRelease(client *http.Client, entries []geofi
 	return staged, nil
 }
 
-func (s *ServerService) stageGeofilesFromRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
+func (s *ServerService) stageGeofilesFromRelease(ctx context.Context, client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
 	// Resolve "latest" once. These upstreams publish several times a day, and a
 	// release landing mid-batch would check one release's digest against another's bytes.
-	tag, err := resolveGeofileTag(client, entries[0].latestURL())
+	tag, err := resolveGeofileTag(ctx, client, entries[0].latestURL())
 	if err != nil {
-		return nil, common.NewErrorf("Error resolving Geofile release from %s: %v", entries[0].Repo, err)
+		return nil, fmt.Errorf("Error resolving Geofile release from %s: %w", entries[0].Repo, err)
 	}
-	return s.stageGeofiles(client, entries, binFolder, stageDir, func(entry geofileEntry) string {
+	return s.stageGeofiles(ctx, client, entries, binFolder, stageDir, func(entry geofileEntry) string {
 		return entry.taggedURL(tag)
 	})
 }
 
-func (s *ServerService) stageGeofiles(client *http.Client, entries []geofileEntry, binFolder, stageDir string, assetURL func(geofileEntry) string) ([]stagedGeofile, error) {
+func (s *ServerService) stageGeofiles(ctx context.Context, client *http.Client, entries []geofileEntry, binFolder, stageDir string, assetURL func(geofileEntry) string) ([]stagedGeofile, error) {
 	var staged []stagedGeofile
 	for _, entry := range entries {
 		destPath := filepath.Join(binFolder, entry.FileName)
 		stagePath := filepath.Join(stageDir, entry.FileName)
-		changed, err := s.stageGeofile(client, entry, assetURL(entry), destPath, stagePath)
+		changed, err := s.stageGeofile(ctx, client, entry, assetURL(entry), destPath, stagePath)
 		if err != nil {
-			return nil, common.NewErrorf("Error downloading Geofile '%s': %v", entry.FileName, err)
+			return nil, fmt.Errorf("Error downloading Geofile '%s': %w", entry.FileName, err)
 		}
 		if changed {
 			staged = append(staged, stagedGeofile{destPath: destPath, stagePath: stagePath})
@@ -2877,11 +2911,18 @@ func (s *ServerService) stageGeofiles(client *http.Client, entries []geofileEntr
 
 // resolveGeofileTag reads the immutable release tag a `latest` download
 // redirects to, so the asset and its digest cannot come from two releases.
-func resolveGeofileTag(client *http.Client, latestURL string) (string, error) {
+func resolveGeofileTag(ctx context.Context, client *http.Client, latestURL string) (string, error) {
+	reqCtx := ctx
+	if timeout := geofileMetadataTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	pinned := *client
 	pinned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, latestURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, latestURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -2890,7 +2931,7 @@ func resolveGeofileTag(client *http.Client, latestURL string) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 
 	location := resp.Header.Get("Location")
 	if location == "" {
@@ -2916,8 +2957,22 @@ func geofileTagFromLocation(location string) (string, error) {
 
 // stageGeofile downloads one database into stagePath and checks it against the
 // SHA-256 its upstream publishes. It reports false on 304, staging nothing.
-func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, assetURL, destPath, stagePath string) (bool, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, assetURL, nil)
+func (s *ServerService) stageGeofile(ctx context.Context, client *http.Client, entry geofileEntry, assetURL, destPath, stagePath string) (bool, error) {
+	idleTimeout := geofileReadIdleTimeout
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	var idleTimedOut atomic.Bool
+	var timer *time.Timer
+	if idleTimeout > 0 {
+		timer = time.AfterFunc(idleTimeout, func() {
+			idleTimedOut.Store(true)
+			cancelReq()
+		})
+		defer timer.Stop()
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, assetURL, nil)
 	if err != nil {
 		return false, common.NewErrorf("Failed to create HTTP request for %s: %v", assetURL, err)
 	}
@@ -2930,9 +2985,15 @@ func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, as
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if idleTimedOut.Load() {
+			return false, fmt.Errorf("Failed to download Geofile from %s: stalled for %v: %w", assetURL, idleTimeout, context.DeadlineExceeded)
+		}
 		return false, common.NewErrorf("Failed to download Geofile from %s: %v", assetURL, err)
 	}
 	defer resp.Body.Close()
+	if timer != nil {
+		timer.Reset(idleTimeout)
+	}
 
 	// Parse Last-Modified header from server
 	var serverModTime time.Time
@@ -2964,22 +3025,46 @@ func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, as
 		return false, common.NewErrorf("Failed to download Geofile from %s: received status code %d", assetURL, resp.StatusCode)
 	}
 
+	limit := maxGeofileBytes
+	if resp.ContentLength > limit {
+		return false, common.NewErrorf("Geofile %s exceeds maximum allowed size of %d bytes", entry.FileName, limit)
+	}
+
 	file, err := os.Create(stagePath)
 	if err != nil {
 		return false, common.NewErrorf("Failed to create Geofile %s: %v", stagePath, err)
 	}
+	var body io.Reader = resp.Body
+	if timer != nil {
+		body = &idleTimeoutReader{
+			r:        resp.Body,
+			timer:    timer,
+			timeout:  idleTimeout,
+			timedOut: &idleTimedOut,
+		}
+	}
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(file, hasher), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(body, limit+1))
+	if timer != nil {
+		timer.Stop()
+	}
+	if err != nil {
 		file.Close()
-		return false, common.NewErrorf("Failed to save Geofile %s: %v", stagePath, err)
+		_ = os.Remove(stagePath)
+		return false, fmt.Errorf("Failed to save Geofile %s: %w", stagePath, err)
 	}
 	if err := file.Close(); err != nil {
+		_ = os.Remove(stagePath)
 		return false, common.NewErrorf("Failed to save Geofile %s: %v", stagePath, err)
+	}
+	if written > limit {
+		_ = os.Remove(stagePath)
+		return false, common.NewErrorf("Geofile %s exceeds maximum allowed size of %d bytes", entry.FileName, limit)
 	}
 
 	// TLS protects the transport, not the artifact. Xray parses these databases
 	// when it builds its routing matchers, so a bad one takes the core down.
-	want, err := s.fetchGeofileDigest(client, assetURL+".sha256sum", entry.Asset)
+	want, err := s.fetchGeofileDigest(ctx, client, assetURL+".sha256sum", entry.Asset)
 	if err != nil {
 		return false, err
 	}
@@ -2993,8 +3078,14 @@ func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, as
 
 // fetchGeofileDigest downloads the .sha256sum sidecar published beside a geo
 // database and returns the digest it lists for assetName.
-func (s *ServerService) fetchGeofileDigest(client *http.Client, sumsURL, assetName string) (string, error) {
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, sumsURL, nil)
+func (s *ServerService) fetchGeofileDigest(ctx context.Context, client *http.Client, sumsURL, assetName string) (string, error) {
+	reqCtx := ctx
+	if timeout := geofileMetadataTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, sumsURL, nil)
 	if reqErr != nil {
 		return "", fmt.Errorf("download geofile checksum: %w", reqErr)
 	}
