@@ -1455,6 +1455,56 @@ export const EXAMPLES: Record<string, unknown> = {
   "MasterRoutingAck": {
     "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   },
+  "MixedProxyAccount": {
+    "number": 1,
+    "pass": "example@pass",
+    "user": "alice"
+  },
+  "MixedProxyEndpoint": {
+    "address": "proxy.example.com:8080",
+    "links": [
+      {
+        "account": 1,
+        "http": "http://alice:example%40pass@proxy.example.com:8080",
+        "plain": "proxy.example.com:8080:alice:example@pass",
+        "socks5": "socks5://alice:example%40pass@proxy.example.com:8080",
+        "socks5h": "socks5h://alice:example%40pass@proxy.example.com:8080",
+        "telegram": "https://t.me/socks?server=proxy.example.com\u0026port=8080\u0026user=alice\u0026pass=example%40pass"
+      }
+    ]
+  },
+  "MixedProxyLink": {
+    "account": 1,
+    "http": "http://alice:example%40pass@proxy.example.com:8080",
+    "plain": "proxy.example.com:8080:alice:example@pass",
+    "socks5": "socks5://alice:example%40pass@proxy.example.com:8080",
+    "socks5h": "socks5h://alice:example%40pass@proxy.example.com:8080",
+    "telegram": "https://t.me/socks?server=proxy.example.com\u0026port=8080\u0026user=alice\u0026pass=example%40pass"
+  },
+  "MixedProxyLinks": {
+    "accounts": [
+      {
+        "number": 1,
+        "pass": "example@pass",
+        "user": "alice"
+      }
+    ],
+    "endpoints": [
+      {
+        "address": "proxy.example.com:8080",
+        "links": [
+          {
+            "account": 1,
+            "http": "http://alice:example%40pass@proxy.example.com:8080",
+            "plain": "proxy.example.com:8080:alice:example@pass",
+            "socks5": "socks5://alice:example%40pass@proxy.example.com:8080",
+            "socks5h": "socks5h://alice:example%40pass@proxy.example.com:8080",
+            "telegram": "https://t.me/socks?server=proxy.example.com\u0026port=8080\u0026user=alice\u0026pass=example%40pass"
+          }
+        ]
+      }
+    ]
+  },
   "Msg": {
     "msg": "",
     "obj": null,
@@ -1642,6 +1692,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "email": "user1",
     "inboundId": 1
   },
+  "NodeSnapshotInboundRef": {
+    "id": 1,
+    "token": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
   "NodeSnapshotStructure": {
     "attachments": [
       {
@@ -1649,9 +1703,13 @@ export const EXAMPLES: Record<string, unknown> = {
         "inboundId": 1
       }
     ],
-    "inbounds": [
-      null
-    ]
+    "inboundRefs": [
+      {
+        "id": 1,
+        "token": "0000000000000000000000000000000000000000000000000000000000000001"
+      }
+    ],
+    "inbounds": null
   },
   "NodeTelemetry": {
     "cpuPct": 12.5,

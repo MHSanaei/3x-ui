@@ -39,6 +39,11 @@ export const keys = {
     options: () => ['inbounds', 'options'] as const,
     amneziawgKernelReadiness: () => ['inbounds', 'amneziawgKernelReadiness'] as const,
   },
+  // Outside the inbounds root and keyed by the inbound's own fields: an edit of the inbound
+  // asks again, an unrelated inbound broadcast does not redraw CIDR Host addresses.
+  mixedLinks: {
+    byInbound: (id: number, revision: string) => ['mixedLinks', id, revision] as const,
+  },
   clients: {
     root: () => ['clients'] as const,
     subLinks: (selection: { email: string; id: number }[]) =>

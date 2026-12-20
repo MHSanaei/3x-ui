@@ -70,6 +70,14 @@ func (s *MasterRoutingService) Accept(masterGuid string, raw []byte) (string, er
 	if err == nil && stored.Hash == hash {
 		return hash, nil
 	}
+	// A database the rules name is downloaded first, as it is for the node's own config.
+	router, err := json.Marshal(map[string]any{"rules": rules})
+	if err != nil {
+		return "", err
+	}
+	if err := downloadMissingGeofiles(&xray.Config{RouterConfig: router}); err != nil {
+		return "", err
+	}
 	if err := testRoutingRulesWithCore(rules, balancers); err != nil {
 		return "", fmt.Errorf("the node's Xray refused the rules: %w", err)
 	}

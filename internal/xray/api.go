@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -495,6 +496,11 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 	if err := checkUntrustedBuildInput(detour.StreamSetting, outbound); err != nil {
 		return err
 	}
+	if strings.EqualFold(detour.Protocol, "vless") && detour.Settings != nil {
+		if err := ValidateVLESSOutboundTestseed(*detour.Settings); err != nil {
+			return err
+		}
+	}
 	localizeNoiseScripts(detour.StreamSetting)
 	built, err := detour.Build()
 	if err != nil {
@@ -570,7 +576,7 @@ func validateHandlerSettings(settings *serial.TypedMessage) error {
 	case *wireguard.DeviceConfig:
 		return validateWireguardClient(config)
 	case *vlessOutbound.Config:
-		return validateVlessEncryption(config)
+		return validateVlessOutbound(config)
 	case *shadowsocks_2022.ClientConfig:
 		return validateShadowsocks2022Key(config)
 	}
@@ -610,9 +616,9 @@ func validateWireguardClient(device *wireguard.DeviceConfig) error {
 	return nil
 }
 
-// validateVlessEncryption mirrors proxy/vless/outbound.New, which parses the padding spec
-// and the X25519 / ML-KEM-768 keys of "encryption" through ClientInstance.Init.
-func validateVlessEncryption(config *vlessOutbound.Config) error {
+// validateVlessOutbound mirrors proxy/vless/outbound.New and XtlsPadding,
+// rejecting unusable encryption keys and zero testseed random bounds (#7693).
+func validateVlessOutbound(config *vlessOutbound.Config) error {
 	if config.Vnext == nil || config.Vnext.User == nil {
 		return nil
 	}
@@ -621,7 +627,13 @@ func validateVlessEncryption(config *vlessOutbound.Config) error {
 		return err
 	}
 	account, ok := user.Account.(*vless.MemoryAccount)
-	if !ok || account.Encryption == "" || account.Encryption == "none" {
+	if !ok {
+		return nil
+	}
+	if err := validateVLESSTestseedValues(account.Testseed); err != nil {
+		return err
+	}
+	if account.Encryption == "" || account.Encryption == "none" {
 		return nil
 	}
 	var keys [][]byte
@@ -1175,23 +1187,11 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 		if tag := reverseTag(user["reverse"]); tag != "" {
 			vlessAccount.Reverse = &vless.Reverse{Tag: tag}
 		}
-		if testseedVal, ok := user["testseed"]; ok {
-			if testseedArr, ok := testseedVal.([]any); ok && len(testseedArr) >= 4 {
-				testseed := make([]uint32, len(testseedArr))
-				for i, v := range testseedArr {
-					if num, ok := v.(float64); ok {
-						testseed[i] = uint32(num)
-					}
-				}
-				vlessAccount.Testseed = testseed
-			} else if testseedArr, ok := testseedVal.([]uint32); ok && len(testseedArr) >= 4 {
-				vlessAccount.Testseed = testseedArr
-			}
+		if testseed := parseVLESSTestseed(lookupVLESSTestseedValue(user)); testseed != nil {
+			vlessAccount.Testseed = testseed
 		}
 		if testpreVal, ok := user["testpre"]; ok {
-			if testpre, ok := testpreVal.(float64); ok && testpre > 0 {
-				vlessAccount.Testpre = uint32(testpre)
-			} else if testpre, ok := testpreVal.(uint32); ok && testpre > 0 {
+			if testpre, ok := asUint32(testpreVal); ok && testpre > 0 {
 				vlessAccount.Testpre = testpre
 			}
 		}
@@ -1295,6 +1295,59 @@ func masqueUserPassword(user map[string]any) (string, error) {
 		return pass, err
 	}
 	return getRequiredUserString(user, "password")
+}
+
+// parseVLESSTestseed validates a VLESS testseed for live/hot-diff updates,
+// returning nil when malformed or unsafe for Xray-core's XtlsPadding.
+func parseVLESSTestseed(v any) []uint32 {
+	var seed []uint32
+	switch arr := v.(type) {
+	case []any:
+		if len(arr) < 4 {
+			return nil
+		}
+		seed = make([]uint32, len(arr))
+		for i, elem := range arr {
+			num, ok := asUint32(elem)
+			if !ok {
+				return nil
+			}
+			seed[i] = num
+		}
+	case []uint32:
+		if len(arr) < 4 {
+			return nil
+		}
+		seed = append([]uint32(nil), arr...)
+	default:
+		return nil
+	}
+	if validateVLESSTestseedValues(seed) != nil {
+		return nil
+	}
+	return seed
+}
+
+// asUint32 converts decoded JSON numbers (json.Number from UseNumber or float64)
+// and uint32 values into an exact uint32 without silent truncation or wrap.
+func asUint32(v any) (uint32, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		u, err := strconv.ParseUint(n.String(), 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return uint32(u), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > math.MaxUint32 || math.Trunc(n) != n {
+			return 0, false
+		}
+		return uint32(n), true
+	case uint32:
+		return n, true
+	default:
+		return 0, false
+	}
 }
 
 // UserAddOp describes a user addition; Replace=false skips legacy SS pre-remove.
@@ -1655,10 +1708,12 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 				lastValue = 0
 			}
 			value := stat.Value - lastValue
-			if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
+			if family == "user>>>" {
+				if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
+					processClientTraffic(matches, value, emailTrafficMap)
+				}
+			} else if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
 				processTraffic(matches, value, tagTrafficMap)
-			} else if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
-				processClientTraffic(matches, value, emailTrafficMap)
 			}
 		}
 	}

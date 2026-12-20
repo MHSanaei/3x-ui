@@ -374,6 +374,48 @@ func TestAmneziaWGConfigTextRejectsLineBreakInAnyValue(t *testing.T) {
 	}
 }
 
+func TestAmneziaWGIPv6EndpointBracketing(t *testing.T) {
+	serverPriv, serverPub := mustWireguardKeypair(t)
+	clientPriv, _ := mustWireguardKeypair(t)
+	server := &amneziawg.ServerSettings{
+		PrivateKey: serverPriv,
+		PublicKey:  serverPub,
+		MTU:        1420,
+	}
+	client := &model.Client{
+		Email:      "ipv6-user",
+		PrivateKey: clientPriv,
+		AllowedIPs: []string{"10.8.1.2/32"},
+	}
+
+	for _, host := range []string{"2001:db8::1", "[2001:db8::1]"} {
+		conf := amneziaWGConfigText(server, client, host, 51820, "v6")
+		if !strings.Contains(conf, "Endpoint = [2001:db8::1]:51820") {
+			t.Fatalf("host %q did not bracket IPv6 endpoint:\n%s", host, conf)
+		}
+	}
+
+	if got := amneziaWGConfigText(server, client, "2001:db8::1\nPostUp = id", 51820, "v6"); got != "" {
+		t.Fatalf("host with newline must be rejected, got:\n%s", got)
+	}
+
+	inbound := &model.Inbound{
+		Listen:   "2001:db8::1",
+		Port:     51820,
+		Protocol: model.AmneziaWG,
+		Remark:   "awg-v6",
+		Settings: fmt.Sprintf(
+			`{"server":{"privateKey":%q,"publicKey":%q,"mtu":1420},"clients":[{"email":"ipv6-user","privateKey":%q,"allowedIPs":["10.8.1.2/32"]}]}`,
+			serverPriv, serverPub, clientPriv,
+		),
+	}
+	link := (&SubService{}).genAmneziaWGLink(inbound, "ipv6-user")
+	conf := decodeAmneziaWGSubLink(t, link)
+	if !strings.Contains(conf, "Endpoint = [2001:db8::1]:51820") {
+		t.Fatalf("genAmneziaWGLink did not bracket IPv6 endpoint:\n%s", conf)
+	}
+}
+
 // Guards an asymmetry: the server derives its MTU from S4, but a config with no
 // MTU line leaves the client at 1420 and fragments client-to-server only.
 func TestAmneziaWGConfigTextAlwaysCarriesTheServerMTU(t *testing.T) {

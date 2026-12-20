@@ -870,6 +870,11 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		transport, _ := newStream["network"].(string)
 		newConfigJson["outbounds"] = newOutbounds
 		newConfigJson["remarks"] = subReq.endpointRemark(inbound, client.Email, extPrxy, transport)
+		// Raw links get the host's description through appendHappServerDescription; JSON
+		// configs carry it as Happ's meta.serverDescription, ignored by Xray like remarks (#7709).
+		if desc := externalProxyToEndpoint(extPrxy).ServerDescription; desc != "" {
+			newConfigJson["meta"] = map[string]any{"serverDescription": desc}
+		}
 
 		newConfig, _ := json.MarshalIndent(newConfigJson, "", "  ")
 		newJsonArray = append(newJsonArray, newConfig)

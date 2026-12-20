@@ -1492,7 +1492,7 @@ func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	if network == "xdrive" {
 		return false
 	}
-	if network == "tcp" && (security == "tls" || security == "reality") {
+	if common.IsTCPTransport(network) && (security == "tls" || security == "reality") {
 		return true
 	}
 	return vlessEncryptionEnabled(settings)

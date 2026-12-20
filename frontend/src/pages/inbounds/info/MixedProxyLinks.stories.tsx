@@ -1,14 +1,62 @@
+import { useState, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
+import type { MixedProxyLinks } from '@/generated/zod';
 import { setDatepicker } from '@/hooks/useDatepicker';
 import { DBInbound } from '@/models/dbinbound';
+import { HttpUtil, Msg } from '@/utils';
 import InboundInfoModal from './InboundInfoModal';
+
+// The modal reads the Mixed links through React Query.
+function WithQueryClient({ children }: { children: ReactNode }) {
+  const [client] = useState(() => new QueryClient());
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+const accounts = [
+  { number: 1, user: 'alice', pass: 'example@pass' },
+  { number: 2, user: 'bob', pass: 'second#pass' },
+];
+
+const served: MixedProxyLinks = {
+  accounts,
+  endpoints: ['edge.example.com:1080', 'proxy.example.com:8080'].map((address) => ({
+    address,
+    links: accounts.map(({ number, user, pass }) => {
+      const authority = `${user}:${encodeURIComponent(pass)}@${address}`;
+      return {
+        account: number,
+        socks5: `socks5://${authority}`,
+        socks5h: `socks5h://${authority}`,
+        http: `http://${authority}`,
+        telegram: `https://t.me/socks?server=${address.split(':')[0]}`,
+        plain: `${address}:${user}:${pass}`,
+      };
+    }),
+  })),
+};
 
 const meta = {
   title: 'Inbounds/Mixed proxy links',
   component: InboundInfoModal,
-  beforeEach: () => setDatepicker('gregorian'),
+  decorators: [
+    (Story) => (
+      <WithQueryClient>
+        <Story />
+      </WithQueryClient>
+    ),
+  ],
+  beforeEach: () => {
+    setDatepicker('gregorian');
+    const { get } = HttpUtil;
+    HttpUtil.get = async <T,>(url: string) =>
+      new Msg<T>(url === '/panel/api/inbounds/7/mixedLinks', '', served as T);
+    return () => {
+      HttpUtil.get = get;
+    };
+  },
   args: {
     open: true,
     onClose: () => {},
@@ -26,14 +74,6 @@ const meta = {
         ],
       },
     }),
-    hosts: [
-      {
-        groupId: 'g',
-        remark: '',
-        inboundIds: [7],
-        hosts: ['edge.example.com:1080', 'proxy.example.com:8080'],
-      },
-    ],
   },
 } satisfies Meta<typeof InboundInfoModal>;
 export default meta;
