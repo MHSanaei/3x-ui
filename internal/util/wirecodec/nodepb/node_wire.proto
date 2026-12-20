@@ -140,11 +140,18 @@ message NodeSnapshotAttachment {
   string email = 2;
 }
 
+message NodeSnapshotInboundRef {
+  int64 id = 1;
+  string token = 2;
+}
+
 message NodeSnapshotStructure {
   repeated Inbound inbounds = 1;
   bool inbounds_present = 2;
   repeated NodeSnapshotAttachment attachments = 3;
   bool attachments_present = 4;
+  repeated NodeSnapshotInboundRef inbound_refs = 5;
+  bool inbound_refs_present = 6;
 }
 
 message NodeInboundTraffic {

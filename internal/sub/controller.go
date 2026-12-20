@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -715,8 +716,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	// loads from `<basePath>assets/...` where the static handler is
 	// actually mounted.
 	if basePath != "/" && basePath != "" {
-		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+basePath+`assets/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+basePath+`assets/`))
+		escapedAttrBase := html.EscapeString(basePath)
+		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+escapedAttrBase+`assets/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+escapedAttrBase+`assets/`))
 	}
 
 	subData := a.subPageContext(page)
@@ -746,20 +748,11 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		subDataJSON = []byte("{}")
 	}
 
-	// Defense-in-depth string-escape for the basePath embed — admin-
-	// controlled but cheap to harden.
-	jsEscape := strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"<", `<`,
-		">", `>`,
-		"&", `&`,
-	)
-	escapedBase := jsEscape.Replace(basePath)
+	// Encode as a JSON string literal so <, >, &, and line separators cannot
+	// break out of the inline <script> tag.
+	escapedBase, _ := json.Marshal(basePath)
 
-	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
+	inject := []byte(`<script>window.X_UI_BASE_PATH=` + string(escapedBase) + `;` +
 		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 

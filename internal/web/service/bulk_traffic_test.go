@@ -333,3 +333,130 @@ func TestTrafficReset_RestoresClientDisabledByGlobalUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestResetClientTrafficWithoutTrafficRow(t *testing.T) {
+	cases := []struct {
+		name         string
+		seedClient   bool
+		entryEnable  bool
+		recordEnable bool
+		wantEnable   bool
+	}{
+		{
+			name:         "enabled client without traffic row",
+			seedClient:   true,
+			entryEnable:  true,
+			recordEnable: true,
+			wantEnable:   true,
+		},
+		{
+			name:         "disabled entry with enabled record without traffic row",
+			seedClient:   true,
+			entryEnable:  false,
+			recordEnable: true,
+			wantEnable:   true,
+		},
+		{
+			name:         "operator-disabled client without traffic row stays disabled",
+			seedClient:   true,
+			entryEnable:  false,
+			recordEnable: false,
+			wantEnable:   false,
+		},
+		{
+			name:       "email not hosted by inbound without traffic row",
+			seedClient: false,
+		},
+	}
+
+	type resetOp struct {
+		name string
+		run  func(clientSvc *ClientService, inboundSvc *InboundService, ibID int, email string) error
+	}
+	ops := []resetOp{
+		{
+			name: "ResetClientTraffic",
+			run: func(_ *ClientService, inboundSvc *InboundService, ibID int, email string) error {
+				_, err := inboundSvc.ResetClientTraffic(ibID, email)
+				return err
+			},
+		},
+		{
+			name: "ResetTrafficByEmail",
+			run: func(clientSvc *ClientService, inboundSvc *InboundService, _ int, email string) error {
+				_, err := clientSvc.ResetTrafficByEmail(inboundSvc, email)
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, op := range ops {
+			if !tc.seedClient && op.name == "ResetTrafficByEmail" {
+				continue
+			}
+			t.Run(tc.name+"/"+op.name, func(t *testing.T) {
+				setupBulkDB(t)
+				db := database.GetDB()
+				inboundSvc := &InboundService{}
+				clientSvc := &ClientService{}
+				const email = "no-traffic-row@x"
+
+				var clients []model.Client
+				if tc.seedClient {
+					clients = []model.Client{{
+						Email:  email,
+						ID:     "11111111-2222-3333-4444-555555555555",
+						SubID:  "sub-no-traffic",
+						Enable: tc.entryEnable,
+					}}
+				}
+				ib := mkInbound(t, 52023, model.VLESS, clientsSettings(t, clients))
+				if tc.seedClient {
+					if err := clientSvc.SyncInbound(nil, ib.Id, clients); err != nil {
+						t.Fatalf("SyncInbound: %v", err)
+					}
+					if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", tc.recordEnable).Error; err != nil {
+						t.Fatalf("update client record enable: %v", err)
+					}
+				}
+				if err := db.Create(&model.ClientGlobalTraffic{
+					MasterGuid: "master-a",
+					Email:      email,
+					Up:         100,
+					Down:       200,
+					UpdatedAt:  time.Now().UnixMilli(),
+				}).Error; err != nil {
+					t.Fatalf("seed global traffic: %v", err)
+				}
+
+				if err := op.run(clientSvc, inboundSvc, ib.Id, email); err != nil {
+					t.Fatalf("%s: %v", op.name, err)
+				}
+
+				var globalCount int64
+				if err := db.Model(&model.ClientGlobalTraffic{}).Where("email = ?", email).Count(&globalCount).Error; err != nil {
+					t.Fatalf("count global traffic: %v", err)
+				}
+				if globalCount != 0 {
+					t.Fatalf("global traffic rows = %d, want 0", globalCount)
+				}
+				var trafficCount int64
+				if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Count(&trafficCount).Error; err != nil {
+					t.Fatalf("count client traffic: %v", err)
+				}
+				if trafficCount != 0 {
+					t.Fatalf("client_traffics rows = %d, want 0", trafficCount)
+				}
+				if tc.seedClient {
+					if got := recordEnableOf(t, clientSvc, email); got != tc.wantEnable {
+						t.Fatalf("client_records.enable = %v, want %v", got, tc.wantEnable)
+					}
+					if got := jsonClientEnable(t, inboundSvc, ib.Id, email); got != tc.wantEnable {
+						t.Fatalf("inbound JSON enable = %v, want %v", got, tc.wantEnable)
+					}
+				}
+			})
+		}
+	}
+}

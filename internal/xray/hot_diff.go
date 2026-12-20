@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -379,6 +380,10 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 	if newIb.Protocol == "shadowsocks" {
 		cipher = shadowsocksSettingsMethod(newRest)
 	}
+	var vlessTestseed []uint32
+	if newIb.Protocol == "vless" {
+		vlessTestseed = vlessSettingsTestseed(newRest)
+	}
 	for email, oldC := range oldClients {
 		newC, exists := newClients[email]
 		if exists && bytes.Equal(oldC.norm, newC.norm) {
@@ -386,12 +391,12 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		}
 		diff.RemovedUsers = append(diff.RemovedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email})
 		if exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithCipher(newC.user, cipher)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
 		}
 	}
 	for email, newC := range newClients {
 		if _, exists := oldClients[email]; !exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithCipher(newC.user, cipher)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
 		}
 	}
 	return true
@@ -409,13 +414,48 @@ func shadowsocksSettingsMethod(rest []byte) string {
 	return settings.Method
 }
 
-func userWithCipher(user map[string]any, cipher string) map[string]any {
-	if cipher == "" {
+// vlessSettingsTestseed reads the inbound-level testseed that Xray-core's config
+// loader applies to clients whose own testseed has fewer than four values.
+func vlessSettingsTestseed(rest []byte) []uint32 {
+	members, ok := decodeJSONObject(rest)
+	if !ok {
+		return nil
+	}
+	lastIdx := -1
+	for i, m := range members {
+		if strings.EqualFold(m.key, "testseed") {
+			lastIdx = i
+		}
+	}
+	if lastIdx < 0 {
+		return nil
+	}
+	seed, err := parseVLESSTestseedJSON(members[lastIdx].val)
+	if err != nil {
+		return nil
+	}
+	return seed
+}
+
+func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32) map[string]any {
+	needsCipher := cipher != ""
+	needsTestseed := len(vlessTestseed) >= 4 && len(parseVLESSTestseed(lookupVLESSTestseedValue(user))) < 4
+	if !needsCipher && !needsTestseed {
 		return user
 	}
-	withCipher := maps.Clone(user)
-	withCipher["cipher"] = cipher
-	return withCipher
+	cloned := maps.Clone(user)
+	if needsCipher {
+		cloned["cipher"] = cipher
+	}
+	if needsTestseed {
+		for k := range cloned {
+			if strings.EqualFold(k, "testseed") {
+				delete(cloned, k)
+			}
+		}
+		cloned["testseed"] = vlessTestseed
+	}
+	return cloned
 }
 
 type clientEntry struct {
@@ -792,4 +832,31 @@ func apiTagFromConfig(api json_util.RawMessage) string {
 		return parsed.Tag
 	}
 	return "api"
+}
+
+// InboundTestseed returns the settings.testseed of a VLESS inbound, or nil when
+// the inbound is not VLESS or has no valid testseed.
+func InboundTestseed(protocol, settings string) []uint32 {
+	if !strings.EqualFold(protocol, "vless") || !mayContainTestseedKey([]byte(settings)) {
+		return nil
+	}
+	return vlessSettingsTestseed([]byte(settings))
+}
+
+// WithTestseed gives a VLESS user without its own testseed the inbound one, as
+// Xray-core's config loader does on a restart. The input map is not changed.
+func WithTestseed(user map[string]any, testseed []uint32) map[string]any {
+	return userWithInboundDefaults(user, "", testseed)
+}
+
+// WithInboundTestseed is WithTestseed for callers that hold only the settings;
+// the settings are not read when the user has an unambiguous valid testseed.
+func WithInboundTestseed(protocol, settings string, user map[string]any) map[string]any {
+	if !strings.EqualFold(protocol, "vless") {
+		return user
+	}
+	if len(parseVLESSTestseed(lookupVLESSTestseedValue(user))) >= 4 {
+		return user
+	}
+	return WithTestseed(user, InboundTestseed(protocol, settings))
 }

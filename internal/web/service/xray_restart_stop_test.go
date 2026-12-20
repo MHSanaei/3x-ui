@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -312,6 +313,7 @@ func TestStatusSaysWhyADownCoreRefusedItsConfig(t *testing.T) {
 
 // A candidate that got past the checks and then failed to start replaces an older refusal.
 func TestFailedLaunchReplacesAnOlderRefusal(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	previous := xrayState.snapshotHeldBack()
 	t.Cleanup(func() { xrayState.restoreHeldBack(previous) })
 	t.Cleanup(SetXrayProcessForTest(nil))

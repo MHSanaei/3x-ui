@@ -3,6 +3,7 @@ package xray
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -342,4 +343,186 @@ func TestGetTrafficWithCoverageDistinguishesPartialAndBaseline(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Family-targeted regex dispatch preserves full zero-delta rosters, mixed deltas, pruning, and coverage (#7536).
+func TestGetTrafficPreservesFullZeroDeltaRosterBaselinesPruningAndCoverage(t *testing.T) {
+	api := startFakeStats(t, [][]*statsService.Stat{
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 400),
+			stat("user>>>gone-1>>>traffic>>>uplink", 10),
+			stat("user>>>gone-2>>>traffic>>>uplink", 10),
+			stat("user>>>gone-3>>>traffic>>>uplink", 10),
+			stat("user>>>gone-4>>>traffic>>>uplink", 10),
+			stat("user>>>gone-5>>>traffic>>>uplink", 10),
+			stat("user>>>gone-6>>>traffic>>>uplink", 10),
+			stat("user>>>gone-7>>>traffic>>>uplink", 10),
+			stat("user>>>gone-8>>>traffic>>>uplink", 10),
+			stat("user>>>gone-9>>>traffic>>>uplink", 10),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+		// Round 2: all live counters unchanged (zero delta), vanished gone-* stats removed.
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 400),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+		// Round 3: mixed@x moves only downlink (+2048); idle@x and quiet-in/out stay unchanged.
+		{
+			stat("user>>>idle@x>>>traffic>>>uplink", 100),
+			stat("user>>>idle@x>>>traffic>>>downlink", 200),
+			stat("user>>>mixed@x>>>traffic>>>uplink", 300),
+			stat("user>>>mixed@x>>>traffic>>>downlink", 2448),
+			stat("inbound>>>quiet-in>>>traffic>>>uplink", 50),
+			stat("inbound>>>quiet-in>>>traffic>>>downlink", 60),
+			stat("outbound>>>quiet-out>>>traffic>>>uplink", 70),
+		},
+	})
+
+	if _, _, _, err := api.GetTrafficWithCoverage(); err != nil {
+		t.Fatalf("baseline poll: %v", err)
+	}
+
+	tags, clients, cov, err := api.GetTrafficWithCoverage()
+	if err != nil {
+		t.Fatalf("all-zero poll: %v", err)
+	}
+	if !cov.Complete() {
+		t.Fatalf("all-zero poll coverage = %+v, want complete", cov)
+	}
+	if len(tags) != 2 || len(clients) != 2 {
+		t.Fatalf("all-zero poll returned tags=%d clients=%d, want full roster 2/2", len(tags), len(clients))
+	}
+	if got := api.StatsLastValues["user>>>idle@x>>>traffic>>>uplink"]; got != 100 {
+		t.Fatalf("idle@x baseline = %d, want 100 preserved", got)
+	}
+	if _, stale := api.StatsLastValues["user>>>gone-1>>>traffic>>>uplink"]; stale {
+		t.Fatal("vanished gone-1 stat was not pruned")
+	}
+
+	tags, clients, cov, err = api.GetTrafficWithCoverage()
+	if err != nil {
+		t.Fatalf("mixed poll: %v", err)
+	}
+	if !cov.Complete() {
+		t.Fatalf("mixed poll coverage = %+v, want complete", cov)
+	}
+	if len(tags) != 2 || len(clients) != 2 {
+		t.Fatalf("mixed poll returned tags=%d clients=%d, want full roster 2/2", len(tags), len(clients))
+	}
+	byEmail := clientTrafficByEmail(t, clients)
+	if mixed := byEmail["mixed@x"]; mixed == nil || mixed.Up != 0 || mixed.Down != 2048 {
+		t.Fatalf("mixed@x = %+v, want Up=0 Down=2048", mixed)
+	}
+	if idle := byEmail["idle@x"]; idle == nil || idle.Up != 0 || idle.Down != 0 {
+		t.Fatalf("idle@x = %+v, want Up=0 Down=0", idle)
+	}
+
+	// Drain (GetCompleteTraffic) retains zero-delta rows identically.
+	tagsZero, clientsZero, err := api.GetCompleteTraffic(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("GetCompleteTraffic all-zero: %v", err)
+	}
+	if len(tagsZero) != 2 || len(clientsZero) != 2 {
+		t.Fatalf("GetCompleteTraffic all-zero returned tags=%d clients=%d, want 2/2", len(tagsZero), len(clientsZero))
+	}
+	for _, c := range clientsZero {
+		if c.Up != 0 || c.Down != 0 {
+			t.Fatalf("GetCompleteTraffic client %+v had non-zero delta", c)
+		}
+	}
+}
+
+type benchStatsServer struct {
+	statsService.UnimplementedStatsServiceServer
+	users     []*statsService.Stat
+	inbounds  []*statsService.Stat
+	outbounds []*statsService.Stat
+	active    int
+}
+
+func (f *benchStatsServer) QueryStats(_ context.Context, req *statsService.QueryStatsRequest) (*statsService.QueryStatsResponse, error) {
+	switch req.Pattern {
+	case "user>>>":
+		for i := 0; i < f.active*2; i += 2 {
+			f.users[i].Value += 128
+			f.users[i+1].Value += 512
+		}
+		return &statsService.QueryStatsResponse{Stat: f.users}, nil
+	case "inbound>>>":
+		f.inbounds[0].Value += 1024
+		return &statsService.QueryStatsResponse{Stat: f.inbounds}, nil
+	case "outbound>>>":
+		return &statsService.QueryStatsResponse{Stat: f.outbounds}, nil
+	default:
+		return &statsService.QueryStatsResponse{}, nil
+	}
+}
+
+func BenchmarkGetTrafficWithCoverageMostlyIdle(b *testing.B) {
+	const (
+		totalUsers  = 25000 // 50,000 user stats (uplink + downlink)
+		activeUsers = 135
+	)
+	users := make([]*statsService.Stat, 0, totalUsers*2)
+	for i := range totalUsers {
+		email := fmt.Sprintf("user-%05d@bench.example", i)
+		users = append(users,
+			stat("user>>>"+email+">>>traffic>>>uplink", 1000),
+			stat("user>>>"+email+">>>traffic>>>downlink", 2000),
+		)
+	}
+	inbounds := make([]*statsService.Stat, 0, 20)
+	for i := range 10 {
+		tag := fmt.Sprintf("in-%02d", i)
+		inbounds = append(inbounds,
+			stat("inbound>>>"+tag+">>>traffic>>>uplink", 1000),
+			stat("inbound>>>"+tag+">>>traffic>>>downlink", 2000),
+		)
+	}
+	outbounds := []*statsService.Stat{
+		stat("outbound>>>direct>>>traffic>>>uplink", 1000),
+		stat("outbound>>>direct>>>traffic>>>downlink", 2000),
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	statsService.RegisterStatsServiceServer(srv, &benchStatsServer{
+		users:     users,
+		inbounds:  inbounds,
+		outbounds: outbounds,
+		active:    activeUsers,
+	})
+	go func() { _ = srv.Serve(lis) }()
+	b.Cleanup(srv.Stop)
+
+	api := &XrayAPI{}
+	if err := api.Init(lis.Addr().(*net.TCPAddr).Port); err != nil {
+		b.Fatalf("api init: %v", err)
+	}
+	b.Cleanup(api.Close)
+	if _, _, _, err := api.GetTrafficWithCoverage(); err != nil {
+		b.Fatalf("baseline poll: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_, clients, cov, err := api.GetTrafficWithCoverage()
+		if err != nil || !cov.Complete() || len(clients) != totalUsers {
+			b.Fatalf("unexpected bench poll: clients=%d want=%d cov=%+v err=%v", len(clients), totalUsers, cov, err)
+		}
+	}
 }

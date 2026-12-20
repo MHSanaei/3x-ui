@@ -123,9 +123,9 @@ export function toRuleRow(rule: RoutingRule, key: number): RuleRow {
   row.enabled = rule.enabled !== false;
   row.domain = arrJoin(resolveEffectiveRuleDomain(rule));
   row.ip = arrJoin(rule.ip);
-  row.port = rule.port;
-  row.sourcePort = rule.sourcePort;
-  row.vlessRoute = rule.vlessRoute;
+  row.port = rule.port != null ? String(rule.port) : undefined;
+  row.sourcePort = rule.sourcePort != null ? String(rule.sourcePort) : undefined;
+  row.vlessRoute = rule.vlessRoute != null ? String(rule.vlessRoute) : undefined;
   row.network = rule.network;
   row.sourceIP = arrJoin(resolveEffectiveRuleSource(rule));
   row.user = arrJoin(rule.user);
