@@ -2593,9 +2593,15 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if err := decodeIncoming(); err != nil {
 			return err
 		}
-		storedClients, err := ParseInboundSettingsClients(stored.Settings)
-		if err != nil {
-			return err
+		var storedClients []model.Client
+		if stored.Settings == inbound.Settings && incomingClientsErr == nil {
+			storedClients = slices.Clone(incomingClients)
+		} else {
+			var parseErr error
+			storedClients, parseErr = ParseInboundSettingsClients(stored.Settings)
+			if parseErr != nil {
+				return parseErr
+			}
 		}
 		kept := false
 		var newClients []model.Client
@@ -2807,8 +2813,12 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 					}
 				}
 				if runtimeSnap != nil && running.Enable && !removedFallbacks {
-					// Unbuildable means unknown running state: the rebuild below covers it.
-					runningSnap, _ = s.loadRuntimeInboundSnapshot(tx, &running, clientEmailsFromClients(storedClients), false)
+					if running.Protocol == committedInbound.Protocol && running.Protocol != model.TUIC {
+						runningSnap = &runtimeInboundSnapshot{fallbacks: runtimeSnap.fallbacks}
+					} else {
+						// Unbuildable means unknown running state: the rebuild below covers it.
+						runningSnap, _ = s.loadRuntimeInboundSnapshot(tx, &running, clientEmailsFromClients(storedClients), false)
+					}
 				}
 				postCommitApply = func() {
 					var runtimeInbound, runningInbound *model.Inbound
@@ -3314,6 +3324,10 @@ func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboun
 	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
 		return nil, err
 	}
+	return buildRuntimeInboundFromParsed(&built, settings, activeFallbacks, snap)
+}
+
+func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any, activeFallbacks []map[string]any, snap *runtimeInboundSnapshot) (*model.Inbound, error) {
 	if len(activeFallbacks) > 0 {
 		attachFallbacksToSettings(settings, activeFallbacks)
 	}
@@ -3326,7 +3340,7 @@ func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboun
 			}
 			built.Settings = string(modifiedSettings)
 		}
-		return &built, nil
+		return built, nil
 	}
 
 	var disabled map[string]struct{}
@@ -3348,7 +3362,7 @@ func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboun
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
 		}
-		if inbound.Protocol == model.TUIC {
+		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")
 			if id := trafficIDs[email]; id > 0 {
 				c["traffic_id"] = id
@@ -3357,7 +3371,7 @@ func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboun
 		finalClients = append(finalClients, c)
 	}
 	settings["clients"] = finalClients
-	switch inbound.Protocol {
+	switch built.Protocol {
 	case model.Shadowsocks:
 		xray.LockShadowsocks2022(settings)
 	case model.VLESS:
@@ -3371,24 +3385,42 @@ func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboun
 		return nil, err
 	}
 	built.Settings = string(modifiedSettings)
-	return &built, nil
+	return built, nil
 }
 
 func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inbound, byStatsRow bool) (*model.Inbound, error) {
 	if inbound == nil {
 		return nil, fmt.Errorf("inbound is nil")
 	}
+	built := *inbound
+	if err := normalizeVlessFallbacks(&built); err != nil {
+		return nil, err
+	}
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
+		return nil, err
+	}
 	var emails []string
-	if byStatsRow || inbound.Protocol == model.TUIC {
-		if clients, err := ParseInboundSettingsClients(inbound.Settings); err == nil {
-			emails = clientEmailsFromClients(clients)
+	if byStatsRow || built.Protocol == model.TUIC {
+		if clients, ok := settings["clients"].([]any); ok {
+			emails = make([]string, 0, len(clients))
+			for _, client := range clients {
+				if fields, ok := client.(map[string]any); ok {
+					email, _ := fields["email"].(string)
+					emails = append(emails, email)
+				}
+			}
 		}
 	}
-	snap, err := s.loadRuntimeInboundSnapshot(tx, inbound, emails, byStatsRow)
+	snap, err := s.loadRuntimeInboundSnapshot(tx, &built, emails, byStatsRow)
 	if err != nil {
 		return nil, err
 	}
-	return buildRuntimeInboundFromSnapshot(inbound, snap)
+	activeFallbacks, err := resolveInboundFallbacksForBuild(&built, snap.fallbacks)
+	if err != nil {
+		return nil, err
+	}
+	return buildRuntimeInboundFromParsed(&built, settings, activeFallbacks, snap)
 }
 
 // updateClientTraffics syncs the ClientTraffic rows with the inbound's clients

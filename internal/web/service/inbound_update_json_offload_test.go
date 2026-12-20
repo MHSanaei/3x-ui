@@ -251,6 +251,28 @@ func TestBuildRuntimeInboundFromSnapshotParity(t *testing.T) {
 	})
 }
 
+func TestStripDisabledClientsLegacyTypedFieldStillFiltersTrafficDisabled(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	ib := mkInbound(t, 53189, model.VLESS, `{"clients":[
+		{"email":"legacy-enabled@snap","id":"aaaaaaaa-0000-0000-0000-000000000741","enable":true,"totalGB":"0"},
+		{"email":"legacy-disabled@snap","id":"aaaaaaaa-0000-0000-0000-000000000742","enable":true,"totalGB":"0"}
+	],"decryption":"none"}`)
+	mkTraffic(t, ib.Id, "legacy-enabled@snap", 0, 0, 0, 0, true)
+	mkTraffic(t, ib.Id, "legacy-disabled@snap", 0, 0, 0, 0, false)
+
+	if _, err := ParseInboundSettingsClients(ib.Settings); err == nil {
+		t.Fatal("expected legacy string totalGB to fail typed client decoding")
+	}
+	built, err := (&InboundService{}).buildInboundForLocalRuntime(db, ib)
+	if err != nil {
+		t.Fatalf("buildInboundForLocalRuntime: %v", err)
+	}
+	if !strings.Contains(built.Settings, "legacy-enabled@snap") || strings.Contains(built.Settings, "legacy-disabled@snap") {
+		t.Fatalf("expected only the traffic-enabled client, got %s", built.Settings)
+	}
+}
+
 func BenchmarkUpdateInboundFromNodeSyncLargeSettings(b *testing.B) {
 	setupBulkDB(b)
 	probe := &inboundOpsProbe{}
