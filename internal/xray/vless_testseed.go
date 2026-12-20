@@ -112,32 +112,45 @@ type jsonObjectMember struct {
 }
 
 // mayContainTestseedKey is a sound prefilter: any JSON key folding to "testseed"
-// contains ASCII-folded "testseed", a JSON escape '\', or Unicode long s (U+017F).
+// holds a quoted 8-byte ASCII-folded key, a \u escape of [D,E,S,T,d,e,s,t,ſ], or raw U+017F.
 func mayContainTestseedKey(raw []byte) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	if bytes.IndexByte(raw, '\\') >= 0 || bytes.Contains(raw, []byte("\u017f")) {
+	if bytes.Contains(raw, []byte("\u017f")) {
 		return true
 	}
-	const target = "testseed"
-	limit := len(raw) - len(target)
-	for i := 0; i <= limit; i++ {
-		if (raw[i] | 0x20) != 't' {
-			continue
+	for rest := raw; ; {
+		i := bytes.Index(rest, []byte(`\u0`))
+		if i < 0 || i+5 >= len(rest) {
+			break
 		}
-		matched := true
-		for j := 1; j < len(target); j++ {
-			if (raw[i+j] | 0x20) != target[j] {
-				matched = false
-				break
-			}
-		}
-		if matched {
+		if (rest[i+3] == '0' && rest[i+4] >= '4' && rest[i+4] <= '7') ||
+			(rest[i+3] == '1' && rest[i+4] == '7' && (rest[i+5]|0x20) == 'f') {
 			return true
 		}
+		rest = rest[i+3:]
 	}
-	return false
+	const target = "testseed"
+	for rest := raw; ; {
+		i := bytes.IndexByte(rest, '"')
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+1:]
+		if len(rest) > len(target) && rest[len(target)] == '"' {
+			matched := true
+			for j := range len(target) {
+				if (rest[j] | 0x20) != target[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+	}
 }
 
 func decodeJSONObject(raw []byte) ([]jsonObjectMember, bool) {
