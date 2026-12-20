@@ -827,9 +827,8 @@ func InboundTestseed(protocol, settings string) []uint32 {
 	return vlessSettingsTestseed([]byte(settings))
 }
 
-// WithTestseed gives a VLESS user the inbound testseed when the user has no
-// testseed of its own, as Xray-core's config loader does on a restart. The
-// input map is not changed.
+// WithTestseed gives a VLESS user without its own testseed the inbound one, as
+// Xray-core's config loader does on a restart. The input map is not changed.
 func WithTestseed(user map[string]any, testseed []uint32) map[string]any {
 	return userWithInboundDefaults(user, "", testseed)
 }

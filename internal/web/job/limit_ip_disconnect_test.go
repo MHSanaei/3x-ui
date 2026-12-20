@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	"github.com/xtls/xray-core/proxy/vless"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 )
@@ -91,9 +92,10 @@ func TestDisconnectClientTemporarilyAllowsHysteria(t *testing.T) {
 // operations it is asked for and runs onOp inside each, where another job would act.
 type fakeCoreAPI struct {
 	command.UnimplementedHandlerServiceServer
-	mu   sync.Mutex
-	ops  []string
-	onOp func(op string)
+	mu       sync.Mutex
+	ops      []string
+	onOp     func(op string)
+	testseed []uint32
 }
 
 func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -107,8 +109,17 @@ func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundR
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if add, ok := operation.(*command.AddUserOperation); ok {
+		if account, err := add.GetUser().GetAccount().GetInstance(); err == nil {
+			if vlessAccount, ok := account.(*vless.Account); ok {
+				f.testseed = vlessAccount.GetTestseed()
+			}
+		}
+	}
 	f.ops = append(f.ops, op)
-	f.onOp(op)
+	if f.onOp != nil {
+		f.onOp(op)
+	}
 	return &command.AlterInboundResponse{}, nil
 }
 
@@ -185,5 +196,36 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 				t.Fatalf("core saw %v, want %v", core.ops, tt.wantOps)
 			}
 		})
+	}
+}
+
+// The re-add must carry the inbound's settings.testseed, as a restart does, or the
+// client comes back with the default Vision padding.
+func TestDisconnectClientTemporarilyKeepsInboundTestseed(t *testing.T) {
+	setupIntegrationDB(t)
+	db := database.GetDB()
+	const email = "testseed-probe"
+	inbound := seedLinkedInboundWithClient(t, "testseed-probe-tag", email, 1)
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: email, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound.Settings = `{"clients":[],"decryption":"none","testseed":[800,400,800,128]}`
+
+	core := &fakeCoreAPI{}
+	startFakeCoreAPI(t, core)
+
+	clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Flow: "xtls-rprx-vision", Enable: true}}
+	(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
+
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if !slices.Equal(core.ops, []string{"remove", "add"}) {
+		t.Fatalf("core saw %v, want [remove add]", core.ops)
+	}
+	if want := []uint32{800, 400, 800, 128}; !slices.Equal(core.testseed, want) {
+		t.Fatalf("re-added testseed = %v, want %v", core.testseed, want)
 	}
 }
