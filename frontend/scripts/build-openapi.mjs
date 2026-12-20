@@ -321,6 +321,22 @@ function buildOperation(ep, tag) {
   return op;
 }
 
+const snapshotInboundPartSchema = {
+  ...SCHEMAS.Inbound,
+  description:
+    'Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).',
+  properties: {
+    ...SCHEMAS.Inbound.properties,
+    clientStats: {
+      type: 'array',
+      nullable: true,
+      maxItems: 0,
+      description: 'Always null (or empty) on structurePart responses; never carries client stats.',
+      items: { $ref: '#/components/schemas/ClientTraffic' },
+    },
+  },
+};
+
 export function buildSpec() {
   const paths = {};
   for (const section of sections) {
@@ -349,7 +365,11 @@ export function buildSpec() {
     servers: [{ url: '/', description: 'Current panel (basePath aware)' }],
     components: {
       securitySchemes: SECURITY_SCHEMES,
-      schemas: { ...SCHEMAS, WebSocketEnvelope: websocketEnvelopeSchema },
+      schemas: {
+        ...SCHEMAS,
+        NodeSnapshotInboundPart: snapshotInboundPartSchema,
+        WebSocketEnvelope: websocketEnvelopeSchema,
+      },
     },
     security: [{ bearerAuth: [] }, { cookieAuth: [] }],
     tags,

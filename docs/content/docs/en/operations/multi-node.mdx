@@ -253,6 +253,13 @@ The heartbeat carries the age of each reporting host's sample, including when it
 
 New snapshot consumers request `omitLastOnline=1` on compact fetches because they do not consume the duplicate last-online map. The response still carries every client counter and its last-online timestamp. Older consumers receive the original map.
 
+### Oversized cold snapshots and `size_limit` diagnostics
+
+Every single node RPC keeps a 64 MiB decoded response cap (`decoded_limit_bytes=67108864`). When a cold or changed-structure snapshot exceeds 64 MiB:
+
+- **Split-capable peer (`traffic-snapshot-structure-parts-v1`):** the first `result=size_limit` (`parts=0`, `next_retry=missing`) switches that peer to split structure mode (`mode=cold_parts`, `response=parts`) on the next poll without entering cooldown, fetching one revision-bound inbound part per RPC within a 128 MiB aggregate decoded budget and 256-part cap. Only one cold split assembly runs at a time across peers; other peers hitting the busy slot report `result=busy` (visible on sampled Debug logs without inflating failure streaks or blocking warm polls). A concurrent structural edit during part assembly reports `result=stale_part` and retries cleanly on the next poll. If an admitted split assembly exceeds its fetch deadline (`result=deadline` with `next_retry`), the master reuses the same bounded cooldown (`15s` -> `30s` -> `60s` + jitter) while keeping its adaptive fetch budget so one slow peer does not monopolize the shared split slot ahead of other waiting peers.
+- **Unupgraded peer or terminal split cap:** if the peer does not advertise split structure parts, or if a single inbound part or the manifest exceeds 64 MiB or total split assembly exceeds 128 MiB / 256 parts, the master logs `result=size_limit` with `decoded_limit_bytes` and `next_retry`, arms the same bounded cooldown (`15s` -> `30s` -> `60s` + jitter; `result=cooldown` skips remain non-actionable, visible on sampled Debug logs, and keep resets and global counter pushes active), and never falls back to `/inbounds/list`. Upgrade the peer panel to enable split structure parts, or reduce per-inbound / total client settings size if a single inbound or aggregate snapshot exceeds the cap.
+
 ## Related
 
 <Cards>

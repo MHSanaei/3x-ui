@@ -1328,7 +1328,8 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 	if allowedIPs == "" {
 		allowedIPs = "0.0.0.0/0, ::/0"
 	}
-	lines = append(lines, "AllowedIPs = "+allowedIPs, fmt.Sprintf("Endpoint = %s:%d", host, port))
+	endpoint := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+endpoint)
 	if client.KeepAlive != nil {
 		keepAlive := client.KeepAliveText()
 		if (strings.Contains(keepAlive, "-") && client.KeepAlive.Validate(true) == nil) || client.KeepAlive.Seconds() > 0 {
@@ -1494,7 +1495,7 @@ func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	if network == "xdrive" {
 		return false
 	}
-	if network == "tcp" && (security == "tls" || security == "reality") {
+	if common.IsTCPTransport(network) && (security == "tls" || security == "reality") {
 		return true
 	}
 	return vlessEncryptionEnabled(settings)

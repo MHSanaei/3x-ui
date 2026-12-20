@@ -21,6 +21,15 @@ type Duration int64
 
 func Measure(d time.Duration) Duration { return Duration(max(d, 0) + 1) }
 
+// AddDuration accumulates d onto a measured Duration without losing measured-zero state.
+func AddDuration(dst *Duration, d time.Duration) {
+	if *dst == 0 {
+		*dst = Measure(d)
+		return
+	}
+	*dst = Measure(dst.Elapsed() + max(d, 0))
+}
+
 func (d Duration) Elapsed() time.Duration {
 	return time.Duration(max(d-1, 0))
 }
@@ -80,6 +89,9 @@ type Attempt struct {
 	AccountingVerified, AccountingDeferred          int
 	AccountingFenced                                bool
 	Bytes                                           int
+	Parts, PartOrdinal                              int
+	DecodedLimit                                    int64
+	NextRetry                                       time.Time
 }
 
 func (a *Attempt) ServerSample() string {
