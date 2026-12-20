@@ -87,6 +87,16 @@ Clash 格式自动识别默认使用 `(?i)(clash|mihomo|rabbit-hole)` 匹配器�
 
 内置订阅页会公开订阅地址和节点配置，Happ 加密订阅也不例外；请在确定需要提供这些内容时开启。
 
+### Happ 迁移与备用响应头
+
+在 **设置 → 订阅 → Happ → 迁移与应用管理** 中（需启用 `subHappAutoDetect`），面板可在 Raw、JSON 和 Clash 订阅响应中向 Happ 客户端发送迁移和备用响应头。根据 Happ 官方高级参数文档，Happ 客户端侧要求配置 `Provider ID` 才能应用 `new-domain`、`new-url` 和 `fallback-url`（3x-ui 不在服务端额外限制 `Provider ID`）：
+
+- **`New-Domain`**（`subHappNewDomain`）— 仅填公共域名（支持 ASCII 或转换为 Punycode 的 IDN）或 IPv4（不含协议、端口和路径，例如 `new.example.com`），对应 Happ 文档中的 `new-domain: [domain]` 纯域名示例。Happ 文档未说明 `new-domain` 支持 `host:port`；如需更改端口、协议或路径，请使用 `New-Url`。作为 3x-ui 的明确策略（因 Happ 文档未定义同时下发两者时的优先级），当请求下发有效 `New-Url` 时会省略 `New-Domain`；当未下发有效 `New-Url`（包括未配置、无效或令牌解析为空）时则会发送 `New-Domain`。
+- **`New-Url`**（`subHappNewUrl`）— 完整的 `http://` 或 `https://` 新订阅 URL（支持公共及单标签内部 DNS 主机名、`localhost`、转换为 Punycode 的 Unicode IDN、IPv4 以及方括号括起的 IPv6）。支持在路径、查询参数或片段中使用客户端身份令牌（`{{EMAIL}}`、`{{ID}}`、`{{SHORT_ID}}`、`{{SUB_ID}}`、`{{TELEGRAM_ID}}`），并按上下文进行 URL 转义，例如 `https://new.example.com/sub/{{SUB_ID}}`。若令牌解析为空或生成无效 URL，则跳过该响应头。
+- **`Fallback-Url`**（`subHappFallbackUrl`）— 主订阅地址不可达时使用的备用 `http://` 或 `https://` 订阅 URL，支持与 `New-Url` 相同的主机类型、令牌、上下文转义与安全校验。
+
+**升级兼容性：** 合法的旧版 `New-Url` 和 `Fallback-Url`（包括无协议前缀的 URL、单标签内部 DNS、`localhost`、Unicode IDN、IPv4 和方括号 IPv6）仍可正常工作。不合规或不安全的旧值（非 `http(s)` 或不透明协议、内嵌凭据、未加方括号的 IPv6、无效端口、反斜杠、损坏的 `%XX` 编码、空白、控制字符、未知令牌或孤立的 `{`/`}`）会被跳过而不再直接下发；未修改的旧值不会阻止保存其他设置或启动订阅服务，面板会记录包含字段名和错误类别的告警日志（不暴露 URL）。在 **设置 → 订阅 → Happ → 迁移与应用管理** 中更新或清空该字段并重载订阅服务即可恢复。
+
 ## 自定义页面模板
 
 将 `subThemeDir` 指向一个包含自定义信息页模板的文件夹，即可为 HTML 订阅页面定制品牌。每条链接上的客户端备注完全支持模板化 —— 参见[分享链接 → 备注变量](/docs/config/share-links#remark-template-variables)。

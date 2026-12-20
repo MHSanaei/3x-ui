@@ -141,6 +141,7 @@ var defaultValueMap = map[string]string{
 	"subHideSettings":             "false",
 	"subHappAutoDetect":           "false",
 	"subHappProviderId":           "",
+	"subHappNewDomain":            "",
 	"subHappNewUrl":               "",
 	"subHappFallbackUrl":          "",
 	"subHappSubInfoColor":         "blue",
@@ -1159,6 +1160,10 @@ func (s *SettingService) GetSubHappProviderId() (string, error) {
 	return s.getString("subHappProviderId")
 }
 
+func (s *SettingService) GetSubHappNewDomain() (string, error) {
+	return s.getString("subHappNewDomain")
+}
+
 func (s *SettingService) GetSubHappNewUrl() (string, error) {
 	return s.getString("subHappNewUrl")
 }
@@ -1959,6 +1964,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 		}
 		byKey := make(map[string]*model.Setting, len(existing))
 		currentTraffic := networkTrafficConfig{}
+		var currentHappNewUrl, currentHappFallbackUrl string
 		for _, st := range existing {
 			byKey[st.Key] = st
 			switch st.Key {
@@ -1966,9 +1972,16 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				currentTraffic.mode = st.Value
 			case "networkTrafficInterface":
 				currentTraffic.iface = st.Value
+			case "subHappNewUrl":
+				currentHappNewUrl = st.Value
+			case "subHappFallbackUrl":
+				currentHappFallbackUrl = st.Value
 			}
 		}
 		if err := validateNetworkTrafficInterfaceChange(allSetting, currentTraffic); err != nil {
+			return err
+		}
+		if err := validateHappMigrationURLs(allSetting, currentHappNewUrl, currentHappFallbackUrl); err != nil {
 			return err
 		}
 		for _, field := range fields {
@@ -2128,8 +2141,6 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 	allSetting.SubSupportUrl = common.EnsureURLScheme(allSetting.SubSupportUrl)
 	allSetting.SubProfileUrl = common.EnsureURLScheme(allSetting.SubProfileUrl)
 	for _, ptr := range []*string{
-		&allSetting.SubHappNewUrl,
-		&allSetting.SubHappFallbackUrl,
 		&allSetting.SubHappSubInfoButtonLink,
 		&allSetting.SubHappSubExpireButtonLink,
 		&allSetting.SubIncyAnnounceUrl,
@@ -2150,6 +2161,39 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 		if err := validateRemoteRoutingURLSetting(name, value); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateHappMigrationURLs enforces template validation when a Happ URL changes,
+// normalizes unchanged valid legacy values, and preserves invalid legacy rows on unrelated saves.
+func validateHappMigrationURLs(allSetting *entity.AllSetting, prevNewUrl, prevFallbackUrl string) error {
+	for _, field := range []struct {
+		key   string
+		name  string
+		value *string
+		prev  string
+	}{
+		{"subHappNewUrl", "Happ New-Url", &allSetting.SubHappNewUrl, prevNewUrl},
+		{"subHappFallbackUrl", "Happ Fallback-Url", &allSetting.SubHappFallbackUrl, prevFallbackUrl},
+	} {
+		if *field.value == field.prev {
+			if strings.TrimSpace(*field.value) == "" {
+				continue
+			}
+			normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
+			if err == nil {
+				*field.value = normalized
+			} else {
+				logger.Warningf("settings: retained invalid legacy Happ migration setting %s (reason=%s); update it in Settings -> Subscription -> Happ", field.key, common.HappMigrationURLReason(err))
+			}
+			continue
+		}
+		normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
+		if err != nil {
+			return common.NewError(field.name+" is invalid:", err)
+		}
+		*field.value = normalized
 	}
 	return nil
 }

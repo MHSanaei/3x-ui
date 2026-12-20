@@ -22,6 +22,7 @@ interface RemarkTemplateFieldProps {
   multiline?: boolean;
   rows?: number;
   metadataOnly?: boolean;
+  previewHint?: string;
   id?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
@@ -40,6 +41,7 @@ export default function RemarkTemplateField({
   multiline = false,
   rows,
   metadataOnly = false,
+  previewHint,
   id,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
@@ -126,6 +128,7 @@ export default function RemarkTemplateField({
           <span style={{ fontFamily: 'monospace' }}>
             {previewRemark(value, variables, metadataOnly) || '—'}
           </span>
+          {previewHint ? <div style={{ marginTop: 2 }}>{previewHint}</div> : null}
         </div>
       )}
     </div>
