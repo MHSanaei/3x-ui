@@ -196,35 +196,46 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 		return fmt.Errorf("resolve client traffic identities: %w", err)
 	}
 
-	emails := make([]string, 0, len(traffics))
-	var zeroEmails map[string]struct{}
+	var (
+		activeEmails  []string
+		idleEmails    []string
+		activeByEmail map[string]*xray.ClientTraffic
+	)
 	for _, traffic := range traffics {
 		if traffic.Up != 0 || traffic.Down != 0 {
-			emails = append(emails, traffic.Email)
+			activeEmails = append(activeEmails, traffic.Email)
+			if activeByEmail == nil {
+				activeByEmail = make(map[string]*xray.ClientTraffic)
+			}
+			activeByEmail[traffic.Email] = traffic
 			continue
 		}
-		if zeroEmails == nil {
-			zeroEmails = make(map[string]struct{})
-		}
-		zeroEmails[traffic.Email] = struct{}{}
+		idleEmails = append(idleEmails, traffic.Email)
 	}
-	// Observed 0/0 rows can still start a negative delayed-start expiry; narrow
-	// via idx_client_traffics_renew instead of loading every idle full row (#7536).
-	if len(zeroEmails) > 0 {
+	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(activeEmails))
+	// Observed 0/0 rows can still start a negative delayed-start expiry (#7536):
+	// scope single-chunk batches directly; project negative rows for large rosters.
+	if len(idleEmails) > 0 && len(idleEmails) <= sqlInChunk {
+		var page []*xray.ClientTraffic
+		if err = tx.Model(xray.ClientTraffic{}).Where("email IN ? AND expiry_time < 0", idleEmails).Find(&page).Error; err != nil {
+			return err
+		}
+		dbClientTraffics = append(dbClientTraffics, page...)
+	} else if len(idleEmails) > sqlInChunk {
+		idleSet := make(map[string]struct{}, len(idleEmails))
+		for _, email := range idleEmails {
+			idleSet[email] = struct{}{}
+		}
 		var delayedEmails []string
 		if err = tx.Model(xray.ClientTraffic{}).Where("expiry_time < 0").Pluck("email", &delayedEmails).Error; err != nil {
 			return err
 		}
 		for _, email := range delayedEmails {
-			if _, observed := zeroEmails[email]; observed {
-				emails = append(emails, email)
+			if _, observed := idleSet[email]; observed {
+				activeEmails = append(activeEmails, email)
 			}
 		}
 	}
-	if len(emails) == 0 {
-		return nil
-	}
-	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(traffics))
 	// Match purely by email. client_traffics is email-keyed (one shared row per
 	// email regardless of how many inbounds the client is attached to), and these
 	// emails come from the local xray's report, so they always belong to a client
@@ -234,33 +245,26 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	// shared row then carried the node inbound's id (AddClientStat used to use
 	// OnConflict DoNothing and never refreshed it; it now refreshes inbound_id on
 	// conflict, but this filter was removed rather than relying on that ordering).
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
+	for _, batch := range chunkStrings(activeEmails, sqlInChunk) {
 		var page []*xray.ClientTraffic
 		if err = tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&page).Error; err != nil {
 			return err
 		}
 		dbClientTraffics = append(dbClientTraffics, page...)
 	}
-	// One id order across the chunks keeps the row UPDATEs below lock-compatible.
-	slices.SortFunc(dbClientTraffics, func(a, b *xray.ClientTraffic) int { return cmp.Compare(a.Id, b.Id) })
 
 	// Avoid empty slice error
 	if len(dbClientTraffics) == 0 {
 		return nil
 	}
+	// One id order across the chunks keeps the row UPDATEs below lock-compatible.
+	slices.SortFunc(dbClientTraffics, func(a, b *xray.ClientTraffic) int { return cmp.Compare(a.Id, b.Id) })
 
 	dbClientTraffics, convertedExpiryByEmail, err := s.adjustTraffics(tx, dbClientTraffics)
 	if err != nil {
 		return err
 	}
 
-	// Index by email for O(N) merge.
-	trafficByEmail := make(map[string]*xray.ClientTraffic, len(traffics))
-	for i := range traffics {
-		if traffics[i] != nil {
-			trafficByEmail[traffics[i].Email] = traffics[i]
-		}
-	}
 	now := time.Now().UnixMilli()
 	// Use atomic per-row UPDATE instead of read-modify-write Save. tx.Save
 	// issues UPDATEs in slice order, which varies between concurrent callers;
@@ -268,7 +272,7 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	// deadlock. An atomic "SET up = up + ?" never holds a row lock across a
 	// subsequent lock acquisition, so concurrent writers cannot deadlock.
 	for _, ct := range dbClientTraffics {
-		t, ok := trafficByEmail[ct.Email]
+		t, ok := activeByEmail[ct.Email]
 		if !ok || (t.Up == 0 && t.Down == 0) {
 			continue
 		}
