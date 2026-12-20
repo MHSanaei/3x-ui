@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,6 +221,108 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 				} else {
 					if err == nil || snap != nil || SnapshotFetchFailure(err) != "size_limit" {
 						t.Fatalf("128 MiB + 1 got snap=%v err=%v outcome=%q, want size_limit", snap, err, SnapshotFetchFailure(err))
+					}
+					if r.snapshotStructure != nil {
+						t.Fatal("oversize aggregate must not install snapshot cache")
+					}
+				}
+			})
+		}
+
+		// Exact 64 MiB single-RPC and 128 MiB aggregate (+1) Protobuf envelope boundaries.
+		buildSizedProtoPart := func(t *testing.T, id int, targetLen int) []byte {
+			t.Helper()
+			padLen := max(targetLen-64, 0)
+			for range 8 {
+				ib := &model.Inbound{Id: id, Tag: fmt.Sprintf("pb-%d", id), Protocol: model.VLESS, Settings: strings.Repeat("p", padLen)}
+				raw, err := proto.Marshal(&nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_Inbound{Inbound: InboundPartToProto(ib)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(raw) == targetLen {
+					return raw
+				}
+				padLen += targetLen - len(raw)
+			}
+			t.Fatalf("could not converge protobuf part size to %d", targetLen)
+			return nil
+		}
+
+		for _, tc := range []struct {
+			name      string
+			singleCap bool
+			overBy    int
+		}{
+			{name: "pb_single_exact_64mib", singleCap: true, overBy: 0},
+			{name: "pb_single_over_64mib", singleCap: true, overBy: 1},
+			{name: "pb_aggregate_exact_128mib", singleCap: false, overBy: 0},
+			{name: "pb_aggregate_over_128mib", singleCap: false, overBy: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				refs := []NodeSnapshotInboundRef{{ID: 1, Token: testPartToken(1)}}
+				counters := []NodeInboundTraffic{{ID: 1}}
+				if !tc.singleCap {
+					refs = append(refs, NodeSnapshotInboundRef{ID: 2, Token: testPartToken(2)}, NodeSnapshotInboundRef{ID: 3, Token: testPartToken(3)})
+					counters = append(counters, NodeInboundTraffic{ID: 2}, NodeInboundTraffic{ID: 3})
+				}
+				manifest := &NodeTrafficSnapshotV1{
+					Version: 1, Revision: "rev-pb-cap", StructureRevision: testStructRev(10),
+					Structure:      &NodeSnapshotStructure{InboundRefs: refs, Attachments: []NodeSnapshotAttachment{}},
+					InboundTraffic: counters,
+					Clients:        []NodeClientTraffic{},
+				}
+				manifestRaw, err := proto.Marshal(&nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: TrafficSnapshotToProto(manifest)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				bodies := make(map[int][]byte, len(refs))
+				if tc.singleCap {
+					bodies[1] = buildSizedProtoPart(t, 1, maxRemoteResponseBytes+tc.overBy)
+				} else {
+					bodies[1] = buildSizedProtoPart(t, 1, maxRemoteResponseBytes)
+					bodies[2] = buildSizedProtoPart(t, 2, 32<<20)
+					rem := maxSnapshotAggregateBytes - len(manifestRaw) - len(bodies[1]) - len(bodies[2]) + tc.overBy
+					bodies[3] = buildSizedProtoPart(t, 3, rem)
+				}
+
+				var legacyHits atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.URL.Path != "/panel/api/inbounds/trafficSnapshot" {
+						legacyHits.Add(1)
+						http.NotFound(w, req)
+						return
+					}
+					w.Header().Set(wirecodec.CapsHeader, splitCaps)
+					w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+					if rawID := req.URL.Query().Get("structurePart"); rawID != "" {
+						id, _ := strconv.Atoi(rawID)
+						w.Header().Set(wirecodec.SnapshotPartTokenHeader, testPartToken(id))
+						_, _ = w.Write(bodies[id])
+						return
+					}
+					_, _ = w.Write(manifestRaw)
+				}))
+				defer srv.Close()
+
+				r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
+				seedSplitRemoteForTest(r, splitCaps, true, true)
+				snap, err := r.FetchTrafficSnapshot(context.Background())
+				if legacyHits.Load() != 0 {
+					t.Fatalf("unexpected legacy fallback hits = %d", legacyHits.Load())
+				}
+				if tc.overBy == 0 {
+					if err != nil || snap == nil || len(snap.Inbounds) != len(refs) {
+						t.Fatalf("at-limit protobuf failed: snap=%v err=%v", snap, err)
+					}
+				} else {
+					if err == nil || snap != nil || SnapshotFetchFailure(err) != "size_limit" {
+						t.Fatalf("over-limit protobuf got snap=%v err=%v outcome=%q, want size_limit", snap, err, SnapshotFetchFailure(err))
+					}
+					if r.snapshotStructure != nil {
+						t.Fatal("over-limit protobuf must not install snapshot cache")
 					}
 				}
 			})
@@ -499,6 +602,87 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 		}
 	})
 
+	t.Run("512 ticks on split-terminal oversize stay bounded and recover once payload shrinks", func(t *testing.T) {
+		var (
+			partOversize atomic.Bool
+			snapshotHits atomic.Int64
+			legacyHits   atomic.Int64
+		)
+		partOversize.Store(true)
+		manifest := &NodeTrafficSnapshotV1{
+			Version: 1, Revision: "rev-term", StructureRevision: testStructRev(13),
+			Structure: &NodeSnapshotStructure{
+				InboundRefs: []NodeSnapshotInboundRef{{ID: 1, Token: testPartToken(1)}},
+				Attachments: []NodeSnapshotAttachment{},
+			},
+			InboundTraffic: []NodeInboundTraffic{{ID: 1}},
+			Clients:        []NodeClientTraffic{},
+		}
+		manifestJSON, _ := json.Marshal(struct {
+			Success bool                   `json:"success"`
+			Obj     *NodeTrafficSnapshotV1 `json:"obj"`
+		}{true, manifest})
+		smallPartJSON, _ := json.Marshal(struct {
+			Success bool           `json:"success"`
+			Obj     *model.Inbound `json:"obj"`
+		}{true, &model.Inbound{Id: 1, Tag: "in-1", Protocol: model.VLESS, Settings: `{"clients":[]}`}})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/panel/api/inbounds/trafficSnapshot" {
+				legacyHits.Add(1)
+				http.NotFound(w, req)
+				return
+			}
+			snapshotHits.Add(1)
+			if req.URL.Query().Get("structurePart") != "" {
+				if partOversize.Load() {
+					w.Header().Set(wirecodec.CapsHeader, splitCaps)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Content-Length", strconv.Itoa(maxRemoteResponseBytes+1))
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, testPartToken(1), smallPartJSON, nil)
+				return
+			}
+			writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", manifestJSON, nil)
+		}))
+		defer srv.Close()
+
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
+		seedSplitRemoteForTest(r, splitCaps, false, true)
+		r.snapshotNow = func() time.Time { return now }
+		r.snapshotCooldownJitter = func(time.Duration) time.Duration { return 0 }
+
+		var sizeErrors, cooldownSkips int
+		for range 512 {
+			_, err := r.FetchTrafficSnapshot(context.Background())
+			switch SnapshotFetchFailure(err) {
+			case "size_limit":
+				sizeErrors++
+			case "cooldown":
+				cooldownSkips++
+			default:
+				t.Fatalf("unexpected outcome %q (%v)", SnapshotFetchFailure(err), err)
+			}
+			now = now.Add(5 * time.Second)
+		}
+		if legacyHits.Load() != 0 {
+			t.Fatalf("unexpected legacy fallback hits = %d", legacyHits.Load())
+		}
+		if sizeErrors < 40 || sizeErrors > 55 || cooldownSkips < 450 {
+			t.Fatalf("split-terminal 512 ticks: sizeErrors=%d cooldownSkips=%d", sizeErrors, cooldownSkips)
+		}
+		// Once the oversized part shrinks and cooldown expires, split recovery succeeds immediately.
+		partOversize.Store(false)
+		now = now.Add(snapshotCooldownMax + time.Second)
+		snap, err := r.FetchTrafficSnapshot(context.Background())
+		if err != nil || snap == nil || len(snap.Inbounds) != 1 || !r.snapshotSizeCooldown.nextRetry.IsZero() {
+			t.Fatalf("recovery after shrinking payload failed: snap=%v err=%v nextRetry=%v", snap, err, r.snapshotSizeCooldown.nextRetry)
+		}
+	})
+
 	t.Run("discovery switches once, keeps split on changed revision, preserves manifest ObservedAt", func(t *testing.T) {
 		var (
 			mu         sync.Mutex
@@ -641,7 +825,7 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 		}
 	})
 
-	t.Run("nonblocking split admission slot returns busy without blocking warm peer and releases on cancel", func(t *testing.T) {
+	t.Run("nonblocking split admission slot holds through final cache install and releases on cancel", func(t *testing.T) {
 		partEntered := make(chan struct{})
 		releasePart := make(chan struct{})
 		manifest := &NodeTrafficSnapshotV1{
@@ -675,9 +859,10 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 			Obj     *NodeTrafficSnapshotV1 `json:"obj"`
 		}{true, smallV1})
 
+		var partEnterOnce sync.Once
 		srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Query().Get("structurePart") != "" {
-				close(partEntered)
+				partEnterOnce.Do(func() { close(partEntered) })
 				select {
 				case <-releasePart:
 				case <-req.Context().Done():
@@ -690,8 +875,10 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 		}))
 		defer srvSlow.Close()
 
+		var peerBPartReqs atomic.Int64
 		srvPeerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Query().Get("structurePart") != "" {
+				peerBPartReqs.Add(1)
 				writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, testPartToken(1), partJSON, nil)
 				return
 			}
@@ -704,16 +891,16 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 		}))
 		defer srvHealthy.Close()
 
+		// Part A: hold slot deterministically through final mu.Lock cache publication after HTTP completes.
 		rSlow := NewRemote(nodeForPlainServer(t, srvSlow, "verify", "token"), nil)
 		seedSplitRemoteForTest(rSlow, splitCaps, false, true)
-
 		rB := NewRemote(nodeForPlainServer(t, srvPeerB, "verify", "token"), nil)
 		seedSplitRemoteForTest(rB, splitCaps, false, true)
-
 		rHealthy := NewRemote(nodeForPlainServer(t, srvHealthy, "verify", "token"), nil)
 		seedSplitRemoteForTest(rHealthy, splitCaps, false, false)
 
 		slowCtx, slowCancel := context.WithCancel(context.Background())
+		defer slowCancel()
 		slowDone := make(chan error, 1)
 		go func() {
 			_, err := rSlow.FetchTrafficSnapshot(slowCtx)
@@ -725,22 +912,83 @@ func TestRemoteSnapshotSizeCooldownDiscoveryAndAdmissionSlot(t *testing.T) {
 			t.Fatalf("rSlow returned before entering part handler: %v", err)
 		}
 
-		// Peer B gets immediate nonblocking ErrSnapshotSplitBusy while Peer C (small V1) succeeds.
-		if _, err := rB.FetchTrafficSnapshot(context.Background()); !errors.Is(err, ErrSnapshotSplitBusy) || SnapshotFetchFailure(err) != "busy" {
-			t.Fatalf("second split peer got err=%v outcome=%q, want busy", err, SnapshotFetchFailure(err))
-		}
-		if snap, err := rHealthy.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil {
-			t.Fatalf("healthy small peer blocked while split slot held: snap=%v err=%v", snap, err)
+		// Pin rSlow.mu with a read lock, release HTTP, and wait until final mu.Lock blocks on publication.
+		rSlow.mu.RLock()
+		readLocked := true
+		t.Cleanup(func() {
+			if readLocked {
+				rSlow.mu.RUnlock()
+			}
+		})
+		close(releasePart)
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for rSlow.mu.TryRLock() {
+			rSlow.mu.RUnlock()
+			if time.Now().After(waitDeadline) {
+				t.Fatal("timed out waiting for rSlow to reach final publication mu.Lock")
+			}
+			goruntime.Gosched()
 		}
 
-		// Cancel slow split transfer -> slot releases immediately and Peer B completes cleanly.
-		slowCancel()
-		if err := <-slowDone; SnapshotFetchFailure(err) != "canceled" {
-			t.Fatalf("canceled slow split err = %v", err)
+		// While rSlow is blocked in final cache publication (after part HTTP returned), Peer B is still busy.
+		if _, err := rB.FetchTrafficSnapshot(context.Background()); !errors.Is(err, ErrSnapshotSplitBusy) || SnapshotFetchFailure(err) != "busy" {
+			t.Fatalf("second split peer during final install got err=%v outcome=%q, want busy", err, SnapshotFetchFailure(err))
+		}
+		if peerBPartReqs.Load() != 0 {
+			t.Fatalf("busy peer B issued %d part RPCs, want 0", peerBPartReqs.Load())
+		}
+		if snap, err := rHealthy.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil {
+			t.Fatalf("healthy ordinary V1 peer blocked during split publication: snap=%v err=%v", snap, err)
+		}
+
+		// Releasing RLock lets rSlow publish its cache and frees the slot for Peer B.
+		readLocked = false
+		rSlow.mu.RUnlock()
+		if err := <-slowDone; err != nil {
+			t.Fatalf("rSlow failed after RUnlock: %v", err)
+		}
+		if rSlow.snapshotStructure == nil {
+			t.Fatal("rSlow did not install snapshot cache")
 		}
 		if snap, err := rB.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil || len(snap.Inbounds) != 1 {
 			t.Fatalf("peer B after slot release failed: snap=%v err=%v", snap, err)
 		}
-		close(releasePart)
+
+		// Part B: cancellation during part transfer also releases the admission slot cleanly.
+		partEntered2 := make(chan struct{})
+		srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("structurePart") != "" {
+				close(partEntered2)
+				<-req.Context().Done()
+				return
+			}
+			writeTestSnapshotEnvelope(t, w, req, false, false, splitCaps, "", manifestJSON, nil)
+		}))
+		defer srvCancel.Close()
+		rCancel := NewRemote(nodeForPlainServer(t, srvCancel, "verify", "token"), nil)
+		seedSplitRemoteForTest(rCancel, splitCaps, false, true)
+		cancelCtx, cancelFn := context.WithCancel(context.Background())
+		cancelDone := make(chan error, 1)
+		go func() {
+			_, err := rCancel.FetchTrafficSnapshot(cancelCtx)
+			cancelDone <- err
+		}()
+		select {
+		case <-partEntered2:
+		case err := <-cancelDone:
+			t.Fatalf("rCancel exited before part handler: %v", err)
+		}
+		rB2 := NewRemote(nodeForPlainServer(t, srvPeerB, "verify", "token"), nil)
+		seedSplitRemoteForTest(rB2, splitCaps, false, true)
+		if _, err := rB2.FetchTrafficSnapshot(context.Background()); !errors.Is(err, ErrSnapshotSplitBusy) {
+			t.Fatalf("peer B2 while rCancel held slot = %v, want busy", err)
+		}
+		cancelFn()
+		if err := <-cancelDone; SnapshotFetchFailure(err) != "canceled" {
+			t.Fatalf("rCancel err = %v, want canceled", err)
+		}
+		if snap, err := rB2.FetchTrafficSnapshot(context.Background()); err != nil || snap == nil || len(snap.Inbounds) != 1 {
+			t.Fatalf("peer B2 after cancel release = snap=%v err=%v", snap, err)
+		}
 	})
 }

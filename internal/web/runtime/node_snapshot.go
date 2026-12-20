@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,37 +47,9 @@ type NodeSnapshotAttachment struct {
 }
 
 type NodeSnapshotStructure struct {
-	Inbounds    []*model.Inbound         `json:"inbounds,omitempty"`
+	Inbounds    []*model.Inbound         `json:"inbounds"`
 	InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs,omitempty"`
 	Attachments []NodeSnapshotAttachment `json:"attachments"`
-}
-
-// MarshalJSON preserves explicit empty slices so V1 empty peers keep "inbounds":[]
-// while split manifests emit only "inboundRefs" without a conflicting "inbounds" field.
-func (s NodeSnapshotStructure) MarshalJSON() ([]byte, error) {
-	switch {
-	case s.InboundRefs != nil && s.Inbounds == nil:
-		return json.Marshal(struct {
-			InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs"`
-			Attachments []NodeSnapshotAttachment `json:"attachments"`
-		}{InboundRefs: s.InboundRefs, Attachments: s.Attachments})
-	case s.Inbounds != nil && s.InboundRefs == nil:
-		return json.Marshal(struct {
-			Inbounds    []*model.Inbound         `json:"inbounds"`
-			Attachments []NodeSnapshotAttachment `json:"attachments"`
-		}{Inbounds: s.Inbounds, Attachments: s.Attachments})
-	case s.Inbounds != nil && s.InboundRefs != nil:
-		return json.Marshal(struct {
-			Inbounds    []*model.Inbound         `json:"inbounds"`
-			InboundRefs []NodeSnapshotInboundRef `json:"inboundRefs"`
-			Attachments []NodeSnapshotAttachment `json:"attachments"`
-		}{Inbounds: s.Inbounds, InboundRefs: s.InboundRefs, Attachments: s.Attachments})
-	default:
-		return json.Marshal(struct {
-			Inbounds    []*model.Inbound         `json:"inbounds"`
-			Attachments []NodeSnapshotAttachment `json:"attachments"`
-		}{Inbounds: nil, Attachments: s.Attachments})
-	}
 }
 
 type NodeInboundTraffic struct {
@@ -542,6 +513,16 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 			if !useParts {
 				return nil, full, fmt.Errorf("unexpected split structure manifest on monolithic request")
 			}
+			// Hold the admission slot through part fetch, expansion, validation, and cache install.
+			select {
+			case splitSnapshotSlot <- struct{}{}:
+				defer func() { <-splitSnapshotSlot }()
+			default:
+				if a != nil {
+					a.Stage = "busy"
+				}
+				return nil, full, ErrSnapshotSplitBusy
+			}
 			assembled, partErr := r.fetchSnapshotStructureParts(ctx, epochs, wire, env.decodedBytes, a)
 			if partErr != nil {
 				return nil, full, partErr
@@ -669,16 +650,6 @@ func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapsho
 			a.DecodedLimit = maxSnapshotAggregateBytes
 		}
 		return nil, fmt.Errorf("%w: manifest decoded size %d exceeds aggregate cap %d", errSnapshotSplitSizeLimit, manifestBytes, maxSnapshotAggregateBytes)
-	}
-
-	select {
-	case splitSnapshotSlot <- struct{}{}:
-		defer func() { <-splitSnapshotSlot }()
-	default:
-		if a != nil {
-			a.Stage = "busy"
-		}
-		return nil, ErrSnapshotSplitBusy
 	}
 
 	if a != nil {

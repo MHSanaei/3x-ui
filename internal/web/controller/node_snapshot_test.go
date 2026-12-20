@@ -1,13 +1,18 @@
 package controller
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -15,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestNodeTrafficSnapshotScopeAndRevision(t *testing.T) {
@@ -148,7 +154,7 @@ func TestNodeTrafficSnapshotPartHTTPContract(t *testing.T) {
 	if err := json.Unmarshal(manifestRec.Body.Bytes(), &manifestEnv); err != nil {
 		t.Fatal(err)
 	}
-	if !manifestEnv.Success || len(manifestEnv.Obj.Structure.Inbounds) != 0 || len(manifestEnv.Obj.Structure.InboundRefs) != 1 {
+	if !manifestEnv.Success || !bytes.Equal(bytes.TrimSpace(manifestEnv.Obj.Structure.Inbounds), []byte("null")) || len(manifestEnv.Obj.Structure.InboundRefs) != 1 {
 		t.Fatalf("unexpected split manifest: %s", manifestRec.Body.String())
 	}
 	ref := manifestEnv.Obj.Structure.InboundRefs[0]
@@ -198,5 +204,115 @@ func TestNodeTrafficSnapshotPartHTTPContract(t *testing.T) {
 	stalePBEnv, err := nodepb.UnmarshalEnvelopeBounded(stalePB.Body.Bytes(), nodepb.DefaultEnvelopeLimits)
 	if stalePB.Code != http.StatusConflict || err != nil || stalePBEnv.Code != wirecodec.SnapshotPartStaleCode {
 		t.Fatalf("stale PB = %d %+v (%v)", stalePB.Code, stalePBEnv, err)
+	}
+}
+
+// Drive real runtime.Remote against the real authenticated InboundController split route (#7646).
+func TestSplitSnapshotAuthenticatedControllerEndToEnd(t *testing.T) {
+	for _, useProto := range []bool{false, true} {
+		name := "json"
+		if useProto {
+			name = "protobuf"
+		}
+		t.Run(name, func(t *testing.T) {
+			router, api := newAPIAuthTestEngine(t)
+			NewInboundController(router.Group("/base/panel/api/inbounds", api.checkAPIAuth, api.enforceTokenScope))
+			db := database.GetDB()
+			if err := db.Create(&model.Setting{Key: "panelGuid", Value: "ctrl-peer-guid"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.ApiToken{Name: "sync", Token: crypto.HashTokenSHA256("ctrl-sync-tok"), Enabled: true, Scope: model.ApiScopeNodeSync}).Error; err != nil {
+				t.Fatal(err)
+			}
+			ib1 := &model.Inbound{UserId: 1, Tag: "ctrl-in-1", Enable: true, Port: 46501, Protocol: model.VLESS, Settings: `{"clients":[],"opaque":"keep-1"}`}
+			ib2 := &model.Inbound{UserId: 1, Tag: "ctrl-in-2", Enable: true, Port: 46502, Protocol: model.VLESS, Settings: `{"clients":[],"opaque":"keep-2"}`}
+			if err := db.Create(ib1).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(ib2).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&model.Inbound{}).Where("id = ?", ib2.Id).UpdateColumn("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				forceOversize atomic.Bool
+				editOnPart2   atomic.Bool
+				partHits      atomic.Int64
+			)
+			forceOversize.Store(true)
+			caps := wirecodec.CapTrafficSnapshot + "," + wirecodec.CapTrafficSnapshotStructureParts
+			if useProto {
+				caps += "," + wirecodec.CapProtobuf
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(wirecodec.CapsHeader, caps)
+				if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/inbounds/trafficSnapshot") {
+					if r.URL.Query().Get("structurePart") != "" {
+						partHits.Add(1)
+						if editOnPart2.Load() && r.URL.Query().Get("structurePart") == strconv.Itoa(ib2.Id) {
+							editOnPart2.Store(false)
+							_ = db.Model(&model.Inbound{}).Where("id = ?", ib2.Id).Update("remark", "mid-flight-edit").Error
+						}
+					} else if r.URL.Query().Get("structureMode") == "" && forceOversize.Swap(false) {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Content-Length", strconv.Itoa((64<<20)+1))
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+				}
+				router.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			u, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, _ := strconv.Atoi(u.Port())
+			remote := runtime.NewRemote(&model.Node{
+				Name: "ctrl-peer", Address: u.Hostname(), Port: port, Scheme: "http",
+				BasePath: "/base/", ApiToken: "ctrl-sync-tok", Enable: true, Status: "online",
+				AllowPrivateAddress: true, TlsVerifyMode: "skip",
+			}, nil)
+			if _, err := remote.ListInboundOptions(context.Background()); err != nil {
+				t.Fatalf("negotiate caps: %v", err)
+			}
+
+			// Poll 1 discovers oversize and switches remote to split mode.
+			if _, err := remote.FetchTrafficSnapshot(context.Background()); runtime.SnapshotFetchFailure(err) != "size_limit" {
+				t.Fatalf("Poll 1 err = %v, want size_limit", err)
+			}
+			// Poll 2 fetches split manifest + 2 real controller parts, preserving disabled inbound & unknown fields.
+			snap, err := remote.FetchTrafficSnapshot(context.Background())
+			if err != nil || len(snap.Inbounds) != 2 || partHits.Load() != 2 {
+				t.Fatalf("Poll 2 snap=%+v err=%v partHits=%d", snap, err, partHits.Load())
+			}
+			if snap.Inbounds[0].Settings != `{"clients":[],"opaque":"keep-1"}` || snap.Inbounds[1].Enable || snap.Inbounds[1].OriginNodeGuid != "ctrl-peer-guid" {
+				t.Fatalf("Poll 2 parity mismatch: ib1=%+v ib2=%+v", snap.Inbounds[0], snap.Inbounds[1])
+			}
+			// Poll 3 warm poll issues zero part RPCs.
+			if _, err := remote.FetchTrafficSnapshot(context.Background()); err != nil || partHits.Load() != 2 {
+				t.Fatalf("Poll 3 warm err=%v partHits=%d", err, partHits.Load())
+			}
+			// Trigger structural change + mid-assembly edit on part 2 -> HTTP 409 stale_part -> next fetch succeeds.
+			if err := db.Model(&model.Inbound{}).Where("id = ?", ib1.Id).Update("remark", "trigger-resync").Error; err != nil {
+				t.Fatal(err)
+			}
+			editOnPart2.Store(true)
+			if _, err := remote.FetchTrafficSnapshot(context.Background()); runtime.SnapshotFetchFailure(err) != "stale_part" {
+				t.Fatalf("mid-assembly edit err = %v (outcome=%q), want stale_part", err, runtime.SnapshotFetchFailure(err))
+			}
+			snapAfter, err := remote.FetchTrafficSnapshot(context.Background())
+			if err != nil || len(snapAfter.Inbounds) != 2 || snapAfter.Inbounds[1].Remark != "mid-flight-edit" {
+				t.Fatalf("recovery split fetch = %+v (%v)", snapAfter, err)
+			}
+		})
 	}
 }

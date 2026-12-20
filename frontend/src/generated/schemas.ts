@@ -6148,6 +6148,23 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeSnapshotInboundRef": {
+    "properties": {
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "token": {
+        "example": "0000000000000000000000000000000000000000000000000000000000000001",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "token"
+    ],
+    "type": "object"
+  },
   "NodeSnapshotStructure": {
     "properties": {
       "attachments": {
@@ -6157,7 +6174,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "array"
       },
       "inboundRefs": {
-        "items": {},
+        "items": {
+          "$ref": "#/components/schemas/NodeSnapshotInboundRef"
+        },
         "type": "array"
       },
       "inbounds": {
@@ -6175,11 +6194,13 @@ export const SCHEMAS: Record<string, unknown> = {
             }
           ]
         },
+        "nullable": true,
         "type": "array"
       }
     },
     "required": [
-      "attachments"
+      "attachments",
+      "inbounds"
     ],
     "type": "object"
   },

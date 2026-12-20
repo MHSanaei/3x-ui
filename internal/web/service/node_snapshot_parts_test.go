@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -193,24 +194,7 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 			partReqs.Add(1)
 			id, _ := strconv.Atoi(rawID)
 			token := q.Get("partToken")
-			var ib model.Inbound
-			err := readNodeSnapshot(readDB, func(tx *gorm.DB) error {
-				if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ?", 1, id).Take(&ib).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return ErrSnapshotPartStale
-					}
-					return err
-				}
-				expectedTok, tokErr := snapshotInboundPartToken(peerDBGen, peerGuid, 1, ib.Id, ib.SnapshotRevision)
-				if tokErr != nil {
-					return tokErr
-				}
-				if expectedTok != token {
-					return ErrSnapshotPartStale
-				}
-				normalizeSnapshotInbound(&ib, peerGuid)
-				return nil
-			})
+			ib, err := nodeTrafficSnapshotPart(readDB, peerDBGen, peerGuid, 1, id, token)
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
@@ -220,7 +204,7 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set(wirecodec.SnapshotPartTokenHeader, token)
 			if wantProto {
-				raw, _ := proto.Marshal(&nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_Inbound{Inbound: runtime.InboundPartToProto(&ib)}})
+				raw, _ := proto.Marshal(&nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_Inbound{Inbound: runtime.InboundPartToProto(ib)}})
 				w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
 				_, _ = w.Write(raw)
 				return
@@ -228,7 +212,7 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 			raw, _ := json.Marshal(struct {
 				Success bool           `json:"success"`
 				Obj     *model.Inbound `json:"obj"`
-			}{true, &ib})
+			}{true, ib})
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Encoding", "gzip")
 			gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
@@ -528,4 +512,312 @@ func TestNodeSnapshotPartTokenInvalidatedByDBGeneration(t *testing.T) {
 	if _, err := svc.GetNodeTrafficSnapshotPart(t.Context(), 1, ref.ID, ref.Token); !errors.Is(err, ErrSnapshotPartStale) {
 		t.Fatalf("part after DB reopen err = %v, want ErrSnapshotPartStale", err)
 	}
+}
+
+// Verify split snapshots through scheduled authority/fenced merge preserve counters, disabled rows,
+// unknown fields, pending resets/deletes, and recover exact deltas after stale/cap/identity/cancel faults (#7646).
+func TestSplitSnapshotFencedScheduledMergeRecovery(t *testing.T) {
+	const (
+		peerGuid     = "fenced-split-peer-guid"
+		sharedEmail  = "fenced-shared@example.test"
+		resetEmail   = "fenced-reset@example.test"
+		deletedEmail = "fenced-deleted@example.test"
+	)
+
+	peerDB := openSnapshotTestReader(t, initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "peer.db")))
+	if err := peerDB.Create(&model.Setting{Key: "panelGuid", Value: peerGuid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sharedClient := model.Client{Email: sharedEmail, ID: "33333333-3333-4333-8333-333333333301", SubID: "sub-f1", Enable: true, TotalGB: 50000}
+	resetClient := model.Client{Email: resetEmail, ID: "33333333-3333-4333-8333-333333333302", SubID: "sub-f2", Enable: true}
+	deletedClient := model.Client{Email: deletedEmail, ID: "33333333-3333-4333-8333-333333333303", SubID: "sub-f3", Enable: true}
+	peerRecs := []*model.ClientRecord{sharedClient.ToRecord(), resetClient.ToRecord(), deletedClient.ToRecord()}
+	for _, rec := range peerRecs {
+		if err := peerDB.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkSettings := func(tag string, clients []model.Client) string {
+		raw, err := json.Marshal(clients)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf(`{"clients":%s,"unknownPeerField":%q}`, raw, tag)
+	}
+	ibA := model.Inbound{UserId: 1, Tag: "fenced-a", Enable: true, Port: 46601, Protocol: model.VLESS, Settings: mkSettings("a", []model.Client{sharedClient, resetClient, deletedClient}), Up: 10, Down: 20}
+	ibB := model.Inbound{UserId: 1, Tag: "fenced-b", Enable: true, Port: 46602, Protocol: model.VLESS, Settings: mkSettings("b", []model.Client{sharedClient}), Up: 30, Down: 40}
+	ibDis := model.Inbound{UserId: 1, Tag: "fenced-disabled", Enable: true, Port: 46603, Protocol: model.VLESS, Settings: mkSettings("dis", []model.Client{sharedClient})}
+	ibExtra := model.Inbound{UserId: 1, Tag: "fenced-unadopted", Enable: true, Port: 46604, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	for _, ib := range []*model.Inbound{&ibA, &ibB, &ibDis, &ibExtra} {
+		if err := peerDB.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := peerDB.Model(&model.Inbound{}).Where("id = ?", ibDis.Id).UpdateColumn("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []model.ClientInbound{
+		{ClientId: peerRecs[0].Id, InboundId: ibA.Id},
+		{ClientId: peerRecs[0].Id, InboundId: ibB.Id},
+		{ClientId: peerRecs[0].Id, InboundId: ibDis.Id},
+		{ClientId: peerRecs[1].Id, InboundId: ibA.Id},
+		{ClientId: peerRecs[2].Id, InboundId: ibA.Id},
+	} {
+		if err := peerDB.Create(&link).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ct := range []xray.ClientTraffic{
+		{InboundId: ibA.Id, Email: sharedEmail, Enable: true, Up: 400, Down: 600, Total: 50000},
+		{InboundId: ibA.Id, Email: resetEmail, Enable: true, Up: 90, Down: 80},
+		{InboundId: ibA.Id, Email: deletedEmail, Enable: true, Up: 77, Down: 88},
+	} {
+		if err := peerDB.Create(&ct).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var (
+		peerDBGen     = database.ConnectionGeneration()
+		forceOversize atomic.Bool
+		faultMode     atomic.Int32 // 0=none, 1=stale part2, 2=drop split cap on part2, 3=cancel on part2, 4=identity change on part2
+		cancelPart    atomic.Pointer[context.CancelFunc]
+		onIdentity    atomic.Pointer[func()]
+	)
+	forceOversize.Store(true)
+	splitCaps := wirecodec.CapTrafficSnapshot + "," + wirecodec.CapTrafficSnapshotStructureParts
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		w.Header().Set(wirecodec.CapsHeader, splitCaps)
+		if strings.HasSuffix(req.URL.Path, "/inbounds/catalog") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+			return
+		}
+		if rawID := q.Get("structurePart"); rawID != "" {
+			id, _ := strconv.Atoi(rawID)
+			token := q.Get("partToken")
+			if id == ibB.Id {
+				switch faultMode.Swap(0) {
+				case 1:
+					_ = peerDB.Model(&model.Inbound{}).Where("id = ?", ibB.Id).Update("remark", "stale-edit").Error
+				case 2:
+					w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
+				case 3:
+					if fn := cancelPart.Load(); fn != nil {
+						(*fn)()
+						<-req.Context().Done()
+						return
+					}
+				case 4:
+					if fn := onIdentity.Load(); fn != nil {
+						(*fn)()
+					}
+				}
+			}
+			ib, err := nodeTrafficSnapshotPart(peerDB, peerDBGen, peerGuid, 1, id, token)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"success":false,"code":"` + wirecodec.SnapshotPartStaleCode + `","msg":"stale"}`))
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set(wirecodec.SnapshotPartTokenHeader, token)
+			raw, _ := json.Marshal(struct {
+				Success bool           `json:"success"`
+				Obj     *model.Inbound `json:"obj"`
+			}{true, ib})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+			return
+		}
+		if q.Get("structureMode") == "" && forceOversize.Swap(false) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa((64<<20)+1))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		snap, err := nodeTrafficSnapshotWithGen(peerDB, peerDBGen, 1, q.Get("revision"), peerGuid, nodeSnapshotOptions{
+			knownStructureRevision: q.Get("structureRevision"),
+			omitLastOnline:         q.Get("omitLastOnline") == "1",
+			structureMode:          q.Get("structureMode"),
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		raw, _ := json.Marshal(struct {
+			Success bool                           `json:"success"`
+			Obj     *runtime.NodeTrafficSnapshotV1 `json:"obj"`
+		}{true, snap})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	// Seed master DB with enrolled node, managed inbounds (excluding ibExtra), pending reset, and pending delete.
+	masterDB := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "master.db"))
+	startSerializedWriter(t)
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	host, portStr, _ := strings.Cut(hostPort, ":")
+	port, _ := strconv.Atoi(portStr)
+	node := &model.Node{
+		Name: "fenced-peer", Address: host, Scheme: "http", Port: port, BasePath: "/",
+		ApiToken: "token", Enable: true, Status: "online", Guid: peerGuid,
+		ConfigDirty: true, ConfigDirtyAt: 7,
+		InboundSyncMode: "all", InboundsAdoptedAt: 1, AllowPrivateAddress: true, TlsVerifyMode: "skip",
+	}
+	if err := masterDB.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	mShared := sharedClient.ToRecord()
+	mReset := resetClient.ToRecord()
+	for _, rec := range []*model.ClientRecord{mShared, mReset} {
+		if err := masterDB.Create(rec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mIbA := &model.Inbound{UserId: 1, NodeID: &node.Id, OriginNodeGuid: peerGuid, Tag: "fenced-a", Enable: true, Port: 46601, Protocol: model.VLESS, Settings: mkSettings("a", []model.Client{sharedClient, resetClient})}
+	mIbB := &model.Inbound{UserId: 1, NodeID: &node.Id, OriginNodeGuid: peerGuid, Tag: "fenced-b", Enable: true, Port: 46602, Protocol: model.VLESS, Settings: ibB.Settings}
+	mIbDis := &model.Inbound{UserId: 1, NodeID: &node.Id, OriginNodeGuid: peerGuid, Tag: "fenced-disabled", Enable: true, Port: 46603, Protocol: model.VLESS, Settings: ibDis.Settings}
+	for _, ib := range []*model.Inbound{mIbA, mIbB, mIbDis} {
+		if err := masterDB.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := masterDB.Model(&model.Inbound{}).Where("id = ?", mIbDis.Id).UpdateColumn("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.ClientInbound{ClientId: mShared.Id, InboundId: mIbA.Id},
+		&model.ClientInbound{ClientId: mShared.Id, InboundId: mIbB.Id},
+		&model.ClientInbound{ClientId: mShared.Id, InboundId: mIbDis.Id},
+		&model.ClientInbound{ClientId: mReset.Id, InboundId: mIbA.Id},
+		&xray.ClientTraffic{InboundId: mIbA.Id, Email: sharedEmail, Enable: true, Up: 100, Down: 200, Total: 50000},
+		&model.NodeClientTraffic{NodeId: node.Id, Email: sharedEmail, Up: 100, Down: 200},
+		&xray.ClientTraffic{InboundId: mIbA.Id, Email: resetEmail, Enable: true},
+		&model.NodePendingReset{NodeId: node.Id, Email: resetEmail, QueuedAt: 1},
+		&model.NodePendingClientDelete{NodeId: node.Id, Email: deletedEmail, ClientId: 99, Generation: "gen-del-1", LastAttemptAt: 1},
+	} {
+		if err := masterDB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+	remote, err := mgr.RemoteFor(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); runtime.SnapshotFetchFailure(err) != "size_limit" {
+		t.Fatalf("discovery err = %v, want size_limit", err)
+	}
+
+	svc := &InboundService{}
+	fence := &NodeConfigFence{}
+	mergeSplit := func(snap *runtime.TrafficSnapshot) {
+		t.Helper()
+		auth, err := fence.Capture(t.Context(), node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := ReadNodeMovePollStamp(t.Context(), node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.MergeScheduledNodeTraffic(t.Context(), node, snap, svc.BeginNodeOnlinePoll(node.Id), snap.ObservedAt, stamp, auth, false, nil); err != nil {
+			t.Fatalf("MergeScheduledNodeTraffic: %v", err)
+		}
+	}
+
+	// Poll 1: baseline cold split merges exact counters, preserves disabled/pending reset/delete, and never adopts ibExtra.
+	snap1, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("baseline split fetch: %v", err)
+	}
+	mergeSplit(snap1)
+	assertCounters := func(wantSharedUp, wantSharedDown int64) {
+		t.Helper()
+		var sRow, rRow xray.ClientTraffic
+		if err := masterDB.Where("email = ?", sharedEmail).First(&sRow).Error; err != nil || sRow.Up != wantSharedUp || sRow.Down != wantSharedDown {
+			t.Fatalf("shared counters = (%d,%d) err=%v, want (%d,%d)", sRow.Up, sRow.Down, err, wantSharedUp, wantSharedDown)
+		}
+		if err := masterDB.Where("email = ?", resetEmail).First(&rRow).Error; err != nil || rRow.Up != 0 || rRow.Down != 0 {
+			t.Fatalf("pending-reset client must stay frozen at (0,0), got (%d,%d) err=%v", rRow.Up, rRow.Down, err)
+		}
+		var delCount int64
+		if err := masterDB.Model(&model.ClientRecord{}).Where("email = ?", deletedEmail).Count(&delCount).Error; err != nil || delCount != 0 {
+			t.Fatalf("pending-delete client resurrected: count=%d err=%v", delCount, err)
+		}
+		var extraCount int64
+		if err := masterDB.Model(&model.Inbound{}).Where("tag = ?", "fenced-unadopted").Count(&extraCount).Error; err != nil || extraCount != 0 {
+			t.Fatalf("false adoption of unadopted inbound: count=%d err=%v", extraCount, err)
+		}
+		var disRow model.Inbound
+		if err := masterDB.First(&disRow, mIbDis.Id).Error; err != nil || disRow.Enable || !strings.Contains(disRow.Settings, `"unknownPeerField":"dis"`) {
+			t.Fatalf("disabled inbound corrupted: enable=%t settings=%s err=%v", disRow.Enable, disRow.Settings, err)
+		}
+	}
+	assertCounters(400, 600)
+
+	// Advance peer counters and trigger structural change; inject stale_part, capability, cancel, and identity faults.
+	if err := peerDB.Model(&xray.ClientTraffic{}).Where("email = ?", sharedEmail).Updates(map[string]any{"up": 550, "down": 850}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := peerDB.Model(&model.Inbound{}).Where("id = ?", ibA.Id).Update("remark", "changed-1").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	faultMode.Store(1)
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); runtime.SnapshotFetchFailure(err) != "stale_part" {
+		t.Fatalf("stale_part fault got %v", err)
+	}
+	assertCounters(400, 600)
+
+	faultMode.Store(2)
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); runtime.SnapshotFetchFailure(err) != "capability" {
+		t.Fatalf("capability fault got %v", err)
+	}
+	assertCounters(400, 600)
+
+	cCtx, cCancel := context.WithCancel(t.Context())
+	cancelPart.Store(&cCancel)
+	faultMode.Store(3)
+	if _, err := remote.FetchTrafficSnapshot(cCtx); runtime.SnapshotFetchFailure(err) != "canceled" {
+		t.Fatalf("cancel fault got %v", err)
+	}
+	cancelPart.Store(nil)
+	assertCounters(400, 600)
+
+	// Trigger mid-assembly peer identity change -> returns "identity", clears cache, preserves counters.
+	invFn := func() { mgr.InvalidateNodeSnapshot(node.Id) }
+	onIdentity.Store(&invFn)
+	faultMode.Store(4)
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); runtime.SnapshotFetchFailure(err) != "identity" {
+		t.Fatalf("mid-assembly identity fault got %v", err)
+	}
+	onIdentity.Store(nil)
+	assertCounters(400, 600)
+
+	// Re-discover split mode after identity reset and verify next good split applies exact delta (+150/+250 -> 550/850).
+	forceOversize.Store(true)
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); runtime.SnapshotFetchFailure(err) != "size_limit" {
+		t.Fatalf("post-identity discovery err = %v, want size_limit", err)
+	}
+
+	// Next good split fetch applies the exact incremental delta (+150/+250 -> 550/850).
+	snapRecover, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("recovery split fetch: %v", err)
+	}
+	if snapRecover.ObservedAt.IsZero() || time.Since(snapRecover.ObservedAt) > time.Minute {
+		t.Fatalf("recovery ObservedAt invalid: %v", snapRecover.ObservedAt)
+	}
+	mergeSplit(snapRecover)
+	assertCounters(550, 850)
 }

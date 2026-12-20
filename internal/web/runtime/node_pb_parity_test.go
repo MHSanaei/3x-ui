@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -235,6 +236,33 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(&gotJSONManifest, manifest) {
 		t.Fatalf("Split manifest JSON parity mismatch:\ngot:  %+v\nwant: %+v", &gotJSONManifest, manifest)
+	}
+
+	// Ordinary V1 serializer preserves non-null empty inbounds and omits inboundRefs.
+	emptyV1 := &NodeTrafficSnapshotV1{
+		Version: 1, Revision: "rev-empty", StructureRevision: "srev-empty",
+		Structure:      &NodeSnapshotStructure{Inbounds: []*model.Inbound{}, Attachments: []NodeSnapshotAttachment{}},
+		InboundTraffic: []NodeInboundTraffic{},
+		Clients:        []NodeClientTraffic{},
+	}
+	rawEmptyV1, err := json.Marshal(emptyV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawEmptyV1), `"inbounds":[]`) || strings.Contains(string(rawEmptyV1), `"inboundRefs"`) {
+		t.Fatalf("empty V1 JSON = %s, want explicit inbounds:[] without inboundRefs", rawEmptyV1)
+	}
+	gotEmptyV1, err := decodeNodeTrafficSnapshot(rawEmptyV1)
+	if err != nil || gotEmptyV1.Structure == nil || gotEmptyV1.Structure.Inbounds == nil || len(gotEmptyV1.Structure.Inbounds) != 0 || gotEmptyV1.Structure.InboundRefs != nil {
+		t.Fatalf("decoded empty V1 = %+v (%v)", gotEmptyV1.Structure, err)
+	}
+	if !strings.Contains(string(rawManifest), `"inbounds":null`) || !strings.Contains(string(rawManifest), `"inboundRefs":[`) {
+		t.Fatalf("split manifest JSON = %s, want inbounds:null and inboundRefs", rawManifest)
+	}
+	// Mixed non-null inbounds and inboundRefs remain rejected.
+	mixed := `{"version":1,"revision":"r","structure":{"inbounds":[],"inboundRefs":[{"id":1,"token":"` + strings.Repeat("a", 64) + `"}],"attachments":[]},"inboundTraffic":[],"clients":[]}`
+	if _, err := decodeNodeTrafficSnapshot([]byte(mixed)); err == nil {
+		t.Fatal("expected mixed inbounds + inboundRefs JSON to be rejected")
 	}
 }
 

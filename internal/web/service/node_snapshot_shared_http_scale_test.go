@@ -163,25 +163,12 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 						if rawPartID := req.URL.Query().Get("structurePart"); rawPartID != "" {
 							partID, _ := strconv.Atoi(rawPartID)
 							partToken := req.URL.Query().Get("partToken")
-							var ib model.Inbound
-							err = readNodeSnapshot(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), func(tx *gorm.DB) error {
-								if err := tx.Model(&model.Inbound{}).Where("user_id = ? AND id = ?", 1, partID).Take(&ib).Error; err != nil {
-									return ErrSnapshotPartStale
-								}
-								tok, tokErr := snapshotInboundPartToken(sourceDBGen, guid, 1, ib.Id, ib.SnapshotRevision)
-								if tokErr != nil {
-									return tokErr
-								}
-								if tok != partToken {
-									return ErrSnapshotPartStale
-								}
-								normalizeSnapshotInbound(&ib, guid)
-								return nil
-							})
+							var ib *model.Inbound
+							ib, err = nodeTrafficSnapshotPart(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), sourceDBGen, guid, 1, partID, partToken)
 							if err == nil {
 								w.Header().Set("Cache-Control", "no-store")
 								w.Header().Set(wirecodec.SnapshotPartTokenHeader, partToken)
-								obj, full = &ib, true
+								obj, full = ib, true
 							}
 							break
 						}
@@ -527,6 +514,27 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				metrics.Read(cpu)
 				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_offered=%d admitted=%d persisted=%d coalesced=%d dropped=%d producer_dropped=%d errors=%d max_backlog=%d max_age_ms=%.2f subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
 					scenario, n, memberships, nodes, samples, server.full, server.rawBytes, server.wireBytes, metricPercentiles(server.build), metricPercentiles(server.encode), metricPercentiles(server.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, probe.offered, probe.admitted, probe.persisted, probe.coalesced, probe.dropped, probe.producerDropped, probe.errors, probe.maxBacklog, float64(probe.maxAge)/float64(time.Millisecond), metricPercentiles(probe.admission), metricPercentiles(probe.persistence), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
+			}
+			if splitIncidentShape && !v1Only {
+				beforeStruct := readMeasurements()
+				var sBefore, sAfter runtime.MemStats
+				runtime.ReadMemStats(&sBefore)
+				sCPU := []metrics.Sample{{Name: "/cpu/classes/user:cpu-seconds"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
+				metrics.Read(sCPU)
+				sCPUBefore := sCPU[0].Value.Float64() + sCPU[1].Value.Float64()
+				if err := source.Model(&model.Inbound{}).Where("id = ?", catalog[0].Id).Update("remark", "changed-struct-7646").Error; err != nil {
+					t.Fatal(err)
+				}
+				attempts, failed, longestStreak = 0, 0, 0
+				structStart := time.Now()
+				recoverPeers()
+				afterStruct := readMeasurements()
+				runtime.ReadMemStats(&sAfter)
+				metrics.Read(sCPU)
+				t.Logf("SHARED_HTTP_CHANGED_STRUCTURE elapsed_ms=%.2f attempts=%d failed=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d allocated_bytes=%d heap_alloc=%d go_user_plus_gc_cpu_seconds=%.3f",
+					float64(time.Since(structStart))/float64(time.Millisecond), attempts, failed, longestStreak,
+					afterStruct.full-beforeStruct.full, afterStruct.rawBytes-beforeStruct.rawBytes, afterStruct.wireBytes-beforeStruct.wireBytes,
+					sAfter.TotalAlloc-sBefore.TotalAlloc, sAfter.HeapAlloc, sCPU[0].Value.Float64()+sCPU[1].Value.Float64()-sCPUBefore)
 			}
 			// Stop all competing writes before replaying final counters. The
 			// ordinary next poll must recover any aborted accounting transaction.

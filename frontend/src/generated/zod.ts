@@ -1543,10 +1543,16 @@ export const NodeSnapshotAttachmentSchema = z.object({
 });
 export type NodeSnapshotAttachment = z.infer<typeof NodeSnapshotAttachmentSchema>;
 
+export const NodeSnapshotInboundRefSchema = z.object({
+  id: z.number().int(),
+  token: z.string(),
+});
+export type NodeSnapshotInboundRef = z.infer<typeof NodeSnapshotInboundRefSchema>;
+
 export const NodeSnapshotStructureSchema = z.object({
   attachments: z.array(z.lazy(() => NodeSnapshotAttachmentSchema)),
   inboundRefs: z.array(z.lazy(() => NodeSnapshotInboundRefSchema)).optional(),
-  inbounds: z.array(z.lazy(() => InboundSchema).nullable()).optional(),
+  inbounds: z.array(z.lazy(() => InboundSchema).nullable()).nullable(),
 });
 export type NodeSnapshotStructure = z.infer<typeof NodeSnapshotStructureSchema>;
 

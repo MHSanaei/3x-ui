@@ -1689,6 +1689,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "email": "user1",
     "inboundId": 1
   },
+  "NodeSnapshotInboundRef": {
+    "id": 1,
+    "token": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
   "NodeSnapshotStructure": {
     "attachments": [
       {
@@ -1697,11 +1701,12 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ],
     "inboundRefs": [
-      {}
+      {
+        "id": 1,
+        "token": "0000000000000000000000000000000000000000000000000000000000000001"
+      }
     ],
-    "inbounds": [
-      null
-    ]
+    "inbounds": null
   },
   "NodeTelemetry": {
     "cpuPct": 12.5,

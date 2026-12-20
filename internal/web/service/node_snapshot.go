@@ -81,9 +81,22 @@ func (s *InboundService) GetNodeTrafficSnapshotPart(ctx context.Context, userID,
 	}
 	dbGen := database.ConnectionGeneration()
 	guid := s.panelGuid()
-	db := database.GetDB().WithContext(ctx)
+	ib, err := nodeTrafficSnapshotPart(database.GetDB().WithContext(ctx), dbGen, guid, userID, inboundID, partToken)
+	if err != nil {
+		return nil, err
+	}
+	if database.ConnectionGeneration() != dbGen || s.panelGuid() != guid {
+		return nil, ErrSnapshotPartStale
+	}
+	return ib, nil
+}
+
+func nodeTrafficSnapshotPart(db *gorm.DB, dbGen uint64, guid string, userID, inboundID int, partToken string) (*model.Inbound, error) {
+	if inboundID <= 0 || !IsValidSnapshotPartToken(partToken) {
+		return nil, ErrSnapshotInvalidRequest
+	}
 	var ib model.Inbound
-	diagnostic := snapshotdiag.ServerFrom(ctx)
+	diagnostic := snapshotdiag.ServerFrom(db.Statement.Context)
 	var started, entered, left time.Time
 	if diagnostic != nil {
 		started = time.Now()
@@ -122,9 +135,6 @@ func (s *InboundService) GetNodeTrafficSnapshotPart(ctx context.Context, userID,
 	}
 	if err != nil {
 		return nil, err
-	}
-	if database.ConnectionGeneration() != dbGen || s.panelGuid() != guid {
-		return nil, ErrSnapshotPartStale
 	}
 	return &ib, nil
 }
