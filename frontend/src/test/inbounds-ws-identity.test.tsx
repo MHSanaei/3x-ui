@@ -552,6 +552,41 @@ it('renders summary rows while Hosts and defaults are pending and requests no cl
   }
 });
 
+it('shows a zero online count without the Online: prefix', async () => {
+  const { queryClient, rows } = seedInbounds();
+  const row = summaryFixture({ id: rows[0].id, remark: 'No online clients' }, 18);
+  row.online = null;
+  row.onlineAttribution = 'inbound';
+  queryClient.removeQueries({ queryKey: keys.settings.defaults(), exact: true });
+  queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
+  queryClient.setQueryData(keys.nodes.list(), []);
+  const get = vi.mocked(HttpUtil.get);
+  const post = vi.mocked(HttpUtil.post);
+  const fallbackGet = get.getMockImplementation();
+  const fallbackPost = post.getMockImplementation();
+  const pending = new Promise<Msg>(() => {});
+  get.mockImplementation(async (path) =>
+    path === '/panel/api/inbounds/summary' ? new Msg(true, '', [row]) : pending,
+  );
+  post.mockImplementation(() => pending);
+  const view = renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage summaryMode />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  try {
+    const renderedRow = await screen.findByRole('row', { name: /No online clients/ });
+    expect(within(renderedRow).queryByText(/^Online:/)).toBeNull();
+    expect(within(renderedRow).getByText('0')).toBeTruthy();
+  } finally {
+    view.unmount();
+    getSharedWebSocketClient().disconnect();
+    if (fallbackGet) get.mockImplementation(fallbackGet);
+    if (fallbackPost) post.mockImplementation(fallbackPost);
+  }
+});
+
 it('refreshes summary presence and depletion on a bounded interval without traffic events', async () => {
   vi.useFakeTimers();
   const queryClient = makeTestQueryClient();

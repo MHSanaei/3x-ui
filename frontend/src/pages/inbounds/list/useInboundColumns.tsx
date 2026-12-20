@@ -483,7 +483,7 @@ export function useInboundColumns({
               )}
               {cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
-                  {t('online')}: {onlineStatusLabel(cc, t)}
+                  {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
               {online > 0 && (

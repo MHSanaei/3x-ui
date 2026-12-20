@@ -139,9 +139,7 @@ export default function InboundStatsModal({
                 {counts.clients}
               </Tag>
               {counts.onlineAttribution && online === 0 && (
-                <Tag>
-                  {t('online')}: {onlineStatusLabel(counts, t)}
-                </Tag>
+                <Tag>{onlineStatusLabel(counts, t)}</Tag>
               )}
               {online > 0 && (
                 <Tag color="blue">
