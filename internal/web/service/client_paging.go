@@ -661,9 +661,6 @@ func EscapeLikeLiteral(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// Keep the existing package test on the shared escaper.
-var escapeLikeLiteral = EscapeLikeLiteral
-
 // emailInCond renders an IN over a possibly large email set, split so no single
 // IN list outgrows the drivers' bind-parameter ceiling.
 func emailInCond(column string, emails []string) (string, []any) {

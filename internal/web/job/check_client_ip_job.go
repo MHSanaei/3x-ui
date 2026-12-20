@@ -9,10 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -39,13 +39,14 @@ type onlineUsersSource interface {
 // API; no access log is involved. On a core too old to expose that API the job
 // simply skips the run (the bundled core always supports it).
 type CheckClientIpJob struct {
-	bannedSeen         map[string]int64
-	onlineUsers        onlineUsersSource
-	mtprotoIPs         func() map[string]map[string]int64
-	allowlist          ipLimitAllowlist
-	lastIpPrune        int64
-	missingInbounds    map[string]int64
-	missingInboundsGen uint64
+	bannedSeen              map[string]int64
+	onlineUsers             onlineUsersSource
+	mtprotoIPs              func() map[string]map[string]int64
+	allowlist               ipLimitAllowlist
+	lastIpPrune             int64
+	missingInbounds         map[string]int64
+	missingInboundsGen      uint64
+	missingInboundRevisions []ipScanInboundRevision
 }
 
 const defaultXrayAPIPort = 62789
@@ -246,7 +247,7 @@ func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) (map[string]*mo
 		}
 	}
 	if len(minInboundByEmail) == 0 {
-		return nil, nil
+		return map[string]*model.Inbound{}, nil
 	}
 
 	idSet := make(map[int]struct{}, len(minInboundByEmail))
@@ -299,6 +300,7 @@ func (j *CheckClientIpJob) prepareMissingInboundCache(observed map[string]map[st
 	gen := database.ConnectionGeneration()
 	if j.missingInboundsGen != gen {
 		j.missingInbounds = nil
+		j.missingInboundRevisions = nil
 		j.missingInboundsGen = gen
 		return
 	}
@@ -307,6 +309,50 @@ func (j *CheckClientIpJob) prepareMissingInboundCache(observed map[string]map[st
 			delete(j.missingInbounds, email)
 		}
 	}
+}
+
+type ipScanInboundRevision struct {
+	ID               int
+	SnapshotRevision string
+}
+
+func (j *CheckClientIpJob) resolveLegacyInbounds(emails []string, inbounds map[string]*model.Inbound, ipRows map[string]*model.InboundClientIps, now int64) error {
+	var revisions []ipScanInboundRevision
+	if err := database.GetDB().Model(&model.Inbound{}).
+		Select("id", "snapshot_revision").Order("id").Find(&revisions).Error; err != nil {
+		return err
+	}
+	// Take the revision snapshot before probing so a later settings change
+	// invalidates any misses from this tick.
+	if !slices.Equal(j.missingInboundRevisions, revisions) {
+		j.missingInbounds = nil
+		j.missingInboundRevisions = revisions
+	}
+	cacheable := !slices.ContainsFunc(revisions, func(row ipScanInboundRevision) bool { return row.SnapshotRevision == "" })
+	for _, email := range emails {
+		if inbounds[email] != nil {
+			continue
+		}
+		// Deleting a tracking row requires a fresh ownership check.
+		if _, cached := j.missingInbounds[email]; cacheable && cached && ipRows[email] == nil {
+			continue
+		}
+		inbound, err := j.findInboundBySettingsFallback(email)
+		switch {
+		case err == nil:
+			inbounds[email] = inbound
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			if cacheable {
+				if j.missingInbounds == nil {
+					j.missingInbounds = make(map[string]int64)
+				}
+				j.missingInbounds[email] = now
+			}
+		default:
+			return err
+		}
+	}
+	return nil
 }
 
 // Batch lookups and writes to avoid a transaction per client. Old timestamps
@@ -329,6 +375,12 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 		return false
 	}
 	ipRowByEmail := j.loadClientIpRows(emails)
+	if len(inboundByEmail) < len(emails) {
+		if err := j.resolveLegacyInbounds(emails, inboundByEmail, ipRowByEmail, now); err != nil {
+			j.checkError(err)
+			return false
+		}
+	}
 
 	// attribution accumulates this scan's local observations per email so they can
 	// be recorded under this panel's own guid for cross-node IP attribution.
@@ -353,23 +405,7 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 		ipTimestamps := observed[email]
 
 		// A live observation can outlast a rename or deletion (#4963).
-		inbound, ok := inboundByEmail[email]
-		if ok {
-			delete(j.missingInbounds, email)
-		} else if _, cached := j.missingInbounds[email]; !cached {
-			var lookupErr error
-			inbound, lookupErr = j.findInboundBySettingsFallback(email)
-			if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-				j.checkError(lookupErr)
-				continue
-			}
-			if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
-				if j.missingInbounds == nil {
-					j.missingInbounds = make(map[string]int64)
-				}
-				j.missingInbounds[email] = now
-			}
-		}
+		inbound := inboundByEmail[email]
 		if inbound == nil {
 			logger.Debugf("[LimitIP] skipping stale observed email %q (renamed or deleted)", email)
 			if _, hasRow := ipRowByEmail[email]; hasRow {
@@ -377,6 +413,7 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 			}
 			continue
 		}
+		delete(j.missingInbounds, email)
 
 		ipsWithTime := make([]model.ClientIpEntry, 0, len(ipTimestamps))
 		attrEntries := make([]model.ClientIpEntry, 0, len(ipTimestamps))
@@ -957,17 +994,8 @@ func getAPIPortFromConfigData(configData []byte) (int, error) {
 }
 
 func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*model.Inbound, error) {
-	const settingsFallbackProbeBytes = 64
-	probe := clientEmail
-	if len(probe) > settingsFallbackProbeBytes {
-		cut := settingsFallbackProbeBytes
-		for cut > 0 && !utf8.RuneStart(probe[cut]) {
-			cut--
-		}
-		probe = probe[:cut]
-	}
 	var candidates []model.Inbound
-	pattern := `%"` + service.EscapeLikeLiteral(probe) + "%"
+	pattern := `%"` + service.EscapeLikeLiteral(service.SettingsEmailProbe(clientEmail)) + "%"
 	if err := database.GetDB().Where(`settings LIKE ? ESCAPE '\'`, pattern).Find(&candidates).Error; err != nil {
 		return nil, err
 	}

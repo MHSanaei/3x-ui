@@ -440,20 +440,25 @@ func (s *ClientService) List() ([]ClientWithAttachments, error) {
 
 const settingsProbeBytes = 64
 
+// SettingsEmailProbe bounds the LIKE pattern without splitting a UTF-8 rune.
+func SettingsEmailProbe(email string) string {
+	if len(email) <= settingsProbeBytes {
+		return email
+	}
+	cut := settingsProbeBytes
+	for cut > 0 && !utf8.RuneStart(email[cut]) {
+		cut--
+	}
+	return email[:cut]
+}
+
 // findInboundIdsByClientEmail returns every inbound whose settings.clients[]
 // JSON contains an entry with the given email. Driver-portable (no JSON
 // operators) by parsing in Go — fine for the rare fallback path.
 func (s *ClientService) findInboundIdsByClientEmail(db *gorm.DB, email string) ([]int, error) {
 	// A literal, bounded probe: the email comes from a request, and LIKE costs the settings
 	// length times the pattern length; the exact match below decides.
-	probe := email
-	if len(probe) > settingsProbeBytes {
-		cut := settingsProbeBytes
-		for cut > 0 && !utf8.RuneStart(probe[cut]) {
-			cut--
-		}
-		probe = probe[:cut]
-	}
+	probe := SettingsEmailProbe(email)
 	var inbounds []model.Inbound
 	if err := db.
 		Select("id, settings").

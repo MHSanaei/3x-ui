@@ -1,15 +1,12 @@
 package job
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"testing"
 	"time"
-
-	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -198,26 +195,7 @@ func TestPartitionLiveIps_ConcurrentLiveIpsSortedAscending(t *testing.T) {
 	}
 }
 
-// Prefer relational ownership and fall back for legacy unlinked clients.
-func (j *CheckClientIpJob) getInboundByEmail(clientEmail string) (*model.Inbound, error) {
-	db := database.GetDB()
-	inbound := &model.Inbound{}
-
-	err := db.Model(&model.Inbound{}).
-		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Where("clients.email = ?", clientEmail).
-		First(inbound).Error
-	if err == nil {
-		return inbound, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-	return j.findInboundBySettingsFallback(clientEmail)
-}
-
-func TestGetInboundByEmailFallbackIgnoresProtocolScalarFields(t *testing.T) {
+func TestFindInboundBySettingsFallbackIgnoresProtocolScalarFields(t *testing.T) {
 	dbDir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dbDir)
 	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
@@ -239,9 +217,9 @@ func TestGetInboundByEmailFallbackIgnoresProtocolScalarFields(t *testing.T) {
 		t.Fatalf("create inbound: %v", err)
 	}
 
-	got, err := (&CheckClientIpJob{}).getInboundByEmail("alice@example.test")
+	got, err := (&CheckClientIpJob{}).findInboundBySettingsFallback("alice@example.test")
 	if err != nil {
-		t.Fatalf("getInboundByEmail: %v", err)
+		t.Fatalf("findInboundBySettingsFallback: %v", err)
 	}
 	if got.Id != inbound.Id {
 		t.Fatalf("inbound id = %d, want %d", got.Id, inbound.Id)

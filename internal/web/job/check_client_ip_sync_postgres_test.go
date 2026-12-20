@@ -170,6 +170,10 @@ func TestClientIpSyncPostgresScanner(t *testing.T) {
 		{"CreateConflict", processObservedCreateConflictPreservesUnion},
 		{"ConcurrentWriter", processObservedKeepsNodeSyncWrite},
 		{"LimitProbe", checkLimitIpProbe},
+		{"LegacyMissInvalidation", checkLegacyMissOnInboundRevision},
+		{"NewIPRowRevalidation", checkRevalidatesBeforeDeletingNewIPRow},
+		{"LiteralSettingsProbe", checkSettingsFallbackPattern},
+		{"LongUTF8SettingsProbe", checkLongUTF8Fallback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("job_ip_sync")
