@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -499,6 +500,13 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
+	placeholderEmails := dedupeEmails(page.Emails)
+	slices.Sort(placeholderEmails)
+	if mode, remark := subReq.placeholderRemark(subId, placeholderEmails, traffic); mode != placeholderNone {
+		page.PlaceholderMessage = remark
+		page.Result = nil
+		page.LinkRemarks = nil
+	}
 	if includeLinks {
 		// Decide again: a limit set while the page was built must not let its configs through.
 		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
@@ -756,31 +764,32 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	updateHours, _ := strconv.Atoi(subUpdates)
 
 	return map[string]any{
-		"sId":           page.SId,
-		"enabled":       page.Enabled,
-		"isOnline":      page.IsOnline,
-		"download":      page.Download,
-		"upload":        page.Upload,
-		"total":         page.Total,
-		"used":          page.Used,
-		"remained":      page.Remained,
-		"expire":        page.Expire,
-		"lastOnline":    page.LastOnline,
-		"downloadByte":  page.DownloadByte,
-		"uploadByte":    page.UploadByte,
-		"totalByte":     page.TotalByte,
-		"subUrl":        page.SubUrl,
-		"subJsonUrl":    page.SubJsonUrl,
-		"subClashUrl":   page.SubClashUrl,
-		"subFormat":     page.Format,
-		"subTitle":      page.SubTitle,
-		"subSupportUrl": page.SubSupportUrl,
-		"subUpdates":    updateHours,
-		"links":         page.Result,
-		"emails":        page.Emails,
-		"linkRemarks":   page.LinkRemarks,
-		"datepicker":    datepicker,
-		"announce":      page.SubAnnounce,
+		"sId":                page.SId,
+		"enabled":            page.Enabled,
+		"isOnline":           page.IsOnline,
+		"download":           page.Download,
+		"upload":             page.Upload,
+		"total":              page.Total,
+		"used":               page.Used,
+		"remained":           page.Remained,
+		"expire":             page.Expire,
+		"lastOnline":         page.LastOnline,
+		"downloadByte":       page.DownloadByte,
+		"uploadByte":         page.UploadByte,
+		"totalByte":          page.TotalByte,
+		"subUrl":             page.SubUrl,
+		"subJsonUrl":         page.SubJsonUrl,
+		"subClashUrl":        page.SubClashUrl,
+		"subFormat":          page.Format,
+		"subTitle":           page.SubTitle,
+		"subSupportUrl":      page.SubSupportUrl,
+		"subUpdates":         updateHours,
+		"links":              page.Result,
+		"emails":             page.Emails,
+		"linkRemarks":        page.LinkRemarks,
+		"datepicker":         datepicker,
+		"announce":           page.SubAnnounce,
+		"placeholderMessage": page.PlaceholderMessage,
 	}
 }
 

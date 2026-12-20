@@ -7,6 +7,7 @@ import {
   ClockCircleOutlined,
   CustomerServiceOutlined,
   LinkOutlined,
+  StopOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 
@@ -33,6 +34,7 @@ const subSupportUrl = subData.subSupportUrl || '';
 const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];
+const placeholderMessage = subData.placeholderMessage || '';
 const linkEmails: string[] = Array.isArray(subData.emails) ? subData.emails : [];
 const linkRemarks: string[] = Array.isArray(subData.linkRemarks) ? subData.linkRemarks : [];
 const totalByte = Number(subData.totalByte || 0);
@@ -150,8 +152,17 @@ export default function SubPage() {
               onLangChange={onLangChange}
             />
             {announce && <Alert type="info" showIcon title={announce} className="sub-announce" />}
-            <SubHero {...heroData} lang={lang} />
-            {tabs.length > 0 && <Tabs className="sub-tabs" tabBarGutter={24} items={tabs} />}
+            {placeholderMessage ? (
+              <div className="sub-placeholder" role="status">
+                <StopOutlined aria-hidden className="sub-placeholder-icon" />
+                <p className="sub-placeholder-text">{placeholderMessage}</p>
+              </div>
+            ) : (
+              <>
+                <SubHero {...heroData} lang={lang} />
+                {tabs.length > 0 && <Tabs className="sub-tabs" tabBarGutter={24} items={tabs} />}
+              </>
+            )}
             {(updateHours > 0 || subSupportUrl) && (
               <footer className="sub-footer">
                 {updateHours > 0 && (

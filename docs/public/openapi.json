@@ -558,6 +558,18 @@
           "subPath": {
             "type": "string"
           },
+          "subPlaceholderDepletedTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderDisabledTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderEnable": {
+            "type": "boolean"
+          },
+          "subPlaceholderExpiredTemplate": {
+            "type": "string"
+          },
           "subPort": {
             "maximum": 65535,
             "minimum": 1,
@@ -877,6 +889,10 @@
           "subKeyFile",
           "subListen",
           "subPath",
+          "subPlaceholderDepletedTemplate",
+          "subPlaceholderDisabledTemplate",
+          "subPlaceholderEnable",
+          "subPlaceholderExpiredTemplate",
           "subPort",
           "subProfileMode",
           "subProfileUrl",
@@ -1488,6 +1504,18 @@
           "subPath": {
             "type": "string"
           },
+          "subPlaceholderDepletedTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderDisabledTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderEnable": {
+            "type": "boolean"
+          },
+          "subPlaceholderExpiredTemplate": {
+            "type": "string"
+          },
           "subPort": {
             "maximum": 65535,
             "minimum": 1,
@@ -1817,6 +1845,10 @@
           "subKeyFile",
           "subListen",
           "subPath",
+          "subPlaceholderDepletedTemplate",
+          "subPlaceholderDisabledTemplate",
+          "subPlaceholderEnable",
+          "subPlaceholderExpiredTemplate",
           "subPort",
           "subProfileMode",
           "subProfileUrl",

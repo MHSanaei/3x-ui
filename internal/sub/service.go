@@ -57,15 +57,19 @@ type SubService struct {
 	ss2022Base64Userinfo bool
 	// usageShown emits info once per subscription identity, including twins.
 	// PrepareForRequest resets this per-request state.
-	usageShown                 map[string]bool
-	showIdentityOnAllLinks     bool
-	subInfoNodeEnable          bool
-	subCalendarExpireInclusive bool
-	calendarExpireLocation     *time.Location
-	subExpiredTemplate         string
-	subTrafficDepletedTemplate string
-	inboundService             service.InboundService
-	settingService             service.SettingService
+	usageShown                     map[string]bool
+	showIdentityOnAllLinks         bool
+	subInfoNodeEnable              bool
+	subCalendarExpireInclusive     bool
+	calendarExpireLocation         *time.Location
+	subExpiredTemplate             string
+	subTrafficDepletedTemplate     string
+	subPlaceholderEnable           bool
+	subPlaceholderExpiredTemplate  string
+	subPlaceholderDepletedTemplate string
+	subPlaceholderDisabledTemplate string
+	inboundService                 service.InboundService
+	settingService                 service.SettingService
 	// nodesByID is populated per request from the Node table so
 	// resolveInboundAddress can return the node's address for any
 	// inbound whose NodeID is set. Keeps the per-link host derivation
@@ -381,6 +385,27 @@ func (s *SubService) loadRemarkSettings(settings service.SubscriptionRenderSetti
 	if settings.TrafficDepletedTemplate != "" {
 		s.subTrafficDepletedTemplate = settings.TrafficDepletedTemplate
 	}
+	if s.subPlaceholderExpiredTemplate == "" {
+		s.subPlaceholderExpiredTemplate = service.DefaultSubPlaceholderExpiredTemplate
+	}
+	if s.subPlaceholderDepletedTemplate == "" {
+		s.subPlaceholderDepletedTemplate = service.DefaultSubPlaceholderDepletedTemplate
+	}
+	if s.subPlaceholderDisabledTemplate == "" {
+		s.subPlaceholderDisabledTemplate = service.DefaultSubPlaceholderDisabledTemplate
+	}
+	if settings.PlaceholderEnabled {
+		s.subPlaceholderEnable = true
+	}
+	if settings.PlaceholderExpiredTemplate != "" {
+		s.subPlaceholderExpiredTemplate = settings.PlaceholderExpiredTemplate
+	}
+	if settings.PlaceholderDepletedTemplate != "" {
+		s.subPlaceholderDepletedTemplate = settings.PlaceholderDepletedTemplate
+	}
+	if settings.PlaceholderDisabledTemplate != "" {
+		s.subPlaceholderDisabledTemplate = settings.PlaceholderDisabledTemplate
+	}
 }
 
 func isRoutableHost(host string) bool {
@@ -628,6 +653,63 @@ func (s *SubService) resolveInfoNodeRemark(subId string, uniqueEmails []string, 
 	return infoNodeNone, ""
 }
 
+type placeholderMode int
+
+const (
+	placeholderNone placeholderMode = iota
+	placeholderExpired
+	placeholderDepleted
+	placeholderDisabled
+)
+
+// placeholderRemark names the account state that blocked the subscription and
+// the message shown in place of its configs.
+func (s *SubService) placeholderRemark(subId string, uniqueEmails []string, traffic xray.ClientTraffic) (placeholderMode, string) {
+	if !s.subPlaceholderEnable {
+		return placeholderNone, ""
+	}
+	nowSec := time.Now().Unix()
+	isExpired := traffic.ExpiryTime > 0 && traffic.ExpiryTime/1000 <= nowSec
+	isDepleted := traffic.Total > 0 && (traffic.Up+traffic.Down) >= traffic.Total
+
+	primaryEmail := ""
+	if len(uniqueEmails) > 0 {
+		primaryEmail = uniqueEmails[0]
+	}
+	ctx := remarkContext{
+		client: model.Client{Email: primaryEmail, SubID: subId},
+		stats:  traffic,
+	}
+
+	switch {
+	case isExpired:
+		return placeholderExpired, placeholderTemplateRemark(s.subPlaceholderExpiredTemplate, service.DefaultSubPlaceholderExpiredTemplate, "Subscription expired", ctx)
+	case isDepleted:
+		return placeholderDepleted, placeholderTemplateRemark(s.subPlaceholderDepletedTemplate, service.DefaultSubPlaceholderDepletedTemplate, "Traffic depleted", ctx)
+	case !traffic.Enable:
+		return placeholderDisabled, placeholderTemplateRemark(s.subPlaceholderDisabledTemplate, service.DefaultSubPlaceholderDisabledTemplate, "Subscription disabled", ctx)
+	}
+	return placeholderNone, ""
+}
+
+func placeholderTemplateRemark(tmpl, fallback, empty string, ctx remarkContext) string {
+	if tmpl == "" {
+		tmpl = fallback
+	}
+	remark := strings.TrimSpace(expandRemarkVars(tmpl, ctx))
+	if remark == "" {
+		return empty
+	}
+	return remark
+}
+
+func (s *SubService) resolvePlaceholderRemark(subId string, uniqueEmails []string, traffic xray.ClientTraffic) (placeholderMode, string) {
+	if !s.subscriptionBody {
+		return placeholderNone, ""
+	}
+	return s.placeholderRemark(subId, uniqueEmails, traffic)
+}
+
 func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.ClientTraffic, error) {
 	var result []string
 	var ordered []orderedSubEntry[func() string]
@@ -757,6 +839,9 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	traffic, lastOnline := s.AggregateTrafficByEmails(uniqueEmails)
 	traffic.Enable = hasEnabledClient
 
+	if mode, remark := s.resolvePlaceholderRemark(subId, uniqueEmails, traffic); mode != placeholderNone {
+		return []string{(statusNode{remark: remark}).link()}, emails, lastOnline, traffic, nil
+	}
 	if mode, remark := s.resolveInfoNodeRemark(subId, uniqueEmails, traffic, len(result) > 0); mode != infoNodeNone {
 		dummyLink := (statusNode{remark: remark}).link()
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
@@ -3484,32 +3569,33 @@ func searchHost(headers any) string {
 // PageData is a view model for subpage.html
 // PageData contains data for rendering the subscription information page.
 type PageData struct {
-	Host          string
-	BasePath      string
-	SId           string
-	Enabled       bool
-	IsOnline      bool
-	Download      string
-	Upload        string
-	Total         string
-	Used          string
-	Remained      string
-	Expire        int64
-	LastOnline    int64
-	Datepicker    string
-	DownloadByte  int64
-	UploadByte    int64
-	TotalByte     int64
-	SubUrl        string
-	SubJsonUrl    string
-	SubClashUrl   string
-	Format        string
-	SubTitle      string
-	SubSupportUrl string
-	SubAnnounce   string
-	Result        []string
-	Emails        []string
-	LinkRemarks   []string
+	Host               string
+	BasePath           string
+	SId                string
+	Enabled            bool
+	IsOnline           bool
+	Download           string
+	Upload             string
+	Total              string
+	Used               string
+	Remained           string
+	Expire             int64
+	LastOnline         int64
+	Datepicker         string
+	DownloadByte       int64
+	UploadByte         int64
+	TotalByte          int64
+	SubUrl             string
+	SubJsonUrl         string
+	SubClashUrl        string
+	Format             string
+	SubTitle           string
+	SubSupportUrl      string
+	SubAnnounce        string
+	Result             []string
+	Emails             []string
+	LinkRemarks        []string
+	PlaceholderMessage string
 }
 
 // ResolveRequest extracts scheme, host, and header information from an HTTP request.

@@ -32,6 +32,11 @@ export class AllSetting {
   remarkTemplate = '{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D';
   subShowIdentityOnAllLinks = false;
   subInfoNodeEnable = false;
+  subPlaceholderEnable = false;
+  subPlaceholderExpiredTemplate = '⛔ {{EMAIL}} | Subscription expired: {{EXPIRE_DATE}}';
+  subPlaceholderDepletedTemplate =
+    '🚫 {{EMAIL}} | Traffic depleted: {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}';
+  subPlaceholderDisabledTemplate = '⛔ {{EMAIL}} | Subscription disabled';
   subHwidRejectWithConfig = false;
   subHwidManualImportOnPage = false;
   subHostSortMode: SubHostSortMode = 'inbound-first';

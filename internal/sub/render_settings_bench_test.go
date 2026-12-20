@@ -34,6 +34,10 @@ func BenchmarkSubscriptionRenderSettings(b *testing.B) {
 		{Key: "subTrafficDepletedTemplate", Value: "Depleted"},
 		{Key: "subCalendarExpireInclusive", Value: "true"},
 		{Key: "timeLocation", Value: "UTC"},
+		{Key: "subPlaceholderEnable", Value: "true"},
+		{Key: "subPlaceholderExpiredTemplate", Value: "Expired"},
+		{Key: "subPlaceholderDepletedTemplate", Value: "Depleted"},
+		{Key: "subPlaceholderDisabledTemplate", Value: "Disabled"},
 	}
 	for i := range 182 {
 		rows = append(rows, model.Setting{Key: fmt.Sprintf("fixture-%03d", i), Value: "fixture-value"})

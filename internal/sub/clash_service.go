@@ -166,7 +166,9 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 	traffic.Enable = hasEnabledClient
 	header := subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(proxies) > 0); mode != infoNodeNone {
+	if mode, remark := subReq.resolvePlaceholderRemark(subId, emails, traffic); mode != placeholderNone {
+		proxies = []map[string]any{(statusNode{remark: remark}).clashProxy()}
+	} else if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(proxies) > 0); mode != infoNodeNone {
 		dummyProxy := (statusNode{remark: remark}).clashProxy()
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
 			proxies = []map[string]any{dummyProxy}

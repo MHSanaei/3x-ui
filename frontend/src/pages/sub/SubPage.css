@@ -599,7 +599,32 @@ a.sub-row-title:hover {
   border-radius: 14px;
 }
 
+.sub-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 36px 20px;
+  border: 1px solid color-mix(in srgb, var(--ant-color-error) 30%, transparent);
+  border-radius: var(--xui-radius-lg);
+  background: color-mix(in srgb, var(--ant-color-error) 8%, transparent);
+  text-align: center;
+}
+
+.sub-placeholder-icon {
+  font-size: 34px;
+  color: var(--ant-color-error);
+}
+
+.sub-placeholder-text {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
 .sub-hero {
   padding: 4px 2px;
 }
-

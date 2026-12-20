@@ -22,6 +22,7 @@ import {
   LoadingOutlined,
   MailOutlined,
   MoonOutlined,
+  NotificationOutlined,
   PlusOutlined,
   ReloadOutlined,
   SafetyOutlined,
@@ -425,6 +426,13 @@ export default function CommandPalette() {
         subtitle: t('pages.settings.subSettings'),
         keywords: ['subscription', 'subPort', 'subURI', 'subDomain', 'reverse proxy'],
         icon: <CloudServerOutlined aria-hidden />,
+      },
+      {
+        path: '/settings#subscription-placeholder',
+        title: `${t('menu.settings')} · ${t('pages.settings.subPlaceholder')}`,
+        subtitle: t('pages.settings.subPlaceholder'),
+        keywords: ['placeholder', 'expired', 'depleted', 'disabled', 'subscription message'],
+        icon: <NotificationOutlined aria-hidden />,
       },
       {
         path: '/settings#subscription-formats',

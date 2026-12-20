@@ -9,14 +9,18 @@ import (
 )
 
 type SubscriptionRenderSettings struct {
-	HostSortMode            string
-	Datepicker              string
-	ShowIdentityOnAllLinks  bool
-	InfoNodeEnabled         bool
-	ExpiredTemplate         string
-	TrafficDepletedTemplate string
-	CalendarExpireInclusive bool
-	CalendarExpireLocation  *time.Location
+	HostSortMode                string
+	Datepicker                  string
+	ShowIdentityOnAllLinks      bool
+	InfoNodeEnabled             bool
+	ExpiredTemplate             string
+	TrafficDepletedTemplate     string
+	PlaceholderEnabled          bool
+	PlaceholderExpiredTemplate  string
+	PlaceholderDepletedTemplate string
+	PlaceholderDisabledTemplate string
+	CalendarExpireInclusive     bool
+	CalendarExpireLocation      *time.Location
 	// PublicHost is subDomain, else webDomain: the address links fall back to.
 	PublicHost string
 }
@@ -27,6 +31,8 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	keys := []string{
 		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
+		"subPlaceholderEnable", "subPlaceholderExpiredTemplate", "subPlaceholderDepletedTemplate",
+		"subPlaceholderDisabledTemplate",
 		"subDomain", "webDomain",
 	}
 	get := s.getString
@@ -62,6 +68,10 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	settings.InfoNodeEnabled = getBool("subInfoNodeEnable")
 	settings.ExpiredTemplate, _ = get("subExpiredTemplate")
 	settings.TrafficDepletedTemplate, _ = get("subTrafficDepletedTemplate")
+	settings.PlaceholderEnabled = getBool("subPlaceholderEnable")
+	settings.PlaceholderExpiredTemplate, _ = get("subPlaceholderExpiredTemplate")
+	settings.PlaceholderDepletedTemplate, _ = get("subPlaceholderDepletedTemplate")
+	settings.PlaceholderDisabledTemplate, _ = get("subPlaceholderDisabledTemplate")
 	settings.CalendarExpireInclusive = getBool("subCalendarExpireInclusive")
 	if settings.CalendarExpireInclusive {
 		if value, err := get("timeLocation"); err == nil {

@@ -23,6 +23,7 @@ interface SubPageData {
   linkRemarks?: string[];
   datepicker?: 'gregorian' | 'jalalian';
   announce?: string;
+  placeholderMessage?: string;
   downloadByte?: string | number;
   uploadByte?: string | number;
   usedByte?: string | number;
