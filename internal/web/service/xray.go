@@ -2004,17 +2004,8 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 	return traffic, clientTraffic, process, err
 }
 
-// GetXrayTrafficWithCoverage fetches active deltas with producing process and local presence coverage.
+// GetXrayTrafficWithCoverage fetches traffic with producing process and local presence family coverage.
 func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-	return s.getXrayTrafficWithCoverage(false)
-}
-
-// GetXrayTrafficWithCoverageIncludingZero retains zero-delta rows when external webhooks need idle rosters.
-func (s *XrayService) GetXrayTrafficWithCoverageIncludingZero() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-	return s.getXrayTrafficWithCoverage(true)
-}
-
-func (s *XrayService) getXrayTrafficWithCoverage(includeZero bool) ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
 
@@ -2039,17 +2030,7 @@ func (s *XrayService) getXrayTrafficWithCoverage(includeZero bool) ([]*xray.Traf
 		}
 	}
 
-	var (
-		traffic       []*xray.Traffic
-		clientTraffic []*xray.ClientTraffic
-		coverage      xray.TrafficCoverage
-		err           error
-	)
-	if includeZero {
-		traffic, clientTraffic, coverage, err = s.trafficAPI.GetTrafficWithCoverageIncludingZero()
-	} else {
-		traffic, clientTraffic, coverage, err = s.trafficAPI.GetTrafficWithCoverage()
-	}
+	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverage()
 	if err != nil {
 		s.trafficAPI.CloseConn()
 		logger.Debug("Failed to fetch Xray traffic:", err)

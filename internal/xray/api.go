@@ -1612,28 +1612,23 @@ func (c TrafficCoverage) Complete() bool {
 // An untracked core's first response establishes a baseline. Fresh managed
 // cores, new counter names and counters that move backwards count from zero.
 func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
-	traffics, clients, _, err := x.getTraffic(context.Background(), false, true, nil)
+	traffics, clients, _, err := x.getTraffic(context.Background(), false, nil)
 	return traffics, clients, err
 }
 
-// GetTrafficWithCoverage returns active deltas and whether user and inbound families were observed.
+// GetTrafficWithCoverage returns cumulative deltas and whether user and inbound families were observed.
 func (x *XrayAPI) GetTrafficWithCoverage() ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
-	return x.getTraffic(context.Background(), false, false, nil)
-}
-
-// GetTrafficWithCoverageIncludingZero retains zero-delta rows for callers such as external webhooks.
-func (x *XrayAPI) GetTrafficWithCoverageIncludingZero() ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
-	return x.getTraffic(context.Background(), false, true, nil)
+	return x.getTraffic(context.Background(), false, nil)
 }
 
 // GetCompleteTraffic verifies the sample before consuming any counter deltas.
 // If supplied, confirm checks that it was read from the expected core after drain.
 func (x *XrayAPI) GetCompleteTraffic(ctx context.Context, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, error) {
-	traffics, clients, _, err := x.getTraffic(ctx, true, true, confirm)
+	traffics, clients, _, err := x.getTraffic(ctx, true, confirm)
 	return traffics, clients, err
 }
 
-func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete, includeZero bool, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
+func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
 	if x.grpcClient == nil {
 		return nil, nil, TrafficCoverage{}, common.NewError("xray api is not initialized")
 	}
@@ -1713,9 +1708,6 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete, includeZero b
 				lastValue = 0
 			}
 			value := stat.Value - lastValue
-			if !includeZero && value <= 0 {
-				continue
-			}
 			if family == "user>>>" {
 				if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
 					processClientTraffic(matches, value, emailTrafficMap)

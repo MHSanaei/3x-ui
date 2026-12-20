@@ -45,6 +45,7 @@ type trafficRetryStats struct {
 	queryCalls    atomic.Int64
 	mu            sync.Mutex
 	extraClients  []string
+	idleClients   []string
 	failPattern   map[string]error
 	onlineUsers   []*stats.UserStat
 	onlineErr     error
@@ -86,12 +87,20 @@ func (s *trafficRetryStats) QueryStats(_ context.Context, req *stats.QueryStatsR
 	if req.Pattern == "user>>>" {
 		s.mu.Lock()
 		extra := slices.Clone(s.extraClients)
+		idle := slices.Clone(s.idleClients)
 		s.mu.Unlock()
 		for _, email := range extra {
 			prefix := "user>>>" + email + ">>>traffic>>>"
 			resp = append(resp,
 				&stats.Stat{Name: prefix + "uplink", Value: value},
 				&stats.Stat{Name: prefix + "downlink", Value: 2 * value},
+			)
+		}
+		for _, email := range idle {
+			prefix := "user>>>" + email + ">>>traffic>>>"
+			resp = append(resp,
+				&stats.Stat{Name: prefix + "uplink", Value: 0},
+				&stats.Stat{Name: prefix + "downlink", Value: 0},
 			)
 		}
 	}
@@ -1397,8 +1406,8 @@ func TestXrayTrafficDueIdleLastOnlineAndBoundedBumpContext(t *testing.T) {
 	}
 }
 
-// Enabled external traffic webhooks must keep posting on idle intervals with idle clients and tags (#7536).
-func TestXrayTrafficExternalInformKeepsIdleRosterAndPeriodicPosts(t *testing.T) {
+// Observed 0/0 delayed-start clients must still convert negative expiry when webhook is disabled (#7536).
+func TestXrayTrafficZeroDeltaObservedDelayedStartWithWebhookDisabled(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell stub for the managed process")
 	}
@@ -1407,53 +1416,282 @@ func TestXrayTrafficExternalInformKeepsIdleRosterAndPeriodicPosts(t *testing.T) 
 	t.Setenv("XUI_DB_FOLDER", dir)
 	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
 	db := database.GetDB()
-	ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+
+	const sevenDays = int64(7 * 86400000)
+	observed := model.Client{Email: "retry@example", ID: "d0000000-0000-4000-8000-000000000001", Enable: true, ExpiryTime: -sevenDays}
+	unobserved := model.Client{Email: "unobserved@example", ID: "d0000000-0000-4000-8000-000000000002", Enable: true, ExpiryTime: -sevenDays}
+	settingsJSON, err := json.Marshal(map[string]any{"clients": []model.Client{observed, unobserved}, "decryption": "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: string(settingsJSON)}
 	if err := db.Create(&ib).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&xray.ClientTraffic{Email: "retry@example", InboundId: ib.Id, Enable: true}).Error; err != nil {
+	if err := (&service.ClientService{}).SyncInbound(db, ib.Id, []model.Client{observed, unobserved}); err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range []model.Client{observed, unobserved} {
+		if err := db.Create(&xray.ClientTraffic{Email: c.Email, InboundId: ib.Id, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	fake, _, backendPort := startTrafficRetryStats(t)
 	startTrafficRetryCoreFixture(t, backendPort, "core")
+	fake.counter.Store(0)
+
+	job := NewXrayTrafficJob()
+	now := time.Now().Truncate(time.Second)
+	job.clockFn = func() time.Time { return now }
+	job.Run()
+
+	var obsRow, unobsRow xray.ClientTraffic
+	if err := db.Where("email = ?", observed.Email).First(&obsRow).Error; err != nil || obsRow.ExpiryTime <= 0 {
+		t.Fatalf("observed client_traffics expiry = %d (%v), want > 0", obsRow.ExpiryTime, err)
+	}
+	var obsRec model.ClientRecord
+	if err := db.Where("email = ?", observed.Email).First(&obsRec).Error; err != nil || obsRec.ExpiryTime != obsRow.ExpiryTime {
+		t.Fatalf("observed ClientRecord expiry = %d (%v), want %d", obsRec.ExpiryTime, err, obsRow.ExpiryTime)
+	}
+	if err := db.Where("email = ?", unobserved.Email).First(&unobsRow).Error; err != nil || unobsRow.ExpiryTime != -sevenDays {
+		t.Fatalf("unobserved client_traffics expiry = %d (%v), want %d", unobsRow.ExpiryTime, err, -sevenDays)
+	}
+	var reloaded model.Inbound
+	if err := db.First(&reloaded, ib.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reloaded.Settings, strconv.FormatInt(obsRow.ExpiryTime, 10)) {
+		t.Fatalf("owning inbound settings did not persist converted expiry %d", obsRow.ExpiryTime)
+	}
+}
+
+// External traffic webhooks must keep full idle/active rosters across config transitions and retries (#7536).
+func TestXrayTrafficExternalInformKeepsIdleRosterAndPeriodicPosts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
 
 	type webhookPayload struct {
 		Clients []xray.ClientTraffic `json:"clientTraffics"`
 		Traffic []xray.Traffic       `json:"inboundTraffics"`
 	}
-	received := make(chan webhookPayload, 4)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var p webhookPayload
-		if err := json.NewDecoder(r.Body).Decode(&p); err == nil {
-			received <- p
+	setup := func(t *testing.T) (*gorm.DB, *trafficRetryStats, *XrayTrafficJob, *time.Time, chan webhookPayload) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dir)
+		dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+		db := database.GetDB()
+		ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(srv.Close)
-	routeExternalInformTo(t, srv)
-
-	now := time.Now().Truncate(time.Second)
-	job := NewXrayTrafficJob()
-	job.clockFn = func() time.Time { return now }
-	enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic", 5)
-
-	// Idle core (zero counter delta) must still post on each 5s interval with idle client/tag roster.
-	fake.counter.Store(0)
-	for tick := range 2 {
-		if tick > 0 {
-			now = now.Add(5 * time.Second)
+		for _, email := range []string{"retry@example", "idle@example"} {
+			if err := db.Create(&xray.ClientTraffic{Email: email, InboundId: ib.Id, Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
 		}
+		fake, _, backendPort := startTrafficRetryStats(t)
+		startTrafficRetryCoreFixture(t, backendPort, "core")
+
+		received := make(chan webhookPayload, 8)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var p webhookPayload
+			if err := json.NewDecoder(r.Body).Decode(&p); err == nil {
+				received <- p
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(srv.Close)
+		routeExternalInformTo(t, srv)
+
+		now := time.Now().Truncate(time.Second)
+		job := NewXrayTrafficJob()
+		job.clockFn = func() time.Time { return now }
+		return db, fake, job, &now, received
+	}
+
+	upsertSettingTx := func(tx *gorm.DB, key, val string) {
+		res := tx.Session(&gorm.Session{NewDB: true}).Model(&model.Setting{}).Where("key = ?", key).Update("value", val)
+		if res.Error == nil && res.RowsAffected == 0 {
+			_ = tx.Session(&gorm.Session{NewDB: true}).Create(&model.Setting{Key: key, Value: val}).Error
+		}
+	}
+
+	assertIdlePayload := func(t *testing.T, got webhookPayload) {
+		t.Helper()
+		if len(got.Clients) != 1 || got.Clients[0].Email != "retry@example" || got.Clients[0].Up != 0 || got.Clients[0].Down != 0 {
+			t.Fatalf("clients = %+v, want [retry@example 0/0]", got.Clients)
+		}
+		wantTags := map[string]bool{"in:retry-in": false, "out:retry-out": false}
+		for _, tr := range got.Traffic {
+			if tr.Up != 0 || tr.Down != 0 {
+				t.Fatalf("expected 0/0 tag traffic, got %+v", tr)
+			}
+			if tr.IsInbound {
+				wantTags["in:"+tr.Tag] = true
+			}
+			if tr.IsOutbound {
+				wantTags["out:"+tr.Tag] = true
+			}
+		}
+		for k, seen := range wantTags {
+			if !seen {
+				t.Fatalf("missing tag %s in payload %+v", k, got.Traffic)
+			}
+		}
+	}
+
+	t.Run("steady idle periodic posts", func(t *testing.T) {
+		_, fake, job, now, received := setup(t)
+		enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic?token=secret-token-7536", 5)
+		fake.counter.Store(0)
+		for tick := range 2 {
+			if tick > 0 {
+				*now = now.Add(5 * time.Second)
+			}
+			job.Run()
+			select {
+			case got := <-received:
+				assertIdlePayload(t, got)
+			case <-time.After(3 * time.Second):
+				t.Fatalf("tick %d did not deliver idle external traffic webhook", tick)
+			}
+		}
+	})
+
+	t.Run("disabled to enabled between collection and commit", func(t *testing.T) {
+		db, fake, job, _, received := setup(t)
+		var flipped atomic.Bool
+		const cbName = "test:enable_webhook_mid_commit"
+		if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "xray_traffic_receipts" && flipped.CompareAndSwap(false, true) {
+				upsertSettingTx(tx, "externalTrafficInformEnable", "true")
+				upsertSettingTx(tx, "externalTrafficInformURI", "http://192.0.2.1/traffic?token=secret-token-7536")
+				upsertSettingTx(tx, "externalTrafficInformInterval", "5")
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
+
+		fake.counter.Store(0)
+		job.Run()
+		if !flipped.Load() {
+			t.Fatal("mid-commit webhook enable barrier did not fire")
+		}
+		select {
+		case got := <-received:
+			assertIdlePayload(t, got)
+		case <-time.After(3 * time.Second):
+			t.Fatal("webhook enabled between collection and commit did not receive idle roster")
+		}
+	})
+
+	t.Run("invalid URI repaired between collection and commit", func(t *testing.T) {
+		db, fake, job, _, received := setup(t)
+		enableExternalInform(t, &job.externalInform, "://broken-uri", 5)
+		var repaired atomic.Bool
+		const cbName = "test:repair_webhook_mid_commit"
+		if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "xray_traffic_receipts" && repaired.CompareAndSwap(false, true) {
+				upsertSettingTx(tx, "externalTrafficInformURI", "http://192.0.2.1/traffic?token=secret-token-7536")
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
+
+		fake.counter.Store(0)
 		job.Run()
 		select {
 		case got := <-received:
-			if len(got.Clients) != 1 || got.Clients[0].Email != "retry@example" || got.Clients[0].Up != 0 || got.Clients[0].Down != 0 {
-				t.Fatalf("tick %d clients = %+v, want [retry@example 0/0]", tick, got.Clients)
+			assertIdlePayload(t, got)
+		case <-time.After(3 * time.Second):
+			t.Fatal("repaired webhook did not receive idle roster")
+		}
+	})
+
+	t.Run("enabled to disabled before commit does not deliver", func(t *testing.T) {
+		db, fake, job, _, received := setup(t)
+		enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic?token=secret-token-7536", 5)
+		var disabled atomic.Bool
+		const cbName = "test:disable_webhook_mid_commit"
+		if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "xray_traffic_receipts" && disabled.CompareAndSwap(false, true) {
+				upsertSettingTx(tx, "externalTrafficInformEnable", "false")
 			}
-			if len(got.Traffic) != 2 {
-				t.Fatalf("tick %d traffic = %+v, want idle inbound+outbound roster (2 entries)", tick, got.Traffic)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
+
+		fake.counter.Store(0)
+		job.Run()
+		select {
+		case got := <-received:
+			t.Fatalf("disabled webhook unexpectedly delivered payload: %+v", got)
+		case <-time.After(150 * time.Millisecond):
+		}
+	})
+
+	t.Run("pending retry collected disabled then enabled before retry with mixed roster", func(t *testing.T) {
+		db, fake, job, now, received := setup(t)
+		fake.mu.Lock()
+		fake.idleClients = []string{"idle@example"}
+		fake.mu.Unlock()
+		fake.counter.Store(0)
+		job.Run()
+
+		// Fail commit while webhook is disabled, advancing retry@example while idle@example stays 0/0.
+		const failCB = "test:fail_pending_webhook_retry"
+		if err := db.Callback().Update().Before("gorm:update").Register(failCB, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				_ = tx.AddError(errors.New("injected pending retry failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake.counter.Store(75)
+		*now = now.Add(5 * time.Second)
+		job.Run()
+		if job.pending == nil {
+			t.Fatal("expected pending sample retained on commit failure")
+		}
+		_ = db.Callback().Update().Remove(failCB)
+
+		// Enable webhook before retry; retry must not call QueryStats again and must deliver mixed active+idle once.
+		enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic?token=secret-token-7536", 5)
+		queriesBeforeRetry := fake.queryCalls.Load()
+		*now = now.Add(5 * time.Second)
+		job.Run()
+		if got := fake.queryCalls.Load(); got != queriesBeforeRetry {
+			t.Fatalf("pending retry issued extra QueryStats: before=%d after=%d", queriesBeforeRetry, got)
+		}
+		select {
+		case got := <-received:
+			byEmail := make(map[string]xray.ClientTraffic, len(got.Clients))
+			for _, c := range got.Clients {
+				byEmail[c.Email] = c
+			}
+			if active, ok := byEmail["retry@example"]; !ok || active.Up != 75 || active.Down != 150 {
+				t.Fatalf("retry webhook active client = %+v (ok=%t), want 75/150", active, ok)
+			}
+			if idle, ok := byEmail["idle@example"]; !ok || idle.Up != 0 || idle.Down != 0 {
+				t.Fatalf("retry webhook idle client = %+v (ok=%t), want 0/0 preserved", idle, ok)
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatalf("tick %d did not deliver idle external traffic webhook", tick)
+			t.Fatal("pending retry did not deliver webhook after enable")
 		}
-	}
+		select {
+		case dup := <-received:
+			t.Fatalf("unexpected duplicate webhook delivery: %+v", dup)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		// Verify no secret token leaked into logs.
+		for _, line := range informLogLines("WARNING", "secret-token-7536") {
+			t.Fatalf("secret webhook token leaked in logs: %s", line)
+		}
+	})
 }

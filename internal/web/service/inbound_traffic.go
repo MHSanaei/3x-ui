@@ -172,7 +172,7 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 	var err error
 
 	for _, traffic := range traffics {
-		if traffic == nil || !traffic.IsInbound || (traffic.Up <= 0 && traffic.Down <= 0) {
+		if traffic == nil || !traffic.IsInbound || (traffic.Up == 0 && traffic.Down == 0) {
 			continue
 		}
 		err = tx.Model(&model.Inbound{}).Where("tag = ? AND node_id IS NULL", traffic.Tag).
@@ -191,32 +191,38 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	if len(traffics) == 0 {
 		return nil
 	}
-	activeCount := 0
-	for _, t := range traffics {
-		if t != nil && (t.Up > 0 || t.Down > 0) {
-			activeCount++
-		}
-	}
-	if activeCount == 0 {
-		return nil
-	}
-	if activeCount < len(traffics) {
-		filtered := make([]*xray.ClientTraffic, 0, activeCount)
-		for _, t := range traffics {
-			if t != nil && (t.Up > 0 || t.Down > 0) {
-				filtered = append(filtered, t)
-			}
-		}
-		traffics = filtered
-	}
 	traffics, err = canonicalizeClientTraffic(tx, traffics)
 	if err != nil {
 		return fmt.Errorf("resolve client traffic identities: %w", err)
 	}
 
 	emails := make([]string, 0, len(traffics))
+	var zeroEmails map[string]struct{}
 	for _, traffic := range traffics {
-		emails = append(emails, traffic.Email)
+		if traffic.Up != 0 || traffic.Down != 0 {
+			emails = append(emails, traffic.Email)
+			continue
+		}
+		if zeroEmails == nil {
+			zeroEmails = make(map[string]struct{})
+		}
+		zeroEmails[traffic.Email] = struct{}{}
+	}
+	// Observed 0/0 rows can still start a negative delayed-start expiry; narrow
+	// via idx_client_traffics_renew instead of loading every idle full row (#7536).
+	if len(zeroEmails) > 0 {
+		var delayedEmails []string
+		if err = tx.Model(xray.ClientTraffic{}).Where("expiry_time < 0").Pluck("email", &delayedEmails).Error; err != nil {
+			return err
+		}
+		for _, email := range delayedEmails {
+			if _, observed := zeroEmails[email]; observed {
+				emails = append(emails, email)
+			}
+		}
+	}
+	if len(emails) == 0 {
+		return nil
 	}
 	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(traffics))
 	// Match purely by email. client_traffics is email-keyed (one shared row per

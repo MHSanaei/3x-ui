@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -335,48 +338,72 @@ func TestAddClientTrafficResolvesRenamedTuicClientByStableIdentity(t *testing.T)
 	}
 }
 
-// Zero-delta rows must not issue client_traffics SELECTs or inbound/outbound UPDATEs (#7536).
-func TestAddClientTrafficSkipsZeroDeltaRowsWithoutDBQueries(t *testing.T) {
-	dbDir := t.TempDir()
-	t.Setenv("XUI_DB_FOLDER", dbDir)
-	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+// Observed 0/0 rows must still convert delayed-start expiry without full-row reads for ordinary idle rows (#7536).
+func TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart(t *testing.T) {
+	setupBulkDB(t)
 	db := database.GetDB()
+	svc := &InboundService{}
 
 	const sevenDays = int64(7 * 86400000)
+	const threeDays = int64(3 * 86400000)
 	delayed := model.Client{Email: "delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d101", Enable: true, ExpiryTime: -sevenDays}
-	active := model.Client{Email: "active@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d102", Enable: true}
+	unobserved := model.Client{Email: "unobserved@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d102", Enable: true, ExpiryTime: -sevenDays}
+	dupDelayed := model.Client{Email: "dup-delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d103", Enable: true, ExpiryTime: -sevenDays}
+	active := model.Client{Email: "active@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d104", Enable: true}
+	retryDelayed := model.Client{Email: "retry-delayed@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d105", Enable: true, ExpiryTime: -sevenDays}
+	vlessClients := []model.Client{delayed, unobserved, dupDelayed, active, retryDelayed}
+
 	ib := &model.Inbound{
 		UserId: 1, Tag: "zero-in", Enable: true, Port: 45101, Protocol: model.VLESS,
 		StreamSettings: `{"network":"tcp","security":"none"}`,
-		Settings:       clientsSettings(t, []model.Client{delayed, active}),
+		Settings:       clientsSettings(t, vlessClients),
 	}
 	if err := db.Create(ib).Error; err != nil {
-		t.Fatalf("create inbound: %v", err)
+		t.Fatalf("create vless inbound: %v", err)
 	}
-	svc := &InboundService{}
-	if err := svc.clientService.SyncInbound(db, ib.Id, []model.Client{delayed, active}); err != nil {
-		t.Fatalf("SyncInbound: %v", err)
+	if err := svc.clientService.SyncInbound(db, ib.Id, vlessClients); err != nil {
+		t.Fatalf("SyncInbound vless: %v", err)
 	}
-	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: delayed.Email, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
+	// Seed delayed@zero with a stale inbound_id to prove authoritative client_inbounds conversion survives.
+	if err := db.Create(&xray.ClientTraffic{InboundId: 99999, Email: delayed.Email, Enable: true, ExpiryTime: -sevenDays}).Error; err != nil {
 		t.Fatalf("seed delayed traffic: %v", err)
 	}
-	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: active.Email, Enable: true}).Error; err != nil {
-		t.Fatalf("seed active traffic: %v", err)
+	for _, c := range []model.Client{unobserved, dupDelayed, active, retryDelayed} {
+		if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: c.Email, Enable: true, ExpiryTime: c.ExpiryTime}).Error; err != nil {
+			t.Fatalf("seed %s: %v", c.Email, err)
+		}
 	}
 	for i := range 100 {
 		if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: fmt.Sprintf("idle-%03d@zero", i), Enable: true}).Error; err != nil {
 			t.Fatalf("seed idle-%03d: %v", i, err)
 		}
 	}
+
+	// Seed a renamed TUIC client with negative expiry and stable traffic ID.
+	tuicClient := model.Client{Email: "renamed-tuic@zero", ID: "ce8d33df-3a64-4f10-8f9b-91c3a8e0d106", Password: "pw", Enable: true, ExpiryTime: -sevenDays}
+	tuicIb := &model.Inbound{
+		UserId: 1, Tag: "tuic-zero", Enable: true, Port: 45102, Protocol: model.TUIC,
+		Settings: clientsSettings(t, []model.Client{tuicClient}),
+	}
+	if err := db.Create(tuicIb).Error; err != nil {
+		t.Fatalf("create tuic inbound: %v", err)
+	}
+	if err := svc.clientService.SyncInbound(db, tuicIb.Id, []model.Client{tuicClient}); err != nil {
+		t.Fatalf("SyncInbound tuic: %v", err)
+	}
+	tuicRow := &xray.ClientTraffic{InboundId: tuicIb.Id, Email: tuicClient.Email, Enable: true, ExpiryTime: -sevenDays}
+	if err := db.Create(tuicRow).Error; err != nil {
+		t.Fatalf("seed tuic traffic: %v", err)
+	}
 	if err := db.Create(&model.OutboundTraffics{Tag: "zero-out"}).Error; err != nil {
 		t.Fatalf("seed outbound traffic: %v", err)
 	}
 
-	var clientSelects, inboundUpdates, outboundOps, selectedEmails atomic.Int64
+	var clientSelects, selectedEmails, inboundUpdates, outboundOps atomic.Int64
 	const (
-		qCB = "test:count_zero_delta_queries"
-		uCB = "test:count_zero_delta_updates"
-		cCB = "test:count_zero_delta_creates"
+		qCB = "test:count_narrow_idle_queries"
+		uCB = "test:count_narrow_idle_updates"
+		cCB = "test:count_narrow_idle_creates"
 	)
 	if err := db.Callback().Query().After("gorm:query").Register(qCB, func(tx *gorm.DB) {
 		if tx.Statement == nil {
@@ -420,55 +447,249 @@ func TestAddClientTrafficSkipsZeroDeltaRowsWithoutDBQueries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Callback().Create().Remove(cCB) })
 
-	zeroClients := make([]*xray.ClientTraffic, 0, 102)
-	zeroClients = append(zeroClients, &xray.ClientTraffic{Email: delayed.Email}, &xray.ClientTraffic{Email: active.Email})
+	assertExpiryPositive := func(email string, inboundID int) int64 {
+		t.Helper()
+		var ct xray.ClientTraffic
+		if err := db.Where("email = ?", email).First(&ct).Error; err != nil {
+			t.Fatalf("load client_traffics %s: %v", email, err)
+		}
+		if ct.ExpiryTime <= 0 {
+			t.Fatalf("client_traffics[%s].ExpiryTime = %d, want > 0", email, ct.ExpiryTime)
+		}
+		var rec model.ClientRecord
+		if err := db.Where("email = ?", email).First(&rec).Error; err != nil {
+			t.Fatalf("load clients %s: %v", email, err)
+		}
+		if rec.ExpiryTime != ct.ExpiryTime {
+			t.Fatalf("clients[%s].ExpiryTime = %d, want %d", email, rec.ExpiryTime, ct.ExpiryTime)
+		}
+		c, ok := settingsClient(t, inboundID, email)
+		if !ok || c.ExpiryTime != ct.ExpiryTime {
+			t.Fatalf("settings[%s].ExpiryTime = %d (ok=%t), want %d", email, c.ExpiryTime, ok, ct.ExpiryTime)
+		}
+		return ct.ExpiryTime
+	}
+
+	// Tick 1: all-zero batch with observed delayed, dupDelayed, renamed TUIC, active, and 100 idle rows.
+	zeroClients := make([]*xray.ClientTraffic, 0, 106)
+	zeroClients = append(zeroClients,
+		&xray.ClientTraffic{Email: delayed.Email},
+		&xray.ClientTraffic{Email: dupDelayed.Email},
+		&xray.ClientTraffic{Email: dupDelayed.Email},
+		&xray.ClientTraffic{Email: "before-rename-tuic@zero", TuicTrafficID: tuicRow.Id},
+		&xray.ClientTraffic{Email: active.Email},
+	)
 	for i := range 100 {
 		zeroClients = append(zeroClients, &xray.ClientTraffic{Email: fmt.Sprintf("idle-%03d@zero", i)})
 	}
 	zeroTraffics := []*xray.Traffic{
-		{Tag: "zero-in", IsInbound: true, Up: 0, Down: 0},
-		{Tag: "zero-out", IsOutbound: true, Up: 0, Down: 0},
+		{Tag: "zero-in", IsInbound: true},
+		{Tag: "zero-out", IsOutbound: true},
 	}
 
-	if _, _, err := svc.AddXrayTrafficBatch("batch-zero-only", zeroTraffics, zeroClients); err != nil {
-		t.Fatalf("AddXrayTrafficBatch(all-zero): %v", err)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-zero-delayed", zeroTraffics, zeroClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(tick 1): %v", err)
 	}
-	if clientSelects.Load() != 0 || inboundUpdates.Load() != 0 || outboundOps.Load() != 0 {
-		t.Fatalf("all-zero batch ran queries: clientSelects=%d inboundUpdates=%d outboundOps=%d, want all 0",
-			clientSelects.Load(), inboundUpdates.Load(), outboundOps.Load())
+	if clientSelects.Load() != 1 || selectedEmails.Load() != 3 {
+		t.Fatalf("tick 1 full-row select = %d queries / %d emails, want 1 / 3 (delayed, dupDelayed, renamed TUIC)",
+			clientSelects.Load(), selectedEmails.Load())
 	}
-	var delayedRow xray.ClientTraffic
-	if err := db.Where("email = ?", delayed.Email).First(&delayedRow).Error; err != nil {
-		t.Fatal(err)
+	if inboundUpdates.Load() != 0 || outboundOps.Load() != 0 {
+		t.Fatalf("tick 1 inboundUpdates=%d outboundOps=%d, want 0/0", inboundUpdates.Load(), outboundOps.Load())
 	}
-	if delayedRow.ExpiryTime != -sevenDays {
-		t.Fatalf("zero-delta batch converted negative expiry to %d, want %d", delayedRow.ExpiryTime, -sevenDays)
+	firstDelayedExp := assertExpiryPositive(delayed.Email, ib.Id)
+	assertExpiryPositive(dupDelayed.Email, ib.Id)
+	assertExpiryPositive(tuicClient.Email, tuicIb.Id)
+
+	// Unobserved negative-expiry client must stay negative; idle clients must have no byte writes.
+	var unobservedRow xray.ClientTraffic
+	if err := db.Where("email = ?", unobserved.Email).First(&unobservedRow).Error; err != nil || unobservedRow.ExpiryTime != -sevenDays {
+		t.Fatalf("unobserved client_traffics = %d (%v), want %d", unobservedRow.ExpiryTime, err, -sevenDays)
+	}
+	var unobservedRec model.ClientRecord
+	if err := db.Where("email = ?", unobserved.Email).First(&unobservedRec).Error; err != nil || unobservedRec.ExpiryTime != -sevenDays {
+		t.Fatalf("unobserved clients = %d (%v), want %d", unobservedRec.ExpiryTime, err, -sevenDays)
+	}
+	var idleRow xray.ClientTraffic
+	if err := db.Where("email = ?", "idle-000@zero").First(&idleRow).Error; err != nil || idleRow.Up != 0 || idleRow.Down != 0 || idleRow.LastOnline != 0 {
+		t.Fatalf("ordinary idle row mutated: %+v (%v)", idleRow, err)
 	}
 
-	// Mixed batch: 1 active client + 100 zero-delta clients must query and update only the 1 active client.
+	// Tick 2: repeated all-zero tick must execute 0 full-row email-IN selects and leave converted expiry stable.
 	clientSelects.Store(0)
 	selectedEmails.Store(0)
 	inboundUpdates.Store(0)
 	outboundOps.Store(0)
-	mixedClients := append([]*xray.ClientTraffic{{Email: active.Email, Up: 0, Down: 512}}, zeroClients[2:]...)
-	mixedTraffics := []*xray.Traffic{
-		{Tag: "zero-in", IsInbound: true, Up: 0, Down: 512},
-		{Tag: "zero-out", IsOutbound: true, Up: 0, Down: 0},
+	if _, _, err := svc.AddXrayTrafficBatch("batch-zero-repeat", zeroTraffics, zeroClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(tick 2): %v", err)
 	}
-	if _, _, err := svc.AddXrayTrafficBatch("batch-mixed", mixedTraffics, mixedClients); err != nil {
-		t.Fatalf("AddXrayTrafficBatch(mixed): %v", err)
+	if clientSelects.Load() != 0 || selectedEmails.Load() != 0 || inboundUpdates.Load() != 0 || outboundOps.Load() != 0 {
+		t.Fatalf("tick 2 queries = clientSelects:%d emails:%d inb:%d out:%d, want all 0",
+			clientSelects.Load(), selectedEmails.Load(), inboundUpdates.Load(), outboundOps.Load())
 	}
-	if clientSelects.Load() != 1 || selectedEmails.Load() != 1 {
-		t.Fatalf("mixed batch clientSelects=%d selectedEmails=%d, want 1/1", clientSelects.Load(), selectedEmails.Load())
+	if got := assertExpiryPositive(delayed.Email, ib.Id); got != firstDelayedExp {
+		t.Fatalf("delayed expiry changed on repeat tick: %d != %d", got, firstDelayedExp)
 	}
-	if inboundUpdates.Load() != 1 || outboundOps.Load() != 0 {
-		t.Fatalf("mixed batch inboundUpdates=%d outboundOps=%d, want 1/0", inboundUpdates.Load(), outboundOps.Load())
-	}
-	var activeRow xray.ClientTraffic
-	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil {
+
+	// Tick 3: operator sets negative expiry on a previously observed counter; 0/0 tick must convert it.
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", active.Email).Update("expiry_time", -threeDays).Error; err != nil {
 		t.Fatal(err)
 	}
-	if activeRow.Up != 0 || activeRow.Down != 512 {
-		t.Fatalf("activeRow = (%d,%d), want (0,512)", activeRow.Up, activeRow.Down)
+	clientSelects.Store(0)
+	selectedEmails.Store(0)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-zero-rearmed", zeroTraffics, zeroClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(tick 3): %v", err)
+	}
+	if clientSelects.Load() != 1 || selectedEmails.Load() != 1 {
+		t.Fatalf("tick 3 full-row select = %d / %d, want 1 / 1", clientSelects.Load(), selectedEmails.Load())
+	}
+	assertExpiryPositive(active.Email, ib.Id)
+
+	// Tick 4: mixed batch (1 active + 100 idle) queries and updates only the 1 active client.
+	clientSelects.Store(0)
+	selectedEmails.Store(0)
+	inboundUpdates.Store(0)
+	outboundOps.Store(0)
+	mixedClients := append([]*xray.ClientTraffic{{Email: active.Email, Up: 0, Down: 512}}, zeroClients[5:]...)
+	mixedTraffics := []*xray.Traffic{
+		{Tag: "zero-in", IsInbound: true, Up: 0, Down: 512},
+		{Tag: "zero-out", IsOutbound: true},
+	}
+	if _, _, err := svc.AddXrayTrafficBatch("batch-mixed", mixedTraffics, mixedClients); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(tick 4): %v", err)
+	}
+	if clientSelects.Load() != 1 || selectedEmails.Load() != 1 || inboundUpdates.Load() != 1 || outboundOps.Load() != 0 {
+		t.Fatalf("tick 4 queries = sel:%d emails:%d inb:%d out:%d, want 1/1/1/0",
+			clientSelects.Load(), selectedEmails.Load(), inboundUpdates.Load(), outboundOps.Load())
+	}
+	var activeRow xray.ClientTraffic
+	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil || activeRow.Up != 0 || activeRow.Down != 512 {
+		t.Fatalf("activeRow = (%d,%d) err=%v, want (0,512)", activeRow.Up, activeRow.Down, err)
+	}
+
+	// Tick 5: injected failure rolls back both delayed expiry and bytes; retry commits once and receipt deduplicates.
+	const failCB = "test:fail_delayed_retry"
+	if err := db.Callback().Update().Before("gorm:update").Register(failCB, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+			_ = tx.AddError(errors.New("injected batch rollback"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retryBatchTraffics := []*xray.Traffic{{Tag: "zero-in", IsInbound: true, Up: 100, Down: 0}}
+	retryBatchClients := []*xray.ClientTraffic{{Email: retryDelayed.Email}, {Email: active.Email, Up: 100}}
+	if _, _, err := svc.AddXrayTrafficBatch("batch-rollback-retry", retryBatchTraffics, retryBatchClients); err == nil {
+		t.Fatal("expected injected rollback error")
+	}
+	_ = db.Callback().Update().Remove(failCB)
+
+	var retryDelayedRow xray.ClientTraffic
+	if err := db.Where("email = ?", retryDelayed.Email).First(&retryDelayedRow).Error; err != nil || retryDelayedRow.ExpiryTime != -sevenDays {
+		t.Fatalf("rollback leaked delayed expiry: %d (%v)", retryDelayedRow.ExpiryTime, err)
+	}
+	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil || activeRow.Up != 0 {
+		t.Fatalf("rollback leaked active bytes: up=%d (%v)", activeRow.Up, err)
+	}
+
+	if _, _, err := svc.AddXrayTrafficBatch("batch-rollback-retry", retryBatchTraffics, retryBatchClients); err != nil {
+		t.Fatalf("retry AddXrayTrafficBatch: %v", err)
+	}
+	assertExpiryPositive(retryDelayed.Email, ib.Id)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-rollback-retry", retryBatchTraffics, retryBatchClients); err != nil {
+		t.Fatalf("duplicate receipt AddXrayTrafficBatch: %v", err)
+	}
+	if err := db.Where("email = ?", active.Email).First(&activeRow).Error; err != nil || activeRow.Up != 100 || activeRow.Down != 512 {
+		t.Fatalf("activeRow after receipt retry = (%d,%d), want (100,512)", activeRow.Up, activeRow.Down)
+	}
+}
+
+// A BumpClientsLastOnlineContext request timed out in the writer queue must leave no late DB UPDATE (#7536).
+func TestBumpClientsLastOnlineContextQueuedCancellationLeavesNoLateWrite(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	if err := db.Create(&xray.ClientTraffic{InboundId: 1, Email: "queued@cancel", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	startSerializedWriter(t)
+
+	holderStarted, releaseHolder := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseHolder) })
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- submitTrafficWrite(func() error {
+			close(holderStarted)
+			<-releaseHolder
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, holderStarted, "writer holder did not start")
+
+	var lateUpdates atomic.Int64
+	const cbName = "test:count_queued_cancel_bump"
+	if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "client_traffics" {
+			lateUpdates.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := (&InboundService{}).BumpClientsLastOnlineContext(ctx, []string{"queued@cancel"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("BumpClientsLastOnlineContext err = %v, want context.DeadlineExceeded", err)
+	}
+
+	releaseOnce.Do(func() { close(releaseHolder) })
+	if err := waitTrafficWriterErr(t, holderDone); err != nil {
+		t.Fatal(err)
+	}
+	// Drain writer with one subsequent write to guarantee the canceled entry was dequeued and skipped.
+	if err := submitTrafficWriteBackground(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if lateUpdates.Load() != 0 {
+		t.Fatalf("canceled queued bump ran %d late client_traffics UPDATEs, want 0", lateUpdates.Load())
+	}
+	var row xray.ClientTraffic
+	if err := db.Where("email = ?", "queued@cancel").First(&row).Error; err != nil || row.LastOnline != 0 {
+		t.Fatalf("queued@cancel LastOnline = %d (%v), want 0", row.LastOnline, err)
+	}
+}
+
+func BenchmarkAddClientTrafficMostlyIdle(b *testing.B) {
+	setupBulkDB(b)
+	db := database.GetDB()
+	const (
+		totalClients  = 2000
+		activeClients = 10
+	)
+	rows := make([]xray.ClientTraffic, totalClients)
+	traffics := make([]*xray.ClientTraffic, totalClients)
+	for i := range totalClients {
+		email := fmt.Sprintf("bench-%05d@idle", i)
+		rows[i] = xray.ClientTraffic{InboundId: 1, Email: email, Enable: true}
+		if i < activeClients {
+			traffics[i] = &xray.ClientTraffic{Email: email, Up: 128, Down: 512}
+		} else {
+			traffics[i] = &xray.ClientTraffic{Email: email}
+		}
+	}
+	if err := db.CreateInBatches(&rows, 500).Error; err != nil {
+		b.Fatalf("seed rows: %v", err)
+	}
+	svc := &InboundService{}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			return svc.addClientTraffic(tx, traffics)
+		}); err != nil {
+			b.Fatalf("addClientTraffic: %v", err)
+		}
 	}
 }
