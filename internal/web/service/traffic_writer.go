@@ -239,10 +239,6 @@ func serveLaneTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest
 	return false
 }
 
-func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
-	return serveLaneTurn(queue, first)
-}
-
 func (req *trafficWriteRequest) run() bool {
 	req.done <- safeApply(req.apply)
 	return !req.skipped
@@ -383,14 +379,14 @@ func safeApply(fn func() error) (err error) {
 	return fn()
 }
 
-// submitTrafficWrite runs fn on the serial writer's admin lane, ahead of any
-// queued periodic work (the traffic poll, the node sync merges).
+// submitTrafficWrite runs fn on the serial writer's admin lane, prioritized over
+// periodic work subject to bounded presence and accounting turns.
 func submitTrafficWrite(fn func() error) error {
 	return submitTrafficWriteLane(fn, false)
 }
 
-// submitTrafficWriteBackground runs fn on the periodic lane (the 5s traffic poll
-// and node snapshot merges), served only when no admin-lane write is queued.
+// submitTrafficWriteBackground runs fn on the periodic accounting lane, which
+// runs when admin is idle or after every trafficWriterAccountingAdminBudget admin writes.
 func submitTrafficWriteBackground(fn func() error) error {
 	return submitTrafficWriteLane(fn, true)
 }

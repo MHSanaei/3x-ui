@@ -526,7 +526,7 @@ func TestTrafficWriterCanceledBacklogLeavesRefillForNextTurn(t *testing.T) {
 	queue <- head
 	queue <- tail
 
-	if servePresenceTurn(queue, nil) {
+	if serveLaneTurn(queue, nil) {
 		t.Fatal("canceled backlog or its refill consumed the current turn")
 	}
 	for _, canceled := range []*trafficWriteRequest{head, tail} {
@@ -534,7 +534,7 @@ func TestTrafficWriterCanceledBacklogLeavesRefillForNextTurn(t *testing.T) {
 			t.Fatalf("canceled completion: %v", err)
 		}
 	}
-	if !servePresenceTurn(queue, nil) {
+	if !serveLaneTurn(queue, nil) {
 		t.Fatal("live refill lost its next turn")
 	}
 	if err := waitTrafficWriterErr(t, live.done); err != nil {
