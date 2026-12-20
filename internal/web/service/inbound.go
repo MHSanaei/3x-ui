@@ -974,7 +974,7 @@ func shadowsocksRealityProtection(inbound *model.Inbound) (ShadowsocksRealitySta
 	}
 	if hasTransport {
 		transport, err := jsonStringValue(transportRaw)
-		if err != nil || !isTCPTransport(transport) {
+		if err != nil || !common.IsTCPTransport(transport) {
 			return ShadowsocksRealityInvalid, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
 		}
 	}
@@ -1022,10 +1022,6 @@ func canonicalShadowsocksReality(streamSettings []byte) error {
 
 func shadowsocksRealityRejection(format string, args ...any) error {
 	return wirecodec.WithInboundConfigRejection(common.NewErrorf(format, args...), wirecodec.InboundValidationFailed)
-}
-
-func isTCPTransport(network string) bool {
-	return strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
 }
 
 func jsonNullValue(raw json.RawMessage) bool {

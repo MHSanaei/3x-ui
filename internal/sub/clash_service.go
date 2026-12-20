@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -1174,10 +1175,12 @@ func xhttpClashRequestOpts(xhttp map[string]any) map[string]any {
 }
 
 func (s *SubClashService) applyTransport(proxy map[string]any, network string, stream map[string]any) bool {
-	switch network {
-	case "", "tcp":
+	if network == "" || common.IsTCPTransport(network) {
 		proxy["network"] = "tcp"
-		tcp, _ := stream["tcpSettings"].(map[string]any)
+		tcp, _ := stream["rawSettings"].(map[string]any)
+		if tcp == nil {
+			tcp, _ = stream["tcpSettings"].(map[string]any)
+		}
 		if tcp != nil {
 			header, _ := tcp["header"].(map[string]any)
 			if header != nil {
@@ -1201,6 +1204,8 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 			}
 		}
 		return true
+	}
+	switch network {
 	case "ws", "httpupgrade":
 		proxy["network"] = "ws"
 		ws, _ := stream[network+"Settings"].(map[string]any)

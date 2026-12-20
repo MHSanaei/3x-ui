@@ -310,6 +310,10 @@ export class RandomUtil {
 
     return result;
   }
+
+  static randomURLPath(length: number = 16): string {
+    return `/${this.randomLowerAndNum(length)}`;
+  }
 }
 
 type AnyRecord = Record<string, unknown>;
