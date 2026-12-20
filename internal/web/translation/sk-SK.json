@@ -756,6 +756,7 @@
         "scanRescan": "Preveriť znova",
         "spiderX": "SpiderX",
         "spiderXHint": "Z tejto počiatočnej hodnoty panel odvodí jedinečnú cestu spx každého klienta. Nová hodnota zmení cesty všetkým klientom.",
+        "pathRegenerateHint": "Nová cesta namiesto existujúcej znefunkční už rozdané odkazy klientov a pravidlá reverzného proxy.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY vyžaduje, aby sieť Shadowsocks bola iba TCP. Natívne UDP nie je chránené REALITY.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY sa distribuuje iba cez JSON odber Xray. Exporty ss://, QR, Clash/Mihomo a iné URI tento inbound vynechajú namiesto zníženia ochrany.",
         "getNewCert": "Získať nový certifikát",

@@ -294,7 +294,6 @@ export default function RealityForm({
         name={['streamSettings', 'realitySettings', 'settings', 'spiderX']}
         label={t('pages.inbounds.form.spiderX')}
         tooltip={t('pages.inbounds.form.spiderXHint')}
-        regenerateTooltip={t('pages.inbounds.form.spiderXHint')}
         onRegenerate={randomizeSpiderX}
       />
       <FormField

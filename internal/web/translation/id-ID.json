@@ -712,6 +712,7 @@
         "scanRescan": "Pindai ulang",
         "spiderX": "SpiderX",
         "spiderXHint": "Seed per-klien — panel menurunkan jalur spx unik untuk tiap klien darinya; regenerasi untuk merotasi jalur semua klien",
+        "pathRegenerateHint": "Membuat ulang jalur yang sudah ada akan merusak tautan klien yang sudah dibagikan dan aturan reverse proxy.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY mengharuskan jaringan Shadowsocks hanya TCP. UDP native tidak dilindungi REALITY.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY hanya didistribusikan melalui langganan JSON Xray. Ekspor ss://, QR, Clash/Mihomo, dan URI lain menghilangkan inbound ini alih-alih menurunkannya.",
         "getNewCert": "Dapatkan sertifikat baru",
