@@ -102,7 +102,7 @@ describe('audit hardening components — #35.1 OutboundFormModal unknown protoco
     });
     fireEvent.click(screen.getByRole('button', { name: /Import/ }));
 
-    expect(await screen.findByText('Wrong Link!')).toBeTruthy();
+    expect(await screen.findByText('Invalid share link')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Basics' }));
     expect((screen.getByLabelText('Tag') as HTMLInputElement).value).toBe('keep-me');
   });

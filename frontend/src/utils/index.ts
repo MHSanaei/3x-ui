@@ -649,7 +649,9 @@ export class Wireguard {
 export function deriveWireguardPublicKey(secretKey: unknown): string {
   if (typeof secretKey !== 'string' || !secretKey) return '';
   try {
-    return Wireguard.generateKeypair(secretKey).publicKey;
+    const privateKey = Wireguard.keyFromBase64(secretKey);
+    if (privateKey.length !== 32) return '';
+    return Wireguard.keyToBase64(Wireguard.generatePublicKey(privateKey));
   } catch {
     return '';
   }

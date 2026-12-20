@@ -531,7 +531,8 @@ function amneziawgToWire(s: AmneziaWGOutboundFormSettings): Raw {
       keepAlive: p.keepAlive || undefined,
     })),
   };
-  if (s.listenPort > 0) out.listenPort = s.listenPort;
+  // Keep invalid legacy ports visible in the JSON editor until repaired.
+  if (s.listenPort) out.listenPort = s.listenPort;
   if (s.dns && s.dns.length > 0) out.dns = s.dns;
   const optionalStrings = [
     'i1',
