@@ -27,6 +27,7 @@ func TestClientIpSyncPostgres(t *testing.T) {
 		{"shared descendant writers", TestConcurrentPolledReportsMergeMixedRowsForSharedDescendant},
 		{"later CAS conflicts", TestNodeClientIpLaterBatchCASRollsBackBeforeRetry},
 		{"attribution concurrent prune", TestPruneNodeClientIpsPreservesConcurrentRefresh},
+		{"flat concurrent prune", TestPruneStaleClientIpsPreservesConcurrentRefresh},
 		{"remote ids", TestMergeInboundClientIps_CreatesNodeOnlyRowIgnoringRemoteId},
 		{"attribution round trip", TestRecordLocalClientIps_RoundTripByGuid},
 		{"attribution expiry", TestRecordLocalClientIps_MergesAndDropsStale},
