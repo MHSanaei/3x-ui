@@ -13,8 +13,7 @@
 
 @media (max-width: 768px) {
   .index-page .content-area {
-    padding: 12px;
-    padding-top: 64px;
+    padding: 12px 12px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   .index-page {
@@ -225,6 +224,7 @@
 
 .ov-wide-card {
   position: relative;
+  overflow: hidden;
 }
 
 .ov-tile-head {
@@ -532,20 +532,14 @@
   pointer-events: none;
 }
 
-.ov-tile {
-  background-image: radial-gradient(
-    120% 90% at 100% 0%,
-    rgb(99 102 241 / 9%),
-    transparent 62%
-  );
+.ov-tile,
+.ov-wide-card {
+  background-image: radial-gradient(120% 90% at 100% 0%, rgb(99 102 241 / 9%), transparent 62%);
 }
 
-body.dark .ov-tile {
-  background-image: radial-gradient(
-    120% 90% at 100% 0%,
-    rgb(129 140 248 / 14%),
-    transparent 62%
-  );
+body.dark .ov-tile,
+body.dark .ov-wide-card {
+  background-image: radial-gradient(120% 90% at 100% 0%, rgb(129 140 248 / 14%), transparent 62%);
 }
 
 .ov-tile-number {
@@ -568,4 +562,3 @@ body.dark .ov-tile {
 .ov-wide-head {
   padding-top: calc(var(--ov-pad) + 4px);
 }
-
