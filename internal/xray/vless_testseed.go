@@ -17,8 +17,8 @@ import (
 // (buf.Size - 21 = 8171) before VisionWriter invokes XtlsPadding.
 const vlessPaddingMaxContentLen = int64(buf.Size - 21)
 
-// validateVLESSTestseedValues checks that a >= 4-element seed cannot panic
-// Xray-core's XtlsPadding via crypto/rand.Int, int32 overflow, or negative Extend.
+// validateVLESSTestseedValues enforces XtlsPadding arithmetic safety across both
+// branches, conservatively requiring s0/s2 <= MaxInt32 so int32 casts never wrap.
 func validateVLESSTestseedValues(seed []uint32) error {
 	if len(seed) < 4 {
 		return nil
@@ -84,35 +84,26 @@ func ValidateVLESSTestseedJSON(raw json.RawMessage) error {
 	return err
 }
 
-// ResolveVLESSTopLevelTestseedKey inspects raw inbound settings in document order
-// when multiple equivalent testseed keys exist, returning the effective key if valid.
-func ResolveVLESSTopLevelTestseedKey(raw []byte) (keepKey string, valid bool) {
-	members, ok := decodeJSONObject(raw)
-	if !ok {
-		return "", false
-	}
-	lastIdx := -1
-	for i, m := range members {
-		if strings.EqualFold(m.key, "testseed") {
-			lastIdx = i
-		}
-	}
-	if lastIdx < 0 || ValidateVLESSTestseedJSON(members[lastIdx].val) != nil {
-		return "", false
-	}
-	return members[lastIdx].key, true
-}
-
+// lookupVLESSTestseedValue returns the unique case-folded testseed entry in a
+// decoded map; multiple equivalent spellings are ambiguous and return nil.
 func lookupVLESSTestseedValue(user map[string]any) any {
-	if v, ok := user["testseed"]; ok {
-		return v
-	}
+	var (
+		found any
+		count int
+	)
 	for k, v := range user {
 		if strings.EqualFold(k, "testseed") {
-			return v
+			found = v
+			count++
+			if count > 1 {
+				return nil
+			}
 		}
 	}
-	return nil
+	if count != 1 {
+		return nil
+	}
+	return found
 }
 
 type jsonObjectMember struct {
@@ -213,83 +204,53 @@ func encodeJSONArray(elems []json.RawMessage) []byte {
 	return out.Bytes()
 }
 
-func validateObjectTestseed(members []jsonObjectMember) error {
-	seen := 0
-	for _, m := range members {
-		if !strings.EqualFold(m.key, "testseed") {
-			continue
-		}
-		seen++
-		if err := ValidateVLESSTestseedJSON(m.val); err != nil {
-			return err
-		}
-	}
-	if seen > 1 {
-		return common.NewError("VLESS settings contain duplicate testseed keys")
-	}
-	return nil
-}
-
-// sanitizeObjectTestseed drops invalid effective testseed values and shadowed
-// duplicate testseed keys, matching encoding/json's last-key-wins semantics.
-func sanitizeObjectTestseed(members []jsonObjectMember) ([]jsonObjectMember, bool) {
+// processObjectTestseed applies the validate or heal policy to equivalent
+// testseed keys on one decoded object in original document order.
+func processObjectTestseed(members []jsonObjectMember, sanitize bool) ([]jsonObjectMember, bool, error) {
 	lastIdx := -1
 	count := 0
 	for i, m := range members {
-		if strings.EqualFold(m.key, "testseed") {
-			lastIdx = i
-			count++
+		if !strings.EqualFold(m.key, "testseed") {
+			continue
+		}
+		lastIdx = i
+		count++
+		if !sanitize {
+			if err := ValidateVLESSTestseedJSON(m.val); err != nil {
+				return members, false, err
+			}
 		}
 	}
+	if !sanitize {
+		if count > 1 {
+			return members, false, common.NewError("VLESS settings contain duplicate testseed keys")
+		}
+		return members, false, nil
+	}
 	if count == 0 {
-		return members, false
+		return members, false, nil
 	}
 	effectiveValid := ValidateVLESSTestseedJSON(members[lastIdx].val) == nil
 	if count == 1 && effectiveValid {
-		return members, false
+		return members, false, nil
 	}
 	out := make([]jsonObjectMember, 0, len(members))
 	for i, m := range members {
-		if strings.EqualFold(m.key, "testseed") {
-			if !effectiveValid || i != lastIdx {
-				continue
-			}
+		if strings.EqualFold(m.key, "testseed") && (!effectiveValid || i != lastIdx) {
+			continue
 		}
 		out = append(out, m)
 	}
-	return out, true
+	return out, true, nil
 }
 
-func validateObjectArrayTestseed(raw []byte) error {
+func processObjectArrayTestseed(raw []byte, sanitize bool) ([]byte, bool, error) {
 	if !mayContainTestseedKey(raw) {
-		return nil
+		return raw, false, nil
 	}
 	var elems []json.RawMessage
 	if json.Unmarshal(raw, &elems) != nil {
-		return nil
-	}
-	for _, elem := range elems {
-		if !mayContainTestseedKey(elem) {
-			continue
-		}
-		members, ok := decodeJSONObject(elem)
-		if !ok {
-			continue
-		}
-		if err := validateObjectTestseed(members); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func sanitizeObjectArrayTestseed(raw []byte) ([]byte, bool) {
-	if !mayContainTestseedKey(raw) {
-		return raw, false
-	}
-	var elems []json.RawMessage
-	if json.Unmarshal(raw, &elems) != nil {
-		return raw, false
+		return raw, false, nil
 	}
 	changed := false
 	for i, elem := range elems {
@@ -300,127 +261,73 @@ func sanitizeObjectArrayTestseed(raw []byte) ([]byte, bool) {
 		if !ok {
 			continue
 		}
-		sanitized, elemChanged := sanitizeObjectTestseed(members)
+		next, elemChanged, err := processObjectTestseed(members, sanitize)
+		if err != nil {
+			return raw, false, err
+		}
 		if !elemChanged {
 			continue
 		}
-		encoded, err := encodeJSONObject(sanitized)
+		encoded, err := encodeJSONObject(next)
 		if err != nil {
-			return raw, false
+			return raw, false, nil
 		}
 		elems[i] = encoded
 		changed = true
 	}
 	if !changed {
-		return raw, false
+		return raw, false, nil
 	}
-	return encodeJSONArray(elems), true
+	return encodeJSONArray(elems), true, nil
 }
 
-// ValidateVLESSInboundTestseed validates top-level and per-client VLESS testseed
-// fields using decoded keys matching Xray-core's VLessInboundConfig decoder.
-func ValidateVLESSInboundTestseed(settings []byte) error {
+func processVLESSInboundTestseed(settings []byte, sanitize bool) ([]byte, bool, error) {
 	if !mayContainTestseedKey(settings) {
-		return nil
+		return settings, false, nil
 	}
 	members, ok := decodeJSONObject(settings)
 	if !ok {
-		return nil
+		return settings, false, nil
 	}
-	if err := validateObjectTestseed(members); err != nil {
-		return err
+	members, changed, err := processObjectTestseed(members, sanitize)
+	if err != nil {
+		return settings, false, err
 	}
-	for _, m := range members {
-		if strings.EqualFold(m.key, "clients") || strings.EqualFold(m.key, "users") {
-			if err := validateObjectArrayTestseed(m.val); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// SanitizeVLESSInboundTestseed strips invalid or shadowed duplicate VLESS
-// testseed entries from inbound settings, returning original bytes when unchanged.
-func SanitizeVLESSInboundTestseed(settings []byte) ([]byte, bool) {
-	if !mayContainTestseedKey(settings) {
-		return settings, false
-	}
-	members, ok := decodeJSONObject(settings)
-	if !ok {
-		return settings, false
-	}
-	members, changed := sanitizeObjectTestseed(members)
 	for i, m := range members {
-		if strings.EqualFold(m.key, "clients") || strings.EqualFold(m.key, "users") {
-			if sanitized, listChanged := sanitizeObjectArrayTestseed(m.val); listChanged {
-				members[i].val = sanitized
-				changed = true
-			}
+		if !strings.EqualFold(m.key, "clients") && !strings.EqualFold(m.key, "users") {
+			continue
+		}
+		next, listChanged, err := processObjectArrayTestseed(m.val, sanitize)
+		if err != nil {
+			return settings, false, err
+		}
+		if listChanged {
+			members[i].val = next
+			changed = true
 		}
 	}
 	if !changed {
-		return settings, false
+		return settings, false, nil
 	}
 	out, err := encodeJSONObject(members)
 	if err != nil {
-		return settings, false
+		return settings, false, nil
 	}
-	return out, true
+	return out, true, nil
 }
 
-// ValidateVLESSOutboundTestseed validates simplified and vnext/users VLESS
-// outbound testseed fields before typed []uint32 decoding can coerce elements.
-func ValidateVLESSOutboundTestseed(settings []byte) error {
+func processVLESSOutboundTestseed(settings []byte, sanitize bool) ([]byte, bool, error) {
 	if !mayContainTestseedKey(settings) {
-		return nil
+		return settings, false, nil
 	}
 	members, ok := decodeJSONObject(settings)
 	if !ok {
-		return nil
+		return settings, false, nil
 	}
-	if err := validateObjectTestseed(members); err != nil {
-		return err
+	members, changed, err := processObjectTestseed(members, sanitize)
+	if err != nil {
+		return settings, false, err
 	}
-	for _, m := range members {
-		if !strings.EqualFold(m.key, "vnext") || !mayContainTestseedKey(m.val) {
-			continue
-		}
-		var vnext []json.RawMessage
-		if json.Unmarshal(m.val, &vnext) != nil {
-			continue
-		}
-		for _, recRaw := range vnext {
-			if !mayContainTestseedKey(recRaw) {
-				continue
-			}
-			recMembers, ok := decodeJSONObject(recRaw)
-			if !ok {
-				continue
-			}
-			for _, rm := range recMembers {
-				if strings.EqualFold(rm.key, "users") {
-					if err := validateObjectArrayTestseed(rm.val); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// SanitizeVLESSOutboundTestseed strips invalid or shadowed duplicate testseed
-// entries from a single VLESS outbound's settings, preserving other fields.
-func SanitizeVLESSOutboundTestseed(settings []byte) ([]byte, bool) {
-	if !mayContainTestseedKey(settings) {
-		return settings, false
-	}
-	members, ok := decodeJSONObject(settings)
-	if !ok {
-		return settings, false
-	}
-	members, changed := sanitizeObjectTestseed(members)
 	for i, m := range members {
 		if !strings.EqualFold(m.key, "vnext") || !mayContainTestseedKey(m.val) {
 			continue
@@ -440,17 +347,22 @@ func SanitizeVLESSOutboundTestseed(settings []byte) ([]byte, bool) {
 			}
 			recChanged := false
 			for k, rm := range recMembers {
-				if strings.EqualFold(rm.key, "users") {
-					if sanitized, usersChanged := sanitizeObjectArrayTestseed(rm.val); usersChanged {
-						recMembers[k].val = sanitized
-						recChanged = true
-					}
+				if !strings.EqualFold(rm.key, "users") {
+					continue
+				}
+				next, usersChanged, err := processObjectArrayTestseed(rm.val, sanitize)
+				if err != nil {
+					return settings, false, err
+				}
+				if usersChanged {
+					recMembers[k].val = next
+					recChanged = true
 				}
 			}
 			if recChanged {
 				encoded, err := encodeJSONObject(recMembers)
 				if err != nil {
-					return settings, false
+					return settings, false, nil
 				}
 				vnext[j] = encoded
 				vnextChanged = true
@@ -462,13 +374,66 @@ func SanitizeVLESSOutboundTestseed(settings []byte) ([]byte, bool) {
 		}
 	}
 	if !changed {
-		return settings, false
+		return settings, false, nil
 	}
 	out, err := encodeJSONObject(members)
 	if err != nil {
-		return settings, false
+		return settings, false, nil
 	}
-	return out, true
+	return out, true, nil
+}
+
+// ValidateVLESSInboundTestseed validates top-level and per-client VLESS testseed
+// fields using decoded keys matching Xray-core's VLessInboundConfig decoder.
+func ValidateVLESSInboundTestseed(settings []byte) error {
+	_, _, err := processVLESSInboundTestseed(settings, false)
+	return err
+}
+
+// SanitizeVLESSInboundTestseed strips invalid or shadowed duplicate VLESS
+// testseed entries from inbound settings, returning original bytes when unchanged.
+func SanitizeVLESSInboundTestseed(settings []byte) ([]byte, bool) {
+	out, changed, _ := processVLESSInboundTestseed(settings, true)
+	return out, changed
+}
+
+// ValidateVLESSOutboundTestseed validates simplified and vnext/users VLESS
+// outbound testseed fields before typed []uint32 decoding can coerce elements.
+func ValidateVLESSOutboundTestseed(settings []byte) error {
+	_, _, err := processVLESSOutboundTestseed(settings, false)
+	return err
+}
+
+// SanitizeVLESSOutboundTestseed strips invalid or shadowed duplicate testseed
+// entries from a single VLESS outbound's settings, preserving other fields.
+func SanitizeVLESSOutboundTestseed(settings []byte) ([]byte, bool) {
+	out, changed, _ := processVLESSOutboundTestseed(settings, true)
+	return out, changed
+}
+
+// ValidateVLESSOutboundRaw validates a single raw outbound JSON object before
+// map[string]any decoding can rewrite numeric tokens or reorder duplicate keys.
+func ValidateVLESSOutboundRaw(outbound []byte) error {
+	if !mayContainTestseedKey(outbound) {
+		return nil
+	}
+	members, ok := decodeJSONObject(outbound)
+	if !ok {
+		return nil
+	}
+	var protocol string
+	settingsIdx := -1
+	for i, m := range members {
+		if strings.EqualFold(m.key, "protocol") {
+			_ = json.Unmarshal(m.val, &protocol)
+		} else if strings.EqualFold(m.key, "settings") {
+			settingsIdx = i
+		}
+	}
+	if !strings.EqualFold(protocol, "vless") || settingsIdx < 0 {
+		return nil
+	}
+	return ValidateVLESSOutboundTestseed(members[settingsIdx].val)
 }
 
 // SanitizeVLESSOutboundsTestseed heals invalid VLESS testseed entries across an

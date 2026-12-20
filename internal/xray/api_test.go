@@ -477,3 +477,134 @@ func TestComputeHotDiffDropsUnsafeAndNullElementVLESSTestseed(t *testing.T) {
 		}
 	}
 }
+
+// Decoded user maps cannot recover JSON document order, so multiple equivalent
+// testseed aliases must deterministically fall back instead of picking arbitrarily.
+func TestLiveUserMapAmbiguousVLESSTestseedFallback(t *testing.T) {
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	decodeSeed := func(t *testing.T, user map[string]any) []uint32 {
+		t.Helper()
+		tm, err := buildUserAccount("vless", user)
+		if err != nil {
+			t.Fatalf("buildUserAccount: %v", err)
+		}
+		account := new(vless.Account)
+		if err := proto.Unmarshal(tm.Value, account); err != nil {
+			t.Fatalf("unmarshal vless account: %v", err)
+		}
+		return account.GetTestseed()
+	}
+
+	t.Run("canonical plus alias is ambiguous", func(t *testing.T) {
+		user := map[string]any{
+			"id":       uid,
+			"testseed": []uint32{900, 500, 900, 256},
+			"Testseed": []uint32{100, 50, 100, 30},
+		}
+		for range 8 {
+			if got := decodeSeed(t, user); len(got) != 0 {
+				t.Fatalf("ambiguous canonical+alias got %v, want nil", got)
+			}
+		}
+	})
+
+	t.Run("distinct noncanonical aliases are deterministically ambiguous", func(t *testing.T) {
+		user := map[string]any{
+			"id":       uid,
+			"Testseed": []uint32{900, 500, 900, 256},
+			"TESTSEED": []uint32{100, 50, 100, 30},
+		}
+		for range 8 {
+			if got := decodeSeed(t, user); len(got) != 0 {
+				t.Fatalf("ambiguous noncanonical aliases got %v, want nil", got)
+			}
+		}
+	})
+
+	t.Run("unique case-folded alias preserved", func(t *testing.T) {
+		user := map[string]any{
+			"id":       uid,
+			"Testseed": []uint32{900, 500, 900, 256},
+		}
+		if got := decodeSeed(t, user); !slices.Equal(got, []uint32{900, 500, 900, 256}) {
+			t.Fatalf("unique folded alias got %v, want [900 500 900 256]", got)
+		}
+	})
+
+	t.Run("inherited seed clears aliases in clone without mutating caller map", func(t *testing.T) {
+		inherited := []uint32{800, 400, 800, 128}
+		ambiguous := map[string]any{
+			"id":       uid,
+			"email":    "a@test",
+			"Testseed": []uint32{900, 500, 900, 256},
+			"TESTSEED": []uint32{100, 50, 100, 30},
+		}
+		withDefault := userWithInboundDefaults(ambiguous, "", inherited)
+		if got := decodeSeed(t, withDefault); !slices.Equal(got, inherited) {
+			t.Fatalf("ambiguous user with inbound default got %v, want %v", got, inherited)
+		}
+		if _, ok := ambiguous["Testseed"]; !ok {
+			t.Fatal("userWithInboundDefaults mutated caller map (Testseed missing)")
+		}
+		if _, ok := ambiguous["TESTSEED"]; !ok {
+			t.Fatal("userWithInboundDefaults mutated caller map (TESTSEED missing)")
+		}
+		if _, ok := ambiguous["testseed"]; ok {
+			t.Fatal("userWithInboundDefaults mutated caller map (added testseed)")
+		}
+
+		shortAlias := map[string]any{
+			"id":       uid,
+			"email":    "short@test",
+			"Testseed": []uint32{1, 2},
+		}
+		withShortDefault := userWithInboundDefaults(shortAlias, "", inherited)
+		if got := decodeSeed(t, withShortDefault); !slices.Equal(got, inherited) {
+			t.Fatalf("short noncanonical alias with inbound default got %v, want %v", got, inherited)
+		}
+		if _, ok := shortAlias["Testseed"]; !ok {
+			t.Fatal("userWithInboundDefaults mutated caller shortAlias map")
+		}
+
+		uniqueValid := map[string]any{
+			"id":       uid,
+			"email":    "custom@test",
+			"Testseed": []uint32{900, 500, 900, 256},
+		}
+		kept := userWithInboundDefaults(uniqueValid, "", inherited)
+		if got := decodeSeed(t, kept); !slices.Equal(got, []uint32{900, 500, 900, 256}) {
+			t.Fatalf("unique valid alias override got %v, want [900 500 900 256]", got)
+		}
+	})
+}
+
+func BenchmarkSanitizeVLESSInboundTestseed(b *testing.B) {
+	var clients strings.Builder
+	clients.WriteByte('[')
+	for i := range 500 {
+		if i > 0 {
+			clients.WriteByte(',')
+		}
+		fmt.Fprintf(&clients, `{"id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7%04x","email":"user%04d@example.test","flow":"xtls-rprx-vision","enable":true}`, i, i)
+	}
+	clients.WriteByte(']')
+	unseeded := []byte(`{"decryption":"none","clients":` + clients.String() + `}`)
+	seeded := []byte(`{"decryption":"none","testseed":[900,500,900,256],"clients":` + clients.String() + `}`)
+
+	b.Run("unseeded_500_clients", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, changed := SanitizeVLESSInboundTestseed(unseeded); changed {
+				b.Fatal("unexpected change")
+			}
+		}
+	})
+	b.Run("top_level_seeded_500_clients", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, changed := SanitizeVLESSInboundTestseed(seeded); changed {
+				b.Fatal("unexpected change")
+			}
+		}
+	})
+}

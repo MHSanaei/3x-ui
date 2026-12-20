@@ -448,6 +448,11 @@ func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed [
 		cloned["cipher"] = cipher
 	}
 	if needsTestseed {
+		for k := range cloned {
+			if strings.EqualFold(k, "testseed") {
+				delete(cloned, k)
+			}
+		}
 		cloned["testseed"] = vlessTestseed
 	}
 	return cloned

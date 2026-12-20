@@ -672,9 +672,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
+	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
 		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamUDPHop)
-	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
 	xrayConfig.OutboundConfigs = dropXDriveOutboundsRefusedByCore(xrayConfig.OutboundConfigs)
 	sanitizeVlessInboundTestseeds(xrayConfig.InboundConfigs)
 	// Bridge amneziawg outbounds before anything else reads OutboundConfigs;
@@ -712,7 +712,13 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			logger.Warningf("Xray config: skipping inbound %d: %v", inbound.Id, err)
 			continue
 		}
-		rawSettings := inbound.Settings
+		if inbound.Protocol == model.VLESS {
+			// Heal raw VLESS testseed before fallback/map decoding can alter tokens or key order.
+			if sanitized, ok := model.SanitizeVlessInboundTestseed(inbound.Settings); ok {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", inbound.Tag)
+				inbound.Settings = sanitized
+			}
+		}
 		if err := normalizeVlessFallbacks(inbound); err != nil {
 			return nil, err
 		}
@@ -721,28 +727,6 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 		settings := map[string]any{}
 		_ = json.Unmarshal([]byte(inbound.Settings), &settings)
-		var duplicateTestseedResolved bool
-		if inbound.Protocol == model.VLESS {
-			var testseedKeys []string
-			for k := range settings {
-				if strings.EqualFold(k, "testseed") {
-					testseedKeys = append(testseedKeys, k)
-				}
-			}
-			if len(testseedKeys) > 1 {
-				// Preserve document-order precedence before map re-marshaling sorts keys.
-				keepKey, valid := xray.ResolveVLESSTopLevelTestseedKey([]byte(rawSettings))
-				for _, k := range testseedKeys {
-					if !valid || k != keepKey {
-						delete(settings, k)
-					}
-				}
-				if !valid {
-					logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", inbound.Tag)
-				}
-				duplicateTestseedResolved = true
-			}
-		}
 		flowAllowed := !inbound.DisableFlow &&
 			inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
 		var wireguardClientsByEmail map[string]model.Client
@@ -857,8 +841,8 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			mutated = true
 		} else {
 			_, hadClients := settings["clients"]
-			mutated = hadClients || len(finalClients) > 0 || duplicateTestseedResolved
-			if hadClients || len(finalClients) > 0 {
+			mutated = hadClients || len(finalClients) > 0
+			if mutated {
 				settings["clients"] = finalClients
 			}
 			if inbound.Protocol == model.Shadowsocks && xray.LockShadowsocks2022(settings) {

@@ -1,19 +1,32 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/proxy/vless"
 	vlessInbound "github.com/xtls/xray-core/proxy/vless/inbound"
 	vlessOutbound "github.com/xtls/xray-core/proxy/vless/outbound"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestAddInbound_ValidatesVlessTestseed(t *testing.T) {
@@ -688,5 +701,492 @@ func TestLegacyVlessInbound_SaveValidationAndClientOperationsPolicy(t *testing.T
 		Settings: `{"clients":[{"id":"11111111-1111-4111-8111-111111111111","email":"healthy@test","flow":"xtls-rprx-vision","enable":true,"testseed":[900,0,900,256]}]}`,
 	}, "healthy@test"); err == nil {
 		t.Fatal("UpdateInboundClient with invalid per-client testseed succeeded, want error")
+	}
+}
+
+// Legacy outbound testseed healing must run on raw template bytes before
+// healOutboundStreams round-trips through map[string]any and sorts keys or rewrites floats.
+func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
+	setupConflictDB(t)
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	const tmpl = `{
+		"outbounds": [
+			{"tag":"out-dup-safe-order","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[900,500,900,256],"Testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},
+			{"tag":"out-raw-float-token","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100.0,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},
+			{"tag":"out-legacy-xhttp","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none"},"streamSettings":{"network":"xhttp","security":"tls","xhttpSettings":{"sessionPlacement":"header","sessionKey":"X-Sid"}}},
+			{"tag":"direct","protocol":"freedom"}
+		],
+		"routing": {
+			"rules": [
+				{"type":"field","outboundTag":"out-dup-safe-order","domain":["example.test"]}
+			]
+		}
+	}`
+	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: tmpl}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Stored subscription with a disallowed raw numeric token (100.0) must be dropped, not coerced.
+	const subJSON = `[{"tag":"sub-float-seed","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100.0,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}},{"tag":"sub-healthy","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30]},"streamSettings":{"network":"tcp","security":"tls"}}]`
+	if err := database.GetDB().Create(&model.OutboundSubscription{
+		Remark:               "legacy-sub",
+		Url:                  "https://example.test/sub",
+		Enabled:              true,
+		LastFetchedOutbounds: subJSON,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+
+	var outRaw []json.RawMessage
+	if err := json.Unmarshal(cfg.OutboundConfigs, &outRaw); err != nil {
+		t.Fatalf("unmarshal outbounds: %v", err)
+	}
+	var gotOrder []string
+	gotSeeds := map[string][]uint32{}
+	var xhttpHealed bool
+	for _, raw := range outRaw {
+		detour := new(conf.OutboundDetourConfig)
+		if err := json.Unmarshal(raw, detour); err != nil {
+			t.Fatalf("unmarshal detour: %v", err)
+		}
+		gotOrder = append(gotOrder, detour.Tag)
+		if detour.Tag == "out-legacy-xhttp" {
+			var ob map[string]any
+			if err := json.Unmarshal(raw, &ob); err != nil {
+				t.Fatal(err)
+			}
+			ss, _ := ob["streamSettings"].(map[string]any)
+			xh, _ := ss["xhttpSettings"].(map[string]any)
+			if xh["sessionIDPlacement"] == "header" && xh["sessionIDKey"] == "X-Sid" && xh["sessionPlacement"] == nil {
+				xhttpHealed = true
+			}
+			continue
+		}
+		if detour.Protocol != "vless" {
+			continue
+		}
+		built, err := detour.Build()
+		if err != nil {
+			t.Fatalf("outbound %s Build: %v", detour.Tag, err)
+		}
+		inst, err := built.ProxySettings.GetInstance()
+		if err != nil {
+			t.Fatalf("outbound %s GetInstance: %v", detour.Tag, err)
+		}
+		memUser, err := inst.(*vlessOutbound.Config).Vnext.User.ToMemoryUser()
+		if err != nil {
+			t.Fatalf("outbound %s ToMemoryUser: %v", detour.Tag, err)
+		}
+		gotSeeds[detour.Tag] = memUser.Account.(*vless.MemoryAccount).Testseed
+	}
+	wantOrder := []string{"out-dup-safe-order", "out-raw-float-token", "out-legacy-xhttp", "direct", "sub-healthy"}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("outbound tags/order = %v, want %v", gotOrder, wantOrder)
+	}
+	if !xhttpHealed {
+		t.Fatal("expected out-legacy-xhttp stream settings to be healed")
+	}
+	if !slices.Equal(gotSeeds["out-dup-safe-order"], []uint32{100, 50, 100, 30}) {
+		t.Fatalf("out-dup-safe-order Testseed = %v, want document-order effective [100 50 100 30]", gotSeeds["out-dup-safe-order"])
+	}
+	if len(gotSeeds["out-raw-float-token"]) != 0 {
+		t.Fatalf("out-raw-float-token Testseed = %v, want empty (disallowed 100.0 token healed)", gotSeeds["out-raw-float-token"])
+	}
+	if !slices.Equal(gotSeeds["sub-healthy"], []uint32{100, 50, 100, 30}) {
+		t.Fatalf("sub-healthy Testseed = %v, want [100 50 100 30]", gotSeeds["sub-healthy"])
+	}
+	if !strings.Contains(string(cfg.RouterConfig), `"out-dup-safe-order"`) {
+		t.Fatalf("routing rule lost outbound reference: %s", cfg.RouterConfig)
+	}
+	var tmplRow model.Setting
+	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").First(&tmplRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if tmplRow.Value != tmpl {
+		t.Fatal("stored xrayTemplateConfig was unexpectedly modified")
+	}
+}
+
+// Direct GenXrayInboundConfig and full GetXrayConfig must produce identical
+// effective VLESS seeds even when normalizeVlessFallbacks or map projection rewrites JSON.
+func TestGetXrayConfig_MatchesGenXrayInboundConfigAcrossFallbacksAndRawTokens(t *testing.T) {
+	setupConflictDB(t)
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	const disabledUID = "11111111-1111-4111-8111-111111111111"
+
+	cases := []struct {
+		tag      string
+		port     int
+		email    string
+		settings string
+		wantSeed []uint32
+	}{
+		{
+			tag:      "in-raw-float-empty-fb",
+			port:     46801,
+			email:    "float@test",
+			settings: `{"decryption":"none","fallbacks":[],"testseed":[100.0,50,100,30],"clients":[{"id":"` + uid + `","email":"float@test","flow":"xtls-rprx-vision","enable":true}]}`,
+		},
+		{
+			tag:      "in-empty-fb-dup-safe",
+			port:     46802,
+			email:    "dupfb@test",
+			settings: `{"decryption":"none","fallbacks":[],"testseed":[900,500,900,256],"Testseed":[100,50,100,30],"clients":[{"id":"` + uid + `","email":"dupfb@test","flow":"xtls-rprx-vision","enable":true}]}`,
+			wantSeed: []uint32{100, 50, 100, 30},
+		},
+		{
+			tag:      "in-escaped-valid",
+			port:     46803,
+			email:    "esc@test",
+			settings: `{"decryption":"none","\u0074estseed":[1,500,0,256],"clients":[{"id":"` + uid + `","email":"esc@test","flow":"xtls-rprx-vision","enable":true}]}`,
+			wantSeed: []uint32{1, 500, 0, 256},
+		},
+		{
+			tag:      "in-absent-seed",
+			port:     46804,
+			email:    "abs@test",
+			settings: `{"decryption":"none","clients":[{"id":"` + uid + `","email":"abs@test","flow":"xtls-rprx-vision","enable":true}]}`,
+		},
+	}
+
+	decodeInboundSeed := func(t *testing.T, raw []byte) ([]uint32, int) {
+		t.Helper()
+		var parsed conf.VLessInboundConfig
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal VLessInboundConfig(%s): %v", raw, err)
+		}
+		msg, err := parsed.Build()
+		if err != nil {
+			t.Fatalf("VLessInboundConfig.Build(%s): %v", raw, err)
+		}
+		users := msg.(*vlessInbound.Config).Users
+		if len(users) == 0 {
+			return nil, 0
+		}
+		memUser, err := users[0].ToMemoryUser()
+		if err != nil {
+			t.Fatalf("ToMemoryUser: %v", err)
+		}
+		return memUser.Account.(*vless.MemoryAccount).Testseed, len(users)
+	}
+
+	seededByTag := map[string]model.Inbound{}
+	for _, tc := range cases {
+		seedInboundConflict(t, tc.tag, "0.0.0.0", tc.port, model.VLESS,
+			`{"network":"tcp","security":"reality","realitySettings":{}}`, tc.settings)
+		var ib model.Inbound
+		if err := database.GetDB().Where("tag = ?", tc.tag).First(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		seededByTag[tc.tag] = ib
+		cl := &model.ClientRecord{Email: tc.email, Enable: true, UUID: uid, Flow: "xtls-rprx-vision"}
+		if err := database.GetDB().Create(cl).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Create(&model.ClientInbound{ClientId: cl.Id, InboundId: ib.Id}).Error; err != nil {
+			t.Fatal(err)
+		}
+		// Add a disabled client on the first inbound to verify enable filtering still applies.
+		if tc.tag == "in-raw-float-empty-fb" {
+			dis := &model.ClientRecord{Email: "disabled@test", Enable: true, UUID: disabledUID, Flow: "xtls-rprx-vision"}
+			if err := database.GetDB().Create(dis).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := database.GetDB().Model(dis).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := database.GetDB().Create(&model.ClientInbound{ClientId: dis.Id, InboundId: ib.Id}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Seed a non-VLESS inbound and a move-staged legacy VLESS draft to verify both coexist cleanly.
+	seedInboundConflict(t, "in-nonvless-vmess", "0.0.0.0", 46805, model.VMESS,
+		`{"network":"tcp","security":"none"}`, `{"testseed":[900,0,900,256],"clients":[]}`)
+	stagedReceipt := &model.InboundMoveParticipant{
+		OperationID:  "move-legacy-testseed",
+		Role:         inboundmove.Destination,
+		Resource:     "tag:in-staged-legacy",
+		KeepDisabled: true,
+	}
+	if err := database.GetDB().Create(stagedReceipt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := stageMoveParticipantInbound(database.GetDB(), stagedReceipt, &MoveStagePayload{
+		Inbound: model.Inbound{
+			Tag:            "in-staged-legacy",
+			Enable:         false,
+			Listen:         "0.0.0.0",
+			Port:           46806,
+			Protocol:       model.VLESS,
+			Settings:       `{"decryption":"none","testseed":[900,500,0,256],"clients":[]}`,
+			StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+		},
+		Clients: []model.Client{{ID: uid, Email: "moved@test", Flow: "xtls-rprx-vision", Enable: true}},
+	}); err != nil {
+		t.Fatalf("stageMoveParticipantInbound: %v", err)
+	}
+	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", stagedReceipt.LocalInboundID).Update("enable", true).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	byTag := map[string][]byte{}
+	for _, ic := range cfg.InboundConfigs {
+		byTag[ic.Tag] = ic.Settings
+	}
+
+	for _, tc := range cases {
+		ib := seededByTag[tc.tag]
+		directSeed, _ := decodeInboundSeed(t, ib.GenXrayInboundConfig().Settings)
+		fullRaw, ok := byTag[tc.tag]
+		if !ok {
+			t.Fatalf("inbound %s missing from GetXrayConfig", tc.tag)
+		}
+		fullSeed, userCount := decodeInboundSeed(t, fullRaw)
+		if userCount != 1 {
+			t.Fatalf("inbound %s active users = %d, want 1", tc.tag, userCount)
+		}
+		if !slices.Equal(directSeed, tc.wantSeed) {
+			t.Fatalf("inbound %s direct GenXrayInboundConfig seed = %v, want %v", tc.tag, directSeed, tc.wantSeed)
+		}
+		if !slices.Equal(fullSeed, tc.wantSeed) {
+			t.Fatalf("inbound %s full GetXrayConfig seed = %v, want %v (direct=%v)", tc.tag, fullSeed, tc.wantSeed, directSeed)
+		}
+		var reloaded model.Inbound
+		if err := database.GetDB().First(&reloaded, ib.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.Settings != tc.settings {
+			t.Fatalf("inbound %s DB row was unexpectedly rewritten", tc.tag)
+		}
+	}
+	if got := string(byTag["in-nonvless-vmess"]); !strings.Contains(got, `"testseed"`) {
+		t.Fatalf("non-VLESS inbound lost its unrelated testseed field: %s", got)
+	}
+	stagedSeed, stagedUsers := decodeInboundSeed(t, byTag["in-staged-legacy"])
+	if stagedUsers != 1 || len(stagedSeed) != 0 {
+		t.Fatalf("moved legacy inbound activation got users=%d seed=%v, want 1 and empty", stagedUsers, stagedSeed)
+	}
+}
+
+// End-to-end node reconciliation must deliver sanitized legacy rows across both
+// Form and Protobuf wire paths, converge without retries, and still reject raw unsafe pushes.
+func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	for _, useProto := range []bool{false, true} {
+		mode := "form"
+		if useProto {
+			mode = "protobuf"
+		}
+		t.Run(mode, func(t *testing.T) {
+			setupConflictDB(t)
+			const nodeID = 2
+			const legacySettings = `{"decryption":"none","testseed":[900,500,0,256],"clients":[{"id":"` + uid + `","email":"alice@test","flow":"xtls-rprx-vision","enable":true}]}`
+
+			var addCalls atomic.Int32
+			var sawProto atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if useProto {
+					w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+				}
+				switch r.URL.Path {
+				case "/panel/api/inbounds/list", "/panel/api/inbounds/options", "/panel/api/inbounds/catalog":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprint(w, `{"success":true,"obj":[]}`)
+					return
+				case "/panel/api/inbounds/add":
+					addCalls.Add(1)
+					var received model.Inbound
+					isPB := strings.HasPrefix(r.Header.Get("Content-Type"), wirecodec.MediaTypeProtobuf)
+					if isPB {
+						sawProto.Store(true)
+						body, err := io.ReadAll(r.Body)
+						if err != nil {
+							t.Errorf("read proto body: %v", err)
+							http.Error(w, "read error", http.StatusBadRequest)
+							return
+						}
+						var pbReq nodepb.InboundConfigPushRequest
+						if err := proto.Unmarshal(body, &pbReq); err != nil {
+							t.Errorf("unmarshal proto: %v", err)
+							http.Error(w, "bad proto", http.StatusBadRequest)
+							return
+						}
+						panelruntime.InboundConfigPushFromProto(&pbReq, &received)
+					} else {
+						if err := r.ParseForm(); err != nil {
+							http.Error(w, "bad form", http.StatusBadRequest)
+							return
+						}
+						port, _ := strconv.Atoi(r.FormValue("port"))
+						received = model.Inbound{
+							Remark:         r.FormValue("remark"),
+							Enable:         r.FormValue("enable") == "true",
+							Listen:         r.FormValue("listen"),
+							Port:           port,
+							Protocol:       model.Protocol(r.FormValue("protocol")),
+							Settings:       r.FormValue("settings"),
+							StreamSettings: r.FormValue("streamSettings"),
+							Tag:            r.FormValue("tag"),
+							Sniffing:       r.FormValue("sniffing"),
+						}
+					}
+					saved, _, err := (&InboundService{FromNodeSync: true}).AddInbound(&received)
+					if err != nil {
+						reason := wirecodec.InboundConfigReason(err)
+						if isPB {
+							raw, _ := proto.Marshal(&nodepb.Envelope{Success: false, Msg: reason.Error(), Code: string(reason)})
+							w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+							_, _ = w.Write(raw)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": reason.Error(), "code": reason})
+						return
+					}
+					if isPB {
+						raw, _ := proto.Marshal(&nodepb.Envelope{
+							Success: true,
+							Obj:     &nodepb.Envelope_Inbound{Inbound: &nodepb.Inbound{Id: int64(saved.Id), Tag: saved.Tag}},
+						})
+						w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+						_, _ = w.Write(raw)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"success":true,"obj":{"id":%d,"tag":%q}}`, saved.Id, saved.Tag)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			u, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, _ := strconv.Atoi(u.Port())
+			node := &model.Node{
+				Id:                  nodeID,
+				Name:                "slave-1",
+				Scheme:              "http",
+				Address:             u.Hostname(),
+				Port:                port,
+				BasePath:            "/",
+				ApiToken:            "secret-token",
+				Enable:              true,
+				AllowPrivateAddress: true,
+			}
+			if err := database.GetDB().Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			nid := nodeID
+			masterLegacy := &model.Inbound{
+				UserId:         1,
+				NodeID:         &nid,
+				Tag:            "n2-in-46900-legacy",
+				Enable:         true,
+				Listen:         "0.0.0.0",
+				Port:           46900,
+				Protocol:       model.VLESS,
+				Settings:       legacySettings,
+				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+			}
+			if err := database.GetDB().Create(masterLegacy).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			rem := panelruntime.NewRemote(node, nil)
+			if useProto {
+				// Negotiate node capabilities via list endpoint before pushing the inbound.
+				if _, err := rem.ListRemoteTags(context.Background()); err != nil {
+					t.Fatalf("negotiate caps via ListRemoteTags: %v", err)
+				}
+			}
+			changed, err := rem.ReconcileInbound(context.Background(), masterLegacy, false)
+			if err != nil || !changed {
+				t.Fatalf("first ReconcileInbound = (changed=%v, err=%v), want (true, nil)", changed, err)
+			}
+			// Second reconcile must converge with zero retries (no endless backoff).
+			changed, err = rem.ReconcileInbound(context.Background(), masterLegacy, true)
+			if err != nil || changed {
+				t.Fatalf("second ReconcileInbound = (changed=%v, err=%v), want (false, nil)", changed, err)
+			}
+			if got := addCalls.Load(); got != 1 {
+				t.Fatalf("slave add calls = %d, want 1 (converged without retry)", got)
+			}
+			if useProto && !sawProto.Load() {
+				t.Fatal("expected protobuf wire request, but server did not receive protobuf content type")
+			}
+
+			// Verify Slave persisted safe healed config with client intact and Master DB untouched.
+			var slaveRow model.Inbound
+			if err := database.GetDB().Where("tag = ? AND node_id IS NULL", "in-46900-legacy").First(&slaveRow).Error; err != nil {
+				t.Fatalf("slave row missing: %v", err)
+			}
+			var parsed conf.VLessInboundConfig
+			if err := json.Unmarshal([]byte(slaveRow.Settings), &parsed); err != nil {
+				t.Fatalf("unmarshal slave settings: %v", err)
+			}
+			msg, err := parsed.Build()
+			if err != nil {
+				t.Fatalf("slave VLessInboundConfig.Build: %v", err)
+			}
+			users := msg.(*vlessInbound.Config).Users
+			if len(users) != 1 || users[0].Email != "alice@test" {
+				t.Fatalf("slave users = %+v, want single client alice@test", users)
+			}
+			memUser, err := users[0].ToMemoryUser()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotSeed := memUser.Account.(*vless.MemoryAccount).Testseed; len(gotSeed) != 0 {
+				t.Fatalf("slave effective Testseed = %v, want empty", gotSeed)
+			}
+			var masterReloaded model.Inbound
+			if err := database.GetDB().First(&masterReloaded, masterLegacy.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if masterReloaded.Settings != legacySettings {
+				t.Fatal("Master DB legacy row was unexpectedly rewritten during reconcile")
+			}
+
+			// Direct unsafe push bypassing wire sanitization must still return InboundValidationFailed.
+			directForm := url.Values{
+				"tag":            {"in-46902-direct-bad"},
+				"enable":         {"true"},
+				"listen":         {"0.0.0.0"},
+				"port":           {"46902"},
+				"protocol":       {"vless"},
+				"settings":       {legacySettings},
+				"streamSettings": {`{"network":"tcp","security":"reality","realitySettings":{}}`},
+			}
+			resp, err := http.Post(srv.URL+"/panel/api/inbounds/add", "application/x-www-form-urlencoded", bytes.NewBufferString(directForm.Encode()))
+			if err != nil {
+				t.Fatalf("direct unsafe POST: %v", err)
+			}
+			defer resp.Body.Close()
+			var env struct {
+				Success bool   `json:"success"`
+				Code    string `json:"code"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+				t.Fatalf("decode direct response: %v", err)
+			}
+			if env.Success || env.Code != string(wirecodec.InboundValidationFailed) {
+				t.Fatalf("direct unsafe submit got %+v, want success=false code=%s", env, wirecodec.InboundValidationFailed)
+			}
+		})
 	}
 }
