@@ -411,6 +411,11 @@ func TestProcessObserved_StaleEmailIsSkippedAndOrphanDropped(t *testing.T) {
 
 func TestProcessObservedCachesStaleEmailMissAndSkipsRepeatedSettingsLikeScans(t *testing.T) {
 	setupIntegrationDB(t)
+	checkCachesStaleEmailMiss(t)
+}
+
+func checkCachesStaleEmailMiss(t *testing.T) {
+	t.Helper()
 	db := database.GetDB()
 	inbound := seedLinkedInboundWithClient(t, "live-inbound", "live@example.com", 0)
 	const staleEmail = "stale@example.com"
@@ -443,6 +448,17 @@ func TestProcessObservedCachesStaleEmailMissAndSkipsRepeatedSettingsLikeScans(t 
 		t.Fatalf("three ticks triggered %d settings scans and %d deletes, want one of each", likeCount, deleteCount)
 	}
 
+	if err := db.Model(inbound).Update("remark", "unrelated edit").Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		job.processObserved(observed, false, true)
+	}
+	if likeCount != 2 || deleteCount != 1 {
+		t.Fatalf("three ticks after an unrelated edit: %d total settings scans and %d total deletes, want 2 and 1", likeCount, deleteCount)
+	}
+	t.Log("settings LIKE queries across three unchanged ticks: 1; across three ticks after one unrelated edit: 1")
+
 	client := model.ClientRecord{Email: staleEmail, Enable: true}
 	if err := db.Create(&client).Error; err != nil {
 		t.Fatal(err)
@@ -451,7 +467,7 @@ func TestProcessObservedCachesStaleEmailMissAndSkipsRepeatedSettingsLikeScans(t 
 		t.Fatal(err)
 	}
 	job.processObserved(observed, false, true)
-	if got := ipSet(readClientIps(t, staleEmail)); got[ip] != now || likeCount != 1 {
+	if got := ipSet(readClientIps(t, staleEmail)); got[ip] != now || likeCount != 2 {
 		t.Fatalf("recreated client: IPs %v, settings scans %d", got, likeCount)
 	}
 }
@@ -493,6 +509,53 @@ func TestProcessObservedAbortsTickOnLoadInboundsErrorWithoutLikeStorm(t *testing
 	job.processObserved(observed, false, true)
 	if got := ipSet(readClientIps(t, email)); got["203.0.113.1"] != now || likeCount != 1 {
 		t.Fatalf("recovered membership tracked %v with %d settings queries", got, likeCount)
+	}
+}
+
+func TestProcessObservedAbortsTickOnInboundRowQueryError(t *testing.T) {
+	setupIntegrationDB(t)
+	checkAbortsTickOnInboundRowQueryError(t)
+}
+
+func checkAbortsTickOnInboundRowQueryError(t *testing.T) {
+	t.Helper()
+	db := database.GetDB()
+	const email = "inbound-row-error@example.test"
+	seedLinkedInboundWithClient(t, "inbound-row-error", email, 0)
+	now := time.Now().Unix()
+	job := NewCheckClientIpJob()
+	observed := map[string]map[string]int64{
+		email:               {"203.0.113.1": now},
+		"stale@example.com": {"203.0.113.2": now},
+	}
+	scans := 0
+	watchInboundSettingsLike(t, func(*gorm.DB) { scans++ })
+	fail := true
+	reads := 0
+	query := db.Callback().Query()
+	const hook = "test:fail_inbound_row_lookup"
+	if err := query.Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" && len(tx.Statement.Selects) == 0 {
+			reads++
+			if fail {
+				_ = tx.AddError(errors.New("injected failed inbound row read"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Remove(hook) })
+	if job.processObserved(observed, false, true) {
+		t.Fatal("aborted tick reported a ban")
+	}
+	var count int64
+	if err := db.Model(&model.InboundClientIps{}).Count(&count).Error; err != nil || count != 0 || reads != 1 || scans != 0 {
+		t.Fatalf("failed inbound read: %d IP rows, %d inbound reads, %d settings scans: %v", count, reads, scans, err)
+	}
+	fail = false
+	job.processObserved(observed, false, true)
+	if got := ipSet(readClientIps(t, email)); got["203.0.113.1"] != now || scans != 1 {
+		t.Fatalf("recovered inbound read tracked %v with %d settings queries", got, scans)
 	}
 }
 
@@ -550,33 +613,46 @@ func checkRevalidatesBeforeDeletingNewIPRow(t *testing.T) {
 	db := database.GetDB()
 	const email = "unknown-new-ip@example.test"
 	const live = "linked-during-failure@example.test"
+	const legacy = "zzz-legacy-during-failure@example.test"
 	seedLinkedInboundWithClient(t, "linked-during-failure", live, 0)
+	seedInboundOnlyWithClient(t, "legacy-during-failure", legacy, 0)
 	now := time.Now().Unix()
 	job := NewCheckClientIpJob()
 	observed := map[string]map[string]int64{email: {"203.0.113.2": now}}
 	job.processObserved(observed, false, true)
-	seedClientIps(t, email, []model.ClientIpEntry{{IP: "203.0.113.2", Timestamp: now}})
+	original := seedClientIps(t, email, []model.ClientIpEntry{{IP: "203.0.113.2", Timestamp: now - 1}})
 	observed[live] = map[string]int64{"203.0.113.3": now}
+	observed[legacy] = map[string]int64{"203.0.113.4": now}
 	fail := true
 	scans := 0
 	watchInboundSettingsLike(t, func(tx *gorm.DB) {
 		scans++
-		if fail {
+		if fail && len(tx.Statement.Vars) == 1 && tx.Statement.Vars[0] == `%"`+email+"%" {
 			_ = tx.AddError(errors.New("injected failed inbound settings read"))
 		}
 	})
 	job.processObserved(observed, false, true)
-	var count int64
-	if err := db.Model(&model.InboundClientIps{}).Count(&count).Error; err != nil || count != 1 || scans != 1 {
-		t.Fatalf("failed revalidation left %d IP rows after %d queries: %v", count, scans, err)
+	var existing model.InboundClientIps
+	if err := db.Where("client_email = ?", email).First(&existing).Error; err != nil || existing.Ips != original.Ips {
+		t.Fatalf("failed lookup changed existing IP data: %q, want %q: %v", existing.Ips, original.Ips, err)
 	}
-	if got := ipSet(readClientIps(t, email)); got["203.0.113.2"] != now {
-		t.Fatalf("failed revalidation changed existing IPs: %v", got)
+	if got := readClientIps(t, live); len(got) != 1 || got[0] != (model.ClientIpEntry{IP: "203.0.113.3", Timestamp: now}) {
+		t.Fatalf("linked client was not tracked in the failed tick: %v", got)
+	}
+	if got := readClientIps(t, legacy); len(got) != 1 || got[0] != (model.ClientIpEntry{IP: "203.0.113.4", Timestamp: now}) {
+		t.Fatalf("legacy client after failed lookup was not tracked: %v", got)
+	}
+	if scans != 2 {
+		t.Fatalf("failed tick ran %d settings queries, want two", scans)
+	}
+	if _, cached := job.missingInbounds[email]; cached {
+		t.Fatal("failed lookup left a negative cache entry")
 	}
 
 	fail = false
 	job.processObserved(observed, false, true)
-	if err := db.Model(&model.InboundClientIps{}).Where("client_email = ?", email).Count(&count).Error; err != nil || count != 0 || scans != 2 {
+	var count int64
+	if err := db.Model(&model.InboundClientIps{}).Where("client_email = ?", email).Count(&count).Error; err != nil || count != 0 || scans != 4 {
 		t.Fatalf("successful revalidation left %d orphan rows after %d queries: %v", count, scans, err)
 	}
 	if got := ipSet(readClientIps(t, live)); got["203.0.113.3"] != now {
@@ -586,15 +662,27 @@ func checkRevalidatesBeforeDeletingNewIPRow(t *testing.T) {
 
 func TestProcessObservedRetriesAfterInboundRevisionReadError(t *testing.T) {
 	setupIntegrationDB(t)
+	checkRetriesAfterInboundRevisionReadError(t)
+}
+
+func checkRetriesAfterInboundRevisionReadError(t *testing.T) {
+	t.Helper()
 	db := database.GetDB()
 	const stale = "missing-revision@example.test"
 	const live = "live-revision@example.test"
 	seedLinkedInboundWithClient(t, "live-revision", live, 0)
+	inbound := seedInboundOnlyWithClient(t, "legacy-revision", "original-"+stale, 0)
 	now := time.Now().Unix()
 	job := NewCheckClientIpJob()
 	observed := map[string]map[string]int64{stale: {"203.0.113.1": now}}
 	job.processObserved(observed, false, true)
 	observed[live] = map[string]int64{"203.0.113.2": now}
+	settings := strings.Replace(inbound.Settings, "original-"+stale, stale, 1)
+	if err := db.Model(inbound).Update("settings", settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	scans := 0
+	watchInboundSettingsLike(t, func(*gorm.DB) { scans++ })
 
 	fail := true
 	reads := 0
@@ -613,15 +701,27 @@ func TestProcessObservedRetriesAfterInboundRevisionReadError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = query.Remove(hook) })
 	job.processObserved(observed, false, true)
-	var count int64
-	if err := db.Model(&model.InboundClientIps{}).Count(&count).Error; err != nil || count != 0 || reads != 1 {
-		t.Fatalf("failed revision read caused %d IP writes after %d revision queries: %v", count, reads, err)
+	if got := ipSet(readClientIps(t, live)); got["203.0.113.2"] != now {
+		t.Fatalf("linked client was not tracked after failed revision read: %v", got)
+	}
+	if got := ipSet(readClientIps(t, stale)); got["203.0.113.1"] != now || reads != 1 || scans != 1 {
+		t.Fatalf("legacy client tracked %v after %d revision reads and %d fallback scans", got, reads, scans)
 	}
 
+	observed = map[string]map[string]int64{"still-missing@example.test": {"203.0.113.3": now}}
+	for range 2 {
+		job.processObserved(observed, false, true)
+	}
+	if scans != 3 || len(job.missingInbounds) != 0 || len(job.missingInboundRevisions) != 0 {
+		t.Fatalf("failed revision reads must bypass and clear cache: %d scans, %d misses, %d revisions",
+			scans, len(job.missingInbounds), len(job.missingInboundRevisions))
+	}
 	fail = false
-	job.processObserved(observed, false, true)
-	if got := ipSet(readClientIps(t, live)); got["203.0.113.2"] != now || reads != 2 {
-		t.Fatalf("linked client tracked %v after %d revision reads", got, reads)
+	for range 2 {
+		job.processObserved(observed, false, true)
+	}
+	if scans != 4 || reads != 5 {
+		t.Fatalf("recovery should cache the confirmed miss: %d revision reads, %d scans", reads, scans)
 	}
 }
 

@@ -170,8 +170,11 @@ func TestClientIpSyncPostgresScanner(t *testing.T) {
 		{"CreateConflict", processObservedCreateConflictPreservesUnion},
 		{"ConcurrentWriter", processObservedKeepsNodeSyncWrite},
 		{"LimitProbe", checkLimitIpProbe},
+		{"RepeatedStaleLookup", checkCachesStaleEmailMiss},
 		{"LegacyMissInvalidation", checkLegacyMissOnInboundRevision},
 		{"NewIPRowRevalidation", checkRevalidatesBeforeDeletingNewIPRow},
+		{"RevisionReadRecovery", checkRetriesAfterInboundRevisionReadError},
+		{"InboundRowReadRecovery", checkAbortsTickOnInboundRowQueryError},
 		{"LiteralSettingsProbe", checkSettingsFallbackPattern},
 		{"LongUTF8SettingsProbe", checkLongUTF8Fallback},
 	} {

@@ -316,19 +316,24 @@ type ipScanInboundRevision struct {
 	SnapshotRevision string
 }
 
-func (j *CheckClientIpJob) resolveLegacyInbounds(emails []string, inbounds map[string]*model.Inbound, ipRows map[string]*model.InboundClientIps, now int64) error {
+func (j *CheckClientIpJob) resolveLegacyInbounds(emails []string, inbounds map[string]*model.Inbound, ipRows map[string]*model.InboundClientIps, now int64) map[string]struct{} {
 	var revisions []ipScanInboundRevision
+	cacheable := false
 	if err := database.GetDB().Model(&model.Inbound{}).
 		Select("id", "snapshot_revision").Order("id").Find(&revisions).Error; err != nil {
-		return err
-	}
-	// Take the revision snapshot before probing so a later settings change
-	// invalidates any misses from this tick.
-	if !slices.Equal(j.missingInboundRevisions, revisions) {
+		j.checkError(err)
 		j.missingInbounds = nil
-		j.missingInboundRevisions = revisions
+		j.missingInboundRevisions = nil
+	} else {
+		// Take the revision snapshot before probing so a later settings change
+		// invalidates any misses from this tick.
+		if !slices.Equal(j.missingInboundRevisions, revisions) {
+			j.missingInbounds = nil
+			j.missingInboundRevisions = revisions
+		}
+		cacheable = !slices.ContainsFunc(revisions, func(row ipScanInboundRevision) bool { return row.SnapshotRevision == "" })
 	}
-	cacheable := !slices.ContainsFunc(revisions, func(row ipScanInboundRevision) bool { return row.SnapshotRevision == "" })
+	var unresolved map[string]struct{}
 	for _, email := range emails {
 		if inbounds[email] != nil {
 			continue
@@ -349,10 +354,15 @@ func (j *CheckClientIpJob) resolveLegacyInbounds(emails []string, inbounds map[s
 				j.missingInbounds[email] = now
 			}
 		default:
-			return err
+			j.checkError(err)
+			delete(j.missingInbounds, email)
+			if unresolved == nil {
+				unresolved = make(map[string]struct{})
+			}
+			unresolved[email] = struct{}{}
 		}
 	}
-	return nil
+	return unresolved
 }
 
 // Batch lookups and writes to avoid a transaction per client. Old timestamps
@@ -375,11 +385,9 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 		return false
 	}
 	ipRowByEmail := j.loadClientIpRows(emails)
+	var unresolved map[string]struct{}
 	if len(inboundByEmail) < len(emails) {
-		if err := j.resolveLegacyInbounds(emails, inboundByEmail, ipRowByEmail, now); err != nil {
-			j.checkError(err)
-			return false
-		}
+		unresolved = j.resolveLegacyInbounds(emails, inboundByEmail, ipRowByEmail, now)
 	}
 
 	// attribution accumulates this scan's local observations per email so they can
@@ -402,6 +410,9 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	}()
 
 	for _, email := range emails {
+		if _, failed := unresolved[email]; failed {
+			continue
+		}
 		ipTimestamps := observed[email]
 
 		// A live observation can outlast a rename or deletion (#4963).
