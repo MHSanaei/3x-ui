@@ -236,18 +236,26 @@ export default function ClientInfoModal({
     if (ok) messageApi.success(t('copied'));
   }
 
-  async function downloadSubscription(
-    url: string,
-    format: keyof typeof SUBSCRIPTION_DOWNLOAD_NAMES,
-  ) {
-    if (!url || downloadingFormat) return;
+  async function downloadSubscription(format: keyof typeof SUBSCRIPTION_DOWNLOAD_NAMES) {
+    if (!subId || downloadingFormat) return;
     setDownloadingFormat(format);
     try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('Subscription download failed');
-      const content = await response.text();
-      FileManager.downloadTextFile(content, SUBSCRIPTION_DOWNLOAD_NAMES[format]);
-    } catch (_) {
+      // The subscription listener sits on its own port and serves plain HTTP
+      // whenever it has no certificate of its own, so a direct browser fetch is
+      // blocked as mixed content while the panel is on HTTPS. Render it through
+      // the panel instead: same-origin, and the listener can stay closed to the
+      // internet.
+      const msg = await HttpUtil.get<{ content: string; contentType: string }>(
+        `/panel/api/clients/subscription/download/${encodeURIComponent(subId)}`,
+        { format },
+        { silent: true },
+      );
+      if (!msg.success || !msg.obj?.content) {
+        throw new Error(msg.msg || 'Subscription download failed');
+      }
+      FileManager.downloadTextFile(msg.obj.content, SUBSCRIPTION_DOWNLOAD_NAMES[format]);
+    } catch (error) {
+      console.error('Subscription download failed:', error);
       messageApi.error(t('somethingWentWrong'));
     } finally {
       setDownloadingFormat(null);
@@ -629,7 +637,7 @@ export default function ClientInfoModal({
                         aria-label={t('download')}
                         loading={downloadingFormat === 'standard'}
                         disabled={downloadingFormat !== null}
-                        onClick={() => void downloadSubscription(subLink, 'standard')}
+                        onClick={() => void downloadSubscription('standard')}
                       />
                     </Tooltip>
                     <Popover
@@ -684,7 +692,7 @@ export default function ClientInfoModal({
                           aria-label={t('download')}
                           loading={downloadingFormat === 'json'}
                           disabled={downloadingFormat !== null}
-                          onClick={() => void downloadSubscription(subJsonLink, 'json')}
+                          onClick={() => void downloadSubscription('json')}
                         />
                       </Tooltip>
                       <Popover
@@ -742,7 +750,7 @@ export default function ClientInfoModal({
                           aria-label={t('download')}
                           loading={downloadingFormat === 'clash'}
                           disabled={downloadingFormat !== null}
-                          onClick={() => void downloadSubscription(subClashLink, 'clash')}
+                          onClick={() => void downloadSubscription('clash')}
                         />
                       </Tooltip>
                       <Popover
