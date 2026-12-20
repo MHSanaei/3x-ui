@@ -1283,14 +1283,18 @@ func (s *InboundService) BumpClientsLastOnline(emails []string) error {
 		return nil
 	}
 	now := time.Now().UnixMilli()
-	return submitTrafficWrite(func() error {
-		db := database.GetDB()
-		for _, batch := range chunkStrings(uniq, sqliteMaxVars) {
-			if err := db.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("last_online", now).Error; err != nil {
+	return submitTrafficWriteBackground(func() error {
+		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
-		}
-		return nil
+			for _, batch := range chunkStrings(uniq, sqliteMaxVars) {
+				if err := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("last_online", now).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 }
 
