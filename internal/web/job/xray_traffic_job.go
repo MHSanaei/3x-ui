@@ -115,16 +115,8 @@ func (d *xrayPresenceDiag) observe(now time.Time, a xrayPresenceAttempt) {
 // refetch for the rest.
 const clientStatsSnapshotMaxClients = 5000
 
-// splitMovedClientTraffics keeps the rows that actually moved bytes this poll,
-// alongside the active-email list and set derived from the same pass.
-//
-// Xray reports a row for every known email whether or not it transferred
-// anything, so on a large panel nearly every delta is zero. The database writes
-// and the external-API inform consume the full slice before this point; the
-// WebSocket frame only feeds the dashboard's live speed column, where an absent
-// row and a zero row render identically. Broadcasting just the movers keeps that
-// frame from growing with the client count — at 5k clients it was carrying about
-// a megabyte of zeros every five seconds.
+// splitMovedClientTraffics keeps only rows that moved bytes this poll so WebSocket
+// frames stay compact even when external webhooks retain zero-delta rows.
 func splitMovedClientTraffics(clientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, []string, map[string]bool) {
 	capacity := 0
 	for _, ct := range clientTraffics {
@@ -188,6 +180,11 @@ func (j *XrayTrafficJob) collectOnlineUsers(expected *xray.Process, diag *xrayPr
 		connEmails = append(connEmails, u.Email)
 	}
 	return connEmails, queryAt, producer
+}
+
+func (j *XrayTrafficJob) externalInformNeedsZeroDeltas() bool {
+	cfg, err := j.settingService.GetExternalTrafficInformConfig()
+	return err == nil && cfg.Enabled && cfg.SkipReason == ""
 }
 
 func (j *XrayTrafficJob) dueIdleLastOnline(emails []string, now time.Time) []string {
@@ -329,7 +326,11 @@ func (j *XrayTrafficJob) Run() {
 		j.presenceDiag.observe(j.now(), diag)
 	}()
 
-	sample, needRestart, clientsDisabled, pollErr := j.pollTraffic(j.xrayService.GetXrayTrafficWithCoverage, &diag)
+	collect := j.xrayService.GetXrayTrafficWithCoverage
+	if j.pending == nil && j.externalInformNeedsZeroDeltas() {
+		collect = j.xrayService.GetXrayTrafficWithCoverageIncludingZero
+	}
+	sample, needRestart, clientsDisabled, pollErr := j.pollTraffic(collect, &diag)
 	if sample == nil {
 		if pollErr != nil && j.xrayService.IsXrayRunning() {
 			recordDiag = true

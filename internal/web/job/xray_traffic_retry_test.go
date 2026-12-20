@@ -1396,3 +1396,64 @@ func TestXrayTrafficDueIdleLastOnlineAndBoundedBumpContext(t *testing.T) {
 		t.Fatalf("BumpClientsLastOnlineContext took %v, want < 500ms", elapsed)
 	}
 }
+
+// Enabled external traffic webhooks must keep posting on idle intervals with idle clients and tags (#7536).
+func TestXrayTrafficExternalInformKeepsIdleRosterAndPeriodicPosts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	db := database.GetDB()
+	ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{Email: "retry@example", InboundId: ib.Id, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	fake, _, backendPort := startTrafficRetryStats(t)
+	startTrafficRetryCoreFixture(t, backendPort, "core")
+
+	type webhookPayload struct {
+		Clients []xray.ClientTraffic `json:"clientTraffics"`
+		Traffic []xray.Traffic       `json:"inboundTraffics"`
+	}
+	received := make(chan webhookPayload, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p webhookPayload
+		if err := json.NewDecoder(r.Body).Decode(&p); err == nil {
+			received <- p
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	routeExternalInformTo(t, srv)
+
+	now := time.Now().Truncate(time.Second)
+	job := NewXrayTrafficJob()
+	job.clockFn = func() time.Time { return now }
+	enableExternalInform(t, &job.externalInform, "http://192.0.2.1/traffic", 5)
+
+	// Idle core (zero counter delta) must still post on each 5s interval with idle client/tag roster.
+	fake.counter.Store(0)
+	for tick := range 2 {
+		if tick > 0 {
+			now = now.Add(5 * time.Second)
+		}
+		job.Run()
+		select {
+		case got := <-received:
+			if len(got.Clients) != 1 || got.Clients[0].Email != "retry@example" || got.Clients[0].Up != 0 || got.Clients[0].Down != 0 {
+				t.Fatalf("tick %d clients = %+v, want [retry@example 0/0]", tick, got.Clients)
+			}
+			if len(got.Traffic) != 2 {
+				t.Fatalf("tick %d traffic = %+v, want idle inbound+outbound roster (2 entries)", tick, got.Traffic)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("tick %d did not deliver idle external traffic webhook", tick)
+		}
+	}
+}

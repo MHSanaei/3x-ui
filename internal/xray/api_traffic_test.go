@@ -425,6 +425,27 @@ func TestGetTrafficOmitsZeroDeltaEntriesWhilePreservingBaselinesPruningAndCovera
 	if clients[0].Email != "mixed@x" || clients[0].Up != 0 || clients[0].Down != 2048 {
 		t.Fatalf("mixed@x = %+v, want Up=0 Down=2048", clients[0])
 	}
+
+	// Drain (GetCompleteTraffic) and webhook mode (GetTrafficWithCoverageIncludingZero) retain zero-delta rows.
+	tagsZero, clientsZero, err := api.GetCompleteTraffic(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("GetCompleteTraffic all-zero: %v", err)
+	}
+	if len(tagsZero) != 2 || len(clientsZero) != 2 {
+		t.Fatalf("GetCompleteTraffic all-zero returned tags=%d clients=%d, want 2/2", len(tagsZero), len(clientsZero))
+	}
+	for _, c := range clientsZero {
+		if c.Up != 0 || c.Down != 0 {
+			t.Fatalf("GetCompleteTraffic client %+v had non-zero delta", c)
+		}
+	}
+	tagsInc, clientsInc, covInc, err := api.GetTrafficWithCoverageIncludingZero()
+	if err != nil || !covInc.Complete() {
+		t.Fatalf("GetTrafficWithCoverageIncludingZero cov=%+v err=%v", covInc, err)
+	}
+	if len(tagsInc) != 2 || len(clientsInc) != 2 {
+		t.Fatalf("GetTrafficWithCoverageIncludingZero returned tags=%d clients=%d, want 2/2", len(tagsInc), len(clientsInc))
+	}
 }
 
 type benchStatsServer struct {
@@ -502,12 +523,32 @@ func BenchmarkGetTrafficWithCoverageMostlyIdle(b *testing.B) {
 		b.Fatalf("baseline poll: %v", err)
 	}
 
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_, clients, cov, err := api.GetTrafficWithCoverage()
-		if err != nil || !cov.Complete() || len(clients) != activeUsers {
-			b.Fatalf("unexpected bench poll: clients=%d cov=%+v err=%v", len(clients), cov, err)
-		}
+	for _, tc := range []struct {
+		name        string
+		includeZero bool
+		wantClients int
+	}{
+		{name: "include_zero", includeZero: true, wantClients: totalUsers},
+		{name: "omit_zero", includeZero: false, wantClients: activeUsers},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				var (
+					clients []*ClientTraffic
+					cov     TrafficCoverage
+					err     error
+				)
+				if tc.includeZero {
+					_, clients, cov, err = api.GetTrafficWithCoverageIncludingZero()
+				} else {
+					_, clients, cov, err = api.GetTrafficWithCoverage()
+				}
+				if err != nil || !cov.Complete() || len(clients) != tc.wantClients {
+					b.Fatalf("unexpected bench poll: clients=%d want=%d cov=%+v err=%v", len(clients), tc.wantClients, cov, err)
+				}
+			}
+		})
 	}
 }
