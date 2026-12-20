@@ -228,6 +228,7 @@ func (s *InboundService) normalizeAmneziaWGSettings(inbound *model.Inbound, old 
 	}
 	parsed.Server.HeaderProtectionKey = strings.TrimSpace(parsed.Server.HeaderProtectionKey)
 	for _, f := range []*string{
+		&parsed.Server.H1, &parsed.Server.H2, &parsed.Server.H3, &parsed.Server.H4,
 		&parsed.Server.ContentPaddingAddition, &parsed.Server.RekeyAfterTime,
 		&parsed.Server.RekeyTimeout, &parsed.Server.RejectAfterTime,
 		&parsed.Server.KeepaliveTimeout, &parsed.Server.MaxHandshakeAttempts,

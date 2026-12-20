@@ -110,6 +110,32 @@ func TestVmessRealityShareLink(t *testing.T) {
 	}
 }
 
+// v2rayN reads a VMess XHTTP mode from "type" only; "none" left it on auto, which dials
+// packet-up over TLS or none, and a stream-one or stream-up inbound refuses that.
+func TestVmessXhttpShareLinkCarriesModeAsType(t *testing.T) {
+	for _, tc := range []struct{ name, xhttp, want string }{
+		{"stream-one", `{"path":"/vm","mode":"stream-one"}`, "stream-one"},
+		{"mode unset", `{"path":"/vm"}`, "auto"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := shareLinkInbound(`{"network":"xhttp","security":"none","xhttpSettings":` + tc.xhttp + `}`)
+			in.Protocol = model.VMESS
+			raw := (&SubService{}).genVmessLink(in, "user")
+			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "vmess://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal(data, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj["type"] != tc.want || obj["mode"] != tc.want {
+				t.Errorf("type = %v, mode = %v, want both %q", obj["type"], obj["mode"], tc.want)
+			}
+		})
+	}
+}
+
 func rawJSON(t *testing.T, obj map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(obj)
@@ -290,8 +316,8 @@ func TestDeriveSpiderX(t *testing.T) {
 	}
 }
 
-// Cross-language vectors shared with frontend/src/test/spider-x.test.ts: the
-// panel builds these links in TS, so both derivations must agree byte-for-byte.
+// Fixed vectors, once shared with the panel's TS copy: the derived spx is in links
+// clients already imported, so the derivation must not drift.
 func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	vectors := map[string]struct{ seed, clientKey, want string }{
 		"seed and subId": {"/seed", "subAlice", "/c252fbc3ecd3e3c"},
@@ -304,7 +330,7 @@ func TestDeriveSpiderXMatchesFrontendVectors(t *testing.T) {
 	for name, v := range vectors {
 		t.Run(name, func(t *testing.T) {
 			if got := deriveSpiderX(v.seed, v.clientKey); got != v.want {
-				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q (must match frontend/src/lib/xray/spider-x.ts)", v.seed, v.clientKey, got, v.want)
+				t.Fatalf("deriveSpiderX(%q, %q) = %q, want %q", v.seed, v.clientKey, got, v.want)
 			}
 		})
 	}

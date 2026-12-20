@@ -1,5 +1,6 @@
+import { useTranslation } from 'react-i18next';
+
 import { SockoptForm } from '@/pages/xray/outbounds/transport';
-import { useOutboundTagGroups } from '@/api/queries/useOutboundTags';
 
 import OutboundSubtreeJsonForm from './OutboundSubtreeJsonForm';
 import { serializeOverride } from './helpers';
@@ -32,22 +33,20 @@ export default function HostSockoptForm({
   value?: string;
   onChange?: (next: string) => void;
 }) {
-  /*
-   * Populate the dialerProxy dropdown with the panel's outbound tags (a host can
-   * chain through one of the subscription's outbounds by tag). dialerProxy chains
-   * through a single outbound, so balancers (routing targets) are excluded — only
-   * the outbound group is used; blackhole is dropped too (chaining to it just
-   * drops the traffic).
-   */
-  const { data: tagGroups } = useOutboundTagGroups({ excludeBlackhole: true });
-  const outboundTags = tagGroups?.outbounds ?? [];
+  const { t } = useTranslation();
   return (
     <OutboundSubtreeJsonForm
       value={value}
       onChange={onChange}
       path={['streamSettings', 'sockopt']}
       serialize={serializeClientSockopt}
-      render={() => <SockoptForm outboundTags={outboundTags} />}
+      render={() => (
+        <SockoptForm
+          dialerProxyMode="text"
+          dialerProxyPlaceholder={t('pages.hosts.dialerProxyPlaceholder')}
+          dialerProxyHint={t('pages.hosts.dialerProxyHint')}
+        />
+      )}
     />
   );
 }

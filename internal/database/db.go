@@ -92,6 +92,8 @@ func allModels() []any {
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
 		&model.NodePendingClientDelete{},
+		&model.NodeClientReplica{},
+		&model.NodePendingReplicaRetirement{},
 		&model.NodePendingDepletion{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
@@ -104,6 +106,7 @@ func allModels() []any {
 		&model.InboundMoveParticipant{},
 		&model.InboundMoveParticipantAction{},
 		&model.InboundMovePeer{},
+		&model.MasterRouting{},
 	}
 }
 
@@ -169,43 +172,18 @@ func migrateClientInboundIncarnationColumn() error {
 	if !migrator.HasTable(&model.ClientInbound{}) || migrator.HasColumn(&model.ClientInbound{}, "incarnation") {
 		return nil
 	}
-	// Existing links can retain the empty identity. Every later insert receives a new one.
+	// Repair legacy rows after the final model schema is in place.
 	return migrator.AddColumn(&model.ClientInbound{}, "Incarnation")
 }
 
-func ensureClientInboundIncarnationTrigger() error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		if tx.Name() == DialectSQLite {
-			return tx.Exec(`CREATE TRIGGER IF NOT EXISTS client_inbounds_incarnation_insert
-				AFTER INSERT ON client_inbounds BEGIN
-					UPDATE client_inbounds SET incarnation = lower(hex(randomblob(16)))
-					WHERE client_id = NEW.client_id AND inbound_id = NEW.inbound_id;
-				END`).Error
-		}
-		if err := tx.Exec(`CREATE OR REPLACE FUNCTION set_client_inbound_incarnation()
-			RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				NEW.incarnation := md5(random()::text || random()::text || random()::text || clock_timestamp()::text);
-				RETURN NEW;
-			END $$`).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("DROP TRIGGER IF EXISTS client_inbounds_incarnation_insert ON client_inbounds").Error; err != nil {
-			return err
-		}
-		return tx.Exec(`CREATE TRIGGER client_inbounds_incarnation_insert
-			BEFORE INSERT ON client_inbounds FOR EACH ROW EXECUTE FUNCTION set_client_inbound_incarnation()`).Error
-	})
-}
-
 func initModels() error {
+	if err := dropSQLiteClientInboundOwnerGuard(); err != nil {
+		return err
+	}
 	if err := dropSnapshotRevisionTriggers(db); err != nil {
 		return err
 	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
-		return err
-	}
-	if err := migrateClientInboundIncarnationColumn(); err != nil {
 		return err
 	}
 	if err := migrateClientTrafficLastSubFetchColumn(); err != nil {
@@ -294,6 +272,9 @@ func initModels() error {
 	if err := migrateTgIDIndex(); err != nil {
 		return err
 	}
+	if err := dropUnusedClientHwidIndexes(); err != nil {
+		return err
+	}
 	if err := migrateClientTrafficResetColumns(); err != nil {
 		return err
 	}
@@ -306,13 +287,25 @@ func initModels() error {
 	if err := migrateClientEmailLowerIndex(); err != nil {
 		return err
 	}
+	if err := migrateClientInboundReverseIndex(db); err != nil {
+		return err
+	}
+	if err := dropNodePendingDepletionDueIndex(db); err != nil {
+		return err
+	}
 	if IsPostgres() {
 		if err := resyncPostgresSequences(db, models); err != nil {
 			log.Printf("Error resyncing postgres sequences: %v", err)
 			return err
 		}
 	}
-	if err := ensureClientInboundIncarnationTrigger(); err != nil {
+	if err := migrateClientInboundIncarnationColumn(); err != nil {
+		return err
+	}
+	if err := initializeClientInboundIncarnations(db); err != nil {
+		return err
+	}
+	if err := ensureClientInboundOwnerGuard(); err != nil {
 		return err
 	}
 	return migrateSnapshotRevisions(db)
@@ -352,9 +345,10 @@ func dropLegacyForeignKeys() error {
 }
 
 type sqliteIndexListRow struct {
-	Name   string `gorm:"column:name"`
-	Unique int    `gorm:"column:unique"`
-	Origin string `gorm:"column:origin"`
+	Name    string `gorm:"column:name"`
+	Unique  int    `gorm:"column:unique"`
+	Origin  string `gorm:"column:origin"`
+	Partial int    `gorm:"column:partial"`
 }
 
 func sqliteUniquePortIndexes() (autoIndexes, explicitIndexes []string, err error) {
@@ -493,8 +487,8 @@ func migrateClientResetWeekdayColumns() error {
 	return nil
 }
 
-// AutoMigrate adds the column; this only backfills the NULLs an older SQLite
-// ALTER TABLE leaves behind, so the reaper's predicate never compares to NULL.
+// Backfill the NULLs an older SQLite ALTER TABLE leaves behind. The partial
+// index lets maintenance page marked clients without scanning active clients.
 func migrateSyncOrphanColumns() error {
 	if !db.Migrator().HasColumn(&model.ClientRecord{}, "sync_orphaned_at") {
 		return nil
@@ -502,7 +496,10 @@ func migrateSyncOrphanColumns() error {
 	if err := db.Exec("UPDATE clients SET sync_orphaned_at = 0 WHERE sync_orphaned_at IS NULL").Error; err != nil {
 		return err
 	}
-	return db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error
+	if err := db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error; err != nil {
+		return err
+	}
+	return db.Exec("CREATE INDEX IF NOT EXISTS idx_clients_sync_orphan_marked ON clients (id) WHERE sync_orphaned_at > 0").Error
 }
 
 // The client identity checks match emails case-insensitively; without an
@@ -512,6 +509,57 @@ func migrateClientEmailLowerIndex() error {
 		return nil
 	}
 	return db.Exec("CREATE INDEX IF NOT EXISTS idx_clients_email_lower ON clients (LOWER(email))").Error
+}
+
+// PostgreSQL only: SQLite picks this covering index over clients.sub_id in subscription lookups.
+func migrateClientInboundReverseIndex(conn *gorm.DB) error {
+	const indexName = "idx_client_inbounds_inbound_client"
+	if conn.Name() == DialectSQLite {
+		return dropLegacySQLiteClientInboundReverseIndex(conn, indexName)
+	}
+	if conn.Name() != DialectPostgres || conn.Migrator().HasIndex(&model.ClientInbound{}, indexName) {
+		return nil
+	}
+	return conn.Exec("CREATE INDEX IF NOT EXISTS " + indexName + " ON client_inbounds (inbound_id, client_id)").Error
+}
+
+// Drop idx_depletion_due so last_attempt_at updates use PostgreSQL HOT updates (#7659).
+func dropNodePendingDepletionDueIndex(conn *gorm.DB) error {
+	if !conn.Migrator().HasIndex(&model.NodePendingDepletion{}, "idx_depletion_due") {
+		return nil
+	}
+	return conn.Migrator().DropIndex(&model.NodePendingDepletion{}, "idx_depletion_due")
+}
+
+func dropLegacySQLiteClientInboundReverseIndex(conn *gorm.DB, indexName string) error {
+	var indexes []sqliteIndexListRow
+	if err := conn.Raw(`PRAGMA index_list('client_inbounds')`).Scan(&indexes).Error; err != nil {
+		return err
+	}
+	found := false
+	for _, idx := range indexes {
+		if idx.Name == indexName && idx.Unique == 0 && idx.Origin == "c" && idx.Partial == 0 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	var cols []struct {
+		Name string `gorm:"column:name"`
+		Desc int    `gorm:"column:desc"`
+		Coll string `gorm:"column:coll"`
+	}
+	if err := conn.Raw(`SELECT name, "desc", coll FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, indexName).Scan(&cols).Error; err != nil {
+		return err
+	}
+	if len(cols) != 2 ||
+		cols[0].Name != "inbound_id" || cols[0].Desc != 0 || cols[0].Coll != "BINARY" ||
+		cols[1].Name != "client_id" || cols[1].Desc != 0 || cols[1].Coll != "BINARY" {
+		return nil
+	}
+	return conn.Exec(`DROP INDEX IF EXISTS ` + indexName).Error
 }
 
 func migrateHostVerifyPeerCertByNameColumn() error {
@@ -1403,6 +1451,18 @@ func migrateTgIDIndex() error {
 		return nil
 	}
 	return db.Migrator().CreateIndex(&model.ClientRecord{}, "TgID")
+}
+
+// Every client_hwids read filters on sub_id, which idx_client_hwids_sub_hash leads with (#7660);
+// AutoMigrate never drops the old indexes, and last_seen's blocks HOT updates on each fetch.
+func dropUnusedClientHwidIndexes() error {
+	for _, name := range []string{"idx_client_hwids_last_seen", "idx_client_hwids_sub_id"} {
+		if err := db.Exec(`DROP INDEX IF EXISTS "` + name + `"`).Error; err != nil {
+			log.Printf("Error dropping unused index %s: %v", name, err)
+			return err
+		}
+	}
+	return nil
 }
 
 // normalizeInboundSubSortIndex lifts legacy zero defaults to 1.
@@ -3570,6 +3630,7 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 				SlowThreshold:             time.Second,
 				LogLevel:                  logger.Info,
 				IgnoreRecordNotFoundError: true,
+				ParameterizedQueries:      true,
 				Colorful:                  true,
 			},
 		)

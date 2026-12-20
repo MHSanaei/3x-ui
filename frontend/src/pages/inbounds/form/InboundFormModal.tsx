@@ -27,7 +27,6 @@ import {
   withoutClients,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
-import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
 import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
 import {
   canEnableReality,
@@ -67,6 +66,7 @@ import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import './InboundFormModal.css';
 
 import { AdvancedAllEditor, AdvancedSliceEditor } from './advanced-editors';
+import InboundTagPreview from './InboundTagPreview';
 import { formatInboundIssue, formatInboundValidation } from './formatValidationError';
 import {
   AmneziawgFields,
@@ -265,6 +265,7 @@ export default function InboundFormModal({
   const savedInboundId = useRef<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
+  const [formSession, setFormSession] = useState(0);
   const [activeTab, setActiveTab] = useState('basic');
   const {
     fallbacks,
@@ -369,6 +370,8 @@ export default function InboundFormModal({
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     setScanResult,
     setScanning,
+    open,
+    sessionKey: formSession,
   });
 
   const toggleSockopt = (on: boolean) => {
@@ -413,15 +416,6 @@ export default function InboundFormModal({
     const kp = Wireguard.generateKeypair();
     setV('settings.server.privateKey', kp.privateKey);
     setV('settings.server.publicKey', kp.publicKey);
-  };
-
-  // Randomizes the AmneziaWG 3.1 obfuscation set client-side; the shared
-  // generator mirrors the Go backend's amneziawg.GenerateObfuscation31.
-  const regenInboundAwgObfuscation = () => {
-    const obf = generateAwgObfuscation();
-    for (const [field, value] of Object.entries(obf)) {
-      setV(`settings.server.${field}`, value);
-    }
   };
 
   const matchesVlessAuth = (
@@ -481,6 +475,7 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     realityWatchDraft.current = null;
     savedInboundId.current = null;
     setScanResult(null);
@@ -635,21 +630,27 @@ export default function InboundFormModal({
       );
       return;
     }
+    if (
+      parsed.data.protocol === Protocols.SHADOWSOCKS &&
+      parsed.data.streamSettings?.security === 'reality' &&
+      parsed.data.settings?.network !== 'tcp'
+    ) {
+      setActiveTab('protocol');
+      messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
+      return;
+    }
     setSaving(true);
     try {
-      // Persist an explicit removal before the backend checks the new decryption setting.
-      if (!isFallbackHost && hasStoredFallbacks && dbInbound) {
-        if (!(await saveFallbacks(dbInbound.id))) {
-          messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
-          return;
-        }
-      }
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
       const payload = formValuesToWirePayload(parsed.data, { omitClients: !!existingId });
+      const clearFallbacks = !isFallbackHost && hasStoredFallbacks;
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
         : '/panel/api/inbounds/add';
-      const msg = await HttpUtil.post(url, payload);
+      const msg =
+        existingId && clearFallbacks
+          ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
+          : await HttpUtil.post(url, payload);
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
@@ -729,6 +730,15 @@ export default function InboundFormModal({
       <FormField name="protocol" label={t('pages.inbounds.protocol')}>
         <NativeSelect id="protocol" disabled={mode === 'edit'} options={PROTOCOL_OPTIONS} />
       </FormField>
+
+      {open && mode === 'edit' && dbInbound && (
+        <>
+          <FormField name="tag" label={t('pages.inbounds.changeIdLabel')}>
+            <Input />
+          </FormField>
+          <InboundTagPreview inboundId={dbInbound.id} originalTag={dbInbound.tag} tag={wTag} />
+        </>
+      )}
 
       <FormField
         name="listen"
@@ -904,7 +914,7 @@ export default function InboundFormModal({
         <AmneziawgFields
           awgPubKey={awgPubKey}
           regenInboundAwg={regenInboundAwg}
-          regenInboundAwgObfuscation={regenInboundAwgObfuscation}
+          editing={mode === 'edit'}
         />
       )}
 
@@ -1094,7 +1104,11 @@ export default function InboundFormModal({
   );
 
   const tlsOk = canEnableTls({ protocol, streamSettings: { network, security } });
-  const realityOk = canEnableReality({ protocol, streamSettings: { network, security } });
+  const realityOk = canEnableReality({
+    protocol,
+    settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+    streamSettings: { network, security },
+  });
   const tlsOnly = protocol === Protocols.HYSTERIA || protocol === Protocols.MASQUE;
 
   const securityTab = (
@@ -1114,6 +1128,12 @@ export default function InboundFormModal({
           {realityOk && <Radio.Button value="reality">Reality</Radio.Button>}
         </Radio.Group>
       </Form.Item>
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork !== 'tcp' && (
+        <Alert type="error" showIcon title={t('pages.inbounds.form.shadowsocksRealityTcpOnly')} />
+      )}
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork === 'tcp' && (
+        <Alert type="info" showIcon title={t('pages.inbounds.form.shadowsocksRealityJsonOnly')} />
+      )}
 
       {security === 'tls' && (
         <TlsForm

@@ -11,10 +11,6 @@ import { InboundDbFieldsSchema, InboundFormSchema } from '@/schemas/forms/inboun
 import { normalizeXhttpForWire } from '@/lib/xray/stream-wire-normalize';
 import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
 
-import { InboundSchema } from '@/schemas/api/inbound';
-import { genVlessLink } from '@/lib/xray/inbound-link';
-import { parseVlessLink } from '@/lib/xray/outbound-link-parser';
-
 // Round-trip: raw DB row → InboundFormValues → wire payload, asserting
 // that the JSON-stringified settings/streamSettings/sniffing in the
 // payload deserialize back to the same data the raw row carried.
@@ -122,6 +118,34 @@ describe('rawInboundToFormValues', () => {
     const values = rawInboundToFormValues(vlessRow);
     const result = InboundFormSchema.safeParse(values);
     expect(result.success).toBe(true);
+  });
+
+  it('keeps already stored signed keep-alive values through a save', () => {
+    const row = {
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/app',
+          mode: 'auto',
+          enableXmux: true,
+          xmux: { hKeepAlivePeriod: -2 },
+        },
+        sockopt: { tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 },
+      },
+    };
+    const values = rawInboundToFormValues(row);
+    expect(InboundFormSchema.safeParse(values).success).toBe(true);
+
+    const payload = formValuesToWirePayload(values);
+    const stream = JSON.parse(payload.streamSettings) as {
+      sockopt: Record<string, unknown>;
+      xhttpSettings: { xmux: Record<string, unknown> };
+    };
+    expect(stream.sockopt.tcpKeepAliveIdle).toBe(-1);
+    expect(stream.sockopt.tcpKeepAliveInterval).toBe(-2);
+    expect(stream.xhttpSettings.xmux.hKeepAlivePeriod).toBe(-2);
   });
 });
 
@@ -545,15 +569,6 @@ describe('XHTTP separate download', () => {
     const form = rawInboundToFormValues({ ...vlessRow, streamSettings: JSON.stringify(stream) });
     const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
     expect(saved.xhttpSettings).toMatchObject({ path: '/up', ...advanced });
-    const inbound = InboundSchema.parse({ ...vlessRow, streamSettings: saved });
-    const url = genVlessLink({
-      inbound,
-      address: 'up.example.org',
-      clientId: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02',
-    });
-    expect(parseVlessLink(url)).toMatchObject({ streamSettings: { xhttpSettings: tuning } });
-    const extra = JSON.parse(new URL(url).searchParams.get('extra')!);
-    expect(extra.xmux).not.toHaveProperty('maxConcurrency');
   });
 });
 

@@ -1,0 +1,48 @@
+{
+  "inbound": {
+    "protocol": "trojan",
+    "port": 443,
+    "remark": "golden",
+    "settings": { "clients": [{ "password": "trojan-pw", "email": "alice@example.test" }] },
+    "streamSettings": {
+      "network": "grpc",
+      "security": "tls",
+      "grpcSettings": { "serviceName": "svc", "authority": "auth.example.test", "multiMode": true },
+      "tlsSettings": {
+        "serverName": "sni.example.test",
+        "cipherSuites": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "alpn": ["h2"],
+        "settings": {
+          "fingerprint": "",
+          "echConfigList": "AEn+DQBFKwAgACABWIHUGj4u+PIggYXcR5JF0gYk3dCRioBW8uJq9H4mKAAIAAEAAQABAANAEnB1YmxpYy50bHMtZWNoLmRldgAA",
+          "verifyPeerCertByName": "cert.example.test",
+          "pinnedPeerCertSha256": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+        }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "trojan",
+      "userinfo": "trojan-pw",
+      "host": "example.test",
+      "port": 443,
+      "params": {
+        "alpn": "h2",
+        "authority": "auth.example.test",
+        "cs": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+        "ech": "AEn+DQBFKwAgACABWIHUGj4u+PIggYXcR5JF0gYk3dCRioBW8uJq9H4mKAAIAAEAAQABAANAEnB1YmxpYy50bHMtZWNoLmRldgAA",
+        "fp": "unsafe",
+        "mode": "multi",
+        "pcs": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "security": "tls",
+        "serviceName": "svc",
+        "sni": "sni.example.test",
+        "type": "grpc",
+        "vcn": "cert.example.test"
+      }
+    }
+  ]
+}

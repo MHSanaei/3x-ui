@@ -1,0 +1,45 @@
+{
+  "inbound": {
+    "protocol": "vmess",
+    "port": 80,
+    "remark": "golden",
+    "settings": {
+      "clients": [
+        {
+          "id": "11111111-2222-4333-8444-555555555555",
+          "email": "alice@example.test",
+          "security": "auto"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "http",
+          "request": { "path": ["/a", "/b"], "headers": { "Host": ["obfs.example.test"] } }
+        }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "vmess",
+      "json": {
+        "add": "example.test",
+        "host": "obfs.example.test",
+        "id": "11111111-2222-4333-8444-555555555555",
+        "net": "tcp",
+        "path": "/a",
+        "port": 80,
+        "scy": "auto",
+        "tls": "none",
+        "type": "http",
+        "v": "2"
+      }
+    }
+  ]
+}

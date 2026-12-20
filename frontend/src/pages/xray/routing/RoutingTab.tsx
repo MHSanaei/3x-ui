@@ -16,17 +16,13 @@ import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import RoutingBasic from './RoutingBasic';
+import MasterRoutingNotice from './MasterRoutingNotice';
 import RouteTester from './RouteTester';
 import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import {
-  arrJoin,
-  originalRuleIndex,
-  resolveEffectiveRuleDomain,
-  resolveEffectiveRuleSource,
-} from './helpers';
+import { originalRuleIndex, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
@@ -68,32 +64,10 @@ export default function RoutingTab({
 
   const rows: RuleRow[] = useMemo(
     () =>
-      rules
-        .map((rule, idx) => {
-          const r: RuleRow = { key: idx };
-          r.enabled = rule.enabled !== false;
-          r.domain = arrJoin(resolveEffectiveRuleDomain(rule));
-          r.ip = arrJoin(rule.ip);
-          r.port = rule.port;
-          r.sourcePort = rule.sourcePort;
-          r.vlessRoute = rule.vlessRoute;
-          r.network = rule.network;
-          r.sourceIP = arrJoin(resolveEffectiveRuleSource(rule));
-          r.user = arrJoin(rule.user);
-          r.inboundTag = arrJoin(rule.inboundTag);
-          r.protocol = arrJoin(rule.protocol);
-          if (rule.attrs && typeof rule.attrs === 'object' && !Array.isArray(rule.attrs)) {
-            r.attrs = JSON.stringify(rule.attrs, null, 2);
-          }
-          r.comment = rule.comment || undefined;
-          r.outboundTag = rule.outboundTag;
-          r.balancerTag = rule.balancerTag;
-          return r;
-        })
-        .filter((r) => {
-          const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
-          return !inboundTags.some(isBalancerLoopbackTag);
-        }),
+      rules.map(toRuleRow).filter((r) => {
+        const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
+        return !inboundTags.some(isBalancerLoopbackTag);
+      }),
     [rules],
   );
 
@@ -348,6 +322,7 @@ export default function RoutingTab({
             ),
             children: (
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                <MasterRoutingNotice />
                 <Space wrap>
                   <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
                     {t('pages.xray.Routings')}

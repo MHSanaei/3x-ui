@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
 import { QueryClientProvider } from '@tanstack/react-query';
 
 import { ThemeProvider } from '@/hooks/useTheme';
+import { rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
 import OutboundFormModal from '@/pages/xray/outbounds/OutboundFormModal';
+import { HttpUtil, Msg } from '@/utils';
 import {
   renderWithProviders,
   fieldLabels,
@@ -12,10 +15,11 @@ import {
   makeTestQueryClient,
 } from './test-utils';
 
-function renderModal(outbound: Record<string, unknown> | null = null) {
+function renderModal(outbound: Record<string, unknown> | null = null, openvpnEnabled = false) {
   return renderWithProviders(
     <OutboundFormModal
       open
+      openvpnEnabled={openvpnEnabled}
       outbound={outbound}
       existingTags={[]}
       onClose={() => {}}
@@ -58,6 +62,389 @@ function toggleSwitch(label: string) {
 }
 
 describe('OutboundFormModal', () => {
+  it('leaves OpenVPN out of generic creation', () => {
+    renderModal(null, true);
+    const protocols = listSelectOptions('protocol');
+    expect(protocols).toContain('vless');
+    expect(protocols).not.toContain('openvpn');
+  }, 15_000);
+
+  it('imports OpenVPN files into the paste field and saves the exact profile', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        initialProtocol="openvpn"
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    const profile = await screen.findByLabelText('OpenVPN profile');
+    const lines = ['client', 'dev tun', ...Array<string>(126).fill('# Synthetic UTF-8 É')];
+    for (const directive of ['ca', 'cert', 'key', 'tls-auth']) {
+      lines.push(`<${directive}>`, 'synthetic placeholder', `</${directive}>`);
+    }
+    const original = lines.join('\r\n') + '\r\n';
+    const file = new File([original], 'example.ovpn', { type: 'text/plain' });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode(original).buffer,
+    });
+    fireEvent.click(screen.getByText('Import .ovpn file'));
+    const upload = document.querySelector('input[type="file"]');
+    expect(upload).toBeTruthy();
+    fireEvent.change(upload!, { target: { files: [file] } });
+    await act(async () => {});
+    expect((profile as HTMLTextAreaElement).value).toBe(original.replaceAll('\r\n', '\n'));
+    fireEvent.click(screen.getByText('Paste profile'));
+    expect((profile as HTMLTextAreaElement).value).toBe(original.replaceAll('\r\n', '\n'));
+    fireEvent.change(screen.getByLabelText('Tag'), {
+      target: { value: 'vpn' },
+    });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'fixture' } });
+    const password = screen.getByLabelText('Password');
+    expect(password.getAttribute('type')).toBe('password');
+    fireEvent.change(password, { target: { value: ' fixture-password ' } });
+    fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+      target: { value: 'node-az-41.protonvpn.net' },
+    });
+    toggleSwitch('Disabled');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: {
+        profile: original,
+        username: 'fixture',
+        password: ' fixture-password ',
+        disabled: true,
+        serverName: 'node-az-41.protonvpn.net',
+      },
+    });
+    expect(rawOutboundToFormValues(save.mock.calls[0][0]).settings).toEqual(
+      save.mock.calls[0][0].settings,
+    );
+  });
+
+  it.each([
+    { name: 'oversized raw name', input: ' ' + 'a'.repeat(255), valid: false },
+    {
+      name: 'padded valid name',
+      input: '  node-az-41.protonvpn.net  ',
+      valid: true,
+      expected: 'node-az-41.protonvpn.net',
+    },
+    { name: 'blank name', input: '   ', valid: true },
+  ])('handles $name consistently in Check profile and Save', async ({ input, valid, expected }) => {
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValue(
+        new Msg(true, '', { entries: [], inspected: true, validated: true, truncated: false }),
+      );
+    const save = vi.fn();
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={save}
+        />,
+      );
+      const profile = 'client\ndev tun\n';
+      fireEvent.change(await screen.findByLabelText('OpenVPN profile'), {
+        target: { value: profile },
+      });
+      fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'vpn' } });
+      fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+        target: { value: input },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Check profile' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      });
+      if (!valid) {
+        expect(post).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        return;
+      }
+      const settings = {
+        profile,
+        username: '',
+        password: '',
+        ...(expected && { serverName: expected }),
+      };
+      expect(post).toHaveBeenCalledWith(
+        '/panel/api/xray/openvpnPreflight',
+        settings,
+        expect.anything(),
+      );
+      expect(save).toHaveBeenCalledWith({
+        tag: 'vpn',
+        protocol: 'openvpn',
+        settings: { ...settings, disabled: false },
+      });
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it('aborts stale preflight requests and shows warnings alongside failures', async () => {
+    let resolveFirst!: (value: Msg) => void;
+    const result = new Msg(true, '', {
+      entries: [
+        { line: 2, directive: 'verb', code: 'ignored_directive', capability: 'ignored' },
+        { line: 3, code: 'unsupported_directive', capability: 'rejected' },
+      ],
+      inspected: true,
+      truncated: false,
+      validated: false,
+      terminal: { line: 5, directive: 'ca', code: 'invalid_material', capability: 'rejected' },
+    });
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(result);
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />,
+      );
+      const input = await screen.findByLabelText('OpenVPN profile');
+      const check = screen.getByRole('button', { name: 'Check profile' });
+      fireEvent.change(input, { target: { value: 'client\nverb 3\n' } });
+      fireEvent.click(check);
+      expect(post.mock.calls[0][2]?.signal?.aborted).toBe(false);
+      fireEvent.change(input, { target: { value: 'client\nverb 3\nunknown\n' } });
+      expect(post.mock.calls[0][2]?.signal?.aborted).toBe(true);
+      await act(async () => resolveFirst(result));
+      expect(screen.queryByText('Profile validation failed')).toBeNull();
+      fireEvent.click(check);
+      expect(await screen.findByText('Profile validation failed')).toBeTruthy();
+      expect(screen.getByText(/Ignored hint/)).toBeTruthy();
+      expect(screen.getByText('Line 2 · verb · ignored_directive')).toBeTruthy();
+      expect(screen.getByText(/invalid_material/)).toBeTruthy();
+      expect(post.mock.calls[1][1]).toMatchObject({ profile: 'client\nverb 3\nunknown\n' });
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it('directs users to the WireGuard outbound when profile check detects a WireGuard config', async () => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValueOnce(
+      new Msg(true, '', {
+        entries: [],
+        inspected: true,
+        truncated: false,
+        validated: false,
+        terminal: { line: 0, code: 'wireguard_profile_detected', capability: 'rejected' },
+      }),
+    );
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />,
+      );
+      const input = await screen.findByLabelText('OpenVPN profile');
+      fireEvent.change(input, { target: { value: '[Interface]\n[Peer]\n' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Check profile' }));
+      expect(await screen.findByText(/Use the WireGuard outbound protocol/)).toBeTruthy();
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  it('opens a legacy profileMode OpenVPN outbound and saves without profileMode', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'legacy-vpn',
+          protocol: 'openvpn',
+          settings: {
+            profile: 'client\ndev tun\n',
+            username: 'u',
+            password: 'p',
+            profileMode: 'expressvpn-manual',
+          },
+        }}
+      />,
+    );
+    await screen.findByLabelText('OpenVPN profile');
+    expect(screen.queryByLabelText('Profile compatibility')).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'legacy-vpn',
+      protocol: 'openvpn',
+      settings: {
+        profile: 'client\ndev tun\n',
+        username: 'u',
+        password: 'p',
+        disabled: false,
+      },
+    });
+  });
+
+  it('keeps OpenVPN credentials on edit and supports explicitly clearing them', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'vpn',
+          protocol: 'openvpn',
+          settings: {
+            profile: 'client\ndev tun\nauth-user-pass\n',
+            username: 'fixture',
+            password: 'private',
+          },
+        }}
+      />,
+    );
+    const password = await screen.findByLabelText('Password');
+    expect(password.getAttribute('type')).toBe('password');
+    expect((password as HTMLInputElement).value).toBe('private');
+    const visibilityToggle = password
+      .closest('.ant-input-affix-wrapper')
+      ?.querySelector('[aria-label="eye-invisible"]');
+    expect(visibilityToggle).toBeTruthy();
+    fireEvent.click(visibilityToggle!);
+    expect(password.getAttribute('type')).toBe('text');
+    fireEvent.change(password, { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('OpenVPN profile'), {
+      target: { value: 'client\ndev tun\n' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: false },
+    });
+  });
+
+  it('hides OpenVPN in create mode when disabled but still allows editing an existing profile', async () => {
+    const save = vi.fn();
+    const { unmount } = renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled={false}
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    const select = document.getElementById('protocol');
+    expect(select).toBeTruthy();
+    fireEvent.mouseDown(select!.closest('.ant-select-selector') ?? select!);
+    expect(screen.queryByTitle('openvpn')).toBeNull();
+    unmount();
+
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled={false}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'vpn',
+          protocol: 'OpenVPN',
+          settings: {
+            profile: 'client\ndev tun\n',
+            username: '',
+            password: '',
+            disabled: false,
+          },
+        }}
+      />,
+    );
+    await screen.findByLabelText('OpenVPN profile');
+    toggleSwitch('Disabled');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: true },
+    });
+  });
+
+  it('shows sanitized line/category JSON validation feedback without leaking secrets', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'JSON' }));
+    const content = await screen.findByRole('textbox', { name: 'JSON editor' });
+    const view = EditorView.findFromDOM(content);
+    if (!view) throw new Error('CodeMirror editor not mounted');
+    const secret = 'SUPER_SECRET_OVPN_PASS_42';
+    const malformed = `{\n  "tag": "vpn",\n  "protocol": "openvpn",\n  "settings": {\n    "password": ${secret}\n  }\n}`;
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: malformed } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+    expect(save).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.body.textContent ?? '').toContain('JSON:'));
+    const messageText = document.querySelector('.ant-message')?.textContent ?? '';
+    expect(messageText).toContain('JSON:');
+    expect(messageText).not.toContain(secret);
+    expect(messageText).not.toContain('SUPER_SECRET');
+  });
+
   it('renders add mode without crashing', () => {
     renderModal(null);
     expect(document.querySelector('.ant-modal')).toBeTruthy();
@@ -1001,5 +1388,232 @@ describe('OutboundFormModal finalmask variables', () => {
     );
 
     expect(finalmask.udp).toEqual([{ type: 'noise', settings: { reset: '60-120', noise: [] } }]);
+  });
+});
+
+describe('OutboundFormModal JSON tab tag handling', () => {
+  const WIREGUARD_WITHOUT_TAG = {
+    protocol: 'wireguard',
+    settings: {
+      secretKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      address: ['10.2.0.2/32'],
+      peers: [
+        {
+          publicKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+          allowedIPs: ['0.0.0.0/0'],
+          endpoint: '1.2.3.4:51820',
+        },
+      ],
+    },
+  };
+
+  async function flushMicrotasks() {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+
+  function openModal(
+    outbound: Record<string, unknown> | null = null,
+    onConfirm = vi.fn(),
+    extraProps: { openvpnEnabled?: boolean } = {},
+  ) {
+    const utils = renderWithProviders(
+      <OutboundFormModal
+        open
+        outbound={outbound}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={onConfirm}
+        {...extraProps}
+      />,
+    );
+    return { ...utils, onConfirm };
+  }
+
+  function clickTab(name: string) {
+    fireEvent.click(screen.getByRole('tab', { name }));
+  }
+
+  function getJsonEditorView(): EditorView {
+    const root = document.querySelector<HTMLElement>('.cm-editor');
+    if (!root) throw new Error('CodeMirror editor not mounted');
+    const view = EditorView.findFromDOM(root);
+    if (!view) throw new Error('CodeMirror view missing');
+    return view;
+  }
+
+  async function replaceJsonEditor(nextText: string) {
+    const view = getJsonEditorView();
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: nextText } });
+    });
+    await flushMicrotasks();
+  }
+
+  async function clickSubmit() {
+    const ok = document.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement;
+    await act(async () => {
+      fireEvent.click(ok);
+    });
+    await flushMicrotasks();
+  }
+
+  it('includes an empty "tag" key first when opening the JSON tab in add mode', async () => {
+    openModal();
+    clickTab('JSON');
+    await flushMicrotasks();
+
+    const raw = getJsonEditorView().state.doc.toString();
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    expect(parsed.tag).toBe('');
+    expect(Object.keys(parsed)[0]).toBe('tag');
+  });
+
+  it('preserves a Basic-tab tag when pasting JSON without a "tag" key', async () => {
+    const { onConfirm } = openModal();
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify(WIREGUARD_WITHOUT_TAG, null, 2));
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'proton-jp',
+      ...WIREGUARD_WITHOUT_TAG,
+    });
+  });
+
+  it('preserves the Basics tag when switching back from JSON with an omitted "tag" key', async () => {
+    openModal();
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify(WIREGUARD_WITHOUT_TAG, null, 2));
+
+    clickTab('Basics');
+    await flushMicrotasks();
+
+    expect(screen.getByRole('tab', { name: 'Basics' }).getAttribute('aria-selected')).toBe('true');
+    expect((screen.getByLabelText('Tag') as HTMLInputElement).value).toBe('proton-jp');
+    expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('1.2.3.4:51820');
+  });
+
+  it('preserves the existing tag in edit mode when pasting JSON without a "tag" key', async () => {
+    const { onConfirm } = openModal({ tag: 'existing-wg', protocol: 'freedom', settings: {} });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify(WIREGUARD_WITHOUT_TAG, null, 2));
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'existing-wg',
+      ...WIREGUARD_WITHOUT_TAG,
+    });
+  });
+
+  it('switches back to Basics and marks Tag required when submitting empty tag from JSON tab', async () => {
+    const { onConfirm } = openModal();
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify({ tag: '', ...WIREGUARD_WITHOUT_TAG }, null, 2));
+
+    await clickSubmit();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByRole('tab', { name: 'Basics' }).getAttribute('aria-selected')).toBe('true');
+    const tagItem = formItemByLabel('Tag');
+    expect(tagItem?.className).toContain('ant-form-item-has-error');
+    expect(tagItem?.textContent).toContain('Tag is required');
+
+    // Settings pasted in JSON remain intact so entering Tag in Basics completes creation.
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'proton-jp',
+      ...WIREGUARD_WITHOUT_TAG,
+    });
+  });
+
+  it('respects an explicit empty "tag": "" in JSON instead of keeping an earlier Basic-tab tag', async () => {
+    const { onConfirm } = openModal();
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'old-tag' } });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(
+      JSON.stringify({ tag: '', protocol: 'freedom', settings: {} }, null, 2),
+    );
+    await clickSubmit();
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByRole('tab', { name: 'Basics' }).getAttribute('aria-selected')).toBe('true');
+    expect(formItemByLabel('Tag')?.className).toContain('ant-form-item-has-error');
+  });
+
+  it('does not overwrite an existing Basics tag when a JSON submit fails reserved-tag validation', async () => {
+    const { onConfirm } = openModal();
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(JSON.stringify({ tag: '_bl_bad', ...WIREGUARD_WITHOUT_TAG }, null, 2));
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    await replaceJsonEditor(JSON.stringify(WIREGUARD_WITHOUT_TAG, null, 2));
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'proton-jp',
+      ...WIREGUARD_WITHOUT_TAG,
+    });
+  });
+
+  it('preserves existing OpenVPN form state when cancelling protocol replacement from JSON', async () => {
+    const openvpnOutbound = {
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: 'u', password: 'p' },
+    };
+    const { onConfirm } = openModal(openvpnOutbound, vi.fn(), { openvpnEnabled: true });
+
+    clickTab('JSON');
+    await flushMicrotasks();
+    await replaceJsonEditor(
+      JSON.stringify({ tag: 'temp-tag', protocol: 'freedom', settings: {} }, null, 2),
+    );
+    await clickSubmit();
+
+    const titles = await screen.findAllByText('Replace this OpenVPN profile and its credentials?');
+    expect(titles.length).toBeGreaterThan(0);
+    const cancelBtn = document.querySelector('.ant-modal-confirm-btns .ant-btn-default');
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(cancelBtn!);
+    });
+    await flushMicrotasks();
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Reparsing an omitted-"tag" OpenVPN JSON proves the earlier tag ('vpn') was never overwritten.
+    await replaceJsonEditor(
+      JSON.stringify({ protocol: 'openvpn', settings: openvpnOutbound.settings }, null, 2),
+    );
+    await clickSubmit();
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: expect.objectContaining(openvpnOutbound.settings),
+    });
   });
 });

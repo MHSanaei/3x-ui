@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "هیچ سرور Fake DNS اضافه نشده است.",
   "emptyBalancersDesc": "هیچ بالانسر اضافه نشده است.",
   "somethingWentWrong": "مشکلی پیش آمد",
+  "panelNoResponse": "پنل پاسخ نداد. اتصال را بررسی و دوباره تلاش کنید.",
   "subscription": {
     "title": "اطلاعات سابسکریپشن",
     "status": "وضعیت",
@@ -137,7 +138,6 @@
   },
   "pages": {
     "login": {
-      "hello": "سلام",
       "title": "خوش‌آمدید",
       "loginAgain": "مدت زمان استفاده به‌اتمام‌رسیده، لطفا دوباره وارد شوید",
       "toasts": {
@@ -376,7 +376,7 @@
       "bulkDeleteConfirmTitle": "حذف {count} اینباند؟",
       "bulkDeleteConfirmContent": "اینباندهای انتخاب‌شده و تمام کلاینت‌های آن‌ها حذف می‌شوند. این عمل غیرقابل بازگشت است.",
       "cloneConfirmTitle": "اینباند «{remark}» کپی شود؟",
-      "cloneConfirmContent": "یک نسخه با پورت جدید و لیست کلاینت خالی ساخته می‌شود.",
+      "cloneConfirmContent": "یک نسخه غیرفعال با پورت جدید و لیست کلاینت خالی ساخته می‌شود. اعتبارنامه‌های مربوط به پروتکل و Short IDهای Reality دوباره ساخته می‌شوند؛ تنظیمات مشترک انتقال ممکن است بدون تغییر بمانند.",
       "delAllClients": "حذف همه کلاینت‌ها",
       "delAllClientsConfirmTitle": "حذف هر {count} کلاینت اینباند «{remark}»؟",
       "delAllClientsConfirmContent": "تمام کلاینت‌های این اینباند به همراه رکوردهای ترافیک‌شان حذف می‌شوند. خود اینباند باقی می‌ماند. این عمل غیرقابل بازگشت است.",
@@ -436,6 +436,7 @@
       "export": "استخراج لینک‌ها",
       "clone": "شبیه‌سازی",
       "resetAllTraffic": "ریست ترافیک کل ورودی‌ها",
+      "resetSortOrder": "بازنشانی ترتیب به پیش‌فرض پنل",
       "resetAllTrafficTitle": "ریست ترافیک کل ورودی‌ها",
       "resetAllTrafficContent": "آیا مطمئن به ریست ترافیک تمام ورودی‌ها هستید؟",
       "email": "ایمیل",
@@ -753,6 +754,8 @@
         "scanRescan": "اسکن مجدد",
         "spiderX": "SpiderX",
         "spiderXHint": "دانه‌ی هر کاربر — پنل از روی آن مسیر spx یکتا برای هر کاربر می‌سازد؛ برای چرخش مسیر همه، دوباره تولید کنید",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY نیازمند شبکه Shadowsocks فقط TCP است. UDP بومی توسط REALITY محافظت نمی‌شود.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY فقط از طریق اشتراک JSON ‏Xray توزیع می‌شود. خروجی‌های ss://، QR، Clash/Mihomo و سایر URIها این inbound را حذف می‌کنند و آن را به حالت کم‌امن‌تر تبدیل نمی‌کنند.",
         "getNewCert": "دریافت گواهی جدید",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -847,9 +850,25 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "خروجی همهٔ همتاها",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "آدرس و پورت پراکسی",
+        "showCredentials": "نمایش اطلاعات ورود",
+        "hideCredentials": "پنهان کردن اطلاعات ورود",
+        "remoteDnsHint": "در برنامه‌های سازگار از socks5h:// استفاده کنید تا پراکسی نام دامنه‌ها را به IP تبدیل کند و قوانین مسیریابی بر اساس دامنه اعمال شوند.",
         "peerNumberConfig": "پیکربندی Peer {n}"
       },
       "sniffingDestOverride": "بازنویسی مقصد",
+      "changeIdLabel": "شناسه ورودی (tag)",
+      "changeIdDesc": "فقط اطلاع‌رسانی: تنها ارجاعات قالب محلی پنل برای شناسه فعلی بررسی می‌شود (تگ نودهای ریموت بررسی نمی‌شود). ذخیره از مسیر عادی ویرایشگر انجام می‌شود و به این پیش‌نمایش وابسته نیست.",
+      "changeIdRenameWarning": "تغییر شناسه ورودی اتمیک نیست: ممکن است ترافیک فعال قطع شود، محاسبه ترافیک ورودی تحت تأثیر قرار گیرد، شناسه تکراری هنگام ذخیره با شناسه خودکار جایگزین شود و بازنویسی ارجاعات مسیریابی/لوپ‌بک ناموفق بماند. تگ نودهای ریموت بررسی نمی‌شود؛ از تغییر نام هنگام ترافیک فعال خودداری کنید.",
+      "changeIdValid": "شناسه جدید روی این پنل در دسترس به نظر می‌رسد.",
+      "changeIdUnchanged": "شناسه تغییری نکرده است.",
+      "changeIdAuto": "برای تولید خودکار شناسه هنگام ذخیره، خالی بگذارید.",
+      "changeIdInvalid": "شناسه جدید ممکن است قابل استفاده نباشد: {reason}.",
+      "changeIdRoutingRefs": "{count} قانون مسیریابی محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdLoopbackRefs": "{count} خروجی لوپ‌بک محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdReasonTooLong": "بیش از {max} بایت UTF-8 است",
+      "changeIdReasonInUse": "قبلاً توسط ورودی دیگری یا قالب Xray استفاده شده است",
+      "changeIdCheckFailed": "بررسی شناسه جدید ممکن نشد: {reason}",
       "advancedTitle": "تنظیمات پیشرفته",
       "realityWatch": {
         "title": "زنده نگه داشتن REALITY",
@@ -1248,6 +1267,20 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "همگام‌سازی پیکربندی در انتظار",
+      "configSyncPaused": "همگام‌سازی پیکربندی موقتاً متوقف است",
+      "configState": {
+        "title": "پیکربندی",
+        "masterSyncClear": "صف همگام‌سازی پنل اصلی خالی است",
+        "xrayReport": "گزارش Xray",
+        "masterSyncClearTip": "هیچ پیکربندی در انتظار همگام‌سازی از پنل اصلی نیست.",
+        "pendingTip": "پیکربندی در انتظار همگام‌سازی است.",
+        "disabledTip": "گره غیرفعال است.",
+        "offlineTip": "گره آفلاین است.",
+        "subNodeTip": "گره فرعی فقط‌خواندنی.",
+        "noStateTip": "وضعیت Xray گزارش نشده است.",
+        "noSyncStateTip": "وضعیت همگام‌سازی گزارش نشده است."
+      },
       "restartXray": "راه‌اندازی مجدد Xray",
       "restartPanel": "راه‌اندازی مجدد پنل",
       "restartConfirmTitle": "راه‌اندازی مجدد {name}؟",
@@ -1373,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "ذخیره CA مورد اعتماد",
         "saved": "CA مورد اعتماد ذخیره شد — برای اعمال، پنل را راه‌اندازی مجدد کنید"
+      },
+      "routing": {
+        "title": "مسیریابی مشترک",
+        "intro": "این قوانین روی هر نود انتخاب‌شده اجرا می‌شوند، درست بعد از قانون آمار و قبل از قوانین خود نود. قانون نمی‌تواند تگ ورودی داشته باشد و خروجی آن باید روی هر نود وجود داشته باشد.",
+        "nodes": "نودهایی که این قوانین را اجرا می‌کنند",
+        "noRules": "قانونی وجود ندارد. نودهای انتخاب‌شده فقط قوانین خودشان را اجرا می‌کنند.",
+        "tooMany": "حداکثر ۲۰۰ قانون.",
+        "saved": "مسیریابی مشترک ذخیره شد",
+        "unsupported": "پنل این نود قدیمی است. آن را به‌روزرسانی کنید.",
+        "forbidden": "توکن این نود اجازهٔ مدیریت مسیریابی را ندارد. از توکن مدیر یا مدیر گره استفاده کنید.",
+        "refused": "مسیریابی رد شد",
+        "state": {
+          "synced": "هم‌گام",
+          "pending": "در انتظار",
+          "removing": "در حال حذف",
+          "failed": "رد شد"
+        }
       },
       "tlsSkipWarning": "رد کردن اعتبارسنجی محافظت در برابر حملهٔ مرد میانی را از بین می‌برد و توکن API ممکن است شنود شود. ترجیحاً به‌جای آن گواهی را Pin کنید.",
       "pinnedCert": "SHA-256 گواهیِ Pin‌شده",
@@ -1690,7 +1740,7 @@
         "apiTokenScopeNodeSync": "همگام‌سازی گره",
         "apiTokenScopeNodeSyncDesc": "پیکربندی گره، ورودی‌ها، کاربران، ترافیک و وضعیت Xray را همگام می‌کند. نمی‌تواند نرم‌افزار پنل را به‌روز کند.",
         "apiTokenScopeNodeAdmin": "مدیر گره",
-        "apiTokenScopeNodeAdminDesc": "شامل مجوزهای همگام‌سازی گره است و می‌تواند به‌روزرسانی نرم‌افزار پنل را نیز آغاز کند.",
+        "apiTokenScopeNodeAdminDesc": "شامل مجوزهای همگام‌سازی گره است و می‌تواند به‌روزرسانی نرم‌افزار پنل را نیز آغاز کند. پنل اصلی با آن می‌تواند قوانین مسیریابی هم به این پنل بفرستد.",
         "apiTokenEmpty": "هنوز توکنی وجود ندارد — برای احراز هویت ربات‌ها یا پنل‌های راه دور یکی بسازید.",
         "apiTokenDeleteWarning": "هر کلاینتی که از این توکن استفاده می‌کند بلافاصله احراز هویتش قطع می‌شود.",
         "apiTokenCreatedTitle": "توکن ساخته شد",
@@ -1698,6 +1748,7 @@
       },
       "toasts": {
         "modifySettings": "پارامترها تغییر کرده‌اند.",
+        "geofileDownloading": "پارامترها تغییر کرده‌اند. پس از دانلود پایگاه دادهٔ جغرافیایی مورد نیاز اعمال می‌شوند.",
         "getSettings": "خطا در دریافت پارامترها",
         "modifyUserError": "خطا در تغییر اعتبارنامه‌های مدیر سیستم.",
         "modifyUser": "شما با موفقیت اعتبارنامه‌های مدیر سیستم را تغییر دادید.",
@@ -1775,6 +1826,9 @@
       "smtpErrorEof": "اتصال توسط سرور بسته شد",
       "smtpErrorUnknown": "خطای SMTP — جزئیات در لاگ پنل",
       "eventMemoryHigh": "مصرف حافظه بالا (%)",
+      "eventGroupClient": "کاربران",
+      "eventClientTrafficHigh": "مصرف بالا",
+      "eventClientTrafficRule": "بیش از <mb/> مگابایت در <minutes/> دقیقه",
       "validation": {
         "pathLeadingSlash": "مسیر باید با / شروع شود"
       },
@@ -1850,6 +1904,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "جایگزینی پیکربندی هنگام رد شدن HWID",
       "subHwidRejectWithConfigDesc": "اگر HWID موجود نباشد یا ظرفیت دستگاه‌ها پر شده باشد، به‌جای 404 پاسخ HTTP 200 با یک گره غیرفعال ارسال شود. برنامه‌های سازگار می‌توانند هنگام به‌روزرسانی گره‌های ذخیره‌شده را جایگزین کنند؛ پیکربندی‌های کپی‌شده معتبر می‌مانند. حذف دستگاه یک جایگاه آزاد می‌کند، اما آن را برای همیشه مسدود نمی‌کند.",
+      "subHwidManualImportOnPage": "نمایش کانفیگ‌های ورود دستی با محدودیت HWID",
+      "subHwidManualImportOnPageDesc": "برای اشتراکی با محدودیت HWID، صفحه‌ی اشتراک همچنان کانفیگ‌های MTProto، WireGuard و AmneziaWG را نشان می‌دهد که Telegram، AmneziaVPN و روترها به‌صورت دستی وارد می‌کنند. هر کسی که لینک اشتراک را باز کند می‌تواند آن‌ها را کپی کند: این کانفیگ‌ها به دستگاه وابسته نیستند. ربات تلگرام هم همین کانفیگ‌ها را برای کلاینت می‌فرستد.",
       "subInfoNodeEnable": "کانفیگ جداگانه اطلاعات / نود نمایشی",
       "subInfoNodeEnableDesc": "در صورت فعال بودن، مشخصات و حجم/روزهای باقیمانده به عنوان یک کانفیگ مجزای ساکس در بالای لیست نمایش داده می‌شود و در صورت انقضا یا اتمام حجم فقط پیام وضعیت ارسال می‌شود.",
       "subExpiredTemplate": "قالب پیام انقضا",
@@ -1909,6 +1965,7 @@
       "subHappPerAppListDesc": "نام بسته برنامه‌های اندروید برای شامل یا مستثنی کردن، جدا شده با کاما (مانند org.telegram.messenger).",
       "subHappPresetIran": "دور زدن سایت‌های ایران (Iran Bypass)",
       "subHappPresetChina": "اتصال مستقیم چین (Bypass-CN)",
+      "subHappPresetRussia": "دور زدن سایت‌های روسیه (Russia Bypass)",
       "subHappIncludeAdblock": "افزودن AdBlock",
       "subHappApplyPreset": "اعمال الگو",
       "subHappPresetGlobal": "پراکسی کل ترافیک (Global)",
@@ -2098,6 +2155,41 @@
       "wechatEventsDesc": "رویدادهای ارسال اعلان و آستانه هشدار را انتخاب کنید."
     },
     "xray": {
+      "openvpnImport": {
+        "wireguardProfileDetected": "به نظر می‌رسد این پیکربندی برای WireGuard است. پروتکل خروجی را روی WireGuard بگذارید.",
+        "menu": "OpenVPN",
+        "check": "بررسی پروفایل",
+        "valid": "پروفایل تأیید شد",
+        "invalid": "اعتبارسنجی پروفایل ناموفق بود",
+        "inspected": "دستورهای خواندنی بررسی شدند.",
+        "incomplete": "بررسی دستورها کامل نشد.",
+        "truncated": "گزارش حداکثر ۲۵۶ دستور را نشان می‌دهد.",
+        "requestFailed": "بررسی پروفایل انجام نشد.",
+        "line": "خط {count}",
+        "review": "این دستور یا داده‌های درون‌خطی لازم را در خروجی ارائه‌دهنده بررسی کنید.",
+        "ignored": "گزینهٔ راهنما نادیده گرفته شد. تونل آن را اعمال نمی‌کند.",
+        "credentials": "نام کاربری و گذرواژهٔ جداگانهٔ OpenVPN را وارد کنید.",
+        "replace": "پروفایل OpenVPN و اطلاعات ورود آن جایگزین شوند؟",
+        "rejected": "رد شد",
+        "policyDisabled": "مسدود به‌دلیل سیاست",
+        "serverName": "نام گواهی سرور (اختیاری)",
+        "serverNameHint": "فقط زمانی لازم است که پروفایل از IP خام بدون verify-x509-name یا IP SAN استفاده کند.",
+        "invalidServerName": "یک نام گواهی سرور معتبر بدون فاصله یا کاراکترهای کنترلی وارد کنید."
+      },
+      "openvpnInput": "ورودی پروفایل",
+      "openvpnPaste": "چسباندن پروفایل",
+      "openvpnUpload": "وارد کردن فایل .ovpn",
+      "openvpnChooseFile": "فایل .ovpn را انتخاب کنید یا اینجا بکشید",
+      "openvpnProfile": "پروفایل OpenVPN",
+      "openvpnInvalidProfile": "پروفایل نامعتبر است. فایل غیرخالی .ovpn با کدگذاری UTF-8 و حداکثر ۱۲۸ کیبی‌بایت وارد کنید.",
+      "openvpnInvalidCredentials": "هر دو فیلد معتبر را وارد کنید یا هر دو را پاک کنید.",
+      "openvpnDisabled": "غیرفعال",
+      "openvpnNotApplied": "اعمال نشده",
+      "openvpnConnecting": "در حال اتصال",
+      "openvpnConnected": "متصل",
+      "openvpnReconnecting": "در حال اتصال مجدد",
+      "openvpnError": "خطای تونل",
+      "openvpnReconnect": "اتصال مجدد OpenVPN",
       "save": "ذخیره",
       "restartSuccess": "Xray با موفقیت راه‌اندازی مجدد شد",
       "stopSuccess": "Xray با موفقیت متوقف شد",
@@ -2193,6 +2285,12 @@
       "routing": {
         "dragToReorder": "برای تغییر ترتیب بکشید"
       },
+      "masterRouting": {
+        "title": "قوانین پنل اصلی",
+        "desc": "یک پنل اصلی این قوانین را فرستاده است. آن‌ها بعد از قانون آمار و قبل از بقیهٔ قوانین زیر اجرا می‌شوند.",
+        "removeConfirm": "این قوانین حذف شوند؟ اگر پنل اصلی هنوز این پنل را انتخاب کرده باشد، ظرف چند دقیقه دوباره آن‌ها را می‌فرستد.",
+        "removed": "قوانین پنل اصلی حذف شد"
+      },
       "geoBrowser": {
         "title": "دسته‌های پایگاه geo",
         "openTooltip": "مرور دسته‌های geo",
@@ -2242,6 +2340,8 @@
         "tagRequired": "تگ الزامی است",
         "tagPlaceholder": "تگ-منحصربه‌فرد",
         "localIpPlaceholder": "IP محلی",
+        "linkImported": "لینک با موفقیت وارد شد",
+        "linkInvalid": "لینک نامعتبر است",
         "dialerProxyPlaceholder": "یک خروجی برای زنجیره کردن انتخاب کنید",
         "dialerProxyHint": "این خروجی را از طریق خروجی دیگری (با تگ) برقرار کن تا یک زنجیره پروکسی ساخته شود. برای اتصال مستقیم خالی بگذار.",
         "dialerProxyMissing": "هیچ خروجی با این تگ برای زنجیره‌سازی وجود ندارد.",
@@ -2283,6 +2383,7 @@
         "serverNamePlaceholder": "نام سرور",
         "verifyPeerName": "تایید نام Peer",
         "pinnedSha256": "SHA256 پین‌شده",
+        "pinnedSha256Invalid": "هر پین باید یک SHA-256 هگز ۶۴ کاراکتری باشد (دونقطه مجاز است) و با کاما جدا شود.",
         "useSystemCA": "استفاده از CA سیستم",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2305,6 +2406,9 @@
         "targetStrategy": "استراتژی مقصد",
         "modeRealDelay": "تأخیر واقعی",
         "testModeTooltip": "TCP: فقط dial سریع. HTTP: درخواست کامل از طریق xray. تأخیر واقعی: کل زمان همراه با برقراری اتصال.",
+        "bulkDelete": "حذف انتخاب‌شده‌ها",
+        "bulkDeleteTitle": "{count} خروجی حذف شود؟",
+        "bulkDeleteStale": "فهرست خروجی‌ها تغییر کرد. انتخاب را بررسی و دوباره تأیید کنید.",
         "testAll": "تست همه",
         "httpStatus": "وضعیت HTTP",
         "breakdownConnect": "اتصال پروکسی",
@@ -2374,7 +2478,15 @@
         "outboundUpdated": "خروجی PIA به‌روز شد",
         "addedServers": "سرورهای افزوده‌شده",
         "alreadyAdded": "این سرور از قبل در فهرست خروجی است. برای تمدید کلید {reset} را بزنید.",
-        "provisionFailed": "ساخت خروجی PIA ممکن نشد. دوباره تلاش کنید."
+        "provisionFailed": "ساخت خروجی PIA ممکن نشد. دوباره تلاش کنید.",
+        "renewalNotice": "توکن‌های مدیریتی PIA پس از ۲۴ ساعت منقضی می‌شوند. ورود به‌صورت پیش‌فرض فقط توکن را ذخیره می‌کند؛ برای ذخیره رمزگذاری‌شده گذرواژه (نیازمند NODE_TOKEN_ENCRYPTION) گزینه زیر را فعال کنید و هر زمان خواستید بدون خروج آن را پاک کنید.",
+        "enableAutoRenew": "ذخیره گذرواژه (رمزگذاری‌شده) برای تمدید خودکار توکن",
+        "automaticRenewal": "تمدید خودکار",
+        "renewalEnabled": "فعال (اطلاعات ورود رمزگذاری‌شده)",
+        "renewalDisabled": "غیرفعال (برای فعال‌سازی با تیک تمدید خودکار دوباره وارد شوید)",
+        "renewalUnavailable": "در دسترس نیست (NODE_TOKEN_ENCRYPTION را روی سرور فعال کنید)",
+        "disableRenewal": "غیرفعال کردن تمدید خودکار",
+        "clearSavedCredentials": "پاک کردن اطلاعات ورود ذخیره‌شده PIA"
       },
       "tabBalancerSettings": "تنظیمات بالانسر",
       "tabObservatory": "رصدخانه",
@@ -2460,6 +2572,10 @@
         "ipv6ExternalInterfaceHint": "رابط شبکه میزبان برای ورودی‌های پراکسی NDP. برای استفاده از رابط خارجی خالی بگذارید.",
         "obfuscation": "پارامترهای مبهم‌سازی",
         "regenerateObfuscation": "بازتولید",
+        "clientVersion": "نسخهٔ AmneziaWG کلاینت‌ها",
+        "clientVersionHint": "جدیدترین نسخه‌ای را که همهٔ کلاینت‌ها پشتیبانی می‌کنند انتخاب کنید. با انتخاب نسخه، پارامترهای تازه ساخته می‌شوند.",
+        "regenerateConfirmTitle": "پارامترهای مبهم‌سازی تازه ساخته شوند؟",
+        "regenerateConfirmContent": "پس از ذخیره، هر کلاینت موجود باید پیکربندی خود را دوباره وارد کند تا وصل شود.",
         "jc": "Jc (تعداد بسته‌های زباله)",
         "jmin": "Jmin (حداقل اندازه بسته زباله)",
         "jmax": "Jmax (حداکثر اندازه بسته زباله)",
@@ -2703,7 +2819,8 @@
         "allowInsecure": "رد کردن بررسی گواهی TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "یک مقدار مسیر VLESS (0 تا 65535) که در UUID جاسازی می‌شود، مثلاً 443. برای هیچ‌کدام خالی بگذارید.",
         "mihomoX25519": "فقط Mihomo: دست‌دهی REALITY با X25519 ساده و بدون ML-KEM (support-x25519mlkem768: false). برای سرورهایی با Xray-core قدیمی‌تر از 26.9.8 که به ML-KEM نیاز ندارند.",
-        "remark": "یک برچسب ساده برای این میزبان. برای درج آن در نام کانفیگ‌ها از {{HOST}} در قالب نام (Remark Template) استفاده کنید."
+        "remark": "یک برچسب ساده برای این میزبان. برای درج آن در نام کانفیگ‌ها از {{HOST}} در قالب نام (Remark Template) استفاده کنید.",
+        "pinFetchUnavailable": "دریافت خودکار نیازمند یک مقصد واحد و بدون ابهام TCP/TLS است و تنها گواهی leaf ارائه‌شده را بدون تأیید هویت در تمام مسیرهای کلاینت/CDN مشاهده می‌کند. ورود دستی همچنان فعال است."
       },
       "remarkVars": {
         "title": "متغیرهای قالب",
@@ -2755,7 +2872,9 @@
         "badTag": "برچسب نامعتبر",
         "badVlessRoute": "یک عدد بین 0 تا 65535 وارد کنید"
       },
-      "dragToReorder": "برای تغییر ترتیب {name} بکشید"
+      "dragToReorder": "برای تغییر ترتیب {name} بکشید",
+      "dialerProxyPlaceholder": "تگ Outbound سمت کلاینت را وارد کنید",
+      "dialerProxyHint": "تگ دقیق Outbound را همان‌طور که در پیکربندی نهایی کلاینت آمده وارد کنید. پنل این Outbound را ایجاد یا اعتبارسنجی نمی‌کند. برای حذف مقدار، فیلد را خالی بگذارید. برخی قالب‌های اشتراک یا پروتکل‌ها ممکن است این گزینه را منتقل نکنند."
     },
     "sponsors": {
       "title": "اسپانسرها",
@@ -2878,6 +2997,8 @@
       "eventNodeUp": "نود {{ .Name }} وصل است",
       "eventLoginFallback": "ورود ناموفق از {{ .Source }}",
       "memoryThreshold": "مصرف حافظه {{ .Percent }}% از حد آستانه {{ .Threshold }}% فراتر رفته است",
+      "clientTrafficHigh": "مصرف کاربر بیش از {{ .Limit }} مگابایت در {{ .Minutes }} دقیقه",
+      "clientTrafficMore": "…و {{ .Count }} کاربر دیگر",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 سرور",
@@ -3146,5 +3267,10 @@
       "trafficRemaining": "ترافیک باقی‌مانده 3x-ui",
       "trafficQuotaUnset": "سهمیه تنظیم نشده است"
     }
+  },
+  "unsavedChanges": {
+    "title": "تغییرات ذخیره‌نشده",
+    "discardMessage": "تغییرات ذخیره‌نشده دارید. آیا از این صفحه خارج می‌شوید و آن‌ها را نادیده می‌گیرید؟",
+    "leave": "خروج"
   }
 }

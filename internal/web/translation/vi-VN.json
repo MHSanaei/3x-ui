@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Không có máy chủ Fake DNS nào được thêm.",
   "emptyBalancersDesc": "Không có bộ cân bằng tải nào được thêm.",
   "somethingWentWrong": "Đã xảy ra lỗi",
+  "panelNoResponse": "Bảng điều khiển không phản hồi. Hãy kiểm tra kết nối và thử lại.",
   "subscription": {
     "title": "Thông tin đăng ký",
     "status": "Trạng thái",
@@ -137,7 +138,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Xin chào",
       "title": "Chào mừng",
       "loginAgain": "Thời hạn đăng nhập đã hết. Vui lòng đăng nhập lại.",
       "toasts": {
@@ -376,7 +376,7 @@
       "bulkDeleteConfirmTitle": "Xóa {count} inbound?",
       "bulkDeleteConfirmContent": "Hành động này xóa các inbound đã chọn và toàn bộ khách hàng của chúng. Không thể hoàn tác.",
       "cloneConfirmTitle": "Sao chép inbound \"{remark}\"?",
-      "cloneConfirmContent": "Tạo bản sao với cổng mới và danh sách khách hàng trống.",
+      "cloneConfirmContent": "Tạo bản sao đã tắt với cổng mới và danh sách khách hàng trống. Thông tin xác thực giao thức phù hợp và Short IDs của Reality được tạo lại; cài đặt truyền tải dùng chung có thể được giữ nguyên.",
       "delAllClients": "Xóa tất cả khách hàng",
       "delAllClientsConfirmTitle": "Xóa toàn bộ {count} khách hàng khỏi \"{remark}\"?",
       "delAllClientsConfirmContent": "Xóa mọi khách hàng khỏi inbound này và hủy bản ghi lưu lượng của họ. Bản thân inbound vẫn được giữ lại. Hành động này không thể hoàn tác.",
@@ -436,6 +436,7 @@
       "export": "Xuất liên kết",
       "clone": "Sao chép",
       "resetAllTraffic": "Đặt lại lưu lượng cho tất cả điểm vào",
+      "resetSortOrder": "Đặt lại thứ tự về mặc định của bảng",
       "resetAllTrafficTitle": "Đặt lại lưu lượng cho tất cả điểm vào",
       "resetAllTrafficContent": "Bạn có chắc chắn muốn đặt lại lưu lượng cho tất cả điểm vào không?",
       "email": "Email",
@@ -762,6 +763,8 @@
         "scanRescan": "Quét lại",
         "spiderX": "SpiderX",
         "spiderXHint": "Hạt giống theo từng client — bảng điều khiển suy ra đường dẫn spx riêng cho mỗi client từ đó; tạo lại để xoay đường dẫn của tất cả",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY yêu cầu mạng Shadowsocks chỉ dùng TCP. UDP gốc không được REALITY bảo vệ.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY chỉ được phân phối qua đăng ký JSON của Xray. Các xuất ss://, QR, Clash/Mihomo và URI khác sẽ bỏ qua inbound này thay vì hạ cấp bảo vệ.",
         "getNewCert": "Lấy chứng chỉ mới",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -847,9 +850,25 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Xuất tất cả các peer",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Địa chỉ và cổng proxy",
+        "showCredentials": "Hiện thông tin đăng nhập",
+        "hideCredentials": "Ẩn thông tin đăng nhập",
+        "remoteDnsHint": "Trên ứng dụng tương thích, hãy dùng socks5h:// để proxy phân giải tên miền và áp dụng quy tắc định tuyến theo tên miền.",
         "peerNumberConfig": "Cấu hình Peer {n}"
       },
       "sniffingDestOverride": "Ghi đè đích",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Chỉ mang tính tham khảo: chỉ kiểm tra các tham chiếu mẫu cục bộ của bảng điều khiển đối với ID hiện tại (không kiểm tra tag trên node từ xa). Việc lưu dùng trình chỉnh sửa thông thường và không bị chặn bởi bản xem trước này.",
+      "changeIdRenameWarning": "Đổi ID inbound không phải thao tác nguyên tử: lưu lượng đang hoạt động có thể bị gián đoạn, thống kê lưu lượng inbound có thể bị ảnh hưởng, ID đã tồn tại có thể bị thay bằng ID tự động khi lưu và việc cập nhật tham chiếu định tuyến/loopback có thể thất bại. Tag của node từ xa không được kiểm tra; tránh đổi tên khi đang có lưu lượng hoạt động.",
+      "changeIdValid": "ID mới có vẻ khả dụng trên bảng điều khiển này.",
+      "changeIdUnchanged": "ID không thay đổi.",
+      "changeIdAuto": "Để trống để tự động tạo ID khi lưu.",
+      "changeIdInvalid": "ID mới có thể không dùng được: {reason}.",
+      "changeIdRoutingRefs": "{count} quy tắc định tuyến cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdLoopbackRefs": "{count} outbound loopback cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdReasonTooLong": "vượt quá {max} byte UTF-8",
+      "changeIdReasonInUse": "đã được inbound khác hoặc mẫu Xray sử dụng",
+      "changeIdCheckFailed": "Không thể kiểm tra ID mới: {reason}",
       "advancedTitle": "Cài đặt nâng cao",
       "realityWatch": {
         "title": "Giữ REALITY hoạt động",
@@ -1248,6 +1267,20 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Đang chờ đồng bộ cấu hình",
+      "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
+      "configState": {
+        "title": "Cấu hình",
+        "masterSyncClear": "Hàng đợi đồng bộ chính trống",
+        "xrayReport": "Báo cáo Xray",
+        "masterSyncClearTip": "Không có cấu hình đang chờ đồng bộ từ bảng điều khiển chính.",
+        "pendingTip": "Cấu hình chờ đồng bộ.",
+        "disabledTip": "Nút đã tắt.",
+        "offlineTip": "Nút ngoại tuyến.",
+        "subNodeTip": "Nút con chỉ đọc.",
+        "noStateTip": "Chưa báo cáo trạng thái Xray.",
+        "noSyncStateTip": "Chưa có báo cáo trạng thái đồng bộ."
+      },
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",
@@ -1373,6 +1406,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "Lưu CA tin cậy",
         "saved": "Đã lưu CA tin cậy — khởi động lại bảng điều khiển để áp dụng"
+      },
+      "routing": {
+        "title": "Định tuyến dùng chung",
+        "intro": "Các quy tắc này chạy trên mọi nút được chọn, ngay sau quy tắc thống kê và trước các quy tắc riêng của nút. Quy tắc không được dùng tag inbound, và outbound của nó phải có trên từng nút.",
+        "nodes": "Các nút chạy những quy tắc này",
+        "noRules": "Chưa có quy tắc. Các nút được chọn chỉ chạy quy tắc riêng của chúng.",
+        "tooMany": "Tối đa 200 quy tắc.",
+        "saved": "Đã lưu định tuyến dùng chung",
+        "unsupported": "Panel của nút này quá cũ. Hãy cập nhật.",
+        "forbidden": "Token API của nút không được quản lý định tuyến. Hãy dùng token Quản trị viên hoặc Quản trị node.",
+        "refused": "Định tuyến bị từ chối",
+        "state": {
+          "synced": "Đã đồng bộ",
+          "pending": "Đang chờ",
+          "removing": "Đang gỡ",
+          "failed": "Bị từ chối"
+        }
       },
       "tlsSkipWarning": "Bỏ qua xác minh sẽ loại bỏ bảo vệ trước tấn công xen giữa — token API có thể bị chặn bắt. Nên ghim chứng chỉ thay vì vậy.",
       "pinnedCert": "SHA-256 của chứng chỉ đã ghim",
@@ -1686,7 +1736,7 @@
         "apiTokenScopeNodeSync": "Đồng bộ node",
         "apiTokenScopeNodeSyncDesc": "Đồng bộ cấu hình node, inbound, client, lưu lượng và trạng thái Xray. Không thể cập nhật phần mềm panel.",
         "apiTokenScopeNodeAdmin": "Quản trị node",
-        "apiTokenScopeNodeAdminDesc": "Bao gồm quyền đồng bộ node và cũng có thể khởi chạy cập nhật phần mềm panel.",
+        "apiTokenScopeNodeAdminDesc": "Bao gồm quyền đồng bộ node và cũng có thể khởi chạy cập nhật phần mềm panel. Với token này, panel chính cũng có thể gửi quy tắc định tuyến đến panel này.",
         "apiTokenEmpty": "Chưa có token nào — tạo một token để xác thực bot hoặc panel từ xa.",
         "apiTokenDeleteWarning": "Mọi client đang dùng token này sẽ ngừng xác thực ngay lập tức.",
         "apiTokenCreatedTitle": "Đã tạo token",
@@ -1694,6 +1744,7 @@
       },
       "toasts": {
         "modifySettings": "Các tham số đã được thay đổi.",
+        "geofileDownloading": "Các tham số đã được thay đổi. Xray sẽ áp dụng sau khi tải xong cơ sở dữ liệu geo mà chúng sử dụng.",
         "getSettings": "Lỗi xảy ra khi truy xuất tham số.",
         "modifyUserError": "Đã xảy ra lỗi khi thay đổi thông tin đăng nhập quản trị viên.",
         "modifyUser": "Bạn đã thay đổi thông tin đăng nhập quản trị viên thành công.",
@@ -1771,6 +1822,9 @@
       "smtpErrorEof": "Kết nối đã bị máy chủ đóng",
       "smtpErrorUnknown": "Lỗi SMTP — xem nhật ký bảng điều khiển",
       "eventMemoryHigh": "Sử dụng bộ nhớ cao (%)",
+      "eventGroupClient": "Các khách hàng",
+      "eventClientTrafficHigh": "Lưu lượng cao",
+      "eventClientTrafficRule": "hơn <mb/> MB trong <minutes/> phút",
       "remarkTemplate": "Mẫu ghi chú",
       "remarkTemplateDesc": "Khi được đặt, mục này thay thế mô hình ghi chú cho mọi liên kết đăng ký — hãy viết định dạng riêng của bạn bằng các token biến (dùng nút để chèn chúng). Để trống để dùng mô hình ở trên.",
       "subShowIdentityOnAllLinks": "Hiện danh tính trên mọi liên kết",
@@ -1850,6 +1904,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "Thay cấu hình khi HWID bị từ chối",
       "subHwidRejectWithConfigDesc": "Trả về HTTP 200 với nút không hoạt động thay vì 404 khi thiếu HWID hoặc đạt giới hạn thiết bị. Ứng dụng tương thích có thể thay các nút đã lưu khi cập nhật; cấu hình đã sao chép vẫn còn hiệu lực. Xóa thiết bị giải phóng một chỗ nhưng không chặn thiết bị vĩnh viễn.",
+      "subHwidManualImportOnPage": "Hiện cấu hình nhập thủ công khi có giới hạn HWID",
+      "subHwidManualImportOnPageDesc": "Với gói đăng ký có giới hạn HWID, trang đăng ký vẫn hiển thị các cấu hình MTProto, WireGuard và AmneziaWG mà Telegram, AmneziaVPN và bộ định tuyến nhập thủ công. Bất kỳ ai mở liên kết đăng ký đều có thể sao chép chúng: các cấu hình này không gắn với thiết bị nào. Bot Telegram cũng gửi các cấu hình này cho khách hàng.",
       "subInfoNodeEnable": "Cấu hình thông tin riêng / Nút ảo",
       "subInfoNodeEnableDesc": "Khi bật, ghi chú và lưu lượng/ngày còn lại sẽ hiển thị dưới dạng cấu hình SOCKS ảo riêng ở trên cùng, và đăng ký hết hạn/hết dung lượng chỉ trả về cấu hình trạng thái.",
       "subExpiredTemplate": "Mẫu hết hạn",
@@ -1909,6 +1965,7 @@
       "subHappPerAppListDesc": "Tên gói ứng dụng Android cách nhau bằng dấu phẩy để bao gồm hoặc loại trừ (ví dụ org.telegram.messenger).",
       "subHappPresetIran": "Bỏ qua Iran",
       "subHappPresetChina": "Trực tiếp Trung Quốc (Bypass-CN)",
+      "subHappPresetRussia": "Bỏ qua Nga",
       "subHappIncludeAdblock": "Thêm AdBlock",
       "subHappApplyPreset": "Áp dụng mẫu",
       "subHappPresetGlobal": "Proxy toàn bộ",
@@ -2098,6 +2155,41 @@
       "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo."
     },
     "xray": {
+      "openvpnImport": {
+        "wireguardProfileDetected": "Đây có vẻ là cấu hình WireGuard. Hãy chọn WireGuard làm giao thức kết nối đi.",
+        "menu": "OpenVPN",
+        "check": "Kiểm tra hồ sơ",
+        "valid": "Hồ sơ đã được xác thực",
+        "invalid": "Không thể xác thực hồ sơ",
+        "inspected": "Đã kiểm tra các chỉ thị đọc được.",
+        "incomplete": "Không thể hoàn tất việc kiểm tra chỉ thị.",
+        "truncated": "Báo cáo hiển thị tối đa 256 chỉ thị.",
+        "requestFailed": "Không thể hoàn tất kiểm tra hồ sơ.",
+        "line": "Dòng {count}",
+        "review": "Kiểm tra chỉ thị này hoặc dữ liệu nhúng bắt buộc trong bản xuất của nhà cung cấp.",
+        "ignored": "Đã bỏ qua gợi ý. Đường hầm không áp dụng tùy chọn này.",
+        "credentials": "Nhập tên người dùng và mật khẩu OpenVPN riêng.",
+        "replace": "Thay thế hồ sơ OpenVPN và thông tin xác thực của hồ sơ này?",
+        "rejected": "Bị từ chối",
+        "policyDisabled": "Bị chặn theo chính sách",
+        "serverName": "Tên chứng chỉ máy chủ (tùy chọn)",
+        "serverNameHint": "Chỉ cần khi hồ sơ dùng IP trực tiếp mà không có verify-x509-name hoặc IP SAN.",
+        "invalidServerName": "Nhập tên chứng chỉ máy chủ hợp lệ không chứa khoảng trắng hoặc ký tự điều khiển."
+      },
+      "openvpnInput": "Nhập hồ sơ",
+      "openvpnPaste": "Dán hồ sơ",
+      "openvpnUpload": "Nhập tệp .ovpn",
+      "openvpnChooseFile": "Chọn hoặc thả tệp .ovpn",
+      "openvpnProfile": "Hồ sơ OpenVPN",
+      "openvpnInvalidProfile": "Hồ sơ không hợp lệ. Dùng tệp .ovpn UTF-8 không rỗng, tối đa 128 KiB.",
+      "openvpnInvalidCredentials": "Nhập cả hai thông tin xác thực hợp lệ hoặc xóa cả hai trường.",
+      "openvpnDisabled": "Đã tắt",
+      "openvpnNotApplied": "Chưa áp dụng",
+      "openvpnConnecting": "Đang kết nối",
+      "openvpnConnected": "Đã kết nối",
+      "openvpnReconnecting": "Đang kết nối lại",
+      "openvpnError": "Lỗi đường hầm",
+      "openvpnReconnect": "Kết nối lại OpenVPN",
       "importRules": "Nhập quy tắc",
       "exportRules": "Xuất quy tắc",
       "importOutbounds": "Nhập outbound",
@@ -2193,6 +2285,12 @@
       "routing": {
         "dragToReorder": "Kéo để sắp xếp lại"
       },
+      "masterRouting": {
+        "title": "Quy tắc từ panel chính",
+        "desc": "Một panel chính đã gửi các quy tắc này. Chúng chạy sau quy tắc thống kê và trước các quy tắc khác bên dưới.",
+        "removeConfirm": "Gỡ các quy tắc này? Panel chính vẫn chọn panel này sẽ gửi lại sau vài phút.",
+        "removed": "Đã gỡ quy tắc của panel chính"
+      },
       "geoBrowser": {
         "title": "Danh mục geo",
         "openTooltip": "Duyệt danh mục geo",
@@ -2242,6 +2340,8 @@
         "tagRequired": "Tag là bắt buộc",
         "tagPlaceholder": "tag-duy-nhất",
         "localIpPlaceholder": "IP nội bộ",
+        "linkImported": "Đã nhập liên kết thành công",
+        "linkInvalid": "Liên kết chia sẻ không hợp lệ",
         "dialerProxyPlaceholder": "Chọn một outbound để nối chuỗi",
         "dialerProxyHint": "Kết nối outbound này qua một outbound khác (theo tag) để tạo chuỗi proxy. Để trống để kết nối trực tiếp.",
         "dialerProxyMissing": "Không có outbound nào có tag này để tạo chuỗi.",
@@ -2283,6 +2383,7 @@
         "serverNamePlaceholder": "tên máy chủ",
         "verifyPeerName": "Xác minh tên peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Mỗi mã ghim phải là SHA-256 dạng hex 64 ký tự (cho phép dấu hai chấm), phân tách bằng dấu phẩy.",
         "useSystemCA": "Dùng CA của hệ thống",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2305,6 +2406,9 @@
         "targetStrategy": "Chiến lược đích",
         "modeRealDelay": "Độ trễ thực",
         "testModeTooltip": "TCP: probe dial nhanh. HTTP: yêu cầu đầy đủ qua xray. Độ trễ thực: tổng thời gian gồm cả thiết lập kết nối.",
+        "bulkDelete": "Xóa mục đã chọn",
+        "bulkDeleteTitle": "Xóa {count} outbound?",
+        "bulkDeleteStale": "Danh sách outbound đã thay đổi. Hãy xem lại lựa chọn và xác nhận lại.",
         "testAll": "Kiểm tra tất cả",
         "httpStatus": "Trạng thái HTTP",
         "breakdownConnect": "Kết nối proxy",
@@ -2374,7 +2478,15 @@
         "outboundUpdated": "Đã cập nhật outbound PIA",
         "addedServers": "Máy chủ đã thêm",
         "alreadyAdded": "Máy chủ này đã có trong danh sách outbound. Dùng {reset} để gia hạn khóa.",
-        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại."
+        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại.",
+        "renewalNotice": "Token quản lý PIA hết hạn sau 24 giờ. Mặc định đăng nhập chỉ lưu token; bật tự động gia hạn bên dưới (cần NODE_TOKEN_ENCRYPTION) để lưu mật khẩu đã mã hóa và có thể xóa bất cứ lúc nào mà không cần đăng xuất.",
+        "enableAutoRenew": "Ghi nhớ mật khẩu (đã mã hóa) để tự động gia hạn token",
+        "automaticRenewal": "Tự động gia hạn",
+        "renewalEnabled": "Đã bật (thông tin đăng nhập đã mã hóa)",
+        "renewalDisabled": "Đã tắt (đăng nhập lại và chọn tự động gia hạn để bật)",
+        "renewalUnavailable": "Không khả dụng (hãy bật NODE_TOKEN_ENCRYPTION trên máy chủ)",
+        "disableRenewal": "Tắt tự động gia hạn",
+        "clearSavedCredentials": "Xóa thông tin đăng nhập PIA đã lưu"
       },
       "tabBalancerSettings": "Cài đặt Balancer",
       "tabObservatory": "Observatory",
@@ -2460,6 +2572,10 @@
         "ipv6ExternalInterfaceHint": "Card mạng của host dùng cho các mục NDP proxy. Để trống để dùng lại Card mạng ngoài.",
         "obfuscation": "Tham số làm rối (obfuscation)",
         "regenerateObfuscation": "Tạo lại",
+        "clientVersion": "Phiên bản AmneziaWG của client",
+        "clientVersionHint": "Chọn phiên bản mới nhất mà mọi client đều hỗ trợ. Chọn phiên bản sẽ tạo tham số mới.",
+        "regenerateConfirmTitle": "Tạo tham số làm rối mới?",
+        "regenerateConfirmContent": "Sau khi lưu, mọi client hiện có phải nhập lại cấu hình của mình để kết nối.",
         "jc": "Jc (số lượng gói rác)",
         "jmin": "Jmin (kích thước tối thiểu gói rác)",
         "jmax": "Jmax (kích thước tối đa gói rác)",
@@ -2703,7 +2819,8 @@
         "allowInsecure": "Bỏ qua xác minh chứng chỉ TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Một giá trị định tuyến VLESS (0-65535) được nhúng vào UUID, ví dụ 443. Để trống nếu không dùng.",
         "mihomoX25519": "Chỉ Mihomo: dùng bắt tay REALITY với X25519 thường, không có ML-KEM (support-x25519mlkem768: false). Dành cho máy chủ chạy Xray-core cũ hơn 26.9.8, không yêu cầu ML-KEM.",
-        "remark": "Nhãn đơn giản cho host này. Chèn {{HOST}} vào Mẫu ghi chú để đưa nó vào tên cấu hình."
+        "remark": "Nhãn đơn giản cho host này. Chèn {{HOST}} vào Mẫu ghi chú để đưa nó vào tên cấu hình.",
+        "pinFetchUnavailable": "Tự động lấy yêu cầu một mục tiêu TCP/TLS duy nhất rõ ràng và chỉ quan sát chứng chỉ lá được cung cấp mà không xác minh danh tính trên mọi đường dẫn client/CDN. Nhập thủ công vẫn được bật."
       },
       "remarkVars": {
         "title": "Biến mẫu",
@@ -2755,7 +2872,9 @@
         "badTag": "Tag không hợp lệ",
         "badVlessRoute": "Nhập một số duy nhất từ 0 đến 65535"
       },
-      "dragToReorder": "Kéo để sắp xếp lại {name}"
+      "dragToReorder": "Kéo để sắp xếp lại {name}",
+      "dialerProxyPlaceholder": "Nhập thẻ outbound phía máy khách",
+      "dialerProxyHint": "Nhập chính xác thẻ outbound trong cấu hình cuối cùng của máy khách. Bảng điều khiển không tạo hoặc xác thực outbound này. Để trống để bỏ thiết lập. Định dạng đăng ký hoặc giao thức không được hỗ trợ có thể không mang theo tùy chọn này."
     },
     "sponsors": {
       "title": "Nhà tài trợ",
@@ -2878,6 +2997,8 @@
       "eventNodeUp": "Node {{ .Name }} đã HOẠT ĐỘNG",
       "eventLoginFallback": "Đăng nhập thất bại từ {{ .Source }}",
       "memoryThreshold": "Sử dụng bộ nhớ {{ .Percent }}% vượt quá ngưỡng {{ .Threshold }}%",
+      "clientTrafficHigh": "Lưu lượng của khách hàng vượt {{ .Limit }} MB trong {{ .Minutes }} phút",
+      "clientTrafficMore": "…và {{ .Count }} khách hàng khác",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 Máy chủ",
@@ -3146,5 +3267,10 @@
       "trafficRemaining": "Lưu lượng 3x-ui còn lại",
       "trafficQuotaUnset": "Chưa đặt hạn mức"
     }
+  },
+  "unsavedChanges": {
+    "title": "Thay đổi chưa lưu",
+    "discardMessage": "Bạn có thay đổi chưa được lưu. Rời khỏi trang này và hủy bỏ chúng?",
+    "leave": "Rời khỏi"
   }
 }

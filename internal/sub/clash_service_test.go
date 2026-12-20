@@ -929,6 +929,22 @@ func TestBuildXhttpClashOpts_XmuxMapsToReuseSettings(t *testing.T) {
 		}
 	})
 
+	// Sub-test 3b: a negative period turns the idle ping off and must survive
+	t.Run("NegativeKeepAlivePeriod", func(t *testing.T) {
+		xhttp := map[string]any{
+			"path": "/",
+			"xmux": map[string]any{"hKeepAlivePeriod": float64(-1)},
+		}
+		opts := buildXhttpClashOpts(xhttp)
+		if opts == nil {
+			t.Fatal("expected non-nil opts")
+		}
+		reuse, ok := opts["reuse-settings"].(map[string]any)
+		if !ok || reuse["h-keep-alive-period"] != float64(-1) {
+			t.Fatalf("h-keep-alive-period = %#v, want -1", opts["reuse-settings"])
+		}
+	})
+
 	// Sub-test 4: hKeepAlivePeriod=0 should be filtered
 	t.Run("ZeroKeepAlivePeriod", func(t *testing.T) {
 		xhttp := map[string]any{

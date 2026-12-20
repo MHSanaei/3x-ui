@@ -15,6 +15,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
+import type { InboundSortState } from './sortState';
 import {
   SPEED_COLUMN_WIDTH,
   SPEED_TAG_CLASS_NAME,
@@ -40,7 +41,7 @@ import type {
 
 function ClientBadgeEmails({ emails }: { emails: string[] }) {
   return (
-    <div className="client-email-list">
+    <div className="client-badge-emails">
       {emails.map((email, index) => (
         <div key={`${email}:${index}`}>{email}</div>
       ))}
@@ -76,7 +77,7 @@ function ClientBadgeDetails({ id, category }: { id: number; category: ClientBadg
   const currentRevision = details.data.revision;
   return (
     <>
-      <div className="client-email-list">
+      <div className="client-badge-emails">
         {details.data.items.map((item, index) => (
           <div key={`${item.email}:${index}`} title={item.comment}>
             {item.email}
@@ -177,6 +178,7 @@ interface UseInboundColumnsParams {
   subEnable: boolean;
   expireDiff: number;
   trafficDiff: number;
+  sortState: InboundSortState | null;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
@@ -193,6 +195,7 @@ export function useInboundColumns({
   subEnable,
   expireDiff,
   trafficDiff,
+  sortState,
   onRowAction,
   onSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
@@ -577,7 +580,16 @@ export function useInboundColumns({
       },
     );
 
-    return cols;
+    // Controlled sortOrder lets the page restore a saved sort. A saved key whose
+    // column is not shown (e.g. node with no nodes) simply matches nothing.
+    return cols.map((col) =>
+      col.sorter
+        ? {
+            ...col,
+            sortOrder: sortState && sortState.columnKey === col.key ? sortState.order : null,
+          }
+        : col,
+    );
   }, [
     t,
     hasAnyRemark,
@@ -592,6 +604,7 @@ export function useInboundColumns({
     expireDiff,
     trafficDiff,
     datepicker,
+    sortState,
     onRowAction,
     onSwitchEnable,
   ]);

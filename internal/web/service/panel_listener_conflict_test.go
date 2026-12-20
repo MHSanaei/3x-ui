@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
@@ -245,6 +246,7 @@ func restoreBackupBytes(t *testing.T, settings map[string]string, inbounds ...*m
 	t.Setenv("XUI_DB_FOLDER", t.TempDir())
 	path := config.GetDBPath()
 	dbtest.InitDB(t, path)
+	useFreeXrayAPIPort(t)
 	seedPanelSettings(t, settings)
 	for _, ib := range inbounds {
 		enable := ib.Enable
@@ -335,8 +337,12 @@ func TestImportDBRefusesInboundOnThePanelListener(t *testing.T) {
 	})
 
 	t.Run("panel port comes from the backup: restored", func(t *testing.T) {
-		backup := restoreBackupBytes(t, map[string]string{"webPort": "2053"}, backupTunnel(true))
+		port := freeLoopbackPort(t)
+		ib := backupTunnel(true)
+		ib.Port = port
+		backup := restoreBackupBytes(t, map[string]string{"webPort": "2053"}, ib)
 		destination(t)
+		seedPanelSettings(t, map[string]string{"webPort": strconv.Itoa(port)})
 
 		if err := (&ServerService{}).ImportDB(openUpload(t, backup), false); err != nil {
 			t.Fatalf("ImportDB without kept settings: %v", err)

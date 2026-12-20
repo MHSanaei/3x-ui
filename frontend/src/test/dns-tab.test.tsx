@@ -152,6 +152,26 @@ describe('DnsTab', () => {
     fireEvent.change(script, { target: { value: '' } });
     expect(latest().dns).not.toHaveProperty('script');
   });
+
+  it('enables horizontal scroll on the DNS server and FakeDNS tables', () => {
+    const settings = {
+      dns: { servers: ['1.1.1.1'] },
+      fakedns: [{ ipPool: '198.18.0.0/15', poolSize: 65535 }],
+    } as unknown as XraySettingsValue;
+    renderWithProviders(<DnsTab templateSettings={settings} setTemplateSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'DNS' }));
+    const dnsPanel = screen.getByRole('tabpanel', { name: 'DNS' });
+    const dnsContent = dnsPanel.querySelector('.ant-table-content') as HTMLElement | null;
+    expect(dnsContent).not.toBeNull();
+    expect(dnsContent?.style.overflow).toContain('auto');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Fake DNS' }));
+    const fakeDnsPanel = screen.getByRole('tabpanel', { name: 'Fake DNS' });
+    const fakeDnsContent = fakeDnsPanel.querySelector('.ant-table-content') as HTMLElement | null;
+    expect(fakeDnsContent).not.toBeNull();
+    expect(fakeDnsContent?.style.overflow).toContain('auto');
+  });
 });
 
 describe('DnsTab server reorder', () => {

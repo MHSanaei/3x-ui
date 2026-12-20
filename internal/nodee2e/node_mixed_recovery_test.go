@@ -3,6 +3,7 @@ package nodee2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -35,6 +36,15 @@ type mixedLoadOwner struct {
 	core      *xray.XrayAPI
 	inbounds  []model.Inbound
 	masterIDs []int
+}
+
+func (o mixedLoadOwner) start() {
+	o.panel.t.Helper()
+	ports := make([]int, 0, len(o.inbounds))
+	for _, inbound := range o.inbounds {
+		ports = append(ports, inbound.Port)
+	}
+	o.panel.start(ports...)
 }
 
 type mixedLoadFixture struct {
@@ -104,7 +114,8 @@ func newMixedLoadFixture(t *testing.T, binary string, shape []int, members, sett
 		if i > 0 {
 			token = p.mintToken("mixed-load-peer", "node-sync")
 		}
-		p.start()
+		owner := mixedLoadOwner{panel: p, inbounds: inbounds}
+		owner.start()
 		db, closeDB := p.openDB(true)
 		t.Cleanup(closeDB)
 		core := &xray.XrayAPI{}
@@ -112,7 +123,8 @@ func newMixedLoadFixture(t *testing.T, binary string, shape []int, members, sett
 			t.Fatal(err)
 		}
 		t.Cleanup(core.Close)
-		f.owners = append(f.owners, mixedLoadOwner{panel: p, db: db, core: core, inbounds: inbounds})
+		owner.db, owner.core = db, core
+		f.owners = append(f.owners, owner)
 		if i > 0 {
 			f.enroll(t, p, token, i == 1)
 		}
@@ -182,7 +194,7 @@ func (f *mixedLoadFixture) seedMasterRemoteMemberships(t *testing.T, settings st
 	if err != nil {
 		t.Fatal(err)
 	}
-	master.start()
+	f.owners[0].start()
 }
 
 func mixedLoadEmail(i int) string { return fmt.Sprintf("mixed-member-%05d@fixture", i) }
@@ -291,7 +303,7 @@ func (f *mixedLoadFixture) prepareRestart(t *testing.T, blocked bool) string {
 			t.Fatalf("stopped master lost the tombstone: generation=%q dirty=%t err=%v", got, dirty, err)
 		}
 	}
-	master.start()
+	f.owners[0].start()
 	if blocked {
 		if got, dirty, err := f.pendingState(); err != nil || got != generation || !dirty {
 			t.Fatalf("restarted master lost the tombstone: generation=%q dirty=%t err=%v", got, dirty, err)
@@ -390,13 +402,20 @@ func waitMixedLoad(ctx context.Context, timeout time.Duration, check func(contex
 	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	var lastMismatch error
 	for {
 		err := check(ctx)
 		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			lastMismatch = err
+		}
 		select {
 		case <-ctx.Done():
+			if lastMismatch != nil {
+				return fmt.Errorf("%w (last mismatch: %w)", ctx.Err(), lastMismatch)
+			}
 			return fmt.Errorf("%w: %w", ctx.Err(), err)
 		case <-ticker.C:
 		}

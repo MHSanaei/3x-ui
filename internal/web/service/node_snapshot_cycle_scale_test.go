@@ -18,11 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -35,15 +38,7 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 	ds := seedScaleDataset(t, n, inbounds)
 	source := database.GetDB()
 	shareSnapshotScaleClients(t, source, ds, n, inbounds)
-	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := reader.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
+	reader := openSnapshotTestReader(t, source)
 	// The node has its own connection pool; replacing the global DB below opens the master.
 	if source.Name() == database.DialectPostgres {
 		schema := fmt.Sprintf("snapshot_master_%d", time.Now().UnixNano())
@@ -60,6 +55,21 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 		t.Fatal(err)
 	}
 	return reader, ds
+}
+
+// Keep the slave available after opening the master's process-global database.
+func openSnapshotTestReader(t *testing.T, source *gorm.DB) *gorm.DB {
+	t.Helper()
+	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := reader.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return reader
 }
 
 func seedSnapshotMaster(t *testing.T, source *gorm.DB, nodeCount int) {
@@ -139,7 +149,7 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						startSerializedWriter(t)
 						initBenchForeground(t, db)
 					}
-					for _, mode := range []string{"legacy", "compact"} {
+					for _, mode := range []string{"legacy", "compact", "compact_protobuf"} {
 						if selected := os.Getenv("XUI_SNAPSHOT_MODE"); selected != "" && mode != selected {
 							continue
 						}
@@ -159,12 +169,17 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						for node := 1; node <= nodes; node++ {
 							guid := fmt.Sprint("bench-guid-", node)
 							server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-								if mode == "compact" {
-									w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+								switch mode {
+								case "compact":
+									w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
+								case "compact_protobuf":
+									w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot+","+wirecodec.CapProtobuf)
 								}
 								measured := source.Session(&gorm.Session{Logger: nodeSQL})
 								var value any
+								var pbEnv *nodepb.Envelope
 								var err error
+								usePB := mode == "compact_protobuf" && wirecodec.AcceptsProtobuf(req.Header.Get("Accept"))
 								switch req.URL.Path {
 								case "/panel/api/inbounds/list":
 									var rows []*model.Inbound
@@ -173,20 +188,42 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 										ib.OriginNodeGuid = guid
 									}
 									value = rows
+									if err == nil && usePB {
+										pbEnv = &nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_Inbounds{Inbounds: noderuntime.InboundListToProto(rows)}}
+									}
 									full.Add(1)
 								case "/panel/api/inbounds/trafficSnapshot":
 									var snap *noderuntime.NodeTrafficSnapshotV1
-									snap, err = nodeTrafficSnapshot(measured, 1, req.URL.Query().Get("revision"), guid)
+									snap, err = nodeTrafficSnapshot(measured, 1, req.URL.Query().Get("revision"), guid, nodeSnapshotOptions{
+										knownStructureRevision: req.URL.Query().Get("structureRevision"),
+										omitLastOnline:         req.URL.Query().Get("omitLastOnline") == "1",
+									})
 									value = snap
 									if err == nil && snap.Structure != nil {
 										full.Add(1)
 									}
+									if err == nil && usePB {
+										pbEnv = &nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: noderuntime.TrafficSnapshotToProto(snap)}}
+									}
 								case "/panel/api/clients/lastOnline":
-									value, err = clientsLastOnline(measured)
+									var m map[string]int64
+									m, err = clientsLastOnline(measured)
+									value = m
+									if err == nil && usePB {
+										pbEnv = &nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_LastOnlineMap{LastOnlineMap: noderuntime.LastOnlineMapToProto(m)}}
+									}
 								case "/panel/api/clients/onlines":
-									value = []string{}
+									list := []string{}
+									value = list
+									if usePB {
+										pbEnv = &nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_StringList{StringList: noderuntime.StringListToProto(list)}}
+									}
 								default:
-									value = map[string][]string{}
+									m := map[string][]string{}
+									value = m
+									if usePB {
+										pbEnv = &nodepb.Envelope{Success: true, Obj: &nodepb.Envelope_StringListMap{StringListMap: noderuntime.StringListMapToProto(m)}}
+									}
 								}
 								if err != nil {
 									t.Errorf("snapshot HTTP: %v", err)
@@ -194,10 +231,17 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 									return
 								}
 								start := time.Now()
-								wire, err := json.Marshal(struct {
-									Success bool `json:"success"`
-									Obj     any  `json:"obj"`
-								}{true, value})
+								var wire []byte
+								if pbEnv != nil {
+									wire, err = proto.Marshal(pbEnv)
+									w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+								} else {
+									wire, err = json.Marshal(struct {
+										Success bool `json:"success"`
+										Obj     any  `json:"obj"`
+									}{true, value})
+									w.Header().Set("Content-Type", "application/json")
+								}
 								encodeNanos.Add(time.Since(start).Nanoseconds())
 								if err != nil {
 									t.Error(err)
