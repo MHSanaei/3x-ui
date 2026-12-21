@@ -696,7 +696,12 @@ export default function ClientsPage() {
     return 'green';
   }
 
+  // Info then QR on one client share the read in flight; a dialog other than Info or QR,
+  // or a change to that client, ends the sharing so a later click reads afresh.
+  const pendingDetailReads = useRef(new Map<string, ReturnType<typeof hydrate>>());
+
   async function onToggleEnable(row: ClientRecord, next: boolean) {
+    pendingDetailReads.current.delete(row.email);
     setTogglingEmail(row.email);
     try {
       const msg = await setEnable(row, next);
@@ -704,6 +709,7 @@ export default function ClientsPage() {
         messageApi.error(msg?.msg || t('somethingWentWrong'));
       }
     } finally {
+      pendingDetailReads.current.delete(row.email);
       setTogglingEmail(null);
     }
   }
@@ -711,16 +717,22 @@ export default function ClientsPage() {
   // Info, QR, Edit and Clone open only after a read; every dialog entry point claims
   // a new turn, so a slower earlier read never opens over or after a newer dialog.
   const dialogTurn = useRef(0);
-  const claimDialogTurn = useCallback(() => ++dialogTurn.current, []);
+  const claimDialogTurn = useCallback((reusePendingDetails = false) => {
+    if (!reusePendingDetails) pendingDetailReads.current.clear();
+    return ++dialogTurn.current;
+  }, []);
 
-  // Info then QR on one client share the read in flight; Edit, Clone and the enable
-  // switch keep their own reads, so a strict form read never takes a display result.
-  const pendingDetailReads = useRef(new Map<string, ReturnType<typeof hydrate>>());
+  // Edit, Clone and the enable switch keep their own reads, so a strict form read never
+  // takes a display result; a settled read only removes its own entry.
   const readClientDetail = useCallback(
     (email: string) => {
       const pending = pendingDetailReads.current.get(email);
       if (pending) return pending;
-      const read = hydrate(email).finally(() => pendingDetailReads.current.delete(email));
+      const read = hydrate(email).finally(() => {
+        if (pendingDetailReads.current.get(email) === read) {
+          pendingDetailReads.current.delete(email);
+        }
+      });
       pendingDetailReads.current.set(email, read);
       return read;
     },
@@ -832,7 +844,7 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      const turn = claimDialogTurn();
+      const turn = claimDialogTurn(true);
       const full = await readClientDetail(row.email);
       if (turn !== dialogTurn.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
@@ -846,7 +858,7 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      const turn = claimDialogTurn();
+      const turn = claimDialogTurn(true);
       const full = await readClientDetail(row.email);
       if (turn !== dialogTurn.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
@@ -1694,7 +1706,7 @@ export default function ClientsPage() {
                           <Button
                             icon={<FilterOutlined aria-hidden />}
                             size={isMobile ? 'small' : 'middle'}
-                            onClick={() => setFilterDrawerOpen(true)}
+                            onClick={() => openToolbarDialog(setFilterDrawerOpen)}
                             type={activeCount > 0 ? 'primary' : 'default'}
                             aria-label={t('filter')}
                           >

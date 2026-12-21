@@ -26,6 +26,10 @@ function hydrated(row: (typeof rows)[number], totalGB = exactQuota) {
   });
 }
 
+function withComment(comment: string) {
+  return new Msg(true, '', { client: { ...rows[0]!, comment }, inboundIds: [4] });
+}
+
 function deferHydration() {
   let resolve!: (msg: Msg) => void;
   let reject!: (error: Error) => void;
@@ -346,6 +350,60 @@ describe('Clients page dialog order', () => {
     await act(async () => display.resolve(hydrated(rows[0]!)));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('drops a pending Info once the filter drawer opens', async () => {
+    const info = deferHydration();
+    renderPage(() => info.promise);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    await screen.findByText('Filter clients');
+
+    await act(async () => info.resolve(hydrated(rows[0]!)));
+    expect(screen.queryByText(`Client Information — ${rows[0]!.email}`)).toBeNull();
+    expect(document.querySelector('.ant-drawer-open')).not.toBeNull();
+  });
+
+  it.each(['an Edit save', 'an enable change'] as const)(
+    'reads Info again after %s instead of joining the read from before it',
+    async (mutation) => {
+      const before = deferHydration();
+      const after = deferHydration();
+      const readClient = vi
+        .fn<(email: string) => Promise<Msg>>()
+        .mockReturnValueOnce(before.promise)
+        .mockResolvedValueOnce(hydrated(rows[0]!))
+        .mockReturnValueOnce(after.promise);
+      const post = renderPage(readClient);
+      const saved = () => post.mock.calls.some(([url]) => url.startsWith(API + '/update/'));
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      if (mutation === 'an Edit save') {
+        fireEvent.click(await rowAction(0, 'Edit'));
+        const form = await screen.findByRole('dialog');
+        fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(saved()).toBe(true));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      } else {
+        const row = await screen.findByRole('row', { name: new RegExp(rows[0]!.email) });
+        const toggle = within(row).getByRole('switch');
+        fireEvent.click(toggle);
+        await waitFor(() => expect(saved()).toBe(true));
+        await waitFor(() => expect(toggle.className).not.toMatch(/ant-switch-loading/));
+      }
+
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      expect(readClient).toHaveBeenCalledTimes(3);
+      await act(async () => before.resolve(withComment('read before the change')));
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      // The older read settling must not drop the newer one, so this click joins it.
+      fireEvent.click(await rowAction(0, 'Client Information'));
+      expect(readClient).toHaveBeenCalledTimes(3);
+      await act(async () => after.resolve(withComment('read after the change')));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('read after the change')).toBeTruthy();
+      expect(within(dialog).queryByText('read before the change')).toBeNull();
+    },
+  );
 
   it('lets the enable switch read the client itself while an Info read is pending', async () => {
     const display = deferHydration();
