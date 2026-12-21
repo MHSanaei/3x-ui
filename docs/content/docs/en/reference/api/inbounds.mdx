@@ -167,6 +167,21 @@ _openapi:
         Recommended for UI switches on large inbounds.
       url: '#toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds'
     - depth: 2
+      title: Begin a bounded staged inbound config push (internal master-to-node
+        Protobuf).
+      url: '#begin-a-bounded-staged-inbound-config-push-internal-master-to-node-protobuf'
+    - depth: 2
+      title: Upload one verified sequential chunk for an active staged inbound push.
+      url: '#upload-one-verified-sequential-chunk-for-an-active-staged-inbound-push'
+    - depth: 2
+      title: Verify full staged payload and atomically commit once via existing
+        inbound add/update.
+      url: '#verify-full-staged-payload-and-atomically-commit-once-via-existing-inbound-addupdate'
+    - depth: 2
+      title: Abort an active staged inbound push and release its temporary spool
+        reservation.
+      url: '#abort-an-active-staged-inbound-push-and-release-its-temporary-spool-reservation'
+    - depth: 2
       title: Reconcile the remark of an independent inbound during a pending node
         delete.
       url: '#reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete'
@@ -339,6 +354,17 @@ _openapi:
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds
+      - content: Begin a bounded staged inbound config push (internal master-to-node
+          Protobuf).
+        id: begin-a-bounded-staged-inbound-config-push-internal-master-to-node-protobuf
+      - content: Upload one verified sequential chunk for an active staged inbound push.
+        id: upload-one-verified-sequential-chunk-for-an-active-staged-inbound-push
+      - content: Verify full staged payload and atomically commit once via existing
+          inbound add/update.
+        id: verify-full-staged-payload-and-atomically-commit-once-via-existing-inbound-addupdate
+      - content: Abort an active staged inbound push and release its temporary spool
+          reservation.
+        id: abort-an-active-staged-inbound-push-and-release-its-temporary-spool-reservation
       - content: Reconcile the remark of an independent inbound during a pending node
           delete.
         id: reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete
@@ -450,6 +476,44 @@ _openapi:
           snapshot. Each contains at most 50 peers. Export consumers must check
           offsets and the total before publishing a completed download.
         heading: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
+      - content: 'Internal master-to-node endpoint negotiated via X-3x-Node-Caps:
+          inbound-config-stage-v1 and protobuf-v1. Captures the target baseline,
+          reserves bounded temporary spool space (max 64 MiB total, 2 MiB
+          chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an
+          opaque handle bound to the authenticated API credential. Request
+          bodies use `application/x-protobuf`; callers send `Accept:
+          application/x-protobuf` and receive a Protobuf
+          `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
+          success and error responses. An optional zstd request envelope is
+          accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'
+        heading: begin-a-bounded-staged-inbound-config-push-internal-master-to-node-protobuf
+      - content: 'Internal master-to-node Protobuf endpoint. Validates handle ownership,
+          sequential index/offset, and per-chunk SHA-256 within the existing 8
+          MiB request envelope ceiling before writing to a private temporary
+          spool file. Request bodies use `application/x-protobuf`; callers send
+          `Accept: application/x-protobuf` and receive a Protobuf
+          `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
+          success and error responses. An optional zstd request envelope is
+          accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'
+        heading: upload-one-verified-sequential-chunk-for-an-active-staged-inbound-push
+      - content: 'Internal master-to-node Protobuf endpoint. Verifies exact total bytes,
+          full SHA-256 digest, bounded membership count, and target baseline
+          inside the serialized write transaction, returning a small typed
+          commitment and runtime outcome without echoing settings or
+          credentials. Request bodies use `application/x-protobuf`; callers send
+          `Accept: application/x-protobuf` and receive a Protobuf
+          `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
+          success and error responses. An optional zstd request envelope is
+          accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'
+        heading: verify-full-staged-payload-and-atomically-commit-once-via-existing-inbound-addupdate
+      - content: 'Internal master-to-node Protobuf endpoint. Idempotently removes an
+          active handle owned by the authenticated caller and deletes its
+          private spool file. Request bodies use `application/x-protobuf`;
+          callers send `Accept: application/x-protobuf` and receive a Protobuf
+          `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
+          success and error responses. An optional zstd request envelope is
+          accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'
+        heading: abort-an-active-staged-inbound-push-and-release-its-temporary-spool-reservation
       - content: Internal master-to-node operation. The receiver checks the expected
           tag, local ownership and stored client memberships before saving the
           remark. An ambiguous scope or matching pending client returns HTTP 200
@@ -465,7 +529,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/mixedLinks","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/mixedLinks","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/stage/begin","method":"post"},{"path":"/panel/api/inbounds/stage/chunk","method":"post"},{"path":"/panel/api/inbounds/stage/commit","method":"post"},{"path":"/panel/api/inbounds/stage/abort","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }
