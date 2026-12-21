@@ -835,6 +835,22 @@ install_base() {
     esac
 }
 
+install_pptpd_source_fallback() {
+    if command -v pptpd > /dev/null 2>&1; then return 0; fi
+    local fallback_dir
+    fallback_dir="$(mktemp -d /tmp/x-ui-pptpd.XXXXXX)" || return 1
+    if apt-get install -y -q build-essential ppp-dev libwrap0-dev > /dev/null 2>&1 &&
+       curl -fsSL https://deb.debian.org/debian/pool/main/p/pptpd/pptpd_1.4.0.orig.tar.gz -o "$fallback_dir/pptpd.tar.gz" &&
+       tar -xzf "$fallback_dir/pptpd.tar.gz" -C "$fallback_dir" --strip-components=1 &&
+       (cd "$fallback_dir" && ./configure --enable-bcrelay=no > /dev/null 2>&1 && make -j2 > /dev/null 2>&1) &&
+       install -m 0755 "$fallback_dir/pptpd" /usr/sbin/pptpd; then
+        rm -rf "$fallback_dir"
+        return 0
+    fi
+    rm -rf "$fallback_dir"
+    return 1
+}
+
 install_virtual_tunnel_deps() {
     echo -e "${green}Installing VPN protocol prerequisites (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect)...${plain}"
     export DEBIAN_FRONTEND=noninteractive
@@ -842,7 +858,9 @@ install_virtual_tunnel_deps() {
         ubuntu | debian | armbian)
             apt-get update > /dev/null 2>&1 || true
             apt-get install -y -q openvpn xl2tpd strongswan-swanctl strongswan-starter ocserv > /dev/null 2>&1 || true
-            apt-get install -y -q pptpd > /dev/null 2>&1 || echo -e "${yellow}pptpd is not available in this distribution's repositories; install it separately to use PPTP inbounds.${plain}"
+            if ! apt-get install -y -q pptpd > /dev/null 2>&1; then
+                install_pptpd_source_fallback || echo -e "${yellow}Could not install pptpd from packages or source; PPTP inbounds need it manually.${plain}"
+            fi
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
             dnf install -y -q openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true

@@ -104,6 +104,13 @@ import type { DBInbound } from '@/models/dbinbound';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
+const VIRTUAL_TUNNEL_PORTS: Record<string, number> = {
+  openvpn: 1194,
+  l2tp: 1701,
+  pptp: 1723,
+  ikev2: 500,
+  anyconnect: 4443,
+};
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
 const SHARE_ADDR_HOSTNAME_RE =
   /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
@@ -559,6 +566,7 @@ export default function InboundFormModal({
       const next = getV('protocol') as string;
       const settings = createDefaultInboundSettings(next) ?? undefined;
       setV('settings', settings);
+      if (VIRTUAL_TUNNEL_PORTS[next]) setV('port', VIRTUAL_TUNNEL_PORTS[next]);
       if (!NODE_ELIGIBLE_PROTOCOLS[next]) {
         setV('nodeId', null);
       }
@@ -754,7 +762,7 @@ export default function InboundFormModal({
         <Input placeholder={t('pages.inbounds.monitorDesc')} />
       </FormField>
 
-      {protocol !== Protocols.MTPROTO && (
+      {protocol !== Protocols.MTPROTO && !isVirtualTunnelProtocol(protocol) && (
         <>
           <FormField
             name="shareAddrStrategy"
@@ -1332,6 +1340,11 @@ export default function InboundFormModal({
                     Protocols.AMNEZIAWG,
                     Protocols.TUIC,
                     Protocols.MASQUE,
+                    Protocols.OPENVPN,
+                    Protocols.L2TP,
+                    Protocols.PPTP,
+                    Protocols.IKEV2,
+                    Protocols.ANYCONNECT,
                   ] as string[]
                 ).includes(protocol) ||
                 isFallbackHost ||

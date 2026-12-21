@@ -53,7 +53,9 @@ func (a *InboundController) addVirtualInbound(c *gin.Context, inbound *model.Inb
 	}
 	if inbound.Enable {
 		if err := virtualtunnel.StartInbound(inbound); err != nil {
-			virtualInboundReplyError(c, fmt.Errorf("tunnel created but failed to start: %w", err))
+			_ = database.GetDB().Delete(&model.Inbound{}, inbound.Id).Error
+			virtualtunnel.CleanupInbound(inbound.Id)
+			virtualInboundReplyError(c, fmt.Errorf("failed to start tunnel: %w", err))
 			return
 		}
 	}

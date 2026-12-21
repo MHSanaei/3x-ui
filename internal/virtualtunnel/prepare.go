@@ -157,7 +157,11 @@ func requireCredentials(cfg baseConfig) error {
 }
 
 func tunnelDir(id int) string {
-	return filepath.Join(config.GetBinFolderPath(), "virtual-tunnels", strconv.Itoa(id))
+	dir := filepath.Join(config.GetBinFolderPath(), "virtual-tunnels", strconv.Itoa(id))
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
 }
 
 // Prepare writes every config file and returns the daemon command to supervise.
@@ -389,7 +393,7 @@ func prepareL2TP(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	secrets := filepath.Join(dir, "chap-secrets")
 	confBody := strings.Join([]string{
 		"[global]",
-		"port = 1701",
+		"port = " + strconv.Itoa(cfg.Port),
 		"access control = no",
 		"",
 		"[lns default]",

@@ -142,5 +142,15 @@ func ValidateInbound(inbound *model.Inbound) error {
 	if inbound.Port < 1 || inbound.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
 	}
+	switch inbound.Protocol {
+	case model.PPTP:
+		if inbound.Port != 1723 {
+			return errors.New("PPTP uses port 1723")
+		}
+	case model.IKEv2:
+		if inbound.Port != 500 {
+			return errors.New("IKEv2 uses port 500 (UDP 500/4500)")
+		}
+	}
 	return nil
 }
