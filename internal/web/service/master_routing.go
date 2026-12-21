@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +22,15 @@ type MasterRoutingService struct {
 	xrayService XrayService
 }
 
+// ErrMasterRoutingSuperseded reports a push overtaken by a newer Accept or Remove.
+var ErrMasterRoutingSuperseded = errors.New("master routing push superseded by a newer update or removal")
+
 // Pushes from several masters and a local removal change one config; they take turns.
-var masterRoutingMu sync.Mutex
+var (
+	masterRoutingMu  sync.Mutex
+	masterRoutingSeq uint64
+	masterRoutingGen = map[string]uint64{}
+)
 
 // testRoutingRulesWithCore is replaced in tests that run without an Xray binary.
 var testRoutingRulesWithCore = routingRulesCoreTest
@@ -37,66 +45,187 @@ func masterRoutingRows(db *gorm.DB) ([]model.MasterRouting, error) {
 	return rows, err
 }
 
-// Accept stores the rules one master wants this panel to run and returns their hash.
-// Nothing is stored unless every rule resolves here and the installed core takes them.
-func (s *MasterRoutingService) Accept(masterGuid string, raw []byte) (string, error) {
-	guid := strings.TrimSpace(masterGuid)
+// maxMasterRoutingEntries bounds stored DB rows. In-flight requests are
+// independent of this limit; node-admin tokens are role-scoped.
+const maxMasterRoutingEntries = 64
+
+func isMasterGuidByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+}
+
+func validateMasterGuid(raw string) (string, error) {
+	guid := strings.TrimSpace(raw)
 	if guid == "" {
 		return "", errors.New("masterGuid is required")
 	}
 	if len(guid) > maxPanelGuidLen {
 		return "", errors.New("masterGuid is too long")
 	}
+	for i := 0; i < len(guid); i++ {
+		if !isMasterGuidByte(guid[i]) {
+			return "", errors.New("masterGuid contains invalid characters")
+		}
+	}
+	return guid, nil
+}
+
+// Accept stores the rules one master wants this panel to run and returns their hash.
+// Nothing is stored unless every rule resolves here and the installed core takes them.
+func (s *MasterRoutingService) Accept(masterGuid string, raw []byte) (string, error) {
+	return s.AcceptContext(context.Background(), masterGuid, raw)
+}
+
+// AcceptContext is Accept bounded by ctx while awaiting missing geofile downloads.
+func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid string, raw []byte) (string, error) {
+	guid, err := validateMasterGuid(masterGuid)
+	if err != nil {
+		return "", err
+	}
 	rules, err := ActiveSharedRoutingRules(raw)
 	if err != nil {
 		return "", err
 	}
-	masterRoutingMu.Lock()
-	defer masterRoutingMu.Unlock()
 	if len(rules) == 0 {
+		masterRoutingMu.Lock()
+		defer masterRoutingMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		delete(masterRoutingGen, guid)
 		return "", s.remove(guid)
 	}
-	balancers, err := s.resolveTargets(rules)
-	if err != nil {
-		return "", err
-	}
+
 	hash := SharedRoutingHash(rules)
-	db := database.GetDB()
-	var stored model.MasterRouting
-	err = db.Where("master_guid = ?", guid).Take(&stored).Error
-	if err != nil && !database.IsNotFound(err) {
-		return "", err
-	}
-	if err == nil && stored.Hash == hash {
-		return hash, nil
-	}
-	// A database the rules name is downloaded first, as it is for the node's own config.
 	router, err := json.Marshal(map[string]any{"rules": rules})
 	if err != nil {
 		return "", err
 	}
-	if err := downloadMissingGeofiles(&xray.Config{RouterConfig: router}); err != nil {
+	routerCfg := &xray.Config{RouterConfig: router}
+
+	// Pre-validate under lock, then release it during geofile downloads so slow
+	// upstreams cannot block other masters or removals.
+	var gen uint64
+	if done, err := func() (bool, error) {
+		masterRoutingMu.Lock()
+		defer masterRoutingMu.Unlock()
+
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		balancers, err := s.resolveTargets(rules)
+		if err != nil {
+			return true, err
+		}
+		stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB().WithContext(ctx), guid)
+		if err != nil {
+			return true, err
+		}
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		if exists && stored.Hash == hash {
+			delete(masterRoutingGen, guid)
+			return true, nil
+		}
+		if len(missingGeofiles(routerCfg)) > 0 {
+			masterRoutingSeq++
+			gen = masterRoutingSeq
+			masterRoutingGen[guid] = gen
+			return false, nil
+		}
+		delete(masterRoutingGen, guid)
+		return true, s.commitMasterRoutingLocked(ctx, guid, hash, rules, balancers)
+	}(); done {
+		if err != nil {
+			return "", err
+		}
+		return hash, nil
+	}
+
+	defer func() {
+		masterRoutingMu.Lock()
+		if masterRoutingGen[guid] == gen {
+			delete(masterRoutingGen, guid)
+		}
+		masterRoutingMu.Unlock()
+	}()
+	if err := downloadMissingGeofilesContext(ctx, routerCfg); err != nil {
 		return "", err
 	}
-	if err := testRoutingRulesWithCore(rules, balancers); err != nil {
-		return "", fmt.Errorf("the node's Xray refused the rules: %w", err)
+
+	masterRoutingMu.Lock()
+	defer masterRoutingMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	canonical, err := json.Marshal(rules)
+	if masterRoutingGen[guid] != gen {
+		return "", ErrMasterRoutingSuperseded
+	}
+
+	balancers, err := s.resolveTargets(rules)
 	if err != nil {
 		return "", err
 	}
-	if err := db.Save(&model.MasterRouting{MasterGuid: guid, Rules: string(canonical), Hash: hash}).Error; err != nil {
+	stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB().WithContext(ctx), guid)
+	if err != nil {
 		return "", err
 	}
-	s.apply()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if exists && stored.Hash == hash {
+		return hash, nil
+	}
+	if err := s.commitMasterRoutingLocked(ctx, guid, hash, rules, balancers); err != nil {
+		return "", err
+	}
 	return hash, nil
+}
+
+func (s *MasterRoutingService) checkMasterRoutingCapacity(db *gorm.DB, guid string) (stored model.MasterRouting, exists bool, err error) {
+	err = db.Where("master_guid = ?", guid).Take(&stored).Error
+	if err == nil {
+		return stored, true, nil
+	}
+	if !database.IsNotFound(err) {
+		return model.MasterRouting{}, false, err
+	}
+	var count int64
+	if err := db.Model(&model.MasterRouting{}).Count(&count).Error; err != nil {
+		return model.MasterRouting{}, false, err
+	}
+	if count >= maxMasterRoutingEntries {
+		return model.MasterRouting{}, false, fmt.Errorf("master routing limit reached (%d masters)", maxMasterRoutingEntries)
+	}
+	return model.MasterRouting{}, false, nil
+}
+
+func (s *MasterRoutingService) commitMasterRoutingLocked(ctx context.Context, guid, hash string, rules []map[string]any, balancers []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := testRoutingRulesWithCore(rules, balancers); err != nil {
+		return fmt.Errorf("the node's Xray refused the rules: %w", err)
+	}
+	canonical, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	if err := database.GetDB().WithContext(ctx).Save(&model.MasterRouting{MasterGuid: guid, Rules: string(canonical), Hash: hash}).Error; err != nil {
+		return err
+	}
+	s.apply()
+	return nil
 }
 
 // Remove drops one master's rules; the panel's own admin uses it when that master is gone.
 func (s *MasterRoutingService) Remove(masterGuid string) error {
+	guid := strings.TrimSpace(masterGuid)
 	masterRoutingMu.Lock()
 	defer masterRoutingMu.Unlock()
-	return s.remove(strings.TrimSpace(masterGuid))
+	delete(masterRoutingGen, guid)
+	return s.remove(guid)
 }
 
 func (s *MasterRoutingService) remove(guid string) error {
