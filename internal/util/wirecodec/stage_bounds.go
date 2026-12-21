@@ -16,7 +16,8 @@ var (
 	ErrStageSettingsInvalid = errors.New("wirecodec: inbound settings JSON is invalid")
 )
 
-// CountInboundSettingsMemberships streams top-level client/peer arrays without materializing them.
+// CountInboundSettingsMemberships streams every top-level membership array,
+// matching downstream case-insensitive keys and summing duplicates.
 func CountInboundSettingsMemberships(settings string, maxMemberships int) (int, error) {
 	trimmed := strings.TrimSpace(settings)
 	if trimmed == "" {
@@ -40,7 +41,7 @@ func CountInboundSettingsMemberships(settings string, maxMemberships int) (int, 
 		if !ok {
 			return 0, ErrStageSettingsInvalid
 		}
-		if key == "clients" || key == "peers" || key == "accounts" {
+		if isStageMembershipKey(key) {
 			n, err := countStageJSONArray(dec, maxMemberships, total, 1)
 			if err != nil {
 				return 0, err
@@ -59,6 +60,10 @@ func CountInboundSettingsMemberships(settings string, maxMemberships int) (int, 
 		return 0, ErrStageSettingsInvalid
 	}
 	return total, nil
+}
+
+func isStageMembershipKey(key string) bool {
+	return strings.EqualFold(key, "clients") || strings.EqualFold(key, "peers") || strings.EqualFold(key, "accounts")
 }
 
 func countStageJSONArray(dec *json.Decoder, maxItems, prior, depth int) (int, error) {
