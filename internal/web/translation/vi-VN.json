@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "Tất cả máy chủ được bật của inbound này đều bị loại khỏi định dạng JSON",
           "invalid_observatory_destination": "URL thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
           "invalid_observatory_interval": "Khoảng thời gian thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
-          "invalid_observatory_sampling": "Giá trị lấy mẫu đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng"
+          "invalid_observatory_sampling": "Giá trị lấy mẫu đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_timing": "Khoảng thời gian và lấy mẫu thăm dò đã lưu cùng nhau vượt quá phạm vi bộ hẹn giờ của máy khách, vì vậy các ghi đè thời gian bị bỏ qua và giá trị bảng điều khiển hoặc mặc định được dùng"
         },
         "weights": "Trọng số thành viên",
         "weightsHelp": "Chỉ dành cho LeastLoad: trọng số nhỏ hơn được chọn thường xuyên hơn; thành viên không có giá trị mang trọng số 1.",

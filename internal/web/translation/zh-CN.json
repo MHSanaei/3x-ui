@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "此入站的所有已启用主机都已从 JSON 格式中排除",
           "invalid_observatory_destination": "已保存的探测 URL 覆盖值无效，已忽略并使用面板值",
           "invalid_observatory_interval": "已保存的探活间隔覆盖值无效，已忽略并使用面板值",
-          "invalid_observatory_sampling": "已保存的采样次数覆盖值无效，已忽略并使用面板值"
+          "invalid_observatory_sampling": "已保存的采样次数覆盖值无效，已忽略并使用面板值",
+          "invalid_observatory_timing": "保存的探测间隔和采样次数合计超出客户端计时器范围，因此计时覆盖值将被忽略，并改用面板值或内置值"
         },
         "weights": "成员权重",
         "weightsHelp": "仅适用于 LeastLoad：权重越小越常被选中；未设置的成员权重为 1。",

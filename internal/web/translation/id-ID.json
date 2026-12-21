@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "Semua host yang aktif pada inbound ini dikecualikan dari format JSON",
           "invalid_observatory_destination": "URL probe yang tersimpan tidak valid, jadi diabaikan dan nilai panel digunakan",
           "invalid_observatory_interval": "Interval probe yang tersimpan tidak valid, jadi diabaikan dan nilai panel digunakan",
-          "invalid_observatory_sampling": "Nilai sampling yang tersimpan tidak valid, jadi diabaikan dan nilai panel digunakan"
+          "invalid_observatory_sampling": "Nilai sampling yang tersimpan tidak valid, jadi diabaikan dan nilai panel digunakan",
+          "invalid_observatory_timing": "Interval dan sampling probe yang tersimpan bersama-sama melebihi rentang timer klien, jadi kedua override waktu diabaikan dan nilai panel atau bawaan digunakan"
         },
         "weights": "Bobot anggota",
         "weightsHelp": "Hanya untuk LeastLoad: bobot lebih rendah lebih sering dipilih; anggota tanpa nilai berbobot 1.",

@@ -85,8 +85,8 @@ func (s *SubBalancerService) validateWeights(b *model.SubBalancer) error {
 // an anti-flapping floor for client devices, well above xray's own 10s clamp.
 const SubBalancerMinObservatoryInterval = 60 * time.Second
 
-// SubBalancerMaxObservatorySampling bounds the per-balancer probe count: xray
-// reads it into an int32, so a larger stored value wraps negative there.
+// SubBalancerMaxObservatorySampling is a policy cap on the per-balancer probe
+// count; 1000 is not an int32 limit.
 const SubBalancerMaxObservatorySampling = 1000
 
 // ValidProbeURL accepts absolute http(s) URLs; requireHost also rejects
@@ -139,6 +139,16 @@ func (s *SubBalancerService) validateObservatory(b *model.SubBalancer) error {
 	}
 	if o.Sampling != 0 && !ValidSubBalancerObservatorySampling(o.Sampling) {
 		return common.NewError("balancer observatory sampling must be between 1 and 1000")
+	}
+	if observatoryHasTimingOverride(o) {
+		panel, err := s.panelObservatoryConfig()
+		if err != nil {
+			return common.NewError("balancer observatory cannot be validated against the panel setting:", err)
+		}
+		resolved, _, _ := ApplySubBalancerObservatoryOverride(panel, o)
+		if !SafeSubBalancerObservatoryTiming(resolved.Interval, resolved.Sampling) {
+			return common.NewError("balancer observatory interval and sampling together exceed the client timer range")
+		}
 	}
 	return nil
 }

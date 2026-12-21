@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -365,109 +364,21 @@ const (
 	subBalancerProbeURL = "https://www.google.com/generate_204"
 )
 
-// subBalancerObservatoryConfig is the panel-wide burstObservatory ping config
-// emitted into every client-side balancer doc (subJsonObservatory setting).
-type subBalancerObservatoryConfig struct {
-	observatoryProbe
-	Connectivity string `json:"connectivity"`
-	Timeout      string `json:"timeout"`
-	HTTPMethod   string `json:"httpMethod"`
-}
-
-// observatoryProbe is the per-balancer override subset of the ping config; an
-// empty member keeps the value of the layer below it.
-type observatoryProbe struct {
-	Destination string `json:"destination"`
-	Interval    string `json:"interval"`
-	Sampling    int    `json:"sampling"`
-}
+type subBalancerObservatoryConfig = service.SubBalancerObservatoryConfig
 
 func defaultSubBalancerObservatoryConfig() subBalancerObservatoryConfig {
-	return subBalancerObservatoryConfig{
-		observatoryProbe: observatoryProbe{
-			Destination: subBalancerProbeURL,
-			Interval:    "1m",
-			Sampling:    2,
-		},
-		Connectivity: "",
-		Timeout:      "5s",
-		HTTPMethod:   "HEAD",
-	}
+	return service.DefaultSubBalancerObservatoryConfig()
 }
 
-// SetObservatoryConfig overrides defaults from the panel JSON setting: empty
-// keeps defaults, invalid values fall back, with the historical lax checks.
+// SetObservatoryConfig applies the historical lax panel setting parsing.
 func (s *SubJsonService) SetObservatoryConfig(cfg string) {
-	s.observatory = defaultSubBalancerObservatoryConfig()
-	if cfg == "" {
-		return
-	}
-	var parsed subBalancerObservatoryConfig
-	if err := json.Unmarshal([]byte(cfg), &parsed); err != nil {
-		logger.Warningf("subJsonObservatory: invalid JSON %q, using defaults: %v", cfg, err)
-		return
-	}
-	if parsed.Destination != "" {
-		if service.ValidProbeURL(parsed.Destination, false) {
-			s.observatory.Destination = parsed.Destination
-		} else {
-			logger.Warningf("subJsonObservatory: invalid destination %q, keeping default %q", parsed.Destination, s.observatory.Destination)
-		}
-	}
-	if parsed.Connectivity != "" {
-		if service.ValidProbeURL(parsed.Connectivity, false) {
-			s.observatory.Connectivity = parsed.Connectivity
-		} else {
-			logger.Warningf("subJsonObservatory: invalid connectivity %q, keeping default (skip)", parsed.Connectivity)
-		}
-	}
-	if parsed.Interval != "" {
-		if _, err := time.ParseDuration(parsed.Interval); err == nil {
-			s.observatory.Interval = parsed.Interval
-		} else {
-			logger.Warningf("subJsonObservatory: invalid interval %q, keeping default %q", parsed.Interval, s.observatory.Interval)
-		}
-	}
-	if parsed.Sampling > 0 {
-		s.observatory.Sampling = parsed.Sampling
-	}
-	if parsed.Timeout != "" {
-		if _, err := time.ParseDuration(parsed.Timeout); err == nil {
-			s.observatory.Timeout = parsed.Timeout
-		} else {
-			logger.Warningf("subJsonObservatory: invalid timeout %q, keeping default %q", parsed.Timeout, s.observatory.Timeout)
-		}
-	}
-	if parsed.HTTPMethod == "HEAD" || parsed.HTTPMethod == "GET" {
-		s.observatory.HTTPMethod = parsed.HTTPMethod
-	}
-}
-
-// applyObservatoryOverride writes every valid non-empty field of probe over
-// base; an empty or invalid field keeps the panel value.
-func applyObservatoryOverride(base *subBalancerObservatoryConfig, probe observatoryProbe) {
-	if probe.Destination != "" && service.ValidProbeURL(probe.Destination, true) {
-		base.Destination = probe.Destination
-	}
-	if probe.Interval != "" && service.ValidSubBalancerObservatoryInterval(probe.Interval) {
-		base.Interval = probe.Interval
-	}
-	if probe.Sampling != 0 && service.ValidSubBalancerObservatorySampling(probe.Sampling) {
-		base.Sampling = probe.Sampling
-	}
+	s.observatory = service.ParseSubBalancerObservatoryConfig(cfg)
 }
 
 // balancerObservatory is the burst observatory of one balancer: the panel
-// config under its override; an empty or invalid field keeps the panel value.
+// config under its override, with an unsafe timing override discarded.
 func (s *SubJsonService) balancerObservatory(prefix string, balancer *model.SubBalancer) map[string]any {
-	o := s.observatory
-	if override := balancer.Observatory; override != nil {
-		applyObservatoryOverride(&o, observatoryProbe{
-			Destination: override.Destination,
-			Interval:    override.Interval,
-			Sampling:    override.Sampling,
-		})
-	}
+	o := service.ResolveSubBalancerObservatory(s.observatory, balancer.Observatory)
 	return map[string]any{
 		"subjectSelector": []string{prefix},
 		"pingConfig": map[string]any{

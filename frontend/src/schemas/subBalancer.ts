@@ -13,6 +13,7 @@ export const SubBalancerProblemCodeSchema = z.enum([
   'invalid_observatory_destination',
   'invalid_observatory_interval',
   'invalid_observatory_sampling',
+  'invalid_observatory_timing',
 ]);
 export type SubBalancerProblemCode = z.infer<typeof SubBalancerProblemCodeSchema>;
 

@@ -1996,7 +1996,8 @@
           "hosts_excluded_from_json": "All enabled hosts of this inbound are excluded from the JSON format",
           "invalid_observatory_destination": "Stored probe URL override is invalid, so it is ignored and the panel value is used",
           "invalid_observatory_interval": "Stored probe interval override is invalid, so it is ignored and the panel value is used",
-          "invalid_observatory_sampling": "Stored sampling override is invalid, so it is ignored and the panel value is used"
+          "invalid_observatory_sampling": "Stored sampling override is invalid, so it is ignored and the panel value is used",
+          "invalid_observatory_timing": "Stored probe interval and sampling together exceed the client timer range, so the timing overrides are ignored and the panel or built-in values are used"
         },
         "weights": "Member weights",
         "weightsHelp": "Only for LeastLoad: a lower weight is picked more often; members without a value weigh 1.",

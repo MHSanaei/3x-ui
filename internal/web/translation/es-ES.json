@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "Todos los hosts habilitados de este inbound están excluidos del formato JSON",
           "invalid_observatory_destination": "La URL de sondeo guardada no es válida, por lo que se ignora y se usa el valor del panel",
           "invalid_observatory_interval": "El intervalo de sondeo guardado no es válido, por lo que se ignora y se usa el valor del panel",
-          "invalid_observatory_sampling": "El valor de muestreo guardado no es válido, por lo que se ignora y se usa el valor del panel"
+          "invalid_observatory_sampling": "El valor de muestreo guardado no es válido, por lo que se ignora y se usa el valor del panel",
+          "invalid_observatory_timing": "El intervalo y el muestreo de sondeo guardados juntos superan el rango del temporizador del cliente, por lo que se ignoran ambas sobrescrituras de tiempo y se usan los valores del panel o los integrados"
         },
         "weights": "Pesos de miembros",
         "weightsHelp": "Solo para LeastLoad: un peso más bajo se elige con más frecuencia; los miembros sin valor pesan 1.",

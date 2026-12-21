@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "Todos os hosts habilitados deste inbound estão excluídos do formato JSON",
           "invalid_observatory_destination": "A URL de sondagem armazenada é inválida, por isso é ignorada e o valor do painel é usado",
           "invalid_observatory_interval": "O intervalo de sondagem armazenado é inválido, por isso é ignorado e o valor do painel é usado",
-          "invalid_observatory_sampling": "O valor de amostragem armazenado é inválido, por isso é ignorado e o valor do painel é usado"
+          "invalid_observatory_sampling": "O valor de amostragem armazenado é inválido, por isso é ignorado e o valor do painel é usado",
+          "invalid_observatory_timing": "O intervalo e a amostragem de sondagem armazenados juntos excedem o intervalo do temporizador do cliente, portanto as sobrescritas de tempo são ignoradas e os valores do painel ou internos são usados"
         },
         "weights": "Pesos dos membros",
         "weightsHelp": "Apenas para LeastLoad: peso menor é escolhido com mais frequência; membros sem valor têm peso 1.",

@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "此入站的所有已啟用主機都已從 JSON 格式中排除",
           "invalid_observatory_destination": "已儲存的探測 URL 覆寫值無效，已忽略並使用面板值",
           "invalid_observatory_interval": "已儲存的探活間隔覆寫值無效，已忽略並使用面板值",
-          "invalid_observatory_sampling": "已儲存的取樣次數覆寫值無效，已忽略並使用面板值"
+          "invalid_observatory_sampling": "已儲存的取樣次數覆寫值無效，已忽略並使用面板值",
+          "invalid_observatory_timing": "已儲存的探測間隔與取樣次數合計超出用戶端計時器範圍，因此計時覆寫值將被忽略，並改用面板值或內建值"
         },
         "weights": "成員權重",
         "weightsHelp": "僅適用於 LeastLoad：權重越小越常被選中；未設定的成員權重為 1。",

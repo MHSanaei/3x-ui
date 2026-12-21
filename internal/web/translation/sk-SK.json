@@ -1996,7 +1996,8 @@
           "hosts_excluded_from_json": "Všetky povolené hosty tohto inboundu sú vylúčené z formátu JSON",
           "invalid_observatory_destination": "Uložená URL sondy je neplatná, preto sa ignoruje a použije sa hodnota panela",
           "invalid_observatory_interval": "Uložený interval kontroly je neplatný, preto sa ignoruje a použije sa hodnota panela",
-          "invalid_observatory_sampling": "Uložené vzorkovanie je neplatné, preto sa ignoruje a použije sa hodnota panela"
+          "invalid_observatory_sampling": "Uložené vzorkovanie je neplatné, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_timing": "Uložený interval a vzorkovanie sondy spolu prekračujú rozsah časovača klienta, preto sa obe prepísania časovania ignorujú a použijú sa hodnoty panela alebo vstavané"
         },
         "weights": "Váhy členov",
         "weightsHelp": "Iba pre LeastLoad: nižšia váha znamená častejší výber. Bez zadanej hodnoty má člen váhu 1.",

@@ -1866,7 +1866,8 @@
           "hosts_excluded_from_json": "このインバウンドの有効なホストはすべて JSON 形式から除外されています",
           "invalid_observatory_destination": "保存されたプローブ URL の上書きは無効なため無視され、パネルの値が使用されます",
           "invalid_observatory_interval": "保存されたプローブ間隔の上書きは無効なため無視され、パネルの値が使用されます",
-          "invalid_observatory_sampling": "保存されたサンプリング数の上書きは無効なため無視され、パネルの値が使用されます"
+          "invalid_observatory_sampling": "保存されたサンプリング数の上書きは無効なため無視され、パネルの値が使用されます",
+          "invalid_observatory_timing": "保存されたプローブ間隔とサンプリング数の合計がクライアントのタイマー範囲を超えるため、タイミングの上書きは無視され、パネル値または組み込み値が使用されます"
         },
         "weights": "メンバーの重み",
         "weightsHelp": "LeastLoad のみ：値が小さいほど選ばれやすくなります。未指定のメンバーは重み 1 です。",

@@ -29,6 +29,7 @@ const (
 	SubBalancerProblemInvalidObservatoryDestination = "invalid_observatory_destination"
 	SubBalancerProblemInvalidObservatoryInterval    = "invalid_observatory_interval"
 	SubBalancerProblemInvalidObservatorySampling    = "invalid_observatory_sampling"
+	SubBalancerProblemInvalidObservatoryTiming      = "invalid_observatory_timing"
 )
 
 // SubBalancerProblem is one reason a balancer cannot emit what an operator expects.
@@ -68,9 +69,19 @@ func (s *SubBalancerService) ListWithProblems() ([]*SubBalancerWithProblems, err
 	if err != nil {
 		return nil, err
 	}
+	var panel *SubBalancerObservatoryConfig
+	for _, b := range balancers {
+		if observatoryHasTimingOverride(b.Observatory) {
+			if cfg, err := s.panelObservatoryConfig(); err == nil {
+				panel = &cfg
+			}
+			break
+		}
+	}
 	out := make([]*SubBalancerWithProblems, 0, len(balancers))
 	for _, b := range balancers {
 		problems := diagnoseSubBalancer(b, byID, clientCounts, hostsClosed)
+		problems = append(problems, diagnoseObservatoryTiming(panel, b.Observatory)...)
 		out = append(out, &SubBalancerWithProblems{SubBalancer: *b, Problems: problems})
 	}
 	return out, nil
@@ -227,6 +238,25 @@ func diagnoseObservatoryOverride(o *model.SubBalancerObservatory) []SubBalancerP
 		})
 	}
 	return problems
+}
+
+// diagnoseObservatoryTiming reports an effective timing pair the renderer must
+// discard, naming only the override fields it actually dropped.
+func diagnoseObservatoryTiming(panel *SubBalancerObservatoryConfig, o *model.SubBalancerObservatory) []SubBalancerProblem {
+	if panel == nil || o == nil {
+		return nil
+	}
+	resolved, intervalApplied, samplingApplied := ApplySubBalancerObservatoryOverride(*panel, o)
+	if !intervalApplied && !samplingApplied {
+		return nil
+	}
+	if SafeSubBalancerObservatoryTiming(resolved.Interval, resolved.Sampling) {
+		return nil
+	}
+	return []SubBalancerProblem{{
+		Code:   SubBalancerProblemInvalidObservatoryTiming,
+		Detail: observatoryTimingDetail(intervalApplied, samplingApplied),
+	}}
 }
 
 // loggedProblems remembers the last reported fingerprint per balancer, so the
