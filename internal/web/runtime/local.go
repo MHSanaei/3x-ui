@@ -644,17 +644,28 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	})
 }
 
-func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {
+func (l *Local) RemoveUser(ctx context.Context, ib *model.Inbound, email string) error {
+	_, err := l.removeUser(ctx, ib, email, nil)
+	return err
+}
+
+// RemoveUserWithCutoffEvidence reports whether the raw removal succeeded on the expected owner.
+func (l *Local) RemoveUserWithCutoffEvidence(ctx context.Context, ib *model.Inbound, email string, expected *xray.Process) (bool, error) {
+	return l.removeUser(ctx, ib, email, expected)
+}
+
+func (l *Local) removeUser(_ context.Context, ib *model.Inbound, email string, expected *xray.Process) (bool, error) {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
 			l.deps.RequestReconcile()
 		}
-		return nil
+		return false, nil
 	}
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
-		return nil
+		return false, nil
 	}
-	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
+	confirmed := false
+	err := l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		confirmRemoval := target.confirmRemoval(ib.Tag, email)
 		if ib.Protocol == model.WireGuard {
 			err := api.RemoveWireguardUsers(ib.Tag, email)
@@ -679,8 +690,17 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 		if xray.UserRemovalConfirmed(err) {
 			confirmRemoval()
 		}
+		if err == nil && expected != nil && target.resolve != nil &&
+			target.process == expected && !target.ownerChanged() &&
+			!target.process.Retired() && target.process.IsRunning() {
+			confirmed = true
+		}
 		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	return confirmed, nil
 }
 
 func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []string) []error {
