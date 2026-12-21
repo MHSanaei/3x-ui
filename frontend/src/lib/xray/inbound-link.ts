@@ -1,6 +1,10 @@
 import { deriveWireguardPublicKey } from '@/utils';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
+import {
+  expandHostRemarkDisplay,
+  type HostRemarkDisplayContext,
+} from '@/lib/remark/remarkVariables';
 
 import type { Inbound } from '@/schemas/api/inbound';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -310,7 +314,12 @@ function amneziaWGFanout(
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, c),
+        remark: tunnelPeerRemark(
+          remark,
+          expandHostRemarkDisplay(e.remark, peerRemarkContext(c), inbound.remark ?? ''),
+          peerOffset + i,
+          c,
+        ),
         peerIndex: i,
       }),
     ),
@@ -578,6 +587,17 @@ function tunnelEndpoints(
   return [{ address: addr, port: inbound.port, remark: '' }];
 }
 
+function peerRemarkContext(peer: unknown): HostRemarkDisplayContext {
+  const p = (peer ?? {}) as Record<string, unknown>;
+  return {
+    email: typeof p.email === 'string' ? p.email : '',
+    subId: typeof p.subId === 'string' ? p.subId : '',
+    comment: typeof p.comment === 'string' ? p.comment : '',
+    tgId: typeof p.tgId === 'number' || typeof p.tgId === 'string' ? p.tgId : 0,
+    reset: typeof p.reset === 'number' ? p.reset : 0,
+  };
+}
+
 function tunnelPeerRemark(
   remark: string,
   endpointRemark: string,
@@ -605,7 +625,12 @@ function wireguardFanout(
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, p),
+        remark: tunnelPeerRemark(
+          remark,
+          expandHostRemarkDisplay(e.remark, peerRemarkContext(p), inbound.remark ?? ''),
+          peerOffset + i,
+          p,
+        ),
         peerIndex: i,
         finalmask: inbound.streamSettings?.finalmask,
         serverPublicKey,

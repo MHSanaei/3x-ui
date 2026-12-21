@@ -42,6 +42,7 @@ import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import { splitHostEntry, withHostPort } from '@/lib/hosts/host-port';
 import { resolveShareHost } from '@/lib/xray/inbound-link';
+import { REMARK_VARIABLES } from '@/lib/remark/remarkVariables';
 import { supportsTcpTlsCertProbe } from '@/lib/xray/protocol-capabilities';
 import HostAddressSelect from './HostAddressSelect';
 import { HostFinalMaskForm, HostMuxForm, HostSockoptForm } from './json-forms';
@@ -59,6 +60,8 @@ interface HostFormModalProps {
   save: (payload: BulkAddHostValues) => Promise<{ success?: boolean; msg?: string } | undefined>;
   onOpenChange: (open: boolean) => void;
 }
+
+const HOST_REMARK_VARIABLES = REMARK_VARIABLES.filter((v) => v.token !== 'HOST');
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -495,7 +498,7 @@ function HostFormSession({
                       tooltip={t('pages.hosts.hints.remark')}
                       rules={{ validate: rhfZodValidate(BulkAddHostSchema.shape.remark) }}
                     >
-                      <RemarkTemplateField maxLength={256} />
+                      <RemarkTemplateField maxLength={256} variables={HOST_REMARK_VARIABLES} />
                     </FormField>
                     <FormField
                       name="serverDescription"

@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { withHostEndpoints } from '@/lib/hosts/host-link';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
-import { genAmneziaWGPeerConfigs, genWireguardPeerConfigs } from '@/lib/xray/inbound-link';
+import {
+  amneziawgConfigFromLink,
+  genAmneziaWGPeerConfigs,
+  genAmneziaWGPeerLinks,
+  genWireguardPeerConfigs,
+  genWireguardPeerLinks,
+} from '@/lib/xray/inbound-link';
 import { buildAmneziaWGClientConfig } from '@/pages/clients/amneziawgConfig';
 import { buildTuicClientConfig } from '@/pages/clients/tuicConfig';
 import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
@@ -71,6 +77,70 @@ describe('inbounds page tunnel configs follow Hosts', () => {
     expect(peers).toHaveLength(1);
     expect(endpointLines(peers[0])).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
   });
+
+  it('expands host remark variables in WireGuard peer links and configs', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+    });
+    const hosts: HostRecord[] = [
+      { groupId: 'vars', inboundIds: [7], hosts: ['edge.example.com:443'], remark: '{{EMAIL}}' },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const links = genWireguardPeerLinks({
+      inbound: marked,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const configs = genWireguardPeerConfigs({
+      inbound: marked,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    expect(links.join('\n')).toContain('wg-alice-1');
+    expect(configs.join('\n')).toContain('# wg-alice-1');
+    expect([...links, ...configs].join('\n')).not.toContain('{{');
+  });
+
+  it('expands host remark variables in AmneziaWG peer links and configs', () => {
+    const inbound = {
+      port: 51821,
+      protocol: 'amneziawg',
+      remark: 'awg',
+      settings: {
+        server: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
+        clients: [{ email: 'alice', privateKey: 'clientPrivKey==', allowedIPs: ['10.8.1.2/32'] }],
+      },
+      streamSettings: {},
+    } as unknown as Inbound;
+    const hosts: HostRecord[] = [
+      { groupId: 'vars', inboundIds: [7], hosts: ['edge.example.com:443'], remark: '{EMAIL}' },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const configs = genAmneziaWGPeerConfigs({
+      inbound: marked,
+      remark: 'awg',
+      fallbackHostname: PANEL,
+    }).flat();
+    const links = genAmneziaWGPeerLinks({ inbound: marked, remark: 'awg', fallbackHostname: PANEL })
+      .flat()
+      .map((link) => amneziawgConfigFromLink(link));
+    expect(configs.join('\n')).toContain('# awg-alice-1');
+    expect(links.join('\n')).toContain('# awg-alice-1');
+    expect([...links, ...configs].join('\n')).not.toContain('{EMAIL}');
+  });
 });
 
 describe('clients page tunnel configs follow Hosts', () => {
@@ -102,6 +172,34 @@ describe('clients page tunnel configs follow Hosts', () => {
       buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', ep),
     );
     expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
+  });
+
+  it('expands host remark variables in the WireGuard client config comment', () => {
+    const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
+    const cfg = buildWireguardClientConfig(client, inbound, PANEL, '', '', {
+      dest: 'edge.example.com',
+      port: 443,
+      remark: '{EMAIL}',
+    });
+    expect(cfg).toContain('# wg - alice - alice');
+    expect(cfg).not.toContain('{EMAIL}');
+  });
+
+  it('expands host remark variables in the AmneziaWG client config comment', () => {
+    const inbound = {
+      id: 7,
+      remark: 'awg',
+      protocol: 'amneziawg',
+      port: 51821,
+      awgServer: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
+    } as unknown as InboundOption;
+    const cfg = buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', {
+      dest: 'edge.example.com',
+      port: 443,
+      remark: '{{EMAIL}}',
+    });
+    expect(cfg).toContain('# awg - alice - alice');
+    expect(cfg).not.toContain('{{');
   });
 
   it('keeps the inbound address when no Host applies to it', () => {
