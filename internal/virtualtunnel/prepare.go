@@ -29,6 +29,11 @@ const (
 // Protocols is the canonical list shown by the UI.
 var Protocols = []string{ProtocolOpenVPN, ProtocolL2TP, ProtocolPPTP, ProtocolIKEv2, ProtocolAnyConnect}
 
+const (
+	defaultL2TPPSK  = "change-me-ipsec-psk"
+	defaultIKEv2PSK = "change-me-ikev2-psk"
+)
+
 // Spec is what the process manager needs after config files exist on disk.
 type Spec struct {
 	Command string
@@ -457,7 +462,7 @@ func prepareL2TP(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	}
 	psk := cfg.IPSecPSK
 	if psk == "" {
-		psk = "change-me-ipsec-psk"
+		psk = defaultL2TPPSK
 	}
 	connName := fmt.Sprintf("xui-l2tp-%d", t.Id)
 	ipsecConf := strings.Join([]string{
@@ -509,7 +514,7 @@ func prepareIKEv2(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	}
 	psk := cfg.PSK
 	if psk == "" {
-		psk = "change-me-ikev2-psk"
+		psk = defaultIKEv2PSK
 	}
 	connName := fmt.Sprintf("xui-ikev2-%d", t.Id)
 	childName := fmt.Sprintf("xui-child-%d", t.Id)

@@ -4568,7 +4568,12 @@
               "mtproto",
               "amneziawg",
               "tuic",
-              "masque"
+              "masque",
+              "openvpn",
+              "l2tp",
+              "pptp",
+              "ikev2",
+              "anyconnect"
             ],
             "example": "vless",
             "type": "string"
@@ -8005,6 +8010,10 @@
           "password": {
             "type": "string"
           },
+          "role": {
+            "description": "Role is one of full_access, sudo, reseller or standard (see permission package).",
+            "type": "string"
+          },
           "username": {
             "type": "string"
           }
@@ -8012,6 +8021,7 @@
         "required": [
           "id",
           "password",
+          "role",
           "username"
         ],
         "type": "object"
@@ -8136,6 +8146,10 @@
     {
       "name": "Settings",
       "description": "Panel configuration and user credentials. All endpoints live under /panel/api/setting and require a logged-in session or Bearer token."
+    },
+    {
+      "name": "Admins",
+      "description": "Panel accounts and their capabilities. Admin accounts bypass capability checks; operator accounts are limited to their permission keys. Every route except /admins/me requires the matching admins capability."
     },
     {
       "name": "API Tokens",
@@ -17902,6 +17916,66 @@
         }
       }
     },
+    "/panel/api/clients/virtualConnections/{email}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Return the VPN connection details for every attached OpenVPN, L2TP, PPTP, IKEv2 or AnyConnect inbound. Each object carries the inbound address, port, transport, username, password and protocol-specific pre-shared key or CA certificate. OpenVPN entries also include a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
+        "operationId": "get_panel_api_clients_virtualConnections_email",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "path",
+            "required": true,
+            "description": "Client email (unique identifier).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "inboundId": 29,
+                      "protocol": "openvpn",
+                      "remark": "Office VPN",
+                      "tag": "in-1194-openvpn",
+                      "enable": true,
+                      "server": "vpn.example.com",
+                      "port": 1194,
+                      "transport": "udp",
+                      "username": "alice@example.test",
+                      "password": "s3cret-Pass",
+                      "configFilename": "openvpn-29.ovpn",
+                      "config": "client\ndev tun\n..."
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/clients/links/{email}": {
       "get": {
         "tags": [
@@ -21170,6 +21244,214 @@
         ],
         "summary": "Return the built-in default Xray JSON config template that ships with this panel version.",
         "operationId": "get_panel_api_setting_getDefaultJsonConfig",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/admins": {
+      "get": {
+        "tags": [
+          "Admins"
+        ],
+        "summary": "List every panel account without password hashes.",
+        "operationId": "get_panel_api_admins",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/admins/me": {
+      "get": {
+        "tags": [
+          "Admins"
+        ],
+        "summary": "Return the signed-in account, its role and its capability keys.",
+        "operationId": "get_panel_api_admins_me",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/admins/add": {
+      "post": {
+        "tags": [
+          "Admins"
+        ],
+        "summary": "Create a panel account. An operator can only grant capabilities it holds.",
+        "operationId": "post_panel_api_admins_add",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "username": "reseller",
+                "password": "s3cret-Pass",
+                "role": "operator",
+                "permissions": [
+                  "dashboard.view",
+                  "inbounds.view"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/admins/update/{id}": {
+      "post": {
+        "tags": [
+          "Admins"
+        ],
+        "summary": "Update an account. An empty password keeps the stored one.",
+        "operationId": "post_panel_api_admins_update_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "username": "reseller",
+                "role": "operator",
+                "permissions": [
+                  "dashboard.view"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/admins/del/{id}": {
+      "post": {
+        "tags": [
+          "Admins"
+        ],
+        "summary": "Delete an account. The last admin and the caller itself are protected.",
+        "operationId": "post_panel_api_admins_del_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",

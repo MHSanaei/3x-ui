@@ -27,11 +27,6 @@ export const keys = {
     list: () => ['admins', 'list'] as const,
     me: () => ['admins', 'me'] as const,
   },
-  externalApps: {
-    root: () => ['externalApps'] as const,
-    list: () => ['externalApps', 'list'] as const,
-    logs: (id: number) => ['externalApps', 'logs', id] as const,
-  },
   settings: {
     root: () => ['settings'] as const,
     all: () => ['settings', 'all'] as const,

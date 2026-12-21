@@ -1,6 +1,6 @@
 //go:build !windows
 
-package externalapp
+package procman
 
 import (
 	"os/exec"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// configureProcess puts the app in its own group so Stop reaches children.
+// configureProcess puts the process in its own group so Stop reaches children.
 func configureProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

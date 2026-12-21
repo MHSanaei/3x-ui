@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -724,12 +725,23 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	if err != nil {
 		return nil, nil, 0, traffic, err
 	}
+	virtualEmails, virtualEnabled, err := s.virtualSubscriptionClients(subId)
+	if err != nil {
+		return nil, nil, 0, traffic, err
+	}
 
-	if len(inbounds) == 0 && len(externalLinks) == 0 {
+	if len(inbounds) == 0 && len(externalLinks) == 0 && len(virtualEmails) == 0 {
 		return nil, nil, 0, traffic, nil
 	}
 
 	seenEmails := make(map[string]struct{})
+	for _, email := range virtualEmails {
+		seenEmails[email] = struct{}{}
+		s.omitOwner(email)
+	}
+	if virtualEnabled {
+		hasEnabledClient = true
+	}
 	for _, inbound := range inbounds {
 		clients := s.matchingWireguardDeviceClients(inbound, subId)
 		if len(clients) == 0 {
@@ -829,6 +841,9 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 				seenEmails[ext.Email] = struct{}{}
 			}
 		}
+	}
+	if result == nil && len(virtualEmails) > 0 {
+		result = []string{}
 	}
 
 	uniqueEmails := make([]string, 0, len(seenEmails))
@@ -3596,6 +3611,7 @@ type PageData struct {
 	Emails             []string
 	LinkRemarks        []string
 	PlaceholderMessage string
+	VirtualConnections []virtualtunnel.ClientConnection
 }
 
 // ResolveRequest extracts scheme, host, and header information from an HTTP request.

@@ -454,6 +454,7 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	info := a.subPageContext(page)
 	delete(info, "links")
 	delete(info, "linkRemarks")
+	delete(info, "virtualConnections")
 	delete(info, "subFormat")
 	info["emails"] = dedupeEmails(page.Emails)
 	c.JSON(http.StatusOK, info)
@@ -516,6 +517,14 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 		}
 		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
 			page.Result, page.LinkRemarks = []string{}, []string{}
+		}
+		if final != service.SubConfigsNone && page.PlaceholderMessage == "" {
+			connections, err := subReq.virtualConnections(subId)
+			if err != nil {
+				writeSubError(c, err)
+				return PageData{}, false
+			}
+			page.VirtualConnections = connections
 		}
 	}
 	return page, true
@@ -790,6 +799,7 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"datepicker":         datepicker,
 		"announce":           page.SubAnnounce,
 		"placeholderMessage": page.PlaceholderMessage,
+		"virtualConnections": page.VirtualConnections,
 	}
 }
 

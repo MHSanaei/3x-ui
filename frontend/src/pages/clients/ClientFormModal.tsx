@@ -28,6 +28,7 @@ import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form
 import { HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
+import { isVirtualTunnelProtocol } from '@/lib/xray/protocol-capabilities';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { ExternalLinksFormSchema, type ExternalLinkRow } from '@/schemas/external-link';
 import ClientExternalLinksFields from './ClientExternalLinksFields';
@@ -1345,12 +1346,60 @@ export default function ClientFormModal({
                   children: (
                     <>
                       {showVirtualTunnel && (
-                        <Alert
-                          style={{ marginBottom: 12 }}
-                          type="info"
-                          showIcon
-                          title={t('pages.clients.vpnCredentialsHint')}
-                        />
+                        <div className="vpn-credentials">
+                          <Alert
+                            style={{ marginBottom: 12 }}
+                            type="info"
+                            showIcon
+                            title={t('pages.clients.vpnCredentialsHint')}
+                          />
+                          <Form.Item
+                            htmlFor={`${uid}-vpn-username`}
+                            label={t('pages.clients.vpnUsername')}
+                            tooltip={t('pages.clients.vpnUsernameHint')}
+                          >
+                            <Input
+                              id={`${uid}-vpn-username`}
+                              value={email}
+                              style={{ flex: 1 }}
+                              onChange={(e) => methods.setValue('email', e.target.value)}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            htmlFor={`${uid}-vpn-password`}
+                            label={t('pages.clients.vpnPassword')}
+                            tooltip={t('pages.clients.vpnPasswordHint')}
+                          >
+                            <Space.Compact style={{ display: 'flex' }}>
+                              <Input
+                                id={`${uid}-vpn-password`}
+                                value={password}
+                                style={{ flex: 1 }}
+                                onChange={(e) => methods.setValue('password', e.target.value)}
+                              />
+                              <Button
+                                aria-label={t('regenerate')}
+                                icon={<ReloadOutlined aria-hidden />}
+                                onClick={regeneratePassword}
+                              />
+                            </Space.Compact>
+                          </Form.Item>
+                          <div className="vpn-credentials-protocols">
+                            <span>{t('pages.clients.vpnProtocols')}</span>
+                            {(inboundIds || [])
+                              .map((id) => inbounds.find((ib) => ib.id === id))
+                              .filter(
+                                (ib): ib is InboundOption =>
+                                  !!ib && isVirtualTunnelProtocol(ib.protocol || ''),
+                              )
+                              .map((ib) => (
+                                <Tag key={ib.id} color="geekblue">
+                                  {(ib.protocol || '').toUpperCase()} ·{' '}
+                                  {formatInboundLabel(ib.tag, ib.remark)}
+                                </Tag>
+                              ))}
+                          </div>
+                        </div>
                       )}
                       <Form.Item label={t('pages.clients.uuid')} htmlFor={`${uid}-uuid`}>
                         <Space.Compact style={{ display: 'flex' }}>
@@ -1368,29 +1417,31 @@ export default function ClientFormModal({
                         </Space.Compact>
                       </Form.Item>
 
-                      <Form.Item
-                        htmlFor={`${uid}-password`}
-                        label={t('pages.clients.password')}
-                        tooltip={t('pages.clients.passwordDesc')}
-                      >
-                        <Space.Compact style={{ display: 'flex' }}>
-                          <Input
-                            id={`${uid}-password`}
-                            aria-describedby={`${uid}-password-hint`}
-                            value={password}
-                            style={{ flex: 1 }}
-                            onChange={(e) => methods.setValue('password', e.target.value)}
-                          />
-                          <Button
-                            aria-label={t('regenerate')}
-                            icon={<ReloadOutlined aria-hidden />}
-                            onClick={regeneratePassword}
-                          />
-                        </Space.Compact>
-                        <span id={`${uid}-password-hint`} hidden>
-                          {t('pages.clients.passwordDesc')}
-                        </span>
-                      </Form.Item>
+                      {!showVirtualTunnel && (
+                        <Form.Item
+                          htmlFor={`${uid}-password`}
+                          label={t('pages.clients.password')}
+                          tooltip={t('pages.clients.passwordDesc')}
+                        >
+                          <Space.Compact style={{ display: 'flex' }}>
+                            <Input
+                              id={`${uid}-password`}
+                              aria-describedby={`${uid}-password-hint`}
+                              value={password}
+                              style={{ flex: 1 }}
+                              onChange={(e) => methods.setValue('password', e.target.value)}
+                            />
+                            <Button
+                              aria-label={t('regenerate')}
+                              icon={<ReloadOutlined aria-hidden />}
+                              onClick={regeneratePassword}
+                            />
+                          </Space.Compact>
+                          <span id={`${uid}-password-hint`} hidden>
+                            {t('pages.clients.passwordDesc')}
+                          </span>
+                        </Form.Item>
+                      )}
 
                       <Form.Item
                         htmlFor={`${uid}-sub-id`}

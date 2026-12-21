@@ -61,7 +61,13 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 	fillAbsentClientFields(rec, &updated, &limitHwid, keys)
 	updated.Email = strings.TrimSpace(updated.Email)
 	if updated.Email != rec.Email {
-		return true, false, common.NewError("renaming a VPN client is not supported")
+		var existing int64
+		if err := database.GetDB().Model(&model.ClientRecord{}).Where("LOWER(email) = LOWER(?) AND id <> ?", updated.Email, rec.Id).Count(&existing).Error; err != nil {
+			return true, false, err
+		}
+		if existing > 0 {
+			return true, false, common.NewError("another client already uses this email")
+		}
 	}
 	if err := validateClientsNames([]model.Client{updated}); err != nil {
 		return true, false, err
@@ -88,7 +94,7 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 	now := time.Now().UnixMilli()
 	record := updated.ToRecord()
 	updates := map[string]any{
-		"sub_id": record.SubID, "uuid": record.UUID, "password": record.Password, "auth": record.Auth,
+		"email": record.Email, "sub_id": record.SubID, "uuid": record.UUID, "password": record.Password, "auth": record.Auth,
 		"flow": record.Flow, "security": record.Security, "limit_ip": record.LimitIP, "limit_hwid": limitHwid,
 		"total_gb": record.TotalGB, "expiry_time": record.ExpiryTime, "enable": record.Enable,
 		"tg_id": record.TgID, "group_name": record.Group, "comment": record.Comment,
@@ -97,7 +103,15 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 		"client_host_rule_ids": model.EncodeClientHostRuleIds(updated.ClientHostRuleIds), "reverse": record.Reverse,
 		"updated_at": now,
 	}
-	if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Updates(updates).Error; err != nil {
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		if updated.Email != rec.Email {
+			return renameClientHistoryTx(tx, rec.Email, updated.Email, clientChangeSourcePanel, true)
+		}
+		return nil
+	}); err != nil {
 		return true, false, err
 	}
 	return true, false, s.RefreshVirtualInbounds(ids)

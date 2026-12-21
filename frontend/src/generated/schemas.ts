@@ -4542,7 +4542,12 @@ export const SCHEMAS: Record<string, unknown> = {
           "mtproto",
           "amneziawg",
           "tuic",
-          "masque"
+          "masque",
+          "openvpn",
+          "l2tp",
+          "pptp",
+          "ikev2",
+          "anyconnect"
         ],
         "example": "vless",
         "type": "string"
@@ -7980,7 +7985,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "role": {
-        "description": "Role is \"admin\" (unrestricted) or \"operator\" (limited by Permissions).",
+        "description": "Role is one of full_access, sudo, reseller or standard (see permission package).",
         "type": "string"
       },
       "username": {

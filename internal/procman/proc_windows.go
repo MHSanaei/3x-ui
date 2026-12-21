@@ -1,6 +1,6 @@
 //go:build windows
 
-package externalapp
+package procman
 
 import "os/exec"
 

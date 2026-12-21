@@ -3,11 +3,11 @@ package virtualtunnel
 import (
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/externalapp"
+	"github.com/mhsanaei/3x-ui/v3/internal/procman"
 )
 
 // manager supervises every tunnel daemon; logs live under bin/virtual-tunnels.
-var manager = externalapp.NewManager("virtual-tunnels")
+var manager = procman.NewManager("virtual-tunnels")
 
 // Supported reports whether protocol has an adapter.
 func Supported(protocol string) bool {

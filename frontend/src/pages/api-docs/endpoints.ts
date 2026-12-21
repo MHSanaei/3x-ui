@@ -2630,6 +2630,17 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/virtualConnections/:email',
+        summary:
+          'Return the VPN connection details for every attached OpenVPN, L2TP, PPTP, IKEv2 or AnyConnect inbound. Each object carries the inbound address, port, transport, username, password and protocol-specific pre-shared key or CA certificate. OpenVPN entries also include a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.',
+        params: [
+          { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": [\n    {\n      "inboundId": 29,\n      "protocol": "openvpn",\n      "remark": "Office VPN",\n      "tag": "in-1194-openvpn",\n      "enable": true,\n      "server": "vpn.example.com",\n      "port": 1194,\n      "transport": "udp",\n      "username": "alice@example.test",\n      "password": "s3cret-Pass",\n      "configFilename": "openvpn-29.ovpn",\n      "config": "client\\ndev tun\\n..."\n    }\n  ]\n}',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/links/:email',
         summary:
           'Return every URL for one client across all attached inbounds, one per advertised endpoint: the managed hosts of the inbound, else its streamSettings.externalProxy entries, else its own address. Supported protocols: vmess, vless, trojan, shadowsocks, hysteria, mtproto. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing.',
@@ -3183,61 +3194,6 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/admins/del/:id',
         summary: 'Delete an account. The last admin and the caller itself are protected.',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-    ],
-  },
-  {
-    id: 'external-apps',
-    title: 'External Apps',
-    description:
-      'Panel-supervised processes: bots, sidecars and tunnels that keep running after the panel starts them. Commands run with the panel user permissions, so only grant this capability to trusted operators.',
-    endpoints: [
-      {
-        method: 'GET',
-        path: '/panel/api/externalApps',
-        summary: 'List configured apps together with their live process status.',
-      },
-      {
-        method: 'GET',
-        path: '/panel/api/externalApps/logs/:id',
-        summary: 'Return the most recent output of one app (memory tail or its on-disk log).',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/add',
-        summary: 'Store a new app. It is not started until /start is called.',
-        body: '{\n  "name": "my-bot",\n  "command": "/usr/bin/my-bot",\n  "args": "--port 9000",\n  "workDir": "/opt/my-bot",\n  "env": "TOKEN=abc",\n  "autoStart": true\n}',
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/update/:id',
-        summary: 'Update an app. A running process keeps its old settings until restarted.',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/del/:id',
-        summary: 'Stop and delete an app.',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/start/:id',
-        summary: 'Start an app and return its status.',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/stop/:id',
-        summary: 'Terminate the app and its children.',
-        params: [{ name: 'id', in: 'path', type: 'integer' }],
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/externalApps/restart/:id',
-        summary: 'Stop, wait for exit, then start the app.',
         params: [{ name: 'id', in: 'path', type: 'integer' }],
       },
     ],

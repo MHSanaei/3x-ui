@@ -6,6 +6,7 @@ import {
   AppstoreOutlined,
   ClockCircleOutlined,
   CustomerServiceOutlined,
+  GlobalOutlined,
   LinkOutlined,
   StopOutlined,
   UnorderedListOutlined,
@@ -19,6 +20,8 @@ import SubConfigsTab from './SubConfigsTab';
 import SubHeader from './SubHeader';
 import SubHero from './SubHero';
 import SubLinksTab from './SubLinksTab';
+import VirtualConnectionList from '@/components/clients/VirtualConnectionList';
+import { VirtualConnectionsSchema } from '@/schemas/virtualConnection';
 import { buildSubApps, daysUntil, detectPlatform, resolveSubStatus } from './subPageModel';
 import './SubPage.css';
 
@@ -35,6 +38,8 @@ const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];
 const placeholderMessage = subData.placeholderMessage || '';
+const parsedConnections = VirtualConnectionsSchema.safeParse(subData.virtualConnections ?? []);
+const virtualConnections = parsedConnections.success ? parsedConnections.data : [];
 const linkEmails: string[] = Array.isArray(subData.emails) ? subData.emails : [];
 const linkRemarks: string[] = Array.isArray(subData.linkRemarks) ? subData.linkRemarks : [];
 const totalByte = Number(subData.totalByte || 0);
@@ -128,6 +133,19 @@ export default function SubPage() {
           </>
         ),
         children: <SubConfigsTab links={links} linkRemarks={linkRemarks} onCopy={copy} />,
+      });
+    }
+    if (virtualConnections.length > 0) {
+      items.push({
+        key: 'vpn',
+        icon: <GlobalOutlined aria-hidden />,
+        label: (
+          <>
+            {t('subscription.tabVpn')}
+            <span className="sub-tab-count">{virtualConnections.length}</span>
+          </>
+        ),
+        children: <VirtualConnectionList connections={virtualConnections} onCopy={copy} />,
       });
     }
     return items;

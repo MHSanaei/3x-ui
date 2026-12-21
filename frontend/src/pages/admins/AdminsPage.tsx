@@ -68,7 +68,6 @@ const PERMISSION_GROUPS: { family: string; keys: string[] }[] = [
   { family: 'menu.hosts', keys: ['hosts.view', 'hosts.edit'] },
   { family: 'menu.outbounds', keys: ['xray.view', 'xray.edit'] },
   { family: 'menu.settings', keys: ['settings.view', 'settings.edit'] },
-  { family: 'pages.settings.externalApps', keys: ['external_apps.view', 'external_apps.edit'] },
   { family: 'menu.admins', keys: ['admins.view', 'admins.edit'] },
   { family: 'menu.apiDocs', keys: ['api_docs.view'] },
 ];

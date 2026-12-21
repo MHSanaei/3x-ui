@@ -59,17 +59,6 @@ type User struct {
 	Permissions string `json:"-" gorm:"type:text;default:''"`
 }
 
-// ExternalApp is a user-managed process the panel supervises (bots, sidecars, tunnels).
-type ExternalApp struct {
-	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Name      string `json:"name" gorm:"uniqueIndex;size:128"`
-	Command   string `json:"command" gorm:"size:512"`
-	Args      string `json:"args" gorm:"type:text"`
-	WorkDir   string `json:"workDir" gorm:"size:512"`
-	Env       string `json:"env" gorm:"type:text"`
-	AutoStart bool   `json:"autoStart" gorm:"default:false"`
-}
-
 // VirtualTunnel is a VPN daemon (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) the panel configures and supervises.
 type VirtualTunnel struct {
 	Id        int            `json:"id" gorm:"primaryKey;autoIncrement"`

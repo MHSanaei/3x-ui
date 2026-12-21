@@ -1,5 +1,5 @@
-// Package externalapp supervises user-managed processes started from the panel.
-package externalapp
+// Package procman supervises the local VPN daemon processes started by virtual tunnel inbounds.
+package procman
 
 import (
 	"errors"
@@ -13,9 +13,6 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 const logLimit = 64 << 10
@@ -28,6 +25,16 @@ type Status struct {
 	StartedAt int64  `json:"startedAt"`
 	ExitCode  int    `json:"exitCode"`
 	Error     string `json:"error"`
+}
+
+// Spec is the command and environment needed to launch one supervised process.
+type Spec struct {
+	Id      int
+	Name    string
+	Command string
+	Args    string
+	WorkDir string
+	Env     string
 }
 
 type ringBuffer struct {
@@ -61,7 +68,7 @@ type instance struct {
 	errText   string
 }
 
-// Manager owns the processes of one feature area (external apps or tunnels).
+// Manager owns the processes of one feature area.
 type Manager struct {
 	mu        sync.Mutex
 	instances map[int]*instance
@@ -73,29 +80,24 @@ func NewManager(namespace string) *Manager {
 	return &Manager{instances: map[int]*instance{}, namespace: namespace}
 }
 
-var defaultManager = NewManager("external-apps")
-
-// Default returns the process-wide manager.
-func Default() *Manager { return defaultManager }
-
 func (m *Manager) logPath(id int) string {
 	namespace := m.namespace
 	if namespace == "" {
-		namespace = "external-apps"
+		namespace = "virtual-tunnels"
 	}
 	return filepath.Join(config.GetBinFolderPath(), namespace, fmt.Sprintf("%d.log", id))
 }
 
-// Start launches the app unless it is already running.
-func (m *Manager) Start(app *model.ExternalApp) error {
+// Start launches the process unless it is already running.
+func (m *Manager) Start(app *Spec) error {
 	if app == nil {
-		return errors.New("external app is nil")
+		return errors.New("process is nil")
 	}
 	command := strings.TrimSpace(app.Command)
 	if command == "" {
 		return errors.New("command is empty")
 	}
-	args, err := Tokenize(app.Args)
+	args, err := parseArguments(app.Args)
 	if err != nil {
 		return err
 	}
@@ -104,7 +106,7 @@ func (m *Manager) Start(app *model.ExternalApp) error {
 	inst := m.instances[app.Id]
 	if inst != nil && inst.running {
 		m.mu.Unlock()
-		return errors.New("external app is already running")
+		return errors.New("process is already running")
 	}
 	if inst == nil {
 		inst = &instance{log: &ringBuffer{}}
@@ -114,7 +116,7 @@ func (m *Manager) Start(app *model.ExternalApp) error {
 	if dir := strings.TrimSpace(app.WorkDir); dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), ParseEnv(app.Env)...)
+	cmd.Env = append(os.Environ(), parseEnv(app.Env)...)
 	configureProcess(cmd)
 
 	writers := []io.Writer{inst.log}
@@ -169,7 +171,7 @@ func (m *Manager) wait(id int, cmd *exec.Cmd) {
 	fmt.Fprintf(inst.log, "[process exited at %s with code %d]\n", time.Now().Format(time.RFC3339), inst.exitCode)
 }
 
-// Stop terminates the app's process tree and returns at once.
+// Stop terminates the process tree and returns at once.
 func (m *Manager) Stop(id int) error {
 	m.mu.Lock()
 	inst := m.instances[id]
@@ -182,7 +184,7 @@ func (m *Manager) Stop(id int) error {
 	return terminate(cmd)
 }
 
-// Status reports one app.
+// Status reports one process.
 func (m *Manager) Status(id int) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -218,23 +220,6 @@ func (m *Manager) Logs(id int) string {
 	return string(data)
 }
 
-// StartAutoStart launches every app flagged for boot.
-func (m *Manager) StartAutoStart() {
-	if database.GetDB() == nil {
-		return
-	}
-	apps := []model.ExternalApp{}
-	if err := database.GetDB().Where("auto_start = ?", true).Find(&apps).Error; err != nil {
-		logger.Warning("external apps autostart:", err)
-		return
-	}
-	for i := range apps {
-		if err := m.Start(&apps[i]); err != nil {
-			logger.Warningf("external app %q autostart: %v", apps[i].Name, err)
-		}
-	}
-}
-
 // StopAll terminates every process, used when the panel shuts down.
 func (m *Manager) StopAll() {
 	m.mu.Lock()
@@ -250,8 +235,7 @@ func (m *Manager) StopAll() {
 	}
 }
 
-// ParseEnv turns KEY=value lines into process environment entries.
-func ParseEnv(raw string) []string {
+func parseEnv(raw string) []string {
 	out := []string{}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
@@ -263,9 +247,8 @@ func ParseEnv(raw string) []string {
 	return out
 }
 
-// Tokenize splits an argument string, honouring single and double quotes
-// and backslash escapes.
-func Tokenize(raw string) ([]string, error) {
+// Tokenize splits an argument string, honouring single and double quotes and backslash escapes.
+func parseArguments(raw string) ([]string, error) {
 	args := []string{}
 	var current strings.Builder
 	inSingle, inDouble, escaped, hasToken := false, false, false, false
@@ -302,100 +285,4 @@ func Tokenize(raw string) ([]string, error) {
 		args = append(args, current.String())
 	}
 	return args, nil
-}
-
-// List returns every configured app.
-func List() ([]model.ExternalApp, error) {
-	apps := []model.ExternalApp{}
-	err := database.GetDB().Order("id").Find(&apps).Error
-	return apps, err
-}
-
-// Get loads one app by id.
-func Get(id int) (*model.ExternalApp, error) {
-	app := &model.ExternalApp{}
-	if err := database.GetDB().First(app, id).Error; err != nil {
-		return nil, err
-	}
-	return app, nil
-}
-
-func normalize(app *model.ExternalApp) error {
-	app.Name = strings.TrimSpace(app.Name)
-	app.Command = strings.TrimSpace(app.Command)
-	if app.Name == "" {
-		return errors.New("name can not be empty")
-	}
-	if app.Command == "" {
-		return errors.New("command can not be empty")
-	}
-	if _, err := Tokenize(app.Args); err != nil {
-		return err
-	}
-	return nil
-}
-
-func uniqueName(name string, exceptID int) error {
-	var count int64
-	q := database.GetDB().Model(&model.ExternalApp{}).Where("name = ?", name)
-	if exceptID > 0 {
-		q = q.Where("id <> ?", exceptID)
-	}
-	if err := q.Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return errors.New("an app with this name already exists")
-	}
-	return nil
-}
-
-// Create stores a new app after validating its fields.
-func Create(app *model.ExternalApp) error {
-	if err := normalize(app); err != nil {
-		return err
-	}
-	if err := uniqueName(app.Name, 0); err != nil {
-		return err
-	}
-	return database.GetDB().Create(app).Error
-}
-
-// Update rewrites a stored app; a running one keeps the old process until restarted.
-func Update(app *model.ExternalApp) error {
-	if err := normalize(app); err != nil {
-		return err
-	}
-	if err := uniqueName(app.Name, app.Id); err != nil {
-		return err
-	}
-	return database.GetDB().Model(&model.ExternalApp{}).Where("id = ?", app.Id).Updates(map[string]any{
-		"name":       app.Name,
-		"command":    app.Command,
-		"args":       app.Args,
-		"work_dir":   app.WorkDir,
-		"env":        app.Env,
-		"auto_start": app.AutoStart,
-	}).Error
-}
-
-// Delete stops the process, then removes the row.
-func Delete(id int) error {
-	_ = Default().Stop(id)
-	return database.GetDB().Delete(&model.ExternalApp{}, id).Error
-}
-
-// Restart stops the app, waits briefly for exit, then starts it again.
-func (m *Manager) Restart(app *model.ExternalApp) error {
-	if err := m.Stop(app.Id); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for m.Status(app.Id).Running && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
-	if m.Status(app.Id).Running {
-		return errors.New("process did not stop in time")
-	}
-	return m.Start(app)
 }

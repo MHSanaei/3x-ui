@@ -22,6 +22,9 @@ import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ConfigBlock from '@/components/clients/ConfigBlock';
+import VirtualConnectionList from '@/components/clients/VirtualConnectionList';
+import { VirtualConnectionsSchema, type VirtualConnection } from '@/schemas/virtualConnection';
+import { isVirtualTunnelProtocol } from '@/lib/xray/protocol-capabilities';
 import {
   buildWireguardDeviceConfigs,
   findWireguardInbounds,
@@ -120,6 +123,7 @@ export default function ClientInfoModal({
   const dateLabel = (ts?: number) => (!ts || ts <= 0 ? '-' : IntlUtil.formatDate(ts, datepicker));
   const [messageApi, messageContextHolder] = message.useMessage();
   const [links, setLinks] = useState<string[]>([]);
+  const [virtualConnections, setVirtualConnections] = useState<VirtualConnection[]>([]);
   const [clientIps, setClientIps] = useState<ClientIpInfo[]>([]);
   const [ipsLoading, setIpsLoading] = useState(false);
   const [ipsClearing, setIpsClearing] = useState(false);
@@ -148,6 +152,7 @@ export default function ClientInfoModal({
     setSyncedSubId(openSubId);
     if (openSubId === null) {
       setLinks([]);
+      setVirtualConnections([]);
       setClientIps([]);
       setIpsModalOpen(false);
       resetHwids();
@@ -169,6 +174,32 @@ export default function ClientInfoModal({
       cancelled = true;
     };
   }, [open, client?.subId]);
+
+  const hasVirtualInbounds = useMemo(
+    () =>
+      (client?.inboundIds ?? []).some((id) =>
+        isVirtualTunnelProtocol(inboundsById[id]?.protocol ?? ''),
+      ),
+    [client, inboundsById],
+  );
+
+  useEffect(() => {
+    if (!open || !client?.email || !hasVirtualInbounds) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const msg = (await HttpUtil.get(
+        `/panel/api/clients/virtualConnections/${encodeURIComponent(client.email!)}`,
+      )) as ApiMsg<unknown>;
+      if (cancelled) return;
+      const parsed = VirtualConnectionsSchema.safeParse(msg?.success ? msg.obj : []);
+      setVirtualConnections(parsed.success ? parsed.data : []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, client?.email, hasVirtualInbounds]);
 
   const traffic = client?.traffic || null;
   const totalBytes = client?.totalGB || 0;
@@ -768,6 +799,13 @@ export default function ClientInfoModal({
                     </div>
                   </div>
                 )}
+              </>
+            )}
+
+            {virtualConnections.length > 0 && (
+              <>
+                <Divider>{t('subscription.vpn.title')}</Divider>
+                <VirtualConnectionList connections={virtualConnections} onCopy={copyValue} />
               </>
             )}
 

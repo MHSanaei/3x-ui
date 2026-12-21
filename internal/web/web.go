@@ -23,7 +23,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
-	"github.com/mhsanaei/3x-ui/v3/internal/externalapp"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
@@ -827,7 +826,6 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		_ = s.discordGateway.Start(s.ctx)
 	}
 
-	externalapp.Default().StartAutoStart()
 	virtualtunnel.StartEnabledInbounds()
 
 	return nil
@@ -846,7 +844,6 @@ func (s *Server) StopPanelOnly(ctx context.Context) error {
 
 func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
-	externalapp.Default().StopAll()
 	virtualtunnel.StopAll()
 	var err1 error
 	var err2 error

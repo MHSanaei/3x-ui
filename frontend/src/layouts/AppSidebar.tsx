@@ -6,7 +6,6 @@ import { Drawer, Layout, Menu, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ApartmentOutlined,
-  AppstoreOutlined,
   CloseOutlined,
   CloudServerOutlined,
   ClusterOutlined,
@@ -257,11 +256,6 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         key: '/settings#subscription',
         icon: <CloudServerOutlined aria-hidden />,
         label: t('pages.settings.subSettings'),
-      },
-      {
-        key: '/settings#external-apps',
-        icon: <AppstoreOutlined aria-hidden />,
-        label: t('pages.settings.externalApps'),
       },
     ];
     if (showSubFormats) {

@@ -109,7 +109,23 @@
     "support": "Soporte",
     "qrTitle": "Escanea. Importa. Conéctate.",
     "qrHint": "Escanéalo con tu aplicación cliente. Mantén este código en privado.",
-    "saveQr": "Guardar QR"
+    "saveQr": "Guardar QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "server": "Server",
+      "port": "Port",
+      "transport": "Transport",
+      "preSharedKey": "Pre-shared key",
+      "downloadProfile": "Download OpenVPN profile",
+      "downloadCa": "Download CA certificate",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password.",
+      "l2tpHint": "Connect with L2TP/IPsec using the server address, username, password and pre-shared key.",
+      "pptpHint": "Connect with PPTP using the server address, username and password.",
+      "ikev2Hint": "Connect with IKEv2 using the EAP username and password together with the pre-shared key. Also allow UDP 500 and 4500.",
+      "anyconnectHint": "Trust the downloaded CA certificate in your AnyConnect-compatible client, then sign in with the username and password."
+    }
   },
   "menu": {
     "theme": "Tema",
@@ -1225,7 +1241,12 @@
       "fieldAdTag": "Etiqueta publicitaria",
       "fieldGroup": "Grupo",
       "changes": "Cambios",
-      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password above is the VPN password. Disabled clients are not allowed to sign in."
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Nombre",
@@ -2166,8 +2187,7 @@
       "wechatReportTime": "Horario del informe",
       "wechatReportTimeDesc": "Usa una expresión cron o un valor como @daily.",
       "wechatEvents": "Alertas de eventos",
-      "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales.",
-      "externalApps": "External Apps"
+      "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales."
     },
     "xray": {
       "openvpnImport": {
@@ -2935,37 +2955,6 @@
       "defaultHint": "Changing the role loads its default permissions; you can fine-tune them below.",
       "searchPlaceholder": "Search admins",
       "noAccess": "You do not have permission to view this page."
-    },
-    "externalApps": {
-      "title": "External Apps",
-      "intro": "Processes the panel starts, stops and keeps running for you.",
-      "add": "Add app",
-      "edit": "Edit app",
-      "name": "Name",
-      "command": "Command",
-      "args": "Arguments",
-      "argsHint": "Quotes group an argument; backslash escapes the next character.",
-      "workDir": "Working directory",
-      "env": "Environment",
-      "envHint": "One KEY=value per line.",
-      "autoStart": "Start with the panel",
-      "status": "Status",
-      "running": "Running",
-      "stopped": "Stopped",
-      "start": "Start",
-      "stop": "Stop",
-      "restart": "Restart",
-      "logs": "Logs",
-      "noLogs": "No output yet.",
-      "deleteConfirm": "Delete this app and stop it?",
-      "save": "Save",
-      "cancel": "Cancel",
-      "created": "App created",
-      "updated": "App updated",
-      "deleted": "App deleted",
-      "started": "App started",
-      "stoppedMsg": "App stopped",
-      "restarted": "App restarted"
     }
   },
   "tgbot": {

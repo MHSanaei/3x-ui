@@ -57,24 +57,22 @@ func DefaultSet(role string) Set {
 
 // Capability keys. A family has a view key for reads and an edit key for writes.
 const (
-	DashboardView    = "dashboard.view"
-	InboundsView     = "inbounds.view"
-	InboundsEdit     = "inbounds.edit"
-	ClientsView      = "clients.view"
-	ClientsEdit      = "clients.edit"
-	NodesView        = "nodes.view"
-	NodesEdit        = "nodes.edit"
-	HostsView        = "hosts.view"
-	HostsEdit        = "hosts.edit"
-	XrayView         = "xray.view"
-	XrayEdit         = "xray.edit"
-	SettingsView     = "settings.view"
-	SettingsEdit     = "settings.edit"
-	AdminsView       = "admins.view"
-	AdminsEdit       = "admins.edit"
-	ExternalAppsView = "external_apps.view"
-	ExternalAppsEdit = "external_apps.edit"
-	APIDocsView      = "api_docs.view"
+	DashboardView = "dashboard.view"
+	InboundsView  = "inbounds.view"
+	InboundsEdit  = "inbounds.edit"
+	ClientsView   = "clients.view"
+	ClientsEdit   = "clients.edit"
+	NodesView     = "nodes.view"
+	NodesEdit     = "nodes.edit"
+	HostsView     = "hosts.view"
+	HostsEdit     = "hosts.edit"
+	XrayView      = "xray.view"
+	XrayEdit      = "xray.edit"
+	SettingsView  = "settings.view"
+	SettingsEdit  = "settings.edit"
+	AdminsView    = "admins.view"
+	AdminsEdit    = "admins.edit"
+	APIDocsView   = "api_docs.view"
 )
 
 // Keys is the canonical order used by the UI and by Encode.
@@ -87,7 +85,6 @@ var Keys = []string{
 	XrayView, XrayEdit,
 	SettingsView, SettingsEdit,
 	AdminsView, AdminsEdit,
-	ExternalAppsView, ExternalAppsEdit,
 	APIDocsView,
 }
 
@@ -162,7 +159,6 @@ var familyPrefixes = []struct {
 	{"/realityWatch", "xray"},
 	{"/setting", "settings"},
 	{"/admins", "admins"},
-	{"/externalApps", "external_apps"},
 }
 
 // AlwaysAllowed lists authenticated bootstrap routes every signed-in account needs.

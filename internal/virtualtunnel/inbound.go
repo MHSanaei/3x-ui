@@ -11,8 +11,8 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/externalapp"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/procman"
 )
 
 // IsVirtualInboundProtocol reports whether an inbound protocol is a local VPN daemon.
@@ -181,7 +181,7 @@ func StartInbound(inbound *model.Inbound) error {
 	if err != nil {
 		return err
 	}
-	return manager.Start(&model.ExternalApp{
+	return manager.Start(&procman.Spec{
 		Id:      inbound.Id,
 		Name:    inbound.Tag,
 		Command: spec.Command,
@@ -214,7 +214,7 @@ func RestartInbound(inbound *model.Inbound) error {
 }
 
 // InboundStatus returns the live daemon state.
-func InboundStatus(id int) externalapp.Status { return manager.Status(id) }
+func InboundStatus(id int) procman.Status { return manager.Status(id) }
 
 // InboundLogs returns recent daemon output.
 func InboundLogs(id int) string { return manager.Logs(id) }

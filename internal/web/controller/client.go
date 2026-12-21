@@ -70,6 +70,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/usageHistory/:email", a.getUsageHistory)
 	g.GET("/subLinks/:subId", a.getSubLinks)
 	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
+	g.GET("/virtualConnections/:email", a.getVirtualConnections)
 	g.GET("/links/:email", a.getClientLinks)
 	g.POST("/happLink/:id", a.generateHappLink)
 
@@ -1192,6 +1193,17 @@ func (a *ClientController) getClientLinks(c *gin.Context) {
 		return
 	}
 	jsonObj(c, links, nil)
+}
+
+// getVirtualConnections returns the VPN credentials and downloadable profiles for one client.
+func (a *ClientController) getVirtualConnections(c *gin.Context) {
+	connections, err := a.clientService.VirtualConnections(c.Param("email"), resolveHost(c))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	jsonObj(c, connections, nil)
 }
 
 func (a *ClientController) generateHappLink(c *gin.Context) {

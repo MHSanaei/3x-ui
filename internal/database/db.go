@@ -107,7 +107,6 @@ func allModels() []any {
 		&model.InboundMoveParticipantAction{},
 		&model.InboundMovePeer{},
 		&model.MasterRouting{},
-		&model.ExternalApp{},
 	}
 }
 
@@ -131,6 +130,15 @@ func normalizeUserRoles(db *gorm.DB) error {
 		return err
 	}
 	return db.Model(&model.User{}).Where("role = ?", "operator").Update("role", "standard").Error
+}
+
+// dropExternalAppsTable removes the retired standalone process manager's storage.
+func dropExternalAppsTable() error {
+	migrator := db.Migrator()
+	if migrator.HasTable("external_apps") {
+		return migrator.DropTable("external_apps")
+	}
+	return nil
 }
 
 func migrateOutboundSubscriptionUserAgentColumn() error {
@@ -234,6 +242,9 @@ func initModels() error {
 		}
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
+		return err
+	}
+	if err := dropExternalAppsTable(); err != nil {
 		return err
 	}
 	if err := normalizeUserRoles(db); err != nil {
