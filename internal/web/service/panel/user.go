@@ -3,7 +3,6 @@ package panel
 import (
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"gorm.io/gorm"
@@ -129,15 +128,6 @@ func (s *UserService) BumpLoginEpoch() error {
 		Error
 }
 
-func (s *UserService) UpdateUser(id int, username string, password string) error {
-	var user model.User
-	if err := database.GetDB().Select("login_epoch").First(&user, id).Error; err != nil {
-		return err
-	}
-	_, err := s.UpdateUserWithEpoch(id, user.LoginEpoch, username, password)
-	return err
-}
-
 var ErrUserEpochConflict = errors.New("user session epoch changed; please sign in again")
 
 // UpdateUserWithEpoch commits credentials and their 2FA reset only at the
@@ -148,9 +138,6 @@ func (s *UserService) UpdateUserWithEpoch(id int, expectedEpoch int64, username,
 	}
 	if username == "" || password == "" {
 		return 0, errors.New("username and password must not be empty")
-	}
-	if expectedEpoch == math.MaxInt64 {
-		return 0, ErrUserEpochConflict
 	}
 	db := database.GetDB()
 	hashedPassword, err := crypto.HashPasswordAsBcrypt(password)

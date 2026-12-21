@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/xlzd/gotp"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -36,6 +37,35 @@ func TestUpdateUserStaleEpochConflictLeavesCredentialsAndTwoFactorUnchanged(t *t
 	testUpdateUserEpoch(t, "stale")
 }
 
+// revokeAfterCredentialUpdate bumps the login epoch right behind the route's credential
+// write, as a revocation landing before the handler mints its cookie would.
+func revokeAfterCredentialUpdate(t *testing.T) {
+	t.Helper()
+	const hook = "test:revoke-after-credential-update"
+	db := database.GetDB()
+	fired := false
+	err := db.Callback().Update().After("gorm:update").Register(hook, func(tx *gorm.DB) {
+		values, ok := tx.Statement.Dest.(map[string]any)
+		if fired || tx.Error != nil || !ok || values["username"] != "updated-admin" {
+			return
+		}
+		fired = true
+		bump := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE users SET login_epoch = login_epoch + 1")
+		if bump.Error != nil {
+			t.Errorf("revoke behind the credential update: %v", bump.Error)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Callback().Update().Remove(hook)
+		if !fired {
+			t.Error("the revocation never ran behind the credential update")
+		}
+	})
+}
+
 func testUpdateUserEpoch(t *testing.T, mode string) {
 	t.Helper()
 	engine, auth := newAPIAuthTestEngine(t)
@@ -51,11 +81,7 @@ func testUpdateUserEpoch(t *testing.T, mode string) {
 	}
 	settings := NewSettingController(api)
 	if mode == "later-revocation" {
-		settings.afterUserUpdateHook = func() {
-			if err := auth.userService.BumpLoginEpoch(); err != nil {
-				t.Fatal(err)
-			}
-		}
+		revokeAfterCredentialUpdate(t)
 	}
 	engine.GET("/test-csrf", func(c *gin.Context) {
 		token, err := session.EnsureCSRFToken(c)
@@ -69,7 +95,7 @@ func testUpdateUserEpoch(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := auth.userService.UpdateUser(user.Id, "epoch-admin", "old-password"); err != nil {
+	if _, err := auth.userService.UpdateUserWithEpoch(user.Id, user.LoginEpoch, "epoch-admin", "old-password"); err != nil {
 		t.Fatal(err)
 	}
 	before, err := auth.userService.GetFirstUser()

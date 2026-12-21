@@ -116,8 +116,8 @@ func TestUserSettersRefuseNamesTheLoginRouteRefuses(t *testing.T) {
 	if err := svc.UpdateFirstUser(long, "s3cret-Pass"); err == nil {
 		t.Fatal("UpdateFirstUser stored a name the login route refuses")
 	}
-	if err := svc.UpdateUser(user.Id, long, "s3cret-Pass"); err == nil {
-		t.Fatal("UpdateUser stored a name the login route refuses")
+	if _, err := svc.UpdateUserWithEpoch(user.Id, user.LoginEpoch, long, "s3cret-Pass"); err == nil {
+		t.Fatal("UpdateUserWithEpoch stored a name the login route refuses")
 	}
 	var stored model.User
 	if err := database.GetDB().First(&stored, user.Id).Error; err != nil || stored.Username != "admin" {

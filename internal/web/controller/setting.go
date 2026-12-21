@@ -53,12 +53,11 @@ type validateRegexForm struct {
 
 // SettingController handles settings and user management operations.
 type SettingController struct {
-	settingService      service.SettingService
-	userService         panel.UserService
-	panelService        panel.PanelService
-	apiTokenService     panel.ApiTokenService
-	xrayService         service.XrayService
-	afterUserUpdateHook func() // Test seam after credentials commit and before session save.
+	settingService  service.SettingService
+	userService     panel.UserService
+	panelService    panel.PanelService
+	apiTokenService panel.ApiTokenService
+	xrayService     service.XrayService
 }
 
 // NewSettingController creates a new SettingController and initializes its routes.
@@ -235,9 +234,7 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		return
 	}
 	if err == nil {
-		if a.afterUserUpdateHook != nil {
-			a.afterUserUpdateHook()
-		}
+		// The cookie carries the epoch this update committed: a later revocation still ends it.
 		err = session.SetLoginUser(c, &model.User{Id: user.Id, LoginEpoch: committedEpoch})
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUser"), err)
