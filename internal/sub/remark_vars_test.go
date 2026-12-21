@@ -240,12 +240,12 @@ func hostRemarkService(template string) (*SubService, *model.Inbound, model.Clie
 	return s, inbound, client
 }
 
-// With no global template the host remark is the whole config name; an empty
-// remark keeps the inbound-email fallback.
-func TestGenHostRemark_NoTemplate_HostRemarkIsTheName(t *testing.T) {
+// With no template configured, genHostRemark falls back to the inbound remark,
+// host and email joined by "-".
+func TestGenHostRemark_NoTemplate_Fallback(t *testing.T) {
 	s, inbound, client := hostRemarkService("")
-	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "Relay" {
-		t.Fatalf("genHostRemark = %q, want the host remark alone", got)
+	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "DE-Relay-john@example.com" {
+		t.Fatalf("genHostRemark = %q, want %q", got, "DE-Relay-john@example.com")
 	}
 	if got := s.genHostRemark(inbound, client, "", ""); got != "DE-john@example.com" {
 		t.Fatalf("genHostRemark (no host remark) = %q, want %q", got, "DE-john@example.com")
@@ -272,9 +272,8 @@ func TestGenHostRemark_GlobalTemplate(t *testing.T) {
 	}
 }
 
-// Variables typed into a host's own remark must expand per client. Before this
-// fix they stayed literal: {{HOST}} inserted the raw label and the no-template
-// path joined it verbatim into the config name.
+// A host remark that contains variables expands per client; before this change
+// tokens stayed literal in {{HOST}} and on the no-template path.
 func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	// Template path: {{HOST}} carries the host remark with its variables expanded.
 	s, inbound, client := hostRemarkService("{{HOST}}")

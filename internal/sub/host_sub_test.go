@@ -1027,13 +1027,14 @@ func TestSub_HostCipherSuitesPinUnsafeFingerprint_JSON(t *testing.T) {
 		stream, _ := proxy["streamSettings"].(map[string]any)
 		tlsSettings, _ := stream["tlsSettings"].(map[string]any)
 		fullRemark, _ := config["remarks"].(string)
-		wantFp, ok := want[fullRemark]
+		remark := strings.Split(fullRemark, "-")[1]
+		wantFp, ok := want[remark]
 		if !ok {
 			t.Fatalf("unexpected config remark %q", fullRemark)
 		}
-		delete(want, fullRemark)
+		delete(want, remark)
 		if got, _ := tlsSettings["fingerprint"].(string); got != wantFp {
-			t.Fatalf("%s: fingerprint = %q, want %q (tlsSettings %#v)", fullRemark, got, wantFp, tlsSettings)
+			t.Fatalf("%s: fingerprint = %q, want %q (tlsSettings %#v)", remark, got, wantFp, tlsSettings)
 		}
 	}
 	if len(want) != 0 {
@@ -1255,7 +1256,7 @@ func TestSub_JsonBoundHostBlankAddressIgnoresEarlierClient(t *testing.T) {
 		port    int
 	}
 	for _, doc := range docs {
-		if doc.Remarks != "B" {
+		if !strings.Contains(doc.Remarks, "bound@e") {
 			continue
 		}
 		for _, ob := range doc.Outbounds {

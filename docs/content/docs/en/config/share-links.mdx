@@ -91,15 +91,14 @@ don't show empty decorations.
 | `{{PROTOCOL}}` / `{{TRANSPORT}}` / `{{SECURITY}}` | e.g. `VLESS` / `ws` / `REALITY` |
 
 A host row's own remark accepts the same tokens and fills them in per client.
-With no global template set, the expanded host remark **is the config name**;
-add `{{EMAIL}}` to distinguish clients on one host. With a template set, use
-`{{HOST}}` to place the expanded host remark inside it. Either way, usage tokens
-follow the same per-link policy as the global template: they render on the
-client's first body link and are stripped from later links, display/QR views and
-the info node. `{{HOST}}` inside a host remark is a self-reference and resolves
-to an empty value. To keep the old `inbound-host-email` naming, set the global
-template to `{{INBOUND}}-{{HOST}}-{{EMAIL}}` and enable *Show identity on every
-link*.
+A remark that contains variables (for example `{{EMAIL}}`) becomes the config
+name when no global template is set; a plain label keeps the existing
+`inbound-host-email` name. With a template set, use `{{HOST}}` to place the
+expanded host remark inside it. Either way, usage tokens follow the same
+per-link policy as the global template: they render on the client's first body
+link and are stripped from later links, display/QR views and the info node.
+`{{HOST}}` inside a host remark is a self-reference and resolves to an empty
+value.
 
 Single-brace aliases are accepted too: `{EMAIL}`, `{DATA_USAGE}`,
 `{DATA_LEFT}` and `{DATA_LIMIT}` map to their double-brace forms.

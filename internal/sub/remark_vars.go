@@ -686,10 +686,18 @@ func (s *SubService) newRemarkContext(inbound *model.Inbound, client model.Clien
 	}
 }
 
+// hostRemarkHasTokens reports whether a host remark contains any template token.
+func hostRemarkHasTokens(hostRemark string) bool {
+	return remarkVarRe.MatchString(translateUISingleBrackets(hostRemark))
+}
+
 // expandHostRemark expands a host endpoint's own remark per client under the
 // link's token policy; {{HOST}} there is a self-reference resolving to "".
 func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remove map[string]bool) string {
 	translated := translateUISingleBrackets(hostRemark)
+	if !remarkVarRe.MatchString(translated) {
+		return hostRemark
+	}
 	if remove != nil {
 		translated = filterRemarkTemplate(translated, remove)
 	}
@@ -699,10 +707,13 @@ func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remo
 }
 
 // genHostRemark builds one host endpoint's remark for a client: template-driven
-// with a global template, otherwise the host remark itself is the config name.
+// with a global template; without one, only a remark containing tokens is the name.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
 		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
+	}
+	if !hostRemarkHasTokens(hostRemark) {
+		return fallbackRemark(inbound.Remark, hostRemark, client.Email)
 	}
 	ctx := s.newRemarkContext(inbound, client, transport)
 	remove := displayRemoveTokens
