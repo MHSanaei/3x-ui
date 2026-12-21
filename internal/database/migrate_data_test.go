@@ -247,6 +247,40 @@ func openCopyTestDB(t *testing.T, path string) *gorm.DB {
 	return db
 }
 
+func TestCopyPasskeysPreservesCredentialsAndReportsErrors(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
+	want := model.Passkey{
+		ID: 23, UserID: 7, Origin: "https://panel.example:8443", Name: "phone",
+		Handle: "user-handle", CredentialID: "credential-id", Credential: `{"id":"AQID"}`,
+		CreatedAt: 123, LastUsed: 456,
+	}
+	for _, db := range []*gorm.DB{src, dst} {
+		if err := db.AutoMigrate(&model.Passkey{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := src.Create(&want).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := copyTable(src, dst, &model.Passkey{}); err != nil || n != 1 {
+		t.Fatalf("copy passkeys = %d rows, %v", n, err)
+	}
+	var got model.Passkey
+	if err := dst.Take(&got).Error; err != nil || got != want {
+		t.Fatalf("copied passkey = %+v, want %+v (%v)", got, want, err)
+	}
+	if _, err := copyTable(src, dst, &model.Passkey{}); err == nil || !strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		t.Fatalf("duplicate copy should report a constraint violation, got %v", err)
+	}
+	if err := src.Exec("ALTER TABLE passkeys RENAME COLUMN id TO broken_id").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyTable(src, dst, &model.Passkey{}); err == nil || !strings.Contains(err.Error(), "no such column: id") {
+		t.Fatalf("malformed source should report the missing column, got %v", err)
+	}
+}
+
 func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testing.T) {
 	src := openCopyTestDB(t, t.TempDir()+"/source.db")
 	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")

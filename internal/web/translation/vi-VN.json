@@ -1716,7 +1716,7 @@
         "admin": "Thông tin đăng nhập quản trị viên",
         "twoFactor": "Xác thực hai yếu tố",
         "twoFactorEnable": "Bật 2FA",
-        "twoFactorEnableDesc": "Thêm một lớp bảo mật bổ sung để tăng cường an toàn.",
+        "twoFactorEnableDesc": "Yêu cầu mã khi đăng nhập bằng mật khẩu và khi thêm hoặc thu hồi khóa truy cập. Đăng nhập bằng khóa truy cập chỉ cần xác minh trên thiết bị.",
         "mcpEnable": "Máy chủ MCP",
         "mcpEnableDesc": "Cho phép các tác nhân AI quản lý bảng điều khiển này qua /panel/api/mcp bằng token API. Tác nhân làm được mọi thứ token cho phép; hãy để tắt nếu bạn không dùng.",
         "mcpEndpoint": "Địa chỉ MCP",

@@ -14,25 +14,25 @@ _openapi:
         header.
       url: '#begin-a-discoverable-webauthn-assertion-requires-the-session-csrf-header'
     - depth: 2
-      title: Finish a user-verified assertion and start a panel session. Requires the
-        session CSRF header.
-      url: '#finish-a-user-verified-assertion-and-start-a-panel-session-requires-the-session-csrf-header'
+      title: Start a session with a user-verified passkey without a password or TOTP.
+        Requires the session CSRF header.
+      url: '#start-a-session-with-a-user-verified-passkey-without-a-password-or-totp-requires-the-session-csrf-header'
     - depth: 2
       title: List the signed-in administrator’s registered passkeys. Requires the
         session CSRF header.
       url: '#list-the-signed-in-administrators-registered-passkeys-requires-the-session-csrf-header'
     - depth: 2
-      title: Confirm current credentials and get WebAuthn creation options. Requires
-        the session CSRF header.
-      url: '#confirm-current-credentials-and-get-webauthn-creation-options-requires-the-session-csrf-header'
+      title: Confirm the local password and TOTP (if enabled) to get WebAuthn creation
+        options. Requires the session CSRF header.
+      url: '#confirm-the-local-password-and-totp-if-enabled-to-get-webauthn-creation-options-requires-the-session-csrf-header'
     - depth: 2
       title: Save the attested public key in the current account. Requires the session
         CSRF header.
       url: '#save-the-attested-public-key-in-the-current-account-requires-the-session-csrf-header'
     - depth: 2
-      title: Remove one passkey from the current account. Requires the session CSRF
-        header.
-      url: '#remove-one-passkey-from-the-current-account-requires-the-session-csrf-header'
+      title: Revoke a passkey with the local password and TOTP (if enabled). Existing
+        sessions stay active. Requires the session CSRF header.
+      url: '#revoke-a-passkey-with-the-local-password-and-totp-if-enabled-existing-sessions-stay-active-requires-the-session-csrf-header'
     - depth: 2
       title: Authenticate with username + password and receive a session cookie.
         Required before any cookie-based API call.
@@ -61,21 +61,21 @@ _openapi:
       - content: Begin a discoverable WebAuthn assertion. Requires the session CSRF
           header.
         id: begin-a-discoverable-webauthn-assertion-requires-the-session-csrf-header
-      - content: Finish a user-verified assertion and start a panel session. Requires
-          the session CSRF header.
-        id: finish-a-user-verified-assertion-and-start-a-panel-session-requires-the-session-csrf-header
+      - content: Start a session with a user-verified passkey without a password or
+          TOTP. Requires the session CSRF header.
+        id: start-a-session-with-a-user-verified-passkey-without-a-password-or-totp-requires-the-session-csrf-header
       - content: List the signed-in administrator’s registered passkeys. Requires the
           session CSRF header.
         id: list-the-signed-in-administrators-registered-passkeys-requires-the-session-csrf-header
-      - content: Confirm current credentials and get WebAuthn creation options. Requires
-          the session CSRF header.
-        id: confirm-current-credentials-and-get-webauthn-creation-options-requires-the-session-csrf-header
+      - content: Confirm the local password and TOTP (if enabled) to get WebAuthn
+          creation options. Requires the session CSRF header.
+        id: confirm-the-local-password-and-totp-if-enabled-to-get-webauthn-creation-options-requires-the-session-csrf-header
       - content: Save the attested public key in the current account. Requires the
           session CSRF header.
         id: save-the-attested-public-key-in-the-current-account-requires-the-session-csrf-header
-      - content: Remove one passkey from the current account. Requires the session CSRF
-          header.
-        id: remove-one-passkey-from-the-current-account-requires-the-session-csrf-header
+      - content: Revoke a passkey with the local password and TOTP (if enabled).
+          Existing sessions stay active. Requires the session CSRF header.
+        id: revoke-a-passkey-with-the-local-password-and-totp-if-enabled-existing-sessions-stay-active-requires-the-session-csrf-header
       - content: Authenticate with username + password and receive a session cookie.
           Required before any cookie-based API call.
         id: authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call

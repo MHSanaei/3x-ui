@@ -11,10 +11,13 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+const maxPasskeys = 32
 
 var errPasskey = errors.New("invalid or inactive passkey")
 
@@ -28,47 +31,58 @@ type PasskeyFlow struct {
 
 // A signed cookie alone could be replayed after a successful ceremony.
 type PasskeyChallenges struct {
-	mu      sync.Mutex
-	pending map[string]PasskeyFlow
+	mu                  sync.Mutex
+	logins, enrollments map[string]PasskeyFlow
+}
+
+// Anonymous traffic must not evict an enrollment confirmed with administrator credentials.
+func (s *PasskeyChallenges) pool(userID int) (map[string]PasskeyFlow, int) {
+	pool, limit := &s.logins, 1024
+	if userID != 0 {
+		pool, limit = &s.enrollments, 64
+	}
+	if *pool == nil {
+		*pool = make(map[string]PasskeyFlow)
+	}
+	return *pool, limit
 }
 
 func (s *PasskeyChallenges) Put(key string, flow PasskeyFlow) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if key == "" {
 		return false
 	}
-	if s.pending == nil {
-		s.pending = make(map[string]PasskeyFlow)
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, limit := s.pool(flow.UserID)
 	now := time.Now()
-	for k, f := range s.pending {
+	for k, f := range pending {
 		if !now.Before(f.Deadline) {
-			delete(s.pending, k)
+			delete(pending, k)
 		}
 	}
 	if flow.Deadline.IsZero() {
 		flow.Deadline = now.Add(3 * time.Minute)
 	}
-	if len(s.pending) >= 1024 {
+	if _, retry := pending[key]; !retry && len(pending) >= limit {
 		var oldestKey string
 		var oldestDeadline time.Time
-		for k, f := range s.pending {
+		for k, f := range pending {
 			if oldestKey == "" || f.Deadline.Before(oldestDeadline) {
 				oldestKey, oldestDeadline = k, f.Deadline
 			}
 		}
-		delete(s.pending, oldestKey)
+		delete(pending, oldestKey)
 	}
-	s.pending[key] = flow
+	pending[key] = flow
 	return true
 }
 
 func (s *PasskeyChallenges) Take(key, origin string, id int) (PasskeyFlow, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.pending[key]
-	delete(s.pending, key)
+	pending, _ := s.pool(id)
+	f, ok := pending[key]
+	delete(pending, key)
 	return f, ok && f.Origin == origin && f.UserID == id && time.Now().Before(f.Deadline)
 }
 
@@ -91,7 +105,7 @@ func (s *UserService) Passkeys(id int) ([]model.Passkey, error) {
 
 func (s *UserService) BeginPasskey(w *webauthn.WebAuthn, user *model.User, origin, name string) (any, PasskeyFlow, error) {
 	keys, err := s.Passkeys(user.Id)
-	if err != nil || len(keys) >= 32 {
+	if err != nil || len(keys) >= maxPasskeys {
 		return nil, PasskeyFlow{}, errPasskey
 	}
 	u := passkeyUser{User: user, handle: rand.Text()}
@@ -126,12 +140,35 @@ func (s *UserService) CreatePasskey(w *webauthn.WebAuthn, user *model.User, f Pa
 	if err != nil {
 		return err
 	}
-	return database.GetDB().Transaction(func(tx *gorm.DB) error {
-		var count int64
-		if err := tx.Model(&model.User{}).Where("id = ? AND login_epoch = ?", user.Id, f.Epoch).Count(&count).Error; err != nil || count != 1 {
+	return savePasskey(database.GetDB(), &model.Passkey{
+		UserID: user.Id, Name: f.Name, Origin: f.Origin, Handle: f.Handle,
+		CredentialID: base64.RawURLEncoding.EncodeToString(cred.ID), Credential: string(raw),
+	}, f.Epoch)
+}
+
+func savePasskey(db *gorm.DB, key *model.Passkey, epoch int64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Resets update this row first. SQLite already holds the writer lock
+		// from BEGIN IMMEDIATE; Postgres needs the row lock until commit.
+		query := tx.Select("login_epoch")
+		if tx.Name() == database.DialectPostgres {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var user model.User
+		if err := query.First(&user, key.UserID).Error; err != nil {
+			return err
+		}
+		if user.LoginEpoch != epoch {
 			return errPasskey
 		}
-		return tx.Create(&model.Passkey{UserID: user.Id, Name: f.Name, Origin: f.Origin, Handle: f.Handle, CredentialID: base64.RawURLEncoding.EncodeToString(cred.ID), Credential: string(raw)}).Error
+		var count int64
+		if err := tx.Model(&model.Passkey{}).Where("user_id = ?", key.UserID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count >= maxPasskeys {
+			return errPasskey
+		}
+		return tx.Create(key).Error
 	})
 }
 

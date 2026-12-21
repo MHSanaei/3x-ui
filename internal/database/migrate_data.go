@@ -303,7 +303,7 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
 	switch mdl.(type) {
-	case *model.NodePendingClientDelete, *model.NodeClientReplica, *model.NodePendingReplicaRetirement,
+	case *model.Passkey, *model.NodePendingClientDelete, *model.NodeClientReplica, *model.NodePendingReplicaRetirement,
 		*model.NodePendingDepletion, *model.InboundMoveJob, *model.InboundMoveCheckpoint,
 		*model.InboundMoveParticipant, *model.InboundMoveParticipantAction, *model.InboundMovePeer:
 		// Older backups can predate these tables; the destination starts empty.

@@ -143,23 +143,38 @@ func (s *UserService) UpdateUser(id int, username string, password string) error
 		return err
 	}
 
-	if twoFactorEnable {
-		_ = s.settingService.SetTwoFactorEnable(false)
-		_ = s.settingService.SetTwoFactorToken("")
-	}
-
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error; err != nil {
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := updateCredentials(tx, id, username, hashedPassword); err != nil {
 			return err
 		}
-		return tx.Model(model.User{}).Where("id = ?", id).
-			Updates(map[string]any{
-				"username":    username,
-				"password":    hashedPassword,
-				"login_epoch": gorm.Expr("login_epoch + 1"),
-			}).
-			Error
+		if twoFactorEnable {
+			return s.settingService.ResetTwoFactorInTx(tx)
+		}
+		return nil
 	})
+	if err == nil && twoFactorEnable {
+		service.InvalidateSettingKey("twoFactorEnable")
+		service.InvalidateSettingKey("twoFactorToken")
+	}
+	return err
+}
+
+// Lock the user before deleting keys so a pending enrollment either commits
+// before revocation or observes the new epoch and fails.
+func updateCredentials(tx *gorm.DB, id int, username, hashedPassword string) error {
+	result := tx.Model(model.User{}).Where("id = ?", id).
+		Updates(map[string]any{
+			"username":    username,
+			"password":    hashedPassword,
+			"login_epoch": gorm.Expr("login_epoch + 1"),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error
 }
 
 func (s *UserService) UpdateFirstUser(username string, password string) error {
@@ -186,14 +201,8 @@ func (s *UserService) UpdateFirstUser(username string, password string) error {
 	} else if err != nil {
 		return err
 	}
-	user.Username = username
-	user.Password = hashedPassword
-	user.LoginEpoch++
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", user.Id).Delete(&model.Passkey{}).Error; err != nil {
-			return err
-		}
-		return tx.Save(user).Error
+		return updateCredentials(tx, user.Id, username, hashedPassword)
 	})
 }
 

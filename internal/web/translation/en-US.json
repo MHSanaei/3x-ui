@@ -1850,7 +1850,7 @@
         "admin": "Admin credentials",
         "twoFactor": "Two-factor authentication",
         "twoFactorEnable": "Enable 2FA",
-        "twoFactorEnableDesc": "Adds an additional layer of authentication to provide more security.",
+        "twoFactorEnableDesc": "Require a code for password sign-in and for adding or revoking passkeys. Passkey sign-in uses device verification alone.",
         "mcpEnable": "MCP server",
         "mcpEnableDesc": "Lets AI agents manage this panel through /panel/api/mcp with an API token. An agent can do everything its token allows, so leave it off unless you use one.",
         "mcpEndpoint": "MCP endpoint",

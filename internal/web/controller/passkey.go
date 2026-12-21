@@ -11,6 +11,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
@@ -181,6 +182,7 @@ func (a *IndexController) verifyPasskey(c *gin.Context) {
 	}
 	user, err := a.userService.PasskeyLogin(w, flow, response)
 	if err != nil {
+		logger.Warning("failed passkey login")
 		passkeyFailure(c)
 		return
 	}

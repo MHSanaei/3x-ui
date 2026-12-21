@@ -225,7 +225,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/passkeys/verify',
         summary:
-          'Finish a user-verified assertion and start a panel session. Requires the session CSRF header.',
+          'Start a session with a user-verified passkey without a password or TOTP. Requires the session CSRF header.',
         requestSchema: {
           type: 'object',
           description: 'PublicKeyCredential JSON from the browser.',
@@ -242,7 +242,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/passkeys/register',
         summary:
-          'Confirm current credentials and get WebAuthn creation options. Requires the session CSRF header.',
+          'Confirm the local password and TOTP (if enabled) to get WebAuthn creation options. Requires the session CSRF header.',
         params: [
           { name: 'name', in: 'body', type: 'string' },
           { name: 'password', in: 'body', type: 'string' },
@@ -262,7 +262,8 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/passkeys/revoke',
-        summary: 'Remove one passkey from the current account. Requires the session CSRF header.',
+        summary:
+          'Revoke a passkey with the local password and TOTP (if enabled). Existing sessions stay active. Requires the session CSRF header.',
         params: [
           { name: 'id', in: 'body', type: 'integer' },
           { name: 'password', in: 'body', type: 'string' },

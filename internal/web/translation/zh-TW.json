@@ -1716,7 +1716,7 @@
         "admin": "管理員憑證",
         "twoFactor": "雙重驗證",
         "twoFactorEnable": "啟用 2FA",
-        "twoFactorEnableDesc": "增加額外的驗證層以提高安全性。",
+        "twoFactorEnableDesc": "使用密碼登入、新增或撤銷通行密鑰時需要驗證碼。使用通行密鑰登入時，只需在裝置上驗證身分。",
         "mcpEnable": "MCP 伺服器",
         "mcpEnableDesc": "允許 AI 代理使用 API 權杖透過 /panel/api/mcp 管理此面板。代理可以執行其權杖允許的所有操作，不使用時請保持關閉。",
         "mcpEndpoint": "MCP 端點",

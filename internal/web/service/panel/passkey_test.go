@@ -100,3 +100,22 @@ func TestCredentialChangeRemovesPasskeys(t *testing.T) {
 		t.Fatalf("UpdateFirstUser left %d passkeys", got)
 	}
 }
+
+func TestPasskeyChallengeCapacityIsolated(t *testing.T) {
+	var store PasskeyChallenges
+	const origin = "https://panel.test"
+	start := time.Now().Add(time.Minute)
+	store.Put("enroll", PasskeyFlow{Origin: origin, UserID: 1, Deadline: start})
+	for i := range 1024 {
+		store.Put(fmt.Sprint(i), PasskeyFlow{Origin: origin, Deadline: start.Add(time.Duration(i+1) * time.Second)})
+	}
+	store.Put("1", PasskeyFlow{Origin: origin, Deadline: start.Add(time.Hour)})
+	if _, ok := store.Take("0", origin, 0); !ok {
+		t.Error("login retry evicted another session")
+	}
+	store.Put("more", PasskeyFlow{Origin: origin})
+	store.Put("overflow", PasskeyFlow{Origin: origin})
+	if _, ok := store.Take("enroll", origin, 1); !ok {
+		t.Error("anonymous logins evicted an authenticated enrollment")
+	}
+}

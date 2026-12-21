@@ -778,6 +778,14 @@ func (s *SettingService) SetTwoFactorToken(value string) error {
 	return s.setString("twoFactorToken", value)
 }
 
+// ResetTwoFactorInTx keeps the existing panel password-change reset atomic with credential revocation.
+func (s *SettingService) ResetTwoFactorInTx(tx *gorm.DB) error {
+	if err := saveSettingOn(tx, "twoFactorEnable", "false"); err != nil {
+		return err
+	}
+	return saveSettingOn(tx, "twoFactorToken", "")
+}
+
 func (s *SettingService) VerifyTwoFactorCode(code string) error {
 	enabled, err := s.GetTwoFactorEnable()
 	if err != nil {
