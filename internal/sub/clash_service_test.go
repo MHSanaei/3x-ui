@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	yaml "github.com/goccy/go-yaml"
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
@@ -1778,8 +1779,15 @@ func TestWrappedXhttpDownloadExports(t *testing.T) {
 		t.Fatalf("subscription stream: %#v", xh)
 	}
 	ds := buildXhttpClashOpts(xh)["download-settings"].(map[string]any)
-	if ds["server"] != "down.test" || ds["port"] != float64(9443) || ds["path"] != "/down" || ds["tls"] != true || ds["servername"] != "download.test" || ds["reality-opts"].(map[string]any)["public-key"] != "client-key" || ds["reuse-settings"].(map[string]any)["max-connections"] != "2" {
+	if ds["server"] != "down.test" || ds["port"] != 9443 || ds["path"] != "/down" || ds["tls"] != true || ds["servername"] != "download.test" || ds["reality-opts"].(map[string]any)["public-key"] != "client-key" || ds["reuse-settings"].(map[string]any)["max-connections"] != "2" {
 		t.Fatalf("download-settings: %#v", ds)
+	}
+	yamlBytes, err := yaml.Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(yamlBytes), "port: 9443\n") || strings.Contains(string(yamlBytes), "port: 9443.0") {
+		t.Fatalf("download-settings port was not emitted as an integer:\n%s", yamlBytes)
 	}
 	listener, _ := model.StripInboundXhttpClientFields(raw)
 	if strings.Contains(listener, "downloadSettings") || strings.Contains(listener, "ignored") {
