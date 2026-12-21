@@ -3,15 +3,133 @@ package amneziawgnet
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
+
+func TestSocks5EgressClosePromptsImmediateTCPTeardownWithSilentPeer(t *testing.T) {
+	tun := newPairedTunnelForTest(t)
+	fa := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(tun.serverIP.AsSlice())}
+	ln, err := gonet.ListenTCP(tun.server.Stack, fa, tunnelNetwork(tun.serverIP))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &socks5EgressServer{
+		stacks: map[string]*Device{}, dns: map[string]string{}, tracked: map[net.Conn]struct{}{},
+	}
+	srv.SetStack("awg-close-test", tun.client)
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ctl, err := (&net.Dialer{Timeout: egressTestDialTimeout}).DialContext(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", itoa(srv.Port())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctl.Close()
+	socksAuthUser(t, ctl, "awg-close-test")
+	addr := tun.serverIP.As4()
+	port := ln.Addr().(*net.TCPAddr).Port
+	request := []byte{5, 1, 0, 1, addr[0], addr[1], addr[2], addr[3], byte(port >> 8), byte(port)}
+	if _, err := ctl.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(ctl, reply[:]); err != nil || reply[1] != 0 {
+		t.Fatalf("CONNECT failed: %v (%v)", reply, err)
+	}
+	peer, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err := ctl.Write([]byte("ready")); err != nil {
+		t.Fatal(err)
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(egressTestDialTimeout))
+	var marker [5]byte
+	if _, err := io.ReadFull(peer, marker[:]); err != nil || string(marker[:]) != "ready" {
+		t.Fatalf("relay did not reach silent peer: %q (%v)", marker, err)
+	}
+	_ = peer.SetReadDeadline(time.Time{})
+	done := make(chan struct{})
+	go func() { srv.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		_ = peer.Close()
+		tun.client.Close()
+		<-done
+		t.Fatal("egress Close waited for the silent tunnel peer")
+	}
+	srv.mu.Lock()
+	n := len(srv.tracked)
+	srv.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("Close left %d tracked sockets", n)
+	}
+}
+
+func TestSocks5EgressCloseRacingDialDoesNotLeakTunnelConn(t *testing.T) {
+	_, upstream := tcpPair(t)
+	tunnelConn, peer := tcpPair(t)
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &socks5EgressServer{
+		listener: ln,
+		closing:  make(chan struct{}),
+		tracked:  map[net.Conn]struct{}{upstream: {}},
+	}
+	dialReady := make(chan struct{})
+	releaseDial := make(chan struct{})
+	srv.wg.Add(1)
+	go func() {
+		defer srv.wg.Done()
+		close(dialReady)
+		<-releaseDial
+		srv.relayConnectedTCP(upstream, tunnelConn)
+	}()
+	<-dialReady
+	done := make(chan struct{})
+	go func() { srv.Close(); close(done) }()
+	select {
+	case <-srv.closing:
+	case <-time.After(2 * time.Second):
+		close(releaseDial)
+		t.Fatal("Close did not signal shutdown")
+	}
+	close(releaseDial)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not release a handler finishing its dial after shutdown")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var b [1]byte
+	if _, err := peer.Read(b[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("freshly dialed socket was not closed: %v", err)
+	}
+	srv.mu.Lock()
+	n := len(srv.tracked)
+	srv.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("late registration left %d tracked sockets", n)
+	}
+}
 
 func TestUDPRelayHandleDoesNotLeakAfterClose(t *testing.T) {
 	// Fake SOCKS5 UDP ASSOCIATE server that holds the reply until released,

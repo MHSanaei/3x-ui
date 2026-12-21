@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -95,6 +98,114 @@ func TestDumpAndRestoreSQLiteHandlesNulBytesAndPreservesFollowingRows(t *testing
 	}
 }
 
+func TestDumpAndRestoreSQLitePreservesStorageClassesAndValues(t *testing.T) {
+	dir := t.TempDir()
+	srcPath, dumpPath, dstPath := filepath.Join(dir, "src.db"), filepath.Join(dir, "out.dump"), filepath.Join(dir, "restored.db")
+	src, err := sql.Open("sqlite3", srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if _, err := src.Exec("CREATE TABLE payload (id INTEGER PRIMARY KEY, b BLOB, raw, t TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		blob []byte
+		text any
+	}{
+		{[]byte("hello"), "quoted ' text"},
+		{[]byte("こんにちは"), "prefix\x00tail"},
+		{[]byte{}, ""},
+		{[]byte("a\x00b"), "nul"},
+		{[]byte{0xff, 0xfe}, "non-UTF8"},
+		{nil, nil},
+		{[]byte("after"), "tail row"},
+	}
+	for i, tc := range cases {
+		var blob any
+		if tc.blob != nil {
+			blob = tc.blob
+		}
+		if _, err := src.Exec("INSERT INTO payload VALUES (?, ?, ?, ?)", i+1, blob, blob, tc.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := DumpSQLite(srcPath, dumpPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreSQLite(dumpPath, dstPath); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := sql.Open("sqlite3", dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	for i, tc := range cases {
+		var blobKind, rawKind, textKind, blobHex, rawHex, textHex string
+		var blob, raw []byte
+		var value sql.NullString
+		err := dst.QueryRow("SELECT typeof(b), typeof(raw), typeof(t), hex(b), hex(raw), hex(t), b, raw, t FROM payload WHERE id=?", i+1).
+			Scan(&blobKind, &rawKind, &textKind, &blobHex, &rawHex, &textHex, &blob, &raw, &value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantBlobKind := "blob"
+		if tc.blob == nil {
+			wantBlobKind = "null"
+		}
+		wantHex := strings.ToUpper(hex.EncodeToString(tc.blob))
+		if blobKind != wantBlobKind || rawKind != wantBlobKind || blobHex != wantHex || rawHex != wantHex || !bytes.Equal(blob, tc.blob) || !bytes.Equal(raw, tc.blob) {
+			t.Errorf("row %d: BLOB/none affinity got %s/%s and %s/%s, want %s/%s", i+1, blobKind, blobHex, rawKind, rawHex, wantBlobKind, wantHex)
+		}
+		if tc.text == nil {
+			if textKind != "null" || value.Valid {
+				t.Errorf("row %d: expected NULL text, got %s %v", i+1, textKind, value)
+			}
+		} else if want, ok := tc.text.(string); !ok || textKind != "text" || !value.Valid || value.String != want || textHex != strings.ToUpper(hex.EncodeToString([]byte(want))) {
+			t.Errorf("row %d: text storage or value changed: %s %q %s", i+1, textKind, value.String, textHex)
+		}
+	}
+}
+
+func TestRestoreSQLiteRejectsRawNulScriptWithoutPartialPublish(t *testing.T) {
+	dir := t.TempDir()
+	dumpPath, dstPath := filepath.Join(dir, "bad.dump"), filepath.Join(dir, "restored.db")
+	script := "CREATE TABLE payload (v TEXT); INSERT INTO payload VALUES ('before');\x00INSERT INTO payload VALUES ('after');"
+	if err := os.WriteFile(dumpPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreSQLite(dumpPath, dstPath); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("malformed dump should fail with NUL error, got %v", err)
+	}
+	if _, err := os.Stat(dstPath); !os.IsNotExist(err) {
+		t.Fatalf("partially restored database published: %v", err)
+	}
+}
+
+func TestSQLiteTableExistsDistinguishesMissingFromQueryError(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if exists, err := sqliteTableExists(t.Context(), db, "sqlite_sequence"); err != nil || exists {
+		t.Fatalf("missing table = %v, err=%v", exists, err)
+	}
+	if _, err := db.Exec("CREATE TABLE payload (id INTEGER PRIMARY KEY AUTOINCREMENT)"); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := sqliteTableExists(t.Context(), db, "sqlite_sequence"); err != nil || !exists {
+		t.Fatalf("existing table = %v, err=%v", exists, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := sqliteTableExists(t.Context(), db, "sqlite_sequence"); err == nil || exists {
+		t.Fatalf("query error was hidden: exists=%v err=%v", exists, err)
+	}
+}
+
 // TestSQLitePoolAppliesPragmasToEveryConnection checks that ConnectHook applies
 // per-connection PRAGMAs and xui_ordered_text_digest to every pooled conn.
 func TestSQLitePoolAppliesPragmasToEveryConnection(t *testing.T) {
@@ -162,4 +273,31 @@ func TestSQLitePoolAppliesPragmasToEveryConnection(t *testing.T) {
 			t.Errorf("conn %d xui_ordered_text_digest = %q, want %q", i, digest, wantDigest)
 		}
 	}
+	t.Run("mmap size", func(t *testing.T) {
+		probe, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "mmap-probe.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		var supported int64
+		err = probe.QueryRowContext(ctx, "PRAGMA mmap_size=67108864;").Scan(&supported)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && supported == 0) {
+			t.Skip("SQLite build or platform does not support memory-mapped I/O")
+		}
+		if err != nil {
+			t.Fatalf("probe PRAGMA mmap_size: %v", err)
+		}
+		if supported != 64*1024*1024 {
+			t.Skipf("SQLite build or platform limits mmap_size to %d bytes", supported)
+		}
+		for i, c := range conns {
+			var size int64
+			if err := c.QueryRowContext(ctx, "PRAGMA mmap_size;").Scan(&size); err != nil {
+				t.Fatalf("conn %d PRAGMA mmap_size: %v", i, err)
+			}
+			if size != 64*1024*1024 {
+				t.Errorf("conn %d mmap_size = %d, want 64 MiB", i, size)
+			}
+		}
+	})
 }

@@ -464,7 +464,11 @@ func PrepareSQLiteForMigration(dbPath string) error {
 	defer sqlDB.Close()
 
 	for _, table := range []string{"users", "settings", "inbounds"} {
-		if !sqliteTableExists(sqlDB, table) {
+		exists, err := sqliteTableExists(context.Background(), sqlDB, table)
+		if err != nil {
+			return fmt.Errorf("check required table %q: %w", table, err)
+		}
+		if !exists {
 			return fmt.Errorf("not a 3x-ui panel database: required table %q is missing", table)
 		}
 	}

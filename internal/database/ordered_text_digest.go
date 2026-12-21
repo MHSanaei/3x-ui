@@ -29,8 +29,8 @@ func init() {
 	}})
 }
 
-// sqlitePerConnPragmas returns per-connection PRAGMAs applied in ConnectHook;
-// journal_mode, busy_timeout, and synchronous are already set via DSN.
+// XUI_DB_CACHE_MB and XUI_DB_MMAP_MB apply to each connection in the pool.
+// The default 32 MiB page-cache target can total 256 MiB with eight connections.
 func sqlitePerConnPragmas() []string {
 	return []string{
 		fmt.Sprintf("PRAGMA cache_size=-%d", envInt("XUI_DB_CACHE_MB", 32)*1024),

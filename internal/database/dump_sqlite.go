@@ -1,15 +1,14 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mattn/go-sqlite3"
 	"gorm.io/driver/sqlite"
@@ -79,7 +78,11 @@ func DumpSQLiteToBytes(srcPath string) ([]byte, error) {
 	}
 
 	// AUTOINCREMENT bookkeeping, restored verbatim like the sqlite3 CLI does.
-	if sqliteTableExistsTx(ctx, tx, "sqlite_sequence") {
+	hasSequence, err := sqliteTableExists(ctx, tx, "sqlite_sequence")
+	if err != nil {
+		return nil, fmt.Errorf("check sqlite_sequence: %w", err)
+	}
+	if hasSequence {
 		b.WriteString("DELETE FROM sqlite_sequence;\n")
 		if err := dumpTableData(ctx, tx, "sqlite_sequence", &b); err != nil {
 			return nil, err
@@ -141,6 +144,9 @@ func RestoreSQLite(dumpPath, dstPath string) error {
 // replayDump runs the script on one connection that cannot open a second database
 // file: ATTACH and VACUUM INTO both attach, and a dump only rebuilds its own tables.
 func replayDump(sqlDB *sql.DB, script string) error {
+	if strings.IndexByte(script, 0) >= 0 {
+		return errors.New("sqlite dump contains a raw NUL byte")
+	}
 	ctx := context.Background()
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
@@ -216,9 +222,6 @@ func sqliteLiteral(v any) string {
 	case string:
 		return quoteSQLiteText(x)
 	case []byte:
-		if utf8.Valid(x) && bytes.IndexByte(x, 0) < 0 {
-			return quoteSQLiteText(string(x))
-		}
 		return "X'" + hex.EncodeToString(x) + "'"
 	default:
 		return quoteSQLiteText(fmt.Sprintf("%v", x))
@@ -257,14 +260,15 @@ func listSQLiteTables(ctx context.Context, tx *sql.Tx) ([]sqliteTableObject, err
 	return tables, rows.Err()
 }
 
-func sqliteTableExists(db *sql.DB, name string) bool {
-	var found string
-	err := db.QueryRowContext(context.Background(), `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found)
-	return err == nil
+type sqliteRowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func sqliteTableExistsTx(ctx context.Context, tx *sql.Tx, name string) bool {
+func sqliteTableExists(ctx context.Context, q sqliteRowQuerier, name string) (bool, error) {
 	var found string
-	err := tx.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found)
-	return err == nil
+	err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }

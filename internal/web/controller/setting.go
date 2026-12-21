@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
@@ -52,11 +53,12 @@ type validateRegexForm struct {
 
 // SettingController handles settings and user management operations.
 type SettingController struct {
-	settingService  service.SettingService
-	userService     panel.UserService
-	panelService    panel.PanelService
-	apiTokenService panel.ApiTokenService
-	xrayService     service.XrayService
+	settingService      service.SettingService
+	userService         panel.UserService
+	panelService        panel.PanelService
+	apiTokenService     panel.ApiTokenService
+	xrayService         service.XrayService
+	afterUserUpdateHook func() // Test seam after credentials commit and before session save.
 }
 
 // NewSettingController creates a new SettingController and initializes its routes.
@@ -211,6 +213,10 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		return
 	}
 	user := session.GetLoginUser(c)
+	if user == nil {
+		pureJsonMsg(c, http.StatusUnauthorized, false, "Please sign in again")
+		return
+	}
 	if user.Username != form.OldUsername || !crypto.CheckPasswordHash(user.Password, form.OldPassword) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), errors.New(I18nWeb(c, "pages.settings.toasts.originalUserPassIncorrect")))
 		return
@@ -223,20 +229,16 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), err)
 		return
 	}
-	err = a.userService.UpdateUser(user.Id, form.NewUsername, form.NewPassword)
+	committedEpoch, err := a.userService.UpdateUserWithEpoch(user.Id, user.LoginEpoch, form.NewUsername, form.NewPassword)
+	if errors.Is(err, panel.ErrUserEpochConflict) {
+		pureJsonMsg(c, http.StatusConflict, false, err.Error())
+		return
+	}
 	if err == nil {
-		// UpdateUser bumps login_epoch in the DB; reload (or bump locally as
-		// fallback) so the refreshed session matches the new epoch.
-		if updated, getErr := a.userService.GetFirstUser(); getErr == nil && updated != nil && updated.Id == user.Id {
-			user = updated
-		} else {
-			user.Username = form.NewUsername
-			user.Password, _ = crypto.HashPasswordAsBcrypt(form.NewPassword)
-			user.LoginEpoch++
+		if a.afterUserUpdateHook != nil {
+			a.afterUserUpdateHook()
 		}
-		if saveErr := session.SetLoginUser(c, user); saveErr != nil {
-			err = saveErr
-		}
+		err = session.SetLoginUser(c, &model.User{Id: user.Id, LoginEpoch: committedEpoch})
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUser"), err)
 }
