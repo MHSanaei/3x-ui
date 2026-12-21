@@ -93,15 +93,25 @@ don't show empty decorations.
 A host row's own remark accepts the same tokens and fills them in per client.
 A remark that contains variables (for example `{{EMAIL}}`) becomes the config
 name when no global template is set; a plain label keeps the existing
-`inbound-host-email` name. With a template set, use `{{HOST}}` to place the
-expanded host remark inside it. Either way, usage tokens follow the same
-per-link policy as the global template: they render on the client's first body
-link and are stripped from later links, display/QR views and the info node.
-`{{HOST}}` inside a host remark is a self-reference and resolves to an empty
-value.
+`inbound-host-email` name. With a global template set, the host remark only
+reaches the name through `{{HOST}}` — include that token in the template, or
+clear the template to use the host remark as the whole name. A segment whose
+tokens all resolve to empty disappears, and a name that empties out falls back
+to the inbound remark. Usage tokens follow the same per-link policy as the
+global template: they render on the client's first body link and are stripped
+from later links, display/QR views and the info node — that suppression
+applies to template-rendered names, while the plain `inbound-host-email`
+fallback is emitted as written. `{{HOST}}` inside a host remark is a
+self-reference and resolves to an empty value.
 
 Single-brace aliases are accepted too: `{EMAIL}`, `{DATA_USAGE}`,
 `{DATA_LEFT}` and `{DATA_LIMIT}` map to their double-brace forms.
+
+The panel's own WireGuard/AmneziaWG inbound exports expand managed Host
+remarks like the subscription does, but they read client rows from the
+inbound settings, which carry no `uuid`/`resetDay`: `{{ID}}`, `{{SHORT_ID}}`
+and `{{RESET_DAY}}` stay empty in those exports. The per-client config and QR
+views use the full client record and resolve them.
 
 <Callout type="info">
   Usage tokens (traffic, days, status) appear in the subscription **body** but
