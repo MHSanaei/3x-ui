@@ -163,6 +163,7 @@ func (a *InboundController) delVirtualInbound(c *gin.Context, id int) bool {
 		c.Abort()
 		return true
 	}
+	_ = database.GetDB().Where("inbound_id = ?", id).Delete(&model.ClientInbound{}).Error
 	_ = virtualtunnel.SyncPPPSecrets()
 	jsonObj(c, id, nil)
 	if user := sessionUserIDFromContext(c); user > 0 {
