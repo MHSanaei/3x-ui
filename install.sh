@@ -1705,7 +1705,14 @@ prompt_and_setup_ssl() {
                 read -rp "Bind the panel to 127.0.0.1 only? (recommended — forces SSH tunnel / reverse-proxy access) [y/N]: " bind_local
             fi
             if [[ "$bind_local" == "y" || "$bind_local" == "Y" ]]; then
-                ${xui_folder}/x-ui setting -listenIP "127.0.0.1" > /dev/null 2>&1
+                local listen_output listen_status=0
+                listen_output=$("${xui_folder}/x-ui" setting -listenIP "127.0.0.1" 2>&1) || listen_status=$?
+                if [[ "$listen_status" != 0 ]] || ! grep -Fxq "listen 127.0.0.1 set successfully" <<< "$listen_output"; then
+                    printf '%s\n' "$listen_output"
+                    echo -e "${red}Failed to bind the panel to 127.0.0.1; it was not restricted to local access.${plain}" >&2
+                    # 2, not 1: a failed certificate (1) must not abort the install; this must.
+                    return 2
+                fi
                 SSL_HOST="127.0.0.1"
                 echo -e "${green}✓ Panel bound to 127.0.0.1 only. It is now unreachable from the public internet.${plain}"
                 echo ""
@@ -1938,7 +1945,7 @@ EOF
             echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
             echo ""
 
-            prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}"
+            prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}" || [[ $? != 2 ]] || return 2
 
             # Retrieve the API token for display
             local config_apiToken=$(${xui_folder}/x-ui setting -getApiToken | grep -Eo 'apiToken: .+' | awk '{print $2}')
@@ -2013,7 +2020,7 @@ EOF
                 echo -e "${green}═══════════════════════════════════════════${plain}"
                 echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
                 echo ""
-                prompt_and_setup_ssl "${existing_port}" "${config_webBasePath}" "${server_ip}"
+                prompt_and_setup_ssl "${existing_port}" "${config_webBasePath}" "${server_ip}" || [[ $? != 2 ]] || return 2
                 echo -e "${green}Access URL:  ${SSL_SCHEME}://${SSL_HOST}:${existing_port}/${config_webBasePath}${plain}"
             else
                 # If a cert already exists, just show the access URL
@@ -2054,7 +2061,7 @@ EOF
             echo -e "${green}═══════════════════════════════════════════${plain}"
             echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
             echo ""
-            prompt_and_setup_ssl "${existing_port}" "${existing_webBasePath}" "${server_ip}"
+            prompt_and_setup_ssl "${existing_port}" "${existing_webBasePath}" "${server_ip}" || [[ $? != 2 ]] || return 2
             echo -e "${green}Access URL:  ${SSL_SCHEME}://${SSL_HOST}:${existing_port}/${existing_webBasePath}${plain}"
         else
             echo -e "${green}SSL certificate already configured. No action needed.${plain}"
@@ -2545,7 +2552,10 @@ install_x-ui() {
     fi
     chmod +x /usr/bin/x-ui
     mkdir -p /var/log/x-ui
-    config_after_install
+    config_after_install || [[ $? != 2 ]] || {
+        echo -e "${red}ERROR: The panel could not be restricted to 127.0.0.1; stopping installation.${plain}" >&2
+        exit 1
+    }
     if ! "${xui_folder}/x-ui" migrate; then
         echo -e "${red}ERROR: Database migration failed; stopping installation.${plain}" >&2
         exit 1

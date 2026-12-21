@@ -613,6 +613,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -1943,7 +1946,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 

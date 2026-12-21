@@ -450,12 +450,11 @@ func updateSetting(port int, username string, password string, webBasePath strin
 	}
 
 	if listenIPSet {
-		err := settingService.SetListen(listenIP)
-		if err != nil {
-			fmt.Println("Failed to set listen IP:", err)
-		} else {
-			fmt.Printf("listen %q set successfully\n", listenIP)
+		if err := settingService.SetListen(listenIP); err != nil {
+			return fmt.Errorf("failed to set listen IP: %w", err)
 		}
+		// x-ui.sh and install.sh match this exact line; keep its format.
+		fmt.Printf("listen %v set successfully\n", listenIP)
 	}
 
 	return nil

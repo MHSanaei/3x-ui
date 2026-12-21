@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
 
@@ -102,15 +103,14 @@ func panelListenerClaiming(listeners []panelListener, ib *model.Inbound) *panelL
 // checkPanelListenersFree refuses settings that put a panel socket on a local inbound
 // row it did not already share one with. Disabled rows count: jobs re-enable them unchecked.
 func checkPanelListenersFree(db *gorm.DB, next []panelListener) error {
-	for _, l := range next {
-		if err := checkListenAddressLocal(l); err != nil {
-			return err
-		}
-	}
 	current, err := livePanelListeners()
 	if err != nil {
 		return err
 	}
+	return checkPanelListenersFreeFrom(db, current, next)
+}
+
+func checkPanelListenersFreeFrom(db *gorm.DB, current, next []panelListener) error {
 	ports := make([]int, 0, len(next))
 	for _, l := range next {
 		ports = append(ports, l.port)
@@ -236,23 +236,43 @@ func checkSQLiteRestoreListeners(dbPath string, kept hostBoundSnapshot) error {
 	return restoreListenerConflict(inbounds, settingRowsByKey(settings), kept)
 }
 
-// checkListenAddressLocal refuses a listen IP the host cannot bind: the panel would
-// fail to start on it and take Xray down with it. Port 0 avoids our own live socket.
-func checkListenAddressLocal(l panelListener) error {
-	if l.bind.listen == "" {
+// checkListenAddressLocal refuses a listen address the host cannot bind: the panel
+// would fail to start on it and take Xray down with it. Port 0 skips our own socket.
+func checkListenAddressLocal(name, listen string) error {
+	if listen == "" {
 		return nil
 	}
-	ip := net.ParseIP(l.bind.listen)
+	ip := net.ParseIP(listen)
 	if ip == nil {
-		return common.NewErrorf("the panel's %s address %q is not a valid IP", l.name, l.bind.listen)
+		return common.NewErrorf("the panel's %s address %q is not a valid IP", name, listen)
 	}
 	if ip.IsUnspecified() {
 		return nil
 	}
-	probe, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort(ip.String(), "0"))
+	probe, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort(listen, "0"))
 	if err != nil {
-		return common.NewErrorf("the panel's %s cannot listen on %s: this server does not have that address. "+
-			"Leave it empty to listen on all addresses", l.name, l.bind.listen)
+		return fmt.Errorf("the panel's %s cannot listen on %s: %w; "+
+			"use an address this server has, or leave it empty to listen on all addresses", name, listen, err)
 	}
 	return probe.Close()
+}
+
+// checkChangedListenAddresses probes only listeners that become active or move to a
+// new address, so an unchanged stale one never blocks an unrelated save.
+func checkChangedListenAddresses(current, next []panelListener) error {
+	for _, n := range next {
+		changed := true
+		for _, c := range current {
+			if c.name == n.name {
+				changed = c.bind.listen != n.bind.listen
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := checkListenAddressLocal(n.name, n.bind.listen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
