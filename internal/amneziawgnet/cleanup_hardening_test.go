@@ -81,6 +81,61 @@ func TestSocks5EgressClosePromptsImmediateTCPTeardownWithSilentPeer(t *testing.T
 	}
 }
 
+// A client that half-closes after its request must still get the reply: the egress
+// relay used to tear the tunnel side down as soon as one direction finished.
+func TestSocks5EgressHalfClosedClientStillGetsTheReply(t *testing.T) {
+	tun := newPairedTunnelForTest(t)
+	fa := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFromSlice(tun.serverIP.AsSlice())}
+	ln, err := gonet.ListenTCP(tun.server.Stack, fa, tunnelNetwork(tun.serverIP))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		peer, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer peer.Close()
+		request, _ := io.ReadAll(peer)
+		_, _ = peer.Write(append([]byte("reply:"), request...))
+	}()
+	srv := &socks5EgressServer{
+		stacks: map[string]*Device{}, dns: map[string]string{}, tracked: map[net.Conn]struct{}{},
+	}
+	srv.SetStack("awg-halfclose-test", tun.client)
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ctl, err := (&net.Dialer{Timeout: egressTestDialTimeout}).DialContext(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", itoa(srv.Port())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctl.Close()
+	socksAuthUser(t, ctl, "awg-halfclose-test")
+	addr := tun.serverIP.As4()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if _, err := ctl.Write([]byte{5, 1, 0, 1, addr[0], addr[1], addr[2], addr[3], byte(port >> 8), byte(port)}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(ctl, reply[:]); err != nil || reply[1] != 0 {
+		t.Fatalf("CONNECT failed: %v (%v)", reply, err)
+	}
+	if _, err := ctl.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctl.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = ctl.SetReadDeadline(time.Now().Add(egressTestDialTimeout))
+	got, err := io.ReadAll(ctl)
+	if err != nil || string(got) != "reply:ping" {
+		t.Fatalf("reply after the half-close = %q, err %v; want %q", got, err, "reply:ping")
+	}
+}
+
 func TestSocks5EgressCloseRacingDialDoesNotLeakTunnelConn(t *testing.T) {
 	_, upstream := tcpPair(t)
 	tunnelConn, peer := tcpPair(t)
