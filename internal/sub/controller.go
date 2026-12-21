@@ -22,7 +22,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -99,6 +101,8 @@ type SUBController struct {
 	releaseSettingsCache func()
 
 	rateLimiter       *subRateLimiter
+	leakDetector      *subLeakDetector
+	leakPublish       func(eventbus.Event)
 	trustedProxyCIDRs string
 }
 
@@ -144,6 +148,8 @@ type subControllerConfig struct {
 	subIncyRoutingRules  string
 
 	rateLimiter       *subRateLimiter
+	leakDetector      *subLeakDetector
+	leakPublish       func(eventbus.Event)
 	trustedProxyCIDRs string
 }
 
@@ -155,6 +161,17 @@ func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBCont
 	return func(c *subControllerConfig) {
 		c.rateLimiter = limiter
 		c.trustedProxyCIDRs = trustedProxyCIDRs
+	}
+}
+
+// WithSUBLeakDetector installs the per-subscription distinct-IP leak alert detector.
+func WithSUBLeakDetector(detector *subLeakDetector, trustedProxyCIDRs string, publish func(eventbus.Event)) SUBControllerOption {
+	return func(c *subControllerConfig) {
+		c.leakDetector = detector
+		c.leakPublish = publish
+		if trustedProxyCIDRs != "" {
+			c.trustedProxyCIDRs = trustedProxyCIDRs
+		}
 	}
 }
 
@@ -360,6 +377,8 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		releaseSettingsCache: releaseSettingsCache,
 
 		rateLimiter:       config.rateLimiter,
+		leakDetector:      config.leakDetector,
+		leakPublish:       config.leakPublish,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
 	}
 	a.initRouter(g)
@@ -622,6 +641,54 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 	if observation.omitted > 0 && last > 0 {
 		a.fetchCursors.advance(observation, last)
 	}
+	a.checkSubscriptionLeak(c, observation)
+}
+
+func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
+	if a.leakDetector == nil || a.leakPublish == nil {
+		return
+	}
+	subID := c.Param("subid")
+	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
+	report, hit := a.leakDetector.observe(subID, ip)
+	if !hit {
+		return
+	}
+	emails, more := uniqueObservationEmails(observation.identities, subLeakEmailCap)
+	a.leakPublish(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: subID,
+		Data: &eventbus.SubLeakData{
+			SubID:       subID,
+			Emails:      emails,
+			MoreEmails:  more,
+			DistinctIPs: report.distinctIPs,
+			LimitIPs:    a.leakDetector.limitIPs,
+			WindowHours: a.leakDetector.windowHours(),
+			SampleIPs:   report.sampleIPs,
+		},
+	})
+}
+
+func uniqueObservationEmails(identities []service.SubscriptionFetchIdentity, capN int) ([]string, int) {
+	seen := make(map[string]struct{}, len(identities))
+	out := make([]string, 0, min(len(identities), capN))
+	more := 0
+	for _, id := range identities {
+		if id.Email == "" {
+			continue
+		}
+		if _, dup := seen[id.Email]; dup {
+			continue
+		}
+		seen[id.Email] = struct{}{}
+		if len(out) < capN {
+			out = append(out, id.Email)
+		} else {
+			more++
+		}
+	}
+	return out, more
 }
 
 func shouldAutoServeClash(autoDetect, clashEnabled, wantsHTML bool, userAgent string, userAgentRegex *regexp.Regexp) bool {

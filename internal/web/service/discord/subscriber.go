@@ -341,6 +341,33 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 			Footer:    footer,
 		}, true
 
+	case eventbus.EventSubLeakDetected:
+		data, ok := e.Data.(*eventbus.SubLeakData)
+		if !ok {
+			return Embed{}, false
+		}
+		fields := []EmbedField{cleanField("SubID", data.SubID, true)}
+		if len(data.Emails) > 0 {
+			clientText := strings.Join(data.Emails, ", ")
+			if data.MoreEmails > 0 {
+				clientText += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			}
+			fields = append(fields, cleanField(tr("clients"), clientText, false))
+		}
+		if len(data.SampleIPs) > 0 {
+			fields = append(fields, cleanField("IPs", strings.Join(data.SampleIPs, ", "), false))
+		}
+		return Embed{
+			Title: tr("tgbot.messages.subLeakDetected",
+				"Count=="+strconv.Itoa(data.DistinctIPs),
+				"Limit=="+strconv.Itoa(data.LimitIPs),
+				"Hours=="+strconv.Itoa(data.WindowHours)),
+			Color:     ColorRed,
+			Timestamp: ts,
+			Fields:    fields,
+			Footer:    footer,
+		}, true
+
 	case eventbus.EventLoginAttempt:
 		var data *eventbus.LoginEventData
 		switch d := e.Data.(type) {

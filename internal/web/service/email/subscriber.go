@@ -181,6 +181,27 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 			body = wrap(title, content)
 		}
 
+	case eventbus.EventSubLeakDetected:
+		if data, ok := e.Data.(*eventbus.SubLeakData); ok {
+			title := i18n("tgbot.messages.subLeakDetected",
+				"Count=="+strconv.Itoa(data.DistinctIPs),
+				"Limit=="+strconv.Itoa(data.LimitIPs),
+				"Hours=="+strconv.Itoa(data.WindowHours))
+			subject = host + " " + title
+			content := kv("SubID", html.EscapeString(data.SubID))
+			if len(data.Emails) > 0 {
+				clientText := html.EscapeString(strings.Join(data.Emails, ", "))
+				if data.MoreEmails > 0 {
+					clientText += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+				}
+				content += kv(i18n("clients"), clientText)
+			}
+			if len(data.SampleIPs) > 0 {
+				content += kv("IPs", html.EscapeString(strings.Join(data.SampleIPs, ", ")))
+			}
+			body = wrap(title, content)
+		}
+
 	case eventbus.EventLoginAttempt:
 		if data, ok := e.Data.(*eventbus.LoginEventData); ok {
 			if data.Status == "success" {

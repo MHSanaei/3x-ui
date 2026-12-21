@@ -171,6 +171,31 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 		}
 		return msg
 
+	case eventbus.EventSubLeakDetected:
+		data, ok := e.Data.(*eventbus.SubLeakData)
+		if !ok {
+			return ""
+		}
+		msg := header + "⚠️ " + t.I18nBot("tgbot.messages.subLeakDetected",
+			"Count=="+strconv.Itoa(data.DistinctIPs),
+			"Limit=="+strconv.Itoa(data.LimitIPs),
+			"Hours=="+strconv.Itoa(data.WindowHours))
+		msg += "\nSubID: <code>" + html.EscapeString(data.SubID) + "</code>"
+		if len(data.Emails) > 0 {
+			escaped := make([]string, len(data.Emails))
+			for i, email := range data.Emails {
+				escaped[i] = html.EscapeString(email)
+			}
+			msg += "\n👤 " + strings.Join(escaped, ", ")
+			if data.MoreEmails > 0 {
+				msg += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			}
+		}
+		if len(data.SampleIPs) > 0 {
+			msg += "\nIPs: " + html.EscapeString(strings.Join(data.SampleIPs, ", "))
+		}
+		return msg
+
 	case eventbus.EventLoginAttempt:
 		if data, ok := e.Data.(*eventbus.LoginEventData); ok {
 			if data.Status == "success" {

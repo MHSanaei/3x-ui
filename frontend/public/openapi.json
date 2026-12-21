@@ -552,6 +552,19 @@
           "subKeyFile": {
             "type": "string"
           },
+          "subLeakAlertEnable": {
+            "type": "boolean"
+          },
+          "subLeakAlertMaxIPs": {
+            "maximum": 100,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "subLeakAlertWindowHours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
+          },
           "subListen": {
             "type": "string"
           },
@@ -875,6 +888,9 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
+          "subLeakAlertEnable",
+          "subLeakAlertMaxIPs",
+          "subLeakAlertWindowHours",
           "subListen",
           "subPath",
           "subPort",
@@ -1482,6 +1498,19 @@
           "subKeyFile": {
             "type": "string"
           },
+          "subLeakAlertEnable": {
+            "type": "boolean"
+          },
+          "subLeakAlertMaxIPs": {
+            "maximum": 100,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "subLeakAlertWindowHours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
+          },
           "subListen": {
             "type": "string"
           },
@@ -1815,6 +1844,9 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
+          "subLeakAlertEnable",
+          "subLeakAlertMaxIPs",
+          "subLeakAlertWindowHours",
           "subListen",
           "subPath",
           "subPort",

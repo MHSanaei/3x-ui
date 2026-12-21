@@ -90,6 +90,9 @@ export class AllSetting {
   subUpdates = 12;
   subRateLimitEnable = false;
   subRateLimit = 60;
+  subLeakAlertEnable = false;
+  subLeakAlertMaxIPs = 5;
+  subLeakAlertWindowHours = 24;
   subEncrypt = true;
   subURI = '';
   subJsonURI = '';

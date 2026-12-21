@@ -416,6 +416,33 @@ func TestClientTrafficAlertListsEachClientAsPlainText(t *testing.T) {
 	}
 }
 
+func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
+	shippedBotLocalizer(t)
+	got := (&Tgbot{}).formatEventMessage(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "sub-1",
+		Data: &eventbus.SubLeakData{
+			SubID:       "sub-1",
+			Emails:      []string{"a<b>", "bob"},
+			MoreEmails:  1,
+			DistinctIPs: 6,
+			LimitIPs:    5,
+			WindowHours: 24,
+			SampleIPs:   []string{"198.51.100.1", "198.51.100.2"},
+		},
+	})
+	for _, want := range []string{
+		"Subscription fetched from 6 distinct IPs (limit 5) within 24 hours",
+		"SubID: <code>sub-1</code>",
+		"👤 a&lt;b&gt;, bob (+1)",
+		"IPs: 198.51.100.1, 198.51.100.2",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("message missing %q:\n%s", want, got)
+		}
+	}
+}
+
 // The notifiers exempt login events from their cooldown, so failed logins are throttled where
 // they are published, or an unauthenticated flood crowds every other alert out of the queues.
 func TestLoginFailAlertGate(t *testing.T) {

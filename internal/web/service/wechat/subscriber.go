@@ -167,6 +167,27 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 		if data.More > 0 {
 			fields = append(fields, tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
 		}
+	case eventbus.EventSubLeakDetected:
+		data := eventData[eventbus.SubLeakData](event.Data)
+		if data == nil {
+			return "", false
+		}
+		title = tr("tgbot.messages.subLeakDetected",
+			"Count=="+strconv.Itoa(data.DistinctIPs),
+			"Limit=="+strconv.Itoa(data.LimitIPs),
+			"Hours=="+strconv.Itoa(data.WindowHours))
+		fields = fields[:0]
+		fields = append(fields, "SubID: "+plain(data.SubID))
+		if len(data.Emails) > 0 {
+			clientText := plain(strings.Join(data.Emails, ", "))
+			if data.MoreEmails > 0 {
+				clientText += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			}
+			fields = append(fields, tr("clients")+": "+clientText)
+		}
+		if len(data.SampleIPs) > 0 {
+			fields = append(fields, "IPs: "+plain(strings.Join(data.SampleIPs, ", ")))
+		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")
 		if data := eventData[eventbus.LoginEventData](event.Data); data != nil {
