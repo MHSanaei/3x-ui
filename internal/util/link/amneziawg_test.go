@@ -64,7 +64,7 @@ func amneziaVPNKey(t *testing.T, conf string) string {
 func TestParseAmneziaVPNLink(t *testing.T) {
 	wantSettings := map[string]any{
 		"secretKey": "cPriv=", "address": []string{"10.8.1.2/32", "fd00::2/128"}, "dns": "1.1.1.1",
-		"mtu": 1376, "jc": 4, "jmin": 10, "jmax": 50, "s1": 30, "s2": 40,
+		"mtu": 1376, "jc": 4, "jmin": 10, "jmax": 50, "s1": 30, "s2": 40, "s3": 0, "s4": 0,
 		"h1": "100-200", "h2": "300", "h3": "400", "h4": "500", "i1": "<b 0xabc>",
 		"randomTrailers": false, "disableCookies": true,
 		"peers": []any{map[string]any{
@@ -108,6 +108,52 @@ func TestParseAmneziaVPNLinkRangedKeepaliveKeepsLowerBound(t *testing.T) {
 	peer := res.Outbound["settings"].(map[string]any)["peers"].([]any)[0].(map[string]any)
 	if peer["keepAlive"] != 20 {
 		t.Fatalf("keepAlive = %v, want 20", peer["keepAlive"])
+	}
+}
+
+// A signed value is no .conf number; a stored jc of -3 made the panel's outbound form refuse the import.
+func TestParseAmneziaVPNLinkIgnoresSignedNumbers(t *testing.T) {
+	conf := strings.Replace(awgConf, "Jc = 4", "Jc = -3", 1)
+	conf = strings.Replace(conf, "MTU = 1376", "MTU = +1376", 1)
+	res, err := ParseLink("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(conf)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := res.Outbound["settings"].(map[string]any)
+	if settings["jc"] != 0 || settings["mtu"] != 0 {
+		t.Fatalf("jc, mtu = %v, %v, want 0, 0", settings["jc"], settings["mtu"])
+	}
+}
+
+// awg-tools' parse_bool also reads a number, non-zero as on; both sides must agree on
+// RandomTrailers, so "1" imported as off left the outbound unable to talk to its server.
+func TestParseAmneziaVPNLinkReadsBooleansLikeAwgTools(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"on", true},
+		{"ON", true},
+		{"1", true},
+		{"7", true},
+		{"off", false},
+		{"Off", false},
+		{"0", false},
+		{"000", false},
+		{"true", false}, // parse_bool refuses it
+	}
+	for _, c := range cases {
+		t.Run(c.value, func(t *testing.T) {
+			conf := strings.Replace(awgConf, "DisableCookies = on", "RandomTrailers = "+c.value+"\nDisableCookies = "+c.value, 1)
+			res, err := ParseLink("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(conf)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := res.Outbound["settings"].(map[string]any)
+			if settings["randomTrailers"] != c.want || settings["disableCookies"] != c.want {
+				t.Fatalf("randomTrailers/disableCookies = %v/%v, want %v", settings["randomTrailers"], settings["disableCookies"], c.want)
+			}
+		})
 	}
 }
 

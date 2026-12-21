@@ -1,0 +1,38 @@
+{
+  "link": "ss://YWVzLTI1Ni1nY206cHc=@example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#ss-obfs",
+  "outbound": {
+    "protocol": "shadowsocks",
+    "tag": "ss-obfs",
+    "settings": {
+      "servers": [
+        {
+          "address": "example.com",
+          "port": 8388,
+          "password": "pw",
+          "method": "aes-256-gcm"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "http",
+          "request": {
+            "version": "1.1",
+            "method": "GET",
+            "path": [
+              "/"
+            ],
+            "headers": {
+              "Host": [
+                "cdn.example.com"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

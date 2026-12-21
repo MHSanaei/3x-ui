@@ -1,30 +1,120 @@
-.info-table {
+/* Auto layout widens the table to fit an unbreakable ID, so the shared ellipsis
+   never applied and long values pushed the modal off narrow screens. */
+.client-info-table {
   width: 100%;
   border-collapse: collapse;
-}
-
-.info-table.block {
   margin-bottom: 10px;
+  table-layout: fixed;
 }
 
-.info-table td {
+.client-info-table td {
   padding: 4px 8px;
   vertical-align: top;
 }
 
-.info-table td:first-child {
+.client-info-table td:first-child {
   width: 140px;
   font-size: 13px;
   opacity: 0.75;
+  /* Fixed layout no longer widens this column, so a long translation wraps in it. */
+  overflow-wrap: anywhere;
+}
+
+/* Antd tags never wrap, so a long email, group or inbound name ran past its cell;
+   the copyable IDs keep their single-line ellipsis and full-value title instead. */
+.client-info-table .ant-tag:not(.info-large-tag),
+.chips-stack .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.info-copy-value {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.info-copy-value .info-large-tag {
+  min-width: 0;
+}
+
+.info-copy-value .ant-btn {
+  flex-shrink: 0;
+}
+
+.info-comment-tag {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.last-seen-date {
   white-space: nowrap;
 }
 
-.info-large-tag {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  display: inline-block;
+.client-info-body {
+  container-type: inline-size;
+}
+
+/* Keyed to the modal's own width, which shrinks below 640px on phones. */
+@container (max-width: 480px) {
+  /* A grid sizes the label column to the longest label in any locale and caps it,
+     where a fixed table needs one guessed width that either wraps or wastes room. */
+  .client-info-table {
+    display: block;
+  }
+
+  .client-info-table > tbody {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .client-info-table tr {
+    display: contents;
+  }
+
+  .client-info-table td {
+    padding-inline: 0;
+  }
+
+  .client-info-table td:first-child {
+    width: auto;
+    font-size: 12px;
+  }
+
+  .client-info-table .last-seen {
+    display: block;
+    margin: 4px 0 0;
+  }
+
+  .last-seen-item {
+    display: block;
+  }
+
+  .last-seen-separator {
+    display: none;
+  }
+
+  /* The protocol tags and buttons left the remark a few characters, so every
+     share link on a phone read the same; the remark takes its own line. */
+  .client-info-body .link-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .client-info-body .link-row-actions {
+    margin-inline-start: auto;
+  }
+
+  .client-info-body .link-row-title {
+    order: 1;
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .hint {
@@ -55,54 +145,6 @@
 
 .chip-more:hover {
   opacity: 0.85;
-}
-
-.link-panel {
-  border: 1px solid var(--ant-color-border);
-  border-radius: 8px;
-  padding: 10px;
-  margin-bottom: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.link-panel-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.link-panel-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  word-break: break-all;
-  white-space: pre-wrap;
-  padding: 6px 8px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  user-select: all;
-}
-
-.link-panel-anchor {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  word-break: break-all;
-  padding: 6px 8px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  color: var(--ant-color-primary);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--ant-color-primary) 40%, transparent);
-  transition:
-    background 120ms ease,
-    text-decoration-color 120ms ease;
-}
-
-.link-panel-anchor:hover {
-  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
-  text-decoration-color: var(--ant-color-primary);
 }
 
 .link-row {

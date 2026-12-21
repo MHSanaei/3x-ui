@@ -1,0 +1,38 @@
+{
+  "link": "vmess://eyJ2IjoiMiIsImFpZCI6IjAiLCJpZCI6IjIyMjIyMjIyLTMzMzMtNDQ0NC05NTU1LTY2NjY2NjY2NjY2NiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsInBzIjoidm0tZ3JwYyIsIm5ldCI6ImdycGMiLCJwYXRoIjoic3ZjIiwidHlwZSI6Im11bHRpIiwiYXV0aG9yaXR5IjoiYXV0aC5leGFtcGxlLmNvbSIsInRscyI6InJlYWxpdHkiLCJzbmkiOiJyLmV4YW1wbGUuY29tIiwiZnAiOiJmaXJlZm94IiwicGJrIjoiUFVCS0VZIiwic2lkIjoiYWIiLCJzcHgiOiIveCIsInBxdiI6Ik1MRFNBIn0=",
+  "outbound": {
+    "protocol": "vmess",
+    "tag": "vm-grpc",
+    "settings": {
+      "vnext": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "users": [
+            {
+              "id": "22222222-3333-4444-9555-666666666666",
+              "security": "auto"
+            }
+          ]
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "grpc",
+      "security": "reality",
+      "grpcSettings": {
+        "serviceName": "svc",
+        "authority": "auth.example.com",
+        "multiMode": true
+      },
+      "realitySettings": {
+        "publicKey": "PUBKEY",
+        "fingerprint": "firefox",
+        "serverName": "r.example.com",
+        "shortId": "ab",
+        "spiderX": "/x",
+        "mldsa65Verify": "MLDSA"
+      }
+    }
+  }
+}

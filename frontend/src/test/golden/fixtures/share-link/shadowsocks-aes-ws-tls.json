@@ -1,0 +1,44 @@
+{
+  "inbound": {
+    "protocol": "shadowsocks",
+    "port": 8388,
+    "remark": "golden",
+    "settings": {
+      "method": "aes-256-gcm",
+      "password": "",
+      "network": "tcp,udp",
+      "clients": [
+        { "method": "aes-256-gcm", "password": "pw:with/slash", "email": "alice@example.test" }
+      ]
+    },
+    "streamSettings": {
+      "network": "ws",
+      "security": "tls",
+      "wsSettings": { "path": "/ss", "host": "ws.example.test" },
+      "tlsSettings": {
+        "serverName": "sni.example.test",
+        "alpn": ["http/1.1"],
+        "settings": { "fingerprint": "chrome" }
+      }
+    }
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "ss",
+      "userinfo": "YWVzLTI1Ni1nY206cHc6d2l0aC9zbGFzaA",
+      "host": "example.test",
+      "port": 8388,
+      "params": {
+        "alpn": "http/1.1",
+        "fp": "chrome",
+        "host": "ws.example.test",
+        "path": "/ss",
+        "security": "tls",
+        "sni": "sni.example.test",
+        "type": "ws"
+      }
+    }
+  ]
+}

@@ -51,6 +51,27 @@ export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
   );
 }
 
+// xray-core dials hysteria over QUIC, and masque too unless its ALPN offers h2 without h3
+// (transport/internet/masque/dialer.go usesHTTP2).
+export function dialsOverQuic(network: string | undefined, alpn: readonly string[] = []): boolean {
+  if (network === 'hysteria') return true;
+  return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
+}
+
+// Reports whether a TLS target dials a single TCP endpoint for automatic cert probing
+// (conservatively excludes QUIC, XHTTP, and XDRIVE transports).
+export function supportsTcpTlsCertProbe(
+  protocol: string | undefined,
+  network: string | undefined,
+  alpn: readonly string[] = [],
+): boolean {
+  if (!protocol || !network) return false;
+  if (network === 'xhttp' || network === 'xdrive') return false;
+  if (protocol === 'masque' && network !== 'masque') return false;
+  if (dialsOverQuic(protocol, alpn) || dialsOverQuic(network, alpn)) return false;
+  return canEnableTls({ protocol, streamSettings: { network } });
+}
+
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
   const network = values.streamSettings?.network ?? '';
   // Shadowsocks native UDP is a separate transport that REALITY does not wrap.
@@ -82,7 +103,13 @@ export function canEnableTlsFlow(values: CapabilityProtocolSlice): boolean {
   if (network === 'xdrive') return false;
 
   // Classic XTLS Vision: raw TCP carried over TLS or REALITY.
-  if (network === 'tcp' && (security === 'tls' || security === 'reality')) return true;
+  const normalizedNetwork = network?.toLowerCase();
+  if (
+    (normalizedNetwork === 'tcp' || normalizedNetwork === 'raw') &&
+    (security === 'tls' || security === 'reality')
+  ) {
+    return true;
+  }
 
   // xray-core runs Vision inside VLESS encryption (encryption.CommonConn) on any transport.
   return hasVlessEncryption(values.settings);

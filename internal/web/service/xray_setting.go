@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -98,6 +99,9 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := validateXDriveInbound(inbound.Protocol, string(inbound.Settings), string(inbound.StreamSettings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
+		if err := validateVlessTestseed(inbound.Protocol, string(inbound.Settings)); err != nil {
+			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
+		}
 		if err := validateTunWfpBlockLeak(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
@@ -107,11 +111,19 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := json.Unmarshal(xrayConfig.OutboundConfigs, &outbounds); err != nil {
 			return common.NewError("xray template config invalid: outbounds is not an array:", err)
 		}
+		if slices.ContainsFunc(outbounds, openvpn.IsOutbound) {
+			if err := openvpn.ValidateOutbounds(outbounds); err != nil {
+				return err
+			}
+		}
 		coreVersion := "Unknown"
 		if process := currentXrayProcess(); process != nil {
 			coreVersion = process.GetXrayVersion()
 		}
 		for _, outbound := range outbounds {
+			if openvpn.IsOutbound(outbound) {
+				continue
+			}
 			// Panel pseudo-protocol: validated panel-side because the core's
 			// loader would reject it outright.
 			if amneziawg.IsAmneziaWGOutbound(outbound) {

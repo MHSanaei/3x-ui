@@ -8,6 +8,7 @@ import {
   canEnableStream,
   canEnableVisionSeed,
   isSS2022,
+  supportsTcpTlsCertProbe,
 } from '@/lib/xray/protocol-capabilities';
 
 // Pure-function tests for the capability predicates. Each fixture × stream
@@ -97,5 +98,69 @@ describe('Shadowsocks REALITY capability', () => {
     expect(canEnableReality({ protocol: 'shadowsocks', settings: { network: 'tcp,udp' } })).toBe(
       false,
     );
+  });
+});
+
+describe('supportsTcpTlsCertProbe', () => {
+  it('allows single-endpoint TCP/TLS transports and HTTP/2-only MASQUE', () => {
+    for (const network of ['tcp', 'ws', 'http', 'grpc', 'httpupgrade']) {
+      expect(supportsTcpTlsCertProbe('vless', network)).toBe(true);
+    }
+    expect(supportsTcpTlsCertProbe('vmess', 'tcp')).toBe(true);
+    expect(supportsTcpTlsCertProbe('trojan', 'grpc')).toBe(true);
+    expect(supportsTcpTlsCertProbe('shadowsocks', 'ws')).toBe(true);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2'])).toBe(true);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2', 'http/1.1'])).toBe(true);
+  });
+
+  it('excludes XHTTP, XDRIVE, QUIC, and unknown transport metadata', () => {
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xdrive')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xdrive', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('hysteria', 'hysteria', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('hysteria', 'udp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', [])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2', 'h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'tcp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'kcp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', undefined)).toBe(false);
+    expect(supportsTcpTlsCertProbe(undefined, 'tcp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'unknown')).toBe(false);
+  });
+});
+
+describe('canEnableTlsFlow RAW/TCP parity', () => {
+  const vless = (network: string | undefined, security: string | undefined, encryption = 'none') =>
+    canEnableTlsFlow({
+      protocol: 'vless',
+      settings: { encryption, decryption: 'none' },
+      streamSettings: { network, security },
+    });
+  const enc = 'mlkem768x25519plus.native.0rtt.key';
+
+  it.each([
+    ['VLESS TCP + TLS', vless('tcp', 'tls'), true],
+    ['VLESS TCP + REALITY', vless('tcp', 'reality'), true],
+    ['VLESS RAW + TLS', vless('raw', 'tls'), true],
+    ['VLESS RAW + REALITY', vless('raw', 'reality'), true],
+    ['VLESS RAW without security or encryption', vless('raw', 'none'), false],
+    ['VLESS uppercase RAW + TLS', vless('RAW', 'tls'), true],
+    ['VLESS uppercase TCP + TLS', vless('TCP', 'tls'), true],
+    ['VLESS XHTTP + VLESS encryption', vless('xhttp', 'none', enc), true],
+    ['VLESS XDRIVE + VLESS encryption', vless('xdrive', 'none', enc), false],
+    ['VLESS WS + TLS without encryption', vless('ws', 'tls'), false],
+    [
+      'non-VLESS protocol',
+      canEnableTlsFlow({
+        protocol: 'trojan',
+        streamSettings: { network: 'raw', security: 'tls' },
+      }),
+      false,
+    ],
+  ])('%s', (_name, actual, expected) => {
+    expect(actual).toBe(expected);
   });
 });

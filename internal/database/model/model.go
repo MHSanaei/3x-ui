@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -245,6 +246,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
+}
+
 func jsonStringFieldToRaw(s string) json.RawMessage {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -411,6 +424,14 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 			settings = stripped
 		}
 	case VLESS:
+		// Sanitize testseed before StripVlessInboundEncryption so duplicate keys
+		// resolve in original document order rather than map-sorted order.
+		if sanitized, ok := SanitizeVlessInboundTestseed(settings); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", i.Tag)
+			}
+			settings = sanitized
+		}
 		if stripped, ok := StripVlessInboundEncryption(settings); ok {
 			settings = stripped
 		}
@@ -618,6 +639,19 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 		return settings, false
 	}
 	return string(out), true
+}
+
+// SanitizeVlessInboundTestseed strips invalid VLESS testseed entries from
+// legacy or hand-edited settings so Xray-core falls back to safe defaults (#7693).
+func SanitizeVlessInboundTestseed(settings string) (string, bool) {
+	if settings == "" {
+		return settings, false
+	}
+	sanitized, changed := xray.SanitizeVLESSInboundTestseed([]byte(settings))
+	if !changed {
+		return settings, false
+	}
+	return string(sanitized), true
 }
 
 // ReplaceRemovedShadowsocksCipher maps ciphers that xray-core v26.7.11
@@ -937,6 +971,12 @@ type Node struct {
 	ConfigDirty   bool  `json:"configDirty" gorm:"default:false"`
 	ConfigDirtyAt int64 `json:"configDirtyAt"`
 
+	// SharedRouting is the operator's choice; RoutingHash is what the node last
+	// confirmed it holds, and RoutingError why the last delivery was refused.
+	SharedRouting bool   `json:"sharedRouting" gorm:"column:shared_routing;default:false"`
+	RoutingHash   string `json:"routingHash" gorm:"column:routing_hash"`
+	RoutingError  string `json:"routingError" gorm:"column:routing_error"`
+
 	// InboundsAdoptedAt is the clean sync that imported the node's inbounds; a
 	// save that grows the selection zeroes it so reconcile waits before sweeping.
 	InboundsAdoptedAt int64 `json:"-" gorm:"column:inbounds_adopted_at;default:0"`
@@ -1205,11 +1245,11 @@ func (ClientInbound) TableName() string { return "client_inbounds" }
 
 type ClientHwid struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	SubID       string `json:"subId" gorm:"column:sub_id;not null;index;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
+	SubID       string `json:"subId" gorm:"column:sub_id;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:1"`
 	HwidHash    string `json:"-" gorm:"column:hwid_hash;size:64;not null;uniqueIndex:idx_client_hwids_sub_hash,priority:2"`
 	Blocked     bool   `json:"blocked" gorm:"not null;default:false"`
 	FirstSeen   int64  `json:"firstSeen" gorm:"column:first_seen;not null"`
-	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null;index"`
+	LastSeen    int64  `json:"lastSeen" gorm:"column:last_seen;not null"`
 	UserAgent   string `json:"userAgent" gorm:"column:user_agent"`
 	DeviceOS    string `json:"deviceOs" gorm:"column:device_os"`
 	OsVersion   string `json:"osVersion" gorm:"column:os_version"`

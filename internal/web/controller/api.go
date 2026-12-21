@@ -6,6 +6,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/mcp"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -159,6 +160,7 @@ var nodeAdminScopeAllow = map[string]map[string]struct{}{
 	"/inbounds/summary":     {http.MethodGet: {}},
 	"/server/updatePanel":   {http.MethodPost: {}},
 	"/setting/restartPanel": {http.MethodPost: {}},
+	"/xray/masterRouting":   {http.MethodPost: {}},
 }
 
 func scopeAllows(allow map[string]map[string]struct{}, path, method string) bool {
@@ -184,6 +186,14 @@ func (a *APIController) enforceTokenScope(c *gin.Context) {
 		return
 	}
 	deny := func() {
+		if wantsProtobufResponse(c) {
+			writeProtoEnvelope(c, http.StatusForbidden, &nodepb.Envelope{
+				Success: false,
+				Msg:     "this API token is not permitted to access this endpoint",
+			})
+			c.Abort()
+			return
+		}
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 			"success": false,
 			"msg":     "this API token is not permitted to access this endpoint",

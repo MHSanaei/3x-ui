@@ -5,6 +5,48 @@ import DnsServerModal from '@/pages/xray/dns/DnsServerModal';
 import { renderWithProviders } from './test-utils';
 
 describe('DnsServerModal', () => {
+  it.each([
+    'https://dns.example/dns-query',
+    'quic+local://dns.example',
+    { address: 'https://dns.example:8443/dns-query', port: 443, timeoutMs: 4000 },
+    { address: 'quic+local://dns.example', port: 853, timeoutMs: 4000 },
+  ])('uses the plain DNS default after editing %j into an IP', async (server) => {
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <DnsServerModal open server={server} isEdit onClose={() => {}} onConfirm={onConfirm} />,
+    );
+    expect(screen.queryByLabelText('Port')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Address'), { target: { value: '1.1.1.1' } });
+    expect((screen.getByLabelText('Port') as HTMLInputElement).value).toBe('53');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    expect(onConfirm).toHaveBeenCalledWith('1.1.1.1');
+  });
+
+  it('retains the plain port across edits and saves only the URL port for DoH', async () => {
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <DnsServerModal
+        open
+        server={{ address: '1.1.1.1', port: 5353, id: 'test', timeoutMs: 4000 }}
+        isEdit
+        onClose={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+    const address = screen.getByLabelText('Address');
+    fireEvent.change(address, { target: { value: '8.8.8.8' } });
+    expect((screen.getByLabelText('Port') as HTMLInputElement).value).toBe('5353');
+    const url = 'https://dns.example:8443/dns-query';
+    fireEvent.change(address, { target: { value: url } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({ address: url, id: 'test' });
+    expect(onConfirm.mock.calls[0][0]).not.toHaveProperty('port');
+  });
+
   // A Lua dns.script (xray-core 26.10.10) picks servers by id; the modal rebuilds the
   // server on save, and collapsing an otherwise plain one to its address lost the id.
   it('keeps the server id through an edit', async () => {

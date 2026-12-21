@@ -40,12 +40,27 @@ permissions:
 jobs:
   go-test:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - &setup-go
+        uses: actions/setup-go@v7
+        id: setup-go
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      # setup-go gives every job one cache key, so the first job to finish wrote it for
+      # all: 11 MB from a job that compiles nothing. Here each key has one saving job.
+      - &restore-go-cache
+        name: Restore the Go module and build cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GO_CACHE }}-${{ hashFiles('go.sum') }}
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Test
@@ -74,6 +89,17 @@ jobs:
           for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsPreviousDatabaseGeneration RejectsSnapshotCapturedBeforeDetach; do
             grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
           done
+      # This job builds every package with its tests, so the other non-race jobs restore
+      # its cache. A failed or cancelled run saves nothing: its build may be partial.
+      - &save-go-cache
+        name: Save the Go module and build cache
+        if: ${{ steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -92,14 +118,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GO_CACHE: test
       XUI_DB_TYPE: postgres
       XUI_DB_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_durable sslmode=disable"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: PostgreSQL explicit orphan cleanup regressions
@@ -346,10 +371,20 @@ jobs:
       - name: PostgreSQL depletion query regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestDepletionQuery(Semantics|FreshnessAndReset|ConcurrentCommit|Renewals)$' -count=1 -v | tee /tmp/postgres-depletion-query.log
+          go test ./internal/web/service -run '^(TestDepletionQuery(Semantics|FreshnessAndReset|ConcurrentCommit|Renewals)|TestDepletionPageBatchesGenerationsAndSkipsDisabledNodes|TestDepletionReceiverFastPathHelpers)$' -count=1 -v | tee /tmp/postgres-depletion-query.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-depletion-query.log || true)
-          if [ "$passed" -ne 4 ]; then
-            echo "expected 4 passing PostgreSQL depletion tests, got $passed" >&2
+          if [ "$passed" -ne 6 ]; then
+            echo "expected 6 passing PostgreSQL depletion tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL shared routing
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/web/service ./internal/web/job -run '^Test(MasterRouting|SaveSharedRouting|DeliverSharedRouting|RoutingSync)' -count=1 -v | tee /tmp/postgres-shared-routing.log
+          passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-shared-routing.log || true)
+          if [ "$passed" -ne 14 ]; then
+            echo "expected 14 passing PostgreSQL shared routing tests, got $passed" >&2
             exit 1
           fi
 
@@ -366,10 +401,10 @@ jobs:
       - name: PostgreSQL inbound migration contention
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders|TestMigrateDBRepairsLegacyInboundEnableWithScopedTrigger)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
-          if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
             exit 1
           fi
 
@@ -395,12 +430,14 @@ jobs:
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 17 ]; then
-            echo "expected 17 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 21 ]; then
+            echo "expected 21 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
+          grep -q -- '^    --- PASS: TestClientInboundReverseIndexMigration/postgres ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^    --- PASS: TestSnapshotRevisionInboundsTriggerScopedColumns/postgres ' /tmp/postgres-node-snapshot.log
 
       - name: PostgreSQL serving snapshot and independent presence regressions
         run: |
@@ -639,24 +676,23 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GO_CACHE: test
       XUI_TEST_PG_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_scratch sslmode=disable"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: PostgreSQL migration tests
         run: |
           set -o pipefail
-          go test ./internal/database -run '^(TestMigrateData_CompositeKeyTableLargerThanBatch|TestMigrateData_PreservesFalseDefaultedColumns|TestMigrateData_FailedCopyLeavesDestinationUntouched|TestClientHwidSchemaPostgres)$' -count=1 -v | tee /tmp/postgres-migration.log
+          go test ./internal/database -run '^(TestMigrateData_CompositeKeyTableLargerThanBatch|TestMigrateData_PreservesFalseDefaultedColumns|TestMigrateData_FailedCopyLeavesDestinationUntouched|TestClientHwidSchemaPostgres|TestCopyMigrationDataHandlesScopedInboundTrigger)$' -count=1 -v | tee /tmp/postgres-migration.log
           # Count passes rather than assert no SKIP: a renamed or deleted test
           # prints "no tests to run" and exits 0, leaving the step green for nothing.
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-migration.log || true)
-          if [ "$passed" -lt 4 ]; then
-            echo "expected at least 4 passing PostgreSQL migration tests, got $passed" >&2
+          if [ "$passed" -lt 5 ]; then
+            echo "expected at least 5 passing PostgreSQL migration tests, got $passed" >&2
             exit 1
           fi
       - name: PostgreSQL inbound move migration round trip
@@ -687,10 +723,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -706,10 +739,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Install govulncheck
@@ -725,12 +755,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: [service, controller, subscription, remaining]
+    env:
+      GO_CACHE: race
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Discover and validate race package assignments
@@ -821,6 +851,17 @@ jobs:
                       print(f"| {label} | {elapsed:.3f} | {status} |", file=summary)
           PY
 
+      # Only this shard saves: its packages import what the three dedicated ones build,
+      # so one race cache serves all four.
+      - name: Save the Go module and race build cache
+        if: ${{ matrix.shard == 'remaining' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   # Keep the required Race and Node E2E checks stable. Matrix dependencies expose
   # a summarized result, so require the latest execution of every named shard.
   race:
@@ -872,12 +913,12 @@ jobs:
       sqlite: ${{ steps.shards.outputs.sqlite }}
       postgres: ${{ steps.shards.outputs.postgres }}
       required-jobs: ${{ steps.shards.outputs.required-jobs }}
+    env:
+      GO_CACHE: node-e2e
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Build Node E2E binaries and pinned baselines
         shell: bash
         run: |
@@ -912,8 +953,8 @@ jobs:
 
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
-              "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
@@ -923,14 +964,16 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
           binary = os.path.join(os.environ["RUNNER_TEMP"], "node-e2e-bin", "node-e2e.test")
           discovered = subprocess.check_output([binary, "-test.list", "^Test"], text=True).splitlines()
           required_postgres = [
+              "TestNodeProtobufWireNegotiationAndRestartE2E",
+              "TestNodeProtobufMixedVersionBinariesE2E",
               "TestNodeSnapshotVersionCompatibility/new-master-new-node",
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
               "TestNodeUpgradeBackfillsMembershipIncarnations",
@@ -959,7 +1002,11 @@ jobs:
               print(f"{engine}: {sum(assigned.values())} assignments across {count} shards")
 
           # Keep optional-by-fixture variants visible as required SQLite passes.
+          protobuf_variants = {
+              "TestNodeProtobufMixedVersionBinariesE2E": ["new_master_old_node", "old_master_new_node"],
+          }
           sqlite_variants = {
+              **protobuf_variants,
               "TestDepletionCutoffAcrossTwoNodes": ["master-first", "local-first", "legacy-receiver"],
               "TestNodeSnapshotVersionCompatibility": [
                   "new-master-new-node", "new-master-old-node", "old-master-new-node", "old-master-old-node",
@@ -987,7 +1034,7 @@ jobs:
 
           outputs = {
               "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
-              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, {}),
+              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, protobuf_variants),
               "required-jobs": [
                   f"node-e2e-{engine} ({shard})"
                   for engine, groups in (("sqlite", sqlite), ("postgres", postgres))
@@ -1013,6 +1060,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+      # The pinned baselines build against their own dependency versions, so this job
+      # keeps a cache of its own.
+      - *save-go-cache
 
   node-e2e-sqlite:
     name: node-e2e-sqlite (${{ matrix.shard }})
@@ -1102,12 +1152,12 @@ jobs:
   # A skip naming the binary means it was never handed over, so it fails the job.
   xray-e2e:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Real core end to end
         run: |
           set -o pipefail
@@ -1119,27 +1169,29 @@ jobs:
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.
   fuzz-smoke:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: fuzz
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Fuzz critical parsers (smoke)
         run: |
           go test -run '^$' -fuzz 'FuzzParseLink$' -fuzztime=30s ./internal/util/link/
           go test -run '^$' -fuzz 'FuzzDecodeCertPin$' -fuzztime=30s ./internal/web/runtime/
+      # A fuzz build instruments its packages for coverage, which no other job compiles.
+      - *save-go-cache
 
   golangci:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: golangci-lint
@@ -1157,10 +1209,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - name: actionlint
         # The shellcheck integration is off: it reports the stylistic rules
         # (SC2086, SC2046) that main's own workflows trip. The shell scripts
@@ -1234,7 +1283,8 @@ jobs:
           ./node_modules/.bin/vite preview --outDir storybook-static --host 127.0.0.1 --port 6006 > /tmp/inbound-preview.log 2>&1 &
           preview_pid=$!
           trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
-          curl --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
+          # A preview still starting can reset the connection instead of refusing it.
+          curl --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
           node tools/check-inbound-keyboard.mjs http://127.0.0.1:6006
       - name: Audit
         run: npm run audit

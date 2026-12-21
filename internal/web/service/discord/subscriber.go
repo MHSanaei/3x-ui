@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -317,6 +319,27 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 			}, true
 		}
 		return Embed{}, false
+
+	case eventbus.EventClientTrafficHigh:
+		data, ok := e.Data.(*eventbus.ClientTrafficData)
+		if !ok {
+			return Embed{}, false
+		}
+		lines := make([]string, 0, len(data.Clients)+1)
+		for _, client := range data.Clients {
+			lines = append(lines, client.Email+" — "+common.FormatTraffic(client.Bytes))
+		}
+		if data.More > 0 {
+			lines = append(lines, tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
+		}
+		return Embed{
+			Title: tr("tgbot.messages.clientTrafficHigh",
+				"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes)),
+			Color:     ColorOrange,
+			Timestamp: ts,
+			Fields:    []EmbedField{cleanField(tr("clients"), strings.Join(lines, "\n"), false)},
+			Footer:    footer,
+		}, true
 
 	case eventbus.EventLoginAttempt:
 		var data *eventbus.LoginEventData

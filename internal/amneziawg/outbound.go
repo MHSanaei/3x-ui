@@ -161,6 +161,8 @@ func InstanceFromOutbound(tag string, raw []byte) (OutboundInstance, bool) {
 			DisableCookies:         parsed.DisableCookies,
 		},
 	}
+	// The template keeps ranges as typed.
+	inst.Obfuscation = inst.Obfuscation.canonicalRanges()
 	for _, p := range parsed.Peers {
 		if p.PublicKey == "" || len(p.AllowedIPs) == 0 || p.Endpoint == "" {
 			continue

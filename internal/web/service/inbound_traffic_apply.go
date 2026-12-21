@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -102,9 +103,13 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 				return false
 			}
 			plan := &plans[index]
+			dbGen := database.ConnectionGeneration()
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
 				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				if err == nil && plan.newInbound.NodeID != nil {
+					rearmDeferredInboundDepletion(ctx, *plan.newInbound.NodeID, plan.newInbound.Id, dbGen)
+				}
 				if remote, ok := rt.(*runtime.Remote); ok && err != nil {
 					remote.ForgetPushedInbound(plan.newInbound.Tag)
 				}
@@ -134,6 +139,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var removed map[string]map[string]struct{}
+	var resolvedSeeds map[int]resolvedTrafficTestseed
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
@@ -152,7 +158,22 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		if err == nil {
 			switch plan.action {
 			case trafficAddUser:
-				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
+				if localRt, ok := rt.(*runtime.Local); ok && plan.inbound.Protocol == model.VLESS {
+					entry, cached := resolvedSeeds[plan.inbound.Id]
+					if !cached || !sameVLESSInboundSnapshot(&entry.inbound, &plan.inbound) {
+						if resolvedSeeds == nil {
+							resolvedSeeds = make(map[int]resolvedTrafficTestseed)
+						}
+						entry = resolvedTrafficTestseed{
+							inbound: plan.inbound,
+							seed:    xray.InboundTestseed(string(plan.inbound.Protocol), plan.inbound.Settings),
+						}
+						resolvedSeeds[plan.inbound.Id] = entry
+					}
+					err = localRt.AddUserWithResolvedTestseed(context.Background(), &plan.inbound, plan.client, entry.seed)
+				} else {
+					err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
+				}
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
 				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {
@@ -176,6 +197,9 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		}
 		if err != nil {
 			logger.Debug("traffic post-commit runtime apply failed:", err)
+			if plan.action == trafficRemoveUser || plan.action == trafficDisableInbound {
+				noteLocalXrayRevocation(&plan.inbound)
+			}
 			needRestart = true
 		}
 	}
@@ -190,4 +214,17 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		lock.Unlock()
 	}
 	return needRestart
+}
+
+type resolvedTrafficTestseed struct {
+	inbound model.Inbound
+	seed    []uint32
+}
+
+func sameVLESSInboundSnapshot(a, b *model.Inbound) bool {
+	return a.Id == b.Id &&
+		a.Tag == b.Tag &&
+		a.Protocol == b.Protocol &&
+		a.SnapshotRevision == b.SnapshotRevision &&
+		a.Settings == b.Settings
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 // MasterGuidProvider returns the local panel's stable panelGuid for tagging
@@ -130,26 +131,45 @@ func (r *Remote) RetireManagedReplica(ctx context.Context, req RetireReplicaRequ
 	if req.Email == "" {
 		return ClientApplyResult{}, nil
 	}
-	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/retireReplica", req)
+	var body any = req
+	if r.nodeSupportsProtobuf() {
+		body = &nodepb.RetireReplicaRequest{
+			Email:      req.Email,
+			Identity:   req.Identity,
+			MasterGuid: req.MasterGuid,
+		}
+	}
+	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/retireReplica", body)
 	r.forgetPushedClient(req.Email)
 	if err != nil {
 		var httpErr *remoteHTTPError
 		if errors.As(err, &httpErr) && (httpErr.code == http.StatusNotFound || httpErr.code == http.StatusMethodNotAllowed) {
 			r.mu.Lock()
 			r.nodeCaps = nil
+			r.supportsProtobuf = false
 			r.mu.Unlock()
 			return ClientApplyResult{}, ErrReplicaRetireUnsupported
 		}
 		if env != nil && !slices.Contains(env.caps, wirecodec.CapConditionalReplicaRetire) {
 			return ClientApplyResult{}, ErrReplicaRetireUnsupported
 		}
-		if env != nil && len(env.Obj) != 0 {
-			var result struct {
-				Outcome  string `json:"retireOutcome"`
-				Conflict string `json:"retireConflict"`
+		if env != nil {
+			var outcome, conflictStr string
+			if env.pb != nil {
+				if pbRes := env.pb.GetRetireReplica(); pbRes != nil {
+					outcome, conflictStr = pbRes.RetireOutcome, pbRes.RetireConflict
+				}
+			} else if len(env.Obj) != 0 {
+				var result struct {
+					Outcome  string `json:"retireOutcome"`
+					Conflict string `json:"retireConflict"`
+				}
+				if json.Unmarshal(env.Obj, &result) == nil {
+					outcome, conflictStr = result.Outcome, result.Conflict
+				}
 			}
-			if json.Unmarshal(env.Obj, &result) == nil && result.Outcome == "conflict" {
-				if conflict, ok := knownReplicaRetireConflict(result.Conflict); ok {
+			if outcome == "conflict" {
+				if conflict, ok := knownReplicaRetireConflict(conflictStr); ok {
 					return ClientApplyResult{}, conflict
 				}
 			}
@@ -165,7 +185,14 @@ func (r *Remote) RetireManagedReplica(ctx context.Context, req RetireReplicaRequ
 		Reason      DeletePendingReason `json:"retirePendingReason"`
 		Conflict    string              `json:"retireConflict"`
 	}
-	if len(env.Obj) != 0 {
+	if env.pb != nil {
+		if pbRes := env.pb.GetRetireReplica(); pbRes != nil {
+			result.NodePending = pbRes.NodePending
+			result.Outcome = pbRes.RetireOutcome
+			result.Reason = DeletePendingReason(pbRes.RetirePendingReason)
+			result.Conflict = pbRes.RetireConflict
+		}
+	} else if len(env.Obj) != 0 {
 		if err := json.Unmarshal(env.Obj, &result); err != nil {
 			return ClientApplyResult{}, fmt.Errorf("decode replica retirement result: %w", err)
 		}

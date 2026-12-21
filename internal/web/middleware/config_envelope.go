@@ -9,8 +9,10 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 // maxDecodedConfigBytes caps a decompressed request body (defense in depth on
@@ -91,6 +93,26 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 
 func rejectConfigEnvelope(c *gin.Context, status int, code string) {
 	failure, _ := wirecodec.LookupConfigError(code, status)
+	if c.GetBool("api_authed") && wirecodec.AcceptsProtobuf(c.GetHeader("Accept")) {
+		env := &nodepb.Envelope{
+			Success: false,
+			Code:    code,
+			Msg:     failure.Message,
+		}
+		if code == wirecodec.ConfigTooLargeCode {
+			env.Obj = &nodepb.Envelope_ConfigTooLarge{
+				ConfigTooLarge: &nodepb.ConfigTooLargeRejection{
+					LimitBytes: int64(maxDecodedConfigBytes),
+				},
+			}
+		}
+		if wire, err := proto.Marshal(env); err == nil {
+			c.Writer.Header().Add("Vary", "Accept")
+			c.Data(status, wirecodec.MediaTypeProtobuf, wire)
+			c.Abort()
+			return
+		}
+	}
 	response := gin.H{"success": false, "code": code, "msg": failure.Message}
 	if code == wirecodec.ConfigTooLargeCode {
 		response["limitBytes"] = maxDecodedConfigBytes

@@ -1,0 +1,45 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=xhttp&path=%2Fxh&mode=packet-up&xPaddingBytes=50-60&xPaddingObfsMode=true&xPaddingKey=k&xPaddingHeader=X-Pad&xPaddingPlacement=header&xPaddingMethod=repeat-x&sessionIDPlacement=path&sessionIDKey=sid&seqPlacement=query&seqKey=seq&uplinkDataPlacement=body&uplinkDataKey=d&uplinkHTTPMethod=PUT&scMaxEachPostBytes=1000000&scMinPostsIntervalMs=30&scStreamUpServerSecs=20-80&scMaxBufferedPosts=30&serverMaxHeaderBytes=8192&uplinkChunkSize=100-200&noSSEHeader=1&noGRPCHeader=false#xh-top",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "xh-top",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "none",
+      "xhttpSettings": {
+        "path": "/xh",
+        "host": "",
+        "mode": "packet-up",
+        "headers": {},
+        "xPaddingBytes": "50-60",
+        "xPaddingKey": "k",
+        "xPaddingHeader": "X-Pad",
+        "xPaddingPlacement": "header",
+        "xPaddingMethod": "repeat-x",
+        "sessionIDPlacement": "path",
+        "sessionIDKey": "sid",
+        "seqPlacement": "query",
+        "seqKey": "seq",
+        "uplinkDataPlacement": "body",
+        "uplinkDataKey": "d",
+        "scMaxEachPostBytes": "1000000",
+        "scMinPostsIntervalMs": "30",
+        "scStreamUpServerSecs": "20-80",
+        "uplinkHTTPMethod": "PUT",
+        "scMaxBufferedPosts": 30,
+        "serverMaxHeaderBytes": 8192,
+        "uplinkChunkSize": "100-200",
+        "xPaddingObfsMode": true,
+        "noSSEHeader": true,
+        "noGRPCHeader": false
+      }
+    }
+  }
+}

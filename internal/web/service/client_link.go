@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -17,11 +18,11 @@ import (
 )
 
 // applyClientRecordMerge merges incoming client-record fields onto row using the
-// same rules everywhere a client record is persisted: scalar quota / lifecycle /
-// subscription fields are applied unconditionally (so clearing them takes
-// effect), while credentials and identifiers are only overwritten when the
-// incoming value is non-empty (so a partial update preserves the stored UUID /
-// password / keys). CreatedAt keeps the earliest known value. Email, UpdatedAt,
+// same rules everywhere a client record is persisted: scalar quota / lifecycle
+// fields are applied unconditionally (so clearing them takes effect), while
+// credentials, identifiers and the subscription id are only overwritten when the
+// incoming value is non-blank (so a partial update or a legacy inbound entry
+// preserves the stored UUID / password / keys / subId). CreatedAt keeps the earliest known value. Email, UpdatedAt,
 // and the Id primary key are intentionally not touched here — callers handle
 // those separately. Shared by SyncInbound (per-inbound persistence) and Update
 // (the no-attached-inbound fallback) so the two paths cannot diverge.
@@ -76,7 +77,11 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	if incoming.ForwardedPorts != "" {
 		row.ForwardedPorts = incoming.ForwardedPorts
 	}
-	row.SubID = incoming.SubID
+	// Create and Update never store a blank subId, so a blank one is a legacy
+	// inbound entry; taking it would cut the client's subscription link.
+	if strings.TrimSpace(incoming.SubID) != "" {
+		row.SubID = incoming.SubID
+	}
 	row.LimitIP = incoming.LimitIP
 	row.TotalGB = incoming.TotalGB
 	row.ExpiryTime = incoming.ExpiryTime
@@ -179,7 +184,8 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	if len(deltas) == 0 {
 		return nil
 	}
-	if tx == nil {
+	rootTx := tx == nil
+	if rootTx {
 		tx = database.GetDB()
 	}
 
@@ -382,10 +388,14 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	var rotatedSubIDs []string
 	for _, email := range touchedExisting {
 		row := existing[email]
 		if reflect.DeepEqual(*row, beforeByEmail[email]) {
 			continue
+		}
+		if oldSub := strings.TrimSpace(beforeByEmail[email].SubID); oldSub != "" && oldSub != strings.TrimSpace(row.SubID) {
+			rotatedSubIDs = append(rotatedSubIDs, oldSub)
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
 		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(row.UpdatedAt) }})
@@ -420,6 +430,21 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				UpdateColumn("enable", false).Error; err != nil {
 				return err
 			}
+		}
+	}
+	if len(rotatedSubIDs) > 0 {
+		var err error
+		switch {
+		case isSerializedTx(tx):
+			err = deleteUnownedOrphanHWIDs(tx, rotatedSubIDs)
+		case node != nil:
+			// Node merges already run on the serial writer under LockPostgresWriter.
+			err = deleteUnownedOrphanHWIDs(tx.WithContext(context.WithValue(tx.Statement.Context, serializedTxContextKey{}, &serializedTx{})), rotatedSubIDs)
+		case rootTx:
+			err = runSerializedTx(func(stx *gorm.DB) error { return deleteUnownedOrphanHWIDs(stx, rotatedSubIDs) })
+		}
+		if err != nil {
+			return err
 		}
 	}
 

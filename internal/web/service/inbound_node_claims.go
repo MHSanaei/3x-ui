@@ -359,6 +359,10 @@ func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage
 // sharedRecordWouldChange merges the reported client onto a copy of the record the way
 // SyncInbound does, leaving out what the node may set and what the master restores anyway.
 func sharedRecordWouldChange(rec *model.ClientRecord, reported *model.Client) bool {
+	// The merge keeps a stored subId over a blank one, so compare the wire value directly.
+	if reported.SubID != rec.SubID {
+		return true
+	}
 	incoming := reported.ToRecord()
 	incoming.Enable = rec.Enable
 	incoming.ExpiryTime = rec.ExpiryTime

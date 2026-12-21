@@ -18,6 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -108,6 +109,18 @@ func TestBindConflicts(t *testing.T) {
 			"port zero is not a bind",
 			`{"listen":"0.0.0.0","port":0,"protocol":"tunnel","tag":"a"},
 			 {"listen":"0.0.0.0","port":0,"protocol":"vless","tag":"b"}`,
+			``, 0,
+		},
+		{
+			"xdrive does not bind a local port",
+			`{"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"a","streamSettings":{"network":"xdrive"}},
+			 {"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"b","streamSettings":{"network":"tcp"}}`,
+			``, 0,
+		},
+		{
+			"xdrive via method alias does not bind a local port",
+			`{"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"a","streamSettings":{"method":"xdrive"}},
+			 {"listen":"127.0.0.1","port":23889,"protocol":"vless","tag":"b","streamSettings":{"network":"tcp"}}`,
 			``, 0,
 		},
 		{
@@ -386,8 +399,9 @@ func TestRestartIgnoresACutoffRequestedForAReplacedCore(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
-	startBindConflictFixture(t)
+	_, heldFirst, _ := startBindConflictFixture(t)
 	gen := markSessionDropPending()
+	_ = heldFirst.Close()
 	restarted := startFakeCore(t)
 	held, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
@@ -518,8 +532,8 @@ func TestPersistentStartFailureKeepsTheRestoredCore(t *testing.T) {
 		t.Skip("the fake core is a shell script")
 	}
 	_, first := setupDepletionCoreFixture(t, "env-persistent@fixture")
-	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
-		`if grep -q 'env-persistent-added' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	core := testxray.CoreScriptWithPreStart("26.10.21", true,
+		`if grep -q 'env-persistent-added' "$2"; then exit 23; fi`)
 	replaceFixtureXray(t, core)
 	seedInboundConflict(t, "env-persistent-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
@@ -842,6 +856,8 @@ func TestUnbindableSockets(t *testing.T) {
 		},
 		// IP_TRANSPARENT lets the core bind an address the host does not hold; the probe cannot.
 		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
+		{name: "an xdrive inbound on a port another process holds", wanted: inbound("xdrive-held", "0.0.0.0", tcpPort, "vless", `{"network":"xdrive"}`)},
+		{name: "an xdrive inbound via method alias on a port another process holds", wanted: inbound("xdrive-method-held", "0.0.0.0", tcpPort, "vless", `{"method":"xdrive"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unixOnly && goruntime.GOOS == "windows" {

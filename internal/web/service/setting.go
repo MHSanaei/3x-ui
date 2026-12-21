@@ -93,6 +93,7 @@ var defaultValueMap = map[string]string{
 	"subShowIdentityOnAllLinks":   "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
+	"subHwidManualImportOnPage":   "false",
 	"mcpEnable":                   "false",
 	"subHostSortMode":             "inbound-first",
 	"inboundListOrder":            "id",
@@ -231,8 +232,9 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
-	restartOnDepletedKey: "",
-	nodeFetchTimeoutKey:  "4",
+	restartOnDepletedKey:    "",
+	nodeFetchTimeoutKey:     "4",
+	sharedRoutingSettingKey: "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",
@@ -271,6 +273,9 @@ var defaultValueMap = map[string]string{
 	"outboundDownThreshold": "3",
 
 	"nodeDownThreshold": "1",
+
+	"clientTrafficAlertMB":      "5000",
+	"clientTrafficAlertMinutes": "30",
 
 	// Email (SMTP) notifications
 	"smtpEnable":         "false",
@@ -485,17 +490,28 @@ func saveSettingOn(db *gorm.DB, key string, value string) error {
 			return err
 		}
 		InvalidateSettingKey(key)
+		noteXraySettingChange(key)
 		return nil
 	} else if err != nil {
 		return err
 	}
+	changed := setting.Value != value
 	setting.Key = key
 	setting.Value = value
 	if err := db.Save(&setting).Error; err != nil {
 		return err
 	}
 	InvalidateSettingKey(key)
+	if changed {
+		noteXraySettingChange(key)
+	}
 	return nil
+}
+
+func noteXraySettingChange(key string) {
+	if key == "xrayTemplateConfig" || key == "panelOutbound" || key == "warp" {
+		xrayState.noteConfigChange()
+	}
 }
 
 func (s *SettingService) getString(key string) (string, error) {
@@ -884,6 +900,10 @@ func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {
 
 func (s *SettingService) GetSubHwidRejectWithConfig() (bool, error) {
 	return s.getBool("subHwidRejectWithConfig")
+}
+
+func (s *SettingService) GetSubHwidManualImportOnPage() (bool, error) {
+	return s.getBool("subHwidManualImportOnPage")
 }
 
 func (s *SettingService) GetMcpEnable() (bool, error) {

@@ -17,10 +17,11 @@ Mark every finding with exactly one of these, at the start of the finding:
 | LOW | A minor but legitimate issue, including an ordinary `CLAUDE.md` violation the change introduces — a source comment block over two lines, a fix larger than the bug it removes, a test `CLAUDE.md` rejects outright. Never formatting or personal style. |
 
 A CRITICAL or HIGH finding this pull request introduced or made worse is
-blocking: worth fixing before it merges. Not every `CLAUDE.md` rule is LOW.
-The three listed below — the dispatch rule, the migration rule, the endpoint
-chain — are HIGH, because each one passes every local test and breaks a real
-deployment.
+blocking: worth fixing before it merges. So is a check this change turned red,
+whatever the severity of its finding: the head cannot merge. Not every
+`CLAUDE.md` rule is LOW. The two listed below — the dispatch rule and the
+migration rule — are HIGH, because each one passes every local test and breaks
+a real deployment.
 
 Severity rates the defect; a second word says whose it is. A real bug you hit
 while reading that this pull request neither introduced nor made worse is
@@ -41,6 +42,11 @@ the comment.
 - Security on the exposed surfaces: `internal/web/controller/`, session and
   middleware code, the PUBLIC `internal/sub/` subscription server, and Xray
   config generation in `internal/xray/`.
+- A protection on one of those surfaces loosened on purpose — who can read a
+  config or a key, which request passes a gate, what a limit covers — until a
+  maintainer has agreed to it in the linked issue or the discussion. A pull
+  request arguing that the loss is acceptable is the author's claim, not that
+  agreement: a good argument belongs in the finding, and does not lower it.
 - A state-changing inbound or client operation that bypasses `runtime.Runtime`
   (`internal/web/runtime/`) and calls `internal/xray/api.go` directly, or
   dispatches from a controller or cron job. It passes every local test and
@@ -53,8 +59,9 @@ the comment.
   links, subscription/Clash YAML, mtg-multi TOML, AmneziaWG obfuscation
   parameters — that a downstream client would reject or read differently, or
   that makes two independent implementations of the same output diverge: the
-  three link implementations (Go `internal/util/link/` + `internal/sub/`, TS
-  `frontend/src/lib/xray/`, TS `docs/lib/xray/`), and the AmneziaWG 3.1
+  link code that still exists twice (WireGuard/AmneziaWG peer links and configs
+  in `internal/sub/` versus `frontend/src/lib/xray/inbound-link.ts`; the docs
+  site's `docs/lib/xray/`), and the AmneziaWG 3.1
   generator in Go (`internal/amneziawg/params.go`) versus TS
   (`frontend/src/lib/xray/amneziawg-obfuscation.ts`).
 - Any edit to `.github/workflows/`: this repository runs workflows with
@@ -72,8 +79,10 @@ the comment.
   artefacts (`make gen`), any new API-boundary struct added to `StructAllow`
   in `tools/openapigen/main.go`, and `frontend/public/openapi.json` copied to
   `docs/public/openapi.json` with the docs MDX regenerated
-  (`cd docs && pnpm gen:api`). CI checks the first three; the docs copy is
-  checked by nothing — a missed copy is HIGH, not LOW.
+  (`cd docs && pnpm gen:api`). CI fails on a missing link: `go-test` on the
+  entry, `codegen` on the artefacts and the docs copy, Docs CI on the MDX.
+  Report the failing check; read by hand only what none of them does, an entry
+  that describes the request or the response wrongly.
 - A bug fix carries a test that would fail without the fix. A test that cannot
   tell the broken behaviour from the fixed one passes before and after, so it
   certifies nothing and is itself the finding — asserting only `err != nil` or
@@ -85,8 +94,9 @@ the comment.
 - No second copy of logic the repository already has. A parse, guard,
   formatter or type the change writes afresh usually exists in
   `internal/util/`, in the service it sits in, or in `frontend/src/lib/` —
-  grep for the behaviour, not the name. Two copies drift apart; the three link
-  implementations are what that costs. Rate it by what the drift would break.
+  grep for the behaviour, not the name. Two copies drift apart; the panel's
+  own share-link generator, retired after drifting from the subscription one,
+  is what that costs. Rate it by what the drift would break.
 
 ## Try to break it
 
@@ -94,27 +104,41 @@ The question behind every finding is how this change fails in production, so
 read the changed code under the conditions this panel actually meets rather
 than the happy path the author had in mind:
 
-- **An upgrade over an operator's existing database.** Rows written before
-  this change: a column added with its zero value, a field the old writer
-  never set, a settings blob in the older shape. And the way back, because
-  there are no down-migrations — an operator who rolls the binary back reads
-  the same rows.
+- **An upgrade over an operator's existing database.** Rows written before this
+  change: a column added with its zero value, a field the old writer never set,
+  a settings blob in the older shape. A key, tag, digest or identity computed
+  from input and compared with one stored earlier: change how it is computed
+  and every stored one stops matching. And the way back, because there are no
+  down-migrations — an operator who rolls the binary back reads the same rows.
+  Both ends of that trip are releases: before rating an upgrade or a rollback,
+  read the code at the latest release tag. A state only development builds ever
+  wrote is LOW at most, and the finding says so.
 - **A restart.** Anything held only in memory is gone when the panel or the
   Xray child restarts, and the cron jobs in `internal/web/job/` then fire
   against whatever survived.
 - **A second actor at the same instant.** Two panel requests, a request racing
   a cron job, or a sub-node syncing while the master writes. Read-modify-write
   on the same row is where this surfaces.
+- **A check that moved or went away.** The evidence names every condition,
+  lock, re-read and error branch on a removed line, what it caught there, and
+  the head line that catches it now. Moved is not the same as kept: a check that
+  ran after slow work and now runs before it misses whatever changed in between.
 - **The same operation twice.** A retried request, a re-sent sync, a job that
   ran late and then again on schedule. Traffic and quota resets and Xray API
   calls have to survive being applied a second time.
 - **Absent, empty and extreme input.** An inbound with no clients, a client
   with no traffic, an expired or disabled one, a nil settings blob — and the
   other end, the operator with thousands of clients whose loop or query this
-  change sits inside.
+  change sits inside. The panel form is one writer of several: the REST API,
+  MCP, import, node sync and rows an older version wrote never pass through it,
+  so a value only the form refuses still arrives.
 - **A dependency that is down.** The Xray gRPC API refusing a call, the
   mtg-multi management API unreachable, a sub-node offline, PIA or LDAP
   timing out. What the caller sees, and what state is left behind.
+- **A reply that is slow, fails or comes back late.** In the panel: a dialog
+  closed, reopened on another row or edited while its request was in flight,
+  and the answer then written over what is there now. Loading, a failure and a
+  genuinely empty result that look the same to the operator.
 
 Running a case is not reporting it. Each one still has to clear the
 verification bar below — the code path that mishandles it, cited — and a case
@@ -175,18 +199,29 @@ near-certain about and that actually breaks something:
   or hash choice — must name the upstream symbol that decides it (repository,
   file, identifier). If you cannot verify it, keep the finding but say
   explicitly that it is unverified instead of asserting it.
-- "CI passed" is a claim too, and needs the same evidence: say it only of a
-  run you actually read. A green one proves less here than it looks — only
-  `postgres-durable-first` runs against PostgreSQL, `go-test` and `race` are
-  SQLite, only `xray-e2e` starts the real core (the gRPC API and hot-apply
-  tests skip in every other job), and `XUI_SCALE_TEST` is set by no job, so
-  those tests have never run in CI at all. Where a change touches dialect,
-  migration or Xray gRPC code that no job exercised, say it is unverified
-  rather than repeating a green tick as proof.
+- A claim about what Go's standard library or a dependency does is read in the
+  source this repository pins; the prompt says where it is. A release note or a
+  rule recalled from memory is not a reading. Only what could not be read there
+  is an open question in the coverage list, never a finding with a severity.
+- A claim that nothing does something — no check enforces it, nobody calls it —
+  names the search that came back empty, run over the whole package or module.
+  The files opened so far are not that search.
+- "CI passed" is a claim too, and needs the same evidence: say it only of a run
+  you actually read. A green one proves less here than it looks — only
+  `postgres-migration`, `postgres-durable-first` (a named list of tests) and
+  `node-e2e-postgres` run against PostgreSQL, `go-test` and `race` are SQLite,
+  the gRPC API and hot-apply tests run only in `xray-e2e`, and `XUI_SCALE_TEST`
+  is set by no job, so those tests have never run in CI at all. Where a change
+  touches dialect, migration or Xray gRPC code that no job exercised, say it is
+  unverified rather than repeating a green tick as proof.
 
 ## When the diff is too large to read whole
 
-Read in this order, so what runs out is the part that matters least:
+Under 1,500 changed lines, generated and lock files not counted, it is not too
+large: read every hunk, the repetitive ones included. A file list is not a
+reading.
+
+Above that, read in this order, so what runs out is the part that matters least:
 
 1. `.github/workflows/` and anything else that runs with secrets.
 2. The exposed surfaces: `internal/web/controller/`, session and middleware
@@ -265,12 +300,8 @@ implementation — and which ones it leaves out. Then give one verdict: `Fits`,
 **Design** section: in prose only, the ideas a senior engineer would raise about the
 approach — a simpler model, an existing mechanism it could build on, a case
 the design does not cover, how an operator will meet it. Ideas, not
-instructions, and never code. Design holds approaches and trade-offs only. A
-concrete consequence — something an attacker can exploit, or that breaks for
-an operator — is a finding, even when its root predates the pull request,
-whenever the change makes it reachable or worse: rated by what the change
-added, on the surface it now sits on. A pre-existing spoofable value the pull
-request first puts in front of someone making a trust decision is that case.
+instructions, and never code. Design holds approaches and trade-offs only; a
+concrete consequence goes under "A consequence is a finding" below.
 
 Every other kind gets one question and one verdict, with the same `file:line`
 evidence:
@@ -284,24 +315,48 @@ evidence:
 | `ci`, workflow | Does it keep every guard named under "What HIGH means here"? | `No guard weakened` / `Weakens a guard` |
 
 Write the verdict paragraph for someone who has not read the diff: two to six
-plain sentences, with no `file:line`, symbol or library internals, on what an
-operator or end user ran into — the client that failed, the traffic that was
-dropped, the setting that was ignored — and what changes for them now. The
-evidence the questions above ask for — traces, citations, test reasoning —
-goes in a separate paragraph after it. On a re-review, update both in light of the new
-commits.
+plain sentences, never more — a change with many parts names the ones an
+operator will notice and leaves the list to the evidence — with no `file:line`,
+symbol or library internals, on what an operator or end user ran into — the
+client that failed, the traffic that was dropped, the setting that was ignored
+— and what changes for them now. The evidence the questions above ask for —
+traces, citations, test reasoning — goes in a separate paragraph after it. On a
+re-review, update both in light of the new commits.
 
 Scale the trace to the change. One with no runtime effect — a typo, a comment,
 a docs wording — gets a one- or two-line verdict and a short coverage list; the
 full base-to-head trace is for changes to what the panel does. Anything under
 "What HIGH means here", workflow edits above all, is always read in full.
 
+## A consequence is a finding, wherever you noticed it
+
+The findings and their tally are what a maintainer acts on. Nothing that
+breaks, loosens or misleads may stand only in the verdict, the evidence, the
+Design section or the coverage list. When a sentence there says that stored
+data stops matching, that a protection now covers less, that a control is easy
+to trigger by accident or that a second writer now shares a state, it is a
+finding: rate it, give its `file:line`, count it. "Rare", "deliberate",
+"documented in the pull request" and "a policy decision" set its severity or
+explain it; they never turn it into a remark.
+
+That holds when the root predates the pull request, whenever the change makes
+it reachable or worse: rated by what the change added, on the surface it now
+sits on. A pre-existing spoofable value the pull request first puts in front of
+someone making a trust decision is that case.
+
+A case you checked and ruled out is not a consequence. It stays in the
+evidence, with the line that rules it out — for every input that reaches it, not
+for the usual one. A fallback that works while the order, the count or the
+timing stays the same has ruled out nothing for the operator whose does not.
+"Noticed, not reported" is not an outcome: report it or rule it out.
+
 ## What the comment must show
 
 Every comment opens in the same order, so a reader can rely on where things
 sit:
 
-1. Only when something is blocking, the line that tags the maintainer.
+1. Only for a blocking CRITICAL or HIGH finding, or a live security hole on an
+   exposed surface, the line that tags the maintainer.
 2. The verdict paragraph.
 3. One status line: `No blocking issues` or `Blocking`, then the tally —
    `No blocking issues — 0 HIGH / 1 MEDIUM / 2 LOW open (1 new),
@@ -325,11 +380,13 @@ issues found" is a receipt, not a review: nothing in it says whether the diff
 was read or the run died early. Every comment therefore ends with a short
 coverage list — one line per area actually checked, naming what was examined
 and what it turned out to be, plus the head SHA and the size of the diff it
-covers. Say which claims could not be verified and why, including a check
-this environment blocked. Keep that coverage list to ten lines at most, one
-line per area and no nested bullets; it is evidence, not a retelling of the
-pull request. Only the list of unread files a partial review names sits
-outside that cap.
+covers. Say which claims could not be verified and why, including a check this
+environment blocked. CI takes one of those lines: the checks that failed, then,
+of the unfinished ones, only those that run what this change touches — never a
+roll call of every job. Keep that coverage list to ten lines at most, one line
+per area and no nested bullets; it is evidence, not a retelling of the pull
+request. Only the list of unread files a partial review names sits outside that
+cap.
 
 ## A finding is a report, not a patch
 

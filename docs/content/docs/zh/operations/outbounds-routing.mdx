@@ -94,12 +94,22 @@ NordVPN 凭据刷新该出站内嵌的私钥。登出只清除保存的凭据，
 并生成 WireGuard 出站。打开 **Xray → 出站 → 更多 → PIA**，登录后选服务器并添加出站。
 可以添加多台服务器（每个 hostname 一条出站）。标签为 `pia-<region>-<server>`（例如
 `pia-us-east-useast1`）。添加或对该行 **Reset** 会向该服务器的 PIA `/addKey` 注册密钥。
-同一 hostname 不能添加两次。登出只清除保存的 token；删除出站请在出站列表里操作。
+同一 hostname 不能添加两次。登出会清除保存的账户凭据；删除出站请在出站列表里操作。
 Reset 或删除出站不会撤销 PIA 账户侧的 WireGuard peer。
 
-密码不落库。PIA API token 与节点 API token 共用 `NODE_TOKEN_ENCRYPTION`。
-若在未重新登录 PIA 的情况下淘汰旧的 `XUI_NODE_TOKEN_KEY`，Add/Reset 会失败，直到再次登录。
-对端 `allowedIPs` 仅为 `0.0.0.0/0`（IPv4）。
+默认情况下，登录仅保存 PIA 管理 API token（默认有效期 24 小时），在启用
+`NODE_TOKEN_ENCRYPTION` 时加密存储。如需自动续期即将过期的 token，请在启用
+`NODE_TOKEN_ENCRYPTION=migration` 或 `required` 并配置密钥后，于登录时主动勾选自动
+续期：密码将使用独立 AAD 和相同密钥加密保存。打开 PIA 或添加/重置服务器时会续期即将
+过期的 token；被 PIA 拒绝的 token 会续期并重试一次。你可以随时在 PIA 对话框中（或
+通过 `disableRenewal`）关闭自动续期，仅清除保存的密码而保留当前 token。续期失败会
+清空对话框中的过期状态并显示登录表单和错误提示，不改动已保存的凭据、出站和路由；
+如需移除，也可在登录表单中手动清除已保存的 PIA 凭据，不会影响现有出站和路由。关闭
+加密时自动续期不可用，token 过期后需要手动登录。续期不会重新注册或重启现有 WireGuard
+出站。
+
+请将 `XUI_NODE_TOKEN_KEY` 与数据库分开备份。若淘汰仍用于加密 PIA 凭据的密钥，Add/Reset 会失败，
+直到再次登录。对端 `allowedIPs` 仅为 `0.0.0.0/0`（IPv4）。
 
 ## 出站订阅（服务器池）
 
@@ -139,6 +149,16 @@ Xray 配置中——而不会改动你已保存的模板。这是订阅一*池*�
   }
 }
 ```
+
+### 区域 geo 数据库
+
+`geoip.dat` 和 `geosite.dat` 随面板一起提供。伊朗和俄罗斯的数据库
+（`geoip_IR.dat`、`geosite_IR.dat`、`geoip_RU.dat`、`geosite_RU.dat`）不随面板提供。
+配置第一次引用其中某个文件时（例如使用 **Iran** 预设，或规则中写有
+`ext:geoip_IR.dat:ir`），面板才会下载它，并用其来源发布的校验和进行验证。
+文件写入磁盘之前，Xray 继续使用之前的配置，状态页会显示正在下载；下载失败会自动重试。
+
+此时服务器需要能够访问 GitHub。在 Docker 中这些文件不包含在镜像内，容器重建后会重新下载。
 
 ### Lua 脚本
 

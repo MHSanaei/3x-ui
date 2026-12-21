@@ -1,12 +1,15 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -26,6 +29,13 @@ var (
 	// A failed remote request stays pending on its receiver. The next restart
 	// tick retries against fresh config only while the same core is serving.
 	pendingRemoteSessionDrop atomic.Pointer[remoteSessionDrop]
+
+	// remoteDepletionInFlight admits at most one remote depletion handler at a time (#7547).
+	remoteDepletionInFlight atomic.Bool
+
+	// Bounds a single admitted remote depletion beyond the master's 4s RPC budget
+	// while remaining below HTTP WriteTimeout (30s) and restore drain (60s).
+	remoteDepletionProcessTimeout = 25 * time.Second
 )
 
 type remoteSessionDrop struct {
@@ -35,10 +45,11 @@ type remoteSessionDrop struct {
 
 func markSessionDropPending() uint64 {
 	sessionDropMu.Lock()
-	defer sessionDropMu.Unlock()
 	gen := sessionDropRequestedGen.Add(1)
-	pendingDropProcess.Store(currentXrayProcess())
+	pendingDropProcess.Store(xrayState.activeCleanupProcess())
 	pendingXraySessionDrop.Store(true)
+	sessionDropMu.Unlock()
+	xrayState.cancelStartup()
 	return gen
 }
 
@@ -88,6 +99,13 @@ func sessionDropStillUncovered(targetGen uint64) bool {
 	}
 	sessionDropMu.Lock()
 	defer sessionDropMu.Unlock()
+	return sessionDropStillUncoveredLocked(targetGen)
+}
+
+func sessionDropStillUncoveredLocked(targetGen uint64) bool {
+	if targetGen == 0 {
+		return true
+	}
 	return targetGen > sessionDropCoveredGen.Load()
 }
 
@@ -121,7 +139,7 @@ func queueLocalDepletionRestart(batch *trafficMutationBatch) {
 // ApplyPendingDepletionRestart drops sessions for a committed local depletion batch.
 func (s *XrayService) ApplyPendingDepletionRestart() {
 	ok, targetGen := consumePendingSessionDrop()
-	if !ok || !s.IsXrayRunning() {
+	if !ok || (!s.IsXrayRunning() && !xrayState.hasUnreapedChild()) {
 		return
 	}
 	if err := s.restartXrayFromForDropGen(false, XrayOriginClientDepletion, "", true, targetGen, true); err != nil {
@@ -135,29 +153,86 @@ func (s *XrayService) ApplyPendingDepletionRestart() {
 // DropDepletedSessions replaces the core if disabled clients may still have
 // sessions. Without usable emails, it checks the whole served roster.
 func (s *XrayService) DropDepletedSessions(emails []string) error {
-	return s.dropDepletedSessions(emails, false)
+	return s.DropDepletedSessionsContext(context.Background(), emails)
 }
 
-var errDepletionDesiredStatePending = errors.New("depletion cutoff is waiting for disabled credentials")
+func (s *XrayService) DropDepletedSessionsContext(ctx context.Context, emails []string) error {
+	return s.dropDepletedSessionsContext(ctx, emails, false)
+}
+
+// ErrDepletionDesiredStatePending reports that a strict cutoff found requested credentials still active.
+var ErrDepletionDesiredStatePending = errors.New("depletion cutoff is waiting for disabled credentials")
+
+// ErrDepletionReceiverBusy reports that a remote depletion could not be admitted without blocking.
+var ErrDepletionReceiverBusy = errors.New("depletion cutoff receiver is busy")
+
+var errDepletionDesiredStatePending = ErrDepletionDesiredStatePending
 
 func (s *XrayService) dropDepletedSessions(emails []string, requireInactive bool) error {
+	return s.dropDepletedSessionsContext(context.Background(), emails, requireInactive)
+}
+
+func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []string, requireInactive bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	normalized := normalizeDepletionEmails(emails)
 	if requireInactive && len(normalized) != len(emails) {
 		return errors.New("invalid depletion cutoff email")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !remoteDepletionInFlight.CompareAndSwap(false, true) {
+		return ErrDepletionReceiverBusy
+	}
+	defer remoteDepletionInFlight.Store(false)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Fail fast before traffic maintenance when the lifecycle lock is already contended.
+	if !lock.TryLock() {
+		return ErrDepletionReceiverBusy
+	}
+	lock.Unlock()
+	// Decouple the single admitted operation from short caller disconnects so slow nodes
+	// still complete the cutoff, while respecting panel shutdown, DB restore, and a hard bound.
+	opCtx, cancelOp := databaseWorkContext(remoteDepletionProcessTimeout)
+	defer cancelOp()
 	if !isManuallyStopped.Load() && s.IsXrayRunning() {
-		if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
-			if requireInactive {
+		maintain, err := shouldMaintainBeforeDepletion(opCtx, normalized)
+		if err != nil {
+			if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+			logger.Warning("check traffic maintenance before Xray depletion drop failed:", err)
+			maintain = true
+		}
+		if maintain {
+			if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
+				if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return err
+				}
+				logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+			}
 		}
 	}
-	lock.Lock()
+	if err := opCtx.Err(); err != nil {
+		return err
+	}
+	if !lock.TryLock() {
+		return ErrDepletionReceiverBusy
+	}
 	defer lock.Unlock()
+	if err := opCtx.Err(); err != nil {
+		return err
+	}
 	previous := currentXrayProcess()
 	if previous == nil || !previous.IsRunning() {
-		return nil
+		if reaped, _, reapErr := s.reapUnreapedChildrenLocked(); !reaped {
+			return reapErr
+		}
+		return ctx.Err()
 	}
 	var err error
 	if isManuallyStopped.Load() {
@@ -165,9 +240,14 @@ func (s *XrayService) dropDepletedSessions(emails []string, requireInactive bool
 			err = stopErr
 		}
 	} else {
-		err = s.dropDepletedSessionsLocked(previous, normalized, requireInactive)
+		err = s.dropDepletedSessionsLocked(opCtx, previous, normalized, requireInactive)
 	}
-	if err == nil || errors.Is(err, errDepletionDesiredStatePending) {
+	if err == nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errDepletionDesiredStatePending) ||
+		errors.Is(err, ErrDepletionReceiverBusy) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	// Keep at most one request body. The strict sender retains an unacknowledged
@@ -198,7 +278,7 @@ func (s *XrayService) retryRemoteSessionDrop() {
 			err = stopErr
 		}
 	} else {
-		err = s.dropDepletedSessionsLocked(pending.process, pending.emails, false)
+		err = s.dropDepletedSessionsLocked(context.Background(), pending.process, pending.emails, false)
 	}
 	if err != nil {
 		pendingRemoteSessionDrop.Store(pending)
@@ -206,7 +286,10 @@ func (s *XrayService) retryRemoteSessionDrop() {
 	}
 }
 
-func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails []string, requireInactive bool) error {
+func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *xray.Process, emails []string, requireInactive bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	oldPID, _ := previous.LifecycleState()
 	if !requireInactive && len(emails) > 0 && !previous.HasServedInactiveEmail(nil, emails) {
 		logger.Infof("xray lifecycle event=coalesced origin=%s reason=already_covered old_pid=%d emails=%d",
@@ -214,8 +297,37 @@ func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails 
 		return nil
 	}
 	preDropGen := sessionDropRequestedGen.Load()
-	cfg, err := s.GetXrayConfig()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(emails) > 0 {
+		// Resolve active credentials via indexed tables first so converged or pending
+		// checks skip rebuilding multi-MB inbounds.settings when no restart is needed.
+		active, err := activeDepletionEmails(ctx, emails)
+		if err != nil {
+			return err
+		}
+		var remaining error
+		if requireInactive {
+			for _, email := range emails {
+				if _, exists := active[email]; exists {
+					remaining = errDepletionDesiredStatePending
+					break
+				}
+			}
+		}
+		if !previous.HasServedInactiveEmail(active, emails) {
+			logger.Infof("xray lifecycle event=coalesced origin=%s reason=no_inactive_sessions old_pid=%d emails=%d",
+				XrayOriginClientDepletion, oldPID, len(emails))
+			return remaining
+		}
+	}
+	cfg, err := s.getXrayConfig(database.GetDB().WithContext(ctx), false)
 	if err != nil {
+		return err
+	}
+	defer panelOpenVPN.Release(cfg.OpenVPN)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	active := xray.ClientEmails(cfg)
@@ -233,10 +345,70 @@ func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails 
 			XrayOriginClientDepletion, oldPID, len(emails))
 		return remaining
 	}
+	// Once replacement begins, finish safely even if the HTTP client disconnects.
 	if err := s.restartXrayFromLocked(false, XrayOriginClientDepletion, "", true, preDropGen, cfg); err != nil {
 		return err
 	}
 	return remaining
+}
+
+func shouldMaintainBeforeDepletion(ctx context.Context, emails []string) (bool, error) {
+	if len(emails) == 0 {
+		return true, nil
+	}
+	db := database.GetDB().WithContext(ctx)
+	cond, condArgs := depletedCond(db)
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var exists int
+		args := append([]any{batch, true}, condArgs...)
+		if err := db.Model(&xray.ClientTraffic{}).
+			Select("1").
+			Where("email IN ? AND enable = ? AND "+cond, args...).
+			Limit(1).
+			Scan(&exists).Error; err != nil {
+			return false, err
+		}
+		if exists == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func activeDepletionEmails(ctx context.Context, emails []string) (map[string]struct{}, error) {
+	active := make(map[string]struct{}, len(emails))
+	if len(emails) == 0 {
+		return active, nil
+	}
+	db := database.GetDB().WithContext(ctx)
+	nonXrayProtocols := []model.Protocol{model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard}
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct {
+			Email          string         `gorm:"column:email"`
+			Protocol       model.Protocol `gorm:"column:protocol"`
+			StreamSettings string         `gorm:"column:stream_settings"`
+		}
+		if err := db.Table("clients").
+			Select("clients.email, inbounds.protocol, inbounds.stream_settings").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.email IN ? AND clients.enable = ?", batch, true).
+			Where("inbounds.enable = ? AND inbounds.node_id IS NULL AND inbounds.protocol NOT IN ?", true, nonXrayProtocols).
+			Where("NOT EXISTS (SELECT 1 FROM client_traffics ct WHERE ct.email = clients.email AND ct.enable = ?)", false).
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Protocol == model.Shadowsocks && validateShadowsocksReality(&model.Inbound{
+				Protocol:       row.Protocol,
+				StreamSettings: row.StreamSettings,
+			}) != nil {
+				continue
+			}
+			active[row.Email] = struct{}{}
+		}
+	}
+	return active, nil
 }
 
 func normalizeDepletionEmails(emails []string) []string {

@@ -6,9 +6,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 )
 
-// OutboundSubscriptionJob periodically re-fetches enabled outbound subscriptions,
-// updates the stored outbounds (with stable tags), and signals that xray
-// should be reloaded so the new outbounds take effect.
+// OutboundSubscriptionJob periodically re-fetches enabled outbound subscriptions
+// and flags an xray reload only when fetched content actually changed.
 type OutboundSubscriptionJob struct {
 	subService *service.OutboundSubscriptionService
 	xraySvc    *service.XrayService
@@ -32,13 +31,15 @@ func (j *OutboundSubscriptionJob) Run() {
 		j.xraySvc = &service.XrayService{}
 	}
 
-	count, err := j.subService.RefreshAllEnabled()
+	refreshed, changed, err := j.subService.RefreshAllEnabled()
 	if err != nil {
 		logger.Warning("outbound subscription auto-update error:", err)
 		return
 	}
-	if count > 0 {
-		logger.Infof("Refreshed %d outbound subscription(s)", count)
+	if refreshed > 0 {
+		logger.Infof("Refreshed %d outbound subscription(s), %d with changed content", refreshed, changed)
+	}
+	if changed > 0 {
 		// Ask the xray manager to restart/reload on the next 30s check.
 		j.xraySvc.SetToNeedRestart()
 		// Also broadcast an invalidate so the UI can refresh the xray setting

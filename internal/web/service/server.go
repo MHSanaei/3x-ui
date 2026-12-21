@@ -661,6 +661,51 @@ func (s *ServerService) publicIPs() (ipv4 string, ipv6 string) {
 	return s.cachedIPv4, s.cachedIPv6
 }
 
+var (
+	cpuSpeedProbe   = sys.CPUSpeedMHz
+	cpuSpeedTimeout = 1500 * time.Millisecond
+)
+
+func (s *ServerService) cpuSpeedMHz() float64 {
+	s.mu.Lock()
+	if s.cachedCpuSpeedMhz != 0 {
+		mhz := s.cachedCpuSpeedMhz
+		s.mu.Unlock()
+		return mhz
+	}
+	if time.Since(s.lastCpuInfoAttempt) <= 5*time.Minute {
+		s.mu.Unlock()
+		return 0
+	}
+	s.lastCpuInfoAttempt = time.Now()
+	s.mu.Unlock()
+
+	probe := cpuSpeedProbe
+	result := make(chan float64, 1)
+	go func() {
+		mhz, err := probe()
+		if err != nil {
+			logger.Warning("get cpu speed failed:", err)
+			close(result)
+			return
+		}
+		s.mu.Lock()
+		s.cachedCpuSpeedMhz = mhz
+		s.mu.Unlock()
+		result <- mhz
+	}()
+
+	timer := time.NewTimer(cpuSpeedTimeout)
+	defer timer.Stop()
+	select {
+	case mhz := <-result:
+		return mhz
+	case <-timer.C:
+		logger.Warning("cpu info query timed out; will retry later")
+		return 0
+	}
+}
+
 func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	now := time.Now()
 	status := &Status{
@@ -690,27 +735,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 
 		status.LogicalPro = runtime.NumCPU()
 
-		if status.CpuSpeedMhz = s.cachedCpuSpeedMhz; s.cachedCpuSpeedMhz == 0 && time.Since(s.lastCpuInfoAttempt) > 5*time.Minute {
-			s.lastCpuInfoAttempt = time.Now()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				mhz, err := sys.CPUSpeedMHz()
-				if err != nil {
-					logger.Warning("get cpu speed failed:", err)
-					return
-				}
-				s.cachedCpuSpeedMhz = mhz
-				status.CpuSpeedMhz = mhz
-			}()
-			select {
-			case <-done:
-			case <-time.After(1500 * time.Millisecond):
-				logger.Warning("cpu info query timed out; will retry later")
-			}
-		} else if s.cachedCpuSpeedMhz != 0 {
-			status.CpuSpeedMhz = s.cachedCpuSpeedMhz
-		}
+		status.CpuSpeedMhz = s.cpuSpeedMHz()
 
 		// Uptime
 		upTime, err := host.Uptime()
@@ -801,20 +826,20 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	s.resolvePublicIPsInBackground()
 	status.PublicIP.IPv4, status.PublicIP.IPv6 = s.publicIPs()
 
-	// Xray status
-	if s.xrayService.IsXrayRunning() {
+	// Xray status: the published process decides Running even while its stop is
+	// unconfirmed; held-back causes are reported here and in the node list.
+	heldBack := s.xrayService.GetHeldBackConfig()
+	if process := currentXrayProcess(); process != nil && process.IsRunning() {
 		status.Xray.State = Running
-		// A core that runs but was refused the new config is a fault the
-		// operator only ever sees here and in the node list.
-		status.Xray.ErrorMsg = s.xrayService.GetHeldBackConfig()
+		status.Xray.ErrorMsg = heldBack
 	} else {
-		err := s.xrayService.GetXrayErr()
-		if err != nil {
+		refused := s.xrayService.refusedConfig()
+		if refused != "" || s.xrayService.GetXrayErr() != nil {
 			status.Xray.State = Error
 		} else {
 			status.Xray.State = Stop
 		}
-		status.Xray.ErrorMsg = s.xrayService.GetXrayResult()
+		status.Xray.ErrorMsg = joinXrayReasons(refused, s.xrayService.GetXrayResult())
 	}
 	status.Xray.Version = s.xrayService.GetXrayVersion()
 
@@ -1051,16 +1076,26 @@ func (s *ServerService) RestartXrayService() error {
 
 // DropDepletedSessions coalesces a remote master depletion request on this node (#7411).
 func (s *ServerService) DropDepletedSessions(emails []string) error {
-	err := s.xrayService.DropDepletedSessions(emails)
+	return s.DropDepletedSessionsContext(context.Background(), emails)
+}
+
+func (s *ServerService) DropDepletedSessionsContext(ctx context.Context, emails []string) error {
+	err := s.xrayService.DropDepletedSessionsContext(ctx, emails)
 	if err != nil {
-		logger.Error("drop depleted xray sessions failed:", err)
+		if !errors.Is(err, ErrDepletionReceiverBusy) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			logger.Error("drop depleted xray sessions failed:", err)
+		}
 		return err
 	}
 	return nil
 }
 
 func (s *ServerService) ConfirmDepletionCutoff(emails []string) error {
-	return s.xrayService.dropDepletedSessions(emails, true)
+	return s.ConfirmDepletionCutoffContext(context.Background(), emails)
+}
+
+func (s *ServerService) ConfirmDepletionCutoffContext(ctx context.Context, emails []string) error {
+	return s.xrayService.dropDepletedSessionsContext(ctx, emails, true)
 }
 
 func (s *ServerService) restartXrayService(origin XrayOrigin) error {
@@ -1291,8 +1326,10 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
-	if err := xray.CheckConfig(staged, xrayConfig); err != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
+	checkErr := xray.CheckConfig(staged, xrayConfig)
+	panelOpenVPN.Release(xrayConfig.OpenVPN)
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -1698,11 +1735,11 @@ func logEntryContains(line string, suffixes []string) bool {
 }
 
 func (s *ServerService) GetConfigJson() (any, error) {
-	config, err := s.xrayService.GetXrayConfig()
+	config, err := s.xrayService.GetRedactedXrayConfig()
 	if err != nil {
 		return nil, err
 	}
-	contents, err := json.MarshalIndent(config, "", "  ")
+	contents, err := json.MarshalIndent(config.Redacted(), "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -2276,6 +2313,9 @@ func checkRestrictedRestoreSQL(path string) error {
 		}
 		break
 	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read rendered PostgreSQL restore: %w", err)
+	}
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
@@ -2725,6 +2765,13 @@ func (entry geofileEntry) taggedURL(tag string) string {
 	return entry.Repo + "/releases/download/" + tag + "/" + entry.Asset
 }
 
+// branchURL is the copy every upstream pushes to its release branch once a release has
+// uploaded, so it still serves the last good file when the newest release has none.
+func (entry geofileEntry) branchURL() string {
+	raw := strings.Replace(entry.Repo, "https://github.com/", "https://raw.githubusercontent.com/", 1)
+	return raw + "/release/" + entry.Asset
+}
+
 // stagedGeofile is a verified download waiting to be moved into the asset folder.
 type stagedGeofile struct {
 	destPath  string
@@ -2750,6 +2797,26 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 		wanted = map[string]geofileEntry{fileName: geofileAllowlist[fileName]}
 	}
 
+	installed, errorMessages := s.installGeofiles(wanted)
+
+	// Nothing changed, so there is no reason to restart the core and drop every
+	// client connection.
+	if installed > 0 {
+		if err := restartXrayAfterGeofileUpdate(s); err != nil {
+			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
+		}
+	}
+
+	if len(errorMessages) > 0 {
+		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
+	}
+
+	return nil
+}
+
+// installGeofiles downloads the wanted databases into the asset folder and reports how
+// many it installed, with one message per upstream that failed.
+func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []string) {
 	// Atomic per upstream, not across all six: one release's databases belong
 	// together, but a failing repo must not discard another repo's good files.
 	byRepo := make(map[string][]geofileEntry, len(wanted))
@@ -2761,7 +2828,7 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 	binFolder := config.GetBinFolderPath()
 	stageDir, err := os.MkdirTemp(binFolder, "geofile-")
 	if err != nil {
-		return common.NewErrorf("Failed to create staging folder for Geofiles: %v", err)
+		return 0, []string{fmt.Sprintf("Failed to create staging folder for Geofiles: %v", err)}
 	}
 	defer os.RemoveAll(stageDir)
 
@@ -2786,37 +2853,43 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 			installed++
 		}
 	}
-
-	// Nothing changed, so there is no reason to restart the core and drop every
-	// client connection.
-	if installed > 0 {
-		if err := restartXrayAfterGeofileUpdate(s); err != nil {
-			errorMessages = append(errorMessages, fmt.Sprintf("Updated Geofiles but Failed to start Xray: %v", err))
-		}
-	}
-
-	if len(errorMessages) > 0 {
-		return common.NewErrorf("%s", strings.Join(errorMessages, "\r\n"))
-	}
-
-	return nil
+	return installed, errorMessages
 }
 
-// stageGeofileRelease downloads one upstream's databases and verifies each
-// against a digest from the same release, staging all of them or none.
+// stageGeofileRelease downloads one upstream's databases and verifies each against a
+// digest from the same source, staging all of them or none.
 func (s *ServerService) stageGeofileRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
+	staged, err := s.stageGeofilesFromRelease(client, entries, binFolder, stageDir)
+	if err == nil {
+		return staged, nil
+	}
+	// A release can be published and then fail to upload, leaving `latest` empty.
+	staged, branchErr := s.stageGeofiles(client, entries, binFolder, stageDir, geofileEntry.branchURL)
+	if branchErr != nil {
+		return nil, common.NewErrorf("%v; the release branch failed as well: %v", err, branchErr)
+	}
+	logger.Warningf("Geofile release of %s is unusable, used its release branch instead: %v", entries[0].Repo, err)
+	return staged, nil
+}
+
+func (s *ServerService) stageGeofilesFromRelease(client *http.Client, entries []geofileEntry, binFolder, stageDir string) ([]stagedGeofile, error) {
 	// Resolve "latest" once. These upstreams publish several times a day, and a
 	// release landing mid-batch would check one release's digest against another's bytes.
 	tag, err := resolveGeofileTag(client, entries[0].latestURL())
 	if err != nil {
 		return nil, common.NewErrorf("Error resolving Geofile release from %s: %v", entries[0].Repo, err)
 	}
+	return s.stageGeofiles(client, entries, binFolder, stageDir, func(entry geofileEntry) string {
+		return entry.taggedURL(tag)
+	})
+}
 
+func (s *ServerService) stageGeofiles(client *http.Client, entries []geofileEntry, binFolder, stageDir string, assetURL func(geofileEntry) string) ([]stagedGeofile, error) {
 	var staged []stagedGeofile
 	for _, entry := range entries {
 		destPath := filepath.Join(binFolder, entry.FileName)
 		stagePath := filepath.Join(stageDir, entry.FileName)
-		changed, err := s.stageGeofile(client, entry, tag, destPath, stagePath)
+		changed, err := s.stageGeofile(client, entry, assetURL(entry), destPath, stagePath)
 		if err != nil {
 			return nil, common.NewErrorf("Error downloading Geofile '%s': %v", entry.FileName, err)
 		}
@@ -2868,8 +2941,7 @@ func geofileTagFromLocation(location string) (string, error) {
 
 // stageGeofile downloads one database into stagePath and checks it against the
 // SHA-256 its upstream publishes. It reports false on 304, staging nothing.
-func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, tag, destPath, stagePath string) (bool, error) {
-	assetURL := entry.taggedURL(tag)
+func (s *ServerService) stageGeofile(client *http.Client, entry geofileEntry, assetURL, destPath, stagePath string) (bool, error) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, assetURL, nil)
 	if err != nil {
 		return false, common.NewErrorf("Failed to create HTTP request for %s: %v", assetURL, err)
@@ -3197,8 +3269,9 @@ func walkCertFiles(node any, out []string) []string {
 // proxy). A native handshake replaces the old `xray tls ping` subprocess so the
 // real dial/handshake failure (connection refused, timeout, …) surfaces
 // verbatim. `server` may be host or host:port; the port defaults to 443.
+// sni, when set, replaces the dial host as the SNI, as an outbound's serverName does.
 // allowPrivate lifts the SSRF guard for this one probe (the panel's confirmed opt-in).
-func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]string, error) {
+func (s *ServerService) GetRemoteCertHash(server, sni string, allowPrivate bool) ([]string, error) {
 	server = strings.TrimSpace(server)
 	if server == "" {
 		return nil, common.NewError("no server provided")
@@ -3207,6 +3280,10 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	host, port := server, "443"
 	if h, p, err := stdnet.SplitHostPort(server); err == nil {
 		host, port = h, p
+	}
+	serverName := strings.TrimSpace(sni)
+	if serverName == "" {
+		serverName = host
 	}
 
 	ctx, cancel := context.WithTimeout(netsafe.ContextWithAllowPrivate(context.Background(), allowPrivate), 10*time.Second)
@@ -3219,7 +3296,7 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	_ = tcpConn.SetDeadline(time.Now().Add(15 * time.Second))
 
 	tlsConn := utls.UClient(tcpConn, &utls.Config{
-		ServerName:         host,
+		ServerName:         serverName,
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"h2", "http/1.1"},
 	}, utls.HelloChrome_Auto)

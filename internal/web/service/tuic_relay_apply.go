@@ -149,7 +149,7 @@ func repairUnavailableTuicRelays(process *xray.Process, cfg *xray.Config) error 
 		return nil
 	}
 	api := &xray.XrayAPI{}
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		(&XrayService{}).SetToNeedReconcile()
 		return err
 	}
@@ -157,6 +157,18 @@ func repairUnavailableTuicRelays(process *xray.Process, cfg *xray.Config) error 
 	err := applyTuicRelayReplacements(process, api, repairs)
 	if err != nil {
 		(&XrayService{}).SetToNeedReconcile()
+	}
+	return err
+}
+
+// repairTuicRelaysRecorded repairs on the active config and folds the outcome
+// into the TUIC cause: success refutes it, failure registers it neutrally.
+func repairTuicRelaysRecorded(process *xray.Process, cfg *xray.Config) error {
+	err := repairUnavailableTuicRelays(process, cfg)
+	if err != nil {
+		xrayState.registerTuicRepairFailure()
+	} else {
+		xrayState.clearTuicCause()
 	}
 	return err
 }

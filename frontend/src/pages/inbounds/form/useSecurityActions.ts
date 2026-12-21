@@ -1,10 +1,11 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { UseFormReturn } from 'react-hook-form';
+import { useWatch, type UseFormReturn } from 'react-hook-form';
 import type { MessageInstance } from 'antd/es/message/interface';
 import type { HookAPI as ModalHookAPI } from 'antd/es/modal/useModal';
 
 import { HttpUtil, RandomUtil } from '@/utils';
+import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { createTlsSettingsWithDefaultCert } from '@/lib/xray/inbound-tls-defaults';
 import { RealityStreamSettingsSchema } from '@/schemas/protocols/security/reality';
 import type { InboundFormValues } from '@/schemas/forms/inbound-form';
@@ -23,6 +24,8 @@ interface UseSecurityActionsArgs {
   nodeId: number | null;
   setScanResult: Dispatch<SetStateAction<RealityScanResult | null>>;
   setScanning: Dispatch<SetStateAction<boolean>>;
+  open?: boolean;
+  sessionKey?: number;
 }
 
 /*
@@ -39,6 +42,8 @@ export function useSecurityActions({
   nodeId,
   setScanResult,
   setScanning,
+  open = true,
+  sessionKey = 0,
 }: UseSecurityActionsArgs) {
   const { t } = useTranslation();
   const setValue = methods.setValue as unknown as (name: string, value: unknown) => void;
@@ -174,13 +179,7 @@ export function useSecurityActions({
   };
 
   const randomizeShortIds = () => {
-    setValue(
-      'streamSettings.realitySettings.shortIds',
-      RandomUtil.randomShortIds()
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+    setValue('streamSettings.realitySettings.shortIds', RandomUtil.randomShortIds());
   };
 
   const randomizeSpiderX = () => {
@@ -205,6 +204,61 @@ export function useSecurityActions({
   const clearEchCert = () => {
     setValue('streamSettings.tlsSettings.echServerKeys', '');
     setValue('streamSettings.tlsSettings.settings.echConfigList', '');
+  };
+
+  const watchedProtocol = useWatch({ control: methods.control, name: 'protocol' }) as
+    | string
+    | undefined;
+  const watchedPort = useWatch({ control: methods.control, name: 'port' }) as
+    | number
+    | string
+    | undefined;
+  const watchedNetwork = useWatch({
+    control: methods.control,
+    name: 'streamSettings.network' as never,
+  }) as string | undefined;
+  const watchedSecurity = useWatch({
+    control: methods.control,
+    name: 'streamSettings.security' as never,
+  }) as string | undefined;
+  const watchedServerName = useWatch({
+    control: methods.control,
+    name: 'streamSettings.tlsSettings.serverName' as never,
+  }) as string | undefined;
+  const certPinScopeKey = JSON.stringify([
+    sessionKey,
+    watchedProtocol ?? '',
+    Number(watchedPort) || 0,
+    watchedNetwork ?? '',
+    watchedSecurity ?? '',
+    String(watchedServerName ?? '').trim(),
+  ]);
+  const fetchRemoteCertPins = useRemoteCertPin({
+    messageApi,
+    modal,
+    setLoading: setSaving,
+    scopeKey: certPinScopeKey,
+    getScopeKey: () =>
+      JSON.stringify([
+        sessionKey,
+        String(getValues('protocol') ?? ''),
+        Number(getValues('port')) || 0,
+        String(getValues('streamSettings.network') ?? ''),
+        String(getValues('streamSettings.security') ?? ''),
+        String(getValues('streamSettings.tlsSettings.serverName') ?? '').trim(),
+      ]),
+    active: open,
+  });
+
+  const mergeIntoPinnedPeerCerts = (hashes: string[]) => {
+    const current =
+      (getValues('streamSettings.tlsSettings.settings.pinnedPeerCertSha256') as
+        | string[]
+        | undefined) ?? [];
+    setValue(
+      'streamSettings.tlsSettings.settings.pinnedPeerCertSha256',
+      mergeCertPins(current, hashes),
+    );
   };
 
   /*
@@ -234,13 +288,7 @@ export function useSecurityActions({
         return;
       }
       const hashes = (msg.obj as string[] | undefined) ?? [];
-      if (hashes.length === 0) return;
-      const current =
-        (getValues('streamSettings.tlsSettings.settings.pinnedPeerCertSha256') as
-          | string[]
-          | undefined) ?? [];
-      const merged = Array.from(new Set([...current, ...hashes]));
-      setValue('streamSettings.tlsSettings.settings.pinnedPeerCertSha256', merged);
+      if (hashes.length > 0) mergeIntoPinnedPeerCerts(hashes);
     } finally {
       setSaving(false);
     }
@@ -251,7 +299,7 @@ export function useSecurityActions({
    * remote certificate hash via `xray tls ping`. Useful when the panel doesn't
    * hold the cert file (a CDN front / external endpoint).
    */
-  const pinFromRemote = async (allowPrivate = false) => {
+  const pinFromRemote = async () => {
     const server = (
       (getValues('streamSettings.tlsSettings.serverName') as string | undefined) ?? ''
     ).trim();
@@ -266,40 +314,7 @@ export function useSecurityActions({
      */
     const port = getValues('port') as number | undefined;
     const target = /:\d+$/.test(server) || !port ? server : `${server}:${port}`;
-    setSaving(true);
-    try {
-      const msg = await HttpUtil.post(
-        '/panel/api/server/getRemoteCertHash',
-        { server: target, allowPrivate },
-        { silent: true },
-      );
-      // The SSRF guard refuses a LAN/loopback endpoint until the operator confirms it.
-      const blocked = (msg?.obj as { privateTarget?: boolean } | null | undefined)?.privateTarget;
-      if (!msg?.success && blocked && !allowPrivate) {
-        modal.confirm({
-          title: t('pages.inbounds.form.scanPrivateConfirmTitle'),
-          content: t('pages.inbounds.form.scanPrivateConfirmContent', { target }),
-          okText: t('confirm'),
-          cancelText: t('cancel'),
-          onOk: () => pinFromRemote(true),
-        });
-        return;
-      }
-      if (!msg?.success) {
-        messageApi.warning(msg?.msg || t('pages.inbounds.form.pinFromRemoteFailed'));
-        return;
-      }
-      const hashes = (msg.obj as string[] | undefined) ?? [];
-      if (hashes.length === 0) return;
-      const current =
-        (getValues('streamSettings.tlsSettings.settings.pinnedPeerCertSha256') as
-          | string[]
-          | undefined) ?? [];
-      const merged = Array.from(new Set([...current, ...hashes]));
-      setValue('streamSettings.tlsSettings.settings.pinnedPeerCertSha256', merged);
-    } finally {
-      setSaving(false);
-    }
+    await fetchRemoteCertPins({ server: target }, mergeIntoPinnedPeerCerts);
   };
 
   const setCertFromPanel = async (certName: number) => {
@@ -351,10 +366,7 @@ export function useSecurityActions({
       const reality = RealityStreamSettingsSchema.parse({}) as Record<string, unknown>;
       reality.target = '';
       reality.serverNames = [];
-      reality.shortIds = RandomUtil.randomShortIds()
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      reality.shortIds = RandomUtil.randomShortIds();
       cleaned.realitySettings = reality;
     }
     setValue('streamSettings', cleaned);
