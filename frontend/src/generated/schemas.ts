@@ -530,6 +530,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "subPageEnable": {
+        "nullable": true,
         "type": "boolean"
       },
       "subPath": {
@@ -853,7 +854,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonUserAgentRegex",
       "subKeyFile",
       "subListen",
-      "subPageEnable",
       "subPath",
       "subPort",
       "subProfileMode",
@@ -1464,6 +1464,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "subPageEnable": {
+        "nullable": true,
         "type": "boolean"
       },
       "subPath": {
@@ -1797,7 +1798,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonUserAgentRegex",
       "subKeyFile",
       "subListen",
-      "subPageEnable",
       "subPath",
       "subPort",
       "subProfileMode",
