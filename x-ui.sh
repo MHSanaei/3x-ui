@@ -2028,7 +2028,9 @@ toggle_ping() {
     for file in before.rules before6.rules; do
         [[ -f "${ufw_rules_folder}/${file}" ]] || continue
         rule=$(ufw_ping_rule "${file}")
-        sed -i -E "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        # -i.bak, not a bare -i: BSD sed takes the argument after -i as the backup suffix.
+        sed -E -i.bak "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        rm -f "${ufw_rules_folder}/${file}.bak"
         if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
             LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
             failed=1
@@ -3709,7 +3711,14 @@ SSH_port_forwarding() {
                 config_listenIP="127.0.0.1"
                 [[ "$listen_choice" == "2" ]] && read -rp "Enter custom IP to listen on: " config_listenIP
 
-                ${xui_folder}/x-ui setting -listenIP "${config_listenIP}" > /dev/null 2>&1
+                local set_output set_status=0
+                set_output=$(${xui_folder}/x-ui setting -listenIP "${config_listenIP}" 2>&1) || set_status=$?
+                # The CLI refuses an address this server does not have, or one an inbound holds.
+                if [[ "$set_status" != 0 ]] || ! grep -Fxq "listen ${config_listenIP} set successfully" <<< "${set_output}"; then
+                    echo "${set_output}"
+                    LOGE "The listen IP was not set."
+                    return 1
+                fi
                 echo -e "${green}listen IP has been set to ${config_listenIP}.${plain}"
                 echo -e "\n${green}SSH Port Forwarding Configuration:${plain}"
                 echo -e "Standard SSH command:"
@@ -3725,15 +3734,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            local cleared
-            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            local cleared clear_status=0
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1) || clear_status=$?
             # Listening on every address is refused when an inbound holds the panel's port on one.
-            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+            if [[ "$clear_status" == 0 ]] && grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
                 echo -e "${green}Listen IP has been cleared.${plain}"
                 restart
             else
                 echo "${cleared}"
                 LOGE "The listen IP was not cleared."
+                return 1
             fi
             ;;
         0)

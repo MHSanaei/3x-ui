@@ -3,8 +3,13 @@ package model
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/vless"
+	vlessInbound "github.com/xtls/xray-core/proxy/vless/inbound"
 )
 
 func TestInboundMarshalJSONNestsObjectFields(t *testing.T) {
@@ -327,6 +332,172 @@ func TestGenXrayInboundConfigDropsVlessEncryption(t *testing.T) {
 			in := Inbound{Protocol: VLESS, Port: 443, Settings: tt.settings}
 			if got := string(in.GenXrayInboundConfig().Settings); got != tt.want {
 				t.Fatalf("core settings = %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// Legacy or hand-edited VLESS rows carrying an invalid testseed (such as 0 at
+// index 1 or 3) must have testseed stripped before reaching Xray-core (#7693).
+func TestGenXrayInboundConfigSanitizesInvalidVlessTestseed(t *testing.T) {
+	tests := []struct {
+		name, settings, want string
+	}{
+		{
+			name:     "zero bound at index 1 dropped",
+			settings: `{"decryption":"none","testseed":[900,0,900,256],"clients":[]}`,
+			want:     `{"decryption":"none","clients":[]}`,
+		},
+		{
+			name:     "zero bound at index 3 dropped",
+			settings: `{"decryption":"none","testseed":[900,500,900,0],"clients":[]}`,
+			want:     `{"decryption":"none","clients":[]}`,
+		},
+		{
+			name:     "wrong length dropped",
+			settings: `{"decryption":"none","testseed":[900,500],"clients":[]}`,
+			want:     `{"decryption":"none","clients":[]}`,
+		},
+		{
+			name:     "non-integer element dropped",
+			settings: `{"decryption":"none","testseed":[900,"bad",900,256],"clients":[]}`,
+			want:     `{"decryption":"none","clients":[]}`,
+		},
+		{
+			name:     "client-level invalid testseed dropped",
+			settings: `{"decryption":"none","clients":[{"id":"u","testseed":[900,0,900,256]}]}`,
+			want:     `{"decryption":"none","clients":[{"id":"u"}]}`,
+		},
+		{
+			name:     "valid testseed kept verbatim",
+			settings: `{"decryption":"none", "testseed":[900,500,900,256], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[900,500,900,256], "clients":[]}`,
+		},
+		{
+			name:     "zero at indices 0 and 2 kept verbatim",
+			settings: `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[0,500,0,256], "clients":[]}`,
+		},
+		{
+			name:     "five-element seed kept verbatim to match Xray-core",
+			settings: `{"decryption":"none", "testseed":[100,50,100,30,1], "clients":[]}`,
+			want:     `{"decryption":"none", "testseed":[100,50,100,30,1], "clients":[]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := Inbound{Protocol: VLESS, Port: 443, Settings: tt.settings}
+			if got := string(in.GenXrayInboundConfig().Settings); got != tt.want {
+				t.Fatalf("core settings = %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// Sanitization must match Xray-core's encoding/json key decoding (mixed case,
+// escapes, duplicates) so the pinned decoder never sees an unsafe effective seed.
+func TestGenXrayInboundConfigVlessTestseedDecoderParity(t *testing.T) {
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	cases := []struct {
+		name      string
+		protocol  Protocol
+		settings  string
+		wantExact bool
+		wantSeed  []uint32
+	}{
+		{
+			name:     "mixed-case Testseed invalid dropped",
+			protocol: VLESS,
+			settings: `{"decryption":"none","Testseed":[900,0,900,256],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+		},
+		{
+			name:     "json-escaped testseed invalid dropped",
+			protocol: VLESS,
+			settings: `{"decryption":"none","\u0074estseed":[900,500,0,256],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+		},
+		{
+			name:     "unicode long-s folded testseed invalid dropped",
+			protocol: VLESS,
+			settings: `{"decryption":"none","te` + "\u017f" + `t` + "\u017f" + `eed":[900,0,900,256],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+		},
+		{
+			name:     "mixed-case Clients and escaped per-client testseed dropped",
+			protocol: VLESS,
+			settings: `{"decryption":"none","Clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision","\u0074estseed":[900,0,900,256]}]}`,
+		},
+		{
+			name:     "duplicate keys valid then invalid drops both",
+			protocol: VLESS,
+			settings: `{"decryption":"none","testseed":[900,500,900,256],"Testseed":[900,0,900,256],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+		},
+		{
+			name:     "duplicate keys invalid then valid keeps effective valid seed",
+			protocol: VLESS,
+			settings: `{"decryption":"none","testseed":[900,0,900,256],"Testseed":[100,50,100,30],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+			wantSeed: []uint32{100, 50, 100, 30},
+		},
+		{
+			name:     "duplicate keys with legacy encryption keeps effective valid seed",
+			protocol: VLESS,
+			settings: `{"decryption":"none","encryption":"legacy","testseed":[900,0,900,256],"Testseed":[100,50,100,30],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+			wantSeed: []uint32{100, 50, 100, 30},
+		},
+		{
+			name:     "arithmetic-unsafe seed dropped",
+			protocol: VLESS,
+			settings: `{"decryption":"none","testseed":[1,2147483648,1,256],"clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+		},
+		{
+			name:      "single valid mixed-case Testseed kept verbatim",
+			protocol:  VLESS,
+			settings:  `{"decryption":"none", "Testseed":[1,500,0,256], "clients":[{"id":"` + uid + `","flow":"xtls-rprx-vision"}]}`,
+			wantExact: true,
+			wantSeed:  []uint32{1, 500, 0, 256},
+		},
+		{
+			name:      "non-VLESS protocol untouched",
+			protocol:  VMESS,
+			settings:  `{"testseed":[900,0,900,256],"clients":[]}`,
+			wantExact: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := Inbound{Protocol: tc.protocol, Port: 443, Settings: tc.settings}
+			got := string(in.GenXrayInboundConfig().Settings)
+			if tc.wantExact {
+				if got != tc.settings {
+					t.Fatalf("settings changed unexpectedly:\ngot:  %s\nwant: %s", got, tc.settings)
+				}
+			}
+			if tc.protocol != VLESS {
+				return
+			}
+			var decoded conf.VLessInboundConfig
+			if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+				t.Fatalf("xray conf.VLessInboundConfig unmarshal(%s): %v", got, err)
+			}
+			msg, err := decoded.Build()
+			if err != nil {
+				t.Fatalf("xray conf.VLessInboundConfig.Build(%s): %v", got, err)
+			}
+			built := msg.(*vlessInbound.Config)
+			if len(built.Users) != 1 {
+				t.Fatalf("built users len = %d, want 1", len(built.Users))
+			}
+			memUser, err := built.Users[0].ToMemoryUser()
+			if err != nil {
+				t.Fatalf("ToMemoryUser: %v", err)
+			}
+			gotSeed := memUser.Account.(*vless.MemoryAccount).Testseed
+			if len(tc.wantSeed) == 0 {
+				if len(gotSeed) != 0 {
+					t.Fatalf("xray effective Testseed = %v, want empty (raw=%s)", gotSeed, got)
+				}
+			} else if !slices.Equal(gotSeed, tc.wantSeed) {
+				t.Fatalf("xray effective Testseed = %v, want %v (raw=%s)", gotSeed, tc.wantSeed, got)
 			}
 		})
 	}

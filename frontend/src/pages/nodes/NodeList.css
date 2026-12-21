@@ -148,7 +148,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  max-width: 112px;
+  max-width: 160px;
 }
 .node-config-status .ant-tag {
   margin: 0;

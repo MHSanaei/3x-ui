@@ -975,8 +975,13 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
 			continue
 		}
+		// Heal legacy stored VLESS testseed entries on raw bytes before map decoding.
+		sanitized, healedTags := xray.SanitizeVLESSOutboundsTestseed([]byte(sub.LastFetchedOutbounds))
+		for _, tag := range healedTags {
+			logger.Warningf("outbound sub %d: dropping invalid VLESS testseed on stored outbound %q so Xray-core falls back to defaults", sub.Id, tag)
+		}
 		var arr []any
-		if err := json.Unmarshal([]byte(sub.LastFetchedOutbounds), &arr); err != nil {
+		if err := json.Unmarshal(sanitized, &arr); err != nil {
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
 		}

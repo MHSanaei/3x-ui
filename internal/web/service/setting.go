@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -613,6 +614,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -810,6 +814,10 @@ func (s *SettingService) GetListenPort() (int, error) {
 }
 
 func (s *SettingService) SetPort(port int) error {
+	// The settings page enforces this range; the CLI reaches here without it.
+	if port < 1 || port > math.MaxUint16 {
+		return common.NewErrorf("web port %d is not a valid port: use 1-65535", port)
+	}
 	if err := s.checkListenerSetting("webPort", strconv.Itoa(port)); err != nil {
 		return err
 	}
@@ -1943,7 +1951,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 

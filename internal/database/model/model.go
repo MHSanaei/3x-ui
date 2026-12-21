@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -423,6 +424,14 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 			settings = stripped
 		}
 	case VLESS:
+		// Sanitize testseed before StripVlessInboundEncryption so duplicate keys
+		// resolve in original document order rather than map-sorted order.
+		if sanitized, ok := SanitizeVlessInboundTestseed(settings); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping invalid VLESS testseed so Xray-core falls back to defaults", i.Tag)
+			}
+			settings = sanitized
+		}
 		if stripped, ok := StripVlessInboundEncryption(settings); ok {
 			settings = stripped
 		}
@@ -630,6 +639,19 @@ func StripVlessInboundEncryption(settings string) (string, bool) {
 		return settings, false
 	}
 	return string(out), true
+}
+
+// SanitizeVlessInboundTestseed strips invalid VLESS testseed entries from
+// legacy or hand-edited settings so Xray-core falls back to safe defaults (#7693).
+func SanitizeVlessInboundTestseed(settings string) (string, bool) {
+	if settings == "" {
+		return settings, false
+	}
+	sanitized, changed := xray.SanitizeVLESSInboundTestseed([]byte(settings))
+	if !changed {
+		return settings, false
+	}
+	return string(sanitized), true
 }
 
 // ReplaceRemovedShadowsocksCipher maps ciphers that xray-core v26.7.11

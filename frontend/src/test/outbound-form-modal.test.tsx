@@ -1391,7 +1391,7 @@ describe('OutboundFormModal finalmask variables', () => {
   });
 });
 
-describe('OutboundFormModal JSON tab tag handling', () => {
+describe('OutboundFormModal JSON tab', () => {
   const WIREGUARD_WITHOUT_TAG = {
     protocol: 'wireguard',
     settings: {
@@ -1458,6 +1458,88 @@ describe('OutboundFormModal JSON tab tag handling', () => {
     });
     await flushMicrotasks();
   }
+
+  it('keeps unsupported JSON for repair and accepts mixed-case protocols', async () => {
+    const { onConfirm } = openModal({ tag: 'keep', protocol: 'freedom' });
+    clickTab('JSON');
+    await flushMicrotasks();
+    const invalid = JSON.stringify({ protocol: 'naive', tag: 'bad' });
+    await replaceJsonEditor(invalid);
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickTab('Basics');
+    expect(screen.getByRole('tab', { name: 'JSON' }).getAttribute('aria-selected')).toBe('true');
+    expect(getJsonEditorView().state.doc.toString()).toBe(invalid);
+    await replaceJsonEditor(JSON.stringify({ protocol: 'Freedom' }));
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ protocol: 'freedom', tag: 'keep' }),
+    );
+  });
+
+  it.each([{ listenPort: -1 }, { s4: 33 }])(
+    'blocks invalid AWG JSON %j until repaired',
+    async (settings) => {
+      const { onConfirm } = openModal();
+      clickTab('JSON');
+      await flushMicrotasks();
+      const row = { tag: 'awg', protocol: 'amneziawg', settings };
+      const invalid = JSON.stringify(row);
+      await replaceJsonEditor(invalid);
+      await clickSubmit();
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(getJsonEditorView().state.doc.toString()).toBe(invalid);
+      expect(document.querySelector('.ant-message-error')?.textContent).toContain(
+        Object.keys(settings)[0],
+      );
+      await replaceJsonEditor(JSON.stringify({ ...row, settings: { listenPort: 51820, s4: 32 } }));
+      await clickSubmit();
+      expect(onConfirm.mock.calls[0][0]).toMatchObject({
+        protocol: 'amneziawg',
+        settings: { listenPort: 51820, s4: 32 },
+      });
+    },
+  );
+
+  it('treats cleared optional AWG port and MTU as unset in Basics', async () => {
+    const { onConfirm } = openModal({
+      tag: 'awg',
+      protocol: 'amneziawg',
+      settings: { listenPort: 51820, mtu: 1380, address: ['10.0.0.2/32'] },
+    });
+    for (const value of ['51820', '1380']) {
+      const input = screen.getByDisplayValue(value);
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.blur(input);
+    }
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].settings.listenPort).toBeUndefined();
+    expect(onConfirm.mock.calls[0][0].settings.mtu).toBeUndefined();
+  });
+
+  it('keeps an invalid saved AWG port visible across tabs and allows repair in Basics', async () => {
+    const { onConfirm } = openModal({
+      tag: 'legacy',
+      protocol: 'amneziawg',
+      settings: { listenPort: -1, address: ['10.0.0.2/32'] },
+    });
+    const port = () => screen.getByLabelText('Listen Port (optional)') as HTMLInputElement;
+    expect(port().value).toBe('-1');
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickTab('JSON');
+    await flushMicrotasks();
+    expect(JSON.parse(getJsonEditorView().state.doc.toString()).settings.listenPort).toBe(-1);
+    clickTab('Basics');
+    fireEvent.change(port(), { target: { value: '0' } });
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved.protocol).toBe('amneziawg');
+    expect(saved.settings.listenPort).toBeUndefined();
+    expect(saved.settings.mtu).toBeUndefined();
+  });
 
   it('includes an empty "tag" key first when opening the JSON tab in add mode', async () => {
     openModal();
