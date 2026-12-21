@@ -1,17 +1,22 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
 
 const (
@@ -194,12 +199,13 @@ func TestPanelListenerCannotMoveOntoAnInbound(t *testing.T) {
 		seedTunnel(t, true)
 		seedPanelSettings(t, map[string]string{"webPort": "443", "webListen": "127.0.0.2"})
 		if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "tunnel-443").
-			Update("listen", "127.0.0.3").Error; err != nil {
+			Update("listen", "127.0.0.1").Error; err != nil {
 			t.Fatal(err)
 		}
 		s := &SettingService{}
-		err := s.SetListen("127.0.0.3")
-		want := "the panel's web listener cannot use port 443: it is already used by inbound 'office tunnel' (#1) on 127.0.0.3"
+		// 127.0.0.1, not another 127/8 address: only Linux can bind those, and SetListen probes.
+		err := s.SetListen("127.0.0.1")
+		want := "the panel's web listener cannot use port 443: it is already used by inbound 'office tunnel' (#1) on 127.0.0.1"
 		if err == nil || err.Error() != want {
 			t.Fatalf("SetListen error = %v, want %q", err, want)
 		}
@@ -390,6 +396,182 @@ func TestImportDBRefusesInboundOnThePanelListener(t *testing.T) {
 		err := (&ServerService{}).ImportDB(openUpload(t, backup), false)
 		if err == nil || err.Error() != refusal {
 			t.Fatalf("ImportDB error = %v, want %q", err, refusal)
+		}
+	})
+}
+
+// A listen IP the host does not own passes a syntax check, then the panel cannot bind
+// it on the next start and exits, taking Xray with it (#7719).
+const foreignListen = "192.0.2.1" // TEST-NET-1: normally on no interface
+
+func listenBindable(addr string) bool {
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort(addr, "0"))
+	if err != nil {
+		return false
+	}
+	_ = l.Close()
+	return true
+}
+
+func needForeignListen(t *testing.T) {
+	t.Helper()
+	if listenBindable(foreignListen) {
+		t.Skip(foreignListen + " is bindable on this host (nonlocal bind), so it cannot stand for a foreign address")
+	}
+}
+
+// refusedAsForeign checks the error names the listener and keeps the bind error.
+func refusedAsForeign(t *testing.T, err error, listener string) {
+	t.Helper()
+	want := "the panel's " + listener + " cannot listen on " + foreignListen + ": "
+	var opErr *net.OpError
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.As(err, &opErr) {
+		t.Fatalf("error = %v, want prefix %q wrapping the *net.OpError", err, want)
+	}
+}
+
+func storedSetting(t *testing.T, key string) string {
+	t.Helper()
+	value, err := (&SettingService{}).getString(key)
+	if err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	return value
+}
+
+func TestPanelListenAddressMustBeLocal(t *testing.T) {
+	t.Run("panel settings refuse a foreign web or subscription listen IP", func(t *testing.T) {
+		needForeignListen(t)
+		setupConflictDB(t)
+		s := &SettingService{}
+		for _, tc := range []struct {
+			listener string
+			set      func(*entity.AllSetting)
+		}{
+			{webListenerName, func(a *entity.AllSetting) { a.WebListen = foreignListen }},
+			{subListenerName, func(a *entity.AllSetting) { a.SubEnable = true; a.SubListen = foreignListen }},
+		} {
+			all, err := s.GetAllSetting()
+			if err != nil {
+				t.Fatalf("GetAllSetting: %v", err)
+			}
+			tc.set(all)
+			refusedAsForeign(t, s.UpdateAllSetting(all, SecretClears{}), tc.listener)
+			if web, sub := storedSetting(t, "webListen"), storedSetting(t, "subListen"); web != "" || sub != "" {
+				t.Fatalf("after refusing the %s: webListen %q, subListen %q, want both unchanged", tc.listener, web, sub)
+			}
+		}
+	})
+
+	t.Run("cli refuses foreign and malformed addresses without writing", func(t *testing.T) {
+		setupConflictDB(t)
+		s := &SettingService{}
+		if err := s.SetListen("127.0.0.1"); err != nil {
+			t.Fatalf("SetListen(127.0.0.1): %v", err)
+		}
+		err := s.SetListen("not-an-ip")
+		if want := `the panel's web listener address "not-an-ip" is not a valid IP`; err == nil || err.Error() != want {
+			t.Fatalf("SetListen(not-an-ip) error = %v, want %q", err, want)
+		}
+		if got := storedSetting(t, "webListen"); got != "127.0.0.1" {
+			t.Fatalf("webListen = %q after refusing not-an-ip, want 127.0.0.1", got)
+		}
+		if listenBindable(foreignListen) {
+			t.Log(foreignListen + " is bindable here; skipping the foreign-address refusal")
+			return
+		}
+		refusedAsForeign(t, s.SetListen(foreignListen), webListenerName)
+		if got := storedSetting(t, "webListen"); got != "127.0.0.1" {
+			t.Fatalf("webListen = %q after refusing %s, want 127.0.0.1", got, foreignListen)
+		}
+	})
+
+	t.Run("cli accepts local, wildcard and empty addresses", func(t *testing.T) {
+		setupConflictDB(t)
+		s := &SettingService{}
+		accepted := []string{"127.0.0.1", "0.0.0.0", "::", ""}
+		if listenBindable("::1") {
+			accepted = append(accepted, "::1")
+		} else {
+			t.Log("IPv6 loopback is not available; skipping ::1")
+		}
+		for _, good := range accepted {
+			if err := s.SetListen(good); err != nil {
+				t.Fatalf("SetListen(%q): %v", good, err)
+			}
+			if got := storedSetting(t, "webListen"); got != good {
+				t.Fatalf("webListen = %q, want %q", got, good)
+			}
+		}
+	})
+
+	// The live panel already holds its own port; probing that port would refuse every save.
+	t.Run("the panel's own bound port does not count against it", func(t *testing.T) {
+		setupConflictDB(t)
+		held, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("hold a port: %v", err)
+		}
+		defer held.Close()
+		port := held.Addr().(*net.TCPAddr).Port
+		seedPanelSettings(t, map[string]string{"webListen": "127.0.0.1", "webPort": strconv.Itoa(port)})
+		s := &SettingService{}
+		all, err := s.GetAllSetting()
+		if err != nil {
+			t.Fatalf("GetAllSetting: %v", err)
+		}
+		if err := s.UpdateAllSetting(all, SecretClears{}); err != nil {
+			t.Fatalf("re-saving while the panel holds %d: %v", port, err)
+		}
+	})
+
+	// A stale address already stored must not block recovery through other settings.
+	t.Run("a stale enabled subscription listener does not block unrelated changes", func(t *testing.T) {
+		needForeignListen(t)
+		setupConflictDB(t)
+		seedPanelSettings(t, map[string]string{"webListen": "127.0.0.1", "subEnable": "true", "subListen": foreignListen})
+		s := &SettingService{}
+		for _, ip := range []string{"", "127.0.0.1"} {
+			if err := s.SetListen(ip); err != nil {
+				t.Fatalf("SetListen(%q) with a stale subListen: %v", ip, err)
+			}
+		}
+		if err := s.SetPort(2054); err != nil {
+			t.Fatalf("SetPort with a stale subListen: %v", err)
+		}
+		all, err := s.GetAllSetting()
+		if err != nil {
+			t.Fatalf("GetAllSetting: %v", err)
+		}
+		all.WebPort = 2055
+		if err := s.UpdateAllSetting(all, SecretClears{}); err != nil {
+			t.Fatalf("unrelated save with a stale subListen: %v", err)
+		}
+		if got := storedSetting(t, "subListen"); got != foreignListen {
+			t.Fatalf("subListen = %q, want the stale value kept, never cleared or widened", got)
+		}
+		all.SubListen = ""
+		if err := s.UpdateAllSetting(all, SecretClears{}); err != nil {
+			t.Fatalf("correcting subListen: %v", err)
+		}
+		if got := storedSetting(t, "subListen"); got != "" {
+			t.Fatalf("subListen = %q after correcting it, want empty", got)
+		}
+	})
+
+	t.Run("enabling a subscription on a foreign address is refused before saving", func(t *testing.T) {
+		needForeignListen(t)
+		setupConflictDB(t)
+		seedPanelSettings(t, map[string]string{"subEnable": "false", "subListen": foreignListen})
+		s := &SettingService{}
+		all, err := s.GetAllSetting()
+		if err != nil {
+			t.Fatalf("GetAllSetting: %v", err)
+		}
+		all.SubEnable = true
+		refusedAsForeign(t, s.UpdateAllSetting(all, SecretClears{}), subListenerName)
+		if got := storedSetting(t, "subEnable"); got != "false" {
+			t.Fatalf("subEnable = %q after the refusal, want false", got)
 		}
 	})
 }
