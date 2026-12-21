@@ -21,7 +21,7 @@ func TestUpdateSettingRefusedPortFails(t *testing.T) {
 		t.Fatalf("GetPort: %v", err)
 	}
 
-	err = updateSetting(70000, "admin2", "admin2-pass", "", "", false)
+	err = updateSetting(70000, "admin2", "admin2-pass", "", "", false, false)
 	if want := "failed to set port: web port 70000 is not a valid port: use 1-65535"; err == nil || err.Error() != want {
 		t.Fatalf("updateSetting error = %v, want %q", err, want)
 	}
@@ -33,7 +33,7 @@ func TestUpdateSettingRefusedPortFails(t *testing.T) {
 		t.Fatalf("username = %v (err %v), want admin2 applied alongside the refused port", user, err)
 	}
 
-	if err := updateSetting(2054, "", "", "", "", false); err != nil {
+	if err := updateSetting(2054, "", "", "", "", false, false); err != nil {
 		t.Fatalf("updateSetting with a valid port: %v", err)
 	}
 }

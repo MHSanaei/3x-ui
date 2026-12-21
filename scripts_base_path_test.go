@@ -62,7 +62,7 @@ case "$1" in
         esac
         exit 0 ;;
     -getCert)
-        if [[ "$TEST_READ_MODE" == ssl_failure ]]; then
+        if [[ "$TEST_READ_MODE" == ssl_failure || "$TEST_READ_MODE" == loopback_failure ]]; then
             echo 'cert:'
         else
             echo 'cert: /tmp/panel.example/fullchain.pem'
@@ -156,6 +156,10 @@ prompt_and_setup_ssl() {
     if [[ "$TEST_READ_MODE" == ssl_failure ]]; then
         printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
         return 1
+    fi
+    if [[ "$TEST_READ_MODE" == loopback_failure ]]; then
+        printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
+        return 2
     fi
 }
 write_install_result() { printf '%s\n' "$@" > "$TEST_SETTINGS_DIR/result"; }
@@ -398,6 +402,20 @@ func TestInstallerSSLFailureKeepsServiceSetup(t *testing.T) {
 	} {
 		if actual := readScriptState(t, dir, name); actual != want {
 			t.Errorf("%s after a failed certificate = %q, want %q: the panel must still be installed and started", name, actual, want)
+		}
+	}
+}
+
+// Status 2 is the failed loopback write from prompt_and_setup_ssl: unlike a certificate
+// failure (1), it must stop the install before the panel starts unrestricted.
+func TestInstallerLoopbackFailureStopsServiceSetup(t *testing.T) {
+	dir, out, err := runScriptConfig(t, "install.sh", "/a/", true, "loopback_failure", 1, true)
+	if err == nil || !strings.Contains(out, "could not be restricted to 127.0.0.1") {
+		t.Fatalf("a failed loopback write must stop the install: %v\n%s", err, out)
+	}
+	for name, want := range map[string]string{"lifecycle": "ssl\n", "restarts": ""} {
+		if actual := readScriptState(t, dir, name); actual != want {
+			t.Errorf("%s after a failed loopback write = %q, want %q: no migration, fail2ban, unit or start", name, actual, want)
 		}
 	}
 }
