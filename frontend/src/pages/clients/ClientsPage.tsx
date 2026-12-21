@@ -76,11 +76,6 @@ import AppSidebar from '@/layouts/AppSidebar';
 import { IntlUtil, SizeFormatter } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import { LazyMount } from '@/components/utility';
-import {
-  SPEED_COLUMN_WIDTH,
-  SPEED_TAG_CLASS_NAME,
-  SPEED_TAG_STYLE,
-} from '@/components/utility/speedTagStyle';
 const ClientFormModal = lazy(() => import('./ClientFormModal'));
 const ClientInfoModal = lazy(() => import('./ClientInfoModal'));
 const ClientQrModal = lazy(() => import('./ClientQrModal'));
@@ -93,9 +88,12 @@ const BulkAttachInboundsModal = lazy(() => import('./BulkAttachInboundsModal'));
 const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
-import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { ClientInboundChips, ClientRowActions, ClientStatusSpeedCell } from './RowCells';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
+import ResizableHeaderCell from './ResizableHeaderCell';
+import { CLIENT_COLUMN_SIZING, useClientColumnWidths } from './useColumnWidths';
+import type { ClientColumnKey } from './useColumnWidths';
 import { emptyFilters, activeFilterCount } from './filters';
 import { useClientSelection } from './useClientSelection';
 import type { ClientFilters } from './filters';
@@ -104,6 +102,7 @@ import './ClientsPage.css';
 const FILTER_STATE_KEY = 'clientsFilterState';
 const DISABLED_PAGE_SIZE = 200;
 const DEFAULT_TABLE_PAGE_SIZE = 25;
+const DEFAULT_HIDDEN_COLUMNS = ['remaining'] as const;
 
 function UngroupIcon() {
   return (
@@ -1108,16 +1107,52 @@ export default function ClientsPage() {
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
   };
 
+  const {
+    hasCustomWidths,
+    widthFor,
+    lockRenderedWidths,
+    setColumnWidth,
+    resetColumnWidth,
+    resetAllWidths,
+  } = useClientColumnWidths();
+
+  const headerCellFor = useCallback(
+    (key: ClientColumnKey) => () =>
+      ({
+        columnKey: key,
+        minWidth: CLIENT_COLUMN_SIZING[key].minWidth,
+        onResizeStart: lockRenderedWidths,
+        onResize: (width: number) => setColumnWidth(key, width),
+        onResetWidth: () => resetColumnWidth(key),
+      }) as React.HTMLAttributes<HTMLElement>,
+    [lockRenderedWidths, setColumnWidth, resetColumnWidth],
+  );
+
+  const tableComponents = useMemo(() => ({ header: { cell: ResizableHeaderCell } }), []);
+
+  const onToggleEnableByEmail = useCallback(
+    (email: string, next: boolean) => {
+      const row = rowsByEmail.current.get(email);
+      if (row) void onToggleEnable(row, next);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setEnable, messageApi, t],
+  );
+
   const baseColumns = useMemo<ColumnsType<ClientRecord>>(
     () => [
       {
         title: t('pages.clients.actions'),
         key: 'actions',
-        width: 152,
+        width: widthFor('actions'),
+        onHeaderCell: headerCellFor('actions'),
         className: 'client-actions-cell',
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
+            enabled={!!record.enable}
+            toggling={togglingEmail === record.email}
+            onToggleEnable={onToggleEnableByEmail}
             onShowQr={onShowQr}
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
@@ -1128,55 +1163,10 @@ export default function ClientsPage() {
         ),
       },
       {
-        title: t('pages.clients.enabled'),
-        key: 'enable',
-        width: 68,
-        render: (_v, record) => (
-          <Switch
-            checked={!!record.enable}
-            size="small"
-            loading={togglingEmail === record.email}
-            aria-label={t('pages.clients.enabled')}
-            onChange={(next) => onToggleEnable(record, next)}
-          />
-        ),
-      },
-      {
-        title: t('pages.clients.online'),
-        key: 'online',
-        width: 80,
-        className: 'client-label-col',
-        render: (_v, record) => {
-          const bucket = clientBucket(record);
-          const lastOnline = record.traffic?.lastOnline ?? 0;
-          const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
-          const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
-          if (bucket === 'depleted')
-            return (
-              <Tooltip title={lastOnlineTitle}>
-                <Tag color="red">{t('depleted')}</Tag>
-              </Tooltip>
-            );
-          if (record.enable && isOnline(record.email))
-            return (
-              <Tag color="green" className="dot-tag">
-                <span className="online-dot" />
-                {t('pages.clients.online')}
-              </Tag>
-            );
-          if (!record.enable) return <Tag>{t('disabled')}</Tag>;
-          if (bucket === 'expiring') return <Tag color="orange">{t('depletingSoon')}</Tag>;
-          return (
-            <Tooltip title={lastOnlineTitle}>
-              <Tag>{t('pages.clients.offline')}</Tag>
-            </Tooltip>
-          );
-        },
-      },
-      {
         title: t('pages.clients.client'),
         key: 'email',
-        // No width: this column absorbs what the others leave (see .email-cell).
+        width: widthFor('email'),
+        onHeaderCell: headerCellFor('email'),
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email" title={record.email}>
@@ -1194,7 +1184,8 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.group'),
         key: 'group',
-        width: 90,
+        width: widthFor('group'),
+        onHeaderCell: headerCellFor('group'),
         hidden: allGroups.length === 0,
         render: (_v, record) => {
           if (!record.group) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -1206,15 +1197,8 @@ export default function ClientsPage() {
             <Tag
               color="geekblue"
               title={record.group}
-              style={{
-                margin: 0,
-                cursor: 'pointer',
-                opacity: isActive ? 0.6 : 1,
-                maxWidth: 74,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                verticalAlign: 'bottom',
-              }}
+              className="client-group-tag"
+              style={{ opacity: isActive ? 0.6 : 1 }}
               role="button"
               tabIndex={0}
               onClick={(e) => {
@@ -1231,7 +1215,9 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.attachedInbounds'),
         key: 'inboundIds',
-        width: 140,
+        width: widthFor('inboundIds'),
+        onHeaderCell: headerCellFor('inboundIds'),
+        className: 'client-inbounds-col',
         render: (_v, record) => {
           return (
             <ClientInboundChips
@@ -1244,9 +1230,71 @@ export default function ClientsPage() {
         },
       },
       {
+        title: t('pages.clients.expires'),
+        key: 'expiryTime',
+        width: widthFor('expiryTime'),
+        onHeaderCell: headerCellFor('expiryTime'),
+        className: 'client-nowrap-col',
+        render: (_v, record) => (
+          <Tooltip title={expiryLabel(record)}>
+            <Tag color={expiryColor(record)} className="client-inline-tag">
+              {record.expiryTime ? expiryRelative(record) : '∞'}
+            </Tag>
+          </Tooltip>
+        ),
+      },
+      {
+        title: t('pages.clients.statusAndSpeed'),
+        key: 'statusSpeed',
+        width: widthFor('statusSpeed'),
+        onHeaderCell: headerCellFor('statusSpeed'),
+        className: 'client-status-speed-col',
+        render: (_v, record) => {
+          const bucket = clientBucket(record);
+          const lastOnline = record.traffic?.lastOnline ?? 0;
+          const lastSubFetch = record.traffic?.lastSubFetch ?? 0;
+          const lastOnlineTitle = `${t('lastOnline')}: ${lastOnline > 0 ? IntlUtil.formatDate(lastOnline, datepicker) : '-'}\n${t('lastSubFetch')}: ${lastSubFetch > 0 ? IntlUtil.formatDate(lastSubFetch, datepicker) : '-'}`;
+          let statusBadge: ReactNode;
+          if (bucket === 'depleted') {
+            statusBadge = (
+              <Tooltip title={lastOnlineTitle}>
+                <Tag color="red" className="client-inline-tag">
+                  {t('depleted')}
+                </Tag>
+              </Tooltip>
+            );
+          } else if (record.enable && isOnline(record.email)) {
+            statusBadge = (
+              <Tag color="green" className="dot-tag client-inline-tag">
+                <span className="online-dot" />
+                {t('pages.clients.online')}
+              </Tag>
+            );
+          } else if (!record.enable) {
+            statusBadge = <Tag className="client-inline-tag">{t('disabled')}</Tag>;
+          } else if (bucket === 'expiring') {
+            statusBadge = (
+              <Tag color="orange" className="client-inline-tag">
+                {t('depletingSoon')}
+              </Tag>
+            );
+          } else {
+            statusBadge = (
+              <Tooltip title={lastOnlineTitle}>
+                <Tag className="client-inline-tag">{t('pages.clients.offline')}</Tag>
+              </Tooltip>
+            );
+          }
+          return (
+            <ClientStatusSpeedCell statusBadge={statusBadge} speed={clientSpeed[record.email]} />
+          );
+        },
+      },
+      {
         title: t('pages.clients.traffic'),
         key: 'traffic',
-        width: 244,
+        width: widthFor('traffic'),
+        onHeaderCell: headerCellFor('traffic'),
         render: (_v, record) => (
           <ClientTrafficCell
             up={record.traffic?.up}
@@ -1258,39 +1306,15 @@ export default function ClientsPage() {
         ),
       },
       {
-        title: t('pages.clients.speed'),
-        key: 'speed',
-        width: SPEED_COLUMN_WIDTH,
-        align: 'center',
-        render: (_v, record) => {
-          const speed = clientSpeed[record.email];
-          if (!isActiveSpeed(speed)) {
-            return (
-              <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
-                —
-              </Tag>
-            );
-          }
-          return <ClientSpeedTag speed={speed} tableCell />;
-        },
-      },
-      {
         title: t('pages.clients.remaining'),
         key: 'remaining',
-        width: 90,
-        render: (_v, record) => <Tag color={remainingColor(record)}>{remainingLabel(record)}</Tag>,
-      },
-      {
-        title: t('pages.clients.duration'),
-        key: 'expiryTime',
-        width: 94,
-        className: 'client-label-col',
+        width: widthFor('remaining'),
+        onHeaderCell: headerCellFor('remaining'),
+        className: 'client-nowrap-col',
         render: (_v, record) => (
-          <Tooltip title={expiryLabel(record)}>
-            <Tag color={expiryColor(record)}>
-              {record.expiryTime ? expiryRelative(record) : '∞'}
-            </Tag>
-          </Tooltip>
+          <Tag color={remainingColor(record)} className="client-inline-tag">
+            {remainingLabel(record)}
+          </Tag>
         ),
       },
     ],
@@ -1306,10 +1330,12 @@ export default function ClientsPage() {
       datepicker,
       trafficDiff,
       clientSpeed,
+      widthFor,
+      headerCellFor,
     ],
   );
 
-  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
+  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns(DEFAULT_HIDDEN_COLUMNS);
 
   const columnOptions = useMemo(() => clientColumnOptions(baseColumns), [baseColumns]);
   const columns = useMemo(
@@ -1622,7 +1648,7 @@ export default function ClientsPage() {
                           allowClear
                           prefix={<SearchOutlined aria-hidden />}
                           size={isMobile ? 'small' : 'middle'}
-                          style={{ maxWidth: 320 }}
+                          style={isMobile ? { width: '100%' } : { width: 380, maxWidth: '100%' }}
                           aria-label={t('search')}
                         />
                         <Badge count={activeCount} size="small" offset={[-4, 4]}>
@@ -1641,6 +1667,8 @@ export default function ClientsPage() {
                             options={columnOptions}
                             hidden={hiddenColumns}
                             onChange={setHiddenColumns}
+                            hasCustomWidths={hasCustomWidths}
+                            onResetWidths={resetAllWidths}
                           />
                         )}
                         <Select
@@ -1788,7 +1816,9 @@ export default function ClientsPage() {
 
                       {!isMobile ? (
                         <Table<ClientRecord>
+                          className={hasCustomWidths ? 'clients-table-custom-widths' : undefined}
                           columns={columns}
+                          components={tableComponents}
                           dataSource={sortedClients}
                           loading={transitioning}
                           rowKey="email"
@@ -1796,7 +1826,8 @@ export default function ClientsPage() {
                           rowClassName={rowClassName}
                           pagination={tablePagination}
                           size="small"
-                          scroll={{ x: true }}
+                          tableLayout="fixed"
+                          scroll={{ x: hasCustomWidths ? 'max-content' : true }}
                           onChange={onTableChange}
                           locale={{
                             emptyText: (

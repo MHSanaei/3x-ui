@@ -239,8 +239,10 @@ function mockWorstCaseClientsApi(pinned: boolean) {
   const originalFilters = localStorage.getItem('clientsFilterState');
   const originalPinned = localStorage.getItem('sidebar-pinned');
   const originalHidden = localStorage.getItem('clientsHiddenColumns');
+  const originalWidths = localStorage.getItem('clientsColumnWidths');
   localStorage.removeItem('clientsFilterState');
   localStorage.removeItem('clientsHiddenColumns');
+  localStorage.removeItem('clientsColumnWidths');
   localStorage.setItem('sidebar-pinned', pinned ? 'true' : 'false');
 
   window.fetch = (input, init) => {
@@ -284,6 +286,8 @@ function mockWorstCaseClientsApi(pinned: boolean) {
     else localStorage.setItem('sidebar-pinned', originalPinned);
     if (originalHidden === null) localStorage.removeItem('clientsHiddenColumns');
     else localStorage.setItem('clientsHiddenColumns', originalHidden);
+    if (originalWidths === null) localStorage.removeItem('clientsColumnWidths');
+    else localStorage.setItem('clientsColumnWidths', originalWidths);
   };
 }
 
@@ -305,7 +309,7 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   const firstRow = tableContent!.querySelector<HTMLElement>('tbody tr.ant-table-row');
   expect(firstRow).not.toBeNull();
   const actionButtons = Array.from(
-    firstRow!.querySelectorAll<HTMLElement>('td:nth-child(2) button'),
+    firstRow!.querySelectorAll<HTMLElement>('td:nth-child(2) .client-actions-grid button'),
   );
   expect(actionButtons).toHaveLength(6);
   for (const btn of actionButtons) {
@@ -313,6 +317,13 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
     expect(rect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
     expect(rect.right).toBeLessThanOrEqual(contentRect.right + 1);
   }
+  const enableSwitch = firstRow!.querySelector<HTMLElement>(
+    'td:nth-child(2) button[role="switch"]',
+  );
+  expect(enableSwitch).not.toBeNull();
+  const switchRect = enableSwitch!.getBoundingClientRect();
+  expect(switchRect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
+  expect(switchRect.right).toBeLessThanOrEqual(contentRect.right + 1);
 
   for (const cell of Array.from(
     tableContent!.querySelectorAll<HTMLElement>('.client-traffic-cell'),

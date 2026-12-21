@@ -8,14 +8,12 @@ const HIDDEN_COLUMNS_KEY = 'clientsHiddenColumns';
 // with nothing to tell them apart.
 const HIDEABLE_CLIENT_COLUMNS = [
   'actions',
-  'enable',
-  'online',
   'group',
   'inboundIds',
-  'traffic',
-  'speed',
-  'remaining',
   'expiryTime',
+  'statusSpeed',
+  'traffic',
+  'remaining',
 ] as const;
 
 export type HideableClientColumn = (typeof HIDEABLE_CLIENT_COLUMNS)[number];
@@ -50,17 +48,33 @@ export function hideClientColumns<T>(
   );
 }
 
-function readHiddenClientColumns(): HideableClientColumn[] {
+function migrateHiddenClientColumns(raw: unknown[]): HideableClientColumn[] {
+  const result = raw.filter(isHideableClientColumn);
+  // Migrate legacy separate 'online' and 'speed' hidden keys: only hide the merged
+  // column when both were hidden, so hiding speed alone never silently hides status.
+  if (raw.includes('online') && raw.includes('speed') && !result.includes('statusSpeed')) {
+    result.push('statusSpeed');
+  }
+  return Array.from(new Set(result));
+}
+
+function readHiddenClientColumns(
+  defaultHidden: readonly HideableClientColumn[],
+): HideableClientColumn[] {
+  const stored = localStorage.getItem(HIDDEN_COLUMNS_KEY);
+  if (stored === null) return [...defaultHidden];
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(HIDDEN_COLUMNS_KEY) || '[]');
-    return Array.isArray(raw) ? raw.filter(isHideableClientColumn) : [];
+    const raw: unknown = JSON.parse(stored);
+    return Array.isArray(raw) ? migrateHiddenClientColumns(raw) : [...defaultHidden];
   } catch {
-    return [];
+    return [...defaultHidden];
   }
 }
 
-export function useHiddenClientColumns() {
-  const [hidden, setHiddenState] = useState<HideableClientColumn[]>(readHiddenClientColumns);
+export function useHiddenClientColumns(defaultHidden: readonly HideableClientColumn[] = []) {
+  const [hidden, setHiddenState] = useState<HideableClientColumn[]>(() =>
+    readHiddenClientColumns(defaultHidden),
+  );
   const setHidden = useCallback((next: HideableClientColumn[]) => {
     setHiddenState(next);
     localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify(next));
