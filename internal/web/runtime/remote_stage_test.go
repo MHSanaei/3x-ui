@@ -719,3 +719,79 @@ func TestRemoteReconcileInboundOrdinarySkipUnchanged(t *testing.T) {
 		t.Fatalf("unchanged reconcile pushed again: ordinary=%d begin=%d", fs.ordinaryCalls, fs.beginCalls)
 	}
 }
+
+func TestRemoteStagedRejectsUnsupportedProtocolsAndTransitions(t *testing.T) {
+	const limit = 12 << 10
+	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	srv := httptest.NewServer(fs.handler())
+	defer srv.Close()
+
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ctx := t.Context()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ordinary <= limit sidecar Add/Update stays on the single-RPC path.
+	smallMT := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.MTProto, Port: 443, Enable: true, Settings: `{"clients":[]}`}
+	if err := r.AddInbound(ctx, smallMT); err != nil {
+		t.Fatalf("small mtproto AddInbound: %v", err)
+	}
+	smallMT.Remark = "small-update"
+	if err := r.UpdateInbound(ctx, smallMT, smallMT); err != nil {
+		t.Fatalf("small mtproto UpdateInbound: %v", err)
+	}
+	if fs.ordinaryCalls != 2 || fs.beginCalls != 0 {
+		t.Fatalf("small mtproto used wrong path: ordinary=%d begin=%d", fs.ordinaryCalls, fs.beginCalls)
+	}
+	prevFP := r.pushedFP[smallMT.Tag].fingerprint
+
+	largeSettings := `{"clients":[],"note":"` + strings.Repeat("z", limit+4096) + `"}`
+	// Oversized unsupported Add must reject via preflight without touching stage endpoints.
+	for _, proto := range []model.Protocol{model.MTProto, model.TUIC, model.AmneziaWG, model.VMESS} {
+		over := &model.Inbound{Id: 2, Tag: "over-" + string(proto), Protocol: proto, Port: 443, Enable: true, Settings: largeSettings}
+		err := r.AddInbound(ctx, over)
+		var tooLarge *InboundConfigTooLargeError
+		if !errors.As(err, &tooLarge) {
+			t.Fatalf("oversized %s AddInbound err = %v, want InboundConfigTooLargeError", proto, err)
+		}
+		if _, stamped := r.pushedFP[over.Tag]; stamped {
+			t.Fatalf("oversized %s AddInbound stamped pushedFP", proto)
+		}
+	}
+
+	// Oversized cross-protocol transitions involving sidecars must not stage or overwrite pushedFP.
+	vlessBig := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true, Settings: largeSettings}
+	mtBig := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.MTProto, Port: 443, Enable: true, Settings: largeSettings}
+	tuicSmall := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.TUIC, Port: 443, Enable: true, Settings: `{"clients":[]}`}
+	for _, tc := range []struct {
+		name      string
+		oldIb     *model.Inbound
+		newIb     *model.Inbound
+		resetCaps bool
+	}{
+		{name: "vless-to-mtproto-preflight", oldIb: vlessBig, newIb: mtBig},
+		{name: "tuic-to-vless-preflight", oldIb: tuicSmall, newIb: vlessBig},
+		{name: "mtproto-to-mtproto-413-fallback", oldIb: smallMT, newIb: mtBig, resetCaps: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.resetCaps {
+				// Pretend sender has a larger limit so the receiver returns 413 CONFIG_TOO_LARGE.
+				r.mu.Lock()
+				r.configLimit = limit * 4
+				r.mu.Unlock()
+			}
+			err := r.UpdateInbound(ctx, tc.oldIb, tc.newIb)
+			var tooLarge *InboundConfigTooLargeError
+			if !errors.As(err, &tooLarge) {
+				t.Fatalf("err = %v, want InboundConfigTooLargeError", err)
+			}
+			if fs.beginCalls != 0 {
+				t.Fatalf("unsupported protocol invoked stage begin: calls=%d", fs.beginCalls)
+			}
+			if r.pushedFP["edge"].fingerprint != prevFP {
+				t.Fatal("rejected oversized transition mutated pushedFP")
+			}
+		})
+	}
+}

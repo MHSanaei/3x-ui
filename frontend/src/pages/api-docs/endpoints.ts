@@ -752,7 +752,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/stage/begin',
         summary: 'Begin a bounded staged inbound config push (internal master-to-node Protobuf).',
         description:
-          'Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1. Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. ' +
+          'Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds; other protocols and cross-protocol transitions are rejected with STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. ' +
           stagedProtobufTransportDescription,
         requestSchema: protobufMessageSchema('InboundStageBeginRequest'),
         requestContentType: 'application/x-protobuf',
@@ -797,7 +797,7 @@ export const sections: readonly Section[] = [
         summary:
           'Verify full staged payload and atomically commit once via existing inbound add/update.',
         description:
-          'Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials. ' +
+          'Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, vless protocol eligibility, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials. ' +
           stagedProtobufTransportDescription,
         requestSchema: protobufMessageSchema('InboundStageCommitRequest'),
         requestContentType: 'application/x-protobuf',

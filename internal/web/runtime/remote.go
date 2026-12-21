@@ -908,14 +908,15 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	if err := r.checkInboundCapabilities(ctx, ib); err != nil {
 		return err
 	}
-	if !r.hasLearnedCaps() && len(wireInbound(ib, r.node.Id).Encode()) > r.inboundConfigLimit() {
+	canStage := wirecodec.IsStagedInboundProtocol(string(ib.Protocol))
+	if canStage && !r.hasLearnedCaps() && len(wireInbound(ib, r.node.Id).Encode()) > r.inboundConfigLimit() {
 		_, _ = r.nodeSupports(ctx, wirecodec.CapInboundConfigStage)
 	}
 	var payload any
 	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
 		pbReq = InboundConfigPushToProto(ib, r.node.Id)
-		if proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
+		if canStage && proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
 			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
 		}
 		payload = pbReq
@@ -925,7 +926,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
 		var tooLarge *InboundConfigTooLargeError
-		if pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
+		if canStage && pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
 			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
 		}
 		return err
@@ -974,11 +975,14 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	if err := r.checkInboundCapabilities(ctx, newIb); err != nil {
 		return err
 	}
+	canStage := oldIb != nil &&
+		wirecodec.IsStagedInboundProtocol(string(oldIb.Protocol)) &&
+		wirecodec.IsStagedInboundProtocol(string(newIb.Protocol))
 	var payload any
 	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
 		pbReq = InboundConfigPushToProto(newIb, r.node.Id)
-		if proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
+		if canStage && proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
 			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
 		}
 		payload = pbReq
@@ -987,7 +991,7 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
 		var tooLarge *InboundConfigTooLargeError
-		if pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
+		if canStage && pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
 			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
 		}
 		return err

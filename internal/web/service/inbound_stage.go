@@ -88,6 +88,7 @@ type inboundStageBaseline struct {
 	exists      bool
 	inboundID   int
 	tag         string
+	protocol    model.Protocol
 	snapshotRev string
 	stateSum    [32]byte
 	digest      string
@@ -585,6 +586,9 @@ func (m *InboundStageManager) captureBaseline(ctx context.Context, caller Inboun
 			if targetTag != "" && stored.Tag != targetTag {
 				return ErrInboundStageStale
 			}
+			if !wirecodec.IsStagedInboundProtocol(string(stored.Protocol)) {
+				return ErrInboundStageInvalid
+			}
 			if err := inboundmove.CheckInboundFence(ctx, tx, stored.Id); err != nil {
 				return ErrInboundStageStale
 			}
@@ -599,6 +603,7 @@ func (m *InboundStageManager) captureBaseline(ctx context.Context, caller Inboun
 				exists:      true,
 				inboundID:   stored.Id,
 				tag:         stored.Tag,
+				protocol:    stored.Protocol,
 				snapshotRev: stored.SnapshotRevision,
 				stateSum:    stateSum,
 				digest:      stageBaselineDigest("update", m.bootID, dbGen, receiverGuid, caller.UserID, stored.Id, stored.Tag, stored.SnapshotRevision, stateSum),
@@ -1013,12 +1018,13 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 		return nil, ErrInboundStageForbidden
 	}
 	if entry.aborted || entry.inUse || entry.admitted || !m.now().Before(entry.expiresAt) {
+		stageErr := ErrInboundStageStale
+		if entry.admitted || (entry.inUse && !entry.aborted && m.now().Before(entry.expiresAt)) {
+			stageErr = ErrInboundStageBusy
+		}
 		m.mu.Unlock()
 		m.releaseFiles(stale)
-		if entry.aborted || entry.admitted {
-			return nil, ErrInboundStageBusy
-		}
-		return nil, ErrInboundStageStale
+		return nil, stageErr
 	}
 	if subtle.ConstantTimeCompare([]byte(entry.payloadSHA256), []byte(req.PayloadSha256)) != 1 ||
 		entry.totalBytes != req.TotalBytes ||
@@ -1051,6 +1057,9 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 
 	inbound := &model.Inbound{}
 	panelruntime.InboundConfigPushFromProto(pbReq, inbound)
+	if !wirecodec.IsStagedInboundProtocol(string(inbound.Protocol)) {
+		return nil, ErrInboundStageInvalid
+	}
 	inbound.UserId = caller.UserID
 	inbound.NodeID = nil
 	if entry.op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE {
@@ -1076,6 +1085,9 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 		}
 		switch entry.op {
 		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD:
+			if !wirecodec.IsStagedInboundProtocol(string(inbound.Protocol)) {
+				return ErrInboundStageInvalid
+			}
 			var count int64
 			if err := tx.Model(&model.Inbound{}).Where("tag = ?", entry.targetTag).Count(&count).Error; err != nil {
 				return err
@@ -1091,8 +1103,13 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 				}
 				return err
 			}
+			if !wirecodec.IsStagedInboundProtocol(string(stored.Protocol)) ||
+				!wirecodec.IsStagedInboundProtocol(string(inbound.Protocol)) {
+				return ErrInboundStageInvalid
+			}
 			if stored.NodeID != nil || stored.UserId != caller.UserID ||
 				stored.Tag != entry.baseline.tag ||
+				stored.Protocol != entry.baseline.protocol ||
 				stored.SnapshotRevision != entry.baseline.snapshotRev {
 				return ErrInboundStageStale
 			}

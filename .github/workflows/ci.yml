@@ -341,9 +341,9 @@ jobs:
           test "$XUI_DB_TYPE" = postgres
           test -n "$XUI_DB_DSN"
           test -n "$XUI_TEST_PG_DSN"
-          pattern='^(TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome|TestStageAbortBeforeAdmissionPreventsMutation|TestStageFailedDisableAndSidecarFailureStayPending|TestStageIdleExpiryRemovesSpoolWithoutRPC|TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup|TestStageInUseExpiryRetainsReservationUntilCleanup|TestStageLimitsMaintainedAndReleaseOnce|TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle|TestStageReceiptDoesNotBindConcurrentWriterState|TestStageReceiptReplayAfterExpiryAndRestart|TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision)$'
+          pattern='^(TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome|TestStageAbortBeforeAdmissionPreventsMutation|TestStageConcurrentCommitAbortAndAdmissionRace|TestStageFailedDisableAndSidecarFailureStayPending|TestStageIdleExpiryRemovesSpoolWithoutRPC|TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup|TestStageInUseExpiryRetainsReservationUntilCleanup|TestStageLimitsMaintainedAndReleaseOnce|TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle|TestStageReceiptDoesNotBindConcurrentWriterState|TestStageReceiptReplayAfterExpiryAndRestart|TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision)$'
           go test ./internal/web/service -run "$pattern" -count=1 -v | tee /tmp/postgres-inbound-stage-service.log
-          for test in TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome TestStageAbortBeforeAdmissionPreventsMutation TestStageFailedDisableAndSidecarFailureStayPending TestStageIdleExpiryRemovesSpoolWithoutRPC TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup TestStageInUseExpiryRetainsReservationUntilCleanup TestStageLimitsMaintainedAndReleaseOnce TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle TestStageReceiptDoesNotBindConcurrentWriterState TestStageReceiptReplayAfterExpiryAndRestart TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision; do
+          for test in TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome TestStageAbortBeforeAdmissionPreventsMutation TestStageConcurrentCommitAbortAndAdmissionRace TestStageFailedDisableAndSidecarFailureStayPending TestStageIdleExpiryRemovesSpoolWithoutRPC TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup TestStageInUseExpiryRetainsReservationUntilCleanup TestStageLimitsMaintainedAndReleaseOnce TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle TestStageReceiptDoesNotBindConcurrentWriterState TestStageReceiptReplayAfterExpiryAndRestart TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision; do
             if ! grep -q -- "^--- PASS: $test " /tmp/postgres-inbound-stage-service.log; then
               echo "expected PostgreSQL inbound stage receiver test to pass: $test" >&2
               exit 1
@@ -1002,8 +1002,8 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodeE2E_StagedInboundAddUpdateReconcileAndParity"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients", "TestNodeE2E_StagedInboundAddUpdateReconcileAndParity"],
+              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.

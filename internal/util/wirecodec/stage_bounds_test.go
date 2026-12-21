@@ -53,3 +53,14 @@ func TestCountInboundSettingsMemberships(t *testing.T) {
 		})
 	}
 }
+
+func TestIsStagedInboundProtocol(t *testing.T) {
+	if !IsStagedInboundProtocol("vless") {
+		t.Fatal("vless must be qualified for v1 staged reconciliation")
+	}
+	for _, proto := range []string{"", "VLESS", "vmess", "trojan", "shadowsocks", "mtproto", "tuic", "amneziawg"} {
+		if IsStagedInboundProtocol(proto) {
+			t.Fatalf("IsStagedInboundProtocol(%q) = true, want false", proto)
+		}
+	}
+}

@@ -16,6 +16,11 @@ var (
 	ErrStageSettingsInvalid = errors.New("wirecodec: inbound settings JSON is invalid")
 )
 
+// IsStagedInboundProtocol reports whether a protocol is qualified for v1 staged reconciliation.
+func IsStagedInboundProtocol(protocol string) bool {
+	return protocol == "vless"
+}
+
 // CountInboundSettingsMemberships streams every top-level membership array,
 // matching downstream case-insensitive keys and summing duplicates.
 func CountInboundSettingsMemberships(settings string, maxMemberships int) (int, error) {

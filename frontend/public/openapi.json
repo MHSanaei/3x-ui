@@ -10477,7 +10477,7 @@
         ],
         "summary": "Begin a bounded staged inbound config push (internal master-to-node Protobuf).",
         "operationId": "post_panel_api_inbounds_stage_begin",
-        "description": "Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1. Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. Request bodies use `application/x-protobuf`; callers send `Accept: application/x-protobuf` and receive a Protobuf `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both success and error responses. An optional zstd request envelope is accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.",
+        "description": "Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds; other protocols and cross-protocol transitions are rejected with STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. Request bodies use `application/x-protobuf`; callers send `Accept: application/x-protobuf` and receive a Protobuf `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both success and error responses. An optional zstd request envelope is accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.",
         "parameters": [
           {
             "name": "X-3x-Master-Push",
@@ -10697,7 +10697,7 @@
         ],
         "summary": "Verify full staged payload and atomically commit once via existing inbound add/update.",
         "operationId": "post_panel_api_inbounds_stage_commit",
-        "description": "Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials. Request bodies use `application/x-protobuf`; callers send `Accept: application/x-protobuf` and receive a Protobuf `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both success and error responses. An optional zstd request envelope is accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.",
+        "description": "Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, vless protocol eligibility, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials. Request bodies use `application/x-protobuf`; callers send `Accept: application/x-protobuf` and receive a Protobuf `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both success and error responses. An optional zstd request envelope is accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.",
         "parameters": [
           {
             "name": "X-3x-Master-Push",

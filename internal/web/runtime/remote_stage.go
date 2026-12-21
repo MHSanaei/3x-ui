@@ -174,6 +174,13 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		return err
 	}
 	encodedSize := proto.Size(pbReq)
+	if !wirecodec.IsStagedInboundProtocol(pbReq.GetProtocol()) || (ib != nil && !wirecodec.IsStagedInboundProtocol(string(ib.Protocol))) {
+		return &InboundConfigTooLargeError{
+			EncodedBytes: encodedSize,
+			LimitBytes:   r.inboundConfigLimit(),
+			Origin:       inboundConfigLimitPreflight,
+		}
+	}
 	if encodedSize <= 0 || encodedSize > wirecodec.StageMaxTotalBytes {
 		return &InboundConfigTooLargeError{
 			EncodedBytes: encodedSize,

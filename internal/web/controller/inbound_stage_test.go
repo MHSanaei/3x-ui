@@ -754,4 +754,36 @@ func TestInboundStageHTTPStatusAndErrorClassification(t *testing.T) {
 	if wLarge, envLarge := fx.postStage(t, "/begin", "sync-a", "m1", over); wLarge.Code != http.StatusRequestEntityTooLarge || envLarge == nil || envLarge.GetCode() != wirecodec.StageTooLargeCode {
 		t.Fatalf("too large = HTTP %d env=%+v, want 413 STAGE_TOO_LARGE", wLarge.Code, envLarge)
 	}
+
+	// Unsupported protocol payload rejected at Commit with 400 STAGE_INVALID_REQUEST.
+	_, _ = fx.postStage(t, "/abort", "sync-a", "m1", &nodepb.InboundStageAbortRequest{Handle: handle})
+	unsupported := sampleStageInbound("status-mtproto", 21041, 1)
+	unsupported.Protocol = model.MTProto
+	uRaw, uSum, uChunkSize, uMemberships := stageManifest(t, unsupported)
+	uChunkCount := (len(uRaw) + uChunkSize - 1) / uChunkSize
+	wUB, envUB := fx.postStage(t, "/begin", "sync-a", "m1", &nodepb.InboundStageBeginRequest{
+		Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, TargetTag: unsupported.Tag,
+		RevisionFingerprint: "fp-" + uSum[:56], CodecVersion: wirecodec.StageCodecVersion,
+		TotalBytes: int64(len(uRaw)), ChunkSize: int32(uChunkSize), ChunkCount: int32(uChunkCount),
+		PayloadSha256: uSum, MembershipCount: int32(uMemberships),
+	})
+	if wUB.Code != http.StatusOK || envUB == nil || !envUB.GetSuccess() {
+		t.Fatalf("begin unsupported protocol: HTTP %d env=%+v", wUB.Code, envUB)
+	}
+	uHandle := envUB.GetInboundStageBegin().GetHandle()
+	for idx := range uChunkCount {
+		start := idx * uChunkSize
+		chunk := uRaw[start:min(start+uChunkSize, len(uRaw))]
+		wUC, _ := fx.postStage(t, "/chunk", "sync-a", "m1", &nodepb.InboundStageChunkRequest{
+			Handle: uHandle, Index: int32(idx), Offset: int64(start), ChunkSha256: wirecodec.Sha256Hex(chunk), Data: chunk,
+		})
+		if wUC.Code != http.StatusOK {
+			t.Fatalf("chunk unsupported protocol[%d]: HTTP %d", idx, wUC.Code)
+		}
+	}
+	if wUCom, envUCom := fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{
+		Handle: uHandle, PayloadSha256: uSum, TotalBytes: int64(len(uRaw)),
+	}); wUCom.Code != http.StatusBadRequest || envUCom == nil || envUCom.GetCode() != wirecodec.StageInvalidRequestCode {
+		t.Fatalf("unsupported protocol commit = HTTP %d env=%+v, want 400 STAGE_INVALID_REQUEST", wUCom.Code, envUCom)
+	}
 }

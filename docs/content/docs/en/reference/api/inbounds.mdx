@@ -477,11 +477,13 @@ _openapi:
           offsets and the total before publishing a completed download.
         heading: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
       - content: 'Internal master-to-node endpoint negotiated via X-3x-Node-Caps:
-          inbound-config-stage-v1 and protobuf-v1. Captures the target baseline,
-          reserves bounded temporary spool space (max 64 MiB total, 2 MiB
-          chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an
-          opaque handle bound to the authenticated API credential. Request
-          bodies use `application/x-protobuf`; callers send `Accept:
+          inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds;
+          other protocols and cross-protocol transitions are rejected with
+          STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded
+          temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks,
+          65,536 memberships, 2 min TTL), and returns an opaque handle bound to
+          the authenticated API credential. Request bodies use
+          `application/x-protobuf`; callers send `Accept:
           application/x-protobuf` and receive a Protobuf
           `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
           success and error responses. An optional zstd request envelope is
@@ -497,11 +499,12 @@ _openapi:
           accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'
         heading: upload-one-verified-sequential-chunk-for-an-active-staged-inbound-push
       - content: 'Internal master-to-node Protobuf endpoint. Verifies exact total bytes,
-          full SHA-256 digest, bounded membership count, and target baseline
-          inside the serialized write transaction, returning a small typed
-          commitment and runtime outcome without echoing settings or
-          credentials. Request bodies use `application/x-protobuf`; callers send
-          `Accept: application/x-protobuf` and receive a Protobuf
+          full SHA-256 digest, bounded membership count, vless protocol
+          eligibility, and target baseline inside the serialized write
+          transaction, returning a small typed commitment and runtime outcome
+          without echoing settings or credentials. Request bodies use
+          `application/x-protobuf`; callers send `Accept:
+          application/x-protobuf` and receive a Protobuf
           `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
           success and error responses. An optional zstd request envelope is
           accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.'

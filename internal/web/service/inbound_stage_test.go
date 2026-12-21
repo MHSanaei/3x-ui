@@ -574,6 +574,19 @@ func TestStageReceiptReplayAfterExpiryAndRestart(t *testing.T) {
 func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) {
 	f := newStageServiceFixture(t)
 	f.installFakeXray()
+	now := time.Unix(2000, 0)
+	var clockMu sync.Mutex
+	f.mgr.SetClockForTest(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
 	caller := f.caller()
 	port := freeLoopbackPort(t)
 	seed := f.addInbound(stageTestInbound(t, "stage-pending", port, "before", 1))
@@ -596,8 +609,11 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 	if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
 		t.Fatalf("pending outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
 	}
-	if pendingXrayRestart.Load() == nil {
-		t.Fatal("pending restart was not armed")
+	if !(&XrayService{}).IsNeedRestartAndSetFalse() {
+		t.Fatal("pending commit did not arm first pending restart")
+	}
+	if (&XrayService{}).IsNeedRestartAndSetFalse() {
+		t.Fatal("pending restart flag remained set after consumption")
 	}
 	rawRec, ok := nodePushReceipt.Load(seed.Id)
 	if !ok {
@@ -614,7 +630,8 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 		t.Fatalf("pending outcome lacks a post-commit Xray fence: %+v", pushOutcome)
 	}
 	fence := pushOutcome.XrayApplyFence
-	// A pending receipt must not claim APPLIED while the runtime is unreconciled.
+
+	// A pending receipt must not claim APPLIED or re-arm restart while core is pending.
 	beginReq, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
 	again, err := f.mgr.Begin(t.Context(), caller, beginReq)
 	if err != nil {
@@ -624,9 +641,47 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 		t.Fatalf("pending replay Begin = (already=%t outcome=%v), want AlreadyApplied RESTART_PENDING", again.AlreadyApplied, again.RuntimeOutcome)
 	}
 
-	// Simulate a build that started before the revision committed: its completion
-	// only advances to the post-commit fence, which cannot acknowledge the revision.
-	pendingXrayRestart.Store(nil)
+	// Expire the stage receipt and repeat full re-upload while core stays pending:
+	// matched nodePushReceipt must keep RESTART_PENDING with zero writes/apply/restarts.
+	advanceClock(3 * time.Minute)
+	db := database.GetDB()
+	var writes atomic.Int32
+	const hookName = "test:stage_pending_replay_writes"
+	for _, reg := range []func(string, func(*gorm.DB)) error{
+		db.Callback().Create().Before("gorm:create").Register,
+		db.Callback().Update().Before("gorm:update").Register,
+		db.Callback().Delete().Before("gorm:delete").Register,
+	} {
+		if err := reg(hookName, func(tx *gorm.DB) {
+			if tx.Statement != nil {
+				writes.Add(1)
+			}
+		}); err != nil {
+			t.Fatalf("register write count hook: %v", err)
+		}
+	}
+	defer func() {
+		_ = db.Callback().Create().Remove(hookName)
+		_ = db.Callback().Update().Remove(hookName)
+		_ = db.Callback().Delete().Remove(hookName)
+	}()
+
+	f.rt.resetCounters()
+	armBefore := f.arm.Load()
+	handle2, manifest2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	resp2, err := f.commitStaged(t, caller, handle2, manifest2)
+	if err != nil {
+		t.Fatalf("expired-receipt pending re-upload commit: %v", err)
+	}
+	if resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+		t.Fatalf("expired-receipt pending outcome = %v, want RESTART_PENDING", resp2.RuntimeOutcome)
+	}
+	if writes.Load() != 0 || f.rt.adds.Load() != 0 || f.rt.updates.Load() != 0 || f.arm.Load() != armBefore || (&XrayService{}).IsNeedRestartAndSetFalse() {
+		t.Fatalf("pending replay mutated state or re-armed restart: writes=%d adds=%d updates=%d arm=%d->%d",
+			writes.Load(), f.rt.adds.Load(), f.rt.updates.Load(), armBefore, f.arm.Load())
+	}
+
+	// A pre-commit build only reaches the fence and cannot acknowledge the revision.
 	f.startFakeXray()
 	xrayLastCompletedSeq.Store(fence)
 	again, err = f.mgr.Begin(t.Context(), caller, beginReq)
@@ -637,18 +692,23 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 		t.Fatalf("pre-commit build replay = (already=%t outcome=%v), want pending", again.AlreadyApplied, again.RuntimeOutcome)
 	}
 
-	// A real running core whose config covers the commit is only accepted once a
-	// subsequent lifecycle completed past the fence and no held-back cause remains.
+	// Manual stop and held-back causes both block convergence even past the fence.
 	xrayLastCompletedSeq.Store(fence + 1)
+	isManuallyStopped.Store(true)
+	again, err = f.mgr.Begin(t.Context(), caller, beginReq)
+	if err != nil || again.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+		t.Fatalf("manual-stop replay = (%v, %v), want pending", again, err)
+	}
+	isManuallyStopped.Store(false)
+
 	xrayState.setMismatchCause("held back")
 	again, err = f.mgr.Begin(t.Context(), caller, beginReq)
-	if err != nil {
-		t.Fatalf("held-back replay Begin: %v", err)
-	}
-	if again.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
-		t.Fatalf("held-back replay outcome = %v, want pending", again.RuntimeOutcome)
+	if err != nil || again.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+		t.Fatalf("held-back replay = (%v, %v), want pending", again, err)
 	}
 	xrayState.clearMismatchCause()
+
+	// Verified convergence resolves both Begin and lost-reply Commit handles to APPLIED.
 	again, err = f.mgr.Begin(t.Context(), caller, beginReq)
 	if err != nil {
 		t.Fatalf("converged replay Begin: %v", err)
@@ -656,20 +716,39 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 	if !again.AlreadyApplied || again.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
 		t.Fatalf("converged replay = (already=%t outcome=%v), want AlreadyApplied APPLIED", again.AlreadyApplied, again.RuntimeOutcome)
 	}
+	replayed, err := f.commitStaged(t, caller, handle2, manifest2)
+	if err != nil || replayed.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		t.Fatalf("converged lost-reply commit = (%v, %v), want APPLIED", replayed, err)
+	}
+	// Post-expiry full re-upload after convergence also resolves to APPLIED with zero writes.
+	advanceClock(3 * time.Minute)
+	handle3, manifest3 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	resp3, err := f.commitStaged(t, caller, handle3, manifest3)
+	if err != nil || resp3.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		t.Fatalf("post-expiry converged commit = (%v, %v), want APPLIED", resp3, err)
+	}
+	if writes.Load() != 0 || f.rt.adds.Load() != 0 || f.rt.updates.Load() != 0 || f.arm.Load() != armBefore {
+		t.Fatalf("converged replay re-applied or re-armed runtime: writes=%d adds=%d updates=%d arm=%d->%d",
+			writes.Load(), f.rt.adds.Load(), f.rt.updates.Load(), armBefore, f.arm.Load())
+	}
 
-	// The original lost-reply Commit handle also resolves to the verified outcome.
-	f.rt.resetCounters()
-	armBefore := f.arm.Load()
-	replayed, err := f.commitStaged(t, caller, handle, manifest)
-	if err != nil {
-		t.Fatalf("converged commit handle replay: %v", err)
+	// Cancelled caller waiting on an in-flight matched receipt returns context.Canceled.
+	blockingRec := &inboundPushReceipt{
+		pushSum:        pushRec.pushSum,
+		committedState: pushRec.committedState,
+		done:           make(chan struct{}),
 	}
-	if replayed.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
-		t.Fatalf("converged commit handle outcome = %v, want APPLIED", replayed.RuntimeOutcome)
-	}
-	if f.rt.adds.Load() != 0 || f.rt.updates.Load() != 0 || f.arm.Load() != armBefore {
-		t.Fatalf("converged replay re-applied or re-armed runtime: adds=%d updates=%d arm=%d->%d",
-			f.rt.adds.Load(), f.rt.updates.Load(), armBefore, f.arm.Load())
+	nodePushReceipt.Store(seed.Id, blockingRec)
+	defer close(blockingRec.done)
+	advanceClock(3 * time.Minute)
+	handle4, manifest4 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = f.mgr.Commit(cancelCtx, caller, &nodepb.InboundStageCommitRequest{
+		Handle: handle4, PayloadSha256: manifest4.sum, TotalBytes: int64(len(manifest4.raw)),
+	}, f.apply)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled matched receipt commit = %v, want context.Canceled", err)
 	}
 }
 
@@ -1050,50 +1129,71 @@ func TestStageFailedDisableAndSidecarFailureStayPending(t *testing.T) {
 		}
 	})
 
-	t.Run("sidecar runtime failure and unverified state stay pending", func(t *testing.T) {
-		port := f.nextPort()
-		seed := &model.Inbound{
-			UserId: 1, Tag: "stage-tuic", Remark: "before", Enable: true, Port: port,
+	t.Run("unsupported sidecar protocols and transitions are rejected without mutation", func(t *testing.T) {
+		// Staged Update Begin against a stored sidecar inbound is rejected before spooling.
+		tuicSeed := &model.Inbound{
+			UserId: 1, Tag: "stage-tuic", Remark: "before", Enable: true, Port: f.nextPort(),
 			Protocol: model.TUIC, Listen: "127.0.0.1",
 			Settings:       `{"clients":[{"email":"t@stage.test","id":"0b6d5c2e-7c1a-4f4e-9d3b-000000009001","password":"secret","enable":true}],"certificate":"","private_key":""}`,
 			StreamSettings: `{"network":"udp","security":"none"}`, Sniffing: `{"enabled":false}`,
 		}
-		// Seed directly: the sidecar has no running server in this unit test.
-		if err := database.GetDB().Create(seed).Error; err != nil {
+		if err := database.GetDB().Create(tuicSeed).Error; err != nil {
 			t.Fatal(err)
 		}
-		updated := *seed
-		updated.Remark = "after-sidecar-failure"
-		f.rt.setHooks(nil, func(*model.Inbound) error { return errors.New("sidecar update failed") }, nil, nil, nil)
-		handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &updated, nil)
-		resp, err := f.commitStaged(t, caller, handle, manifest)
-		if err != nil {
-			t.Fatalf("sidecar runtime failure should be a committed pending outcome: %v", err)
+		tuicUpdate := *tuicSeed
+		tuicUpdate.Remark = "after-blocked"
+		beginReq, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, tuicSeed.Id, tuicSeed.Tag, &tuicUpdate, nil)
+		if _, err := f.mgr.Begin(t.Context(), caller, beginReq); !errors.Is(err, ErrInboundStageInvalid) {
+			t.Fatalf("Begin update on stored TUIC = %v, want ErrInboundStageInvalid", err)
 		}
-		if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
-			t.Fatalf("sidecar failure outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
+
+		// Staged Add for a non-VLESS protocol is rejected on Commit without DB/runtime mutation.
+		f.rt.resetCounters()
+		mtAdd := &model.Inbound{
+			UserId: 1, Tag: "stage-mt-add", Remark: "blocked-add", Enable: true, Port: f.nextPort(),
+			Protocol: model.MTProto, Listen: "127.0.0.1",
+			Settings: `{"clients":[{"email":"m@stage.test","secret":"` + mtprotoTestSecretA + `","enable":true}]}`,
 		}
-		// A nil runtime return without protocol convergence evidence is also pending.
-		updated.Remark = "after-sidecar-unverified"
-		f.rt.setHooks(nil, nil, nil, nil, nil)
-		handle2, manifest2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &updated, nil)
-		resp2, err := f.commitStaged(t, caller, handle2, manifest2)
-		if err != nil {
-			t.Fatalf("unverified sidecar commit: %v", err)
+		addHandle, addManifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, mtAdd.Tag, mtAdd, nil)
+		if _, err := f.commitStaged(t, caller, addHandle, addManifest); !errors.Is(err, ErrInboundStageInvalid) {
+			t.Fatalf("Commit add MTProto = %v, want ErrInboundStageInvalid", err)
 		}
-		if resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
-			t.Fatalf("unverified sidecar outcome = %v, want RESTART_PENDING", resp2.RuntimeOutcome)
+		var count int64
+		if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", mtAdd.Tag).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("rejected MTProto staged add wrote row: count=%d err=%v", count, err)
 		}
-		beginReq, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &updated, nil)
-		again, err := f.mgr.Begin(t.Context(), caller, beginReq)
-		if err != nil {
-			t.Fatalf("sidecar retry Begin: %v", err)
+
+		// Staged Update transitioning VLESS -> MTProto is rejected without mutating the stored VLESS row.
+		vlessSeed := f.addInbound(stageTestInbound(t, "stage-vless-keep", f.nextPort(), "stay-vless", 1))
+		f.rt.resetCounters()
+		transition := *vlessSeed
+		transition.Protocol = model.MTProto
+		transition.Remark = "converted-bad"
+		transition.Settings = `{"clients":[{"email":"m2@stage.test","secret":"` + mtprotoTestSecretA + `","enable":true}]}`
+		trHandle, trManifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, vlessSeed.Id, vlessSeed.Tag, &transition, nil)
+		if _, err := f.commitStaged(t, caller, trHandle, trManifest); !errors.Is(err, ErrInboundStageInvalid) {
+			t.Fatalf("Commit VLESS->MTProto = %v, want ErrInboundStageInvalid", err)
 		}
-		if again.AlreadyApplied {
-			t.Fatal("unverified sidecar apply was falsely fast-confirmed")
-		}
-		if err := f.mgr.Abort(caller, again.Handle); err != nil {
+
+		// Concurrent stored protocol drift to a sidecar before Commit is rejected inside precond(tx).
+		vlessEdit := stageTestInbound(t, vlessSeed.Tag, vlessSeed.Port, "edited-vless", 1)
+		vlessEdit.Id = vlessSeed.Id
+		driftHandle, driftManifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, vlessSeed.Id, vlessSeed.Tag, vlessEdit, nil)
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", vlessSeed.Id).Update("protocol", model.MTProto).Error; err != nil {
 			t.Fatal(err)
+		}
+		if _, err := f.commitStaged(t, caller, driftHandle, driftManifest); !errors.Is(err, ErrInboundStageInvalid) {
+			t.Fatalf("Commit after stored protocol drift to MTProto = %v, want ErrInboundStageInvalid", err)
+		}
+		var stored model.Inbound
+		if err := database.GetDB().First(&stored, vlessSeed.Id).Error; err != nil || stored.Remark != "stay-vless" {
+			t.Fatalf("rejected transition mutated row: remark=%q err=%v", stored.Remark, err)
+		}
+		if f.rt.adds.Load() != 0 || f.rt.updates.Load() != 0 || f.rt.dels.Load() != 0 {
+			t.Fatalf("rejected protocols invoked runtime: adds=%d updates=%d dels=%d", f.rt.adds.Load(), f.rt.updates.Load(), f.rt.dels.Load())
+		}
+		if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+			t.Fatalf("rejected stages leaked reservations: active=%d reserved=%d", active, reserved)
 		}
 	})
 }
@@ -1168,4 +1268,139 @@ func TestStageReceiptDoesNotBindConcurrentWriterState(t *testing.T) {
 	if _, err := f.commitStaged(t, caller, handle, manifest); !errors.Is(err, ErrInboundStageStale) {
 		t.Fatalf("superseded A commit replay = %v, want stale", err)
 	}
+}
+
+func TestStageConcurrentCommitAbortAndAdmissionRace(t *testing.T) {
+	t.Run("duplicate commit races with pre-admission abort", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		caller := f.caller()
+		port := f.nextPort()
+		seed := f.addInbound(stageTestInbound(t, "stage-dup-abort", port, "before", 1))
+		updated := stageTestInbound(t, seed.Tag, port, "after", 1)
+		updated.Id = seed.Id
+		handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		commitReq := &nodepb.InboundStageCommitRequest{
+			Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw)),
+		}
+		primaryDone := make(chan error, 1)
+		go func() {
+			_, err := f.mgr.Commit(t.Context(), caller, commitReq, func(ctx context.Context, op nodepb.InboundStageOperation, inbound *model.Inbound, precond func(tx *gorm.DB) error) (*model.Inbound, InboundApplyOutcome, error) {
+				close(entered)
+				<-release
+				return f.apply(ctx, op, inbound, precond)
+			})
+			primaryDone <- err
+		}()
+		<-entered
+
+		// Release Abort and duplicate Commit workers together against the locked in-use entry.
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		abortErr := make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			abortErr <- f.mgr.Abort(caller, handle)
+		}()
+		dupErrs := make(chan error, 4)
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := f.mgr.Commit(t.Context(), caller, commitReq, f.apply)
+				dupErrs <- err
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(release)
+
+		if err := <-abortErr; err != nil {
+			t.Fatalf("concurrent Abort = %v, want nil", err)
+		}
+		if err := <-primaryDone; !errors.Is(err, ErrInboundStageStale) {
+			t.Fatalf("primary Commit after concurrent abort = %v, want stale", err)
+		}
+		close(dupErrs)
+		for err := range dupErrs {
+			if !errors.Is(err, ErrInboundStageBusy) && !errors.Is(err, ErrInboundStageStale) {
+				t.Fatalf("duplicate Commit error = %v, want busy or stale", err)
+			}
+		}
+		var stored model.Inbound
+		if err := database.GetDB().First(&stored, seed.Id).Error; err != nil || stored.Remark != "before" {
+			t.Fatalf("aborted commit mutated row: remark=%q err=%v", stored.Remark, err)
+		}
+		if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+			t.Fatalf("leaked reservation after race: active=%d reserved=%d", active, reserved)
+		}
+	})
+
+	t.Run("duplicate commit races with admission", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		caller := f.caller()
+		port := f.nextPort()
+		seed := f.addInbound(stageTestInbound(t, "stage-dup-admit", port, "before", 1))
+		updated := stageTestInbound(t, seed.Tag, port, "after-admit", 1)
+		updated.Id = seed.Id
+		handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+
+		ready := make(chan struct{})
+		admitStart := make(chan struct{})
+		holdPostAdmit := make(chan struct{})
+		commitReq := &nodepb.InboundStageCommitRequest{
+			Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw)),
+		}
+		type res struct {
+			resp *nodepb.InboundStageCommitResponse
+			err  error
+		}
+		primaryDone := make(chan res, 1)
+		go func() {
+			resp, err := f.mgr.Commit(t.Context(), caller, commitReq, func(ctx context.Context, op nodepb.InboundStageOperation, inbound *model.Inbound, precond func(tx *gorm.DB) error) (*model.Inbound, InboundApplyOutcome, error) {
+				close(ready)
+				<-admitStart
+				applied, out, err := f.apply(ctx, op, inbound, precond)
+				<-holdPostAdmit
+				return applied, out, err
+			})
+			primaryDone <- res{resp: resp, err: err}
+		}()
+		<-ready
+
+		// Race duplicate Commit checks directly against confirmStageAdmission mutating entry.admitted.
+		var wg sync.WaitGroup
+		dupErrs := make(chan error, 4)
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-admitStart
+				_, err := f.mgr.Commit(t.Context(), caller, commitReq, f.apply)
+				dupErrs <- err
+			}()
+		}
+		close(admitStart)
+		wg.Wait()
+		close(holdPostAdmit)
+
+		primary := <-primaryDone
+		if primary.err != nil || primary.resp == nil || primary.resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("primary admitted commit = (%+v, %v), want APPLIED", primary.resp, primary.err)
+		}
+		close(dupErrs)
+		for err := range dupErrs {
+			if !errors.Is(err, ErrInboundStageBusy) {
+				t.Fatalf("duplicate Commit during in-flight admission = %v, want busy", err)
+			}
+		}
+		if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+			t.Fatalf("leaked reservation after admission race: active=%d reserved=%d", active, reserved)
+		}
+	})
 }
