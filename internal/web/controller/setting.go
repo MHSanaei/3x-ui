@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
@@ -211,6 +212,10 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		return
 	}
 	user := session.GetLoginUser(c)
+	if user == nil {
+		pureJsonMsg(c, http.StatusUnauthorized, false, "Please sign in again")
+		return
+	}
 	if user.Username != form.OldUsername || !crypto.CheckPasswordHash(user.Password, form.OldPassword) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), errors.New(I18nWeb(c, "pages.settings.toasts.originalUserPassIncorrect")))
 		return
@@ -223,13 +228,14 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), err)
 		return
 	}
-	err = a.userService.UpdateUser(user.Id, form.NewUsername, form.NewPassword)
+	committedEpoch, err := a.userService.UpdateUserWithEpoch(user.Id, user.LoginEpoch, form.NewUsername, form.NewPassword)
+	if errors.Is(err, panel.ErrUserEpochConflict) {
+		pureJsonMsg(c, http.StatusConflict, false, err.Error())
+		return
+	}
 	if err == nil {
-		user.Username = form.NewUsername
-		user.Password, _ = crypto.HashPasswordAsBcrypt(form.NewPassword)
-		if saveErr := session.SetLoginUser(c, user); saveErr != nil {
-			err = saveErr
-		}
+		// The cookie carries the epoch this update committed: a later revocation still ends it.
+		err = session.SetLoginUser(c, &model.User{Id: user.Id, LoginEpoch: committedEpoch})
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUser"), err)
 }

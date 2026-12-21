@@ -445,8 +445,8 @@ func writeSocksReply(w io.Writer, code byte, _ netip.AddrPort) {
 	_, _ = w.Write(out)
 }
 
-// relayTCP dials dest inside the tagged outbound's netstack and pipes both
-// directions until either side closes.
+// relayTCP dials dest inside the tagged outbound's netstack and relays both
+// directions until clean half-close completion, an error or server shutdown.
 func (s *socks5EgressServer) relayTCP(dev *Device, tag string, upstream net.Conn, dest netip.AddrPort) {
 	fa := tcpip.FullAddress{
 		NIC:  1,
@@ -463,15 +463,27 @@ func (s *socks5EgressServer) relayTCP(dev *Device, tag string, upstream net.Conn
 		writeSocksReply(upstream, 0x01, netip.AddrPort{})
 		return
 	}
-	defer tunnelConn.Close()
+	s.relayConnectedTCP(upstream, tunnelConn)
+}
 
+func (s *socks5EgressServer) relayConnectedTCP(upstream, tunnelConn net.Conn) {
+	defer tunnelConn.Close()
+	s.mu.Lock()
+	if _, tracked := s.tracked[upstream]; s.listener == nil || !tracked {
+		s.mu.Unlock()
+		return
+	}
+	s.tracked[tunnelConn] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.tracked, tunnelConn)
+		s.mu.Unlock()
+	}()
 	if _, err := upstream.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 		return
 	}
-	done := make(chan struct{}, 2)
-	go func() { copyPooled(tunnelConn, upstream); done <- struct{}{} }()
-	go func() { copyPooled(upstream, tunnelConn); done <- struct{}{} }()
-	<-done
+	pipeBothWays(tunnelConn, upstream)
 }
 
 // udpControl is the control half of one UDP ASSOCIATE: the TCP connection
@@ -556,6 +568,8 @@ func (s *socks5EgressServer) relayUDP(dev *Device, tag string, ctl udpControl, _
 
 	sessions := &udpEgressSessions{m: map[netip.AddrPort]*egressUDPSession{}}
 	pendingResolves := make(chan struct{}, maxPendingUDPResolves)
+	assocCtx, assocCancel := context.WithCancel(context.Background())
+	defer assocCancel()
 
 	// Reader: strip per-datagram SOCKS5 headers and forward into the tunnel;
 	// only the associated client's address is accepted.
@@ -599,7 +613,7 @@ func (s *socks5EgressServer) relayUDP(dev *Device, tag string, ctl udpControl, _
 				// stall other destinations on this association.
 				go func(client netip.AddrPort, name string, port uint16, hdrLen int, datagram []byte) {
 					defer func() { <-pendingResolves }()
-					rctx, rcancel := context.WithTimeout(context.Background(), tunnelResolveTimeout)
+					rctx, rcancel := context.WithTimeout(assocCtx, tunnelResolveTimeout)
 					daddr, rerr := resolveTunnelVia(rctx, dev, tag, dnsSrv, name)
 					rcancel()
 					if rerr != nil {
@@ -630,6 +644,7 @@ func (s *socks5EgressServer) relayUDP(dev *Device, tag string, ctl udpControl, _
 	buf := make([]byte, 512)
 	for {
 		if _, err := ctl.conn.Read(buf); err != nil {
+			assocCancel()
 			sessions.closeAll()
 			return
 		}
@@ -639,13 +654,17 @@ func (s *socks5EgressServer) relayUDP(dev *Device, tag string, ctl udpControl, _
 // udpEgressSessions guards the association's session map: the reader
 // goroutine inserts while the control-conn teardown iterates.
 type udpEgressSessions struct {
-	mu sync.Mutex
-	m  map[netip.AddrPort]*egressUDPSession
+	mu     sync.Mutex
+	closed bool
+	m      map[netip.AddrPort]*egressUDPSession
 }
 
 func (s *udpEgressSessions) getOrDial(dev *Device, tag string, udpConn *net.UDPConn, client netip.AddrPort, dst netip.AddrPort) *egressUDPSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	if sess, ok := s.m[dst]; ok {
 		return sess
 	}
@@ -674,8 +693,10 @@ func (s *udpEgressSessions) getOrDial(dev *Device, tag string, udpConn *net.UDPC
 func (s *udpEgressSessions) closeAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, sess := range s.m {
+	s.closed = true
+	for k, sess := range s.m {
 		sess.conn.Close()
+		delete(s.m, k)
 	}
 }
 
@@ -700,7 +721,9 @@ func (s *socks5EgressServer) deliverUDPDatagram(dev *Device, tag string, udpConn
 func pumpUDPEgress(udpConn *net.UDPConn, client netip.AddrPort, sess *egressUDPSession, sessions *udpEgressSessions) {
 	defer func() {
 		sessions.mu.Lock()
-		delete(sessions.m, sess.dst)
+		if sessions.m[sess.dst] == sess {
+			delete(sessions.m, sess.dst)
+		}
 		sessions.mu.Unlock()
 		egressUDPSessions.release(sess)
 		sess.conn.Close()

@@ -253,10 +253,10 @@ jobs:
       - name: PostgreSQL Xray traffic retry and recovery
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsFor(Traffic|MasterRouting)Commit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
           passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
-          if [ "$passed" -ne 7 ]; then
-            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
             exit 1
           fi
 
@@ -421,8 +421,8 @@ jobs:
           set -o pipefail
           go test -p=1 ./internal/web/service ./internal/web/job -run '^Test(MasterRouting|SaveSharedRouting|DeliverSharedRouting|RoutingSync)' -count=1 -v | tee /tmp/postgres-shared-routing.log
           passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-shared-routing.log || true)
-          if [ "$passed" -ne 14 ]; then
-            echo "expected 14 passing PostgreSQL shared routing tests, got $passed" >&2
+          if [ "$passed" -ne 15 ]; then
+            echo "expected 15 passing PostgreSQL shared routing tests, got $passed" >&2
             exit 1
           fi
 
