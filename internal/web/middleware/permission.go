@@ -22,16 +22,13 @@ func PermissionMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		role := user.Role
-		if role == "" {
-			role = permission.RoleAdmin
-		}
-		if role == permission.RoleAdmin {
+		role := permission.NormalizeRole(user.Role)
+		if role == permission.RoleFullAccess {
 			c.Next()
 			return
 		}
 		rel := permission.RelAPIPath(c.FullPath())
-		if rel == "/admins/me" && c.Request.Method == http.MethodGet {
+		if permission.AlwaysAllowed(rel, c.Request.Method) {
 			c.Next()
 			return
 		}

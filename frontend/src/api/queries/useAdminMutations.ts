@@ -8,7 +8,7 @@ const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } };
 export interface AdminPayload {
   username: string;
   password?: string;
-  role: 'admin' | 'operator';
+  role: 'full_access' | 'sudo' | 'reseller' | 'standard';
   permissions: string[];
 }
 

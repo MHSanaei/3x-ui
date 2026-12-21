@@ -135,8 +135,7 @@
     "themeDark": "深色",
     "themeUltraDark": "極致深色",
     "themeSystem": "跟隨系統",
-    "admins": "Admins",
-    "tunnels": "Virtual Tunnels"
+    "admins": "Admins"
   },
   "pages": {
     "login": {
@@ -833,7 +832,14 @@
         "autoSystemWfpBlockLeakTooltip": "僅限 Windows，需搭配自動系統路由：all 阻止 TUN 之外的所有流量，allexceptlan 同樣如此但保留區域網路可達；dns 讓 DNS（連接埠 53、853 及 DNS Client 服務）只走 TUN；windnsclient 只針對該服務；tcp、udp、icmp 阻止整個協定；指定連接埠請輸入 tcp/連接埠、udp/連接埠、單獨的連接埠或 起-迄 範圍；在前面加上 CIDR（1.1.1.0/24:53、[::/0]:all）可將該值限定於這些位址；misconfigtun 阻止沒有任何路由指向 TUN 的 IP 版本。凡是涵蓋連接埠 53 的值都需設定 DNS 伺服器。",
         "maxVersion": "最高版本",
         "headerName": "標頭名稱",
-        "headerValue": "標頭值"
+        "headerValue": "標頭值",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers",
+        "tunnelUsername": "VPN username",
+        "tunnelPassword": "VPN password",
+        "tunnelIpsecPsk": "IPsec pre-shared key",
+        "tunnelPsk": "IKEv2 pre-shared key"
       },
       "info": {
         "mode": "模式",
@@ -2897,15 +2903,12 @@
     },
     "admins": {
       "title": "Admins",
-      "intro": "Panel accounts and their access.",
       "add": "Add admin",
       "editAdmin": "Edit admin",
       "username": "Username",
       "password": "Password",
       "passwordHint": "Leave blank to keep the current password",
       "role": "Role",
-      "roleAdmin": "Admin (full access)",
-      "roleOperator": "Operator (limited)",
       "permissions": "Permissions",
       "view": "View",
       "manage": "Manage",
@@ -2916,7 +2919,23 @@
       "created": "Admin created",
       "updated": "Admin updated",
       "deleted": "Admin deleted",
-      "adminFullAccess": "Full access to everything."
+      "adminFullAccess": "Full access to everything.",
+      "roleFullAccess": "Full access",
+      "roleSudo": "Sudo",
+      "roleReseller": "Reseller",
+      "roleStandard": "Standard",
+      "roleFullAccessDesc": "Unrestricted access to every part of the panel, including all admins.",
+      "roleSudoDesc": "Almost everything: all sections and admin management, except managing sudo and full-access accounts.",
+      "roleResellerDesc": "Can manage users, inbounds and sub-admins; infrastructure settings are hidden.",
+      "roleStandardDesc": "Day-to-day user and inbound access; no infrastructure or admin settings.",
+      "summaryTotal": "Admins",
+      "summaryFullAccess": "Full access",
+      "summarySudo": "Sudo",
+      "summaryReseller": "Reseller",
+      "summaryStandard": "Standard",
+      "defaultHint": "Changing the role loads its default permissions; you can fine-tune them below.",
+      "searchPlaceholder": "Search admins",
+      "noAccess": "You do not have permission to view this page."
     },
     "externalApps": {
       "title": "External Apps",
@@ -2948,43 +2967,6 @@
       "started": "App started",
       "stoppedMsg": "App stopped",
       "restarted": "App restarted"
-    },
-    "tunnels": {
-      "title": "Virtual Tunnels",
-      "intro": "VPN servers configured and supervised by the panel.",
-      "add": "Add tunnel",
-      "edit": "Edit tunnel",
-      "name": "Name",
-      "protocol": "Protocol",
-      "autoStart": "Start with the panel",
-      "status": "Status",
-      "running": "Running",
-      "stopped": "Stopped",
-      "start": "Start",
-      "stop": "Stop",
-      "restart": "Restart",
-      "logs": "Logs",
-      "noLogs": "No output yet.",
-      "deleteConfirm": "Delete this tunnel and stop it?",
-      "save": "Save",
-      "cancel": "Cancel",
-      "created": "Tunnel created",
-      "updated": "Tunnel updated",
-      "deleted": "Tunnel deleted",
-      "started": "Tunnel started",
-      "stoppedMsg": "Tunnel stopped",
-      "restarted": "Tunnel restarted",
-      "daemonHint": "The matching daemon must be installed on the server: openvpn, xl2tpd, pptpd, strongSwan (swanctl) or ocserv.",
-      "fields": {
-        "port": "Port",
-        "transport": "Transport",
-        "ipv4PoolCidr": "IPv4 pool (CIDR)",
-        "dnsServers": "DNS servers",
-        "username": "Username",
-        "password": "Password",
-        "ipsecPsk": "IPsec PSK",
-        "psk": "IKEv2 PSK"
-      }
     }
   },
   "tgbot": {

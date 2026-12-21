@@ -108,7 +108,6 @@ func allModels() []any {
 		&model.InboundMovePeer{},
 		&model.MasterRouting{},
 		&model.ExternalApp{},
-		&model.VirtualTunnel{},
 	}
 }
 
@@ -123,9 +122,15 @@ func migrateClientTrafficLastSubFetchColumn() error {
 // normalizeUserRoles upgrades rows created before RBAC existed: an empty role
 // must keep the full access it had, never fall back to a restricted default.
 func normalizeUserRoles(db *gorm.DB) error {
-	return db.Model(&model.User{}).
+	if err := db.Model(&model.User{}).
 		Where("role IS NULL OR role = ''").
-		Update("role", "admin").Error
+		Update("role", "full_access").Error; err != nil {
+		return err
+	}
+	if err := db.Model(&model.User{}).Where("role = ?", "admin").Update("role", "full_access").Error; err != nil {
+		return err
+	}
+	return db.Model(&model.User{}).Where("role = ?", "operator").Update("role", "standard").Error
 }
 
 func migrateOutboundSubscriptionUserAgentColumn() error {

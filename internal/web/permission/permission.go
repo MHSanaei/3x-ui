@@ -6,34 +6,75 @@ import (
 	"strings"
 )
 
-// Panel roles. Admins bypass capability checks; operators are limited to their set.
+// Panel roles mirror Rebecca: full access, sudo, reseller and standard.
 const (
-	RoleAdmin    = "admin"
-	RoleOperator = "operator"
+	RoleFullAccess = "full_access"
+	RoleSudo       = "sudo"
+	RoleReseller   = "reseller"
+	RoleStandard   = "standard"
+	// Legacy aliases keep older helpers and tests source compatible.
+	RoleAdmin    = RoleFullAccess
+	RoleOperator = RoleStandard
 )
+
+// Roles is the selectable role order shown in the admin dialog.
+var Roles = []string{RoleStandard, RoleReseller, RoleSudo, RoleFullAccess}
+
+// NormalizeRole maps legacy names and unknown input onto the four role set.
+func NormalizeRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleFullAccess, "admin":
+		return RoleFullAccess
+	case RoleSudo:
+		return RoleSudo
+	case RoleReseller:
+		return RoleReseller
+	default:
+		return RoleStandard
+	}
+}
+
+// DefaultSet is the starting capability set Rebecca gives each role.
+func DefaultSet(role string) Set {
+	role = NormalizeRole(role)
+	switch role {
+	case RoleFullAccess, RoleSudo:
+		return All()
+	case RoleReseller:
+		set := Set{}
+		for _, key := range []string{DashboardView, InboundsView, InboundsEdit, ClientsView, ClientsEdit, AdminsView, AdminsEdit} {
+			set[key] = true
+		}
+		return set
+	default:
+		set := Set{}
+		for _, key := range []string{DashboardView, InboundsView, ClientsView, ClientsEdit} {
+			set[key] = true
+		}
+		return set
+	}
+}
 
 // Capability keys. A family has a view key for reads and an edit key for writes.
 const (
-	DashboardView = "dashboard.view"
-	InboundsView  = "inbounds.view"
-	InboundsEdit  = "inbounds.edit"
-	ClientsView   = "clients.view"
-	ClientsEdit   = "clients.edit"
-	NodesView     = "nodes.view"
-	NodesEdit     = "nodes.edit"
-	HostsView     = "hosts.view"
-	HostsEdit     = "hosts.edit"
-	XrayView      = "xray.view"
-	XrayEdit      = "xray.edit"
-	SettingsView  = "settings.view"
-	SettingsEdit  = "settings.edit"
-	AdminsView    = "admins.view"
-	AdminsEdit    = "admins.edit"
+	DashboardView    = "dashboard.view"
+	InboundsView     = "inbounds.view"
+	InboundsEdit     = "inbounds.edit"
+	ClientsView      = "clients.view"
+	ClientsEdit      = "clients.edit"
+	NodesView        = "nodes.view"
+	NodesEdit        = "nodes.edit"
+	HostsView        = "hosts.view"
+	HostsEdit        = "hosts.edit"
+	XrayView         = "xray.view"
+	XrayEdit         = "xray.edit"
+	SettingsView     = "settings.view"
+	SettingsEdit     = "settings.edit"
+	AdminsView       = "admins.view"
+	AdminsEdit       = "admins.edit"
 	ExternalAppsView = "external_apps.view"
 	ExternalAppsEdit = "external_apps.edit"
-	TunnelsView      = "virtual_tunnels.view"
-	TunnelsEdit      = "virtual_tunnels.edit"
-	APIDocsView   = "api_docs.view"
+	APIDocsView      = "api_docs.view"
 )
 
 // Keys is the canonical order used by the UI and by Encode.
@@ -47,7 +88,6 @@ var Keys = []string{
 	SettingsView, SettingsEdit,
 	AdminsView, AdminsEdit,
 	ExternalAppsView, ExternalAppsEdit,
-	TunnelsView, TunnelsEdit,
 	APIDocsView,
 }
 
@@ -105,7 +145,7 @@ func All() Set {
 
 // Allows reports whether a role/capability pair may perform key.
 func Allows(role string, set Set, key string) bool {
-	return role == RoleAdmin || set.Has(key)
+	return NormalizeRole(role) == RoleFullAccess || set.Has(key)
 }
 
 // familyPrefixes maps the first API segment to its capability family.
@@ -123,7 +163,22 @@ var familyPrefixes = []struct {
 	{"/setting", "settings"},
 	{"/admins", "admins"},
 	{"/externalApps", "external_apps"},
-	{"/virtualTunnels", "virtual_tunnels"},
+}
+
+// AlwaysAllowed lists authenticated bootstrap routes every signed-in account needs.
+func AlwaysAllowed(rel, method string) bool {
+	if rel == "/admins/me" && method == "GET" {
+		return true
+	}
+	switch rel {
+	case "/setting/all", "/setting/defaultSettings", "/setting/factoryDefaults", "/setting/getTwoFactorEnable":
+		return true
+	}
+	if (method == "GET" || method == "HEAD") && (rel == "/server" || strings.HasPrefix(rel, "/server/")) {
+		_, sensitive := readOverrides[rel]
+		return !sensitive
+	}
+	return false
 }
 
 // readOverrides are GET routes whose payload is too sensitive for a viewer.

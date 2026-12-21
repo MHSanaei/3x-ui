@@ -6,7 +6,8 @@
 .nodes-page,
 .groups-page,
 .api-docs-page,
-.sponsors-page {
+.sponsors-page,
+.admins-page {
   --bg-page: var(--xui-page);
   --bg-card: var(--xui-surface);
   min-height: 100vh;
@@ -23,7 +24,8 @@
 .nodes-page.is-dark,
 .groups-page.is-dark,
 .api-docs-page.is-dark,
-.sponsors-page.is-dark {
+.sponsors-page.is-dark,
+.admins-page.is-dark {
   --bg-page: var(--xui-page);
   --bg-card: var(--xui-surface);
 }
@@ -36,7 +38,8 @@
 .nodes-page.is-dark.is-ultra,
 .groups-page.is-dark.is-ultra,
 .api-docs-page.is-dark.is-ultra,
-.sponsors-page.is-dark.is-ultra {
+.sponsors-page.is-dark.is-ultra,
+.admins-page.is-dark.is-ultra {
   --bg-page: var(--xui-page);
   --bg-card: var(--xui-surface);
 }
@@ -56,7 +59,9 @@
 .groups-page .ant-layout,
 .groups-page .ant-layout-content,
 .api-docs-page .ant-layout,
-.api-docs-page .ant-layout-content {
+.api-docs-page .ant-layout-content,
+.admins-page .ant-layout,
+.admins-page .ant-layout-content {
   background: transparent;
 }
 
@@ -67,7 +72,8 @@
 .settings-page .content-shell,
 .nodes-page .content-shell,
 .groups-page .content-shell,
-.api-docs-page .content-shell {
+.api-docs-page .content-shell,
+.admins-page .content-shell {
   background: transparent;
 }
 

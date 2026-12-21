@@ -135,8 +135,7 @@
     "themeDark": "Dark",
     "themeUltraDark": "Ultra Dark",
     "themeSystem": "System",
-    "admins": "Admins",
-    "tunnels": "Virtual Tunnels"
+    "admins": "Admins"
   },
   "pages": {
     "login": {
@@ -834,7 +833,14 @@
         "autoSystemWfpBlockLeakTooltip": "Windows only, with Auto system routes: all blocks everything outside the TUN, allexceptlan does the same but keeps the local network reachable; dns keeps DNS (ports 53 and 853 and the DNS Client service) inside the TUN; windnsclient covers only that service; tcp, udp and icmp block a whole protocol; type tcp/PORT, udp/PORT, a bare PORT or a LOW-HIGH range for specific ports; a CIDR in front (1.1.1.0/24:53, [::/0]:all) limits a value to those addresses; misconfigtun blocks an IP version that no route sends into the TUN. Any value that covers port 53 needs DNS servers.",
         "maxVersion": "Max version",
         "headerName": "Header name",
-        "headerValue": "Header value"
+        "headerValue": "Header value",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers",
+        "tunnelUsername": "VPN username",
+        "tunnelPassword": "VPN password",
+        "tunnelIpsecPsk": "IPsec pre-shared key",
+        "tunnelPsk": "IKEv2 pre-shared key"
       },
       "info": {
         "mode": "Mode",
@@ -2897,15 +2903,12 @@
     },
     "admins": {
       "title": "Admins",
-      "intro": "Panel accounts and their access.",
       "add": "Add admin",
       "editAdmin": "Edit admin",
       "username": "Username",
       "password": "Password",
       "passwordHint": "Leave blank to keep the current password",
       "role": "Role",
-      "roleAdmin": "Admin (full access)",
-      "roleOperator": "Operator (limited)",
       "permissions": "Permissions",
       "view": "View",
       "manage": "Manage",
@@ -2916,7 +2919,23 @@
       "created": "Admin created",
       "updated": "Admin updated",
       "deleted": "Admin deleted",
-      "adminFullAccess": "Full access to everything."
+      "adminFullAccess": "Full access to everything.",
+      "roleFullAccess": "Full access",
+      "roleSudo": "Sudo",
+      "roleReseller": "Reseller",
+      "roleStandard": "Standard",
+      "roleFullAccessDesc": "Unrestricted access to every part of the panel, including all admins.",
+      "roleSudoDesc": "Almost everything: all sections and admin management, except managing sudo and full-access accounts.",
+      "roleResellerDesc": "Can manage users, inbounds and sub-admins; infrastructure settings are hidden.",
+      "roleStandardDesc": "Day-to-day user and inbound access; no infrastructure or admin settings.",
+      "summaryTotal": "Admins",
+      "summaryFullAccess": "Full access",
+      "summarySudo": "Sudo",
+      "summaryReseller": "Reseller",
+      "summaryStandard": "Standard",
+      "defaultHint": "Changing the role loads its default permissions; you can fine-tune them below.",
+      "searchPlaceholder": "Search admins",
+      "noAccess": "You do not have permission to view this page."
     },
     "externalApps": {
       "title": "External Apps",
@@ -2948,43 +2967,6 @@
       "started": "App started",
       "stoppedMsg": "App stopped",
       "restarted": "App restarted"
-    },
-    "tunnels": {
-      "title": "Virtual Tunnels",
-      "intro": "VPN servers configured and supervised by the panel.",
-      "add": "Add tunnel",
-      "edit": "Edit tunnel",
-      "name": "Name",
-      "protocol": "Protocol",
-      "autoStart": "Start with the panel",
-      "status": "Status",
-      "running": "Running",
-      "stopped": "Stopped",
-      "start": "Start",
-      "stop": "Stop",
-      "restart": "Restart",
-      "logs": "Logs",
-      "noLogs": "No output yet.",
-      "deleteConfirm": "Delete this tunnel and stop it?",
-      "save": "Save",
-      "cancel": "Cancel",
-      "created": "Tunnel created",
-      "updated": "Tunnel updated",
-      "deleted": "Tunnel deleted",
-      "started": "Tunnel started",
-      "stoppedMsg": "Tunnel stopped",
-      "restarted": "Tunnel restarted",
-      "daemonHint": "The matching daemon must be installed on the server: openvpn, xl2tpd, pptpd, strongSwan (swanctl) or ocserv.",
-      "fields": {
-        "port": "Port",
-        "transport": "Transport",
-        "ipv4PoolCidr": "IPv4 pool (CIDR)",
-        "dnsServers": "DNS servers",
-        "username": "Username",
-        "password": "Password",
-        "ipsecPsk": "IPsec PSK",
-        "psk": "IKEv2 PSK"
-      }
     }
   },
   "tgbot": {

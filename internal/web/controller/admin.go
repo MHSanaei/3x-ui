@@ -44,10 +44,7 @@ func caller(c *gin.Context) *panel.AdminView {
 	if user == nil {
 		return nil
 	}
-	role := user.Role
-	if role == "" {
-		role = permission.RoleAdmin
-	}
+	role := permission.NormalizeRole(user.Role)
 	set := permission.Parse(user.Permissions)
 	keys := make([]string, 0, len(set))
 	for _, key := range permission.Keys {
@@ -64,11 +61,12 @@ func callerCanGrant(c *gin.Context, role string, perms []string) error {
 	if me == nil {
 		return errors.New("not logged in")
 	}
-	if me.Role == permission.RoleAdmin {
+	if me.Role == permission.RoleFullAccess {
 		return nil
 	}
-	if role == permission.RoleAdmin {
-		return errors.New("only an admin can create an admin")
+	normalized := permission.NormalizeRole(role)
+	if normalized == permission.RoleFullAccess || normalized == permission.RoleSudo {
+		return errors.New("only a full-access admin can create this role")
 	}
 	own := permission.Set{}
 	for _, key := range me.Permissions {
@@ -143,8 +141,8 @@ func (a *AdminController) update(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if me != nil && me.Role != permission.RoleAdmin && target.Role == permission.RoleAdmin {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("only an admin can edit an admin"))
+	if me != nil && me.Role != permission.RoleFullAccess && (target.Role == permission.RoleFullAccess || target.Role == permission.RoleSudo) {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("only a full-access admin can edit this account"))
 		return
 	}
 	if err := callerCanGrant(c, form.Role, form.Permissions); err != nil {
@@ -174,8 +172,8 @@ func (a *AdminController) del(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if me != nil && me.Role != permission.RoleAdmin && target.Role == permission.RoleAdmin {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("only an admin can delete an admin"))
+	if me != nil && me.Role != permission.RoleFullAccess && (target.Role == permission.RoleFullAccess || target.Role == permission.RoleSudo) {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("only a full-access admin can delete this account"))
 		return
 	}
 	if err := a.adminService.Delete(id, actorID); err != nil {

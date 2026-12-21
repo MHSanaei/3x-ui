@@ -25,9 +25,9 @@ export function useCurrentAdmin() {
   const admin = query.data;
   const can = useCallback(
     (key: string) =>
-      admin === undefined || admin.role === 'admin' || admin.permissions.includes(key),
+      admin === undefined || admin.role === 'full_access' || admin.permissions.includes(key),
     [admin],
   );
-  const isAdmin = admin === undefined || admin.role === 'admin';
-  return { admin, can, isAdmin, loading: query.isLoading };
+  const isFullAccess = admin === undefined || admin.role === 'full_access';
+  return { admin, can, isFullAccess, loading: query.isLoading };
 }

@@ -1,30 +1,100 @@
-.admins-inner {
-  padding: 24px;
-  max-width: 1100px;
-  margin: 0 auto;
+.admins-card .ant-card-head-title {
+  min-width: 0;
 }
 
-.admins-header {
+.admins-toolbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  gap: 12px;
   flex-wrap: wrap;
+  width: 100%;
 }
 
-.admins-title {
-  margin: 0 0 4px !important;
+.admins-toolbar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
-.admins-title-icon {
+.admins-toolbar-title .anticon {
   color: var(--xui-brand);
 }
 
-.admins-permission-group {
-  margin-bottom: 12px;
+.admins-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.admins-permission-group:last-child {
-  margin-bottom: 0;
+.admins-search {
+  width: min(220px, 100%);
+}
+
+.admins-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--xui-brand-gradient-soft);
+  color: var(--ant-color-primary);
+  font-size: 15px;
+}
+
+.admins-id {
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.admins-perm-tag {
+  font-size: 11px;
+  margin-inline-end: 0;
+}
+
+.admins-role-hint {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.admins-permission-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  max-height: 40vh;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+}
+
+.admins-permission-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+
+.admins-page .content-area {
+  padding: 24px;
+}
+
+@media (max-width: 768px) {
+  .admins-page .content-area {
+    padding: 8px 8px calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .admins-toolbar-actions {
+    width: 100%;
+  }
+
+  .admins-search {
+    flex: 1 1 140px;
+  }
 }

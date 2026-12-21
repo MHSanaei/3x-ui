@@ -40,17 +40,22 @@ const (
 	AmneziaWG   Protocol = "amneziawg"
 	TUIC        Protocol = "tuic"
 	MASQUE      Protocol = "masque"
+	OpenVPN     Protocol = "openvpn"
+	L2TP        Protocol = "l2tp"
+	PPTP        Protocol = "pptp"
+	IKEv2       Protocol = "ikev2"
+	AnyConnect  Protocol = "anyconnect"
 )
 
 // User represents a user account in the 3x-ui panel.
 type User struct {
-	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	LoginEpoch  int64  `json:"-" gorm:"default:0"`
-	// Role is "admin" (unrestricted) or "operator" (limited by Permissions).
-	Role        string `json:"role" gorm:"size:16;default:admin"`
-	// Permissions is a JSON array of capability keys; ignored for admins.
+	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	LoginEpoch int64  `json:"-" gorm:"default:0"`
+	// Role is one of full_access, sudo, reseller or standard (see permission package).
+	Role string `json:"role" gorm:"size:16;default:full_access"`
+	// Permissions is a JSON array of capability keys; full_access ignores it.
 	Permissions string `json:"-" gorm:"type:text;default:''"`
 }
 
@@ -98,7 +103,7 @@ type Inbound struct {
 	// Xray configuration fields
 	Listen            string   `json:"listen" form:"listen"`
 	Port              int      `json:"port" form:"port" validate:"gte=0,lte=65535" example:"443"`
-	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque" example:"vless"`
+	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque openvpn l2tp pptp ikev2 anyconnect" example:"vless"`
 	Settings          string   `json:"settings" form:"settings"`
 	StreamSettings    string   `json:"streamSettings" form:"streamSettings"`
 	Tag               string   `json:"tag" form:"tag" gorm:"unique" example:"in-443-tcp"`

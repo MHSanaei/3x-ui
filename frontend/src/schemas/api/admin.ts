@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const AdminViewSchema = z.object({
   id: z.number(),
   username: z.string(),
-  role: z.enum(['admin', 'operator']),
+  role: z.enum(['full_access', 'sudo', 'reseller', 'standard']),
   permissions: z.array(z.string()),
 });
 

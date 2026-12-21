@@ -29,7 +29,6 @@ type APIController struct {
 	xraySettingController *XraySettingController
 	adminController       *AdminController
 	externalAppController *ExternalAppController
-	virtualTunnelController *VirtualTunnelController
 	userService           panel.UserService
 	settingService        service.SettingService
 	apiTokenService       panel.ApiTokenService
@@ -280,7 +279,6 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	a.xraySettingController = NewXraySettingController(api)
 	a.adminController = NewAdminController(api)
 	a.externalAppController = NewExternalAppController(api)
-	a.virtualTunnelController = NewVirtualTunnelController(api)
 
 	// Subscription balancers — client-side balancers for the JSON sub output
 	NewSubBalancerController(api)

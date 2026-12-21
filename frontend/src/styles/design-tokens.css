@@ -1,10 +1,9 @@
 /* Design tokens shared by the panel and login bundles: indigo → violet brand,
    soft surfaces, elevation and radius scale. */
-/* Vazirmatn covers Persian; :lang(fa) matches fa and fa-IR after the panel sets
-   <html lang> on boot. Latin locales keep the Ant Design default stack. */
-html:lang(fa),
-html:lang(fa) body {
-  font-family: 'Vazirmatn Variable', 'Vazirmatn', system-ui, sans-serif;
+/* The bundled Vazirmatn covers Persian and Latin, so every panel locale uses it. */
+html,
+body {
+  font-family: 'Vazirmatn Variable', 'Vazirmatn', system-ui, sans-serif !important;
 }
 
 :root {

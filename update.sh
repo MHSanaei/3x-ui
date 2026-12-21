@@ -168,6 +168,34 @@ install_base() {
     esac
 }
 
+install_virtual_tunnel_deps() {
+    echo -e "${green}Installing VPN protocol prerequisites (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect)...${plain}"
+    export DEBIAN_FRONTEND=noninteractive
+    case "${release}" in
+        ubuntu | debian | armbian)
+            apt-get update > /dev/null 2>&1 || true
+            apt-get install -y -q openvpn xl2tpd strongswan-swanctl strongswan-starter ocserv > /dev/null 2>&1 || true
+            apt-get install -y -q pptpd > /dev/null 2>&1 || echo -e "${yellow}pptpd is not available in this distribution's repositories; install it separately to use PPTP inbounds.${plain}"
+            ;;
+        fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
+            dnf install -y -q openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            dnf install -y -q pptpd > /dev/null 2>&1 || true
+            ;;
+        centos)
+            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn xl2tpd strongswan ocserv pptpd || yum install -y -q openvpn xl2tpd strongswan ocserv pptpd) > /dev/null 2>&1 || true
+            ;;
+        arch | manjaro | parch)
+            pacman -Sy --noconfirm openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            ;;
+        opensuse-tumbleweed | opensuse-leap)
+            zypper -q install -y openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            ;;
+        alpine)
+            apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv > /dev/null 2>&1 || true
+            ;;
+    esac
+}
+
 config_after_update() {
     local panel_needs_restart=0
 
@@ -791,4 +819,5 @@ update_x-ui() {
 echo -e "${green}Running...${plain}"
 require_writable_update_paths
 install_base
+install_virtual_tunnel_deps
 update_x-ui $1

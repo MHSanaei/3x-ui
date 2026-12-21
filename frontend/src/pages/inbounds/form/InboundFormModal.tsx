@@ -32,6 +32,7 @@ import {
   canEnableReality,
   canEnableSniffing,
   canEnableStream,
+  isVirtualTunnelProtocol,
   canEnableTls,
   isSS2022,
 } from '@/lib/xray/protocol-capabilities';
@@ -81,6 +82,7 @@ import {
   TunFields,
   TunnelFields,
   VlessFields,
+  VirtualTunnelFields,
   WireguardFields,
 } from './protocols';
 import {
@@ -586,7 +588,11 @@ export default function InboundFormModal({
           masqueSettings: { path: MASQUE_DEFAULT_PATH },
           tlsSettings: createMasqueTlsSettingsWithDefaultCert(),
         });
-      } else if (next === Protocols.WIREGUARD || next === Protocols.TUNNEL) {
+      } else if (
+        next === Protocols.WIREGUARD ||
+        next === Protocols.TUNNEL ||
+        isVirtualTunnelProtocol(next)
+      ) {
         setV('streamSettings', { security: 'none' });
       } else {
         const current = getV('streamSettings') as { network?: string } | undefined;
@@ -919,6 +925,8 @@ export default function InboundFormModal({
       )}
 
       {protocol === Protocols.TUIC && <TuicFields />}
+
+      {isVirtualTunnelProtocol(protocol) && <VirtualTunnelFields protocol={protocol} />}
 
       {protocol === Protocols.MASQUE && <MasqueSettingsFields />}
 

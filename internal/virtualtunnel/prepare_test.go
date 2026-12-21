@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -39,17 +38,17 @@ func TestPrepareWritesConfigs(t *testing.T) {
 		name, protocol, config, wantFile, wantCommand string
 	}{
 		{
-			name:     "openvpn",
-			protocol: ProtocolOpenVPN,
-			config:   `{"port":11940,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16","dnsServers":"1.1.1.1"}`,
-			wantFile: "server.conf",
+			name:        "openvpn",
+			protocol:    ProtocolOpenVPN,
+			config:      `{"port":11940,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16","dnsServers":"1.1.1.1"}`,
+			wantFile:    "server.conf",
 			wantCommand: "openvpn",
 		},
 		{
-			name:     "pptp",
-			protocol: ProtocolPPTP,
-			config:   `{"ipv4PoolCidr":"10.68.0.0/24","dnsServers":"1.1.1.1","username":"u","password":"p"}`,
-			wantFile: "pptpd.conf",
+			name:        "pptp",
+			protocol:    ProtocolPPTP,
+			config:      `{"ipv4PoolCidr":"10.68.0.0/24","dnsServers":"1.1.1.1","username":"u","password":"p"}`,
+			wantFile:    "pptpd.conf",
 			wantCommand: "pptpd",
 		},
 		{
@@ -157,28 +156,5 @@ func TestPrepareAnyConnectRequiresOcserv(t *testing.T) {
 	}
 	if spec.Command != "ocserv" || !fileExists(filepath.Join(dir, "ocserv.conf")) {
 		t.Fatalf("unexpected spec %+v", spec)
-	}
-}
-
-func TestDeleteRemovesTunnelFiles(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
-	t.Chdir(t.TempDir())
-	tunnel := &model.VirtualTunnel{
-		Name:     "cleanup",
-		Protocol: ProtocolPPTP,
-		Config:   `{"ipv4PoolCidr":"10.68.0.0/24","username":"u","password":"p"}`,
-	}
-	if err := Create(tunnel); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	dir := tunnelDir(tunnel.Id)
-	if !fileExists(filepath.Join(dir, "pptpd.conf")) {
-		t.Fatal("config file was not written")
-	}
-	if err := Delete(tunnel.Id); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if fileExists(dir) {
-		t.Fatal("tunnel files survived delete")
 	}
 }

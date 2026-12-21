@@ -105,6 +105,7 @@ const initialUltra = readUltra();
 const initialDark = resolveDark(initialMode, systemPrefersDark());
 applyDom(initialDark, initialUltra && initialDark);
 
+const FONT_FAMILY = "'Vazirmatn Variable', Vazirmatn, system-ui, sans-serif";
 const BRAND = '#6366f1';
 const RADIUS_TOKENS = {
   borderRadius: 10,
@@ -127,6 +128,7 @@ const LIGHT_CONTRAST_TOKENS = {
 };
 
 const LIGHT_TOKENS = {
+  fontFamily: FONT_FAMILY,
   colorPrimary: BRAND,
   colorPrimaryHover: '#7c80f7',
   colorPrimaryActive: '#4f46e5',
@@ -146,6 +148,7 @@ const LIGHT_TOKENS = {
   ...LIGHT_CONTRAST_TOKENS,
 };
 const DARK_TOKENS = {
+  fontFamily: FONT_FAMILY,
   colorPrimary: '#818cf8',
   colorPrimaryHover: '#a5b4fc',
   colorPrimaryActive: '#6366f1',

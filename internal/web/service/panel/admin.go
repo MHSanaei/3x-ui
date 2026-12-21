@@ -25,17 +25,11 @@ type AdminView struct {
 type AdminService struct{}
 
 func roleOrDefault(role string) string {
-	if role == permission.RoleAdmin {
-		return permission.RoleAdmin
-	}
-	return permission.RoleOperator
+	return permission.NormalizeRole(role)
 }
 
 func viewOf(user *model.User) AdminView {
-	role := user.Role
-	if role == "" {
-		role = permission.RoleAdmin
-	}
+	role := permission.NormalizeRole(user.Role)
 	set := permission.Parse(user.Permissions)
 	keys := make([]string, 0, len(set))
 	for _, key := range permission.Keys {
@@ -110,14 +104,18 @@ func (s *AdminService) Create(username, password, role string, perms []string) (
 	if err != nil {
 		return nil, err
 	}
-	set := permission.Set{}
-	for _, key := range perms {
-		set[key] = true
+	newRole := roleOrDefault(role)
+	set := permission.DefaultSet(newRole)
+	if perms != nil {
+		set = permission.Set{}
+		for _, key := range perms {
+			set[key] = true
+		}
 	}
 	user := &model.User{
 		Username:    username,
 		Password:    hash,
-		Role:        roleOrDefault(role),
+		Role:        newRole,
 		Permissions: permission.Encode(set),
 	}
 	if err := database.GetDB().Create(user).Error; err != nil {
@@ -150,9 +148,14 @@ func (s *AdminService) Update(id int, username, password, role string, perms []s
 			return errors.New("at least one admin is required")
 		}
 	}
-	set := permission.Set{}
-	for _, key := range perms {
-		set[key] = true
+	set := permission.Parse(user.Permissions)
+	if perms != nil {
+		set = permission.Set{}
+		for _, key := range perms {
+			set[key] = true
+		}
+	} else if newRole != permission.NormalizeRole(user.Role) {
+		set = permission.DefaultSet(newRole)
 	}
 	updates := map[string]any{
 		"username":    username,

@@ -5,7 +5,6 @@ import {
   ClusterOutlined,
   CrownOutlined,
   DashboardOutlined,
-  DeploymentUnitOutlined,
   ExportOutlined,
   GlobalOutlined,
   ImportOutlined,
@@ -28,7 +27,6 @@ const XrayPage = lazy(() => import('@/pages/xray/XrayPage'));
 const ApiDocsPage = lazy(() => import('@/pages/api-docs/ApiDocsPage'));
 const SponsorsPage = lazy(() => import('@/pages/sponsors/SponsorsPage'));
 const AdminsPage = lazy(() => import('@/pages/admins/AdminsPage'));
-const TunnelsPage = lazy(() => import('@/pages/tunnels/TunnelsPage'));
 
 export interface PanelRoute {
   path: string;
@@ -83,13 +81,6 @@ export const PANEL_ROUTES: PanelRoute[] = [
     icon: GlobalOutlined,
     component: HostsPage,
     permission: 'hosts.view',
-  },
-  {
-    path: '/tunnels',
-    titleKey: 'menu.tunnels',
-    icon: DeploymentUnitOutlined,
-    component: TunnelsPage,
-    permission: 'virtual_tunnels.view',
   },
   {
     path: '/outbound',

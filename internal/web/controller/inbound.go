@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -356,6 +357,10 @@ func (a *InboundController) addInbound(c *gin.Context) {
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
 	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		a.addVirtualInbound(c, inbound, user.Id)
+		return
+	}
 
 	inbound, needRestart, err := svc.AddInboundContext(c.Request.Context(), inbound)
 	if err != nil {
@@ -381,6 +386,9 @@ func (a *InboundController) delInbound(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundDeleteSuccess"), err)
+		return
+	}
+	if a.delVirtualInbound(c, id) {
 		return
 	}
 	needRestart, err := a.inboundService.DelInbound(id)
@@ -454,6 +462,10 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	// keeps the wire shape consistent.
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
+	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		a.updateVirtualInbound(c, id, inbound)
+		return
 	}
 	svc.ArmRestart = a.xrayService.SetToNeedRestart
 	inbound, needRestart, err := svc.UpdateInboundContext(c.Request.Context(), inbound)
@@ -541,6 +553,9 @@ func (a *InboundController) setInboundEnable(c *gin.Context) {
 	var f form
 	if err := c.ShouldBind(&f); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if a.setVirtualInboundEnabled(c, id, f.Enable) {
 		return
 	}
 	needRestart, err := a.inboundService.SetInboundEnable(id, f.Enable)

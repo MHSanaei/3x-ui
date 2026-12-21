@@ -135,8 +135,7 @@
     "themeDark": "تیره",
     "themeUltraDark": "تیره فوق‌العاده",
     "themeSystem": "سیستم",
-    "admins": "مدیران",
-    "tunnels": "تونل‌های مجازی"
+    "admins": "مدیران"
   },
   "pages": {
     "login": {
@@ -833,7 +832,14 @@
         "autoSystemWfpBlockLeakTooltip": "فقط ویندوز، همراه با مسیریابی خودکار سیستم: all همه‌چیز را بیرون از TUN مسدود می‌کند و allexceptlan همین کار را می‌کند ولی شبکهٔ محلی در دسترس می‌ماند؛ dns ترافیک DNS (پورت‌های ۵۳ و ۸۵۳ و سرویس DNS Client) را داخل TUN نگه می‌دارد؛ windnsclient فقط همان سرویس را پوشش می‌دهد؛ tcp، udp و icmp کل یک پروتکل را مسدود می‌کنند؛ برای پورت‌های مشخص tcp/PORT، udp/PORT، خودِ PORT یا بازهٔ LOW-HIGH بنویسید؛ یک CIDR در ابتدا (1.1.1.0/24:53 یا [::/0]:all) مقدار را به همان آدرس‌ها محدود می‌کند؛ misconfigtun نسخه‌ای از IP را که هیچ مسیری به TUN نمی‌فرستد مسدود می‌کند. هر مقداری که پورت ۵۳ را پوشش دهد به سرور DNS نیاز دارد.",
         "maxVersion": "حداکثر نسخه",
         "headerName": "نام هدر",
-        "headerValue": "مقدار هدر"
+        "headerValue": "مقدار هدر",
+        "tunnelTransport": "ترنسپورت (udp یا tcp)",
+        "tunnelPool": "استخر IPv4 تونل (CIDR)",
+        "tunnelDns": "سرورهای DNS تونل",
+        "tunnelUsername": "نام کاربری VPN",
+        "tunnelPassword": "گذرواژه VPN",
+        "tunnelIpsecPsk": "کلید مشترک IPsec",
+        "tunnelPsk": "کلید مشترک IKEv2"
       },
       "info": {
         "mode": "حالت",
@@ -2897,15 +2903,12 @@
     },
     "admins": {
       "title": "مدیران",
-      "intro": "حساب‌های پنل و سطح دسترسی آن‌ها.",
       "add": "افزودن مدیر",
       "editAdmin": "ویرایش مدیر",
       "username": "نام کاربری",
       "password": "گذرواژه",
       "passwordHint": "برای نگه داشتن گذرواژهٔ فعلی خالی بگذارید",
       "role": "نقش",
-      "roleAdmin": "مدیر (دسترسی کامل)",
-      "roleOperator": "اپراتور (محدود)",
       "permissions": "دسترسی‌ها",
       "view": "مشاهده",
       "manage": "مدیریت",
@@ -2916,7 +2919,23 @@
       "created": "مدیر ساخته شد",
       "updated": "مدیر به‌روزرسانی شد",
       "deleted": "مدیر حذف شد",
-      "adminFullAccess": "دسترسی کامل به همه‌چیز."
+      "adminFullAccess": "دسترسی کامل به همه‌چیز.",
+      "roleFullAccess": "دسترسی کامل",
+      "roleSudo": "سودو",
+      "roleReseller": "ریسلر",
+      "roleStandard": "استاندارد",
+      "roleFullAccessDesc": "دسترسی نامحدود به همه بخش‌های پنل، از جمله مدیریت همه ادمین‌ها.",
+      "roleSudoDesc": "تقریباً همه‌چیز: همه بخش‌ها و مدیریت ادمین‌ها، به‌جز مدیریت اکانت‌های سودو و دسترسی کامل.",
+      "roleResellerDesc": "می‌تواند کاربران، اینباندها و ادمین‌های زیرمجموعه را مدیریت کند؛ تنظیمات زیرساخت پنهان است.",
+      "roleStandardDesc": "دسترسی روزمره به کاربران و اینباندها؛ بدون تنظیمات زیرساخت یا مدیریت ادمین.",
+      "summaryTotal": "ادمین‌ها",
+      "summaryFullAccess": "دسترسی کامل",
+      "summarySudo": "سودو",
+      "summaryReseller": "ریسلر",
+      "summaryStandard": "استاندارد",
+      "defaultHint": "با تغییر نقش، دسترسی‌های پیش‌فرض همان نقش بارگذاری می‌شود و می‌توانید پایین‌تر آن‌ها را دقیق‌تر تنظیم کنید.",
+      "searchPlaceholder": "جستجوی ادمین",
+      "noAccess": "شما اجازهٔ دیدن این صفحه را ندارید."
     },
     "externalApps": {
       "title": "برنامه‌های خارجی",
@@ -2948,43 +2967,6 @@
       "started": "برنامه اجرا شد",
       "stoppedMsg": "برنامه متوقف شد",
       "restarted": "برنامه دوباره اجرا شد"
-    },
-    "tunnels": {
-      "title": "تونل‌های مجازی",
-      "intro": "سرورهای VPN که توسط پنل تنظیم و مدیریت می‌شوند.",
-      "add": "افزودن تونل",
-      "edit": "ویرایش تونل",
-      "name": "نام",
-      "protocol": "پروتکل",
-      "autoStart": "شروع همراه پنل",
-      "status": "وضعیت",
-      "running": "در حال اجرا",
-      "stopped": "متوقف",
-      "start": "شروع",
-      "stop": "توقف",
-      "restart": "راه‌اندازی مجدد",
-      "logs": "لاگ‌ها",
-      "noLogs": "هنوز خروجی‌ای نیست.",
-      "deleteConfirm": "این تونل حذف و متوقف شود؟",
-      "save": "ذخیره",
-      "cancel": "انصراف",
-      "created": "تونل ساخته شد",
-      "updated": "تونل به‌روزرسانی شد",
-      "deleted": "تونل حذف شد",
-      "started": "تونل اجرا شد",
-      "stoppedMsg": "تونل متوقف شد",
-      "restarted": "تونل دوباره اجرا شد",
-      "daemonHint": "سرویس مربوطه باید روی سرور نصب باشد: openvpn، xl2tpd، pptpd، strongSwan (swanctl) یا ocserv.",
-      "fields": {
-        "port": "پورت",
-        "transport": "ترنسپورت",
-        "ipv4PoolCidr": "استخر IPv4 (CIDR)",
-        "dnsServers": "سرورهای DNS",
-        "username": "نام کاربری",
-        "password": "گذرواژه",
-        "ipsecPsk": "کلید IPsec",
-        "psk": "کلید IKEv2"
-      }
     }
   },
   "tgbot": {
