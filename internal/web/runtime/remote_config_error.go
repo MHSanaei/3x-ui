@@ -12,7 +12,7 @@ import (
 )
 
 func isInboundConfigPush(method, path string) bool {
-	return method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/"))
+	return method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/") || strings.HasPrefix(path, "panel/api/inbounds/stage/"))
 }
 
 const (
@@ -115,7 +115,7 @@ func inboundConfigHTTPError(method, path string, status int, contentType string,
 	}
 	if code != "" {
 		if known, ok := wirecodec.LookupConfigError(code, status); ok {
-			return &remoteHTTPError{code: status, err: fmt.Errorf("%s %s: HTTP %d %s: %s", method, path, status, known.Code, known.Message)}
+			return &remoteHTTPError{code: status, apiCode: known.Code, err: fmt.Errorf("%s %s: HTTP %d %s: %s", method, path, status, known.Code, known.Message)}
 		}
 	}
 	// Older receivers and intermediaries may return an empty body or HTML.

@@ -269,7 +269,8 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			rt.AdoptInboundAlias(runtimeIb, *alias)
 			logger.Infof("adopted compatible inbound %q on node %s as %q", alias.Tag, n.Name, ib.Tag)
 		}
-		if pushed, err := rt.ReconcileInbound(pushCtx, runtimeIb, existsOnNode); err != nil {
+		reconcileCtx := runtime.WithInboundReconcileRecheck(pushCtx, recheck)
+		if pushed, err := rt.ReconcileInbound(reconcileCtx, runtimeIb, existsOnNode); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
 		} else if pushed {
 			rearmDeferredInboundDepletion(pushCtx, nodeID, ib.Id, dbGen)

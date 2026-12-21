@@ -167,9 +167,11 @@ type Remote struct {
 	inboundRetries         map[string]inboundReconcileRetry
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
-	// supportsZstd and supportsProtobuf follow the latest validated capability response.
+	// supportsZstd, supportsProtobuf, and supportsStagedConfig follow the latest validated capability response.
 	supportsZstd              bool
 	supportsProtobuf          bool
+	supportsStagedConfig      bool
+	stageGate                 chan struct{}
 	snapshotGate              chan struct{}
 	snapshotEpochs            snapshotEpochs
 	snapshotSeenEpochs        snapshotEpochs
@@ -215,6 +217,7 @@ func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 		node:                   n,
 		inboundRetryGeneration: database.ConnectionGeneration(),
 		snapshotGate:           make(chan struct{}, 1),
+		stageGate:              make(chan struct{}, wirecodec.StageMaxActivePerSender),
 		remoteIDByTag:          make(map[string]int),
 		adoptedAliases:         make(map[string]string),
 		pushedFP:               make(map[string]pushedInboundState),
@@ -277,6 +280,7 @@ func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	r.nodeCaps = caps
 	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
 	r.supportsProtobuf = slices.Contains(caps, wirecodec.CapProtobuf)
+	r.supportsStagedConfig = slices.Contains(caps, wirecodec.CapInboundConfigStage)
 	r.configLimit = configLimit
 }
 
@@ -660,8 +664,12 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 			}
 			if resp.StatusCode == http.StatusRequestEntityTooLarge && encodedConfigBytes > 0 {
 				if rejection := parseInboundConfigRejection(snippet, respContentType, resp.Header.Get(wirecodec.ConfigLimitHeader), encodedConfigBytes); rejection != nil {
+					capsHdr := resp.Header.Get(wirecodec.CapsHeader)
 					r.mu.Lock()
 					r.configLimit = rejection.LimitBytes
+					if capsHdr != "" && identityEpoch == r.snapshotEpochs.identity {
+						r.supportsStagedConfig = slices.Contains(strings.Split(capsHdr, ","), wirecodec.CapInboundConfigStage)
+					}
 					r.mu.Unlock()
 					return nil, rejection
 				}
@@ -900,14 +908,26 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	if err := r.checkInboundCapabilities(ctx, ib); err != nil {
 		return err
 	}
+	if !r.hasLearnedCaps() && len(wireInbound(ib, r.node.Id).Encode()) > r.inboundConfigLimit() {
+		_, _ = r.nodeSupports(ctx, wirecodec.CapInboundConfigStage)
+	}
 	var payload any
+	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(ib, r.node.Id)
+		pbReq = InboundConfigPushToProto(ib, r.node.Id)
+		if proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
+		}
+		payload = pbReq
 	} else {
 		payload = wireInbound(ib, r.node.Id)
 	}
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
+		var tooLarge *InboundConfigTooLargeError
+		if pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
+		}
 		return err
 	}
 	if env.pb != nil {
@@ -955,12 +975,21 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 		return err
 	}
 	var payload any
+	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(newIb, r.node.Id)
+		pbReq = InboundConfigPushToProto(newIb, r.node.Id)
+		if proto.Size(pbReq) > r.inboundConfigLimit() && r.nodeSupportsStagedConfig() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
+		}
+		payload = pbReq
 	} else {
 		payload = wireInbound(newIb, r.node.Id)
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
+		var tooLarge *InboundConfigTooLargeError
+		if pbReq != nil && errors.As(err, &tooLarge) && r.nodeSupportsStagedConfig() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
+		}
 		return err
 	}
 	if oldIb.Tag != newIb.Tag {

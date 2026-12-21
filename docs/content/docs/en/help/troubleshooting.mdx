@@ -103,5 +103,14 @@ rejection report the encoded size and the limit. JSON is compacted only for
 transport, and a rejected push leaves the previous applied config in place.
 If a compact payload still exceeds the limit, review its membership and
 accounting requirements before changing the inbound. Size failures use the
-same revision-scoped retry delay as other configuration rejections. Staged
-transfers remain tracked in #7445.
+same revision-scoped retry delay as other configuration rejections. When both
+peers negotiate `protobuf-v1` and `inbound-config-stage-v1`, payloads exceeding
+the single-request envelope automatically switch to bounded staged transfer
+(`/panel/api/inbounds/stage/{begin,chunk,commit,abort}`): up to 64 MiB total
+serialized bytes, 2 MiB raw chunks (clamped to the negotiated envelope limit),
+64 sequential chunks, 65,536 memberships, 1 active stage per sender, 2 active
+stages and 128 MiB private spool globally, serialized commit, and a 2-minute
+TTL. Older or downgraded peers retain explicit 413 `CONFIG_TOO_LARGE` rejection
+with the previous applied config intact; committed-but-runtime-pending updates
+stay pending until runtime convergence without re-uploading chunks. Tracked in
+#7457.

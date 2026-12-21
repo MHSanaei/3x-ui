@@ -55,6 +55,10 @@ type InboundService struct {
 	WriteOrigin ClientWriteOrigin
 	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
 	ArmRestart func()
+	// StagePrecondition verifies a staged commit's baseline inside the serialized write transaction.
+	StagePrecondition func(tx *gorm.DB) error
+	// StageRuntimeApplied, when non-nil, reports whether post-commit runtime apply confirmed without pending restart.
+	StageRuntimeApplied *bool
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
@@ -1793,9 +1797,15 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	needRestart := false
+	applyFailed := false
 	var postCommitApply func()
 	clientEmails := clientEmailsFromClients(clients)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
+		if s.StagePrecondition != nil {
+			if pErr := s.StagePrecondition(tx); pErr != nil {
+				return pErr
+			}
+		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1902,11 +1912,17 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				if perr != nil {
 					return perr
 				}
-				if push {
+				if !push {
+					applyFailed = true
+					if inbound.Protocol != model.MTProto && inbound.Protocol != model.TUIC {
+						needRestart = true
+					}
+				} else {
 					// Snapshot only DB metadata inside tx; build runtime JSON post-commit (#7652).
 					snap, sErr := s.loadRuntimeInboundSnapshot(tx, inbound, clientEmails, true)
 					if sErr != nil {
 						logger.Debug("Unable to prepare runtime inbound config:", sErr)
+						applyFailed = true
 						if inbound.Protocol != model.MTProto && inbound.Protocol != model.TUIC {
 							needRestart = true
 						}
@@ -1916,6 +1932,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 							payload, bErr := buildRuntimeInboundFromSnapshot(&committedInbound, snap)
 							if bErr != nil {
 								logger.Debug("Unable to prepare runtime inbound config:", bErr)
+								applyFailed = true
 								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
 									needRestart = true
 								}
@@ -1925,6 +1942,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 								logger.Debug("New inbound added on", rt.Name(), ":", committedInbound.Tag)
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
+								applyFailed = true
 								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
 									needRestart = true
 								}
@@ -1951,6 +1969,12 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// in the generated config, so force a regen to wire it in.
 	if mtprotoRoutesThroughXray(inbound) {
 		needRestart = true
+	}
+	if needRestart && s.ArmRestart != nil {
+		s.ArmRestart()
+	}
+	if s.StageRuntimeApplied != nil {
+		*s.StageRuntimeApplied = !needRestart && !applyFailed
 	}
 
 	return inbound, needRestart, err
@@ -2581,6 +2605,11 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
 			return inboundmove.ErrIdentityMismatch
 		}
+		if s.StagePrecondition != nil {
+			if pErr := s.StagePrecondition(tx); pErr != nil {
+				return pErr
+			}
+		}
 		if !s.FromNodeSync && stored.Enable != oldInbound.Enable {
 			return common.NewError("Inbound enable state changed during the edit. Reload the inbound and try again.")
 		}
@@ -3000,6 +3029,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		s.ArmRestart()
 	}
 	receiptOK = !applyFailed
+	if s.StageRuntimeApplied != nil {
+		*s.StageRuntimeApplied = !needRestart && !applyFailed
+	}
 	return inbound, needRestart, nil
 }
 
@@ -3032,11 +3064,24 @@ type inboundPushStateRow struct {
 	ResetMax          *int    `gorm:"column:reset_max"`
 }
 
-func inboundPushStateSum(tx *gorm.DB, id int) (sum [32]byte) {
+func inboundPushStateSumStrict(tx *gorm.DB, id int) (sum [32]byte, found bool, err error) {
 	var rows []inboundPushStateRow
-	if tx.Raw(`SELECT ib.snapshot_revision AS inbound_revision, ci.client_id AS client_id, ci.flow_override AS flow_override, c.snapshot_revision AS client_revision, c.replica_owner_guid AS replica_owner_guid, c.replica_provenance AS replica_provenance, ct.id AS traffic_id, ct.inbound_id AS traffic_inbound_id, ct.enable AS enable, ct.expiry_time AS expiry_time, ct.total AS total, ct.reset AS reset, ct.reset_day AS reset_day, ct.reset_weekday AS reset_weekday, ct.reset_max AS reset_max FROM inbounds ib LEFT JOIN client_inbounds ci ON ci.inbound_id = ib.id LEFT JOIN clients c ON c.id = ci.client_id LEFT JOIN client_traffics ct ON c.email <> '' AND ct.email = c.email WHERE ib.id = ? ORDER BY ci.client_id, ct.id`, id).Scan(&rows).Error == nil && len(rows) > 0 {
-		raw, _ := json.Marshal([2]any{database.ConnectionGeneration(), rows})
-		return sha256.Sum256(raw)
+	if err = tx.Raw(`SELECT ib.snapshot_revision AS inbound_revision, ci.client_id AS client_id, ci.flow_override AS flow_override, c.snapshot_revision AS client_revision, c.replica_owner_guid AS replica_owner_guid, c.replica_provenance AS replica_provenance, ct.id AS traffic_id, ct.inbound_id AS traffic_inbound_id, ct.enable AS enable, ct.expiry_time AS expiry_time, ct.total AS total, ct.reset AS reset, ct.reset_day AS reset_day, ct.reset_weekday AS reset_weekday, ct.reset_max AS reset_max FROM inbounds ib LEFT JOIN client_inbounds ci ON ci.inbound_id = ib.id LEFT JOIN clients c ON c.id = ci.client_id LEFT JOIN client_traffics ct ON c.email <> '' AND ct.email = c.email WHERE ib.id = ? ORDER BY ci.client_id, ct.id`, id).Scan(&rows).Error; err != nil {
+		return sum, false, err
+	}
+	if len(rows) == 0 {
+		return sum, false, nil
+	}
+	raw, err := json.Marshal([2]any{database.ConnectionGeneration(), rows})
+	if err != nil {
+		return sum, false, err
+	}
+	return sha256.Sum256(raw), true, nil
+}
+
+func inboundPushStateSum(tx *gorm.DB, id int) (sum [32]byte) {
+	if s, found, err := inboundPushStateSumStrict(tx, id); err == nil && found {
+		return s
 	}
 	return sum
 }

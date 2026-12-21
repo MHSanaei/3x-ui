@@ -707,6 +707,99 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/inbounds/stage/begin',
+        summary: 'Begin a bounded staged inbound config push (internal master-to-node Protobuf).',
+        description:
+          'Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1. Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential.',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'Content-Type',
+            in: 'header',
+            type: 'string',
+            enum: ['application/x-protobuf'],
+            desc: 'Protobuf InboundStageBeginRequest body.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/chunk',
+        summary: 'Upload one verified sequential chunk for an active staged inbound push.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Validates handle ownership, sequential index/offset, and per-chunk SHA-256 within the existing 8 MiB request envelope ceiling before writing to a private temporary spool file.',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'Content-Type',
+            in: 'header',
+            type: 'string',
+            enum: ['application/x-protobuf'],
+            desc: 'Protobuf InboundStageChunkRequest body.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/commit',
+        summary:
+          'Verify full staged payload and atomically commit once via existing inbound add/update.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials.',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'Content-Type',
+            in: 'header',
+            type: 'string',
+            enum: ['application/x-protobuf'],
+            desc: 'Protobuf InboundStageCommitRequest body.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/abort',
+        summary: 'Abort an active staged inbound push and release its temporary spool reservation.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Idempotently removes an active handle owned by the authenticated caller and deletes its private spool file.',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'Content-Type',
+            in: 'header',
+            type: 'string',
+            enum: ['application/x-protobuf'],
+            desc: 'Protobuf InboundStageAbortRequest body.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
         path: '/panel/api/inbounds/:id/guardedRemark',
         summary: 'Reconcile the remark of an independent inbound during a pending node delete.',
         description:

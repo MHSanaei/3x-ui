@@ -1,0 +1,1174 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+)
+
+var (
+	// ErrInboundStageTooLarge reports a staged manifest or payload exceeding negotiated bounds.
+	ErrInboundStageTooLarge = errors.New("staged inbound config exceeds negotiated bounds")
+	// ErrInboundStageBusy reports receiver stage slot, spool budget, or commit saturation.
+	ErrInboundStageBusy = errors.New("receiver staging capacity is busy")
+	// ErrInboundStageStale reports an expired, unknown, wrong-generation, or drifted stage/baseline.
+	ErrInboundStageStale = errors.New("staged inbound handle or target baseline is stale")
+	// ErrInboundStageIntegrity reports a chunk order, length, offset, or digest mismatch.
+	ErrInboundStageIntegrity = errors.New("staged inbound chunk or payload integrity check failed")
+	// ErrInboundStageInvalid reports a malformed or unsupported staged inbound request.
+	ErrInboundStageInvalid = errors.New("staged inbound request is invalid")
+	// ErrInboundStageForbidden reports an authenticated caller attempting to use another caller's handle.
+	ErrInboundStageForbidden = errors.New("staged inbound handle belongs to a different credential")
+)
+
+// InboundStageCaller binds every staged handle to the authenticated peer identity.
+type InboundStageCaller struct {
+	CredentialHash string
+	UserID         int
+	MasterGuid     string
+}
+
+// InboundStageLimits holds receiver-enforced bounds for staged inbound transfers.
+type InboundStageLimits struct {
+	MaxTotalBytes      int64
+	MaxChunkBytes      int
+	MaxChunks          int
+	MaxMemberships     int
+	MaxActivePerSender int
+	MaxActiveGlobal    int
+	MaxSpoolBytes      int64
+	TTL                time.Duration
+}
+
+// DefaultInboundStageLimits returns the conservative V1 receiver limits.
+func DefaultInboundStageLimits() InboundStageLimits {
+	return InboundStageLimits{
+		MaxTotalBytes:      wirecodec.StageMaxTotalBytes,
+		MaxChunkBytes:      wirecodec.StageMaxChunkBytes,
+		MaxChunks:          wirecodec.StageMaxChunks,
+		MaxMemberships:     wirecodec.StageMaxMemberships,
+		MaxActivePerSender: wirecodec.StageMaxActivePerSender,
+		MaxActiveGlobal:    wirecodec.StageMaxActiveGlobal,
+		MaxSpoolBytes:      wirecodec.StageMaxSpoolBytes,
+		TTL:                time.Duration(wirecodec.StageTTLSeconds) * time.Second,
+	}
+}
+
+type stageTargetKey struct {
+	op        nodepb.InboundStageOperation
+	targetID  int
+	targetTag string
+}
+
+type inboundStageBaseline struct {
+	exists      bool
+	inboundID   int
+	tag         string
+	snapshotRev string
+	stateSum    [32]byte
+	digest      string
+}
+
+type inboundStageEntry struct {
+	handle              string
+	caller              InboundStageCaller
+	receiverGuid        string
+	bootID              string
+	dbGen               uint64
+	op                  nodepb.InboundStageOperation
+	targetID            int
+	targetTag           string
+	revisionFingerprint string
+	totalBytes          int64
+	chunkSize           int
+	chunkCount          int
+	payloadSHA256       string
+	membershipCount     int
+	baseline            inboundStageBaseline
+	spoolPath           string
+	nextChunkIndex      int
+	receivedBytes       int64
+	chunkHashes         []string
+	inUse               bool
+	aborted             bool
+	expiresAt           time.Time
+}
+
+type inboundStageReceipt struct {
+	handle            string
+	caller            InboundStageCaller
+	dbGen             uint64
+	payloadSHA256     string
+	totalBytes        int64
+	inboundID         int
+	tag               string
+	protocol          model.Protocol
+	enabled           bool
+	routedMtproto     bool
+	committedState    [32]byte
+	commitApplySeq    uint64
+	runtimeApplied    bool
+	createdAt         time.Time
+	lastAppliedTarget stageTargetKey
+}
+
+const (
+	inboundStageSpoolPrefix = "3x-ui-inbound-stage-"
+	maxInboundStageReceipts = 16
+)
+
+// InboundStageManager coordinates disposable private-spool inbound staging without DB tables.
+type InboundStageManager struct {
+	mu          sync.Mutex
+	limits      InboundStageLimits
+	bootID      string
+	spoolDir    string
+	spoolReady  bool
+	now         func() time.Time
+	stages      map[string]*inboundStageEntry
+	byTarget    map[stageTargetKey]string
+	reserved    int64
+	requestGate chan struct{}
+	commitGate  chan struct{}
+	receipts    map[string]*inboundStageReceipt
+	byApplied   map[stageTargetKey]*inboundStageReceipt
+}
+
+var defaultInboundStageManager = NewInboundStageManager("", DefaultInboundStageLimits())
+
+// DefaultInboundStageManager returns the process-wide bounded stage manager.
+func DefaultInboundStageManager() *InboundStageManager {
+	return defaultInboundStageManager
+}
+
+// NewInboundStageManager constructs an isolated stage manager for production or tests.
+func NewInboundStageManager(spoolDir string, limits InboundStageLimits) *InboundStageManager {
+	if limits.MaxActiveGlobal <= 0 {
+		limits = DefaultInboundStageLimits()
+	}
+	return &InboundStageManager{
+		limits:      limits,
+		bootID:      randomStageHex(16),
+		spoolDir:    spoolDir,
+		now:         time.Now,
+		stages:      make(map[string]*inboundStageEntry),
+		byTarget:    make(map[stageTargetKey]string),
+		requestGate: make(chan struct{}, max(1, limits.MaxActiveGlobal)),
+		commitGate:  make(chan struct{}, 1),
+		receipts:    make(map[string]*inboundStageReceipt),
+		byApplied:   make(map[stageTargetKey]*inboundStageReceipt),
+	}
+}
+
+// AbortAllInboundStages drops every active stage and removes owned spool files on DB restore.
+func AbortAllInboundStages() {
+	defaultInboundStageManager.AbortAll()
+}
+
+// AbortAll removes all active stages, receipts, and spool files owned by this manager.
+func (m *InboundStageManager) AbortAll() {
+	var paths []string
+	m.mu.Lock()
+	for handle, entry := range m.stages {
+		entry.aborted = true
+		delete(m.stages, handle)
+		delete(m.byTarget, entry.targetKey())
+		m.reserved -= entry.totalBytes
+		if !entry.inUse && entry.spoolPath != "" {
+			paths = append(paths, entry.spoolPath)
+		}
+	}
+	if m.reserved < 0 {
+		m.reserved = 0
+	}
+	clear(m.receipts)
+	clear(m.byApplied)
+	m.mu.Unlock()
+	for _, path := range paths {
+		_ = os.Remove(path)
+	}
+}
+
+// Limits returns a copy of this manager's configured staging limits.
+func (m *InboundStageManager) Limits() InboundStageLimits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limits
+}
+
+// TryAcquireRequestSlot bounds concurrent stage HTTP reads before envelope decompression.
+func (m *InboundStageManager) TryAcquireRequestSlot() (func(), bool) {
+	if databaseRestoring() {
+		return nil, false
+	}
+	select {
+	case m.requestGate <- struct{}{}:
+		return func() { <-m.requestGate }, true
+	default:
+		return nil, false
+	}
+}
+
+// SetClockForTest overrides the stage manager clock in unit tests.
+func (m *InboundStageManager) SetClockForTest(fn func() time.Time) {
+	m.mu.Lock()
+	if fn == nil {
+		m.now = time.Now
+	} else {
+		m.now = fn
+	}
+	m.mu.Unlock()
+}
+
+// SetLimitsForTest updates limits and request gate capacity in unit tests.
+func (m *InboundStageManager) SetLimitsForTest(limits InboundStageLimits) {
+	m.mu.Lock()
+	m.limits = limits
+	m.requestGate = make(chan struct{}, max(1, limits.MaxActiveGlobal))
+	m.mu.Unlock()
+}
+
+// SpoolDir returns the manager's private spool directory once initialized.
+func (m *InboundStageManager) SpoolDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.spoolDir
+}
+
+// ActiveCount reports currently active stages and reserved spool bytes.
+func (m *InboundStageManager) ActiveCount() (int, int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.stages), m.reserved
+}
+
+func (e *inboundStageEntry) targetKey() stageTargetKey {
+	if e.op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE {
+		return stageTargetKey{op: e.op, targetID: e.targetID}
+	}
+	return stageTargetKey{op: e.op, targetTag: e.targetTag}
+}
+
+func (e *inboundStageEntry) matchesCaller(caller InboundStageCaller) bool {
+	return caller.UserID > 0 &&
+		e.caller.UserID == caller.UserID &&
+		e.caller.MasterGuid == caller.MasterGuid &&
+		subtle.ConstantTimeCompare([]byte(e.caller.CredentialHash), []byte(caller.CredentialHash)) == 1
+}
+
+func (e *inboundStageEntry) matchesManifest(req *nodepb.InboundStageBeginRequest, baselineDigest string) bool {
+	return e.op == req.Operation &&
+		e.targetID == int(req.TargetId) &&
+		e.targetTag == req.TargetTag &&
+		e.revisionFingerprint == req.RevisionFingerprint &&
+		e.totalBytes == req.TotalBytes &&
+		e.chunkSize == int(req.ChunkSize) &&
+		e.chunkCount == int(req.ChunkCount) &&
+		e.payloadSHA256 == req.PayloadSha256 &&
+		e.membershipCount == int(req.MembershipCount) &&
+		e.baseline.digest == baselineDigest
+}
+
+func (m *InboundStageManager) sweepLocked(now time.Time, currentDBGen uint64) []string {
+	var paths []string
+	for handle, entry := range m.stages {
+		if !entry.aborted && entry.dbGen == currentDBGen && now.Before(entry.expiresAt) {
+			continue
+		}
+		entry.aborted = true
+		delete(m.stages, handle)
+		if cur, ok := m.byTarget[entry.targetKey()]; ok && cur == handle {
+			delete(m.byTarget, entry.targetKey())
+		}
+		m.reserved -= entry.totalBytes
+		if !entry.inUse && entry.spoolPath != "" {
+			paths = append(paths, entry.spoolPath)
+		}
+	}
+	if m.reserved < 0 {
+		m.reserved = 0
+	}
+	for handle, rec := range m.receipts {
+		if rec.dbGen != currentDBGen || now.Sub(rec.createdAt) >= m.limits.TTL {
+			delete(m.receipts, handle)
+			if cur, ok := m.byApplied[rec.lastAppliedTarget]; ok && cur == rec {
+				delete(m.byApplied, rec.lastAppliedTarget)
+			}
+		}
+	}
+	return paths
+}
+
+func (m *InboundStageManager) ensureSpoolDirLocked() (string, error) {
+	if m.spoolReady && m.spoolDir != "" {
+		return m.spoolDir, nil
+	}
+	if m.spoolDir == "" {
+		cleanupOrphanStageDirs(os.TempDir())
+		m.spoolDir = filepath.Join(os.TempDir(), fmt.Sprintf("%s%d-%s", inboundStageSpoolPrefix, os.Getpid(), m.bootID[:12]))
+	}
+	if err := os.MkdirAll(m.spoolDir, 0o700); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(m.spoolDir, 0o700)
+	m.spoolReady = true
+	return m.spoolDir, nil
+}
+
+func cleanupOrphanStageDirs(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), inboundStageSpoolPrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(entry.Name(), inboundStageSpoolPrefix)
+		pidStr, _, ok := strings.Cut(rest, "-")
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 || pid == os.Getpid() {
+			continue
+		}
+		if runtime.GOOS == "linux" {
+			if _, statErr := os.Stat("/proc/" + strconv.Itoa(pid)); errors.Is(statErr, os.ErrNotExist) {
+				_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+}
+
+func (m *InboundStageManager) validateBeginRequest(req *nodepb.InboundStageBeginRequest, limits InboundStageLimits) error {
+	if req == nil || req.CodecVersion != wirecodec.StageCodecVersion {
+		return ErrInboundStageInvalid
+	}
+	if len(req.TargetTag) > 256 || len(req.RevisionFingerprint) > 128 || !isLowerHexSHA256(req.PayloadSha256) {
+		return ErrInboundStageInvalid
+	}
+	switch req.Operation {
+	case nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD:
+		if req.TargetId != 0 || strings.TrimSpace(req.TargetTag) == "" {
+			return ErrInboundStageInvalid
+		}
+	case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
+		if req.TargetId <= 0 {
+			return ErrInboundStageInvalid
+		}
+	default:
+		return ErrInboundStageInvalid
+	}
+	if req.TotalBytes <= 0 || req.ChunkSize <= 0 || req.ChunkCount <= 0 || req.MembershipCount < 0 {
+		return ErrInboundStageInvalid
+	}
+	if req.TotalBytes > limits.MaxTotalBytes ||
+		int(req.ChunkSize) > limits.MaxChunkBytes ||
+		int(req.ChunkCount) > limits.MaxChunks ||
+		int(req.MembershipCount) > limits.MaxMemberships {
+		return ErrInboundStageTooLarge
+	}
+	chunkSize := int64(req.ChunkSize)
+	chunkCount := int64(req.ChunkCount)
+	minBytes := (chunkCount - 1) * chunkSize
+	maxBytes := chunkCount * chunkSize
+	if req.TotalBytes <= minBytes || req.TotalBytes > maxBytes {
+		return ErrInboundStageInvalid
+	}
+	return nil
+}
+
+func (m *InboundStageManager) captureBaseline(ctx context.Context, caller InboundStageCaller, op nodepb.InboundStageOperation, targetID int, targetTag string, dbGen uint64, receiverGuid string) (inboundStageBaseline, error) {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return inboundStageBaseline{}, ErrInboundStageBusy
+	}
+	defer end()
+
+	var baseline inboundStageBaseline
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != dbGen {
+			return ErrInboundStageStale
+		}
+		switch op {
+		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD:
+			var count int64
+			if err := tx.Model(&model.Inbound{}).Where("tag = ?", targetTag).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrInboundStageStale
+			}
+			baseline = inboundStageBaseline{
+				exists: false,
+				tag:    targetTag,
+				digest: stageBaselineDigest("add", m.bootID, dbGen, receiverGuid, caller.UserID, 0, targetTag, "", [32]byte{}),
+			}
+			return nil
+		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
+			var stored model.Inbound
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", targetID).Take(&stored).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrInboundStageStale
+				}
+				return err
+			}
+			if stored.NodeID != nil || stored.UserId != caller.UserID {
+				return ErrInboundStageStale
+			}
+			if targetTag != "" && stored.Tag != targetTag {
+				return ErrInboundStageStale
+			}
+			if err := inboundmove.CheckInboundFence(ctx, tx, stored.Id); err != nil {
+				return ErrInboundStageStale
+			}
+			stateSum, found, err := inboundPushStateSumStrict(tx, stored.Id)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return ErrInboundStageStale
+			}
+			baseline = inboundStageBaseline{
+				exists:      true,
+				inboundID:   stored.Id,
+				tag:         stored.Tag,
+				snapshotRev: stored.SnapshotRevision,
+				stateSum:    stateSum,
+				digest:      stageBaselineDigest("update", m.bootID, dbGen, receiverGuid, caller.UserID, stored.Id, stored.Tag, stored.SnapshotRevision, stateSum),
+			}
+			return nil
+		default:
+			return ErrInboundStageInvalid
+		}
+	})
+	if err != nil {
+		return inboundStageBaseline{}, err
+	}
+	return baseline, nil
+}
+
+// Begin validates the manifest, captures target baseline, and reserves a bounded spool slot.
+func (m *InboundStageManager) Begin(ctx context.Context, caller InboundStageCaller, req *nodepb.InboundStageBeginRequest) (*nodepb.InboundStageBeginResponse, error) {
+	if caller.CredentialHash == "" || caller.UserID <= 0 {
+		return nil, ErrInboundStageForbidden
+	}
+	if databaseRestoring() {
+		return nil, ErrInboundStageBusy
+	}
+	limits := m.Limits()
+	if err := m.validateBeginRequest(req, limits); err != nil {
+		return nil, err
+	}
+	dbGen := database.ConnectionGeneration()
+	receiverGuid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return nil, err
+	}
+	baseline, err := m.captureBaseline(ctx, caller, req.Operation, int(req.TargetId), req.TargetTag, dbGen, receiverGuid)
+	if err != nil {
+		return nil, err
+	}
+	key := stageTargetKey{op: req.Operation, targetID: int(req.TargetId)}
+	if req.Operation == nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD {
+		key.targetTag = req.TargetTag
+	}
+
+	m.mu.Lock()
+	now := m.now()
+	stalePaths := m.sweepLocked(now, dbGen)
+	// Fast-confirm an already-committed revision without re-uploading chunks.
+	if req.Operation == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE {
+		if rec, ok := m.byApplied[key]; ok &&
+			rec.dbGen == dbGen &&
+			rec.payloadSHA256 == req.PayloadSha256 &&
+			rec.totalBytes == req.TotalBytes &&
+			rec.committedState == baseline.stateSum &&
+			rec.matchesCaller(caller) {
+			outcome := m.receiptRuntimeOutcome(rec)
+			resp := &nodepb.InboundStageBeginResponse{
+				MaxTotalBytes:       limits.MaxTotalBytes,
+				MaxChunkBytes:       int32(limits.MaxChunkBytes),
+				MaxChunks:           int32(limits.MaxChunks),
+				MaxMemberships:      int32(limits.MaxMemberships),
+				TtlSeconds:          int64(limits.TTL / time.Second),
+				ReceiverIncarnation: stageIncarnation(m.bootID, dbGen),
+				BaselineDigest:      baseline.digest,
+				AlreadyApplied:      true,
+				AppliedInboundId:    int64(rec.inboundID),
+				AppliedTag:          rec.tag,
+				RuntimeOutcome:      outcome,
+			}
+			m.mu.Unlock()
+			removeStagePaths(stalePaths)
+			return resp, nil
+		}
+	}
+	if existingHandle, exists := m.byTarget[key]; exists {
+		existing := m.stages[existingHandle]
+		if existing != nil && existing.matchesCaller(caller) && existing.matchesManifest(req, baseline.digest) {
+			resp := m.beginResponseLocked(existing)
+			m.mu.Unlock()
+			removeStagePaths(stalePaths)
+			return resp, nil
+		}
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageBusy
+	}
+	senderActive := 0
+	for _, entry := range m.stages {
+		if subtle.ConstantTimeCompare([]byte(entry.caller.CredentialHash), []byte(caller.CredentialHash)) == 1 {
+			senderActive++
+		}
+	}
+	if senderActive >= limits.MaxActivePerSender ||
+		len(m.stages) >= limits.MaxActiveGlobal ||
+		m.reserved+req.TotalBytes > limits.MaxSpoolBytes {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageBusy
+	}
+	dir, err := m.ensureSpoolDirLocked()
+	if err != nil {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, err
+	}
+	handle := randomStageHex(16)
+	spoolPath := filepath.Join(dir, "stage-"+handle+".bin")
+	file, err := os.OpenFile(spoolPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, err
+	}
+	_ = file.Close()
+
+	entry := &inboundStageEntry{
+		handle:              handle,
+		caller:              caller,
+		receiverGuid:        receiverGuid,
+		bootID:              m.bootID,
+		dbGen:               dbGen,
+		op:                  req.Operation,
+		targetID:            int(req.TargetId),
+		targetTag:           req.TargetTag,
+		revisionFingerprint: req.RevisionFingerprint,
+		totalBytes:          req.TotalBytes,
+		chunkSize:           int(req.ChunkSize),
+		chunkCount:          int(req.ChunkCount),
+		payloadSHA256:       req.PayloadSha256,
+		membershipCount:     int(req.MembershipCount),
+		baseline:            baseline,
+		spoolPath:           spoolPath,
+		chunkHashes:         make([]string, int(req.ChunkCount)),
+		expiresAt:           now.Add(limits.TTL),
+	}
+	m.stages[handle] = entry
+	m.byTarget[key] = handle
+	m.reserved += entry.totalBytes
+	resp := m.beginResponseLocked(entry)
+	m.mu.Unlock()
+	removeStagePaths(stalePaths)
+	return resp, nil
+}
+
+func (m *InboundStageManager) beginResponseLocked(entry *inboundStageEntry) *nodepb.InboundStageBeginResponse {
+	return &nodepb.InboundStageBeginResponse{
+		Handle:              entry.handle,
+		MaxTotalBytes:       m.limits.MaxTotalBytes,
+		MaxChunkBytes:       int32(m.limits.MaxChunkBytes),
+		MaxChunks:           int32(m.limits.MaxChunks),
+		MaxMemberships:      int32(m.limits.MaxMemberships),
+		TtlSeconds:          int64(m.limits.TTL / time.Second),
+		ReceiverIncarnation: stageIncarnation(entry.bootID, entry.dbGen),
+		BaselineDigest:      entry.baseline.digest,
+		NextChunkIndex:      int32(entry.nextChunkIndex),
+	}
+}
+
+// Chunk validates and appends one sequential chunk to the stage's private spool file.
+func (m *InboundStageManager) Chunk(_ context.Context, caller InboundStageCaller, req *nodepb.InboundStageChunkRequest) (*nodepb.InboundStageChunkResponse, error) {
+	if caller.CredentialHash == "" || caller.UserID <= 0 {
+		return nil, ErrInboundStageForbidden
+	}
+	if databaseRestoring() {
+		return nil, ErrInboundStageBusy
+	}
+	if req == nil || !isStageHandle(req.Handle) || req.Index < 0 || req.Offset < 0 || len(req.Data) == 0 || !isLowerHexSHA256(req.ChunkSha256) {
+		return nil, ErrInboundStageIntegrity
+	}
+	dbGen := database.ConnectionGeneration()
+
+	m.mu.Lock()
+	stalePaths := m.sweepLocked(m.now(), dbGen)
+	entry, ok := m.stages[req.Handle]
+	if !ok {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageStale
+	}
+	if !entry.matchesCaller(caller) {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageForbidden
+	}
+	if entry.inUse {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageBusy
+	}
+	entry.inUse = true
+	chunkSize := entry.chunkSize
+	chunkCount := entry.chunkCount
+	totalBytes := entry.totalBytes
+	nextIdx := entry.nextChunkIndex
+	received := entry.receivedBytes
+	spoolPath := entry.spoolPath
+	var prevHash string
+	if int(req.Index) < nextIdx && int(req.Index) < len(entry.chunkHashes) {
+		prevHash = entry.chunkHashes[req.Index]
+	}
+	m.mu.Unlock()
+	removeStagePaths(stalePaths)
+
+	releaseEntry := func() {
+		var removePath string
+		m.mu.Lock()
+		entry.inUse = false
+		if entry.aborted {
+			removePath = entry.spoolPath
+		}
+		m.mu.Unlock()
+		if removePath != "" {
+			_ = os.Remove(removePath)
+		}
+	}
+	defer releaseEntry()
+
+	idx := int(req.Index)
+	if idx >= chunkCount {
+		return nil, ErrInboundStageIntegrity
+	}
+	expectedOffset := int64(idx) * int64(chunkSize)
+	expectedLen := int64(chunkSize)
+	if idx == chunkCount-1 {
+		expectedLen = totalBytes - expectedOffset
+	}
+	if req.Offset != expectedOffset || int64(len(req.Data)) != expectedLen {
+		return nil, ErrInboundStageIntegrity
+	}
+	if subtle.ConstantTimeCompare([]byte(wirecodec.Sha256Hex(req.Data)), []byte(req.ChunkSha256)) != 1 {
+		return nil, ErrInboundStageIntegrity
+	}
+	if idx < nextIdx {
+		if subtle.ConstantTimeCompare([]byte(prevHash), []byte(req.ChunkSha256)) == 1 {
+			return &nodepb.InboundStageChunkResponse{
+				Handle:         req.Handle,
+				AcceptedIndex:  req.Index,
+				NextChunkIndex: int32(nextIdx),
+				ReceivedBytes:  received,
+			}, nil
+		}
+		return nil, ErrInboundStageIntegrity
+	}
+	if idx != nextIdx {
+		return nil, ErrInboundStageIntegrity
+	}
+	if err := writeStageChunkAt(spoolPath, req.Data, expectedOffset); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	if entry.aborted || entry.dbGen != database.ConnectionGeneration() || !m.now().Before(entry.expiresAt) {
+		m.mu.Unlock()
+		return nil, ErrInboundStageStale
+	}
+	entry.chunkHashes[idx] = req.ChunkSha256
+	entry.nextChunkIndex = idx + 1
+	entry.receivedBytes += int64(len(req.Data))
+	resp := &nodepb.InboundStageChunkResponse{
+		Handle:         req.Handle,
+		AcceptedIndex:  req.Index,
+		NextChunkIndex: int32(entry.nextChunkIndex),
+		ReceivedBytes:  entry.receivedBytes,
+	}
+	m.mu.Unlock()
+	return resp, nil
+}
+
+// Abort cancels an active stage owned by caller and removes its spool file.
+func (m *InboundStageManager) Abort(caller InboundStageCaller, handle string) error {
+	if caller.CredentialHash == "" || caller.UserID <= 0 {
+		return ErrInboundStageForbidden
+	}
+	if !isStageHandle(handle) {
+		return ErrInboundStageInvalid
+	}
+	m.mu.Lock()
+	stalePaths := m.sweepLocked(m.now(), database.ConnectionGeneration())
+	entry, ok := m.stages[handle]
+	if !ok {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil
+	}
+	if !entry.matchesCaller(caller) {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return ErrInboundStageForbidden
+	}
+	entry.aborted = true
+	delete(m.stages, handle)
+	if cur, exists := m.byTarget[entry.targetKey()]; exists && cur == handle {
+		delete(m.byTarget, entry.targetKey())
+	}
+	m.reserved -= entry.totalBytes
+	if m.reserved < 0 {
+		m.reserved = 0
+	}
+	var path string
+	if !entry.inUse {
+		path = entry.spoolPath
+	}
+	m.mu.Unlock()
+	removeStagePaths(stalePaths)
+	if path != "" {
+		_ = os.Remove(path)
+	}
+	return nil
+}
+
+// StageApplyFunc validates and applies a decoded staged inbound via existing service paths.
+type StageApplyFunc func(ctx context.Context, op nodepb.InboundStageOperation, inbound *model.Inbound, precond func(tx *gorm.DB) error) (applied *model.Inbound, runtimeApplied bool, err error)
+
+// Commit seals, verifies, decodes, and commits a staged inbound once via applyFn.
+func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCaller, req *nodepb.InboundStageCommitRequest, applyFn StageApplyFunc) (*nodepb.InboundStageCommitResponse, error) {
+	if caller.CredentialHash == "" || caller.UserID <= 0 {
+		return nil, ErrInboundStageForbidden
+	}
+	if databaseRestoring() {
+		return nil, ErrInboundStageBusy
+	}
+	if req == nil || !isStageHandle(req.Handle) || !isLowerHexSHA256(req.PayloadSha256) || req.TotalBytes <= 0 {
+		return nil, ErrInboundStageInvalid
+	}
+	dbGen := database.ConnectionGeneration()
+
+	m.mu.Lock()
+	stalePaths := m.sweepLocked(m.now(), dbGen)
+	if rec, ok := m.receipts[req.Handle]; ok {
+		if !rec.matchesCaller(caller) {
+			m.mu.Unlock()
+			removeStagePaths(stalePaths)
+			return nil, ErrInboundStageForbidden
+		}
+		if rec.dbGen != dbGen || rec.payloadSHA256 != req.PayloadSha256 || rec.totalBytes != req.TotalBytes {
+			delete(m.receipts, req.Handle)
+			m.mu.Unlock()
+			removeStagePaths(stalePaths)
+			return nil, ErrInboundStageStale
+		}
+		recCopy := *rec
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		if !m.verifyReceiptStillCurrent(ctx, &recCopy) {
+			m.mu.Lock()
+			delete(m.receipts, req.Handle)
+			m.mu.Unlock()
+			return nil, ErrInboundStageStale
+		}
+		return &nodepb.InboundStageCommitResponse{
+			InboundId:      int64(recCopy.inboundID),
+			Tag:            recCopy.tag,
+			PayloadSha256:  recCopy.payloadSHA256,
+			Committed:      true,
+			RuntimeOutcome: m.receiptRuntimeOutcome(&recCopy),
+		}, nil
+	}
+	entry, ok := m.stages[req.Handle]
+	if !ok {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageStale
+	}
+	if !entry.matchesCaller(caller) {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageForbidden
+	}
+	if entry.inUse {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageBusy
+	}
+	if subtle.ConstantTimeCompare([]byte(entry.payloadSHA256), []byte(req.PayloadSha256)) != 1 ||
+		entry.totalBytes != req.TotalBytes ||
+		entry.nextChunkIndex != entry.chunkCount ||
+		entry.receivedBytes != entry.totalBytes {
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageIntegrity
+	}
+	// Serialize large decode and commit globally without blocking other endpoints.
+	select {
+	case m.commitGate <- struct{}{}:
+	default:
+		m.mu.Unlock()
+		removeStagePaths(stalePaths)
+		return nil, ErrInboundStageBusy
+	}
+	entry.inUse = true
+	limits := m.limits
+	m.mu.Unlock()
+	removeStagePaths(stalePaths)
+
+	defer func() {
+		<-m.commitGate
+	}()
+	removeEntry := func() {
+		m.mu.Lock()
+		entry.inUse = false
+		entry.aborted = true
+		if cur, exists := m.stages[entry.handle]; exists && cur == entry {
+			delete(m.stages, entry.handle)
+			if targetH, ok := m.byTarget[entry.targetKey()]; ok && targetH == entry.handle {
+				delete(m.byTarget, entry.targetKey())
+			}
+			m.reserved -= entry.totalBytes
+			if m.reserved < 0 {
+				m.reserved = 0
+			}
+		}
+		path := entry.spoolPath
+		m.mu.Unlock()
+		if path != "" {
+			_ = os.Remove(path)
+		}
+	}
+	defer removeEntry()
+
+	pbReq, err := decodeVerifiedStageSpool(entry.spoolPath, entry.totalBytes, entry.payloadSHA256)
+	if err != nil {
+		return nil, err
+	}
+
+	inbound := &model.Inbound{}
+	panelruntime.InboundConfigPushFromProto(pbReq, inbound)
+	inbound.UserId = caller.UserID
+	inbound.NodeID = nil
+	if entry.op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE {
+		inbound.Id = entry.targetID
+	} else {
+		inbound.Id = 0
+		if inbound.Tag != entry.targetTag {
+			return nil, ErrInboundStageIntegrity
+		}
+	}
+
+	memberships, err := countInboundMembershipsBounded(inbound.Settings, limits.MaxMemberships)
+	if err != nil {
+		return nil, err
+	}
+	if memberships != entry.membershipCount {
+		return nil, ErrInboundStageIntegrity
+	}
+
+	precond := func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != entry.dbGen {
+			return ErrInboundStageStale
+		}
+		switch entry.op {
+		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD:
+			var count int64
+			if err := tx.Model(&model.Inbound{}).Where("tag = ?", entry.targetTag).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return ErrInboundStageStale
+			}
+			return nil
+		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
+			var stored model.Inbound
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", entry.targetID).Take(&stored).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrInboundStageStale
+				}
+				return err
+			}
+			if stored.NodeID != nil || stored.UserId != caller.UserID ||
+				stored.Tag != entry.baseline.tag ||
+				stored.SnapshotRevision != entry.baseline.snapshotRev {
+				return ErrInboundStageStale
+			}
+			currentSum, found, err := inboundPushStateSumStrict(tx, stored.Id)
+			if err != nil {
+				return err
+			}
+			if !found || currentSum != entry.baseline.stateSum {
+				return ErrInboundStageStale
+			}
+			return nil
+		default:
+			return ErrInboundStageInvalid
+		}
+	}
+
+	commitApplySeq := xrayApplySeq.Load()
+	applied, runtimeApplied, err := applyFn(ctx, entry.op, inbound, precond)
+	if err != nil {
+		return nil, err
+	}
+
+	committedState := m.readCommittedState(ctx, applied.Id, entry.dbGen)
+	outcome := nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING
+	if runtimeApplied {
+		outcome = nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
+	}
+	if committedState != ([32]byte{}) {
+		rec := &inboundStageReceipt{
+			handle:            entry.handle,
+			caller:            caller,
+			dbGen:             entry.dbGen,
+			payloadSHA256:     entry.payloadSHA256,
+			totalBytes:        entry.totalBytes,
+			inboundID:         applied.Id,
+			tag:               applied.Tag,
+			protocol:          applied.Protocol,
+			enabled:           applied.Enable,
+			routedMtproto:     mtprotoRoutesThroughXray(applied),
+			committedState:    committedState,
+			commitApplySeq:    commitApplySeq,
+			runtimeApplied:    runtimeApplied,
+			createdAt:         m.now(),
+			lastAppliedTarget: stageTargetKey{op: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, targetID: applied.Id},
+		}
+		m.storeReceipt(rec)
+	}
+	return &nodepb.InboundStageCommitResponse{
+		InboundId:      int64(applied.Id),
+		Tag:            applied.Tag,
+		PayloadSha256:  entry.payloadSHA256,
+		Committed:      true,
+		RuntimeOutcome: outcome,
+	}, nil
+}
+
+func (m *InboundStageManager) storeReceipt(rec *inboundStageReceipt) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.receipts) >= maxInboundStageReceipts {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range m.receipts {
+			if oldestKey == "" || v.createdAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.createdAt
+			}
+		}
+		if oldestKey != "" {
+			if old := m.receipts[oldestKey]; old != nil {
+				if cur, ok := m.byApplied[old.lastAppliedTarget]; ok && cur == old {
+					delete(m.byApplied, old.lastAppliedTarget)
+				}
+			}
+			delete(m.receipts, oldestKey)
+		}
+	}
+	m.receipts[rec.handle] = rec
+	m.byApplied[rec.lastAppliedTarget] = rec
+}
+
+func (m *InboundStageManager) readCommittedState(ctx context.Context, inboundID int, dbGen uint64) [32]byte {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return [32]byte{}
+	}
+	defer end()
+	if database.ConnectionGeneration() != dbGen {
+		return [32]byte{}
+	}
+	sum, found, err := inboundPushStateSumStrict(database.GetDB().WithContext(ctx), inboundID)
+	if err != nil || !found {
+		return [32]byte{}
+	}
+	return sum
+}
+
+func (m *InboundStageManager) verifyReceiptStillCurrent(ctx context.Context, rec *inboundStageReceipt) bool {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return false
+	}
+	defer end()
+	if database.ConnectionGeneration() != rec.dbGen {
+		return false
+	}
+	sum, found, err := inboundPushStateSumStrict(database.GetDB().WithContext(ctx), rec.inboundID)
+	return err == nil && found && sum == rec.committedState
+}
+
+func (m *InboundStageManager) receiptRuntimeOutcome(rec *inboundStageReceipt) nodepb.InboundStageRuntimeOutcome {
+	if rec.runtimeApplied {
+		return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
+	}
+	if !rec.enabled {
+		return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
+	}
+	if servedOutsideXray(rec.protocol) && !rec.routedMtproto {
+		return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING
+	}
+	if (&XrayService{}).IsXrayRunning() &&
+		pendingXrayRestart.Load() == nil &&
+		!isNeedXrayReconcile.Load() &&
+		xrayState.heldBackReason() == "" &&
+		xrayLastCompletedSeq.Load() > rec.commitApplySeq {
+		return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
+	}
+	return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING
+}
+
+func (r *inboundStageReceipt) matchesCaller(caller InboundStageCaller) bool {
+	return caller.UserID > 0 &&
+		r.caller.UserID == caller.UserID &&
+		r.caller.MasterGuid == caller.MasterGuid &&
+		subtle.ConstantTimeCompare([]byte(r.caller.CredentialHash), []byte(caller.CredentialHash)) == 1
+}
+
+func countInboundMembershipsBounded(settings string, maxMemberships int) (int, error) {
+	count, err := wirecodec.CountInboundSettingsMemberships(settings, maxMemberships)
+	if errors.Is(err, wirecodec.ErrStageMembershipLimit) {
+		return 0, ErrInboundStageTooLarge
+	}
+	if err != nil {
+		return 0, ErrInboundStageInvalid
+	}
+	return count, nil
+}
+
+func writeStageChunkAt(path string, data []byte, offset int64) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	n, writeErr := f.WriteAt(data, offset)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if n != len(data) {
+		return io.ErrShortWrite
+	}
+	return closeErr
+}
+
+func decodeVerifiedStageSpool(path string, totalBytes int64, wantSHA256 string) (*nodepb.InboundConfigPushRequest, error) {
+	raw, err := readVerifiedStageSpool(path, totalBytes, wantSHA256)
+	if err != nil {
+		return nil, err
+	}
+	var pbReq nodepb.InboundConfigPushRequest
+	if err := (proto.UnmarshalOptions{RecursionLimit: 32}).Unmarshal(raw, &pbReq); err != nil || len(pbReq.ProtoReflect().GetUnknown()) > 0 {
+		return nil, ErrInboundStageInvalid
+	}
+	return &pbReq, nil
+}
+
+func readVerifiedStageSpool(path string, totalBytes int64, wantSHA256 string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, ErrInboundStageStale
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, totalBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) != totalBytes {
+		return nil, ErrInboundStageIntegrity
+	}
+	if subtle.ConstantTimeCompare([]byte(wirecodec.Sha256Hex(raw)), []byte(wantSHA256)) != 1 {
+		return nil, ErrInboundStageIntegrity
+	}
+	return raw, nil
+}
+
+func stageIncarnation(bootID string, dbGen uint64) string {
+	return bootID + ":" + strconv.FormatUint(dbGen, 10)
+}
+
+func stageBaselineDigest(op, bootID string, dbGen uint64, receiverGuid string, userID, inboundID int, tag, snapshotRev string, stateSum [32]byte) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, v := range []any{"inbound-stage-baseline-v1", op, bootID, dbGen, receiverGuid, userID, inboundID, tag, snapshotRev, hex.EncodeToString(stateSum[:])} {
+		_ = enc.Encode(v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func randomStageHex(byteLen int) string {
+	buf := make([]byte, byteLen)
+	if _, err := rand.Read(buf); err != nil {
+		var fallback bytes.Buffer
+		fallback.WriteString(strconv.FormatInt(time.Now().UnixNano(), 16))
+		sum := sha256.Sum256(fallback.Bytes())
+		return hex.EncodeToString(sum[:min(byteLen, len(sum))])
+	}
+	return hex.EncodeToString(buf)
+}
+
+func isLowerHexSHA256(s string) bool {
+	return isLowerHexLen(s, sha256.Size*2)
+}
+
+func isStageHandle(s string) bool {
+	return isLowerHexLen(s, 32)
+}
+
+func isLowerHexLen(s string, want int) bool {
+	if len(s) != want {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func removeStagePaths(paths []string) {
+	for _, path := range paths {
+		if path != "" {
+			_ = os.Remove(path)
+		}
+	}
+}
