@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +53,8 @@ type InboundService struct {
 	MasterGuid string
 	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
 	WriteOrigin ClientWriteOrigin
+	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
+	ArmRestart func()
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
@@ -970,7 +974,7 @@ func shadowsocksRealityProtection(inbound *model.Inbound) (ShadowsocksRealitySta
 	}
 	if hasTransport {
 		transport, err := jsonStringValue(transportRaw)
-		if err != nil || !isTCPTransport(transport) {
+		if err != nil || !common.IsTCPTransport(transport) {
 			return ShadowsocksRealityInvalid, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
 		}
 	}
@@ -1018,10 +1022,6 @@ func canonicalShadowsocksReality(streamSettings []byte) error {
 
 func shadowsocksRealityRejection(format string, args ...any) error {
 	return wirecodec.WithInboundConfigRejection(common.NewErrorf(format, args...), wirecodec.InboundValidationFailed)
-}
-
-func isTCPTransport(network string) bool {
-	return strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
 }
 
 func jsonNullValue(raw json.RawMessage) bool {
@@ -1624,6 +1624,10 @@ func (s *InboundService) normalizeMtprotoXrayPort(inbound *model.Inbound, oldSet
 // then saves the inbound to the database and optionally adds it to the running Xray instance.
 // Returns the created inbound, whether Xray needs restart, and any error.
 func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
+	return s.AddInboundContext(context.Background(), inbound)
+}
+
+func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
 	if err := normalizeVlessFallbacks(inbound); err != nil {
@@ -1667,6 +1671,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	}
 	if err := validateShadowsocks2022Inbound(inbound.Protocol, inbound.Settings); err != nil {
 		return inbound, false, err
+	}
+	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
@@ -1787,7 +1794,8 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 	needRestart := false
 	var postCommitApply func()
-	err = runSerializedTx(func(tx *gorm.DB) error {
+	clientEmails := clientEmailsFromClients(clients)
+	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1895,20 +1903,29 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 					return perr
 				}
 				if push {
-					// An imported or master-pushed row lists its disabled and depleted clients too.
-					payload, bErr := s.buildInboundForLocalRuntime(tx, inbound)
-					if bErr != nil {
-						logger.Debug("Unable to prepare runtime inbound config:", bErr)
+					// Snapshot only DB metadata inside tx; build runtime JSON post-commit (#7652).
+					snap, sErr := s.loadRuntimeInboundSnapshot(tx, inbound, clientEmails, true)
+					if sErr != nil {
+						logger.Debug("Unable to prepare runtime inbound config:", sErr)
 						if inbound.Protocol != model.MTProto && inbound.Protocol != model.TUIC {
 							needRestart = true
 						}
 					} else {
+						committedInbound := *inbound
 						postCommitApply = func() {
+							payload, bErr := buildRuntimeInboundFromSnapshot(&committedInbound, snap)
+							if bErr != nil {
+								logger.Debug("Unable to prepare runtime inbound config:", bErr)
+								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
+									needRestart = true
+								}
+								return
+							}
 							if err1 := rt.AddInbound(context.Background(), payload); err1 == nil {
-								logger.Debug("New inbound added on", rt.Name(), ":", inbound.Tag)
+								logger.Debug("New inbound added on", rt.Name(), ":", committedInbound.Tag)
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
-								if inbound.Protocol != model.MTProto && inbound.Protocol != model.TUIC {
+								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
 									needRestart = true
 								}
 							}
@@ -1921,7 +1938,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return inbound, false, err
 	}
@@ -2387,7 +2404,16 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 }
 
 func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
+	return s.UpdateInboundContext(context.Background(), inbound)
+}
+
+func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	var pushSum [32]byte
+	if s.FromNodeSync {
+		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
+		pushSum = sha256.Sum256(raw)
+	}
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
@@ -2409,6 +2435,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	}
 	if err := validateShadowsocks2022Inbound(inbound.Protocol, inbound.Settings); err != nil {
 		return inbound, false, err
+	}
+	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
@@ -2478,12 +2507,68 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	oldBits := inboundTransports(oldInbound.Protocol, oldInbound.StreamSettings, oldInbound.Settings)
 	oldTagWasAuto := isAutoGeneratedTag(tag, oldInbound.Port, oldInbound.NodeID, oldBits)
 
-	needRestart := false
-	var xrayConfigChanged bool
-	var revokesAccess bool
-	var postCommitApply func()
+	// Decode incoming payload off the serialized writer (#7652); skip it when
+	// an existing push receipt already matches this pushSum (#7674).
+	var (
+		fields               map[string]any
+		fieldsOK             bool
+		incomingClients      []model.Client
+		incomingClientsErr   error
+		incomingDecoded      bool
+		inboundVlessDecrypt  bool
+		inboundCanEnableFlow bool
+	)
+	decodeIncoming := func() error {
+		if incomingDecoded {
+			return nil
+		}
+		fields, fieldsOK = settingsObject(inbound.Settings)
+		if s.FromNodeSync && fieldsOK {
+			if clients, ok := fields["clients"].([]any); ok {
+				preChanged := false
+				method, _ := fields["method"].(string)
+				if regenerateMismatchedShadowsocksKeys(method, clients) {
+					preChanged = true
+					logger.Warning("Shadowsocks inbound", inbound.Id, "method change resized keys; regenerated mismatched client PSK(s)")
+				}
+				if inbound.DisableFlow && clearClientFlows(clients) {
+					preChanged = true
+				}
+				if preChanged {
+					encodedSettings, encErr := encodeSettings(fields)
+					if encErr != nil {
+						return encErr
+					}
+					inbound.Settings = encodedSettings
+				}
+			}
+		}
+		incomingClients, incomingClientsErr = ParseInboundSettingsClients(inbound.Settings)
+		inboundVlessDecrypt = inbound.Protocol == model.VLESS && vlessDecryptionEnabled(inbound.Settings)
+		inboundCanEnableFlow = !inbound.DisableFlow && inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
+		incomingDecoded = true
+		return nil
+	}
+	likelyReceiptReplay := false
+	if raw, ok := nodePushReceipt.Load(oldInbound.Id); s.FromNodeSync && ok {
+		if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum && rec.committedState != ([32]byte{}) {
+			likelyReceiptReplay = true
+		}
+	}
+	if !likelyReceiptReplay {
+		if err := decodeIncoming(); err != nil {
+			return inbound, false, err
+		}
+	}
 
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed bool
+	var runningBefore model.Inbound
+	var storedClientsSnapshot, newClientsSnapshot []model.Client
+	var committedState [32]byte
+	var postCommitApply func()
+	var publishedReceipt, matchedReceipt *inboundPushReceipt
+
+	txErr := runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}
@@ -2501,29 +2586,41 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		running := *stored
 		oldInbound = stored
-		storedFields, storedOK := settingsObject(stored.Settings)
-		fields, fieldsOK := settingsObject(inbound.Settings)
-		// encoded: inbound.Settings is fields' own encoding, so the steps below
-		// re-encode only what they change.
-		encoded := false
+		if raw, ok := nodePushReceipt.Load(stored.Id); s.FromNodeSync && ok {
+			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum && rec.committedState != ([32]byte{}) && rec.committedState == inboundPushStateSum(tx, stored.Id) {
+				matchedReceipt = rec
+				return nil
+			}
+		}
+		if err := decodeIncoming(); err != nil {
+			return err
+		}
+		var storedClients []model.Client
+		if stored.Settings == inbound.Settings && incomingClientsErr == nil {
+			storedClients = slices.Clone(incomingClients)
+		} else {
+			var parseErr error
+			storedClients, parseErr = ParseInboundSettingsClients(stored.Settings)
+			if parseErr != nil {
+				return parseErr
+			}
+		}
+		kept := false
+		var newClients []model.Client
 		// The form posts back the clients and enable it loaded; both have their
 		// own endpoints, so only a master's push may change them here.
 		if !s.FromNodeSync {
+			storedFields, storedOK := settingsObject(stored.Settings)
 			if storedOK && fieldsOK && fields != nil && keepStoredClients(fields, storedFields) {
-				kept, err := encodeSettings(fields)
-				if err != nil {
-					return err
-				}
-				inbound.Settings, encoded = kept, true
+				kept = true
+				newClients = storedClients
 			}
 		}
-		newClients, err := ParseInboundSettingsClients(inbound.Settings)
-		if err != nil {
-			return err
-		}
-		storedClients, err := ParseInboundSettingsClients(stored.Settings)
-		if err != nil {
-			return err
+		if !kept {
+			if incomingClientsErr != nil {
+				return incomingClientsErr
+			}
+			newClients = incomingClients
 		}
 		// On the clients actually saved: a protocol switch keeps the stored ones.
 		var sameProtocolClients []model.Client
@@ -2533,9 +2630,10 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
-		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync && !inboundCanHostFallbacks(inbound)
+		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync &&
+			!inboundCanHostFallbacksWithDecryption(inbound.Protocol, inbound.StreamSettings, inboundVlessDecrypt)
 		if !clearFallbacks {
-			if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
+			if err := validateVlessManagedFallbacksWithDecryption(tx, inbound.Id, inbound.Protocol, inboundVlessDecrypt); err != nil {
 				return err
 			}
 		}
@@ -2564,36 +2662,40 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 
 		if clients, ok := fields["clients"].([]any); ok {
-			// After a form save both lists are the same objects: nothing may read
-			// storedFields once the steps below start writing.
-			storedList, _ := storedFields["clients"].([]any)
-			changed := stampClientTimestamps(clients, storedList, time.Now().Unix()*1000)
+			changed := stampClientTimestamps(clients, storedClients, time.Now().Unix()*1000)
 
-			// A Shadowsocks-2022 method change resizes the key, but existing client PSKs
-			// keep their old length and would be rejected by xray.
-			method, _ := fields["method"].(string)
-			if regenerateMismatchedShadowsocksKeys(method, clients) {
-				changed = true
-				logger.Warning("Shadowsocks inbound", inbound.Id, "method change resized keys; regenerated mismatched client PSK(s)")
+			// For form saves keepStoredClients may have swapped in stored clients;
+			// node pushes already ran these pure steps off the writer.
+			if !s.FromNodeSync {
+				method, _ := fields["method"].(string)
+				if regenerateMismatchedShadowsocksKeys(method, clients) {
+					changed = true
+					logger.Warning("Shadowsocks inbound", inbound.Id, "method change resized keys; regenerated mismatched client PSK(s)")
+				}
+				if inbound.DisableFlow && clearClientFlows(clients) {
+					changed = true
+				}
 			}
 
 			// Re-gate Vision now that the new stream/encryption is known. inbound.Settings
 			// still names the saved top-level keys: the steps above edit clients only.
-			if !inbound.DisableFlow {
-				if inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings) && s.restoreVisionFlow(tx, clients) {
-					changed = true
-				}
-			} else if clearClientFlows(clients) {
+			if inboundCanEnableFlow && s.restoreVisionFlow(tx, clients) {
 				changed = true
 			}
 
-			if changed || !encoded {
+			if changed || kept {
 				if inbound.Settings, err = encodeSettings(fields); err != nil {
 					return err
 				}
-				if newClients, err = ParseInboundSettingsClients(inbound.Settings); err != nil {
-					return err
+				if changed {
+					if newClients, err = ParseInboundSettingsClients(inbound.Settings); err != nil {
+						return err
+					}
 				}
+			}
+		} else if kept {
+			if inbound.Settings, err = encodeSettings(fields); err != nil {
+				return err
 			}
 		}
 
@@ -2651,12 +2753,13 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				oldSnapshot := *oldInbound
 				oldSnapshot.Tag = tag
 				oldSnapshot.Protocol = oldProtocol
-				payload := oldInbound
+				committedInbound := *oldInbound
+				var runtimeSnap *runtimeInboundSnapshot
 				pushable := true
 				if inbound.Enable {
-					if built, err2 := s.buildInboundForLocalRuntime(tx, oldInbound); err2 == nil {
-						payload = built
-					} else {
+					var err2 error
+					runtimeSnap, err2 = s.loadRuntimeInboundSnapshot(tx, oldInbound, clientEmailsFromClients(newClients), true)
+					if err2 != nil {
 						logger.Debug("Unable to prepare runtime inbound config:", err2)
 						pushable = false
 					}
@@ -2664,37 +2767,81 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				newProtocolIsSidecar := servedOutsideXray(oldInbound.Protocol)
 				if pushable {
 					postCommitApply = func() {
+						payload := &committedInbound
+						if committedInbound.Enable {
+							built, err2 := buildRuntimeInboundFromSnapshot(&committedInbound, runtimeSnap)
+							if err2 != nil {
+								logger.Debug("Unable to prepare runtime inbound config:", err2)
+								if newProtocolIsSidecar {
+									applyFailed = true
+								} else {
+									needRestart = true
+								}
+								return
+							}
+							payload = built
+						}
 						if err2 := rt.UpdateInbound(context.Background(), &oldSnapshot, payload); err2 == nil {
-							logger.Debug("Updated inbound applied on", rt.Name(), ":", oldInbound.Tag)
+							logger.Debug("Updated inbound applied on", rt.Name(), ":", committedInbound.Tag)
 						} else {
 							logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
 							if !newProtocolIsSidecar {
 								needRestart = true
+								if !isLocalXrayStoppedErr(err2) {
+									applyFailed = true
+								}
+							} else {
+								applyFailed = true
 							}
 						}
 					}
+				} else if newProtocolIsSidecar {
+					applyFailed = true
+				} else {
+					needRestart = true
 				}
 			} else {
 				oldSnapshot := *oldInbound
 				oldSnapshot.Tag = tag
-				var runtimeInbound, runningInbound *model.Inbound
+				committedInbound := *oldInbound
+				runningCopy := running
+				var runtimeSnap, runningSnap *runtimeInboundSnapshot
 				if inbound.Enable {
 					var err2 error
-					runtimeInbound, err2 = s.buildInboundForLocalRuntime(tx, oldInbound)
+					runtimeSnap, err2 = s.loadRuntimeInboundSnapshot(tx, oldInbound, clientEmailsFromClients(newClients), true)
 					if err2 != nil {
 						logger.Debug("Unable to prepare runtime inbound config:", err2)
 						needRestart = true
 					}
 				}
-				if runtimeInbound != nil && running.Enable && !removedFallbacks {
-					// Unbuildable means unknown running state: the rebuild below covers it.
-					runningInbound, _ = s.buildRunningInbound(tx, &running)
+				if runtimeSnap != nil && running.Enable && !removedFallbacks {
+					if running.Protocol == committedInbound.Protocol && running.Protocol != model.TUIC {
+						runningSnap = &runtimeInboundSnapshot{fallbacks: runtimeSnap.fallbacks}
+					} else {
+						// Unbuildable means unknown running state: the rebuild below covers it.
+						runningSnap, _ = s.loadRuntimeInboundSnapshot(tx, &running, clientEmailsFromClients(storedClients), false)
+					}
 				}
 				postCommitApply = func() {
-					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
-						return
+					var runtimeInbound, runningInbound *model.Inbound
+					if committedInbound.Enable {
+						if runtimeSnap == nil {
+							applyFailed = true
+							return
+						}
+						var err2 error
+						runtimeInbound, err2 = buildRuntimeInboundFromSnapshot(&committedInbound, runtimeSnap)
+						if err2 != nil {
+							logger.Debug("Unable to prepare runtime inbound config:", err2)
+							needRestart = true
+							applyFailed = true
+							return
+						}
 					}
-					if inbound.Enable && runtimeInbound == nil {
+					if runtimeInbound != nil && runningSnap != nil {
+						runningInbound, _ = buildRuntimeInboundFromSnapshot(&runningCopy, runningSnap)
+					}
+					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
 						return
 					}
 					add := func() error { return rt.AddInbound(context.Background(), runtimeInbound) }
@@ -2702,8 +2849,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 						var err error
 						add, err = local.PrepareAddInbound(runtimeInbound)
 						if err != nil {
-							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err)
+							logger.Warning("Inbound", committedInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err)
 							needRestart = true
+							applyFailed = true
 							return
 						}
 					}
@@ -2712,15 +2860,21 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					} else if runtimeInbound == nil && !strings.Contains(err2.Error(), "not found") {
 						logger.Debug("Unable to delete disabled inbound on", rt.Name(), ":", err2)
 						needRestart = true
+						if !isLocalXrayStoppedErr(err2) {
+							applyFailed = true
+						}
 					}
 					if runtimeInbound == nil {
 						return
 					}
 					if err2 := add(); err2 == nil {
-						logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
+						logger.Debug("Updated inbound added on", rt.Name(), ":", committedInbound.Tag)
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
 						needRestart = true
+						if !isLocalXrayStoppedErr(err2) {
+							applyFailed = true
+						}
 					}
 				}
 			}
@@ -2736,7 +2890,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		// A master's running fallback was built from this child's listen, port and PROXY flag;
 		// re-adding only the child would leave the master pointing at the old ones.
-		fallbackChanged := false
+		fallbackChanged = false
 		if fallbackTargetChanged(&running, oldInbound) {
 			linked, err := s.fallbackService.HasDerivedFallbackTo(tx, oldInbound.Id)
 			if err != nil {
@@ -2758,24 +2912,72 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// (Re)generate the Xray config whenever routing was or is now enabled, so
 		// the egress SOCKS bridge is added, moved, or dropped to match the new
 		// settings.
-		mtprotoRoutingChanged := mtprotoRoutesThroughXray(inbound) || oldRoutedMtproto
+		mtprotoRoutingChanged = mtprotoRoutesThroughXray(inbound) || oldRoutedMtproto
 		if mtprotoRoutingChanged {
 			needRestart = true
 		}
 		if oldInbound.NodeID == nil {
-			xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&running, oldInbound, storedClients, newClients)
-			if xrayConfigChanged {
-				revokesAccess = inboundUpdateRevokesAccess(&running, oldInbound, storedClients, newClients)
-			}
+			runningBefore = running
+			storedClientsSnapshot = storedClients
+			newClientsSnapshot = newClients
+		}
+		if s.FromNodeSync && !mtprotoRoutesThroughXray(oldInbound) {
+			committedState = inboundPushStateSum(tx, oldInbound.Id)
 		}
 		return nil
+	}, func() {
+		if matchedReceipt != nil {
+			return
+		}
+		if committedState != ([32]byte{}) {
+			publishedReceipt = &inboundPushReceipt{
+				pushSum:        pushSum,
+				committedState: committedState,
+				done:           make(chan struct{}),
+			}
+			nodePushReceipt.Store(oldInbound.Id, publishedReceipt)
+		} else {
+			nodePushReceipt.Delete(oldInbound.Id)
+		}
 	})
 	if txErr != nil {
+		if publishedReceipt != nil {
+			publishedReceipt.failed.Store(true)
+			nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
+			close(publishedReceipt.done)
+		}
 		return inbound, false, txErr
 	}
+	if matchedReceipt != nil {
+		select {
+		case <-matchedReceipt.done:
+		case <-ctx.Done():
+			return inbound, false, ctx.Err()
+		}
+		if matchedReceipt.failed.Load() {
+			return inbound, false, wirecodec.InboundApplyFailed
+		}
+		return oldInbound, false, nil
+	}
+
+	receiptOK := false
+	if publishedReceipt != nil {
+		defer func() {
+			if !receiptOK {
+				publishedReceipt.failed.Store(true)
+				nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
+			}
+			close(publishedReceipt.done)
+		}()
+	}
 	InvalidateInboundSettingsCache(oldInbound.Id)
-	if inbound.NodeID == nil && xrayConfigChanged {
-		xrayState.noteConfigChange()
+	var revokesAccess bool
+	if inbound.NodeID == nil {
+		xrayConfigChanged := fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
+		if xrayConfigChanged {
+			revokesAccess = inboundUpdateRevokesAccess(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
+			xrayState.noteConfigChange()
+		}
 	}
 	if postCommitApply != nil {
 		postCommitApply()
@@ -2794,7 +2996,49 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			needRestart = true
 		}
 	}
+	if needRestart && s.ArmRestart != nil {
+		s.ArmRestart()
+	}
+	receiptOK = !applyFailed
 	return inbound, needRestart, nil
+}
+
+type inboundPushReceipt struct {
+	pushSum        [32]byte
+	committedState [32]byte
+	done           chan struct{}
+	failed         atomic.Bool
+}
+
+func isLocalXrayStoppedErr(err error) bool {
+	return err != nil && (errors.Is(err, xray.ErrXrayNotRunning) || strings.Contains(err.Error(), "local xray is not running"))
+}
+
+type inboundPushStateRow struct {
+	InboundRevision   string  `gorm:"column:inbound_revision"`
+	ClientID          *int    `gorm:"column:client_id"`
+	FlowOverride      *string `gorm:"column:flow_override"`
+	ClientRevision    *string `gorm:"column:client_revision"`
+	ReplicaOwnerGuid  *string `gorm:"column:replica_owner_guid"`
+	ReplicaProvenance *string `gorm:"column:replica_provenance"`
+	TrafficID         *int    `gorm:"column:traffic_id"`
+	TrafficInboundID  *int    `gorm:"column:traffic_inbound_id"`
+	Enable            *bool   `gorm:"column:enable"`
+	ExpiryTime        *int64  `gorm:"column:expiry_time"`
+	Total             *int64  `gorm:"column:total"`
+	Reset             *int    `gorm:"column:reset"`
+	ResetDay          *int    `gorm:"column:reset_day"`
+	ResetWeekday      *int    `gorm:"column:reset_weekday"`
+	ResetMax          *int    `gorm:"column:reset_max"`
+}
+
+func inboundPushStateSum(tx *gorm.DB, id int) (sum [32]byte) {
+	var rows []inboundPushStateRow
+	if tx.Raw(`SELECT ib.snapshot_revision AS inbound_revision, ci.client_id AS client_id, ci.flow_override AS flow_override, c.snapshot_revision AS client_revision, c.replica_owner_guid AS replica_owner_guid, c.replica_provenance AS replica_provenance, ct.id AS traffic_id, ct.inbound_id AS traffic_inbound_id, ct.enable AS enable, ct.expiry_time AS expiry_time, ct.total AS total, ct.reset AS reset, ct.reset_day AS reset_day, ct.reset_weekday AS reset_weekday, ct.reset_max AS reset_max FROM inbounds ib LEFT JOIN client_inbounds ci ON ci.inbound_id = ib.id LEFT JOIN clients c ON c.id = ci.client_id LEFT JOIN client_traffics ct ON c.email <> '' AND ct.email = c.email WHERE ib.id = ? ORDER BY ci.client_id, ct.id`, id).Scan(&rows).Error == nil && len(rows) > 0 {
+		raw, _ := json.Marshal([2]any{database.ConnectionGeneration(), rows})
+		return sha256.Sum256(raw)
+	}
+	return sum
 }
 
 func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, afterClients []model.Client) bool {
@@ -2880,12 +3124,28 @@ func inboundXrayConfigChanged(before, after *model.Inbound, beforeClients, after
 }
 
 func inboundSettingsWithoutClientsEqual(a, b string) bool {
-	var ma, mb map[string]any
-	if json.Unmarshal([]byte(a), &ma) != nil || json.Unmarshal([]byte(b), &mb) != nil {
+	var rawA, rawB map[string]json.RawMessage
+	if json.Unmarshal([]byte(a), &rawA) != nil || json.Unmarshal([]byte(b), &rawB) != nil {
 		return a == b
 	}
-	delete(ma, "clients")
-	delete(mb, "clients")
+	delete(rawA, "clients")
+	delete(rawB, "clients")
+	if len(rawA) != len(rawB) {
+		return false
+	}
+	ma := make(map[string]any, len(rawA))
+	mb := make(map[string]any, len(rawB))
+	for k, va := range rawA {
+		vb, ok := rawB[k]
+		if !ok {
+			return false
+		}
+		var decA, decB any
+		if json.Unmarshal(va, &decA) != nil || json.Unmarshal(vb, &decB) != nil {
+			return a == b
+		}
+		ma[k], mb[k] = decA, decB
+	}
 	ba, errA := json.Marshal(ma)
 	bb, errB := json.Marshal(mb)
 	return errA == nil && errB == nil && string(ba) == string(bb)
@@ -2938,40 +3198,55 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 	return true
 }
 
+func (s *InboundService) loadManagedFallbacksForBuild(tx *gorm.DB, inbound *model.Inbound) ([]map[string]any, error) {
+	if inbound == nil || inbound.Id == 0 || (inbound.Protocol != model.VLESS && inbound.Protocol != model.Trojan) {
+		return nil, nil
+	}
+	return s.fallbackService.BuildFallbacksJSON(tx, inbound.Id)
+}
+
+func resolveInboundFallbacksForBuild(built *model.Inbound, fallbacks []map[string]any) ([]map[string]any, error) {
+	vlessDecryption := built.Protocol == model.VLESS && vlessDecryptionEnabled(built.Settings)
+	if built.Protocol == model.VLESS && vlessDecryption && built.Id != 0 && len(fallbacks) > 0 {
+		return nil, vlessFallbackConflict(built.Id)
+	}
+	if !inboundCanHostFallbacksWithDecryption(built.Protocol, built.StreamSettings, vlessDecryption) {
+		return nil, nil
+	}
+	return fallbacks, nil
+}
+
+func attachFallbacksToSettings(settings map[string]any, fallbacks []map[string]any) {
+	generic := make([]any, 0, len(fallbacks))
+	for _, f := range fallbacks {
+		generic = append(generic, f)
+	}
+	settings["fallbacks"] = generic
+}
+
 // A node mirrors this payload into its own DB, so every client must survive:
 // filtering one out makes the node delete it, and the master then mirrors that.
 func (s *InboundService) buildInboundForNodePush(tx *gorm.DB, inbound *model.Inbound) (*model.Inbound, error) {
 	if inbound == nil {
 		return nil, fmt.Errorf("inbound is nil")
 	}
-
 	built := *inbound
 	if err := normalizeVlessFallbacks(&built); err != nil {
 		return nil, err
 	}
-	if err := validateVlessManagedFallbacks(tx, &built); err != nil {
-		return nil, err
-	}
-	if !inboundCanHostFallbacks(&built) {
-		return &built, nil
-	}
-	fallbacks, err := s.fallbackService.BuildFallbacksJSON(tx, inbound.Id)
+	fallbacks, err := s.loadManagedFallbacksForBuild(tx, &built)
 	if err != nil {
 		return nil, err
 	}
-	if len(fallbacks) == 0 {
-		return &built, nil
+	activeFallbacks, err := resolveInboundFallbacksForBuild(&built, fallbacks)
+	if err != nil || len(activeFallbacks) == 0 {
+		return &built, err
 	}
 	settings := map[string]any{}
 	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
 		return nil, err
 	}
-	generic := make([]any, 0, len(fallbacks))
-	for _, f := range fallbacks {
-		generic = append(generic, f)
-	}
-	settings["fallbacks"] = generic
-
+	attachFallbacksToSettings(settings, activeFallbacks)
 	modifiedSettings, mErr := json.MarshalIndent(settings, "", "  ")
 	if mErr != nil {
 		return nil, mErr
@@ -2986,52 +3261,95 @@ func (s *InboundService) buildInboundForLocalRuntime(tx *gorm.DB, inbound *model
 	return s.stripDisabledClients(tx, inbound, true)
 }
 
-// The stored row as its handler holds it: its own enable flags only. A stats row
-// is shared by every inbound of the client and already holds what this push stored.
-func (s *InboundService) buildRunningInbound(tx *gorm.DB, stored *model.Inbound) (*model.Inbound, error) {
-	return s.stripDisabledClients(tx, stored, false)
+type runtimeInboundSnapshot struct {
+	fallbacks      []map[string]any
+	disabled       map[string]struct{}
+	tuicTrafficIDs map[string]int
 }
 
-func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inbound, byStatsRow bool) (*model.Inbound, error) {
-	built, err := s.buildInboundForNodePush(tx, inbound)
+func clientEmailsFromClients(clients []model.Client) []string {
+	emails := make([]string, 0, len(clients))
+	for i := range clients {
+		emails = append(emails, clients[i].Email)
+	}
+	return emails
+}
+
+func (s *InboundService) loadRuntimeInboundSnapshot(tx *gorm.DB, inbound *model.Inbound, emails []string, byStatsRow bool) (*runtimeInboundSnapshot, error) {
+	if inbound == nil {
+		return nil, fmt.Errorf("inbound is nil")
+	}
+	fallbacks, err := s.loadManagedFallbacksForBuild(tx, inbound)
 	if err != nil {
 		return nil, err
 	}
-
-	settings := map[string]any{}
-	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
-		return nil, err
-	}
-	clients, ok := settings["clients"].([]any)
-	if !ok {
-		return built, nil
-	}
-
-	emails := make([]string, 0, len(clients))
-	for _, client := range clients {
-		if c, ok := client.(map[string]any); ok {
-			email, _ := c["email"].(string)
-			emails = append(emails, email)
-		}
-	}
-	var disabled map[string]struct{}
-	if byStatsRow {
-		if disabled, err = trafficDisabledEmails(tx, emails); err != nil {
+	snap := &runtimeInboundSnapshot{fallbacks: fallbacks}
+	if byStatsRow && len(emails) > 0 {
+		disabled, err := trafficDisabledEmails(tx, emails)
+		if err != nil {
 			return nil, err
 		}
+		snap.disabled = disabled
 	}
-
-	trafficIDs := make(map[string]int)
-	if inbound.Protocol == model.TUIC {
+	if inbound.Protocol == model.TUIC && len(emails) > 0 {
+		snap.tuicTrafficIDs = make(map[string]int)
 		for _, batch := range chunkStrings(emails, sqlInChunk) {
 			var rows []xray.ClientTraffic
 			if err := tx.Select("id", "email").Where("email IN ?", batch).Find(&rows).Error; err != nil {
 				return nil, err
 			}
 			for _, row := range rows {
-				trafficIDs[row.Email] = row.Id
+				snap.tuicTrafficIDs[row.Email] = row.Id
 			}
 		}
+	}
+	return snap, nil
+}
+
+func buildRuntimeInboundFromSnapshot(inbound *model.Inbound, snap *runtimeInboundSnapshot) (*model.Inbound, error) {
+	if inbound == nil {
+		return nil, fmt.Errorf("inbound is nil")
+	}
+	built := *inbound
+	if err := normalizeVlessFallbacks(&built); err != nil {
+		return nil, err
+	}
+	var snapFallbacks []map[string]any
+	if snap != nil {
+		snapFallbacks = snap.fallbacks
+	}
+	activeFallbacks, err := resolveInboundFallbacksForBuild(&built, snapFallbacks)
+	if err != nil {
+		return nil, err
+	}
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
+		return nil, err
+	}
+	return buildRuntimeInboundFromParsed(&built, settings, activeFallbacks, snap)
+}
+
+func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any, activeFallbacks []map[string]any, snap *runtimeInboundSnapshot) (*model.Inbound, error) {
+	if len(activeFallbacks) > 0 {
+		attachFallbacksToSettings(settings, activeFallbacks)
+	}
+	clients, ok := settings["clients"].([]any)
+	if !ok {
+		if len(activeFallbacks) > 0 {
+			modifiedSettings, err := json.MarshalIndent(settings, "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			built.Settings = string(modifiedSettings)
+		}
+		return built, nil
+	}
+
+	var disabled map[string]struct{}
+	var trafficIDs map[string]int
+	if snap != nil {
+		disabled = snap.disabled
+		trafficIDs = snap.tuicTrafficIDs
 	}
 	finalClients := make([]any, 0, len(clients))
 	for _, client := range clients {
@@ -3046,7 +3364,7 @@ func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inboun
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
 		}
-		if inbound.Protocol == model.TUIC {
+		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")
 			if id := trafficIDs[email]; id > 0 {
 				c["traffic_id"] = id
@@ -3055,7 +3373,7 @@ func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inboun
 		finalClients = append(finalClients, c)
 	}
 	settings["clients"] = finalClients
-	switch inbound.Protocol {
+	switch built.Protocol {
 	case model.Shadowsocks:
 		xray.LockShadowsocks2022(settings)
 	case model.VLESS:
@@ -3068,9 +3386,43 @@ func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inboun
 	if err != nil {
 		return nil, err
 	}
-	runtimeInbound := *built
-	runtimeInbound.Settings = string(modifiedSettings)
-	return &runtimeInbound, nil
+	built.Settings = string(modifiedSettings)
+	return built, nil
+}
+
+func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inbound, byStatsRow bool) (*model.Inbound, error) {
+	if inbound == nil {
+		return nil, fmt.Errorf("inbound is nil")
+	}
+	built := *inbound
+	if err := normalizeVlessFallbacks(&built); err != nil {
+		return nil, err
+	}
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(built.Settings), &settings); err != nil {
+		return nil, err
+	}
+	var emails []string
+	if byStatsRow || built.Protocol == model.TUIC {
+		if clients, ok := settings["clients"].([]any); ok {
+			emails = make([]string, 0, len(clients))
+			for _, client := range clients {
+				if fields, ok := client.(map[string]any); ok {
+					email, _ := fields["email"].(string)
+					emails = append(emails, email)
+				}
+			}
+		}
+	}
+	snap, err := s.loadRuntimeInboundSnapshot(tx, &built, emails, byStatsRow)
+	if err != nil {
+		return nil, err
+	}
+	activeFallbacks, err := resolveInboundFallbacksForBuild(&built, snap.fallbacks)
+	if err != nil {
+		return nil, err
+	}
+	return buildRuntimeInboundFromParsed(&built, settings, activeFallbacks, snap)
 }
 
 // updateClientTraffics syncs the ClientTraffic rows with the inbound's clients

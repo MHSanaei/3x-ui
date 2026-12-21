@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func scriptFunction(t *testing.T, script, name string) string {
@@ -39,6 +41,9 @@ fi
 shift
 case "$1" in
     -show)
+        if [[ $# -gt 1 && "$2" != -* ]]; then
+            printf 'warning: ignored "%s" and any flags after it; put flags before positional arguments\n' "${*:2}"
+        fi
         case "$TEST_READ_MODE" in
             failure) exit 1 ;;
             empty) exit 0 ;;
@@ -91,7 +96,7 @@ fi
 [[ -z "$said_path" ]] || echo 'Base URI path set successfully'
 `
 
-func runScriptConfig(t *testing.T, script, path string, defaults bool, mode string, runs int, continueSetup bool) (string, string, error) {
+func requireBash(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("installer regressions require a POSIX environment; run them under WSL")
@@ -100,6 +105,12 @@ func runScriptConfig(t *testing.T, script, path string, defaults bool, mode stri
 	if err != nil {
 		t.Skip("bash is required for the isolated installer regression tests")
 	}
+	return bash
+}
+
+func runScriptConfig(t *testing.T, script, path string, defaults bool, mode string, runs int, continueSetup bool) (string, string, error) {
+	t.Helper()
+	bash := requireBash(t)
 	dir := t.TempDir()
 	username, password := "custom-user", "custom-password"
 	if defaults {
@@ -115,8 +126,11 @@ func runScriptConfig(t *testing.T, script, path string, defaults bool, mode stri
 		}
 	}
 	function := "config_after_update"
-	if script == "install.sh" {
+	switch script {
+	case "install.sh":
 		function = "config_after_install"
+	case "x-ui.sh":
+		function = "check_config"
 	}
 	driver := `set -u
 red= green= yellow= blue= plain=
@@ -128,7 +142,13 @@ NONINTERACTIVE=1
 release=ubuntu
 SSL_SCHEME=https
 SSL_HOST=panel.example
-curl() { printf '203.0.113.10\n200\n'; }
+LOGI() { printf '%s\n' "$1"; }
+LOGE() { printf '%s\n' "$1"; }
+xui_env_file_path() { echo "$TEST_SETTINGS_DIR/x-ui.env"; }
+curl() {
+    if [[ "$TEST_READ_MODE" == no_ip ]]; then return 7; fi
+    printf '203.0.113.10\n200\n'
+}
 systemctl() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
 rc-service() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
 prompt_and_setup_ssl() {
@@ -153,6 +173,9 @@ fail2ban_mode=install
 			driver += scriptFunction(t, script, helper)
 		}
 	}
+	if script == "x-ui.sh" {
+		driver += scriptFunction(t, script, "ip_ssl_ipv4") + scriptFunction(t, script, "prompt_server_ipv4")
+	}
 	if continueSetup {
 		parent := "update_x-ui"
 		if script == "install.sh" {
@@ -172,7 +195,11 @@ fail2ban_mode=install
 	} else {
 		driver += fmt.Sprintf("for ((i=0; i<%d; i++)); do %s || exit $?; done\n", runs, function)
 	}
-	cmd := exec.Command(bash, "-c", driver)
+	// A prompt that never ends must fail the test, not hold the run until go test gives up.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, "-c", driver)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "XUI_") && !strings.HasPrefix(value, "TEST_") {
@@ -192,6 +219,57 @@ func readScriptState(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return string(value)
+}
+
+func TestScriptsShowSettingsWithoutIgnoredArguments(t *testing.T) {
+	for _, script := range []string{"update.sh", "x-ui.sh"} {
+		t.Run(script, func(t *testing.T) {
+			_, out, err := runScriptConfig(t, script, "/panel/", false, "", 1, false)
+			if err != nil || !strings.Contains(out, "port: 54321\nwebBasePath: /panel/") {
+				t.Fatalf("failed to display settings: %v\n%s", err, out)
+			}
+			if strings.Contains(out, "warning: ignored") {
+				t.Errorf("unexpected CLI warning in settings output:\n%s", out)
+			}
+		})
+	}
+}
+
+// Without a terminal, "x-ui settings" used to ask for the server's IP forever at full CPU.
+func TestMenuSettingsEndWithoutInputOrServerIP(t *testing.T) {
+	_, out, err := runScriptConfig(t, "x-ui.sh", "/panel/", false, "no_ip", 1, false)
+	if err != nil {
+		t.Fatalf("settings did not end: %v\n%.400s", err, out)
+	}
+	if n := strings.Count(out, "Invalid IPv4 address"); n != 0 {
+		t.Errorf("rejected an answer nobody gave %d times", n)
+	}
+	if want := "Access URL: https://panel.example:54321/panel/"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
+func TestPromptServerIPv4(t *testing.T) {
+	bash := requireBash(t)
+	driver := "red= plain=\nLOGE() { printf '%s\\n' \"$1\"; }\n" + scriptFunction(t, "x-ui.sh", "ip_ssl_ipv4") +
+		scriptFunction(t, "x-ui.sh", "prompt_server_ipv4") +
+		"caller() { local server_ip=; prompt_server_ipv4 > /dev/null; echo \"$?:$server_ip\"; }\ncaller\n"
+	for _, tc := range []struct{ name, input, want string }{
+		{"asks again after an invalid answer", "nope\n999.1.1.1\n 203.0.113.7 \n", "0:203.0.113.7\n"},
+		{"gives up when the input ends", "nope\n", "1:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bash, "-c", driver)
+			cmd.WaitDelay = time.Second
+			cmd.Stdin = strings.NewReader(tc.input)
+			out, err := cmd.Output()
+			if err != nil || string(out) != tc.want {
+				t.Fatalf("got %q (%v), want %q", out, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestScriptConfigPreservesCustomBasePaths(t *testing.T) {

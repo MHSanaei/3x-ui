@@ -57,6 +57,7 @@ import {
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
+import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   XraySettingsValue,
   SetTemplate,
@@ -156,8 +157,7 @@ interface OutboundsTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
   outboundsTraffic: OutboundTrafficRow[];
-  outboundTestStates: Record<number, OutboundTestState>;
-  subscriptionTestStates: Record<string, OutboundTestState>;
+  outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
   subscriptionOutbounds?: unknown[];
@@ -166,8 +166,7 @@ interface OutboundsTabProps {
   openvpnStatuses?: Record<string, OpenVPNStatus>;
   isMobile: boolean;
   onResetTraffic: (tag: string) => void;
-  onTest: (index: number, mode: string) => void;
-  onTestSubscription: (outbound: Record<string, unknown>, mode: string) => void;
+  onTest: (outbound: unknown, mode: string) => void;
   onTestAll: (mode: string) => void;
   onShowWarp: () => void;
   onShowNord: () => void;
@@ -180,7 +179,6 @@ export default function OutboundsTab({
   setTemplateSettings,
   outboundsTraffic,
   outboundTestStates,
-  subscriptionTestStates,
   testingAll,
   inboundTags: _inboundTags,
   subscriptionOutbounds,
@@ -190,7 +188,6 @@ export default function OutboundsTab({
   isMobile,
   onResetTraffic,
   onTest,
-  onTestSubscription,
   onTestAll,
   onShowWarp,
   onShowNord,
@@ -205,6 +202,7 @@ export default function OutboundsTab({
   const [testMode, setTestMode] = useState<OutboundTestMode>('tcp');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOutbound, setEditingOutbound] = useState<Record<string, unknown> | null>(null);
+  const [initialProtocol, setInitialProtocol] = useState<'openvpn'>();
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [existingTags, setExistingTags] = useState<string[]>([]);
 
@@ -253,7 +251,7 @@ export default function OutboundsTab({
     () =>
       outbounds
         .map((outbound, key) => {
-          const row = { ...outbound, key };
+          const row = { ...outbound, key, testKey: outboundTestKey(outbound) };
           if (row.protocol?.toLowerCase() === 'openvpn') {
             row.openvpnStatus =
               !openvpnEnabled || row.settings?.disabled === true
@@ -334,7 +332,8 @@ export default function OutboundsTab({
     [setTemplateSettings, templateSettings],
   );
 
-  function openAdd() {
+  function openAdd(protocol?: 'openvpn') {
+    setInitialProtocol(protocol);
     setEditingOutbound(null);
     setEditingIndex(null);
     setExistingTags(
@@ -718,6 +717,8 @@ export default function OutboundsTab({
     [modal, onRefreshXrayData, t],
   );
 
+  const testOutboundAt = (index: number, mode: string) => onTest(outbounds[index], mode);
+
   const columns = useOutboundColumns({
     testMode,
     rows,
@@ -729,7 +730,7 @@ export default function OutboundsTab({
     moveDown,
     confirmDelete,
     onResetTraffic,
-    onTest,
+    onTest: testOutboundAt,
     reconnectOpenVPN,
   });
 
@@ -741,7 +742,7 @@ export default function OutboundsTab({
         <Row gutter={[12, 12]} align="middle" justify="space-between">
           <Col xs={24} sm={12}>
             <Space size="small" wrap>
-              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
+              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => openAdd()}>
                 {!isMobile && t('pages.xray.Outbounds')}
               </Button>
               <Button icon={<CloudOutlined aria-hidden />} onClick={openSubManager}>
@@ -772,6 +773,13 @@ export default function OutboundsTab({
                       icon: <ApiOutlined aria-hidden />,
                       label: 'NordVPN',
                       onClick: onShowNord,
+                    },
+                    {
+                      key: 'openvpn',
+                      icon: <ApiOutlined aria-hidden />,
+                      label: t('pages.xray.openvpnImport.menu'),
+                      disabled: !openvpnEnabled,
+                      onClick: () => openAdd('openvpn'),
                     },
                     {
                       key: 'pia',
@@ -848,7 +856,7 @@ export default function OutboundsTab({
             openEdit={openEdit}
             onResetTraffic={onResetTraffic}
             confirmDelete={confirmDelete}
-            onTest={onTest}
+            onTest={testOutboundAt}
             reconnectOpenVPN={reconnectOpenVPN}
           />
         ) : (
@@ -917,6 +925,7 @@ export default function OutboundsTab({
           dialerProxyTags={dialerProxyTags}
           onClose={() => setModalOpen(false)}
           onConfirm={onConfirm}
+          initialProtocol={initialProtocol}
           openvpnEnabled={openvpnEnabled}
         />
         <PromptModal
@@ -942,10 +951,10 @@ export default function OutboundsTab({
           <SubscriptionOutbounds
             subscriptionOutbounds={subscriptionOutbounds}
             outboundsTraffic={outboundsTraffic}
-            subscriptionTestStates={subscriptionTestStates}
+            outboundTestStates={outboundTestStates}
             testMode={testMode}
             isMobile={isMobile}
-            onTestSubscription={onTestSubscription}
+            onTest={onTest}
           />
         )}
       </Space>

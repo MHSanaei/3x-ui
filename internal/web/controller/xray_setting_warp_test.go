@@ -1,7 +1,10 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -103,6 +107,74 @@ func TestUpdateOutboundSubSchedulesXrayReload(t *testing.T) {
 	}
 }
 
+const baseTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
+
+// The config is saved and only waits for its database, so the operator must not be told
+// that the save failed; the download is held until the response has been read.
+func TestUpdateXraySettingReportsAGeofileStillDownloadingAsSaved(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	gin.SetMode(gin.TestMode)
+	tmp := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", tmp)
+	t.Setenv("XUI_BIN_FOLDER", tmp)
+	t.Setenv("XRAY_LOCATION_ASSET", tmp)
+	t.Setenv("xray.location.asset", tmp)
+	dbtest.InitDB(t, filepath.Join(tmp, "x-ui.db"))
+
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+		c.Next()
+	})
+	a := NewXraySettingController(engine.Group("/panel/api"))
+	t.Cleanup(func() {
+		_ = a.XrayService.StopXray()
+		_ = a.XrayService.IsNeedRestartAndSetFalse()
+	})
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.10.21", true)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: baseTemplate}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.XrayService.RestartXray(true); err != nil || !a.XrayService.IsXrayRunning() {
+		t.Fatalf("seed running fake core: running=%v err=%v", a.XrayService.IsXrayRunning(), err)
+	}
+
+	const payload = "iran ranges"
+	sum := sha256.Sum256([]byte(payload))
+	hold := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ir/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ir/releases/download/v1/geoip.dat", http.StatusFound)
+	})
+	mux.HandleFunc("/ir/releases/download/v1/geoip.dat", func(w http.ResponseWriter, _ *http.Request) {
+		<-hold
+		_, _ = w.Write([]byte(payload))
+	})
+	mux.HandleFunc("/ir/releases/download/v1/geoip.dat.sha256sum", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s  geoip.dat\n", hex.EncodeToString(sum[:]))
+	})
+	upstream := httptest.NewServer(mux)
+	t.Cleanup(upstream.Close)
+	t.Cleanup(service.SetGeofileUpstreamForTest("geoip_IR.dat", upstream.URL+"/ir", "geoip.dat"))
+	t.Cleanup(sync.OnceFunc(func() { close(hold) }))
+
+	routed := strings.Replace(baseTemplate, `"rules":[`, `"rules":[{"type":"field","ip":["ext:geoip_IR.dat:ir"],"outboundTag":"direct"},`, 1)
+	form := url.Values{"xraySetting": {routed}}
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/xray/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	const want = `{"success":true,"msg":"pages.settings.toasts.geofileDownloading","obj":null}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+		t.Fatalf("POST /panel/api/xray/update = %d %s, want %s", rec.Code, got, want)
+	}
+}
+
 func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	tmp := t.TempDir()
@@ -113,7 +185,6 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 	t.Setenv("xray.location.asset", tmp)
 	dbtest.InitDB(t, filepath.Join(tmp, "x-ui.db"))
 
-	const baseTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
 	const updatedTemplate = `{"log":{"loglevel":"debug"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
 
 	engine := gin.New()

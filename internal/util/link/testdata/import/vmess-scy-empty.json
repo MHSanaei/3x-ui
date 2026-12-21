@@ -1,0 +1,30 @@
+{
+  "link": "vmess://eyJ2IjoiMiIsImFpZCI6IjAiLCJpZCI6IjIyMjIyMjIyLTMzMzMtNDQ0NC05NTU1LTY2NjY2NjY2NjY2NiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsInBzIjoidm0tc2N5Iiwic2N5IjoiIiwibmV0IjoidGNwIn0=",
+  "outbound": {
+    "protocol": "vmess",
+    "tag": "vm-scy",
+    "settings": {
+      "vnext": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "users": [
+            {
+              "id": "22222222-3333-4444-9555-666666666666",
+              "security": "auto"
+            }
+          ]
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

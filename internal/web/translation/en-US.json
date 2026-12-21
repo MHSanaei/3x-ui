@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "No added Fake DNS servers.",
   "emptyBalancersDesc": "No added balancers.",
   "somethingWentWrong": "Something went wrong",
+  "panelNoResponse": "The panel did not respond. Check the connection and try again.",
   "subscription": {
     "title": "Subscription info",
     "status": "Status",
@@ -375,7 +376,7 @@
       "bulkDeleteConfirmTitle": "Delete {count} inbounds?",
       "bulkDeleteConfirmContent": "This removes the selected inbounds and all their clients. This cannot be undone.",
       "cloneConfirmTitle": "Clone inbound \"{remark}\"?",
-      "cloneConfirmContent": "Creates a copy with a new port and an empty client list.",
+      "cloneConfirmContent": "Creates a disabled copy with a new port and an empty client list. Applicable protocol credentials and Reality Short IDs are regenerated; shared transport settings may be kept.",
       "delAllClients": "Delete All Clients",
       "delAllClientsConfirmTitle": "Delete all {count} clients from \"{remark}\"?",
       "delAllClientsConfirmContent": "This removes every client from this inbound and drops their traffic records. The inbound itself is kept. This cannot be undone.",
@@ -755,6 +756,7 @@
         "scanRescan": "Rescan",
         "spiderX": "SpiderX",
         "spiderXHint": "Per-client seed — the panel derives a unique spx path for each client from it; regenerate to rotate everyone's paths",
+        "pathRegenerateHint": "Regenerating an existing path will break deployed client links and reverse proxy rules.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requires the Shadowsocks network to be TCP only. Native UDP is not protected by REALITY.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY is distributed through the Xray JSON subscription only. ss://, QR, Clash/Mihomo and other URI exports omit this inbound instead of downgrading it.",
         "getNewCert": "Get New Cert",
@@ -850,6 +852,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Export all peers",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Proxy endpoint",
+        "showCredentials": "Show credentials",
+        "hideCredentials": "Hide credentials",
+        "remoteDnsHint": "In compatible clients, use socks5h:// to let the proxy resolve domain names for domain-based routing.",
         "peerNumberConfig": "Peer {n} config"
       },
       "sniffingDestOverride": "Destination override",
@@ -1394,6 +1400,18 @@
     "nodes": {
       "configSyncPending": "Config sync pending",
       "configSyncPaused": "Config sync paused",
+      "configState": {
+        "title": "Configuration",
+        "masterSyncClear": "Master sync clear",
+        "xrayReport": "Xray report",
+        "masterSyncClearTip": "No configuration is waiting for master sync.",
+        "pendingTip": "Configuration is waiting to sync.",
+        "disabledTip": "Node disabled.",
+        "offlineTip": "Node offline.",
+        "subNodeTip": "Read-only sub-node.",
+        "noStateTip": "No Xray state reported.",
+        "noSyncStateTip": "No sync state reported."
+      },
       "restartXray": "Restart Xray",
       "restartPanel": "Restart Panel",
       "restartConfirmTitle": "Restart {name}?",
@@ -1519,6 +1537,23 @@
         "trustPlaceholder": "-----BEGIN CERTIFICATE-----",
         "save": "Save trust CA",
         "saved": "Trust CA saved — restart the panel to apply"
+      },
+      "routing": {
+        "title": "Shared routing",
+        "intro": "These rules run on every selected node, right after its stats rule and before its own rules. A rule cannot match an inbound tag, and its outbound must exist on each node.",
+        "nodes": "Nodes that run these rules",
+        "noRules": "No rules. Selected nodes run only their own rules.",
+        "tooMany": "At most 200 rules.",
+        "saved": "Shared routing saved",
+        "unsupported": "This node's panel is too old. Update it.",
+        "forbidden": "The node's API token may not manage routing. Use an Administrator or Node administrator token.",
+        "refused": "Routing refused",
+        "state": {
+          "synced": "In sync",
+          "pending": "Pending",
+          "removing": "Removing",
+          "failed": "Refused"
+        }
       },
       "tlsSkipWarning": "Skipping verification removes protection against man-in-the-middle attacks — the API token could be intercepted. Prefer pinning the certificate.",
       "pinnedCert": "Pinned certificate SHA-256",
@@ -1836,7 +1871,7 @@
         "apiTokenScopeNodeSync": "Node synchronization",
         "apiTokenScopeNodeSyncDesc": "Synchronizes node configuration, inbounds, clients, traffic, and Xray state. Cannot update panel software.",
         "apiTokenScopeNodeAdmin": "Node administrator",
-        "apiTokenScopeNodeAdminDesc": "Includes node synchronization permissions and can also start panel software updates.",
+        "apiTokenScopeNodeAdminDesc": "Includes node synchronization permissions and can also start panel software updates. A master panel can also send routing rules to this panel with it.",
         "apiTokenEmpty": "No tokens yet — create one to authenticate bots or remote panels.",
         "apiTokenDeleteWarning": "Any caller using this token will stop authenticating immediately.",
         "apiTokenCreatedTitle": "Token created",
@@ -1844,6 +1879,7 @@
       },
       "toasts": {
         "modifySettings": "The parameters have been changed.",
+        "geofileDownloading": "The parameters have been changed. Xray applies them once the geo database they use has been downloaded.",
         "getSettings": "An error occurred while retrieving parameters.",
         "modifyUserError": "An error occurred while changing administrator credentials.",
         "modifyUser": "You have successfully changed the credentials of the administrator.",
@@ -1921,6 +1957,9 @@
       "smtpErrorEof": "Connection closed by server",
       "smtpErrorUnknown": "SMTP error — see the panel log for details",
       "eventMemoryHigh": "Memory high (%)",
+      "eventGroupClient": "Clients",
+      "eventClientTrafficHigh": "High traffic",
+      "eventClientTrafficRule": "more than <mb/> MB within <minutes/> minutes",
       "validation": {
         "pathLeadingSlash": "Path must start with /"
       },
@@ -1996,6 +2035,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "Replace configs when HWID is rejected",
       "subHwidRejectWithConfigDesc": "Return HTTP 200 with a non-working node instead of 404 when HWID is missing or the device limit is reached. Compatible apps can replace saved nodes on update; copied configs remain valid. Deleting a device frees a slot and does not permanently ban it.",
+      "subHwidManualImportOnPage": "Show hand-imported configs under an HWID limit",
+      "subHwidManualImportOnPageDesc": "For a subscription with an HWID limit, the subscription page still lists the MTProto, WireGuard and AmneziaWG configs that Telegram, AmneziaVPN and routers import by hand. Anyone who opens the subscription link can then copy them: these configs are not bound to a device. The Telegram bot sends the client the same configs.",
       "subInfoNodeEnable": "Separate Info Config / Dummy Node",
       "subInfoNodeEnableDesc": "When enabled, remarks and remaining traffic/days are served as a separate dummy SOCKS config at the top, and expired/depleted subscriptions return only the status config.",
       "subExpiredTemplate": "Expired Template",
@@ -2245,6 +2286,27 @@
       "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
     },
     "xray": {
+      "openvpnImport": {
+        "wireguardProfileDetected": "This looks like a WireGuard configuration. Use the WireGuard outbound protocol.",
+        "menu": "OpenVPN",
+        "check": "Check profile",
+        "valid": "Profile validated",
+        "invalid": "Profile validation failed",
+        "inspected": "Readable directives inspected.",
+        "incomplete": "Directive inspection could not finish.",
+        "truncated": "The report shows at most 256 directives.",
+        "requestFailed": "The profile check could not be completed.",
+        "line": "Line {count}",
+        "review": "Review this directive or the required inline material in your provider’s export.",
+        "ignored": "Ignored hint. The tunnel does not apply this option.",
+        "credentials": "Enter the profile’s separate OpenVPN username and password.",
+        "replace": "Replace this OpenVPN profile and its credentials?",
+        "rejected": "Rejected",
+        "policyDisabled": "Blocked by policy",
+        "serverName": "Server certificate name (optional)",
+        "serverNameHint": "Only needed when a profile uses a raw IP remote without verify-x509-name or an IP SAN.",
+        "invalidServerName": "Enter a valid server certificate name without spaces or control characters."
+      },
       "openvpnInput": "Profile input",
       "openvpnPaste": "Paste profile",
       "openvpnUpload": "Import .ovpn file",
@@ -2354,6 +2416,12 @@
       "routing": {
         "dragToReorder": "Drag to reorder"
       },
+      "masterRouting": {
+        "title": "Rules from a master panel",
+        "desc": "A master panel sent these rules. They run after the stats rule and before the other rules below.",
+        "removeConfirm": "Remove these rules? A master that still selects this panel sends them again within a few minutes.",
+        "removed": "Master rules removed"
+      },
       "geoBrowser": {
         "title": "Geo categories",
         "openTooltip": "Browse geo categories",
@@ -2403,6 +2471,8 @@
         "tagRequired": "Tag is required",
         "tagPlaceholder": "unique-tag",
         "localIpPlaceholder": "local IP",
+        "linkImported": "Link imported successfully",
+        "linkInvalid": "Invalid share link",
         "dialerProxyPlaceholder": "Select an outbound to chain through",
         "dialerProxyHint": "Dial this outbound through another outbound (by tag) to build a proxy chain. Leave empty to connect directly.",
         "dialerProxyMissing": "No outbound with this tag is available to chain through.",
@@ -2633,6 +2703,10 @@
         "ipv6ExternalInterfaceHint": "Host NIC each peer's IPv6 address is aliased onto. Leave empty to reuse External Interface.",
         "obfuscation": "Obfuscation parameters",
         "regenerateObfuscation": "Regenerate",
+        "clientVersion": "AmneziaWG version of the clients",
+        "clientVersionHint": "Choose the newest version every client supports. Choosing a version generates new parameters.",
+        "regenerateConfirmTitle": "Generate new obfuscation parameters?",
+        "regenerateConfirmContent": "After you save, every existing client has to import its configuration again to connect.",
         "jc": "Jc (junk packet count)",
         "jmin": "Jmin (junk packet min size)",
         "jmax": "Jmax (junk packet max size)",
@@ -2924,6 +2998,8 @@
       "eventNodeUp": "Node {{ .Name }} is UP",
       "eventLoginFallback": "Login failed from {{ .Source }}",
       "memoryThreshold": "Memory Load {{ .Percent }}% exceeds the threshold of {{ .Threshold }}%",
+      "clientTrafficHigh": "Client traffic over {{ .Limit }} MB within {{ .Minutes }} minutes",
+      "clientTrafficMore": "…and {{ .Count }} more",
       "inboundsCount": "🔌 Inbounds: {{ .Count }}\r\n",
       "clientsCount": "👥 Clients: {{ .Count }}\r\n",
       "category_server": "🖥 Server",

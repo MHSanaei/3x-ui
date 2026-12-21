@@ -269,7 +269,7 @@ func TestPublishBans_WithholdsAddressesOnlyADatagramVouchesFor(t *testing.T) {
 	}
 }
 
-// getInboundByEmail's settings scan is all that ties such a client to an inbound.
+// The settings fallback is all that ties such a client to an inbound.
 func TestPublishBans_ClientOutsideTheRelationIsJudgedByItsResolvedInbound(t *testing.T) {
 	setupIntegrationDB(t)
 	const email, forged = "mallory", "192.0.2.77"

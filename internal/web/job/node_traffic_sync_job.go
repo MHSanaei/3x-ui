@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,9 @@ type NodeTrafficSyncJob struct {
 	configInFlight, nextConfig int
 	retirements                map[int]*nodeReplicaRetireState
 	retireInFlight, nextRetire int
+	routing                    map[int]*nodeRoutingState
+	routingInFlight            int
+	nextRouting                int
 	fences                     map[int]*service.NodeConfigFence
 	maintaining, publishing    bool
 	hadNodes                   bool
@@ -115,7 +119,7 @@ func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
 	return &NodeTrafficSyncJob{
 		ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState),
 		configs: make(map[int]*nodeConfigPollState), retirements: make(map[int]*nodeReplicaRetireState),
-		fences: make(map[int]*service.NodeConfigFence),
+		fences: make(map[int]*service.NodeConfigFence), routing: make(map[int]*nodeRoutingState),
 	}
 }
 
@@ -181,6 +185,15 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.retirements, id)
 		}
 	}
+	for id, routing := range j.routing {
+		node := present[id]
+		if routing.busy && !sameActiveNode(routing.node, node) {
+			routing.cancel()
+		}
+		if !routing.busy && node == nil {
+			delete(j.routing, id)
+		}
+	}
 	for id := range j.fences {
 		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
 			delete(j.fences, id)
@@ -219,6 +232,7 @@ func (j *NodeTrafficSyncJob) Run() {
 	now := time.Now()
 	j.dispatchConfig(mgr, nodes, now)
 	j.dispatchReplicaRetirements(mgr, nodes, now)
+	j.dispatchRouting(mgr, nodes, now)
 	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
 		j.nextNode %= len(nodes)
 		node := nodes[j.nextNode]
@@ -663,7 +677,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 			diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
 		}
 		acquired := outcome == "success" || outcome == "partial_accounting"
-		actionable := !acquired && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move"
+		actionable := !acquired && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move" && outcome != "cooldown" && outcome != "busy"
 		warn := state.snapshotSampling.Finish(acquired, actionable)
 		if warn || diagnostic.Selected {
 			logNodeSnapshotAttempt(n.Id, outcome, sqlState, diagnostic, state.snapshotSampling.Failures(), warn)
@@ -698,7 +712,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	diagnostic.Fetch = snapshotdiag.Measure(fetchedAt.Sub(fetchStarted))
 	if err != nil {
 		outcome = runtime.SnapshotFetchFailure(err)
-		if outcome != "canceled" {
+		if outcome != "canceled" && outcome != "cooldown" && outcome != "busy" {
 			state.consecutiveSnapshotFailures++
 		}
 		fail("fetch")
@@ -735,7 +749,11 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
 	diagnostic.Stage = "writer_wait"
-	changed, err := j.inboundService.MergeScheduledNodeTraffic(pollCtx, n, snap, onlinePoll, fetchedAt, stamp, authority, syncCanAdopt, func(metrics *runtime.TrafficSnapshot) {
+	observedAt := fetchedAt
+	if !snap.ObservedAt.IsZero() {
+		observedAt = snap.ObservedAt
+	}
+	changed, err := j.inboundService.MergeScheduledNodeTraffic(pollCtx, n, snap, onlinePoll, observedAt, stamp, authority, syncCanAdopt, func(metrics *runtime.TrafficSnapshot) {
 		j.recordNodeClientSpeed(pollCtx, n.Id, metrics, time.Now())
 	})
 	if err != nil {
@@ -857,10 +875,18 @@ func logNodeSnapshotAttempt(nodeID int, outcome, sqlState string, a *snapshotdia
 	if warn {
 		log = logger.Warningf
 	}
-	log("node snapshot phases: node_id=%d trace=%s mode=%s response=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s body_read=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d accounting_fenced=%t accounting_verified=%d accounting_deferred=%d",
+	decodedLimit := "missing"
+	if a.DecodedLimit > 0 {
+		decodedLimit = strconv.FormatInt(a.DecodedLimit, 10)
+	}
+	nextRetry := "missing"
+	if !a.NextRetry.IsZero() {
+		nextRetry = a.NextRetry.UTC().Format(time.RFC3339)
+	}
+	log("node snapshot phases: node_id=%d trace=%s mode=%s response=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s body_read=%s decoded_body_bytes=%s decoded_limit_bytes=%s parts=%d part_ordinal=%d next_retry=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d accounting_fenced=%t accounting_verified=%d accounting_deferred=%d",
 		nodeID, a.ID, a.Mode, a.Response, a.Stage, outcome, sqlState, a.ServerSample(), failures, a.Budget, a.Worker, a.MoveStamp, a.Gate, a.Fetch, a.Prepare,
 		snapshotdiag.Duration(a.Connection.Load()), snapshotdiag.Duration(a.FirstByte.Load()), a.Headers, a.Body,
-		a.BodyRead, snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries, a.AccountingFenced, a.AccountingVerified, a.AccountingDeferred)
+		a.BodyRead, snapshotdiag.Count(a.Bytes, a.Body != 0), decodedLimit, a.Parts, a.PartOrdinal, nextRetry, a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries, a.AccountingFenced, a.AccountingVerified, a.AccountingDeferred)
 }
 
 // Whether this sync can perform the "first clean adoption" that

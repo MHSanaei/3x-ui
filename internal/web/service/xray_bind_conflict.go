@@ -46,13 +46,22 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	var conflicts []bindConflict
 	for i := range newCfg.InboundConfigs {
 		ib := &newCfg.InboundConfigs[i]
+		if isNonListeningHandler(ib.Protocol) || isNonListeningStream(string(ib.StreamSettings)) {
+			continue
+		}
 		bind := bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
 		wanted := configTransports(ib)
 		if runningCfg != nil {
 			for j := range runningCfg.InboundConfigs {
 				running := &runningCfg.InboundConfigs[j]
+				if running.Port != ib.Port {
+					continue
+				}
+				if isNonListeningHandler(running.Protocol) || isNonListeningStream(string(running.StreamSettings)) {
+					continue
+				}
 				runningBind := bindAddr{listen: configListen(running.Listen), v6only: streamV6Only(string(running.StreamSettings))}
-				if running.Port == ib.Port && listenOverlaps(bind, runningBind) {
+				if listenOverlaps(bind, runningBind) {
 					wanted &^= configTransports(running)
 				}
 			}
@@ -150,9 +159,19 @@ func rawBindConflicts(cfg *xray.Config) []bindConflict {
 
 	var conflicts []bindConflict
 	for port, group := range byPort {
+		if len(group) < 2 {
+			continue
+		}
 		for i := range group {
+			left := group[i]
+			if isNonListeningHandler(left.Protocol) || isNonListeningStream(string(left.StreamSettings)) {
+				continue
+			}
 			for j := i + 1; j < len(group); j++ {
-				left, right := group[i], group[j]
+				right := group[j]
+				if isNonListeningHandler(right.Protocol) || isNonListeningStream(string(right.StreamSettings)) {
+					continue
+				}
 				listenLeft, listenRight := configListen(left.Listen), configListen(right.Listen)
 				bindLeft := bindAddr{listen: listenLeft, v6only: streamV6Only(string(left.StreamSettings))}
 				bindRight := bindAddr{listen: listenRight, v6only: streamV6Only(string(right.StreamSettings))}

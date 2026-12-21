@@ -10,6 +10,7 @@ import (
 
 type SubLinkProvider interface {
 	SubLinksForSubId(host, subId string) ([]string, error)
+	HandImportSubLinksForSubId(host, subId string) ([]string, error)
 	LinksForClient(host string, inbound *model.Inbound, email string) []string
 	LinksForInbounds(host string, inbounds []*model.Inbound) []string
 }
@@ -46,6 +47,15 @@ func (s *InboundService) GetSubLinks(host, subId string) ([]string, error) {
 	return provider.SubLinksForSubId(host, subId)
 }
 
+// GetHandImportSubLinks lists the MTProto, WireGuard and AmneziaWG configs of a subscription.
+func (s *InboundService) GetHandImportSubLinks(host, subId string) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	return provider.HandImportSubLinksForSubId(host, subId)
+}
+
 func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, error) {
 	provider := subLinkProvider()
 	if provider == nil {
@@ -53,6 +63,24 @@ func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, 
 	}
 	inbounds, err := s.GetInbounds(userId)
 	if err != nil {
+		return nil, err
+	}
+	return provider.LinksForInbounds(host, inbounds), nil
+}
+
+// GetInboundLinks renders one of the user's inbounds the way GetAllInboundLinks renders them all.
+func (s *InboundService) GetInboundLinks(host string, userId, inboundId int) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	db := database.GetDB()
+	inbound := &model.Inbound{}
+	if err := db.Where("user_id = ?", userId).First(inbound, inboundId).Error; err != nil {
+		return nil, err
+	}
+	inbounds := []*model.Inbound{inbound}
+	if err := attachClientStats(db, inbounds); err != nil {
 		return nil, err
 	}
 	return provider.LinksForInbounds(host, inbounds), nil

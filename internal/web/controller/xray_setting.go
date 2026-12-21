@@ -1,17 +1,23 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/integration"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
@@ -32,6 +38,7 @@ type XraySettingController struct {
 	PiaService                  *integration.PiaService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
+	MasterRoutingService        service.MasterRoutingService
 }
 
 // NewXraySettingController creates a new XraySettingController and initializes its routes.
@@ -56,12 +63,17 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/pia/:action", a.pia)
 	g.POST("/update", a.updateSetting)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
+	g.POST("/parseOutboundLink", a.parseOutboundLink)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
+	g.POST("/openvpnPreflight", a.openVPNPreflight)
 	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
 	g.POST("/routeTest", a.routeTest)
+	g.GET("/masterRouting", a.listMasterRouting)
+	g.POST("/masterRouting", a.acceptMasterRouting)
+	g.POST("/masterRouting/remove", a.removeMasterRouting)
 
 	g.GET("/geodata/files", a.geodataFiles)
 	g.GET("/geodata/categories", a.geodataCategories)
@@ -153,6 +165,27 @@ func (a *XraySettingController) getOpenVPNStatus(c *gin.Context) {
 	jsonObj(c, a.XrayService.OpenVPNManager().Statuses(), nil)
 }
 
+func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !openvpn.ExperimentalEnabled() {
+		jsonObj(c, nil, errors.New("managed OpenVPN is disabled"))
+		return
+	}
+	// A JSON escape can consume six bytes per input byte. Leave room for the
+	// two bounded credential fields and the rest of the JSON object.
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 6*openvpn.MaxProfileBytes+4096)
+	raw, err := io.ReadAll(body)
+	defer clear(raw)
+	var settings openvpn.Settings
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || decoder.Decode(&settings) != nil {
+		jsonObj(c, nil, errors.New("invalid OpenVPN preflight request"))
+		return
+	}
+	jsonObj(c, openvpn.Preflight(settings), nil)
+}
+
 // updateSetting updates the Xray configuration settings and applies them to
 // the running core right away — through the gRPC API when only inbounds,
 // outbounds or routing rules changed, with a process restart otherwise.
@@ -172,7 +205,13 @@ func (a *XraySettingController) updateSetting(c *gin.Context) {
 	}
 	// Only reconcile a running core; a manually stopped xray stays stopped.
 	if a.XrayService.IsXrayRunning() {
-		if err := a.XrayService.RestartXray(false); err != nil {
+		err := a.XrayService.RestartXray(false)
+		// The save did not fail: the core takes the config once its database is on disk.
+		if errors.Is(err, service.ErrGeofileDownloading) {
+			jsonMsg(c, I18nWeb(c, "pages.settings.toasts.geofileDownloading"), nil)
+			return
+		}
+		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 			return
 		}
@@ -325,6 +364,22 @@ func (a *XraySettingController) resetOutboundsTraffic(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", nil)
+}
+
+// parseOutboundLink turns one share link into the template outbound it stands for, saving nothing.
+// includeProxy=true also reads socks5://, socks5h:// and http:// URLs, which only the outbound form imports.
+func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	parse := link.ParseLink
+	if includeProxy, _ := strconv.ParseBool(c.PostForm("includeProxy")); includeProxy {
+		parse = link.ParseOutboundImport
+	}
+	res, err := parse(c.PostForm("link"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.xray.outboundForm.linkInvalid"), err)
+		return
+	}
+	jsonObj(c, res.Outbound, nil)
 }
 
 // testOutbound tests an outbound configuration and returns the delay/response time.
@@ -685,4 +740,50 @@ func parseIntSafe(s string) (int, error) {
 	var v int
 	_, err := fmt.Sscanf(s, "%d", &v)
 	return v, err
+}
+
+// sharedRoutingBodyLimit leaves room for the JSON around the 256 KiB rule list.
+const sharedRoutingBodyLimit = 512 << 10
+
+// listMasterRouting shows this panel's admin the rules master panels sent to it.
+func (a *XraySettingController) listMasterRouting(c *gin.Context) {
+	rows, err := a.MasterRoutingService.List()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	jsonObj(c, rows, nil)
+}
+
+// acceptMasterRouting takes the rules a master wants this panel to run. A refusal is
+// answered with the bare reason: the master shows it next to this node.
+func (a *XraySettingController) acceptMasterRouting(c *gin.Context) {
+	var req struct {
+		MasterGuid string          `json:"masterGuid"`
+		Rules      json.RawMessage `json:"rules"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, sharedRoutingBodyLimit)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		pureJsonMsg(c, http.StatusOK, false, "invalid routing request: "+err.Error())
+		return
+	}
+	hash, err := a.MasterRoutingService.Accept(req.MasterGuid, req.Rules)
+	if err != nil {
+		logger.Warningf("routing rules from master %q refused: %v", req.MasterGuid, err)
+		pureJsonMsg(c, http.StatusOK, false, err.Error())
+		return
+	}
+	jsonObj(c, service.MasterRoutingAck{Hash: hash}, nil)
+}
+
+// removeMasterRouting lets this panel's own admin drop one master's rules.
+func (a *XraySettingController) removeMasterRouting(c *gin.Context) {
+	var req struct {
+		MasterGuid string `json:"masterGuid" form:"masterGuid"`
+	}
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.xray.masterRouting.removed"), err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.xray.masterRouting.removed"), a.MasterRoutingService.Remove(req.MasterGuid))
 }

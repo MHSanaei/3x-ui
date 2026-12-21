@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
-import {
-  genAllLinks,
-  genInboundLinks,
-  genWireguardConfigs,
-  genWireguardLinks,
-  getInboundClients,
-} from '@/lib/xray/inbound-link';
+import { genWireguardConfigs, genWireguardLinks } from '@/lib/xray/inbound-link';
 import { canEnableTlsFlow, isSS2022 } from '@/lib/xray/protocol-capabilities';
 
 const FALLBACK_HOST = 'panel.example.test';
@@ -95,26 +89,6 @@ describe('inboundFromDb', () => {
     expect(inbound.sniffing).toEqual({});
   });
 
-  it('feeds genInboundLinks for vless without throwing', () => {
-    const raw = {
-      ...BASE_DB_FIELDS,
-      protocol: 'vless',
-      settings: {
-        clients: [{ id: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02', email: 'alice@test', flow: '' }],
-        decryption: 'none',
-      },
-      streamSettings: { network: 'tcp', security: 'none' },
-    };
-    const inbound = inboundFromDb(raw);
-    const links = genInboundLinks({
-      inbound,
-      remark: 'unit',
-      fallbackHostname: FALLBACK_HOST,
-    });
-    expect(links).toContain('vless://');
-    expect(links).toContain('encryption=none');
-  });
-
   it('feeds genWireguardConfigs + genWireguardLinks for wireguard peers', () => {
     const raw = {
       ...BASE_DB_FIELDS,
@@ -140,33 +114,6 @@ describe('inboundFromDb', () => {
     expect(configs).toContain('[Peer]');
     const links = genWireguardLinks({ inbound, remark: 'wg', fallbackHostname: FALLBACK_HOST });
     expect(links).toMatch(/^wireguard:\/\//);
-  });
-
-  it('feeds genAllLinks per client', () => {
-    const raw = {
-      ...BASE_DB_FIELDS,
-      protocol: 'trojan',
-      settings: {
-        clients: [
-          { password: 'pw1', email: 'one@test' },
-          { password: 'pw2', email: 'two@test' },
-        ],
-      },
-      streamSettings: {
-        network: 'tcp',
-        security: 'tls',
-        tlsSettings: { serverName: 'example.test' },
-      },
-    };
-    const inbound = inboundFromDb(raw);
-    const entries = genAllLinks({
-      inbound,
-      remark: 'trojan',
-      client: { password: 'pw1', email: 'one@test' },
-      fallbackHostname: FALLBACK_HOST,
-    });
-    expect(entries.length).toBeGreaterThan(0);
-    expect(entries[0].link).toContain('trojan://');
   });
 });
 
@@ -251,29 +198,5 @@ describe('protocol-capability helpers with raw coerced shapes', () => {
         streamSettings: { network: 'ws', security: 'tls' },
       }),
     ).toBe(false);
-  });
-});
-
-describe('getInboundClients with schema-shaped inbound', () => {
-  it('returns clients array for vless/vmess/trojan/hysteria', () => {
-    const inbound = inboundFromDb({
-      ...BASE_DB_FIELDS,
-      protocol: 'vless',
-      settings: { clients: [{ id: 'x', email: 'e@test' }], decryption: 'none' },
-      streamSettings: { network: 'tcp', security: 'none' },
-    });
-    expect(getInboundClients(inbound)).toHaveLength(1);
-  });
-
-  it('returns null for non-client protocols (http/mixed/tun/tunnel)', () => {
-    for (const protocol of ['http', 'mixed', 'tun', 'tunnel']) {
-      const inbound = inboundFromDb({
-        ...BASE_DB_FIELDS,
-        protocol,
-        settings: {},
-        streamSettings: '',
-      });
-      expect(getInboundClients(inbound)).toBeNull();
-    }
   });
 });
