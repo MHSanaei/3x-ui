@@ -407,7 +407,7 @@ func encryptNodeTokens() {
 }
 
 // updateSetting updates various panel settings including port, credentials, base path, listen IP, and two-factor authentication.
-func updateSetting(port int, username string, password string, webBasePath string, listenIP string, resetTwoFactor bool) error {
+func updateSetting(port int, username string, password string, webBasePath string, listenIP string, listenIPSet bool, resetTwoFactor bool) error {
 	settingService := service.SettingService{}
 	userService := panel.UserService{}
 
@@ -449,16 +449,24 @@ func updateSetting(port int, username string, password string, webBasePath strin
 		}
 	}
 
-	if listenIP != "" {
+	if listenIPSet {
 		err := settingService.SetListen(listenIP)
 		if err != nil {
 			fmt.Println("Failed to set listen IP:", err)
 		} else {
-			fmt.Printf("listen %v set successfully\n", listenIP)
+			fmt.Printf("listen %q set successfully\n", listenIP)
 		}
 	}
 
 	return nil
+}
+
+// flagPassed reports whether name was given on the command line, so an explicit
+// empty value (-listenIP "") can clear a setting instead of reading as "not given".
+func flagPassed(fs *flag.FlagSet, name string) bool {
+	passed := false
+	fs.Visit(func(f *flag.Flag) { passed = passed || f.Name == name })
+	return passed
 }
 
 // updateCert updates the SSL certificate files for the panel.
@@ -756,7 +764,7 @@ func main() {
 				if err := resetSetting(); err != nil {
 					return err
 				}
-			} else if err := updateSetting(port, username, password, webBasePath, listenIP, resetTwoFactor); err != nil {
+			} else if err := updateSetting(port, username, password, webBasePath, listenIP, flagPassed(settingCmd, "listenIP"), resetTwoFactor); err != nil {
 				return err
 			}
 			if webCertFile != "" || webKeyFile != "" {

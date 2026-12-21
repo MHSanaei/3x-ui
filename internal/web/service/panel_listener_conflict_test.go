@@ -1,17 +1,20 @@
 package service
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
 
 const (
@@ -390,6 +393,80 @@ func TestImportDBRefusesInboundOnThePanelListener(t *testing.T) {
 		err := (&ServerService{}).ImportDB(openUpload(t, backup), false)
 		if err == nil || err.Error() != refusal {
 			t.Fatalf("ImportDB error = %v, want %q", err, refusal)
+		}
+	})
+}
+
+// A listen IP the host does not own passes a syntax check, then the panel cannot bind
+// it on the next start and exits, taking Xray with it (#7719). 192.0.2.1 is TEST-NET-1.
+func TestPanelListenAddressMustBeLocal(t *testing.T) {
+	const foreign = "192.0.2.1"
+
+	t.Run("panel settings refuse a foreign web or subscription listen IP", func(t *testing.T) {
+		setupConflictDB(t)
+		s := &SettingService{}
+		for _, tc := range []struct {
+			name string
+			set  func(*entity.AllSetting)
+			want string
+		}{
+			{"web", func(a *entity.AllSetting) { a.WebListen = foreign }, "web listener"},
+			{"subscription", func(a *entity.AllSetting) { a.SubEnable = true; a.SubListen = foreign }, "subscription listener"},
+		} {
+			all, err := s.GetAllSetting()
+			if err != nil {
+				t.Fatalf("GetAllSetting: %v", err)
+			}
+			tc.set(all)
+			err = s.UpdateAllSetting(all, SecretClears{})
+			want := "the panel's " + tc.want + " cannot listen on " + foreign
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("%s: UpdateAllSetting error = %v, want prefix %q", tc.name, err, want)
+			}
+		}
+		if listen, _ := s.GetListen(); listen != "" {
+			t.Fatalf("webListen = %q after refused saves, want empty", listen)
+		}
+		if listen, _ := s.getString("subListen"); listen != "" {
+			t.Fatalf("subListen = %q after refused saves, want empty", listen)
+		}
+	})
+
+	t.Run("cli: foreign and malformed refused, local and empty accepted", func(t *testing.T) {
+		setupConflictDB(t)
+		s := &SettingService{}
+		for _, bad := range []string{foreign, "not-an-ip"} {
+			if err := s.SetListen(bad); err == nil {
+				t.Fatalf("SetListen(%q) succeeded", bad)
+			}
+		}
+		for _, good := range []string{"127.0.0.1", "0.0.0.0", "::", ""} {
+			if err := s.SetListen(good); err != nil {
+				t.Fatalf("SetListen(%q): %v", good, err)
+			}
+			if listen, _ := s.GetListen(); listen != good {
+				t.Fatalf("webListen = %q, want %q", listen, good)
+			}
+		}
+	})
+
+	// The live panel already holds its own port; probing that port would refuse every save.
+	t.Run("the panel's own bound port does not count against it", func(t *testing.T) {
+		setupConflictDB(t)
+		held, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("hold a port: %v", err)
+		}
+		defer held.Close()
+		port := held.Addr().(*net.TCPAddr).Port
+		seedPanelSettings(t, map[string]string{"webListen": "127.0.0.1", "webPort": strconv.Itoa(port)})
+		s := &SettingService{}
+		all, err := s.GetAllSetting()
+		if err != nil {
+			t.Fatalf("GetAllSetting: %v", err)
+		}
+		if err := s.UpdateAllSetting(all, SecretClears{}); err != nil {
+			t.Fatalf("re-saving while the panel holds %d: %v", port, err)
 		}
 	})
 }
