@@ -568,7 +568,7 @@ fi
 
 func TestNormalizeXUIFolder(t *testing.T) {
 	bash := requireBash(t)
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(dir, "real"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +604,7 @@ func TestNormalizeXUIFolder(t *testing.T) {
 
 func TestPrepareUpdateEnvironmentUsesEffectiveEnv(t *testing.T) {
 	bash := requireBash(t)
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	fn := scriptFunction(t, "update.sh", "_fail") +
 		scriptFunction(t, "update.sh", "load_xui_env") +
 		scriptFunction(t, "update.sh", "normalize_xui_folder") +
@@ -719,7 +719,7 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 		{name: "linked bin directory custom files are preserved", mode: "linked_bin", wantMsg: "Restored custom file", wantStart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := realTempDir(t)
 			for _, sub := range []string{"x-ui/bin", "empty/x-ui", "release/x-ui/bin", "systemd", "init.d", "bin"} {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 					t.Fatal(err)
@@ -981,6 +981,17 @@ LOGE() { printf '%s\n' "$*"; }
 			}
 		})
 	}
+}
+
+// realTempDir is t.TempDir() with symlinks resolved: the scripts normalize paths with
+// pwd -P, and the macOS temp directory sits behind the /var -> /private/var link.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func filterEnv(env []string, prefixes ...string) []string {
