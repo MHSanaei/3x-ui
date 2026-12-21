@@ -366,6 +366,13 @@ func (a *ClientController) update(c *gin.Context) {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), rerr)
 			return
 		}
+		if handled, _, herr := clientSvc.UpdateVirtualClientJSON(email, body); handled {
+			if herr == nil {
+				notifyClientsChanged()
+			}
+			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), herr)
+			return
+		}
 		needRestart, err = clientSvc.UpdateByEmailJSON(&a.inboundService, email, body, inboundFilter...)
 	}
 	// Flagged before the error check: a partly-applied edit leaves the change
@@ -422,6 +429,13 @@ func (a *ClientController) delete(c *gin.Context) {
 		}
 		needRestart, err = clientSvc.DeleteBoundNodeClient(deleteCtx, &a.inboundService, email, c.Query("identity"), id)
 	} else {
+		if handled, derr := clientSvc.DeleteVirtualClientContext(deleteCtx, email); handled {
+			if derr == nil {
+				notifyClientsChanged()
+			}
+			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), derr)
+			return
+		}
 		needRestart, err = clientSvc.DeleteByEmailContext(deleteCtx, &a.inboundService, email, keepTraffic)
 	}
 	// Flagged before the error check: a partly-applied delete already removed
@@ -605,6 +619,13 @@ func (a *ClientController) attach(c *gin.Context) {
 	clientSvc.MasterGuid = masterPushGuid(c)
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
+	if handled, herr := clientSvc.AttachVirtualClient(email, body.InboundIds); handled {
+		if herr == nil {
+			notifyClientsChanged()
+		}
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientAddSuccess"), herr)
+		return
 	}
 	needRestart, err := clientSvc.AttachByEmail(&a.inboundService, email, body.InboundIds)
 	if needRestart {
@@ -1210,6 +1231,13 @@ func (a *ClientController) detach(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
+	if handled, herr := clientSvc.DetachVirtualClient(email, body.InboundIds); handled {
+		if herr == nil {
+			notifyClientsChanged()
+		}
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), herr)
+		return
+	}
 	needRestart, err := clientSvc.DetachByEmailMany(&a.inboundService, email, body.InboundIds)
 	// Flagged before the error check: a partly-applied detach already removed
 	// the client from the inbounds that succeeded, and those need the restart.
