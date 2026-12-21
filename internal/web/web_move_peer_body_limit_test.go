@@ -7,14 +7,147 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/controller"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
+
+func TestInboundMovePeerAuthenticatedValidPayloadBoundary16MiB(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("move_peer_boundary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	node := startContractNode(t)
+	const token = "move-boundary-test"
+	db := database.GetDB()
+	if err := db.Create(&model.ApiToken{Name: token, Token: crypto.HashTokenSHA256(token), Enabled: true, Scope: model.ApiScopeNodeAdmin}).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := node.srv.Config.Handler
+	call := func(method, suffix, media string, raw []byte, compressed, enveloped bool) *httptest.ResponseRecorder {
+		t.Helper()
+		wire := raw
+		if compressed {
+			wire = wirecodec.Compress(raw)
+		}
+		req := httptest.NewRequest(method, runtime.InboundMovePeerPath+suffix, bytes.NewReader(wire))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", media)
+		req.Header.Set("Accept", "application/json")
+		if enveloped {
+			req.Header.Set(wirecodec.HashHeader, wirecodec.Sha256Hex(raw))
+		}
+		if compressed {
+			req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	identity := call(http.MethodGet, "/identity", "application/json", nil, false, false)
+	var peer struct {
+		Obj runtime.InboundMovePeerIdentity
+	}
+	if err := json.Unmarshal(identity.Body.Bytes(), &peer); err != nil || identity.Code != http.StatusOK || peer.Obj.GUID == "" {
+		t.Fatalf("identity: %d %s (%v)", identity.Code, identity.Body, err)
+	}
+	coordinator := uuid.NewString()
+	enrollment, err := json.Marshal(runtime.InboundMovePeerRequest{
+		Peer: peer.Obj, CoordinatorGUID: coordinator, CoordinatorIncarnation: strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(http.MethodPost, "/enroll", "application/json", enrollment, false, false); rec.Code != http.StatusOK {
+		t.Fatalf("enrollment: %d %s", rec.Code, rec.Body)
+	}
+	for i, protobuf := range []bool{false, true} {
+		name := "JSON"
+		media := "application/json"
+		if protobuf {
+			name, media = "Protobuf", wirecodec.MediaTypeProtobuf
+		}
+		t.Run(name, func(t *testing.T) {
+			tag := "move-boundary-" + uuid.NewString()
+			request := runtime.InboundMovePeerRequest{
+				Peer: peer.Obj, CoordinatorGUID: coordinator, CoordinatorIncarnation: strings.Repeat("a", 64),
+				OperationID: uuid.NewString(), InboundID: i + 1, Epoch: 1, Role: inboundmove.Destination,
+				Resource: "tag:" + tag, SnapshotDigest: strings.Repeat("b", 64), KeepDisabled: true,
+			}
+			initial, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec := call(http.MethodPost, "/reserve", "application/json", initial, false, false); rec.Code != http.StatusOK {
+				t.Fatalf("reserve: %d %s", rec.Code, rec.Body)
+			}
+			request.Step = string(inboundmove.StageDestination)
+			payload := service.MoveStagePayload{Inbound: model.Inbound{
+				Tag: tag, Port: 24500 + i, Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: "{}",
+			}}
+			body := func(size int) []byte {
+				t.Helper()
+				pad := 0
+				for range 4 {
+					payload.Inbound.Remark = strings.Repeat("x", pad)
+					stage, err := json.Marshal(payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					request.Stage, request.RequestDigest = stage, wirecodec.Sha256Hex(stage)
+					var raw []byte
+					if protobuf {
+						raw, err = proto.Marshal(runtime.MovePeerRequestToProto(request))
+					} else {
+						raw, err = json.Marshal(request)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(raw) == size {
+						return raw
+					}
+					pad += size - len(raw)
+				}
+				t.Fatalf("could not construct a valid stage of exactly %d bytes", size)
+				return nil
+			}
+			limit := controller.MaxMovePeerBodyBytes
+			oversized := body(limit + 1)
+			for _, suffix := range []string{"/apply", "/preflight"} {
+				rec := call(http.MethodPost, suffix, media, oversized, protobuf, true)
+				if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), wirecodec.ConfigTooLargeCode) {
+					t.Fatalf("%s >16 MiB: status=%d body=%s", suffix, rec.Code, rec.Body)
+				}
+			}
+			exact := body(limit)
+			rec := call(http.MethodPost, "/apply", media, exact, protobuf, true)
+			var result struct{ Obj runtime.InboundMovePeerStatus }
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.Obj.LocalInboundID == 0 {
+				t.Fatalf("valid exact-limit stage failed: %d %s (%v)", rec.Code, rec.Body, err)
+			}
+			var stored model.Inbound
+			if err := db.First(&stored, result.Obj.LocalInboundID).Error; err != nil || stored.Enable || stored.Tag != tag || len(stored.Remark) != len(payload.Inbound.Remark) {
+				t.Fatalf("valid stage did not persist a disabled inbound: %q, %t, %v", stored.Tag, stored.Enable, err)
+			}
+		})
+	}
+}
 
 func TestPanelMaxBodyBytesExemptsMovePeerApplyAndPreflight(t *testing.T) {
 	gin.SetMode(gin.TestMode)

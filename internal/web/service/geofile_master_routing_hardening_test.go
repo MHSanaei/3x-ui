@@ -12,9 +12,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 )
 
 func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
@@ -30,7 +36,8 @@ func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
 	mux.HandleFunc("/slow/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/slow/releases/download/v1/geoip.dat", http.StatusFound)
 	})
-	mux.HandleFunc("/slow/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+	var releaseHits, branchHits atomic.Int32
+	stall := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -39,6 +46,14 @@ func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
 		case <-release:
 		case <-r.Context().Done():
 		}
+	}
+	mux.HandleFunc("/slow/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		releaseHits.Add(1)
+		stall(w, r)
+	})
+	mux.HandleFunc("/slow/release/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		branchHits.Add(1)
+		stall(w, r)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -62,16 +77,14 @@ func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 
 	names := []string{"geoip_IR.dat"}
-	claimed, _, _, _ := xrayGeofileFetches.claim(names)
+	claimed, own, _, _ := xrayGeofileFetches.claim(names, true)
 	if len(claimed) != 1 {
 		t.Fatalf("claimed = %v, want [geoip_IR.dat]", claimed)
 	}
-	wanted := map[string]geofileEntry{"geoip_IR.dat": geofileAllowlist["geoip_IR.dat"]}
-
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&XrayService{}).fetchGeofiles(claimed, wanted)
+		(&XrayService{}).fetchGeofiles(claimed, own)
 	}()
 
 	select {
@@ -88,11 +101,392 @@ func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
 	if stillInFlight {
 		t.Fatal("geoip_IR.dat remained stuck in inFlight after idle timeout")
 	}
-	if !strings.Contains(failure, context.DeadlineExceeded.Error()) {
-		t.Fatalf("failure = %q, want %q", failure, context.DeadlineExceeded.Error())
+	if !strings.Contains(failure, context.DeadlineExceeded.Error()) || !strings.Contains(failure, "release branch failed as well") {
+		t.Fatalf("failure = %q, want both attempts and their timeout", failure)
+	}
+	if releaseHits.Load() != 1 || branchHits.Load() != 1 {
+		t.Fatalf("release/branch hits = %d/%d, want 1/1", releaseHits.Load(), branchHits.Load())
 	}
 	if _, err := os.Stat(filepath.Join(binFolder, "geoip_IR.dat")); !os.IsNotExist(err) {
 		t.Fatalf("timed-out geofile must not be installed (stat: %v)", err)
+	}
+	dest := filepath.Join(binFolder, "geoip_IR.dat")
+	if err := os.WriteFile(dest, []byte("old verified geofile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var restarted bool
+	restartStub(t, &restarted)
+	if err := (&ServerService{}).UpdateGeofile("geoip_IR.dat"); err == nil {
+		t.Fatal("both stalled attempts unexpectedly succeeded")
+	}
+	if got, err := os.ReadFile(dest); err != nil || string(got) != "old verified geofile" || restarted {
+		t.Fatalf("failed refresh changed destination or restarted Xray: %q, %v, %t", got, err, restarted)
+	}
+}
+
+func TestInstallGeofilesFallsBackToBranchOnPerAttemptTimeout(t *testing.T) {
+	previousMeta, previousIdle := geofileMetadataTimeout, geofileReadIdleTimeout
+	geofileMetadataTimeout, geofileReadIdleTimeout = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { geofileMetadataTimeout, geofileReadIdleTimeout = previousMeta, previousIdle })
+	for _, stallMetadata := range []bool{true, false} {
+		t.Run(fmt.Sprintf("metadata=%t", stallMetadata), func(t *testing.T) {
+			const payload = "verified branch data"
+			var hits atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("/a/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+				if stallMetadata {
+					<-r.Context().Done()
+					return
+				}
+				http.Redirect(w, r, "/a/releases/download/v1/geoip.dat", http.StatusFound)
+			})
+			mux.HandleFunc("/a/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			mux.HandleFunc("/a/release/geoip.dat", func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				_, _ = w.Write([]byte(payload))
+			})
+			mux.HandleFunc("/a/release/geoip.dat.sha256sum", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, "%x  geoip.dat\n", sha256.Sum256([]byte(payload)))
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			bin := geofileTestEnv(t, map[string]geofileEntry{"geoip.dat": {srv.URL + "/a", "geoip.dat", "geoip.dat"}})
+			var restarted bool
+			restartStub(t, &restarted)
+			if err := (&ServerService{}).UpdateGeofile("geoip.dat"); err != nil {
+				t.Fatalf("healthy parent did not fall back after attempt timeout: %v", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(bin, "geoip.dat")); err != nil || string(got) != payload || hits.Load() != 1 {
+				t.Fatalf("branch payload = %q, err=%v hits=%d", got, err, hits.Load())
+			}
+		})
+	}
+}
+
+func TestInstallGeofilesSkipsBranchFallbackWhenParentCanceled(t *testing.T) {
+	started := make(chan struct{})
+	var branchHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/a/releases/latest/download/geoip.dat", func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/a/release/geoip.dat", func(w http.ResponseWriter, _ *http.Request) {
+		branchHits.Add(1)
+		http.Error(w, "unexpected fallback", http.StatusInternalServerError)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&ServerService{}).stageGeofileRelease(ctx, srv.Client(), []geofileEntry{{srv.URL + "/a", "geoip.dat", "geoip.dat"}}, dir, dir)
+		done <- err
+	}()
+	awaitGeofileBarrier(t, started, "release metadata request")
+	cancel()
+	if err := awaitGeofileResult(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled parent error = %v", err)
+	}
+	if branchHits.Load() != 0 {
+		t.Fatalf("canceled parent started %d fallback requests", branchHits.Load())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "geoip.dat")); !os.IsNotExist(err) {
+		t.Fatalf("canceled download staged a file: %v", err)
+	}
+}
+
+func awaitGeofileBarrier(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func awaitGeofileResult(t *testing.T, ch <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("geofile waiter did not complete")
+		return nil
+	}
+}
+
+// Done observes the waiter's select after it has claimed or joined a flight.
+type geofileWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *geofileWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func sharedGeofileCoreFixture(t *testing.T) (*XrayService, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake Xray core requires POSIX /bin/sh")
+	}
+	launches := filepath.Join(t.TempDir(), "launches")
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf("echo x >> %q", launches)))
+	unsetXrayAssetLocation(t)
+	if err := database.GetDB().Where("1 = 1").Delete(&model.MasterRouting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	coreAccepts(t)
+	settings := SettingService{}
+	template, err := settings.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	routed := strings.Replace(template, `"rules":[`, `"rules":[{"type":"field","ip":["`+geofileRule+`"],"outboundTag":"direct"},`, 1)
+	if routed == template {
+		t.Fatal("fixture config has no routing rules")
+	}
+	if err := settings.saveSetting("xrayTemplateConfig", routed); err != nil {
+		t.Fatal(err)
+	}
+	xrayGeofileFetches.mu.Lock()
+	clear(xrayGeofileFetches.failures)
+	xrayGeofileFetches.mu.Unlock()
+	t.Cleanup(func() {
+		xrayGeofileFetches.mu.Lock()
+		clear(xrayGeofileFetches.failures)
+		xrayGeofileFetches.mu.Unlock()
+	})
+	return svc, launches
+}
+
+func TestGeofileSharedFetchMasterCanceledStillTriggersLocalXrayCompletion(t *testing.T) {
+	xraySvc, launches := sharedGeofileCoreFixture(t)
+	started, release, hits := heldGeoipIRServer(t, "iran ranges")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	master := &MasterRoutingService{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := master.AcceptContext(ctx, masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"direct"}]`))
+		done <- err
+	}()
+	awaitGeofileBarrier(t, started, "master-owned download")
+	if err := xraySvc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("local Xray did not join the master download: %v", err)
+	}
+	cancel()
+	if err := awaitGeofileResult(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("master cancellation = %v", err)
+	}
+	release()
+	xrayGeofileFetches.running.Wait()
+	if !xraySvc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
+		t.Fatalf("local Xray did not start after the master-owned download: launches=%d, error=%v", coreLaunches(t, launches), xraySvc.GetXrayErr())
+	}
+	if rows, err := master.List(); err != nil || len(rows) != 0 || hits.Load() != 1 {
+		t.Fatalf("canceled master committed or download repeated: rows=%v err=%v hits=%d", rows, err, hits.Load())
+	}
+}
+
+func TestGeofileSharedFetchLocalOwnerMasterWaiter(t *testing.T) {
+	xraySvc, launches := sharedGeofileCoreFixture(t)
+	started, release, hits := heldGeoipIRServer(t, "iran ranges")
+	if err := xraySvc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("local Xray did not start geofile download: %v", err)
+	}
+	awaitGeofileBarrier(t, started, "local-owned download")
+	ctx := &geofileWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+	master := &MasterRoutingService{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := master.AcceptContext(ctx, masterA, []byte(`[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"direct"}]`))
+		done <- err
+	}()
+	awaitGeofileBarrier(t, ctx.waiting, "master waiting on the local flight")
+	// Hold lifecycle work until the master has been notified and committed.
+	// Publishing completion after that work would deadlock this interleaving.
+	lock.Lock()
+	release()
+	select {
+	case err := <-done:
+		lock.Unlock()
+		if err != nil {
+			t.Fatalf("master waiter failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		lock.Unlock()
+		t.Fatal("master waiter was blocked by the local Xray completion action")
+	}
+	xrayGeofileFetches.running.Wait()
+	if rows, err := master.List(); err != nil || len(rows) != 1 || rows[0].MasterGuid != masterA || hits.Load() != 1 {
+		t.Fatalf("master commit/download mismatch: rows=%v err=%v hits=%d", rows, err, hits.Load())
+	}
+	if !xraySvc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
+		t.Fatalf("local completion launched %d cores, want one", coreLaunches(t, launches))
+	}
+}
+
+func TestGeofileSharedFetchPartialBatchFailureAllowsSuccessfulUpstreamWaiter(t *testing.T) {
+	xraySvc, launches := sharedGeofileCoreFixture(t)
+	bin := config.GetBinFolderPath()
+	started, releaseCh := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseCh) })
+	var aHits atomic.Int32
+	const payload = "verified A"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/a/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/a/releases/download/v1/geoip.dat", http.StatusFound)
+	})
+	mux.HandleFunc("/a/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		if aHits.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-releaseCh:
+			_, _ = w.Write([]byte(payload))
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("/a/releases/download/v1/geoip.dat.sha256sum", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "%x  geoip.dat\n", sha256.Sum256([]byte(payload)))
+	})
+	mux.HandleFunc("/b/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable B", http.StatusInternalServerError)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	old := geofileAllowlist
+	geofileAllowlist = map[string]geofileEntry{
+		"geoip_IR.dat": {srv.URL + "/a", "geoip.dat", "geoip_IR.dat"},
+		"geoip_B.dat":  {srv.URL + "/b", "geoip.dat", "geoip_B.dat"},
+	}
+	t.Cleanup(func() {
+		xrayGeofileFetches.running.Wait()
+		geofileAllowlist = old
+		xrayGeofileFetches.mu.Lock()
+		clear(xrayGeofileFetches.failures)
+		xrayGeofileFetches.mu.Unlock()
+	})
+	t.Cleanup(release)
+
+	master := &MasterRoutingService{}
+	const (
+		onlyA   = `[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"direct"}]`
+		onlyB   = `[{"ip":["ext:geoip_B.dat:b"],"outboundTag":"direct"}]`
+		both    = `[{"ip":["ext:geoip_IR.dat:ir","ext:geoip_B.dat:b"],"outboundTag":"direct"}]`
+		masterC = "cccccccc-0000-4000-8000-000000000003"
+	)
+	startAccept := func(ctx context.Context, guid, rules string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := master.AcceptContext(ctx, guid, []byte(rules))
+			done <- err
+		}()
+		return done
+	}
+	owner := startAccept(t.Context(), masterA, both)
+	awaitGeofileBarrier(t, started, "A download started")
+	if err := xraySvc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+		t.Fatalf("local Xray did not join the flight for A: %v", err)
+	}
+	waitA := &geofileWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+	waitB := &geofileWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+	resultA := startAccept(waitA, masterB, onlyA)
+	resultB := startAccept(waitB, masterC, onlyB)
+	awaitGeofileBarrier(t, waitA.waiting, "A-only waiter")
+	awaitGeofileBarrier(t, waitB.waiting, "B-only waiter")
+	func() {
+		lock.Lock()
+		defer lock.Unlock()
+		release()
+		if err := awaitGeofileResult(t, owner); err == nil {
+			t.Error("batch requiring unavailable B was accepted")
+		}
+		if err := awaitGeofileResult(t, resultA); err != nil {
+			t.Errorf("A-only waiter inherited the unrelated B failure: %v", err)
+		}
+		if err := awaitGeofileResult(t, resultB); err == nil {
+			t.Error("B-only waiter succeeded without B")
+		}
+	}()
+	xrayGeofileFetches.running.Wait()
+	if !xraySvc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
+		t.Fatalf("local Xray inherited B's unrelated failure: launched %d cores", coreLaunches(t, launches))
+	}
+	rows, err := master.List()
+	if err != nil || len(rows) != 1 || rows[0].MasterGuid != masterB {
+		t.Errorf("stored rows = %v err=%v, want only the A-only waiter", rows, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(bin, "geoip_IR.dat")); err != nil || string(got) != payload || aHits.Load() != 1 {
+		t.Fatalf("A payload=%q err=%v downloads=%d", got, err, aHits.Load())
+	}
+}
+
+func TestGeofileClaimRechecksPresenceAndSkipsDuplicateDownload(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", bin)
+	unsetXrayAssetLocation(t)
+	cfg := configNamingGeofiles(t, geofileRule, "")
+	names := missingGeofiles(cfg)
+	if len(names) != 1 || names[0] != "geoip_IR.dat" {
+		t.Fatalf("initial missing names = %v", names)
+	}
+	if err := os.WriteFile(filepath.Join(bin, names[0]), []byte("already downloaded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fetches := &geofileFetches{inFlight: map[string]*geofileFetch{}, failures: map[string]string{}}
+	claimed, own, waits, _ := fetches.claim(names, true)
+	if len(claimed) > 0 {
+		fetches.release(claimed, own, "")
+		fetches.running.Done()
+	}
+	if len(claimed) != 0 || len(waits) != 0 {
+		t.Fatalf("file installed before claim was still claimed or joined: %v, %d", claimed, len(waits))
+	}
+	if err := (&XrayService{}).awaitGeofiles(cfg); err != nil {
+		t.Fatalf("local Xray returned a pending error for an installed file: %v", err)
+	}
+}
+
+func TestMasterRoutingCanceledAfterLockDoesNotMutate(t *testing.T) {
+	initRoutingDB(t)
+	coreAccepts(t)
+	master := &MasterRoutingService{}
+	existing := []byte(`[{"domain":["a.example"],"outboundTag":"direct"}]`)
+	hash, err := master.Accept(masterA, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`[]`, `[{"domain":["b.example"],"outboundTag":"direct"}]`} {
+		ctx, cancel := context.WithCancel(t.Context())
+		masterRoutingMu.Lock()
+		entered := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			close(entered)
+			_, err := master.AcceptContext(ctx, masterA, []byte(raw))
+			done <- err
+		}()
+		<-entered
+		cancel()
+		masterRoutingMu.Unlock()
+		if err := awaitGeofileResult(t, done); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled AcceptContext returned %v", err)
+		}
+		rows, err := master.List()
+		if err != nil || len(rows) != 1 || rows[0].Hash != hash {
+			t.Fatalf("canceled request changed stored policy: %v (%v)", rows, err)
+		}
 	}
 }
 

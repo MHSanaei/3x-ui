@@ -2839,6 +2839,14 @@ func (s *ServerService) installGeofiles(wanted map[string]geofileEntry) (int, []
 
 	ctx := context.Background()
 	client := s.settingService.NewProxiedHTTPClient(0)
+	if client.Transport == nil {
+		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+			client.Transport = transport.Clone()
+		}
+	}
+	if client.Transport != nil {
+		defer client.CloseIdleConnections()
+	}
 
 	var errorMessages []string
 	installed := 0
@@ -2869,13 +2877,13 @@ func (s *ServerService) stageGeofileRelease(ctx context.Context, client *http.Cl
 	if err == nil {
 		return staged, nil
 	}
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	// A release can be published and then fail to upload, leaving `latest` empty.
 	staged, branchErr := s.stageGeofiles(ctx, client, entries, binFolder, stageDir, geofileEntry.branchURL)
 	if branchErr != nil {
-		return nil, common.NewErrorf("%v; the release branch failed as well: %v", err, branchErr)
+		return nil, fmt.Errorf("%w; the release branch failed as well: %w", err, branchErr)
 	}
 	logger.Warningf("Geofile release of %s is unusable, used its release branch instead: %v", entries[0].Repo, err)
 	return staged, nil
@@ -2988,7 +2996,7 @@ func (s *ServerService) stageGeofile(ctx context.Context, client *http.Client, e
 		if idleTimedOut.Load() {
 			return false, fmt.Errorf("Failed to download Geofile from %s: stalled for %v: %w", assetURL, idleTimeout, context.DeadlineExceeded)
 		}
-		return false, common.NewErrorf("Failed to download Geofile from %s: %v", assetURL, err)
+		return false, fmt.Errorf("Failed to download Geofile from %s: %w", assetURL, err)
 	}
 	defer resp.Body.Close()
 	if timer != nil {

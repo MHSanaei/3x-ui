@@ -15,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -24,7 +25,7 @@ import (
 const (
 	inboundMoveCredentialKey = "inbound_move_peer_credential"
 	// MaxMovePeerBodyBytes matches bindMovePeerBody's staging cap for apply and preflight.
-	MaxMovePeerBodyBytes = 16 << 20
+	MaxMovePeerBodyBytes = wirecodec.MaxMovePeerDecodedBytes
 )
 
 // registerInboundMovePeerRoutes authorizes only enrolled node credentials for mutations.

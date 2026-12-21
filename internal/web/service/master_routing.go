@@ -45,8 +45,8 @@ func masterRoutingRows(db *gorm.DB) ([]model.MasterRouting, error) {
 	return rows, err
 }
 
-// maxMasterRoutingEntries bounds distinct master rows because node-admin tokens
-// are role-scoped and do not carry a per-master GUID claim.
+// maxMasterRoutingEntries bounds stored DB rows. In-flight requests are
+// independent of this limit; node-admin tokens are role-scoped.
 const maxMasterRoutingEntries = 64
 
 func isMasterGuidByte(b byte) bool {
@@ -88,6 +88,9 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 	if len(rules) == 0 {
 		masterRoutingMu.Lock()
 		defer masterRoutingMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		delete(masterRoutingGen, guid)
 		return "", s.remove(guid)
 	}
@@ -101,20 +104,23 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 
 	// Pre-validate under lock, then release it during geofile downloads so slow
 	// upstreams cannot block other masters or removals.
-	var (
-		needsDownload bool
-		gen           uint64
-	)
+	var gen uint64
 	if done, err := func() (bool, error) {
 		masterRoutingMu.Lock()
 		defer masterRoutingMu.Unlock()
 
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
 		balancers, err := s.resolveTargets(rules)
 		if err != nil {
 			return true, err
 		}
-		stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB(), guid)
+		stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB().WithContext(ctx), guid)
 		if err != nil {
+			return true, err
+		}
+		if err := ctx.Err(); err != nil {
 			return true, err
 		}
 		if exists && stored.Hash == hash {
@@ -125,11 +131,10 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 			masterRoutingSeq++
 			gen = masterRoutingSeq
 			masterRoutingGen[guid] = gen
-			needsDownload = true
 			return false, nil
 		}
 		delete(masterRoutingGen, guid)
-		return true, s.commitMasterRoutingLocked(guid, hash, rules, balancers)
+		return true, s.commitMasterRoutingLocked(ctx, guid, hash, rules, balancers)
 	}(); done {
 		if err != nil {
 			return "", err
@@ -137,41 +142,42 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 		return hash, nil
 	}
 
-	if needsDownload {
-		// A database the rules name is downloaded first, as it is for the node's own config.
-		if err := downloadMissingGeofilesContext(ctx, routerCfg); err != nil {
-			masterRoutingMu.Lock()
-			if masterRoutingGen[guid] == gen {
-				delete(masterRoutingGen, guid)
-			}
-			masterRoutingMu.Unlock()
-			return "", err
+	defer func() {
+		masterRoutingMu.Lock()
+		if masterRoutingGen[guid] == gen {
+			delete(masterRoutingGen, guid)
 		}
+		masterRoutingMu.Unlock()
+	}()
+	if err := downloadMissingGeofilesContext(ctx, routerCfg); err != nil {
+		return "", err
 	}
 
 	masterRoutingMu.Lock()
 	defer masterRoutingMu.Unlock()
 
-	if masterRoutingGen[guid] != gen {
-		return "", ErrMasterRoutingSuperseded
-	}
-	delete(masterRoutingGen, guid)
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if masterRoutingGen[guid] != gen {
+		return "", ErrMasterRoutingSuperseded
 	}
 
 	balancers, err := s.resolveTargets(rules)
 	if err != nil {
 		return "", err
 	}
-	stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB(), guid)
+	stored, exists, err := s.checkMasterRoutingCapacity(database.GetDB().WithContext(ctx), guid)
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if exists && stored.Hash == hash {
 		return hash, nil
 	}
-	if err := s.commitMasterRoutingLocked(guid, hash, rules, balancers); err != nil {
+	if err := s.commitMasterRoutingLocked(ctx, guid, hash, rules, balancers); err != nil {
 		return "", err
 	}
 	return hash, nil
@@ -195,7 +201,10 @@ func (s *MasterRoutingService) checkMasterRoutingCapacity(db *gorm.DB, guid stri
 	return model.MasterRouting{}, false, nil
 }
 
-func (s *MasterRoutingService) commitMasterRoutingLocked(guid, hash string, rules []map[string]any, balancers []string) error {
+func (s *MasterRoutingService) commitMasterRoutingLocked(ctx context.Context, guid, hash string, rules []map[string]any, balancers []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := testRoutingRulesWithCore(rules, balancers); err != nil {
 		return fmt.Errorf("the node's Xray refused the rules: %w", err)
 	}
@@ -203,7 +212,7 @@ func (s *MasterRoutingService) commitMasterRoutingLocked(guid, hash string, rule
 	if err != nil {
 		return err
 	}
-	if err := database.GetDB().Save(&model.MasterRouting{MasterGuid: guid, Rules: string(canonical), Hash: hash}).Error; err != nil {
+	if err := database.GetDB().WithContext(ctx).Save(&model.MasterRouting{MasterGuid: guid, Rules: string(canonical), Hash: hash}).Error; err != nil {
 		return err
 	}
 	s.apply()

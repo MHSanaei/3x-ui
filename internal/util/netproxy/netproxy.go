@@ -44,6 +44,9 @@ func NewHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error)
 	}
 
 	transport := baseTransport()
+	if timeout == 0 && transport.ResponseHeaderTimeout == 0 {
+		transport.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
 
 	switch strings.ToLower(parsed.Scheme) {
 	case "socks5", "socks5h":
@@ -82,9 +85,6 @@ func baseTransport() *http.Transport {
 		transport = base.Clone()
 	} else {
 		transport = &http.Transport{}
-	}
-	if transport.ResponseHeaderTimeout == 0 {
-		transport.ResponseHeaderTimeout = defaultResponseHeaderTimeout
 	}
 	return transport
 }
