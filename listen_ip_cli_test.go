@@ -1,8 +1,7 @@
 package main
 
-// x-ui.sh and install.sh decide whether a listen IP change worked by matching the CLI's
-// exact success line, so these run the real `x-ui setting -listenIP` and the shell
-// callers that read it (#7719).
+// x-ui.sh and install.sh match the CLI's exact success line, so these run the real
+// `x-ui setting -listenIP` and the shell callers that read it (#7719).
 
 import (
 	"context"

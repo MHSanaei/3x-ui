@@ -199,12 +199,13 @@ func TestPanelListenerCannotMoveOntoAnInbound(t *testing.T) {
 		seedTunnel(t, true)
 		seedPanelSettings(t, map[string]string{"webPort": "443", "webListen": "127.0.0.2"})
 		if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "tunnel-443").
-			Update("listen", "127.0.0.3").Error; err != nil {
+			Update("listen", "127.0.0.1").Error; err != nil {
 			t.Fatal(err)
 		}
 		s := &SettingService{}
-		err := s.SetListen("127.0.0.3")
-		want := "the panel's web listener cannot use port 443: it is already used by inbound 'office tunnel' (#1) on 127.0.0.3"
+		// 127.0.0.1, not another 127/8 address: only Linux can bind those, and SetListen probes.
+		err := s.SetListen("127.0.0.1")
+		want := "the panel's web listener cannot use port 443: it is already used by inbound 'office tunnel' (#1) on 127.0.0.1"
 		if err == nil || err.Error() != want {
 			t.Fatalf("SetListen error = %v, want %q", err, want)
 		}
