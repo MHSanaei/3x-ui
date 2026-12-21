@@ -43,6 +43,7 @@ import {
 import NodeHistoryModal from './NodeHistoryModal';
 import { NetworkSpeedValues } from './NodeNetworkSpeed';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
+import { usePanelPagination } from '@/hooks/usePanelPagination';
 import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
@@ -716,6 +717,10 @@ export default function NodeList({
     results.push(...visible.filter((row) => row.node.transitive && !inserted.has(row.key)));
     return results;
   }, [nodes, nodesUpdatedAt, now, search, filter, showAddress]);
+  const { pageItems: pageRows, pagination } = usePanelPagination(
+    rows,
+    JSON.stringify([search, filter, showAddress]),
+  );
 
   const nameByGuid = useMemo(
     () =>
@@ -1015,9 +1020,9 @@ export default function NodeList({
         className="nodes-table"
         rowKey="key"
         size="small"
-        pagination={false}
+        pagination={pagination}
         columns={columns}
-        dataSource={rows}
+        dataSource={pageRows}
         locale={{
           emptyText: (
             <div className="card-empty">
@@ -1041,7 +1046,8 @@ export default function NodeList({
     onUpdateNode,
     relativeTime,
     restartingIds,
-    rows,
+    pageRows,
+    pagination,
     selectable,
     selectedIds,
     showAddress,

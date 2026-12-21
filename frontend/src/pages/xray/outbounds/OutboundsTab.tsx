@@ -9,6 +9,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Pagination,
   Popconfirm,
   Radio,
   Row,
@@ -40,6 +41,7 @@ import {
 
 import { isOutboundProtocol } from '@/schemas/primitives';
 import { useDatepicker } from '@/hooks/useDatepicker';
+import { usePanelPagination } from '@/hooks/usePanelPagination';
 import { HttpUtil, IntlUtil } from '@/utils';
 import { onNumber } from '@/utils/onNumber';
 import PromptModal from '@/components/feedback/PromptModal';
@@ -266,6 +268,7 @@ export default function OutboundsTab({
         }),
     [outbounds, openvpnEnabled, openvpnStatuses],
   );
+  const { pageItems: pageRows, offset: pageOffset, pagination } = usePanelPagination(rows);
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
 
@@ -722,6 +725,7 @@ export default function OutboundsTab({
   const columns = useOutboundColumns({
     testMode,
     rows,
+    rowOffset: pageOffset,
     outboundsTraffic,
     outboundTestStates,
     openEdit,
@@ -848,7 +852,8 @@ export default function OutboundsTab({
 
         {isMobile ? (
           <OutboundCardList
-            rows={rows}
+            rows={pageRows}
+            rowOffset={pageOffset}
             testMode={testMode}
             outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
@@ -862,22 +867,24 @@ export default function OutboundsTab({
         ) : (
           <Table
             columns={columns}
-            dataSource={rows}
+            dataSource={pageRows}
             rowKey={(r) => r.key}
             rowSelection={{
               selectedRowKeys: selectedRows.map((r) => r.key),
-              onChange: (_keys, picked) => {
+              preserveSelectedRowKeys: true,
+              onChange: (keys) => {
                 if (!templateSettings) return;
+                const picked = new Set(keys);
                 const tags = new Set(
-                  picked
-                    .filter((row) => isSelectable(row) && row.tag)
+                  rows
+                    .filter((row) => picked.has(row.key) && isSelectable(row) && row.tag)
                     .map((row) => row.tag as string),
                 );
                 setSelection(tags.size === 0 ? null : { template: templateSettings, tags });
               },
               getCheckboxProps: (r) => ({ disabled: !isSelectable(r) }),
             }}
-            pagination={false}
+            pagination={pagination}
             size="small"
             locale={{
               emptyText: (
@@ -888,6 +895,11 @@ export default function OutboundsTab({
               ),
             }}
           />
+        )}
+        {isMobile && (
+          <div style={{ marginTop: 12, textAlign: 'center' }}>
+            <Pagination {...pagination} size="small" />
+          </div>
         )}
 
         {!isMobile && (

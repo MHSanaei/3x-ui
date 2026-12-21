@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Dropdown, Modal, Space, Table, Tabs, message } from 'antd';
+import { Alert, Button, Dropdown, Modal, Pagination, Space, Table, Tabs, message } from 'antd';
 import {
   AimOutlined,
   ControlOutlined,
@@ -27,6 +27,7 @@ import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
 import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
+import { usePanelPagination } from '@/hooks/usePanelPagination';
 import './RoutingTab.css';
 
 interface RoutingTabProps {
@@ -70,6 +71,7 @@ export default function RoutingTab({
       }),
     [rules],
   );
+  const { pageItems: pageRows, offset: pageOffset, pagination } = usePanelPagination(rows);
 
   useEffect(() => {
     rulesRef.current = rules;
@@ -269,6 +271,7 @@ export default function RoutingTab({
   const desktopColumns = useRoutingColumns({
     isMobile,
     rowsLength: rows.length,
+    rowOffset: pageOffset,
     showSource: hasSource,
     showBalancer: hasBalancer,
     onHandlePointerDown,
@@ -354,7 +357,9 @@ export default function RoutingTab({
                 <div ref={rulesContainerRef}>
                   {isMobile ? (
                     <RuleCardList
-                      rows={rows}
+                      rows={pageRows}
+                      rowOffset={pageOffset}
+                      rowsLength={rows.length}
                       draggedIndex={draggedIndex}
                       dropTargetIndex={dropTargetIndex}
                       onHandlePointerDown={onHandlePointerDown}
@@ -367,15 +372,15 @@ export default function RoutingTab({
                   ) : (
                     <Table
                       columns={desktopColumns}
-                      dataSource={rows}
+                      dataSource={pageRows}
                       rowKey={(r) => r.key}
-                      pagination={false}
+                      pagination={pagination}
                       scroll={{ x: tableScrollX }}
                       size="small"
                       className="routing-table"
                       onRow={(_record, index) => {
                         const classes: string[] = [];
-                        const i = index ?? -1;
+                        const i = pageOffset + (index ?? -1);
                         if (draggedIndex === i) classes.push('row-dragging');
                         if (dropTargetIndex === i && draggedIndex !== i && draggedIndex != null) {
                           classes.push(i > draggedIndex ? 'drop-after' : 'drop-before');
@@ -385,6 +390,11 @@ export default function RoutingTab({
                         };
                       }}
                     />
+                  )}
+                  {isMobile && (
+                    <div style={{ marginTop: 12, textAlign: 'center' }}>
+                      <Pagination {...pagination} size="small" />
+                    </div>
                   )}
                 </div>
               </Space>

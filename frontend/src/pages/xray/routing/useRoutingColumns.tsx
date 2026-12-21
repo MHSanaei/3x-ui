@@ -26,6 +26,7 @@ import type { RuleRow } from './types';
 interface RoutingColumnsParams {
   isMobile: boolean;
   rowsLength: number;
+  rowOffset: number;
   showSource: boolean;
   showBalancer: boolean;
   onHandlePointerDown: (idx: number, ev: React.PointerEvent) => void;
@@ -39,6 +40,7 @@ interface RoutingColumnsParams {
 export function useRoutingColumns({
   isMobile,
   rowsLength,
+  rowOffset,
   showSource,
   showBalancer,
   onHandlePointerDown,
@@ -64,9 +66,9 @@ export function useRoutingColumns({
               className="drag-handle"
               title={t('pages.xray.routing.dragToReorder')}
               aria-hidden="true"
-              onPointerDown={(ev: React.PointerEvent) => onHandlePointerDown(index, ev)}
+              onPointerDown={(ev: React.PointerEvent) => onHandlePointerDown(rowOffset + index, ev)}
             />
-            <span className="row-index">{index + 1}</span>
+            <span className="row-index">{rowOffset + index + 1}</span>
           </div>
         ),
       },
@@ -86,7 +88,7 @@ export function useRoutingColumns({
                 size="small"
                 icon={<EditOutlined aria-hidden />}
                 aria-label={t('edit')}
-                onClick={() => openEdit(index)}
+                onClick={() => openEdit(rowOffset + index)}
               />
             )}
             <Dropdown
@@ -102,7 +104,7 @@ export function useRoutingColumns({
                               <EditOutlined aria-hidden /> {t('edit')}
                             </>
                           ),
-                          onClick: () => openEdit(index),
+                          onClick: () => openEdit(rowOffset + index),
                         },
                       ]
                     : []),
@@ -113,8 +115,8 @@ export function useRoutingColumns({
                         <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
                       </>
                     ),
-                    disabled: index === 0,
-                    onClick: () => moveUp(index),
+                    disabled: rowOffset + index === 0,
+                    onClick: () => moveUp(rowOffset + index),
                   },
                   {
                     key: 'down',
@@ -123,8 +125,8 @@ export function useRoutingColumns({
                         <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
                       </>
                     ),
-                    disabled: index === rowsLength - 1,
-                    onClick: () => moveDown(index),
+                    disabled: rowOffset + index === rowsLength - 1,
+                    onClick: () => moveDown(rowOffset + index),
                   },
                   {
                     key: 'del',
@@ -134,7 +136,7 @@ export function useRoutingColumns({
                         <DeleteOutlined aria-hidden /> {t('delete')}
                       </>
                     ),
-                    onClick: () => confirmDelete(index),
+                    onClick: () => confirmDelete(rowOffset + index),
                   },
                 ],
               }}
@@ -159,7 +161,7 @@ export function useRoutingColumns({
             size="small"
             aria-label={t('enable')}
             checked={_r.enabled !== false}
-            onChange={(checked) => toggleRule(index, checked)}
+            onChange={(checked) => toggleRule(rowOffset + index, checked)}
             disabled={isApiRule(_r)}
           />
         ),
@@ -335,6 +337,7 @@ export function useRoutingColumns({
       t,
       isMobile,
       rowsLength,
+      rowOffset,
       showSource,
       showBalancer,
       remarkByTag,

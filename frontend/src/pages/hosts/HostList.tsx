@@ -5,6 +5,7 @@ import {
   Card,
   Checkbox,
   Dropdown,
+  Pagination,
   Popover,
   Space,
   Spin,
@@ -31,6 +32,7 @@ import {
 import type { HostRecord } from '@/api/queries/useHostsQuery';
 import type { InboundOption } from '@/schemas/client';
 import { usePointerRowReorder, type PointerRowDrop } from '@/hooks/usePointerRowReorder';
+import { usePanelPagination } from '@/hooks/usePanelPagination';
 import './HostList.css';
 
 interface HostListProps {
@@ -112,6 +114,7 @@ export default function HostList(props: HostListProps) {
   }, [inboundOptions]);
 
   const sorted = useMemo(() => sortHosts(hosts), [hosts]);
+  const { pageItems: pageHosts, offset: pageOffset, pagination } = usePanelPagination(sorted);
   const tableRef = useRef<HTMLDivElement>(null);
   const keys = sorted.map((h) => h.groupId);
   const { drag, onPointerDown: onHandlePointerDown } = usePointerRowReorder({
@@ -293,7 +296,8 @@ export default function HostList(props: HostListProps) {
       title: t('pages.hosts.fields.actions'),
       key: 'actions',
       width: 196,
-      render: (_, h, idx) => {
+      render: (_, h) => {
+        const index = sorted.findIndex((item) => item.groupId === h.groupId);
         const count = sorted.length;
         return (
           <Space size={2}>
@@ -312,7 +316,7 @@ export default function HostList(props: HostListProps) {
                 type="text"
                 icon={<ArrowUpOutlined aria-hidden />}
                 aria-label={t('pages.hosts.moveUp')}
-                disabled={reordering || loading || idx === 0}
+                disabled={reordering || loading || index === 0}
                 onClick={() => onMove(h, 'up')}
               />
             </Tooltip>
@@ -322,7 +326,7 @@ export default function HostList(props: HostListProps) {
                 type="text"
                 icon={<ArrowDownOutlined aria-hidden />}
                 aria-label={t('pages.hosts.moveDown')}
-                disabled={reordering || loading || idx >= count - 1}
+                disabled={reordering || loading || index >= count - 1}
                 onClick={() => onMove(h, 'down')}
               />
             </Tooltip>
@@ -455,7 +459,7 @@ export default function HostList(props: HostListProps) {
                     <span className="bulk-count">{selectedGroupIds.length}</span>
                   )}
                 </div>
-                {sorted.map((h, idx) => {
+                {pageHosts.map((h, idx) => {
                   const selected = selectedGroupIds.includes(h.groupId);
                   const classes = [
                     'host-card',
@@ -505,7 +509,7 @@ export default function HostList(props: HostListProps) {
                           <Dropdown
                             trigger={['click']}
                             placement="bottomRight"
-                            menu={{ items: cardActions(h, idx) }}
+                            menu={{ items: cardActions(h, pageOffset + idx) }}
                           >
                             <Button
                               size="small"
@@ -548,6 +552,7 @@ export default function HostList(props: HostListProps) {
               </>
             )}
           </div>
+          <Pagination {...pagination} size="small" style={{ marginTop: 12, textAlign: 'center' }} />
         </Spin>
       ) : (
         <Table<HostRecord>
@@ -555,8 +560,8 @@ export default function HostList(props: HostListProps) {
           size="small"
           loading={loading}
           columns={columns}
-          dataSource={sorted}
-          pagination={false}
+          dataSource={pageHosts}
+          pagination={pagination}
           rowClassName={(h) =>
             [
               drag?.from === h.groupId ? 'host-dragging' : '',
@@ -566,6 +571,7 @@ export default function HostList(props: HostListProps) {
           scroll={{ x: 'max-content' }}
           rowSelection={{
             selectedRowKeys: selectedGroupIds,
+            preserveSelectedRowKeys: true,
             onChange: (keys) => onSelectionChange(keys as string[]),
           }}
           locale={{ emptyText: emptyState }}
