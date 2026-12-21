@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fireEvent, waitFor, within } from 'storybook/test';
+import i18next from 'i18next';
+import ruRU from '../../../../internal/web/translation/ru-RU.json';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
 import type { NodeRecord } from '@/schemas/node';
@@ -37,7 +39,7 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       xrayVersion: '26.1.1',
       panelVersion: '3.12.0',
       latencyMs: 42,
-      lastHeartbeat: Math.floor(now / 1000) - 2,
+      lastHeartbeat: Math.floor(now / 1000) - 125,
       scheme: 'https',
       address: '2001:db8::3',
       port: 2053,
@@ -75,7 +77,14 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       scheme: 'https',
       address: 'frankfurt-with-a-very-long-hostname.example.test',
       port: 443,
-      telemetry: { sampledAt: now, cpuPct: 40, logicalCores: 4, tcpCount: 4, load1: 0.75 },
+      telemetry: {
+        sampledAt: now,
+        cpuPct: 40,
+        logicalCores: 4,
+        tcpCount: 4,
+        load1: 0.75,
+        uptimeSecs: 1,
+      },
     },
     {
       id: 3,
@@ -243,5 +252,28 @@ export const HeldBackConfigWithPendingSync: Story = {
     const status = row.getByRole('button', { name: /Xray Error/ });
     await expect(status.scrollWidth).toBeLessThanOrEqual(status.parentElement!.clientWidth);
     nodes.style.width = '';
+  },
+};
+
+export const RussianDurations: Story = {
+  beforeEach: async () => {
+    const original = i18next.language;
+    i18next.addResourceBundle('ru-RU', 'translation', ruRU);
+    await i18next.changeLanguage('ru-RU');
+    return async () => {
+      await i18next.changeLanguage(original);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const edge = within(canvas.getByRole('row', { name: /Finland edge/ }));
+    const frankfurt = within(canvas.getByRole('row', { name: /Frankfurt/ }));
+    await expect(edge.getByText(/^1\s*ч\s+23\s*мин$/)).toBeVisible();
+    await expect(frankfurt.getByText(/^1\s*с$/)).toBeVisible();
+    edge.getByRole('button', { name: i18next.t('pages.nodes.statusValues.online') }).focus();
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip', {
+      name: /42 ms/,
+    });
+    await waitFor(() => expect(within(tooltip).getByText(/^2\s*мин$/)).toBeVisible());
   },
 };
