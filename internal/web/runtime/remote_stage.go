@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,6 +53,62 @@ func runInboundReconcileRecheck(ctx context.Context) error {
 	}
 	if fn, _ := ctx.Value(inboundReconcileRecheckKey{}).(func() error); fn != nil {
 		return fn()
+	}
+	return nil
+}
+
+func validStageRuntimeOutcome(outcome nodepb.InboundStageRuntimeOutcome) bool {
+	switch outcome {
+	case nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED,
+		nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING:
+		return true
+	default:
+		return false
+	}
+}
+
+func validStageIncarnation(incarnation string) bool {
+	bootID, dbGen, ok := strings.Cut(incarnation, ":")
+	if !ok || bootID == "" || dbGen == "" || strings.Contains(dbGen, ":") || len(incarnation) > 128 {
+		return false
+	}
+	for i := 0; i < len(incarnation); i++ {
+		if incarnation[i] <= ' ' || incarnation[i] > '~' {
+			return false
+		}
+	}
+	_, err := strconv.ParseUint(dbGen, 10, 64)
+	return err == nil
+}
+
+func validateStageBeginAck(resp *nodepb.InboundStageBeginResponse) error {
+	if !validStageIncarnation(resp.ReceiverIncarnation) {
+		return errors.New("staged inbound begin returned invalid receiver incarnation")
+	}
+	if !isLowerHexDigest(resp.BaselineDigest) {
+		return errors.New("staged inbound begin returned invalid baseline digest")
+	}
+	return nil
+}
+
+func validateStagedOutcomeAck(op nodepb.InboundStageOperation, targetID int, expectedTag string, ackID int, ackTag string, outcome nodepb.InboundStageRuntimeOutcome) error {
+	if !validStageRuntimeOutcome(outcome) {
+		return errors.New("staged inbound acknowledgment returned invalid runtime outcome")
+	}
+	if strings.TrimSpace(expectedTag) == "" || ackTag != expectedTag {
+		return errors.New("staged inbound acknowledgment tag does not match")
+	}
+	switch op {
+	case nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD:
+		if targetID != 0 || ackID <= 0 {
+			return errors.New("staged inbound acknowledgment id does not match add")
+		}
+	case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
+		if targetID <= 0 || ackID != targetID {
+			return errors.New("staged inbound acknowledgment id does not match update target")
+		}
+	default:
+		return errors.New("staged inbound acknowledgment returned invalid operation")
 	}
 	return nil
 }
@@ -195,8 +252,14 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 	if beginResp == nil {
 		return errors.New("staged inbound begin returned unexpected response")
 	}
+	if err := validateStageBeginAck(beginResp); err != nil {
+		return err
+	}
 	if beginResp.AlreadyApplied {
-		return r.finalizeStagedOutcome(ctx, op, oldTag, ib, int(beginResp.AppliedInboundId), beginResp.AppliedTag, beginResp.RuntimeOutcome)
+		if beginResp.Handle != "" {
+			return errors.New("staged inbound begin returned inconsistent already-applied acknowledgment")
+		}
+		return r.finalizeStagedOutcome(ctx, op, oldTag, ib, remoteID, pbReq.Tag, int(beginResp.AppliedInboundId), beginResp.AppliedTag, beginResp.RuntimeOutcome)
 	}
 	if beginResp.Handle == "" {
 		return errors.New("staged inbound begin returned empty handle")
@@ -248,7 +311,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 			return err
 		}
 		chunkResp := chunkEnv.pb.GetInboundStageChunk()
-		if chunkResp == nil || chunkResp.Handle != handle || int(chunkResp.NextChunkIndex) != idx+1 || chunkResp.ReceivedBytes != end {
+		if chunkResp == nil || chunkResp.Handle != handle || chunkResp.AcceptedIndex != int32(idx) || int(chunkResp.NextChunkIndex) != idx+1 || chunkResp.ReceivedBytes != end {
 			return errors.New("staged inbound chunk returned inconsistent acknowledgment")
 		}
 	}
@@ -265,14 +328,20 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		return err
 	}
 	commitResp := commitEnv.pb.GetInboundStageCommit()
-	if commitResp == nil || !commitResp.Committed || commitResp.PayloadSha256 != payloadSHA256 || commitResp.InboundId <= 0 || commitResp.Tag == "" {
+	if commitResp == nil || !commitResp.Committed || commitResp.PayloadSha256 != payloadSHA256 || commitResp.InboundId <= 0 || commitResp.Tag == "" || !validStageRuntimeOutcome(commitResp.RuntimeOutcome) {
 		return errors.New("staged inbound commit returned incomplete acknowledgment")
 	}
 	committed = true
-	return r.finalizeStagedOutcome(ctx, op, oldTag, ib, int(commitResp.InboundId), commitResp.Tag, commitResp.RuntimeOutcome)
+	return r.finalizeStagedOutcome(ctx, op, oldTag, ib, remoteID, pbReq.Tag, int(commitResp.InboundId), commitResp.Tag, commitResp.RuntimeOutcome)
 }
 
-func (r *Remote) finalizeStagedOutcome(ctx context.Context, op nodepb.InboundStageOperation, oldTag string, ib *model.Inbound, remoteID int, remoteTag string, outcome nodepb.InboundStageRuntimeOutcome) error {
+func (r *Remote) finalizeStagedOutcome(ctx context.Context, op nodepb.InboundStageOperation, oldTag string, ib *model.Inbound, targetID int, expectedTag string, remoteID int, remoteTag string, outcome nodepb.InboundStageRuntimeOutcome) error {
+	if err := runInboundReconcileRecheck(ctx); err != nil {
+		return err
+	}
+	if err := validateStagedOutcomeAck(op, targetID, expectedTag, remoteID, remoteTag, outcome); err != nil {
+		return err
+	}
 	if op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE && oldTag != "" && oldTag != ib.Tag {
 		r.cacheDel(oldTag)
 	}
@@ -286,9 +355,6 @@ func (r *Remote) finalizeStagedOutcome(ctx context.Context, op nodepb.InboundSta
 	}
 	if outcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
 		return ErrInboundStageRuntimePending
-	}
-	if err := runInboundReconcileRecheck(ctx); err != nil {
-		return err
 	}
 	r.recordPushedInbound(ib)
 	return nil

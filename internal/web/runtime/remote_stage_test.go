@@ -37,10 +37,17 @@ type fakeStageServer struct {
 	commitOutcome  nodepb.InboundStageRuntimeOutcome
 	alreadyApplied bool
 	appliedOutcome nodepb.InboundStageRuntimeOutcome
+	beginRespMod   func(*nodepb.InboundStageBeginResponse)
+	commitRespMod  func(*nodepb.InboundStageCommitResponse)
 	failStatus     int
 	failCode       string
 	failMsg        string
 }
+
+const (
+	fakeStageIncarnation  = "0123456789abcdef0123456789abcdef:1"
+	fakeStageBaselineHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
 
 func (s *fakeStageServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -96,17 +103,32 @@ func (s *fakeStageServer) handler() http.HandlerFunc {
 				writeFakeProto(w, st, &nodepb.Envelope{Success: false, Code: code, Msg: msg})
 				return
 			}
+			mod := s.beginRespMod
 			if s.alreadyApplied {
 				out := s.appliedOutcome
+				if out == nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_UNSPECIFIED {
+					out = nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
+				}
 				s.mu.Unlock()
+				resp := &nodepb.InboundStageBeginResponse{
+					MaxTotalBytes:       wirecodec.StageMaxTotalBytes,
+					MaxChunkBytes:       wirecodec.StageMaxChunkBytes,
+					MaxChunks:           wirecodec.StageMaxChunks,
+					MaxMemberships:      wirecodec.StageMaxMemberships,
+					TtlSeconds:          wirecodec.StageTTLSeconds,
+					ReceiverIncarnation: fakeStageIncarnation,
+					BaselineDigest:      fakeStageBaselineHash,
+					AlreadyApplied:      true,
+					AppliedInboundId:    7,
+					AppliedTag:          "edge",
+					RuntimeOutcome:      out,
+				}
+				if mod != nil {
+					mod(resp)
+				}
 				writeFakeProto(w, http.StatusOK, &nodepb.Envelope{
 					Success: true,
-					Obj: &nodepb.Envelope_InboundStageBegin{InboundStageBegin: &nodepb.InboundStageBeginResponse{
-						AlreadyApplied:   true,
-						AppliedInboundId: 7,
-						AppliedTag:       "edge",
-						RuntimeOutcome:   out,
-					}},
+					Obj:     &nodepb.Envelope_InboundStageBegin{InboundStageBegin: resp},
 				})
 				return
 			}
@@ -117,16 +139,22 @@ func (s *fakeStageServer) handler() http.HandlerFunc {
 			s.chunksReceived = 0
 			h := s.handle
 			s.mu.Unlock()
+			resp := &nodepb.InboundStageBeginResponse{
+				Handle:              h,
+				MaxTotalBytes:       wirecodec.StageMaxTotalBytes,
+				MaxChunkBytes:       wirecodec.StageMaxChunkBytes,
+				MaxChunks:           wirecodec.StageMaxChunks,
+				MaxMemberships:      wirecodec.StageMaxMemberships,
+				TtlSeconds:          wirecodec.StageTTLSeconds,
+				ReceiverIncarnation: fakeStageIncarnation,
+				BaselineDigest:      fakeStageBaselineHash,
+			}
+			if mod != nil {
+				mod(resp)
+			}
 			writeFakeProto(w, http.StatusOK, &nodepb.Envelope{
 				Success: true,
-				Obj: &nodepb.Envelope_InboundStageBegin{InboundStageBegin: &nodepb.InboundStageBeginResponse{
-					Handle:         h,
-					MaxTotalBytes:  wirecodec.StageMaxTotalBytes,
-					MaxChunkBytes:  wirecodec.StageMaxChunkBytes,
-					MaxChunks:      wirecodec.StageMaxChunks,
-					MaxMemberships: wirecodec.StageMaxMemberships,
-					TtlSeconds:     wirecodec.StageTTLSeconds,
-				}},
+				Obj:     &nodepb.Envelope_InboundStageBegin{InboundStageBegin: resp},
 			})
 		case "/panel/api/inbounds/stage/chunk":
 			var req nodepb.InboundStageChunkRequest
@@ -158,20 +186,25 @@ func (s *fakeStageServer) handler() http.HandlerFunc {
 			}
 			gotHash := wirecodec.Sha256Hex(s.payload)
 			wantHash := s.expectedHash
+			mod := s.commitRespMod
 			s.mu.Unlock()
 			if gotHash != wantHash || req.PayloadSha256 != wantHash {
 				writeFakeProto(w, http.StatusBadRequest, &nodepb.Envelope{Success: false, Code: wirecodec.StageIntegrityFailedCode})
 				return
 			}
+			resp := &nodepb.InboundStageCommitResponse{
+				InboundId:      7,
+				Tag:            "edge",
+				PayloadSha256:  wantHash,
+				Committed:      true,
+				RuntimeOutcome: out,
+			}
+			if mod != nil {
+				mod(resp)
+			}
 			writeFakeProto(w, http.StatusOK, &nodepb.Envelope{
 				Success: true,
-				Obj: &nodepb.Envelope_InboundStageCommit{InboundStageCommit: &nodepb.InboundStageCommitResponse{
-					InboundId:      7,
-					Tag:            "edge",
-					PayloadSha256:  wantHash,
-					Committed:      true,
-					RuntimeOutcome: out,
-				}},
+				Obj:     &nodepb.Envelope_InboundStageCommit{InboundStageCommit: resp},
 			})
 		case "/panel/api/inbounds/stage/abort":
 			s.mu.Lock()
@@ -334,8 +367,11 @@ func TestRemoteStagedRuntimePendingAndAlreadyAppliedConvergence(t *testing.T) {
 	if pushed || !errors.Is(err, ErrInboundStageRuntimePending) {
 		t.Fatalf("pending commit got pushed=%t err=%v", pushed, err)
 	}
-	if _, stamped := r.pushedFP[ib.Tag]; stamped {
+	if _, stamped := r.pushedFP[ib.Tag]; stamped || len(r.pushedFP) != 0 {
 		t.Fatal("RESTART_PENDING must not stamp pushedFP")
+	}
+	if len(r.remoteIDByTag) != 1 {
+		t.Fatalf("RESTART_PENDING recorded unexpected mappings: %v", r.remoteIDByTag)
 	}
 	if id, ok := r.cacheGetTag(ib.Tag); !ok || id != 7 {
 		t.Fatalf("RESTART_PENDING did not record committed remote ID: ok=%t id=%d", ok, id)
@@ -385,5 +421,301 @@ func TestRemoteStagedErrorSanitization(t *testing.T) {
 	err := r.AddInbound(ctx, ib)
 	if err == nil || strings.Contains(err.Error(), "secret-peer-internal-stack-trace") || !strings.Contains(err.Error(), wirecodec.StageBusyCode) {
 		t.Fatalf("stage error leaked or misclassified: %v", err)
+	}
+}
+
+func TestRemoteStagedSupersessionBeforePublication(t *testing.T) {
+	const limit = 12 << 10
+	errSuperseded := errors.New("master revision superseded")
+	for _, tc := range []struct {
+		name           string
+		alreadyApplied bool
+		commitOutcome  nodepb.InboundStageRuntimeOutcome
+		appliedOutcome nodepb.InboundStageRuntimeOutcome
+		served         func(*fakeStageServer) bool
+	}{
+		{
+			name:          "pending commit ack",
+			commitOutcome: nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING,
+			served: func(fs *fakeStageServer) bool {
+				fs.mu.Lock()
+				defer fs.mu.Unlock()
+				return fs.commitCalls > 0
+			},
+		},
+		{
+			name:          "applied commit ack",
+			commitOutcome: nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED,
+			served: func(fs *fakeStageServer) bool {
+				fs.mu.Lock()
+				defer fs.mu.Unlock()
+				return fs.commitCalls > 0
+			},
+		},
+		{
+			name:           "already applied begin ack",
+			alreadyApplied: true,
+			appliedOutcome: nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED,
+			served: func(fs *fakeStageServer) bool {
+				fs.mu.Lock()
+				defer fs.mu.Unlock()
+				return fs.beginCalls > 0
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &fakeStageServer{
+				caps:           wirecodec.NodeCaps,
+				configLimit:    limit,
+				alreadyApplied: tc.alreadyApplied,
+				commitOutcome:  tc.commitOutcome,
+				appliedOutcome: tc.appliedOutcome,
+			}
+			srv := httptest.NewServer(fs.handler())
+			defer srv.Close()
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			ctx := t.Context()
+			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+				t.Fatal(err)
+			}
+			recheckCtx := WithInboundReconcileRecheck(ctx, func() error {
+				if tc.served(fs) {
+					return errSuperseded
+				}
+				return nil
+			})
+			ib := &model.Inbound{
+				Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+				Settings: `{"clients":[],"note":"` + strings.Repeat("q", 25<<10) + `"}`,
+			}
+			err := r.AddInbound(recheckCtx, ib)
+			if !errors.Is(err, errSuperseded) {
+				t.Fatalf("err = %v, want superseded", err)
+			}
+			if len(r.remoteIDByTag) != 0 || len(r.pushedFP) != 0 || len(r.inboundRetries) != 0 || r.catalogVersion != 0 {
+				t.Fatalf("superseded ack published state: ids=%v pushed=%v retries=%v catalog=%d",
+					r.remoteIDByTag, r.pushedFP, r.inboundRetries, r.catalogVersion)
+			}
+			if fs.beginCalls != 1 {
+				t.Fatalf("begin calls = %d, want 1", fs.beginCalls)
+			}
+			if tc.alreadyApplied {
+				if fs.chunkCalls != 0 || fs.commitCalls != 0 {
+					t.Fatalf("already-applied path transferred data: chunks=%d commits=%d", fs.chunkCalls, fs.commitCalls)
+				}
+			} else if fs.commitCalls != 1 || fs.chunkCalls == 0 {
+				t.Fatalf("commit ack not reached: chunks=%d commits=%d", fs.chunkCalls, fs.commitCalls)
+			}
+			if fs.abortCalls != 0 {
+				t.Fatalf("committed/already-applied stage aborted: abort=%d", fs.abortCalls)
+			}
+		})
+	}
+}
+
+func TestRemoteStagedRejectsInconsistentAcknowledgments(t *testing.T) {
+	const limit = 12 << 10
+	validHash := strings.Repeat("a", 64)
+	type ackCase struct {
+		name           string
+		alreadyApplied bool
+		update         bool
+		beginMod       func(*nodepb.InboundStageBeginResponse)
+		commitMod      func(*nodepb.InboundStageCommitResponse)
+		wantErr        string
+	}
+	cases := []ackCase{
+		{
+			name:     "normal begin malformed incarnation",
+			beginMod: func(r *nodepb.InboundStageBeginResponse) { r.ReceiverIncarnation = "invalid-incarnation" },
+			wantErr:  "staged inbound begin returned invalid receiver incarnation",
+		},
+		{
+			name:     "normal begin malformed baseline digest",
+			beginMod: func(r *nodepb.InboundStageBeginResponse) { r.BaselineDigest = "short" },
+			wantErr:  "staged inbound begin returned invalid baseline digest",
+		},
+		{
+			name:           "already applied with handle",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.Handle = "0123456789abcdef0123456789abcdef" },
+			wantErr:        "staged inbound begin returned inconsistent already-applied acknowledgment",
+		},
+		{
+			name:           "already applied zero id",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.AppliedInboundId = 0 },
+			wantErr:        "staged inbound acknowledgment id does not match add",
+		},
+		{
+			name:           "already applied negative id",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.AppliedInboundId = -1 },
+			wantErr:        "staged inbound acknowledgment id does not match add",
+		},
+		{
+			name:           "already applied mismatched tag",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.AppliedTag = "other-edge" },
+			wantErr:        "staged inbound acknowledgment tag does not match",
+		},
+		{
+			name:           "already applied unspecified outcome",
+			alreadyApplied: true,
+			beginMod: func(r *nodepb.InboundStageBeginResponse) {
+				r.RuntimeOutcome = nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_UNSPECIFIED
+			},
+			wantErr: "staged inbound acknowledgment returned invalid runtime outcome",
+		},
+		{
+			name:           "already applied unknown outcome",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.RuntimeOutcome = nodepb.InboundStageRuntimeOutcome(99) },
+			wantErr:        "staged inbound acknowledgment returned invalid runtime outcome",
+		},
+		{
+			name:           "already applied malformed incarnation",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.ReceiverIncarnation = "" },
+			wantErr:        "staged inbound begin returned invalid receiver incarnation",
+		},
+		{
+			name:           "already applied malformed baseline digest",
+			alreadyApplied: true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.BaselineDigest = strings.ToUpper(validHash) },
+			wantErr:        "staged inbound begin returned invalid baseline digest",
+		},
+		{
+			name:           "already applied update mismatched id",
+			alreadyApplied: true,
+			update:         true,
+			beginMod:       func(r *nodepb.InboundStageBeginResponse) { r.AppliedInboundId = 8 },
+			wantErr:        "staged inbound acknowledgment id does not match update target",
+		},
+		{
+			name:      "commit zero id",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.InboundId = 0 },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit negative id",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.InboundId = -7 },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit empty tag",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.Tag = "" },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit mismatched tag",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.Tag = "other-edge" },
+			wantErr:   "staged inbound acknowledgment tag does not match",
+		},
+		{
+			name:      "commit not committed",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.Committed = false },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit mismatched payload sha",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.PayloadSha256 = validHash },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name: "commit unspecified outcome",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) {
+				r.RuntimeOutcome = nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_UNSPECIFIED
+			},
+			wantErr: "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit unknown outcome",
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.RuntimeOutcome = nodepb.InboundStageRuntimeOutcome(99) },
+			wantErr:   "staged inbound commit returned incomplete acknowledgment",
+		},
+		{
+			name:      "commit update mismatched id",
+			update:    true,
+			commitMod: func(r *nodepb.InboundStageCommitResponse) { r.InboundId = 8 },
+			wantErr:   "staged inbound acknowledgment id does not match update target",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &fakeStageServer{
+				caps:           wirecodec.NodeCaps,
+				configLimit:    limit,
+				alreadyApplied: tc.alreadyApplied,
+				beginRespMod:   tc.beginMod,
+				commitRespMod:  tc.commitMod,
+			}
+			srv := httptest.NewServer(fs.handler())
+			defer srv.Close()
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			ctx := t.Context()
+			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+				t.Fatal(err)
+			}
+			ib := &model.Inbound{
+				Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+				Settings: `{"clients":[],"note":"` + strings.Repeat("r", 25<<10) + `"}`,
+			}
+			if tc.update {
+				r.cacheSet("edge", 7)
+			}
+			beforeCatalog := r.catalogVersion
+			var err error
+			if tc.update {
+				err = r.UpdateInbound(ctx, ib, ib)
+			} else {
+				err = r.AddInbound(ctx, ib)
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if len(r.pushedFP) != 0 {
+				t.Fatalf("rejected ack published pushedFP: %v", r.pushedFP)
+			}
+			if tc.update {
+				if len(r.remoteIDByTag) != 1 || r.remoteIDByTag["edge"] != 7 || r.catalogVersion != beforeCatalog {
+					t.Fatalf("rejected update ack mutated tag cache: ids=%v catalog=%d wantCatalog=%d",
+						r.remoteIDByTag, r.catalogVersion, beforeCatalog)
+				}
+			} else if len(r.remoteIDByTag) != 0 || len(r.inboundRetries) != 0 || r.catalogVersion != beforeCatalog {
+				t.Fatalf("rejected ack published cache: ids=%v retries=%v catalog=%d wantCatalog=%d",
+					r.remoteIDByTag, r.inboundRetries, r.catalogVersion, beforeCatalog)
+			}
+			if tc.alreadyApplied && (fs.chunkCalls != 0 || fs.commitCalls != 0) {
+				t.Fatalf("rejected already-applied ack uploaded chunks: chunks=%d commits=%d", fs.chunkCalls, fs.commitCalls)
+			}
+		})
+	}
+}
+
+func TestRemoteReconcileInboundOrdinarySkipUnchanged(t *testing.T) {
+	const limit = 12 << 10
+	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	srv := httptest.NewServer(fs.handler())
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ctx := t.Context()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	ib := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true, Settings: `{"clients":[]}`}
+	pushed, err := r.ReconcileInbound(ctx, ib, false)
+	if err != nil || !pushed {
+		t.Fatalf("first reconcile: pushed=%t err=%v, want push", pushed, err)
+	}
+	if fs.ordinaryCalls != 1 || fs.beginCalls != 0 {
+		t.Fatalf("ordinary push used wrong path: ordinary=%d begin=%d", fs.ordinaryCalls, fs.beginCalls)
+	}
+	pushed, err = r.ReconcileInbound(ctx, ib, true)
+	if err != nil || pushed {
+		t.Fatalf("unchanged reconcile: pushed=%t err=%v, want skip", pushed, err)
+	}
+	if fs.ordinaryCalls != 1 || fs.beginCalls != 0 {
+		t.Fatalf("unchanged reconcile pushed again: ordinary=%d begin=%d", fs.ordinaryCalls, fs.beginCalls)
 	}
 }
