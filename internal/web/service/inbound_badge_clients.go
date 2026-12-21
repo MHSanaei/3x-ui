@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inbounddetails"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 )
@@ -34,12 +35,18 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 		now := tx.NowFunc()
 		var emails []string
 		available := inboundSummaryTracksClients(ib.Protocol)
+		virtual := virtualtunnel.IsVirtualInboundProtocol(ib.Protocol)
 		var settings inboundSummarySettings
 		var err error
 		if available {
 			settings, err = readInboundSummarySettings(tx)
 			if err != nil {
 				return err
+			}
+		}
+		if available && q.Category == inbounddetails.Online {
+			if virtual {
+				available = false
 			}
 		}
 		if available && q.Category == inbounddetails.Online {
@@ -62,7 +69,13 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 		}
 		var rows inboundBadgeRows
 		if available {
-			if useLegacy {
+			if virtual {
+				members, loadErr := loadVirtualInboundMembers(tx, []int{ib.Id})
+				if loadErr != nil {
+					return loadErr
+				}
+				rows, err = s.legacyInboundBadgePageWithSettings(tx, &ib, virtualInboundClientsJSON(members), q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
+			} else if useLegacy {
 				rows, err = s.legacyInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
 			} else {
 				rows, err = s.readInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
@@ -244,10 +257,14 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 	if err := db.Model(&model.Inbound{}).Select("settings").Where("id = ? AND user_id = ?", ib.Id, ib.UserId).Take(&projection).Error; err != nil {
 		return inboundBadgeRows{}, err
 	}
+	return s.legacyInboundBadgePageWithSettings(db, ib, projection.Settings, q, online, now, freshSince, expires, quota)
+}
+
+func (s *InboundService) legacyInboundBadgePageWithSettings(db *gorm.DB, ib *model.Inbound, settingsJSON string, q inbounddetails.Query, online []string, now, freshSince, expires, quota int64) (inboundBadgeRows, error) {
 	var settings struct {
 		Clients json.RawMessage `json:"clients"`
 	}
-	if err := json.Unmarshal([]byte(projection.Settings), &settings); err != nil {
+	if err := json.Unmarshal([]byte(settingsJSON), &settings); err != nil {
 		return inboundBadgeRows{}, nil
 	}
 	clients := bytes.TrimSpace(settings.Clients)

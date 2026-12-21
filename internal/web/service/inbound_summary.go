@@ -13,6 +13,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -44,6 +45,14 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 	if err != nil {
 		return nil, err
 	}
+	virtualMembers := map[int][]inboundsummary.Membership{}
+	if ids := virtualInboundIDs(inbounds); len(ids) > 0 {
+		members, err := loadVirtualInboundMembers(db, ids)
+		if err != nil {
+			return nil, err
+		}
+		virtualMembers = virtualInboundMemberships(members)
+	}
 	s.annotateFallbackParents(db, inbounds)
 
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
@@ -64,6 +73,12 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 			}
 		}
 		if inboundSummaryTracksClients(ib.Protocol) {
+			if virtualtunnel.IsVirtualInboundProtocol(ib.Protocol) {
+				counts, _, next := inboundsummary.ObserveIndexed(ib.Enable, virtualMembers[ib.Id], trafficByInbound[ib.Id], nil, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+				row.Counts, row.NextRefreshAt, row.OnlineAttribution = counts, next, "unsupported"
+				rows = append(rows, row)
+				continue
+			}
 			active, observed := activeByGUID[effectiveGUID]
 			emails, hasEmails := onlineByGUID[effectiveGUID]
 			includeOnline, attribution := inboundSummaryOnline(ib, observed, active, hasEmails)
@@ -140,7 +155,8 @@ func inboundSummaryPresence(guid string) (map[string][]string, map[string][]stri
 func inboundSummaryTracksClients(protocol model.Protocol) bool {
 	switch protocol {
 	case model.VMESS, model.VLESS, model.Trojan, model.Shadowsocks, model.Hysteria, model.WireGuard,
-		model.MTProto, model.AmneziaWG, model.TUIC, model.MASQUE:
+		model.MTProto, model.AmneziaWG, model.TUIC, model.MASQUE,
+		model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
 		return true
 	default:
 		return false
