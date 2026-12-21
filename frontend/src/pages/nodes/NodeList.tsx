@@ -288,6 +288,7 @@ function HealthStatus({
     NodeRecord,
     | 'status'
     | 'xrayState'
+    | 'xrayVersion'
     | 'xrayError'
     | 'transitive'
     | 'enable'
@@ -318,9 +319,14 @@ function HealthStatus({
               </div>
             </dl>
           )}
+          {status === 'online' && node.xrayVersion && (
+            <div>
+              {t('pages.nodes.xrayVersion')} · {node.xrayVersion}
+            </div>
+          )}
           {status === 'online' && node.xrayState && (
             <div>
-              {t('pages.nodes.xrayVersion')} · {node.xrayState}
+              {t('pages.index.xrayStatus')} · {node.xrayState}
             </div>
           )}
           {tip && <div>{tip}</div>}
