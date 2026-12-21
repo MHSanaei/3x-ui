@@ -36,6 +36,7 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       status: 'online',
       enable: true,
       configDirty: false,
+      xrayState: 'running',
       xrayVersion: '26.1.1',
       panelVersion: '3.12.0',
       latencyMs: 42,
@@ -168,6 +169,8 @@ export const Desktop: Story = {
       name: /42 ms/,
     });
     await waitFor(() => expect(within(tooltip).getByText('42 ms')).toBeVisible());
+    await expect(tooltip).toHaveTextContent('Xray Version · 26.1.1');
+    await expect(tooltip).toHaveTextContent('Xray · running');
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
     const label = within(edge).getByRole('img', { name: 'Master sync clear' });
@@ -252,6 +255,12 @@ export const HeldBackConfigWithPendingSync: Story = {
     const status = row.getByRole('button', { name: /Xray Error/ });
     await expect(status.scrollWidth).toBeLessThanOrEqual(status.parentElement!.clientWidth);
     nodes.style.width = '';
+    status.focus();
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip', {
+      name: /config refused: port 8443 is in use/,
+    });
+    await expect(tooltip).toHaveTextContent('Xray · running');
+    await expect(tooltip).not.toHaveTextContent('Xray Version');
   },
 };
 
