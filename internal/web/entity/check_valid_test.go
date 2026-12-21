@@ -217,6 +217,18 @@ func TestCheckValidSubscriptionPathsRoutable(t *testing.T) {
 			"json path on the raw path's assets", func(s *AllSetting) { s.SubJsonPath = "/sub/assets/" },
 			"subscription JSON path /sub/assets/ is reserved for the subscription page's assets",
 		},
+		{
+			"json path under assets", func(s *AllSetting) { s.SubJsonPath = "/assets/feed/" },
+			"subscription JSON path /assets/feed/ is reserved for the subscription page's assets",
+		},
+		{
+			"raw path under assets", func(s *AllSetting) { s.SubPath = "/assets/feed/" },
+			"subscription path /assets/feed/ is reserved for the subscription page's assets",
+		},
+		{
+			"clash path under the raw path's assets", func(s *AllSetting) { s.SubClashPath = "/sub/assets/feed/" },
+			"subscription Clash path /sub/assets/feed/ is reserved for the subscription page's assets",
+		},
 	} {
 		s := base()
 		tc.set(s)
@@ -239,6 +251,8 @@ func TestCheckValidSubscriptionPathsRoutable(t *testing.T) {
 			s.SubJsonPath = "/x/assets/"
 			s.SubClashPath = "/sub/x/"
 		}},
+		{"assets only as a name prefix", func(s *AllSetting) { s.SubJsonPath = "/assetsx/"; s.SubClashPath = "/sub/assetsx/" }},
+		{"one served path nested in another", func(s *AllSetting) { s.SubJsonPath = "/sub/x/" }},
 	} {
 		s := base()
 		tc.set(s)

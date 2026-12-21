@@ -554,10 +554,8 @@ type HostGroup struct {
 	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
 }
 
-// checkSubPathsRoutable refuses subscription paths the subscription server cannot
-// register: two served formats on one path, or a path its static asset routes
-// already own. Gin panics on either at startup, so the panel would never come back up.
-// Formats that are not served are skipped, so a stale value there blocks nothing.
+// checkSubPathsRoutable refuses served subscription paths Gin would panic on at startup:
+// two formats on one path, or a path at or under a static asset catch-all.
 func (s *AllSetting) checkSubPathsRoutable() error {
 	if !s.SubEnable {
 		return nil
@@ -569,10 +567,10 @@ func (s *AllSetting) checkSubPathsRoutable() error {
 	if s.SubClashEnable {
 		served = append(served, struct{ name, path string }{"subscription Clash path", s.SubClashPath})
 	}
-	// The page's bundles are served at /assets/ and again under the raw path (sub.go).
-	subAssets := strings.Trim(strings.Trim(s.SubPath, "/")+"/assets", "/")
+	subAssets := strings.Trim(strings.Trim(s.SubPath, "/")+"/assets", "/") // sub.go mounts assets here too
 	for i, p := range served {
-		if trimmed := strings.Trim(p.path, "/"); trimmed == "assets" || trimmed == subAssets {
+		trimmed := strings.Trim(p.path, "/")
+		if underPath(trimmed, "assets") || underPath(trimmed, subAssets) {
 			return common.NewErrorf("%s %s is reserved for the subscription page's assets", p.name, p.path)
 		}
 		for _, other := range served[:i] {
@@ -582,4 +580,8 @@ func (s *AllSetting) checkSubPathsRoutable() error {
 		}
 	}
 	return nil
+}
+
+func underPath(path, mount string) bool {
+	return path == mount || strings.HasPrefix(path, mount+"/")
 }
