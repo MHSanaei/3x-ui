@@ -851,6 +851,23 @@ install_pptpd_source_fallback() {
     return 1
 }
 
+install_vpn_kernel_modules() {
+    # xl2tpd and pptpd need kernel modules that Ubuntu keeps in linux-modules-extra.
+    if command -v apt-get > /dev/null 2>&1; then
+        apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null 2>&1 || true
+    fi
+    local modules='' module
+    for module in l2tp_ppp ppp_mppe pptp nf_conntrack_pptp; do
+        if modinfo "$module" > /dev/null 2>&1; then
+            modules="${modules}${module}\n"
+            modprobe "$module" > /dev/null 2>&1 || true
+        fi
+    done
+    if [ -n "$modules" ] && [ -d /etc/modules-load.d ]; then
+        printf '%b' "$modules" > /etc/modules-load.d/x-ui-vpn.conf || true
+    fi
+}
+
 install_virtual_tunnel_deps() {
     echo -e "${green}Installing VPN protocol prerequisites (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect)...${plain}"
     export DEBIAN_FRONTEND=noninteractive
@@ -887,6 +904,7 @@ install_virtual_tunnel_deps() {
             apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv > /dev/null 2>&1 || true
             ;;
     esac
+    install_vpn_kernel_modules
     # These daemons are configured per inbound and started by the panel. A distro-default
     # xl2tpd/ocserv would hold the global pidfile or port and make every new inbound fail.
     if command -v systemctl > /dev/null 2>&1; then
