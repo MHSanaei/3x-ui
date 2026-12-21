@@ -19,7 +19,14 @@ import {
 } from 'antd';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
 
-import { HttpUtil, NumberFormatter, RandomUtil, SizeFormatter, Wireguard } from '@/utils';
+import {
+  deriveWireguardPublicKey,
+  HttpUtil,
+  NumberFormatter,
+  RandomUtil,
+  SizeFormatter,
+  Wireguard,
+} from '@/utils';
 import type { RealityScanResult, RealityWatchEntry } from '@/generated/types';
 import {
   rawInboundToFormValues,
@@ -382,10 +389,7 @@ export default function InboundFormModal({
     }
   };
   const wgSecretKey = useWatch({ control, name: 'settings.secretKey' });
-  const wgPubKey =
-    typeof wgSecretKey === 'string' && wgSecretKey.length > 0
-      ? Wireguard.generateKeypair(wgSecretKey).publicKey
-      : '';
+  const wgPubKey = deriveWireguardPublicKey(wgSecretKey);
 
   const regenInboundWg = () => {
     const kp = Wireguard.generateKeypair();
@@ -400,10 +404,7 @@ export default function InboundFormModal({
   // sync even when the user free-types a new private key instead of using
   // the regenerate button.
   const awgPrivateKey = useWatch({ control, name: 'settings.server.privateKey' });
-  const awgPubKey =
-    typeof awgPrivateKey === 'string' && awgPrivateKey.length > 0
-      ? Wireguard.generateKeypair(awgPrivateKey).publicKey
-      : '';
+  const awgPubKey = deriveWireguardPublicKey(awgPrivateKey);
 
   useEffect(() => {
     if (protocol === Protocols.AMNEZIAWG) {

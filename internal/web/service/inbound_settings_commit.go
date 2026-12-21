@@ -235,25 +235,20 @@ func keepStoredClients(payload, stored map[string]any) bool {
 	return true
 }
 
-// stampClientTimestamps fills a missing created_at / updated_at from the stored entry of
-// the same email, or created_at with now: an inbound save never bumps a client's stamps.
-func stampClientTimestamps(clients, stored []any, now int64) bool {
+// stampClientTimestamps preserves stored client timestamps without decoding
+// stored.Settings into a generic map[string]any on node sync (#7652).
+func stampClientTimestamps(clients []any, stored []model.Client, now int64) bool {
 	storedCreated := make(map[string]int64, len(stored))
 	storedUpdated := make(map[string]int64, len(stored))
-	for _, entry := range stored {
-		m, ok := entry.(map[string]any)
-		if !ok {
+	for i := range stored {
+		if stored[i].Email == "" {
 			continue
 		}
-		email, ok := m["email"].(string)
-		if !ok {
-			continue
+		if stored[i].CreatedAt > 0 {
+			storedCreated[stored[i].Email] = stored[i].CreatedAt
 		}
-		if v, ok := m["created_at"].(float64); ok {
-			storedCreated[email] = int64(v)
-		}
-		if v, ok := m["updated_at"].(float64); ok {
-			storedUpdated[email] = int64(v)
+		if stored[i].UpdatedAt > 0 {
+			storedUpdated[stored[i].Email] = stored[i].UpdatedAt
 		}
 	}
 	changed := false

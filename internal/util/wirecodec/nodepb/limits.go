@@ -15,22 +15,24 @@ var ErrListTooLong = errors.New("nodepb: list exceeds limit")
 // EnvelopeLimits caps item counts scanned directly from wire bytes before
 // proto.Unmarshal allocates slices or maps.
 type EnvelopeLimits struct {
-	MaxInbounds        int
-	MaxSnapshotClients int
-	MaxMapValues       int
-	MaxClientIPs       int
-	MaxDescendants     int
-	MaxHostGroups      int
+	MaxInbounds            int
+	MaxSnapshotInboundRefs int
+	MaxSnapshotClients     int
+	MaxMapValues           int
+	MaxClientIPs           int
+	MaxDescendants         int
+	MaxHostGroups          int
 }
 
 // DefaultEnvelopeLimits matches the existing JSON decode caps in internal/web/runtime.
 var DefaultEnvelopeLimits = EnvelopeLimits{
-	MaxInbounds:        65536,
-	MaxSnapshotClients: 1 << 20,
-	MaxMapValues:       1 << 20,
-	MaxClientIPs:       1 << 20,
-	MaxDescendants:     1024,
-	MaxHostGroups:      65536,
+	MaxInbounds:            65536,
+	MaxSnapshotInboundRefs: 256,
+	MaxSnapshotClients:     1 << 20,
+	MaxMapValues:           1 << 20,
+	MaxClientIPs:           1 << 20,
+	MaxDescendants:         1024,
+	MaxHostGroups:          65536,
 }
 
 // UnmarshalEnvelopeBounded validates wire-level item caps before allocating an Envelope.
@@ -56,6 +58,23 @@ func UnmarshalEnvelopeBounded(raw []byte, limits EnvelopeLimits) (*Envelope, err
 		return nil, err
 	}
 	return &env, nil
+}
+
+// HasSingularInboundStats reports whether an Envelope's singular inbound field carries client_stats.
+func HasSingularInboundStats(raw []byte) bool {
+	found := false
+	_ = visitWireFields(raw, func(num protowire.Number, typ protowire.Type, val []byte) error {
+		if num != 13 || typ != protowire.BytesType {
+			return nil
+		}
+		return visitWireFields(val, func(inNum protowire.Number, _ protowire.Type, _ []byte) error {
+			if inNum == 13 {
+				found = true
+			}
+			return nil
+		})
+	})
+	return found
 }
 
 func withoutInboundStats(raw []byte) []byte {
@@ -286,7 +305,7 @@ func validateTrafficSnapshotBounds(raw []byte, limits EnvelopeLimits, stats *int
 }
 
 func validateSnapshotStructureBounds(raw []byte, limits EnvelopeLimits, stats *int) error {
-	var inboundsCount, attachmentsCount int
+	var inboundsCount, attachmentsCount, inboundRefsCount int
 	b := raw
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -320,6 +339,11 @@ func validateSnapshotStructureBounds(raw []byte, limits EnvelopeLimits, stats *i
 			attachmentsCount++
 			if limits.MaxSnapshotClients > 0 && attachmentsCount > limits.MaxSnapshotClients {
 				return fmt.Errorf("attachments: %w (%d items)", ErrListTooLong, limits.MaxSnapshotClients)
+			}
+		case 5: // inbound_refs
+			inboundRefsCount++
+			if limits.MaxSnapshotInboundRefs > 0 && inboundRefsCount > limits.MaxSnapshotInboundRefs {
+				return fmt.Errorf("inboundRefs: %w (%d items)", ErrListTooLong, limits.MaxSnapshotInboundRefs)
 			}
 		}
 	}

@@ -536,7 +536,23 @@ func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI, target userMu
 	return errs
 }
 
-func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
+func (l *Local) AddUser(ctx context.Context, ib *model.Inbound, userMap map[string]any) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithInboundTestseed(string(ib.Protocol), ib.Settings, userMap)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+// AddUserWithResolvedTestseed adds a user using a caller-resolved VLESS testseed;
+// a nil seed is authoritative and does not re-parse ib.Settings.
+func (l *Local) AddUserWithResolvedTestseed(ctx context.Context, ib *model.Inbound, userMap map[string]any, testseed []uint32) error {
+	if ib.Protocol == model.VLESS {
+		userMap = xray.WithTestseed(userMap, testseed)
+	}
+	return l.addPreparedUser(ctx, ib, userMap)
+}
+
+func (l *Local) addPreparedUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
 			l.deps.RequestReconcile()
@@ -610,14 +626,15 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 		}
 		return errs
 	}
+	testseed := xray.InboundTestseed(string(ib.Protocol), ib.Settings)
 	xrayOps := make([]xray.UserAddOp, len(ops))
 	for i, op := range ops {
-		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
+		xrayOps[i] = xray.UserAddOp{User: xray.WithTestseed(op.User, testseed), Replace: op.Replace}
 	}
 	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI, target userMutationTarget) []error {
 		results := api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 		retired := target.process != nil && target.process.Retired()
-		for i, op := range ops {
+		for i, op := range xrayOps {
 			target.recordAdd(ib.Tag, string(ib.Protocol), op.User, results[i])
 			if results[i] == nil && retired {
 				results[i] = xray.ErrXrayNotRunning
@@ -627,17 +644,28 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	})
 }
 
-func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {
+func (l *Local) RemoveUser(ctx context.Context, ib *model.Inbound, email string) error {
+	_, err := l.removeUser(ctx, ib, email, nil)
+	return err
+}
+
+// RemoveUserWithCutoffEvidence reports whether the raw removal succeeded on the expected owner.
+func (l *Local) RemoveUserWithCutoffEvidence(ctx context.Context, ib *model.Inbound, email string, expected *xray.Process) (bool, error) {
+	return l.removeUser(ctx, ib, email, expected)
+}
+
+func (l *Local) removeUser(_ context.Context, ib *model.Inbound, email string, expected *xray.Process) (bool, error) {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
 			l.deps.RequestReconcile()
 		}
-		return nil
+		return false, nil
 	}
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
-		return nil
+		return false, nil
 	}
-	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
+	confirmed := false
+	err := l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		confirmRemoval := target.confirmRemoval(ib.Tag, email)
 		if ib.Protocol == model.WireGuard {
 			err := api.RemoveWireguardUsers(ib.Tag, email)
@@ -662,8 +690,17 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 		if xray.UserRemovalConfirmed(err) {
 			confirmRemoval()
 		}
+		if err == nil && expected != nil && target.resolve != nil &&
+			target.process == expected && !target.ownerChanged() &&
+			!target.process.Retired() && target.process.IsRunning() {
+			confirmed = true
+		}
 		return err
 	})
+	if err != nil {
+		return false, err
+	}
+	return confirmed, nil
 }
 
 func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []string) []error {

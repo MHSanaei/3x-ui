@@ -612,8 +612,8 @@ func TestEscapeLikeLiteral(t *testing.T) {
 		{`back\slash`, `back\\slash`},
 	}
 	for _, tc := range tests {
-		if got := escapeLikeLiteral(tc.in); got != tc.want {
-			t.Fatalf("escapeLikeLiteral(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := EscapeLikeLiteral(tc.in); got != tc.want {
+			t.Fatalf("EscapeLikeLiteral(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
