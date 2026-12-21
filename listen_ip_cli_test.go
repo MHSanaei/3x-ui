@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"os"
@@ -14,9 +15,15 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	_ "github.com/mattn/go-sqlite3"
 )
 
 const listenCLIHelperEnv = "XUI_TEST_LISTEN_CLI_ARGS"
+
+// scratchDBEnv pins every CLI child to its per-test SQLite file. main() loads the
+// service env file, which never overrides a variable that is already set, even empty.
+var scratchDBEnv = []string{"XUI_DB_TYPE=sqlite", "XUI_DB_DSN=", "XUI_PORT="}
 
 // TestListenIPCLIHelper is not a test: it runs main() as the real CLI when a test
 // re-executes this binary with the helper variable set.
@@ -34,7 +41,7 @@ func TestListenIPCLIHelper(t *testing.T) {
 func runListenCLI(t *testing.T, dbDir string, args ...string) ([]string, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestListenIPCLIHelper$")
-	cmd.Env = append(os.Environ(), listenCLIHelperEnv+"="+strings.Join(args, "\x1f"),
+	cmd.Env = append(append(os.Environ(), scratchDBEnv...), listenCLIHelperEnv+"="+strings.Join(args, "\x1f"),
 		"XUI_DB_FOLDER="+dbDir, "XUI_LOG_FOLDER="+dbDir, "XUI_BIN_FOLDER="+dbDir)
 	var stdout strings.Builder
 	cmd.Stdout = &stdout
@@ -156,6 +163,7 @@ func scriptFunctions(t *testing.T, file string, names ...string) string {
 }
 
 type listenScriptRun struct {
+	db     string
 	output string
 	events []string
 	status int
@@ -182,12 +190,12 @@ LOGE() { echo "ERROR: $*"; }
 show_menu() { echo show_menu >> "$TEST_LISTEN_DIR/events"; }
 before_show_menu() { :; }
 `+body)
-	cmd.Env = append(os.Environ(), "TEST_LISTEN_DIR="+state, "TEST_LISTEN_CLI="+cliDir,
+	cmd.Env = append(append(os.Environ(), scratchDBEnv...), "TEST_LISTEN_DIR="+state, "TEST_LISTEN_CLI="+cliDir,
 		"TEST_LISTEN_DB="+db, "TEST_LISTEN_REAL="+os.Args[0], "TEST_LISTEN_MODE="+mode,
 		"TEST_LISTEN_CURRENT="+current, "NONINTERACTIVE=0")
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
-	run := listenScriptRun{output: string(out)}
+	run := listenScriptRun{db: db, output: string(out)}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		run.status = exitErr.ExitCode()
@@ -273,7 +281,7 @@ func TestInstallerLoopbackBind(t *testing.T) {
 			if countEvent(run.events, "write_127.0.0.1") != 1 {
 				t.Fatalf("events %q, want one loopback write", run.events)
 			}
-			claimed := strings.Contains(run.output, "Panel bound to 127.0.0.1 only")
+			claimed := strings.Contains(run.output, "Panel listen IP set to 127.0.0.1")
 			restarted := countEvent(run.events, "systemctl_restart_x-ui") > 0
 			if tc.ok {
 				if run.status != 0 || !claimed || !restarted || !strings.Contains(run.output, "SSL_HOST=127.0.0.1") {
@@ -285,6 +293,84 @@ func TestInstallerLoopbackBind(t *testing.T) {
 				t.Fatalf("failed write: status %d, claimed %v, restarted %v\n%s", run.status, claimed, restarted, run.output)
 			}
 		})
+	}
+}
+
+// A configured PostgreSQL panel in the parent environment must never be what these
+// tests write to: the children use their scratch SQLite file instead.
+func TestListenIPTestsIgnoreConfiguredDatabase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("menu regressions require a POSIX environment; run under Linux or WSL")
+	}
+	t.Setenv("XUI_DB_TYPE", "postgres")
+	t.Setenv("XUI_DB_DSN", "not a valid test DSN")
+	t.Setenv("XUI_PORT", "1")
+
+	dir := t.TempDir()
+	if lines, code := runListenCLI(t, dir, "setting", "-listenIP", "127.0.0.1"); code != 0 || !hasLine(lines, "listen 127.0.0.1 set successfully") {
+		t.Fatalf("set: exit %d, output %q", code, lines)
+	}
+	if got := scratchListen(t, dir); got != "127.0.0.1" {
+		t.Fatalf("scratch webListen = %q, want 127.0.0.1", got)
+	}
+	if lines, code := runListenCLI(t, dir, "setting", "-listenIP="); code != 0 || !hasLine(lines, "listen  set successfully") {
+		t.Fatalf("clear: exit %d, output %q", code, lines)
+	}
+	if got := scratchListen(t, dir); got != "" {
+		t.Fatalf("scratch webListen = %q after clearing, want empty", got)
+	}
+
+	menu := scriptFunctions(t, "x-ui.sh", "SSH_port_forwarding") + "SSH_port_forwarding\n"
+	run := runListenScript(t, menu, "1\n1\n", "", "")
+	if run.status != 0 || countEvent(run.events, "restart") != 1 {
+		t.Fatalf("menu: status %d, events %q\n%s", run.status, run.events, run.output)
+	}
+	if got := scratchListen(t, run.db); got != "127.0.0.1" {
+		t.Fatalf("menu scratch webListen = %q, want 127.0.0.1", got)
+	}
+}
+
+// scratchListen reads webListen straight from the test's SQLite file.
+func scratchListen(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "x-ui.db")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("scratch database: %v", err)
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var value string
+	err = db.QueryRow("SELECT value FROM settings WHERE key = 'webListen'").Scan(&value)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("read webListen: %v", err)
+	}
+	return value
+}
+
+// A failed restart after a custom certificate is an ordinary failure (1), which the
+// installer tolerates; only the loopback write may stop it with 2.
+func TestInstallerCustomCertRestartFailureIsNotFatal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("installer regressions require a POSIX environment; run under Linux or WSL")
+	}
+	certs := t.TempDir()
+	cert, key := filepath.Join(certs, "fullchain.crt"), filepath.Join(certs, "private.key")
+	for _, f := range []string{cert, key} {
+		if err := os.WriteFile(f, []byte("test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := scriptFunctions(t, "install.sh", "prompt_and_setup_ssl") + `
+systemctl() { echo "systemctl $*" >> "$TEST_LISTEN_DIR/events"; return 2; }
+rc-service() { echo "rc-service $*" >> "$TEST_LISTEN_DIR/events"; return 2; }
+prompt_and_setup_ssl 2053 panel 203.0.113.7; exit $?
+`
+	run := runListenScript(t, body, "3\npanel.example\n"+cert+"\n"+key+"\n", "", "")
+	if run.status != 1 || countEvent(run.events, "systemctl_restart_x-ui") != 1 || strings.Contains(run.output, "127.0.0.1") {
+		t.Fatalf("status %d, events %q, want 1 after one failed restart and no loopback diagnostic\n%s", run.status, run.events, run.output)
 	}
 }
 

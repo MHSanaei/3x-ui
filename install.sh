@@ -1683,7 +1683,8 @@ prompt_and_setup_ssl() {
             echo -e "${green}✓ Custom certificate paths applied.${plain}"
             echo -e "${yellow}Note: You are responsible for renewing these files externally.${plain}"
 
-            systemctl restart x-ui > /dev/null 2>&1 || rc-service x-ui restart > /dev/null 2>&1
+            # A failed restart is an ordinary (1) failure; 2 is reserved for the loopback bind below.
+            systemctl restart x-ui > /dev/null 2>&1 || rc-service x-ui restart > /dev/null 2>&1 || return 1
             ;;
         4)
             echo ""
@@ -1709,12 +1710,12 @@ prompt_and_setup_ssl() {
                 listen_output=$("${xui_folder}/x-ui" setting -listenIP "127.0.0.1" 2>&1) || listen_status=$?
                 if [[ "$listen_status" != 0 ]] || ! grep -Fxq "listen 127.0.0.1 set successfully" <<< "$listen_output"; then
                     printf '%s\n' "$listen_output"
-                    echo -e "${red}Failed to bind the panel to 127.0.0.1; it was not restricted to local access.${plain}" >&2
+                    echo -e "${red}Failed to set the panel listen IP to 127.0.0.1, so installation stops here with the x-ui service stopped. Fix the error above, then rerun the installer.${plain}" >&2
                     # 2, not 1: a failed certificate (1) must not abort the install; this must.
                     return 2
                 fi
                 SSL_HOST="127.0.0.1"
-                echo -e "${green}✓ Panel bound to 127.0.0.1 only. It is now unreachable from the public internet.${plain}"
+                echo -e "${green}✓ Panel listen IP set to 127.0.0.1. Direct public access is closed once the service starts; a reverse proxy can still expose it.${plain}"
                 echo ""
                 echo -e "${green}SSH Port Forwarding — open the panel from your local machine via:${plain}"
                 echo -e "  Standard SSH command:"
@@ -2067,6 +2068,7 @@ EOF
             echo -e "${green}SSL certificate already configured. No action needed.${plain}"
         fi
     fi
+    return 0 # only the explicit loopback failure above may return 2
 }
 
 xui_env_file_path() {
