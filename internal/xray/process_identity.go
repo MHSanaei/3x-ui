@@ -1,45 +1,23 @@
 package xray
 
 import (
-	"debug/buildinfo"
-	"strings"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
 )
 
-const xrayCoreModulePath = "github.com/xtls/xray-core"
+var readRunningExecutableIdentity = runningExecutableIdentity
 
-func buildIdentityFromInfo(info *buildinfo.BuildInfo) string {
-	if info == nil || info.Main.Path != xrayCoreModulePath || info.Main.Replace != nil {
+func executableDigestFromFile(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
 		return ""
 	}
-	settings := make(map[string]string, len(info.Settings))
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
-	}
-	for _, flag := range []string{"-ldflags", "-tags", "-gcflags", "-asmflags"} {
-		if settings[flag] != "" {
-			return ""
-		}
-	}
-	goos, goarch := settings["GOOS"], settings["GOARCH"]
-	if goos == "" || goarch == "" {
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
 		return ""
 	}
-	revision, modified := settings["vcs.revision"], settings["vcs.modified"]
-	if modified == "true" {
-		return ""
-	}
-	if revision != "" {
-		if len(revision) == 40 && isLowerHex(revision) {
-			return goos + "/" + goarch + ":git:" + revision
-		}
-		return ""
-	}
-	if info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return goos + "/" + goarch + ":module:" + info.Main.Version
-	}
-	return ""
-}
-
-func isLowerHex(value string) bool {
-	return value != "" && strings.Trim(value, "0123456789abcdef") == ""
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

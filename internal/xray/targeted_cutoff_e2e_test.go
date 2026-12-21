@@ -435,7 +435,14 @@ func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 					map[string]any{"method": "aes-256-gcm", "password": passwordB, "email": emailB},
 				},
 			},
-			"streamSettings": map[string]any{"network": "tcp", "security": "none"},
+			"streamSettings": map[string]any{
+				"network":  "tcp",
+				"security": "none",
+				"tcpSettings": map[string]any{
+					"acceptProxyProtocol": false,
+					"header":              map[string]any{"type": "none"},
+				},
+			},
 		},
 	}, func(config map[string]any) {
 		outbound := config["outbounds"].([]any)[0].(map[string]any)
@@ -445,11 +452,21 @@ func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 	})
 	pid := core.cmd.Process.Pid
 	if runtime.GOOS == "linux" {
-		identity := runningBuildIdentity(pid)
-		if identity == "" {
-			t.Fatal("could not read build identity from the exact running core")
+		identity := runningExecutableIdentity(pid)
+		wantFileDigest := executableDigestFromFile(core.cmd.Path)
+		if identity == "" || identity != wantFileDigest {
+			t.Fatalf("running core executable identity = %q, want launched binary digest %q", identity, wantFileDigest)
 		}
-		t.Logf("running core build identity: %s", identity)
+		if requireTargeted {
+			wantExpected := os.Getenv("XRAY_E2E_EXPECT_EXECUTABLE_SHA256")
+			if wantExpected == "" {
+				t.Fatal("XRAY_E2E_TARGETED_CUTOFF=1 requires XRAY_E2E_EXPECT_EXECUTABLE_SHA256")
+			}
+			if identity != wantExpected {
+				t.Fatalf("running core executable identity = %q, want %q", identity, wantExpected)
+			}
+		}
+		t.Logf("running core executable identity: %s", identity)
 	}
 	clientA := newSSTestClient(passwordA, "127.0.0.1", inboundPort)
 	clientB := newSSTestClient(passwordB, "127.0.0.1", inboundPort)

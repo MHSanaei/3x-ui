@@ -48,16 +48,16 @@ type depletionMeasureReport struct {
 	LifecycleMs           []float64 `json:"lifecycle_ms"`
 	StopMs                []float64 `json:"stop_ms"`
 	EstimatedStartReadyMs []float64 `json:"estimated_start_readiness_ms"`
-	CutoffFromEligibleMs  []float64 `json:"cutoff_from_eligible_ms"`
-	CutoffFromDisableMs   []float64 `json:"cutoff_from_disable_ms"`
-	P50FromEligibleMs     float64   `json:"p50_from_eligible_ms"`
-	P95FromEligibleMs     float64   `json:"p95_from_eligible_ms"`
-	P99FromEligibleMs     float64   `json:"p99_from_eligible_ms"`
-	MaxFromEligibleMs     float64   `json:"max_from_eligible_ms"`
-	P50FromDisableMs      float64   `json:"p50_from_disable_ms"`
-	P95FromDisableMs      float64   `json:"p95_from_disable_ms"`
-	P99FromDisableMs      float64   `json:"p99_from_disable_ms"`
-	MaxFromDisableMs      float64   `json:"max_from_disable_ms"`
+	CutoffFromEligibleMs  []float64 `json:"last_observed_success_from_eligible_ms"`
+	CutoffFromDisableMs   []float64 `json:"last_observed_success_from_disable_update_ms"`
+	P50FromEligibleMs     float64   `json:"p50_last_observed_from_eligible_ms"`
+	P95FromEligibleMs     float64   `json:"p95_last_observed_from_eligible_ms"`
+	P99FromEligibleMs     float64   `json:"p99_last_observed_from_eligible_ms"`
+	MaxFromEligibleMs     float64   `json:"max_last_observed_from_eligible_ms"`
+	P50FromDisableMs      float64   `json:"p50_last_observed_from_disable_update_ms"`
+	P95FromDisableMs      float64   `json:"p95_last_observed_from_disable_update_ms"`
+	P99FromDisableMs      float64   `json:"p99_last_observed_from_disable_update_ms"`
+	MaxFromDisableMs      float64   `json:"max_last_observed_from_disable_update_ms"`
 	ExtraTargetBytes      []int64   `json:"extra_target_bytes"`
 	ControlInterruptions  int       `json:"control_interruptions"`
 	PanelCPUms            float64   `json:"panel_cpu_ms"`
@@ -395,7 +395,7 @@ func seedCutoffMeasureDataset(t *testing.T) (inbounds []*model.Inbound, targetEm
 		inbound := &model.Inbound{
 			UserId: 1, Tag: fmt.Sprintf("measure-ss-%02d", i), Enable: true, Port: ports[i],
 			Protocol: model.Shadowsocks, Settings: string(settingsRaw),
-			StreamSettings: `{"network":"tcp","security":"none"}`,
+			StreamSettings: `{"network":"tcp","security":"none","tcpSettings":{"acceptProxyProtocol":false,"header":{"type":"none"}}}`,
 		}
 		if err := tx.Create(inbound).Error; err != nil {
 			t.Fatalf("create inbound %d: %v", i, err)
@@ -588,12 +588,8 @@ func TestDepletionCutoffMeasurement(t *testing.T) {
 	}
 	xraySvc := xSvc
 	xrayState.clearRevocationUpTo(xrayState.currentRevocationGen())
-	cfg, err := xraySvc.GetXrayConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
 	configBuildStart := time.Now()
-	cfg, err = xraySvc.GetXrayConfig()
+	cfg, err := xraySvc.GetXrayConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,6 +606,23 @@ func TestDepletionCutoffMeasurement(t *testing.T) {
 	initialStart := time.Since(startStart)
 	if currentXrayProcess() == nil || !currentXrayProcess().IsRunning() {
 		t.Fatal("initial core is not running")
+	}
+	if os.Getenv("XUI_DEPLETION_FORCE_FALLBACK") == "1" {
+		prev := processExecutableIdentity
+		processExecutableIdentity = func(*xray.Process) string { return "" }
+		t.Cleanup(func() { processExecutableIdentity = prev })
+	} else if os.Getenv("XUI_DEPLETION_ALLOW_CANDIDATE") == "1" {
+		digest := currentXrayProcess().ExecutableIdentity()
+		if digest == "" {
+			t.Fatal("could not read candidate executable identity")
+		}
+		_, existed := verifiedTargetedCutoffDigests[digest]
+		verifiedTargetedCutoffDigests[digest] = struct{}{}
+		t.Cleanup(func() {
+			if !existed {
+				delete(verifiedTargetedCutoffDigests, digest)
+			}
+		})
 	}
 
 	var profileFile *os.File
@@ -717,12 +730,11 @@ func TestDepletionCutoffMeasurement(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		eligibleAt := time.Now()
 		if err := database.GetDB().Model(&xray.ClientTraffic{}).Where("email = ?", targetEmail).
 			Updates(map[string]any{"up": gorm.Expr("total"), "down": 0}).Error; err != nil {
 			t.Fatal(err)
 		}
-		eligibleAt = time.Now()
+		eligibleAt := time.Now()
 		lifecycleBefore, _ := clientDepletionLifecycleInfo()
 		processBefore := currentXrayProcess()
 		addStart := time.Now()
@@ -816,6 +828,16 @@ func TestDepletionCutoffMeasurement(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("DEPLETION_MEASURE_JSON: %s", raw)
+	if os.Getenv("XUI_DEPLETION_EXPECT_SKIP") == "1" {
+		if report.Replacements != 0 {
+			t.Fatalf("replacements = %d, want 0 on verified targeted cutoff path", report.Replacements)
+		}
+		if report.ControlInterruptions != 0 {
+			t.Fatalf("control interruptions = %d, want 0 on verified targeted cutoff path", report.ControlInterruptions)
+		}
+	} else if os.Getenv("XUI_DEPLETION_FORCE_FALLBACK") == "1" && report.Replacements != rounds {
+		t.Fatalf("replacements = %d, want %d on forced fallback path", report.Replacements, rounds)
+	}
 }
 
 func clientDepletionLifecycleInfo() (count int, latestMs float64) {

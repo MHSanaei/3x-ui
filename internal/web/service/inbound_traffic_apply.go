@@ -30,6 +30,7 @@ type trafficLocalApplyPlan struct {
 
 type trafficLocalApplyOutcome struct {
 	process           *xray.Process
+	config            *xray.Config
 	removalsConfirmed bool
 }
 
@@ -148,7 +149,8 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 	if process != nil {
 		original = process.GetConfig()
 	}
-	processCapable := processSupportsTargetedCutoff(process)
+	var processCapable, capabilityChecked bool
+	var eligibleInbounds map[string]bool
 	removePlans := 0
 	removalsConfirmed := true
 	var removed map[string]map[string]struct{}
@@ -195,8 +197,21 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				var proofRequested bool
 				if eligible {
 					removePlans++
-					proofRequested = processCapable &&
-						runningInboundSupportsTargetedCutoff(original, plan.inbound.Tag)
+					if !capabilityChecked {
+						capabilityChecked = true
+						processCapable = processSupportsTargetedCutoff(process)
+					}
+					if processCapable {
+						supported, checked := eligibleInbounds[plan.inbound.Tag]
+						if !checked {
+							if eligibleInbounds == nil {
+								eligibleInbounds = make(map[string]bool)
+							}
+							supported = runningInboundSupportsTargetedCutoff(original, plan.inbound.Tag)
+							eligibleInbounds[plan.inbound.Tag] = supported
+						}
+						proofRequested = supported
+					}
 					if !proofRequested {
 						removalsConfirmed = false
 					}
@@ -254,11 +269,18 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		if process == currentXrayProcess() && process.IsRunning() &&
 			process.GetConfig() == original && process.DropInboundUsers(removed) {
 			persistHotConfig(process)
+			amended := process.GetConfig()
+			if removePlans > 0 && removalsConfirmed && !needRestart &&
+				original != nil && amended != nil && amended != original &&
+				targetedCutoffAuthorityValidLocked(process, amended) {
+				b.localOutcome = trafficLocalApplyOutcome{
+					process:           process,
+					config:            amended,
+					removalsConfirmed: true,
+				}
+			}
 		}
 		lock.Unlock()
-	}
-	if removePlans > 0 && removalsConfirmed && !needRestart && processSupportsTargetedCutoff(process) {
-		b.localOutcome = trafficLocalApplyOutcome{process: process, removalsConfirmed: true}
 	}
 	return needRestart
 }

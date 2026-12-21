@@ -142,9 +142,10 @@ type process struct {
 	processState *os.ProcessState
 	managed      bool
 
-	version       string
-	buildIdentity string
-	apiPort       int
+	version             string
+	execIdentity        string
+	execIdentityChecked bool
+	apiPort             int
 
 	// onlineClients is the set of emails active on THIS panel's own xray
 	// within the online grace window. It is derived from local Xray and sidecar
@@ -441,26 +442,39 @@ func (p *process) GetXrayVersion() string {
 	return p.version
 }
 
-// BuildIdentity returns the source identity embedded in the exact launched child.
-func (p *Process) BuildIdentity() string {
+// ExecutableIdentity returns the SHA-256 digest of the exact running child executable.
+func (p *Process) ExecutableIdentity() string {
 	if p == nil {
 		return ""
 	}
 	p.mu.RLock()
-	cached, pid := p.buildIdentity, p.pid
+	cmd, done, pid := p.cmd, p.done, p.pid
+	checked, cached := p.execIdentityChecked, p.execIdentity
 	p.mu.RUnlock()
-	if cached != "" || pid <= 0 || !p.IsRunning() {
-		return cached
-	}
-	identity := runningBuildIdentity(pid)
-	if identity == "" {
+	if cmd == nil || done == nil || pid <= 0 {
 		return ""
 	}
-	p.mu.Lock()
-	if p.pid == pid {
-		p.buildIdentity = identity
+	select {
+	case <-done:
+		return ""
+	default:
 	}
-	p.mu.Unlock()
+	if checked {
+		return cached
+	}
+	identity := readRunningExecutableIdentity(pid)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != cmd || p.done != done || p.pid != pid {
+		return ""
+	}
+	select {
+	case <-done:
+		return ""
+	default:
+	}
+	p.execIdentity = identity
+	p.execIdentityChecked = true
 	return identity
 }
 
@@ -1264,6 +1278,8 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		return errors.New("xray is already running")
 	}
 	p.mu.Lock()
+	p.execIdentity = ""
+	p.execIdentityChecked = false
 	p.liveAuthorization = nil
 	p.authorizationGrants = 0
 	p.authorizationLimit = 0
@@ -1389,6 +1405,8 @@ func (p *process) startCommand(cmd *exec.Cmd) error {
 	p.cmd = cmd
 	p.done = done
 	p.pid = cmd.Process.Pid
+	p.execIdentity = ""
+	p.execIdentityChecked = false
 	p.processState = nil
 	p.exitErr = nil
 	p.intentionalStop.Store(false)

@@ -143,8 +143,14 @@ func queueLocalDepletionRestart(batch *trafficMutationBatch) {
 	if !enabled {
 		return
 	}
-	if batch.localOutcome.removalsConfirmed && targetedCutoffAuthorityValid(batch.localOutcome.process) {
-		return
+	if batch.localOutcome.removalsConfirmed && batch.localOutcome.process != nil && batch.localOutcome.config != nil {
+		if lock.TryLock() {
+			skip := targetedCutoffAuthorityValidLocked(batch.localOutcome.process, batch.localOutcome.config)
+			lock.Unlock()
+			if skip {
+				return
+			}
+		}
 	}
 	markSessionDropPending()
 }

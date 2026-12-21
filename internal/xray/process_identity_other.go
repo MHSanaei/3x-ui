@@ -2,6 +2,6 @@
 
 package xray
 
-func runningBuildIdentity(int) string {
+func runningExecutableIdentity(int) string {
 	return ""
 }
