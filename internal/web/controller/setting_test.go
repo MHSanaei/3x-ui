@@ -551,6 +551,7 @@ func assertSubPageRouter(t *testing.T, enabled bool, subID string) {
 		t.Fatalf("profile header with page enabled=%t = %q", enabled, profileHeader)
 	}
 }
+
 func TestUpdateSettingSubPageEnableBackwardCompatibility(t *testing.T) {
 	const subID = "page-compat"
 	seed := func(t *testing.T) *service.SettingService {
