@@ -253,23 +253,15 @@ func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.
 	return model.Client{}, false
 }
 
-// clientsForLinkExport returns the clients used to build share / QR / allLinks
-// exports for one inbound. UUID-bearing protocols prefer the normalized clients
-// table so the link matches the running Xray identity when settings JSON is
-// stale (#6436). When that list is empty or unavailable (settings-only inbounds,
-// unsynced rows, unit tests without a DB), fall back to GetClients so links
-// still generate from the embedded settings JSON (#6458). WireGuard and
-// AmneziaWG always keep the inbound's own settings JSON: private key,
-// AllowedIPs, and related tunnel fields are deliberately per-inbound there,
-// while the shared clients.wg_* columns collapse to whichever tunnel inbound
-// synced last (see TunnelAllowedIPsByInbound / amneziaWGClientAddresses).
+// Clients rows carry the live identity and Host bindings (#6436); tunnel keys stay per-inbound in
+// settings, overlaid as the subscription does. Settings-only inbounds fall back to settings (#6458).
 func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Client, error) {
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
-		return s.inboundService.GetClients(inbound)
-	}
 	if database.GetDB() != nil {
 		clients, err := s.inboundService.ListClientsForInbound(inbound.Id)
 		if err == nil && len(clients) > 0 {
+			if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
+				return s.overlayInboundTunnelIdentity(inbound, clients)
+			}
 			return clients, nil
 		}
 	}

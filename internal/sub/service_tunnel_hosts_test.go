@@ -95,3 +95,41 @@ func TestGetSubs_AmneziaWGAdvertisesHostEndpoint(t *testing.T) {
 		t.Fatalf("config still advertises the inbound address\n%s", conf)
 	}
 }
+
+// A client bound to a disabled Host, alone or through its group, gets no .conf rather than
+// the unbound Host beside it.
+func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
+	for _, tier := range []string{"client", "group"} {
+		t.Run(tier, func(t *testing.T) {
+			initSubDB(t)
+			serverPriv, _ := mustWireguardKeypair(t)
+			clientPriv, _ := mustWireguardKeypair(t)
+			const email = "bound@wg"
+			settings := fmt.Sprintf(`{"secretKey":%q,"clients":[{"email":%q,"privateKey":%q,"allowedIPs":["10.0.0.2/32"],"enable":true}]}`,
+				serverPriv, email, clientPriv)
+			ib := seedTunnelSubInbound(t, model.WireGuard, "wg-in", "sub-bound", email, settings, 51820)
+			closed := seedHost(t, &model.Host{GroupId: "closed", InboundId: ib.Id, SortOrder: 1, Remark: "off", Address: "closed.example.com", IsDisabled: true})
+			seedHost(t, &model.Host{GroupId: "open", InboundId: ib.Id, SortOrder: 2, Remark: "on", Address: "open.example.com"})
+			provider := NewLinkProvider()
+			configs, err := provider.TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, email)
+			if err != nil || len(configs) != 1 || configs[0].Endpoint != "open.example.com:51820" {
+				t.Fatalf("unbound configs = %+v (%v), want one on open.example.com:51820", configs, err)
+			}
+
+			if tier == "client" {
+				if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", email).
+					Update("client_host_rule_ids", model.EncodeClientHostRuleIds([]int{closed.Id})).Error; err != nil {
+					t.Fatalf("bind client host: %v", err)
+				}
+			} else {
+				group := seedClientGroup(t, "VIP")
+				setClientGroup(t, email, group.Name)
+				bindHostGroup(t, "closed", group.Id)
+			}
+			configs, err = provider.TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, email)
+			if err != nil || len(configs) != 0 {
+				t.Fatalf("bound to a disabled Host = %+v (%v), want no configs", configs, err)
+			}
+		})
+	}
+}
