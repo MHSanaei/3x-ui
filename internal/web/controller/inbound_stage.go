@@ -160,17 +160,17 @@ func (a *APIController) inboundStageCommit(c *gin.Context) {
 	}
 	user := session.GetLoginUser(c)
 	caller := inboundStageCaller(c)
-	resp, err := a.stageManager().Commit(c.Request.Context(), caller, &req, func(ctx context.Context, op nodepb.InboundStageOperation, inbound *model.Inbound, precond func(tx *gorm.DB) error) (*model.Inbound, bool, error) {
+	resp, err := a.stageManager().Commit(c.Request.Context(), caller, &req, func(ctx context.Context, op nodepb.InboundStageOperation, inbound *model.Inbound, precond func(tx *gorm.DB) error) (*model.Inbound, service.InboundApplyOutcome, error) {
 		if err := middleware.ValidateStruct(inbound); err != nil {
-			return nil, false, wirecodec.InboundValidationFailed
+			return nil, service.InboundApplyOutcome{}, wirecodec.InboundValidationFailed
 		}
 		svc := a.inboundController.inboundServiceFor(c)
 		svc.FromNodeSync = true
 		svc.MasterGuid = caller.MasterGuid
 		svc.ArmRestart = a.inboundController.xrayService.SetToNeedRestart
 		svc.StagePrecondition = precond
-		runtimeApplied := false
-		svc.StageRuntimeApplied = &runtimeApplied
+		outcome := service.InboundApplyOutcome{}
+		svc.StageOutcome = &outcome
 
 		var (
 			applied     *model.Inbound
@@ -183,15 +183,15 @@ func (a *APIController) inboundStageCommit(c *gin.Context) {
 		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
 			applied, needRestart, applyErr = svc.UpdateInboundContext(ctx, inbound)
 		default:
-			return nil, false, service.ErrInboundStageInvalid
+			return nil, outcome, service.ErrInboundStageInvalid
 		}
 		if applyErr != nil {
-			return nil, false, applyErr
+			return nil, outcome, applyErr
 		}
 		if needRestart && svc.ArmRestart == nil {
 			a.inboundController.xrayService.SetToNeedRestart()
 		}
-		return applied, runtimeApplied, nil
+		return applied, outcome, nil
 	})
 	if err != nil {
 		writeInboundStageError(c, err)

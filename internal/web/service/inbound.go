@@ -21,6 +21,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -57,8 +59,26 @@ type InboundService struct {
 	ArmRestart func()
 	// StagePrecondition verifies a staged commit's baseline inside the serialized write transaction.
 	StagePrecondition func(tx *gorm.DB) error
-	// StageRuntimeApplied, when non-nil, reports whether post-commit runtime apply confirmed without pending restart.
-	StageRuntimeApplied *bool
+	// StageOutcome, when non-nil, receives the committed revision proof and runtime convergence evidence.
+	StageOutcome *InboundApplyOutcome
+}
+
+// InboundApplyOutcome proves one committed node inbound revision and its runtime convergence.
+// Commit fields are captured inside the serialized transaction; runtime fields describe the apply after it.
+type InboundApplyOutcome struct {
+	InboundID      int
+	Tag            string
+	Protocol       model.Protocol
+	Enabled        bool
+	RoutedMtproto  bool
+	DBGeneration   uint64
+	CommittedState [32]byte
+	HasCommitProof bool
+	RuntimeApplied bool
+	NeedRestart    bool
+	ApplyFailed    bool
+	XrayApplyFence uint64
+	HasXrayFence   bool
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
@@ -1633,6 +1653,8 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	var applyOutcome InboundApplyOutcome
+	defer s.publishApplyOutcome(&applyOutcome)
 	inbound.Id = 0
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
@@ -1940,6 +1962,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 							}
 							if err1 := rt.AddInbound(context.Background(), payload); err1 == nil {
 								logger.Debug("New inbound added on", rt.Name(), ":", committedInbound.Tag)
+								if servedOutsideXray(committedInbound.Protocol) &&
+									!verifyInboundRuntimeConvergence(committedInbound.Protocol, committedInbound.Protocol, nil, payload) {
+									applyFailed = true
+								}
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
 								applyFailed = true
@@ -1955,11 +1981,18 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if markDirty && inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
+		if nextOutcome, ok, oErr := s.captureInboundApplyProof(tx, inbound); oErr != nil {
+			return oErr
+		} else if ok {
+			applyOutcome = nextOutcome
+		}
 		return nil
 	}, nil)
 	if err != nil {
 		return inbound, false, err
 	}
+	applyOutcome.XrayApplyFence = xrayApplySeq.Load()
+	applyOutcome.HasXrayFence = true
 	if postCommitApply != nil {
 		postCommitApply()
 	}
@@ -1970,12 +2003,16 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if mtprotoRoutesThroughXray(inbound) {
 		needRestart = true
 	}
+	if servedOutsideXray(inbound.Protocol) && !needRestart && !applyFailed &&
+		(pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load()) {
+		needRestart = true
+	}
 	if needRestart && s.ArmRestart != nil {
 		s.ArmRestart()
 	}
-	if s.StageRuntimeApplied != nil {
-		*s.StageRuntimeApplied = !needRestart && !applyFailed
-	}
+	applyOutcome.NeedRestart = needRestart
+	applyOutcome.ApplyFailed = applyFailed
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed
 
 	return inbound, needRestart, err
 }
@@ -2433,6 +2470,8 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 
 func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	var applyOutcome InboundApplyOutcome
+	defer s.publishApplyOutcome(&applyOutcome)
 	var pushSum [32]byte
 	if s.FromNodeSync {
 		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
@@ -2588,7 +2627,6 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed bool
 	var runningBefore model.Inbound
 	var storedClientsSnapshot, newClientsSnapshot []model.Client
-	var committedState [32]byte
 	var postCommitApply func()
 	var publishedReceipt, matchedReceipt *inboundPushReceipt
 
@@ -2616,7 +2654,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		running := *stored
 		oldInbound = stored
 		if raw, ok := nodePushReceipt.Load(stored.Id); s.FromNodeSync && ok {
-			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum && rec.committedState != ([32]byte{}) && rec.committedState == inboundPushStateSum(tx, stored.Id) {
+			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum &&
+				rec.committedState != ([32]byte{}) &&
+				rec.committedState == inboundPushStateSum(tx, stored.Id) {
 				matchedReceipt = rec
 				return nil
 			}
@@ -2795,6 +2835,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				}
 				newProtocolIsSidecar := servedOutsideXray(oldInbound.Protocol)
 				if pushable {
+					runningCopy := running
 					postCommitApply = func() {
 						payload := &committedInbound
 						if committedInbound.Enable {
@@ -2812,6 +2853,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 						}
 						if err2 := rt.UpdateInbound(context.Background(), &oldSnapshot, payload); err2 == nil {
 							logger.Debug("Updated inbound applied on", rt.Name(), ":", committedInbound.Tag)
+							if !verifyInboundRuntimeConvergence(oldProtocol, committedInbound.Protocol, &runningCopy, payload) {
+								applyFailed = true
+							}
 						} else {
 							logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
 							if !newProtocolIsSidecar {
@@ -2950,18 +2994,22 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			storedClientsSnapshot = storedClients
 			newClientsSnapshot = newClients
 		}
-		if s.FromNodeSync && !mtprotoRoutesThroughXray(oldInbound) {
-			committedState = inboundPushStateSum(tx, oldInbound.Id)
+		nextOutcome, ok, oErr := s.captureInboundApplyProof(tx, oldInbound)
+		if oErr != nil {
+			return oErr
+		}
+		if ok {
+			applyOutcome = nextOutcome
 		}
 		return nil
 	}, func() {
 		if matchedReceipt != nil {
 			return
 		}
-		if committedState != ([32]byte{}) {
+		if applyOutcome.HasCommitProof {
 			publishedReceipt = &inboundPushReceipt{
 				pushSum:        pushSum,
-				committedState: committedState,
+				committedState: applyOutcome.CommittedState,
 				done:           make(chan struct{}),
 			}
 			nodePushReceipt.Store(oldInbound.Id, publishedReceipt)
@@ -2971,7 +3019,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	})
 	if txErr != nil {
 		if publishedReceipt != nil {
-			publishedReceipt.failed.Store(true)
+			applyOutcome.ApplyFailed = true
+			outcomeCopy := applyOutcome
+			publishedReceipt.outcome.Store(&outcomeCopy)
 			nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
 			close(publishedReceipt.done)
 		}
@@ -2983,17 +3033,28 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		case <-ctx.Done():
 			return inbound, false, ctx.Err()
 		}
-		if matchedReceipt.failed.Load() {
+		storedOutcome := matchedReceipt.outcome.Load()
+		if storedOutcome == nil {
 			return inbound, false, wirecodec.InboundApplyFailed
 		}
-		return oldInbound, false, nil
+		recOutcome := *storedOutcome
+		if recOutcome.ApplyFailed {
+			applyOutcome = recOutcome
+			return inbound, false, wirecodec.InboundApplyFailed
+		}
+		recOutcome = resolveInboundApplyOutcome(recOutcome)
+		applyOutcome = recOutcome
+		return oldInbound, recOutcome.NeedRestart && !recOutcome.RuntimeApplied, nil
 	}
+	applyOutcome.XrayApplyFence = xrayApplySeq.Load()
+	applyOutcome.HasXrayFence = true
 
 	receiptOK := false
 	if publishedReceipt != nil {
 		defer func() {
+			outcomeCopy := applyOutcome
+			publishedReceipt.outcome.Store(&outcomeCopy)
 			if !receiptOK {
-				publishedReceipt.failed.Store(true)
 				nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
 			}
 			close(publishedReceipt.done)
@@ -3025,13 +3086,17 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			needRestart = true
 		}
 	}
+	if servedOutsideXray(oldInbound.Protocol) && !needRestart && !applyFailed &&
+		(pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load()) {
+		needRestart = true
+	}
 	if needRestart && s.ArmRestart != nil {
 		s.ArmRestart()
 	}
 	receiptOK = !applyFailed
-	if s.StageRuntimeApplied != nil {
-		*s.StageRuntimeApplied = !needRestart && !applyFailed
-	}
+	applyOutcome.NeedRestart = needRestart
+	applyOutcome.ApplyFailed = applyFailed
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed
 	return inbound, needRestart, nil
 }
 
@@ -3039,7 +3104,7 @@ type inboundPushReceipt struct {
 	pushSum        [32]byte
 	committedState [32]byte
 	done           chan struct{}
-	failed         atomic.Bool
+	outcome        atomic.Pointer[InboundApplyOutcome]
 }
 
 func isLocalXrayStoppedErr(err error) bool {
@@ -3200,6 +3265,221 @@ func inboundSettingsWithoutClientsEqual(a, b string) bool {
 // reconfigures in place where a Del+Add would drop every live session.
 func servedOutsideXray(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG
+}
+
+func (s *InboundService) publishApplyOutcome(outcome *InboundApplyOutcome) {
+	if s.StageOutcome != nil && outcome != nil {
+		*s.StageOutcome = *outcome
+	}
+}
+
+func (s *InboundService) captureInboundApplyProof(tx *gorm.DB, committed *model.Inbound) (InboundApplyOutcome, bool, error) {
+	if committed == nil || committed.Id <= 0 || (!s.FromNodeSync && s.StageOutcome == nil) {
+		return InboundApplyOutcome{}, false, nil
+	}
+	state, found, err := inboundPushStateSumStrict(tx, committed.Id)
+	if err != nil {
+		return InboundApplyOutcome{}, false, err
+	}
+	if !found || state == ([32]byte{}) {
+		return InboundApplyOutcome{}, false, nil
+	}
+	return InboundApplyOutcome{
+		InboundID:      committed.Id,
+		Tag:            committed.Tag,
+		Protocol:       committed.Protocol,
+		Enabled:        committed.Enable,
+		RoutedMtproto:  mtprotoRoutesThroughXray(committed),
+		DBGeneration:   database.ConnectionGeneration(),
+		CommittedState: state,
+		HasCommitProof: true,
+	}, true, nil
+}
+
+// resolveInboundApplyOutcome promotes a pending revision only when a lifecycle
+// that started after its commit completed; the post-commit fence prevents stale builds.
+func resolveInboundApplyOutcome(outcome InboundApplyOutcome) InboundApplyOutcome {
+	if outcome.RuntimeApplied || outcome.ApplyFailed || !outcome.HasCommitProof || !outcome.HasXrayFence {
+		return outcome
+	}
+	if outcome.DBGeneration != database.ConnectionGeneration() || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
+		return outcome
+	}
+	outcome.RuntimeApplied = true
+	outcome.NeedRestart = false
+	return outcome
+}
+
+func xrayLifecycleCoveredAfter(anchor uint64) bool {
+	if isManuallyStopped.Load() || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
+		return false
+	}
+	if xrayState.heldBackReason() != "" || xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
+		xrayState.launchingProcess() != nil || xrayState.pendingRecovery() != nil {
+		return false
+	}
+	if !(&XrayService{}).IsXrayRunning() {
+		return false
+	}
+	return xrayLastCompletedSeq.Load() > anchor
+}
+
+func verifyInboundRuntimeConvergence(oldProtocol, newProtocol model.Protocol, oldInbound, newPayload *model.Inbound) bool {
+	if !servedOutsideXray(oldProtocol) && !servedOutsideXray(newProtocol) {
+		return true
+	}
+	if oldProtocol == newProtocol && servedOutsideXray(newProtocol) {
+		return sidecarConvergedForProtocol(newProtocol, oldInbound, newPayload)
+	}
+	if servedOutsideXray(oldProtocol) && !sidecarConvergedForProtocol(oldProtocol, oldInbound, nil) {
+		return false
+	}
+	if servedOutsideXray(newProtocol) && !sidecarConvergedForProtocol(newProtocol, oldInbound, newPayload) {
+		return false
+	}
+	return true
+}
+
+func sidecarConvergedForProtocol(protocol model.Protocol, oldInbound, newPayload *model.Inbound) bool {
+	expected := sidecarExpectedEmails(protocol, newPayload)
+	expectedSet := make(map[string]struct{}, len(expected))
+	for _, email := range expected {
+		expectedSet[email] = struct{}{}
+		present, known := sidecarClientPresence(protocol, email)
+		if !present || !known {
+			return false
+		}
+	}
+	if protocol == model.AmneziaWG && newPayload != nil && newPayload.Enable {
+		if inst, ok := amneziawg.InstanceFromInbound(newPayload); ok && !sidecarModeConverged(inst, expected) {
+			return false
+		}
+	}
+	for _, email := range inboundSettingsClientEmails(oldInbound) {
+		if _, keep := expectedSet[email]; keep {
+			continue
+		}
+		present, known := sidecarClientPresence(protocol, email)
+		if present || !known {
+			return false
+		}
+	}
+	return true
+}
+
+func sidecarExpectedEmails(protocol model.Protocol, payload *model.Inbound) []string {
+	if payload == nil || !payload.Enable {
+		return nil
+	}
+	switch protocol {
+	case model.MTProto:
+		inst, ok := mtproto.InstanceFromInbound(payload)
+		if !ok {
+			return nil
+		}
+		out := make([]string, 0, len(inst.Secrets))
+		for _, secret := range inst.Secrets {
+			out = append(out, secret.Name)
+		}
+		return out
+	case model.TUIC:
+		inst, ok := tuic.InstanceFromInbound(payload)
+		if !ok {
+			return nil
+		}
+		out := make([]string, 0, len(inst.Clients))
+		for _, client := range inst.Clients {
+			out = append(out, client.Email)
+		}
+		return out
+	case model.AmneziaWG:
+		inst, ok := amneziawg.InstanceFromInbound(payload)
+		if !ok {
+			return nil
+		}
+		out := make([]string, 0, len(inst.Peers))
+		for _, peer := range inst.Peers {
+			out = append(out, peer.Email)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func sidecarClientPresence(protocol model.Protocol, email string) (present, known bool) {
+	switch protocol {
+	case model.MTProto:
+		return mtproto.GetManager().ClientPresence(email)
+	case model.TUIC:
+		return tuic.GetManager().HasClient(email), true
+	case model.AmneziaWG:
+		embedded := amneziawgnet.GetManager().HasClient(email)
+		kernel := false
+		if amneziawgkern.GetManager().HasRunning() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			var err error
+			kernel, err = amneziawgkern.GetManager().HasClient(ctx, email)
+			cancel()
+			if err != nil {
+				return false, false
+			}
+		}
+		return embedded || kernel, true
+	default:
+		return false, true
+	}
+}
+
+func sidecarModeConverged(inst amneziawg.Instance, expected []string) bool {
+	_, _, embeddedActive := amneziawgnet.GetManager().Lookup(inst.Id)
+	if inst.KernelMode {
+		if embeddedActive {
+			return false
+		}
+		for _, email := range expected {
+			if amneziawgnet.GetManager().HasClient(email) {
+				return false
+			}
+		}
+		return true
+	}
+	if !embeddedActive {
+		return false
+	}
+	if !amneziawgkern.GetManager().HasRunning() {
+		return true
+	}
+	for _, email := range expected {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		present, err := amneziawgkern.GetManager().HasClient(ctx, email)
+		cancel()
+		if err != nil || present {
+			return false
+		}
+	}
+	return true
+}
+
+func inboundSettingsClientEmails(inbound *model.Inbound) []string {
+	if inbound == nil || strings.TrimSpace(inbound.Settings) == "" {
+		return nil
+	}
+	var parsed struct {
+		Clients []struct {
+			Email string `json:"email"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(inbound.Settings), &parsed); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(parsed.Clients))
+	for _, client := range parsed.Clients {
+		if client.Email != "" {
+			out = append(out, client.Email)
+		}
+	}
+	return out
 }
 
 // applyInboundUserOps handles client-only changes in place, or returns false

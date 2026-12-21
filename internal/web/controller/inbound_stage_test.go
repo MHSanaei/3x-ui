@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -325,11 +326,11 @@ func TestInboundStageFaultInjectionBaselineAndAccountingParity(t *testing.T) {
 
 	// Verify private spool permissions (0700 dir, 0600 file).
 	spoolDir := fx.manager.SpoolDir()
-	if info, err := os.Stat(spoolDir); err != nil || info.Mode().Perm() != 0o700 {
+	if info, err := os.Stat(spoolDir); err != nil || (goruntime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
 		t.Fatalf("spool dir perm = %v err=%v, want 0700", info, err)
 	}
 	spoolFile := filepath.Join(spoolDir, "stage-"+handle+".bin")
-	if info, err := os.Stat(spoolFile); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(spoolFile); err != nil || (goruntime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("spool file perm = %v err=%v, want 0600", info, err)
 	}
 
@@ -575,5 +576,182 @@ func TestInboundStageExpiryRestoreAndSpoolBudget(t *testing.T) {
 		Handle: handleB, Index: 0, Offset: 0, ChunkSha256: sum, Data: raw,
 	}); wRest.Code != http.StatusConflict || envRest.GetCode() != wirecodec.StageStaleCode {
 		t.Fatalf("post-restore chunk = (%d, %+v), want 409 STAGE_STALE", wRest.Code, envRest)
+	}
+}
+
+func stageManifest(t *testing.T, ib *model.Inbound) ([]byte, string, int, int) {
+	t.Helper()
+	raw, sum := marshalStagePush(t, ib)
+	chunkSize := min(256, len(raw))
+	count, err := wirecodec.CountInboundSettingsMemberships(ib.Settings, wirecodec.StageMaxMemberships)
+	if err != nil {
+		t.Fatalf("count memberships: %v", err)
+	}
+	return raw, sum, chunkSize, count
+}
+
+func postStageManifest(t *testing.T, fx *stageTestFixture, token, master, path string, op nodepb.InboundStageOperation, targetID int, targetTag string, ib *model.Inbound, membershipOverride *int32) (string, []byte, string) {
+	t.Helper()
+	raw, sum, chunkSize, memberships := stageManifest(t, ib)
+	memberCount := int32(memberships)
+	if membershipOverride != nil {
+		memberCount = *membershipOverride
+	}
+	chunkCount := (len(raw) + chunkSize - 1) / chunkSize
+	beginReq := &nodepb.InboundStageBeginRequest{
+		Operation: op, TargetId: int64(targetID), TargetTag: targetTag,
+		RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
+		TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
+		PayloadSha256: sum, MembershipCount: memberCount,
+	}
+	w, env := fx.postStage(t, path, token, master, beginReq)
+	if w.Code != http.StatusOK || env == nil || !env.GetSuccess() {
+		t.Fatalf("begin %s failed: %d %+v", path, w.Code, env)
+	}
+	handle := env.GetInboundStageBegin().GetHandle()
+	for idx := 0; idx < chunkCount; idx++ {
+		off := idx * chunkSize
+		end := min(off+chunkSize, len(raw))
+		part := raw[off:end]
+		wc, ec := fx.postStage(t, "/chunk", token, master, &nodepb.InboundStageChunkRequest{
+			Handle: handle, Index: int32(idx), Offset: int64(off),
+			ChunkSha256: wirecodec.Sha256Hex(part), Data: part,
+		})
+		if wc.Code != http.StatusOK || ec == nil || !ec.GetSuccess() {
+			t.Fatalf("chunk %d failed: %d %+v", idx, wc.Code, ec)
+		}
+	}
+	return handle, raw, sum
+}
+
+func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
+	cases := []struct {
+		name       string
+		maxMembers int
+		manifest   int32
+		duplicate  bool
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "case variant key", maxMembers: 10, manifest: 0, wantStatus: http.StatusBadRequest, wantCode: wirecodec.StageIntegrityFailedCode},
+		{name: "case variant key over receiver bound", maxMembers: 2, manifest: 0, wantStatus: http.StatusRequestEntityTooLarge, wantCode: wirecodec.StageTooLargeCode},
+		{name: "duplicate case variants sum", maxMembers: 10, manifest: 2, duplicate: true, wantStatus: http.StatusBadRequest, wantCode: wirecodec.StageIntegrityFailedCode},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newStageTestFixture(t)
+			limits := fx.manager.Limits()
+			limits.MaxMemberships = tc.maxMembers
+			fx.manager.SetLimitsForTest(limits)
+
+			seed := sampleStageInbound("member-bound", 21030, 2)
+			seed.UserId = 1
+			if err := database.GetDB().Create(seed).Error; err != nil {
+				t.Fatal(err)
+			}
+			updated := sampleStageInbound(seed.Tag, seed.Port, 3)
+			updated.Id = seed.Id
+			if tc.duplicate {
+				var seedObj, updatedObj map[string]any
+				if err := json.Unmarshal([]byte(seed.Settings), &seedObj); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(updated.Settings), &updatedObj); err != nil {
+					t.Fatal(err)
+				}
+				three, _ := updatedObj["clients"].([]any)
+				seedObj["CLIENTS"] = three[len(three)-1:]
+				raw, err := json.Marshal(seedObj)
+				if err != nil {
+					t.Fatal(err)
+				}
+				updated.Settings = string(raw)
+			} else {
+				updated.Settings = strings.Replace(updated.Settings, `"clients"`, `"CLIENTS"`, 1)
+			}
+			manifest := tc.manifest
+			handle, raw, sum := postStageManifest(t, fx, "sync-a", "m1", "/begin", nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, &manifest)
+			w, env := fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{
+				Handle: handle, PayloadSha256: sum, TotalBytes: int64(len(raw)),
+			})
+			if w.Code != tc.wantStatus || env == nil || env.GetCode() != tc.wantCode {
+				t.Fatalf("commit = HTTP %d env=%+v, want (%d, %s)", w.Code, env, tc.wantStatus, tc.wantCode)
+			}
+			var stored model.Inbound
+			if err := database.GetDB().First(&stored, seed.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if stored.Remark != seed.Remark || stored.Settings != seed.Settings {
+				t.Fatalf("rejected commit altered previous revision: remark=%q settings=%q", stored.Remark, stored.Settings)
+			}
+			if active, reserved := fx.manager.ActiveCount(); active != 0 || reserved != 0 {
+				t.Fatalf("rejected commit leaked stage slots: active=%d reserved=%d", active, reserved)
+			}
+			if files, _ := filepath.Glob(filepath.Join(fx.manager.SpoolDir(), "stage-*.bin")); len(files) != 0 {
+				t.Fatalf("rejected commit leaked spool files: %v", files)
+			}
+			// The failed handle is released; replaying its commit is stale.
+			if wReplay, envReplay := fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{
+				Handle: handle, PayloadSha256: sum, TotalBytes: int64(len(raw)),
+			}); wReplay.Code != http.StatusConflict || envReplay == nil || envReplay.GetCode() != wirecodec.StageStaleCode {
+				t.Fatalf("failed handle replay = HTTP %d env=%+v, want 409 STAGE_STALE", wReplay.Code, envReplay)
+			}
+		})
+	}
+}
+
+func TestInboundStageHTTPStatusAndErrorClassification(t *testing.T) {
+	fx := newStageTestFixture(t)
+	ib := sampleStageInbound("status-tag", 21040, 1)
+	raw, sum, chunkSize, memberships := stageManifest(t, ib)
+	chunkCount := (len(raw) + chunkSize - 1) / chunkSize
+	beginReq := &nodepb.InboundStageBeginRequest{
+		Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, TargetTag: ib.Tag,
+		RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
+		TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
+		PayloadSha256: sum, MembershipCount: int32(memberships),
+	}
+	w, env := fx.postStage(t, "/begin", "sync-a", "m1", beginReq)
+	if w.Code != http.StatusOK || env == nil || !env.GetSuccess() {
+		t.Fatalf("begin status-tag: HTTP %d env=%+v", w.Code, env)
+	}
+	handle := env.GetInboundStageBegin().GetHandle()
+
+	// Busy: a second stage for the same sender exceeds MaxActivePerSender.
+	otherReq := proto.Clone(beginReq).(*nodepb.InboundStageBeginRequest)
+	otherReq.TargetTag = "status-other"
+	if setup, _ := fx.postStage(t, "/begin", "sync-b", "m2", otherReq); setup.Code != http.StatusOK {
+		t.Fatalf("second sender setup begin failed: %d", setup.Code)
+	}
+	wBusy, envBusy := fx.postStage(t, "/begin", "sync-a", "m1", otherReq)
+	if wBusy.Code != http.StatusTooManyRequests || envBusy == nil || envBusy.GetCode() != wirecodec.StageBusyCode ||
+		envBusy.GetMsg() != "receiver staging capacity is busy" {
+		t.Fatalf("busy = HTTP %d env=%+v, want 429 STAGE_BUSY with known message", wBusy.Code, envBusy)
+	}
+
+	// Stale handle.
+	if wStale, envStale := fx.postStage(t, "/chunk", "sync-a", "m1", &nodepb.InboundStageChunkRequest{
+		Handle: strings.Repeat("0", 32), Index: 0, Offset: 0, ChunkSha256: sum, Data: raw[:1],
+	}); wStale.Code != http.StatusConflict || envStale == nil || envStale.GetCode() != wirecodec.StageStaleCode {
+		t.Fatalf("stale = HTTP %d env=%+v, want 409 STAGE_STALE", wStale.Code, envStale)
+	}
+
+	// Integrity failure for the valid handle.
+	if wInt, envInt := fx.postStage(t, "/chunk", "sync-a", "m1", &nodepb.InboundStageChunkRequest{
+		Handle: handle, Index: 0, Offset: 0, ChunkSha256: wirecodec.Sha256Hex([]byte("bad")), Data: raw[:min(chunkSize, len(raw))],
+	}); wInt.Code != http.StatusBadRequest || envInt == nil || envInt.GetCode() != wirecodec.StageIntegrityFailedCode {
+		t.Fatalf("integrity = HTTP %d env=%+v, want 400 STAGE_INTEGRITY_FAILED", wInt.Code, envInt)
+	}
+
+	// Invalid request.
+	if wInv, envInv := fx.postStage(t, "/abort", "sync-a", "m1", &nodepb.InboundStageAbortRequest{Handle: "invalid"}); wInv.Code != http.StatusBadRequest || envInv == nil || envInv.GetCode() != wirecodec.StageInvalidRequestCode {
+		t.Fatalf("invalid = HTTP %d env=%+v, want 400 STAGE_INVALID_REQUEST", wInv.Code, envInv)
+	}
+
+	// Receiver bound.
+	over := proto.Clone(beginReq).(*nodepb.InboundStageBeginRequest)
+	over.MembershipCount = wirecodec.StageMaxMemberships + 1
+	if wLarge, envLarge := fx.postStage(t, "/begin", "sync-a", "m1", over); wLarge.Code != http.StatusRequestEntityTooLarge || envLarge == nil || envLarge.GetCode() != wirecodec.StageTooLargeCode {
+		t.Fatalf("too large = HTTP %d env=%+v, want 413 STAGE_TOO_LARGE", wLarge.Code, envLarge)
 	}
 }
