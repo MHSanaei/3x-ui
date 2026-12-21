@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -232,8 +233,9 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
-	restartOnDepletedKey: "",
-	nodeFetchTimeoutKey:  "4",
+	restartOnDepletedKey:    "",
+	nodeFetchTimeoutKey:     "4",
+	sharedRoutingSettingKey: "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",
@@ -272,6 +274,9 @@ var defaultValueMap = map[string]string{
 	"outboundDownThreshold": "3",
 
 	"nodeDownThreshold": "1",
+
+	"clientTrafficAlertMB":      "5000",
+	"clientTrafficAlertMinutes": "30",
 
 	// Email (SMTP) notifications
 	"smtpEnable":         "false",
@@ -609,6 +614,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -774,6 +782,23 @@ func (s *SettingService) SetTwoFactorToken(value string) error {
 	return s.setString("twoFactorToken", value)
 }
 
+// ResetTwoFactorOnCredentialUpdate applies the existing credential-change
+// 2FA policy within the same transaction as the authenticated user update.
+func (s *SettingService) ResetTwoFactorOnCredentialUpdate(tx *gorm.DB) error {
+	raw, err := getStringSetting(tx, "twoFactorEnable")
+	if err != nil {
+		return err
+	}
+	enabled, err := strconv.ParseBool(effectiveSettingValue("twoFactorEnable", raw))
+	if err != nil || !enabled {
+		return err
+	}
+	if err := saveSettingOn(tx, "twoFactorEnable", "false"); err != nil {
+		return err
+	}
+	return saveSettingOn(tx, "twoFactorToken", "")
+}
+
 func (s *SettingService) VerifyTwoFactorCode(code string) error {
 	enabled, err := s.GetTwoFactorEnable()
 	if err != nil {
@@ -806,6 +831,10 @@ func (s *SettingService) GetListenPort() (int, error) {
 }
 
 func (s *SettingService) SetPort(port int) error {
+	// The settings page enforces this range; the CLI reaches here without it.
+	if port < 1 || port > math.MaxUint16 {
+		return common.NewErrorf("web port %d is not a valid port: use 1-65535", port)
+	}
 	if err := s.checkListenerSetting("webPort", strconv.Itoa(port)); err != nil {
 		return err
 	}
@@ -1939,7 +1968,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 

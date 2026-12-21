@@ -1,0 +1,35 @@
+{
+  "link": "trojan://secret@example.com:443?type=grpc&serviceName=svc&security=tls&sni=example.com&pcs=ab%3Acd&ech=AEX%2Bech&alpn=h2#trojan-grpc",
+  "outbound": {
+    "protocol": "trojan",
+    "tag": "trojan-grpc",
+    "settings": {
+      "servers": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "password": "secret"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "grpc",
+      "security": "tls",
+      "grpcSettings": {
+        "serviceName": "svc",
+        "authority": "",
+        "multiMode": false
+      },
+      "tlsSettings": {
+        "serverName": "example.com",
+        "alpn": [
+          "h2"
+        ],
+        "fingerprint": "",
+        "echConfigList": "AEX+ech",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": "ab:cd"
+      }
+    }
+  }
+}

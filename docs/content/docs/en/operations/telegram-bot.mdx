@@ -85,7 +85,9 @@ code), and a per-platform **Setup guide**. Every links page opens with the
 config's expiry date and the traffic it has left. A user whose subscription has
 an **HWID Limit** gets the subscription links and their QR codes only; the
 individual links stay with the admin, because only an app that registers its
-device may fetch them.
+device may fetch them. With **Show hand-imported configs under an HWID limit**
+on, the user also gets the MTProto, WireGuard and AmneziaWG configs, as the
+subscription page lists them.
 
 ## Reports & alerts
 
@@ -104,9 +106,32 @@ device may fetch them.
   | `xray.crash`    | Xray-core crashes                                       |
   | `outbound.down` / `outbound.up` | An outbound goes down / recovers        |
   | `node.down` / `node.up`         | A node goes offline / comes back        |
+  | `client.traffic.high` | A client uses more than `clientTrafficAlertMB` within `clientTrafficAlertMinutes` |
 
 The warning lead times come from `expireDiff` (days before expiry) and
 `trafficDiff` (GB of quota remaining); both default to `0` (off).
+
+### Client traffic alert
+
+`client.traffic.high` names the clients that used more than a limit inside a
+sliding window (5000 MB in 30 minutes by default), for example a shared or
+torrenting account. It only reports; it never disables a client.
+
+- Once a minute the panel reads each client's recorded usage, so every protocol
+  and every node counts.
+- Everyone over the limit in one check arrives as one message: the ten heaviest
+  by name, the rest as a count.
+- A client is reported again only after its usage has dropped back under the
+  limit, and at most once an hour (once per window, if the window is longer).
+- The window lives in memory: a panel restart, or a new window length, starts
+  it empty.
+- Windows of up to an hour are counted minute by minute; longer ones in 60
+  equal steps, so a 24-hour window can lag by up to 24 minutes.
+- Usage is dated when the panel records it. A node that was unreachable hands
+  over its backlog at once when it returns, which can trigger the alert.
+
+The limit and the window are one rule for Telegram, email, Discord and WeChat;
+each of them only chooses whether to receive the event.
 
 ## Settings
 
@@ -120,6 +145,7 @@ The warning lead times come from `expireDiff` (days before expiry) and
 | `tgRunTime`    | `@daily`                   | Report schedule (cron / `@daily` / `@every …`).|
 | `tgBotBackup`  | `false`                    | Attach a DB backup to the periodic report.     |
 | `tgCpu` / `tgMemory` | `80` / `80`          | CPU / memory alert thresholds (percent).       |
+| `clientTrafficAlertMB` / `clientTrafficAlertMinutes` | `5000` / `30` | Client traffic alert: megabytes, and the minutes they are counted over (1–1440). |
 | `tgLang`       | `en-US`                    | Bot language.                                  |
 | `tgEnabledEvents` | `login.attempt,cpu.high`| Which events to deliver.                       |
 

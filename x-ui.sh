@@ -736,6 +736,7 @@ else
     xui_folder="${XUI_MAIN_FOLDER:=/usr/local/x-ui}"
 fi
 xui_service="${XUI_SERVICE:=/etc/systemd/system}"
+ufw_rules_folder="/etc/ufw"
 log_folder="${XUI_LOG_FOLDER:=/var/log/x-ui}"
 mkdir -p "${log_folder}"
 iplimit_log_path="${log_folder}/3xipl.log"
@@ -893,11 +894,13 @@ legacy_version() {
         echo "Panel version cannot be empty. Exiting."
         exit 1
     fi
-    # Use the entered panel version in the download link
-    install_command="bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/v$tag_version/install.sh") v$tag_version"
+    if [[ ! "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+        echo -e "${red}Invalid panel version format: ${tag_version}${plain}"
+        exit 1
+    fi
 
-    echo "Downloading and installing panel version $tag_version..."
-    eval $install_command
+    echo "Downloading and installing panel version ${tag_version}..."
+    bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/v${tag_version}/install.sh") "v${tag_version}"
 }
 
 # Function to handle the deletion of the script file
@@ -1128,6 +1131,23 @@ reset_config() {
     restart
 }
 
+# Sets the caller's server_ip. Fails when the input ends: without a terminal, asking again
+# would loop forever.
+prompt_server_ipv4() {
+    local answer
+    while read -rp "Please enter your server's public IPv4 address: " answer; do
+        answer="${answer// /}"
+        if ip_ssl_ipv4 "$answer"; then
+            server_ip="$answer"
+            return 0
+        fi
+        LOGE "Invalid IPv4 address. Please try again."
+    done
+    echo ""
+    LOGE "No server IP was given."
+    return 1
+}
+
 check_config() {
     local info=$(${xui_folder}/x-ui setting -show)
     if [[ $? != 0 ]]; then
@@ -1164,7 +1184,7 @@ check_config() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" && "${ip_result}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             server_ip="${ip_result}"
             break
@@ -1173,14 +1193,8 @@ check_config() {
 
     if [[ -z "$server_ip" ]]; then
         echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
-        while [[ -z "$server_ip" ]]; do
-            read -rp "Please enter your server's public IPv4 address: " server_ip
-            server_ip="${server_ip// /}"
-            if [[ ! "$server_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo -e "${red}Invalid IPv4 address. Please try again.${plain}"
-                server_ip=""
-            fi
-        done
+        # The settings are still worth showing; only the host in the URL is left to the reader.
+        prompt_server_ipv4 || server_ip="SERVER_IP"
     fi
 
     if [[ -n "$existing_cert" ]]; then
@@ -1783,6 +1797,7 @@ firewall_menu() {
     echo -e "${green}\t5.${plain} ${green}Enable${plain} Firewall"
     echo -e "${green}\t6.${plain} ${red}Disable${plain} Firewall"
     echo -e "${green}\t7.${plain} Firewall Status"
+    echo -e "${green}\t8.${plain} Allow/Block Ping (ICMP)"
     echo -e "${green}\t0.${plain} Back to Main Menu"
     read -rp "Choose an option: " choice
     case "$choice" in
@@ -1815,6 +1830,10 @@ firewall_menu() {
             ;;
         7)
             ufw status verbose
+            firewall_menu
+            ;;
+        8)
+            toggle_ping
             firewall_menu
             ;;
         *)
@@ -1963,6 +1982,75 @@ delete_ports() {
     else
         echo "${red}Error:${plain} Invalid choice. Please enter 1 or 2." >&2
         exit 1
+    fi
+}
+
+# ufw has no command for ping: the echo-request rules in its before.rules
+# files accept it, so toggling ping flips their target between ACCEPT and DROP.
+ufw_ping_rule() {
+    case "$1" in
+        before.rules) echo "-A ufw-before-input -p icmp --icmp-type echo-request -j" ;;
+        before6.rules) echo "-A ufw6-before-input -p icmpv6 --icmpv6-type echo-request -j" ;;
+    esac
+}
+
+# Prints ACCEPT or DROP for the echo-request rule in the given rules file.
+ufw_ping_target() {
+    local rule
+    rule=$(ufw_ping_rule "$1")
+    grep -E "^${rule} (ACCEPT|DROP)[[:space:]]*$" "${ufw_rules_folder}/$1" 2>/dev/null | head -n 1 | awk '{print $NF}'
+}
+
+toggle_ping() {
+    if ! command -v ufw &>/dev/null || [[ ! -f "${ufw_rules_folder}/before.rules" ]]; then
+        LOGE "ufw is not installed. Install the firewall first (option 1)."
+        return 1
+    fi
+    local current
+    current=$(ufw_ping_target before.rules)
+    if [[ -z "${current}" ]]; then
+        LOGE "No echo-request rule found in ${ufw_rules_folder}/before.rules, so it was left unchanged."
+        return 1
+    fi
+
+    local target
+    if [[ "${current}" == "ACCEPT" ]]; then
+        echo "The server currently answers ping."
+        confirm "Block ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        target="DROP"
+    else
+        echo "The server currently ignores ping."
+        confirm "Allow ping (ICMP echo requests) on IPv4 and IPv6?" "n" || return 0
+        target="ACCEPT"
+    fi
+
+    local file rule failed=0
+    for file in before.rules before6.rules; do
+        [[ -f "${ufw_rules_folder}/${file}" ]] || continue
+        rule=$(ufw_ping_rule "${file}")
+        # -i.bak, not a bare -i: BSD sed takes the argument after -i as the backup suffix.
+        sed -E -i.bak "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        rm -f "${ufw_rules_folder}/${file}.bak"
+        if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
+            LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
+            failed=1
+        fi
+    done
+
+    # ufw translates its status line, so read it in the C locale.
+    if grep -q "Status: active" <<<"$(LC_ALL=C ufw status)"; then
+        if ! ufw reload; then
+            LOGE "ufw reload failed. The rules files are updated, but the running firewall still uses the old rule."
+            return 1
+        fi
+    else
+        echo "The firewall is not active, so the change applies once it is enabled."
+    fi
+    [[ ${failed} == 0 ]] || return 1
+    if [[ "${target}" == "DROP" ]]; then
+        LOGI "Ping is now blocked."
+    else
+        LOGI "Ping is now allowed."
     fi
 }
 
@@ -2125,7 +2213,7 @@ ssl_cert_issue_main() {
                 echo "Existing domains:"
                 echo "$domains"
                 read -rp "Please enter a domain from the list to revoke and remove the certificate: " domain
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     # The IP-cert flow (option 6) stores files under /root/cert/ip, but acme.sh
                     # tracks the cert under the actual IP address(es). Resolve those so renewal
                     # state is torn down too; otherwise the acme.sh cron re-creates the deleted cert.
@@ -2140,15 +2228,16 @@ ssl_cert_issue_main() {
                         acme_ids=$(~/.acme.sh/acme.sh --list 2> /dev/null | awk 'NR>1 {print $1}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$|:')
                     fi
                     for id in ${acme_ids}; do
+                        [[ -n "${id}" ]] || continue
                         # Best-effort revoke at the CA, then drop acme.sh renewal tracking.
                         ~/.acme.sh/acme.sh --revoke -d "${id}" 2> /dev/null
                         ~/.acme.sh/acme.sh --remove -d "${id}" 2> /dev/null
                         # --remove leaves the cert files on disk, so delete the state dirs (RSA + ECC).
-                        rm -rf ~/.acme.sh/"${id}" ~/.acme.sh/"${id}_ecc"
+                        rm -rf -- ~/.acme.sh/"${id}" ~/.acme.sh/"${id}_ecc"
                     done
                     # Delete the local certificate files for this domain.
                     if [[ "${domain}" != "ip" || ! -d /root/cert/ip/.xui-ip-ssl ]]; then
-                        rm -rf "/root/cert/${domain}"
+                        rm -rf -- "/root/cert/${domain}"
                     fi
                     LOGI "Certificate revoked and removed for domain: ${domain}"
 
@@ -2174,7 +2263,7 @@ ssl_cert_issue_main() {
                 echo "Existing domains:"
                 echo "$domains"
                 read -rp "Please enter a domain from the list to renew the SSL certificate: " domain
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     if [[ "$domain" == ip && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
                         if ip_ssl_scheduled /root/cert/ip renew-force; then
                             LOGI "IP certificate renewed."
@@ -2182,7 +2271,7 @@ ssl_cert_issue_main() {
                             LOGE "IP certificate renewal failed."
                         fi
                     else
-                        ~/.acme.sh/acme.sh --renew -d ${domain} --force
+                        ~/.acme.sh/acme.sh --renew -d "${domain}" --force
                         LOGI "Certificate forcefully renewed for domain: $domain"
                     fi
                 else
@@ -2249,7 +2338,7 @@ ssl_cert_issue_main() {
                 echo "$domains"
                 read -rp "Please choose a domain to set the panel paths: " domain
 
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     local webCertFile="/root/cert/${domain}/fullchain.pem"
                     local webKeyFile="/root/cert/${domain}/privkey.pem"
 
@@ -2318,7 +2407,7 @@ ssl_cert_issue_for_ip() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" ]] && ip_ssl_ipv4 "$ip_result"; then
             server_ip="${ip_result}"
             break
@@ -2334,14 +2423,9 @@ ssl_cert_issue_for_ip() {
         LOGI "Could not auto-detect server IP from any provider."
     fi
 
-    while [[ -z "$server_ip" ]]; do
-        read -rp "Please enter your server's public IPv4 address: " server_ip
-        server_ip="${server_ip// /}"
-        if ! ip_ssl_ipv4 "$server_ip"; then
-            LOGE "Invalid IPv4 address. Please try again."
-            server_ip=""
-        fi
-    done
+    if [[ -z "$server_ip" ]]; then
+        prompt_server_ipv4 || return 1
+    fi
 
     LOGI "Issuing certificate for server IP: ${server_ip}"
 
@@ -3570,7 +3654,7 @@ SSH_port_forwarding() {
     for ip_address in "${URL_lists[@]}"; do
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
-        local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
+        local ip_result=$(echo "$response" | sed '$d' | tr -d '[:space:]"')
         if [[ "${http_code}" == "200" && "${ip_result}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             server_ip="${ip_result}"
             break
@@ -3579,14 +3663,7 @@ SSH_port_forwarding() {
 
     if [[ -z "$server_ip" ]]; then
         echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
-        while [[ -z "$server_ip" ]]; do
-            read -rp "Please enter your server's public IPv4 address: " server_ip
-            server_ip="${server_ip// /}"
-            if [[ ! "$server_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo -e "${red}Invalid IPv4 address. Please try again.${plain}"
-                server_ip=""
-            fi
-        done
+        prompt_server_ipv4 || return 1
     fi
 
     local existing_webBasePath=$(${xui_folder}/x-ui setting -show | grep -Eo 'webBasePath: .+' | awk '{print $2}')
@@ -3634,7 +3711,14 @@ SSH_port_forwarding() {
                 config_listenIP="127.0.0.1"
                 [[ "$listen_choice" == "2" ]] && read -rp "Enter custom IP to listen on: " config_listenIP
 
-                ${xui_folder}/x-ui setting -listenIP "${config_listenIP}" > /dev/null 2>&1
+                local set_output set_status=0
+                set_output=$(${xui_folder}/x-ui setting -listenIP "${config_listenIP}" 2>&1) || set_status=$?
+                # The CLI refuses an address this server does not have, or one an inbound holds.
+                if [[ "$set_status" != 0 ]] || ! grep -Fxq "listen ${config_listenIP} set successfully" <<< "${set_output}"; then
+                    echo "${set_output}"
+                    LOGE "The listen IP was not set."
+                    return 1
+                fi
                 echo -e "${green}listen IP has been set to ${config_listenIP}.${plain}"
                 echo -e "\n${green}SSH Port Forwarding Configuration:${plain}"
                 echo -e "Standard SSH command:"
@@ -3650,15 +3734,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            local cleared
-            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            local cleared clear_status=0
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1) || clear_status=$?
             # Listening on every address is refused when an inbound holds the panel's port on one.
-            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+            if [[ "$clear_status" == 0 ]] && grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
                 echo -e "${green}Listen IP has been cleared.${plain}"
                 restart
             else
                 echo "${cleared}"
                 LOGE "The listen IP was not cleared."
+                return 1
             fi
             ;;
         0)

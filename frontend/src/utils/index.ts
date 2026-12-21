@@ -240,9 +240,9 @@ export class RandomUtil {
     return Array.from(randomValues, (v) => seq[v % seqLength]).join('');
   }
 
-  static randomShortIds(): string {
+  static randomShortIds(): string[] {
     const lengths = [2, 4, 6, 8, 10, 12, 14, 16].sort(() => Math.random() - 0.5);
-    return lengths.map((len) => this.randomSeq(len, { type: 'hex' })).join(',');
+    return lengths.map((len) => this.randomSeq(len, { type: 'hex' }));
   }
 
   static randomLowerAndNum(len: number): string {
@@ -309,6 +309,10 @@ export class RandomUtil {
     }
 
     return result;
+  }
+
+  static randomURLPath(length: number = 16): string {
+    return `/${this.randomLowerAndNum(length)}`;
   }
 }
 
@@ -646,6 +650,17 @@ export class Wireguard {
   }
 }
 
+export function deriveWireguardPublicKey(secretKey: unknown): string {
+  if (typeof secretKey !== 'string' || !secretKey) return '';
+  try {
+    const privateKey = Wireguard.keyFromBase64(secretKey);
+    if (privateKey.length !== 32) return '';
+    return Wireguard.keyToBase64(Wireguard.generatePublicKey(privateKey));
+  } catch {
+    return '';
+  }
+}
+
 export class ClipboardManager {
   static async copyText(content: unknown = ''): Promise<boolean> {
     const text = String(content ?? '');
@@ -951,6 +966,7 @@ export class LanguageManager {
 
       const simularLangs: [string, string][] = [
         ['ar', LanguageManager.supportedLanguages[0].value],
+        ['en', LanguageManager.supportedLanguages[1].value],
         ['fa', LanguageManager.supportedLanguages[2].value],
         ['ja', LanguageManager.supportedLanguages[5].value],
         ['ru', LanguageManager.supportedLanguages[6].value],
@@ -963,21 +979,15 @@ export class LanguageManager {
         ['sk', LanguageManager.supportedLanguages[13].value],
       ];
 
-      simularLangs.forEach((pair) => {
-        if (lang === pair[0]) {
-          lang = pair[1];
-        }
-      });
-
-      if (LanguageManager.isSupportLanguage(lang)) {
-        CookieManager.setCookie(cookieName, lang, 365);
-      } else {
-        CookieManager.setCookie(cookieName, 'en-US', 365);
-        window.location.reload();
+      if (!LanguageManager.isSupportLanguage(lang)) {
+        const baseLang = lang.split('-')[0].toLowerCase();
+        const match = simularLangs.find((pair) => lang === pair[0] || baseLang === pair[0]);
+        lang = match ? match[1] : 'en-US';
       }
+      CookieManager.setCookie(cookieName, lang, 365);
     } else {
-      CookieManager.setCookie(cookieName, 'en-US', 365);
-      window.location.reload();
+      lang = 'en-US';
+      CookieManager.setCookie(cookieName, lang, 365);
     }
 
     return lang;

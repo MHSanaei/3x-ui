@@ -30,6 +30,7 @@ func run(root, outDir string) error {
 				"OutboundTraffics",
 				"InboundClientIps",
 				"ApiToken",
+				"MasterRouting",
 				"HistoryOfSeeders",
 				"Setting",
 				"Node",
@@ -100,7 +101,22 @@ func run(root, outDir string) error {
 		},
 		{
 			Path:        resolveRel(root, "internal/web/runtime"),
-			StructAllow: setOf("NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
+			StructAllow: setOf("NodeSnapshotInboundRef", "NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
+			Overrides: map[string][]walkOverride{
+				"NodeSnapshotStructure": {
+					{
+						Field: "Inbounds",
+						Type: TypeRef{
+							Kind: KindRef,
+							Name: "nullable",
+							Inner: &TypeRef{
+								Kind:    KindArray,
+								Element: &TypeRef{Kind: KindRef, Name: "Inbound"},
+							},
+						},
+					},
+				},
+			},
 		},
 		{
 			Path:        resolveRel(root, "internal/web/inboundsummary"),
@@ -118,6 +134,10 @@ func run(root, outDir string) error {
 				"InboundMovePreview",
 				"InboundMoveStatus",
 				"InboundInfoPage",
+				"MixedProxyLinks",
+				"MixedProxyAccount",
+				"MixedProxyEndpoint",
+				"MixedProxyLink",
 				"NetworkInterfaceOption",
 				"NetworkInterfacesResponse",
 				"NetworkTrafficSelection",
@@ -166,6 +186,8 @@ func run(root, outDir string) error {
 				"NodeOverview",
 				"NodeMasterView",
 				"NodeFleetCounts",
+				"SharedRouting",
+				"MasterRoutingAck",
 				"ProbeResultUI",
 				"RealityScanResult",
 				"RealityWatchEntry",

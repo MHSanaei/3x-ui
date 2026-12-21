@@ -81,7 +81,7 @@ func TestManagedOpenVPNConfigurationRoundTripAndInvalidUpdate(t *testing.T) {
 	config.Outbounds[1] = entry(invalid)
 	raw, _ = json.Marshal(config)
 	if err := setting.SaveXraySetting(string(raw)); err == nil ||
-		!strings.Contains(err.Error(), "unsupported_directive") || strings.Contains(err.Error(), "never-log-this") {
+		!strings.Contains(err.Error(), "invalid_value") || strings.Contains(err.Error(), "never-log-this") {
 		t.Fatalf("invalid profile diagnostic: %v", err)
 	}
 	if actual, err := setting.GetXrayConfigTemplate(); err != nil || actual != persisted {

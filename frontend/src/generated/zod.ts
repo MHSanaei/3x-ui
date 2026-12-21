@@ -37,6 +37,8 @@ export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
 
 export const AllSettingSchema = z.object({
+  clientTrafficAlertMB: z.number().int().min(0).max(104857600),
+  clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),
   discordAdminIds: z.string(),
   discordBotBackup: z.boolean(),
@@ -246,6 +248,8 @@ export const AllSettingSchema = z.object({
 export type AllSetting = z.infer<typeof AllSettingSchema>;
 
 export const AllSettingViewSchema = z.object({
+  clientTrafficAlertMB: z.number().int().min(0).max(104857600),
+  clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),
   discordAdminIds: z.string(),
   discordBotBackup: z.boolean(),
@@ -1326,6 +1330,48 @@ export const MLKEM768ResponseSchema = z.object({
 });
 export type MLKEM768Response = z.infer<typeof MLKEM768ResponseSchema>;
 
+export const MasterRoutingSchema = z.object({
+  hash: z.string(),
+  masterGuid: z.string(),
+  rules: z.string(),
+  updatedAt: z.number().int(),
+});
+export type MasterRouting = z.infer<typeof MasterRoutingSchema>;
+
+export const MasterRoutingAckSchema = z.object({
+  hash: z.string(),
+});
+export type MasterRoutingAck = z.infer<typeof MasterRoutingAckSchema>;
+
+export const MixedProxyAccountSchema = z.object({
+  number: z.number().int(),
+  pass: z.string(),
+  user: z.string(),
+});
+export type MixedProxyAccount = z.infer<typeof MixedProxyAccountSchema>;
+
+export const MixedProxyEndpointSchema = z.object({
+  address: z.string(),
+  links: z.array(z.lazy(() => MixedProxyLinkSchema)),
+});
+export type MixedProxyEndpoint = z.infer<typeof MixedProxyEndpointSchema>;
+
+export const MixedProxyLinkSchema = z.object({
+  account: z.number().int(),
+  http: z.string(),
+  plain: z.string(),
+  socks5: z.string(),
+  socks5h: z.string(),
+  telegram: z.string(),
+});
+export type MixedProxyLink = z.infer<typeof MixedProxyLinkSchema>;
+
+export const MixedProxyLinksSchema = z.object({
+  accounts: z.array(z.lazy(() => MixedProxyAccountSchema)),
+  endpoints: z.array(z.lazy(() => MixedProxyEndpointSchema)),
+});
+export type MixedProxyLinks = z.infer<typeof MixedProxyLinksSchema>;
+
 export const MsgSchema = z.object({
   msg: z.string(),
   obj: z.unknown(),
@@ -1392,7 +1438,10 @@ export const NodeSchema = z.object({
   pinnedCertSha256: z.string(),
   port: z.number().int().min(1).max(65535),
   remark: z.string(),
+  routingError: z.string(),
+  routingHash: z.string(),
   scheme: z.enum(['http', 'https']),
+  sharedRouting: z.boolean(),
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
@@ -1494,9 +1543,16 @@ export const NodeSnapshotAttachmentSchema = z.object({
 });
 export type NodeSnapshotAttachment = z.infer<typeof NodeSnapshotAttachmentSchema>;
 
+export const NodeSnapshotInboundRefSchema = z.object({
+  id: z.number().int(),
+  token: z.string(),
+});
+export type NodeSnapshotInboundRef = z.infer<typeof NodeSnapshotInboundRefSchema>;
+
 export const NodeSnapshotStructureSchema = z.object({
   attachments: z.array(z.lazy(() => NodeSnapshotAttachmentSchema)),
-  inbounds: z.array(z.lazy(() => InboundSchema).nullable()),
+  inboundRefs: z.array(z.lazy(() => NodeSnapshotInboundRefSchema)).optional(),
+  inbounds: z.array(z.lazy(() => InboundSchema)).nullable(),
 });
 export type NodeSnapshotStructure = z.infer<typeof NodeSnapshotStructureSchema>;
 
@@ -1571,7 +1627,10 @@ export const NodeViewSchema = z.object({
   pinnedCertSha256: z.string(),
   port: z.number().int(),
   remark: z.string(),
+  routingError: z.string(),
+  routingHash: z.string(),
   scheme: z.string(),
+  sharedRouting: z.boolean(),
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.string(),
@@ -1776,6 +1835,13 @@ export const SettingSchema = z.object({
   value: z.string(),
 });
 export type Setting = z.infer<typeof SettingSchema>;
+
+export const SharedRoutingSchema = z.object({
+  hash: z.string(),
+  nodeIds: z.array(z.number().int()),
+  rules: z.unknown(),
+});
+export type SharedRouting = z.infer<typeof SharedRoutingSchema>;
 
 export const SponsorSchema = z.object({
   enable: z.boolean().nullable().optional(),

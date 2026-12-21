@@ -53,7 +53,8 @@ func TestManagedProfileValidationAndRoundTrip(t *testing.T) {
 		{name: "unused credentials", profile: certificate, user: "fixture", password: "never-log-this", rejected: "auth-user-pass"},
 		{name: "oversized", profile: strings.Repeat("x", MaxProfileBytes+1), rejected: "size"},
 		{name: "external key", profile: password + "key /private/never-log-this\n", rejected: "file_unavailable"},
-		{name: "unsupported script", profile: certificate + "up /private/never-log-this\n", rejected: "unsupported_directive"},
+		{name: "unsupported script", profile: certificate + "up /private/never-log-this\n", rejected: "invalid_value"},
+		{name: "unsupported plugin", profile: certificate + "plugin /private/never-log-this\n", rejected: "unsupported_directive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := Settings{Profile: tc.profile, Username: tc.user, Password: tc.password}

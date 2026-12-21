@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -465,24 +466,17 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
-	builtForDeviceLimit := false
+	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+	// only what a reader without a device may get: the hand-imported configs or none.
+	access := service.SubConfigsAll
 	if includeLinks {
-		manualImport, err := a.settingService.GetSubHwidManualImportOnPage()
-		if err != nil {
+		var err error
+		if access, err = a.clientService.ConfigAccessWithoutDevice(subId); err != nil {
 			writeSubError(c, err)
 			return PageData{}, false
 		}
-		// Opted in: a limited page still lists the configs people usually import by hand.
-		if manualImport {
-			deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
-			if err != nil {
-				writeSubError(c, err)
-				return PageData{}, false
-			}
-			if deviceLimited {
-				subReq.linkFilter = handImportLinkFilter()
-				builtForDeviceLimit = true
-			}
+		if access == service.SubConfigsHandImport {
+			subReq.linkFilter = handImportLinkFilter()
 		}
 	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
@@ -506,14 +500,13 @@ func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (Pag
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	if includeLinks {
-		deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+		// Decide again: a limit set while the page was built must not let its configs through.
+		final, err := a.clientService.ConfigAccessWithoutDevice(subId)
 		if err != nil {
 			writeSubError(c, err)
 			return PageData{}, false
 		}
-		// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
-		// no config unless it was built with the hand-import filter for that limit.
-		if deviceLimited && !builtForDeviceLimit {
+		if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
 			page.Result, page.LinkRemarks = []string{}, []string{}
 		}
 	}
@@ -706,8 +699,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	// loads from `<basePath>assets/...` where the static handler is
 	// actually mounted.
 	if basePath != "/" && basePath != "" {
-		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+basePath+`assets/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+basePath+`assets/`))
+		escapedAttrBase := html.EscapeString(basePath)
+		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+escapedAttrBase+`assets/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+escapedAttrBase+`assets/`))
 	}
 
 	subData := a.subPageContext(page)
@@ -737,20 +731,11 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		subDataJSON = []byte("{}")
 	}
 
-	// Defense-in-depth string-escape for the basePath embed — admin-
-	// controlled but cheap to harden.
-	jsEscape := strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"<", `<`,
-		">", `>`,
-		"&", `&`,
-	)
-	escapedBase := jsEscape.Replace(basePath)
+	// Encode as a JSON string literal so <, >, &, and line separators cannot
+	// break out of the inline <script> tag.
+	escapedBase, _ := json.Marshal(basePath)
 
-	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
+	inject := []byte(`<script>window.X_UI_BASE_PATH=` + string(escapedBase) + `;` +
 		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 

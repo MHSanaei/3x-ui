@@ -356,3 +356,86 @@ func TestMigrationRequirements_NormalizesShareAddressFields(t *testing.T) {
 		t.Fatalf("invalid address share fields = (%q, %q), want (node, empty)", gotInvalidAddress.ShareAddrStrategy, gotInvalidAddress.ShareAddr)
 	}
 }
+
+func TestMigrateDBRepairsLegacyInboundEnableWithScopedTrigger(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "legacy-enable.db"))
+	if db.Name() != database.DialectPostgres {
+		t.Skip("PostgreSQL-only legacy inbounds.enable repair test")
+	}
+	enabled := &model.Inbound{
+		UserId: 1, Tag: "legacy-on", Enable: true, Port: 31101,
+		Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	disabled := &model.Inbound{
+		UserId: 1, Tag: "legacy-off", Enable: false, Port: 31102,
+		Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(enabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(disabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy PostgreSQL schema carrying integer inbounds.enable while the trigger is installed.
+	if err := database.WithInboundSnapshotRevisionTriggerSuspended(db, func(tx *gorm.DB) error {
+		return tx.Exec(`ALTER TABLE inbounds ALTER COLUMN enable TYPE integer USING (CASE WHEN enable THEN 1 ELSE 0 END)`).Error
+	}); err != nil {
+		t.Fatalf("seed legacy integer enable column: %v", err)
+	}
+
+	svc := InboundService{}
+	if err := svc.MigrateDBOn(db); err != nil {
+		t.Fatalf("MigrateDBOn failed with scoped inbounds trigger: %v", err)
+	}
+
+	var dataType string
+	if err := db.Raw(`
+		SELECT format_type(a.atttypid, a.atttypmod)
+		FROM pg_catalog.pg_attribute a
+		WHERE a.attrelid = pg_catalog.to_regclass('inbounds') AND a.attname = 'enable' AND a.attnum > 0 AND NOT a.attisdropped`).Scan(&dataType).Error; err != nil {
+		t.Fatal(err)
+	}
+	if dataType != "boolean" {
+		t.Fatalf("inbounds.enable type = %q, want boolean", dataType)
+	}
+	var gotEnabled, gotDisabled model.Inbound
+	if err := db.First(&gotEnabled, enabled.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&gotDisabled, disabled.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !gotEnabled.Enable || gotDisabled.Enable {
+		t.Fatalf("repaired enable values = (%t, %t), want (true, false)", gotEnabled.Enable, gotDisabled.Enable)
+	}
+
+	var triggerDef string
+	if err := db.Raw(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'snapshot_revision_inbounds' AND tgrelid = pg_catalog.to_regclass('inbounds') AND NOT tgisinternal`).Scan(&triggerDef).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(triggerDef, "UPDATE OF ") {
+		t.Fatalf("expected scoped inbounds trigger after repair, got %q", triggerDef)
+	}
+	var before, after string
+	if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", enabled.Id).Scan(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE inbounds SET up = up + 10, down = down + 20 WHERE id = ?", enabled.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", enabled.Id).Scan(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("counter-only update rotated revision after repair: %q -> %q", before, after)
+	}
+	if err := db.Exec("UPDATE inbounds SET remark = 'post-repair' WHERE id = ?", enabled.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Inbound{}).Select("snapshot_revision").Where("id = ?", enabled.Id).Scan(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before == after || len(after) != 32 {
+		t.Fatalf("repaired trigger missed structural update: %q -> %q", before, after)
+	}
+}

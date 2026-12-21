@@ -54,6 +54,9 @@ _openapi:
       title: Reset traffic counters for a specific outbound by tag.
       url: '#reset-traffic-counters-for-a-specific-outbound-by-tag'
     - depth: 2
+      title: Parse a share link into an outbound without saving it.
+      url: '#parse-a-share-link-into-an-outbound-without-saving-it'
+    - depth: 2
       title: Test an outbound configuration. Sends the outbound JSON (required),
         optionally all outbounds (to resolve sockopt.dialerProxy dependencies),
         and a mode flag.
@@ -74,6 +77,23 @@ _openapi:
         and kept across config saves; cleared when Xray restarts or the target
         outbound is removed.
       url: '#force-a-balancer-in-the-running-core-to-always-pick-one-outbound-routingserviceoverridebalancertarget-applied-live-without-a-restart-and-kept-across-config-saves-cleared-when-xray-restarts-or-the-target-outbound-is-removed'
+    - depth: 2
+      title: List the routing rules that master panels sent to this panel, one entry
+        per master. They run right after the stats rule and before the rules of
+        the Xray template.
+      url: '#list-the-routing-rules-that-master-panels-sent-to-this-panel-one-entry-per-master-they-run-right-after-the-stats-rule-and-before-the-rules-of-the-xray-template'
+    - depth: 2
+      title: Internal node protocol. Make this panel hold exactly the given routing
+        rules for one master; an empty list removes them. The rules are stored
+        only when every outboundTag or balancerTag exists here and the installed
+        Xray accepts them; otherwise success is false and msg is the reason.
+        Repeating the same rules changes nothing. Requires an admin or
+        node-admin token.
+      url: '#internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token'
+    - depth: 2
+      title: Remove the routing rules one master sent to this panel. A master that
+        still selects this panel sends them again within a few minutes.
+      url: '#remove-the-routing-rules-one-master-sent-to-this-panel-a-master-that-still-selects-this-panel-sends-them-again-within-a-few-minutes'
     - depth: 2
       title: Ask the running core which outbound its router would pick for a synthetic
         connection (RoutingService.TestRoute). No traffic is sent.
@@ -166,6 +186,8 @@ _openapi:
         id: read-sanitized-runtime-status-by-tag-for-applied-local-openvpn-outbounds
       - content: Reset traffic counters for a specific outbound by tag.
         id: reset-traffic-counters-for-a-specific-outbound-by-tag
+      - content: Parse a share link into an outbound without saving it.
+        id: parse-a-share-link-into-an-outbound-without-saving-it
       - content: Test an outbound configuration. Sends the outbound JSON (required),
           optionally all outbounds (to resolve sockopt.dialerProxy
           dependencies), and a mode flag.
@@ -184,6 +206,20 @@ _openapi:
           restart and kept across config saves; cleared when Xray restarts or
           the target outbound is removed.
         id: force-a-balancer-in-the-running-core-to-always-pick-one-outbound-routingserviceoverridebalancertarget-applied-live-without-a-restart-and-kept-across-config-saves-cleared-when-xray-restarts-or-the-target-outbound-is-removed
+      - content: List the routing rules that master panels sent to this panel, one entry
+          per master. They run right after the stats rule and before the rules
+          of the Xray template.
+        id: list-the-routing-rules-that-master-panels-sent-to-this-panel-one-entry-per-master-they-run-right-after-the-stats-rule-and-before-the-rules-of-the-xray-template
+      - content: Internal node protocol. Make this panel hold exactly the given routing
+          rules for one master; an empty list removes them. The rules are stored
+          only when every outboundTag or balancerTag exists here and the
+          installed Xray accepts them; otherwise success is false and msg is the
+          reason. Repeating the same rules changes nothing. Requires an admin or
+          node-admin token.
+        id: internal-node-protocol-make-this-panel-hold-exactly-the-given-routing-rules-for-one-master-an-empty-list-removes-them-the-rules-are-stored-only-when-every-outboundtag-or-balancertag-exists-here-and-the-installed-xray-accepts-them-otherwise-success-is-false-and-msg-is-the-reason-repeating-the-same-rules-changes-nothing-requires-an-admin-or-node-admin-token
+      - content: Remove the routing rules one master sent to this panel. A master that
+          still selects this panel sends them again within a few minutes.
+        id: remove-the-routing-rules-one-master-sent-to-this-panel-a-master-that-still-selects-this-panel-sends-them-again-within-a-few-minutes
       - content: Ask the running core which outbound its router would pick for a
           synthetic connection (RoutingService.TestRoute). No traffic is sent.
         id: ask-the-running-core-which-outbound-its-router-would-pick-for-a-synthetic-connection-routingservicetestroute-no-traffic-is-sent
@@ -227,7 +263,14 @@ _openapi:
       - content: 'Preview a subscription URL: fetch and parse it into outbounds without
           persisting anything.'
         id: preview-a-subscription-url-fetch-and-parse-it-into-outbounds-without-persisting-anything
-    contents: []
+    contents:
+      - content: Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://),
+          wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns
+          the outbound object the Xray template stores. Outbound subscriptions
+          and client external links are read by the same parser. Used by the
+          outbound form’s link import, and by the client form to check external
+          links before it saves anything.
+        heading: parse-a-share-link-into-an-outbound-without-saving-it
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -237,7 +280,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/xray/","method":"post"},{"path":"/panel/api/xray/getDefaultJsonConfig","method":"get"},{"path":"/panel/api/xray/getOutboundsTraffic","method":"get"},{"path":"/panel/api/xray/getXrayResult","method":"get"},{"path":"/panel/api/xray/update","method":"post"},{"path":"/panel/api/xray/warp/{action}","method":"post"},{"path":"/panel/api/xray/nord/{action}","method":"post"},{"path":"/panel/api/xray/pia/{action}","method":"post"},{"path":"/panel/api/xray/openvpnPreflight","method":"post"},{"path":"/panel/api/xray/reconnectOpenVPN","method":"post"},{"path":"/panel/api/xray/openvpnStatus","method":"get"},{"path":"/panel/api/xray/resetOutboundsTraffic","method":"post"},{"path":"/panel/api/xray/testOutbound","method":"post"},{"path":"/panel/api/xray/testOutbounds","method":"post"},{"path":"/panel/api/xray/balancerStatus","method":"post"},{"path":"/panel/api/xray/balancerOverride","method":"post"},{"path":"/panel/api/xray/routeTest","method":"post"},{"path":"/panel/api/xray/geodata/files","method":"get"},{"path":"/panel/api/xray/geodata/categories","method":"get"},{"path":"/panel/api/xray/geodata/entries","method":"get"},{"path":"/panel/api/xray/geodata/validate","method":"post"},{"path":"/panel/api/xray/outbound-subs","method":"get"},{"path":"/panel/api/xray/outbound-subs","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}","method":"delete"},{"path":"/panel/api/xray/outbound-subs/{id}/del","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}/refresh","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}/move","method":"post"},{"path":"/panel/api/xray/outbound-subs/parse","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/xray/","method":"post"},{"path":"/panel/api/xray/getDefaultJsonConfig","method":"get"},{"path":"/panel/api/xray/getOutboundsTraffic","method":"get"},{"path":"/panel/api/xray/getXrayResult","method":"get"},{"path":"/panel/api/xray/update","method":"post"},{"path":"/panel/api/xray/warp/{action}","method":"post"},{"path":"/panel/api/xray/nord/{action}","method":"post"},{"path":"/panel/api/xray/pia/{action}","method":"post"},{"path":"/panel/api/xray/openvpnPreflight","method":"post"},{"path":"/panel/api/xray/reconnectOpenVPN","method":"post"},{"path":"/panel/api/xray/openvpnStatus","method":"get"},{"path":"/panel/api/xray/resetOutboundsTraffic","method":"post"},{"path":"/panel/api/xray/parseOutboundLink","method":"post"},{"path":"/panel/api/xray/testOutbound","method":"post"},{"path":"/panel/api/xray/testOutbounds","method":"post"},{"path":"/panel/api/xray/balancerStatus","method":"post"},{"path":"/panel/api/xray/balancerOverride","method":"post"},{"path":"/panel/api/xray/masterRouting","method":"get"},{"path":"/panel/api/xray/masterRouting","method":"post"},{"path":"/panel/api/xray/masterRouting/remove","method":"post"},{"path":"/panel/api/xray/routeTest","method":"post"},{"path":"/panel/api/xray/geodata/files","method":"get"},{"path":"/panel/api/xray/geodata/categories","method":"get"},{"path":"/panel/api/xray/geodata/entries","method":"get"},{"path":"/panel/api/xray/geodata/validate","method":"post"},{"path":"/panel/api/xray/outbound-subs","method":"get"},{"path":"/panel/api/xray/outbound-subs","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}","method":"delete"},{"path":"/panel/api/xray/outbound-subs/{id}/del","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}/refresh","method":"post"},{"path":"/panel/api/xray/outbound-subs/{id}/move","method":"post"},{"path":"/panel/api/xray/outbound-subs/parse","method":"post"}]} showTitle />
     </>
   );
 }

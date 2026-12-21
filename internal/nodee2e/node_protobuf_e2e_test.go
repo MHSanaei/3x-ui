@@ -105,6 +105,19 @@ func runBinaryPairSyncCheck(t *testing.T, masterBin, nodeBin string, expectProto
 		return ok && ib.Remark == "pushed-proto", fmt.Sprintf("found=%t remark=%q", ok, ib.Remark)
 	})
 
+	if expectProtobuf {
+		// Restart before the client delete: a delete retry failing in the restart gap
+		// holds every push to this node for the master's 30 s delete retry window.
+		node.stop()
+		node.start()
+		secondPort := freePort(t)
+		master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("post-restart", secondPort, &createdNode.Id))
+		eventually(t, settleTimeout, "node converges after process restart", func() (bool, string) {
+			ib, ok := node.inboundOnPort(secondPort)
+			return ok && ib.Remark == "post-restart", fmt.Sprintf("found=%t remark=%q", ok, ib.Remark)
+		})
+	}
+
 	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
 		"client":     map[string]any{"email": "proto-c1", "enable": true, "comment": "initial"},
 		"inboundIds": []int{pushed.Id},
@@ -146,15 +159,6 @@ func runBinaryPairSyncCheck(t *testing.T, masterBin, nodeBin string, expectProto
 		if wire.protoReqBody.Load() == 0 || wire.protoRespBody.Load() == 0 {
 			t.Fatalf("expected bidirectional Protobuf wire traffic: reqBody=%d respBody=%d", wire.protoReqBody.Load(), wire.protoRespBody.Load())
 		}
-		// Restart the node process and verify subsequent pushes still converge.
-		node.stop()
-		node.start()
-		secondPort := freePort(t)
-		master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("post-restart", secondPort, &createdNode.Id))
-		eventually(t, settleTimeout, "node converges after process restart", func() (bool, string) {
-			ib, ok := node.inboundOnPort(secondPort)
-			return ok && ib.Remark == "post-restart", fmt.Sprintf("found=%t remark=%q", ok, ib.Remark)
-		})
 	} else {
 		if wire.protoAccept.Load() != 0 || wire.protoReqBody.Load() != 0 || wire.protoRespBody.Load() != 0 {
 			t.Fatalf("mixed-version pair unexpectedly sent Protobuf: accept=%d req=%d resp=%d",

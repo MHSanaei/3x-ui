@@ -355,6 +355,8 @@ func TestReceiverDepletionAdmissionCancellationAndZeroSideWork(t *testing.T) {
 		if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
 			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
 				cancelSrv()
+				// context.AfterFunc cancels opCtx on its own goroutine: let it land before the query runs.
+				<-opCtx.Done()
 			}
 		}); err != nil {
 			t.Fatal(err)

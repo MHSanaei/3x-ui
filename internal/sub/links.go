@@ -23,8 +23,19 @@ func (p *LinkProvider) build(host string) *SubService {
 }
 
 func (p *LinkProvider) SubLinksForSubId(host, subId string) ([]string, error) {
+	return subLinks(p.build(host), subId)
+}
+
+// HandImportSubLinksForSubId lists only what the device-limited sub page lists when opted in.
+func (p *LinkProvider) HandImportSubLinksForSubId(host, subId string) ([]string, error) {
 	svc := p.build(host)
-	links, _, _, _, err := svc.GetSubs(subId, host)
+	svc.linkFilter = handImportLinkFilter()
+	return subLinks(svc, subId)
+}
+
+// subLinks reads a prepared service directly: GetSubs would prepare it again and drop the filter.
+func subLinks(svc *SubService, subId string) ([]string, error) {
+	links, _, _, _, err := svc.getSubs(subId)
 	if err != nil {
 		return nil, err
 	}
