@@ -194,6 +194,14 @@ install_virtual_tunnel_deps() {
             if ! apt-get install -y -q pptpd > /dev/null 2>&1; then
                 install_pptpd_source_fallback || echo -e "${yellow}Could not install pptpd from packages or source; PPTP inbounds need it manually.${plain}"
             fi
+            # strongSwan's Debian defaults do not include drop-ins; L2TP needs them.
+            if [ -f /etc/ipsec.conf ] && ! grep -qF 'include /etc/ipsec.d/*.conf' /etc/ipsec.conf; then
+                printf '\ninclude /etc/ipsec.d/*.conf\n' >> /etc/ipsec.conf
+            fi
+            if [ -f /etc/ipsec.secrets ] && ! grep -qF 'include /etc/ipsec.d/*.secrets' /etc/ipsec.secrets; then
+                printf '\ninclude /etc/ipsec.d/*.secrets\n' >> /etc/ipsec.secrets
+            fi
+            ipsec update > /dev/null 2>&1 || true
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
             dnf install -y -q openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
@@ -427,7 +435,7 @@ _xui_service_write_paths_dropin() {
         bin_folder="${main_folder%/}/${bin_folder#./}"
     fi
 
-    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder"; do
+    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder" /etc/ppp /etc/ipsec.d /etc/swanctl/conf.d; do
         [[ "$path" == /* ]] || continue
         # ReadWritePaths= is a whitespace-separated list, and a folder whose
         # name contains whitespace cannot be written into it without relying on

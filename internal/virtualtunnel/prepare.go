@@ -315,6 +315,7 @@ func prepareAnyConnect(t *model.VirtualTunnel, dir string) (*Spec, error) {
 		"server-key = " + filepath.Join(dir, "server.key"),
 		"ca-cert = " + filepath.Join(dir, "ca.crt"),
 		"isolate-workers = true",
+		"device = vpns",
 		"max-clients = 64",
 		"keepalive = 300",
 		"dpd = 60",
@@ -488,7 +489,7 @@ func prepareL2TP(t *model.VirtualTunnel, dir string) (*Spec, error) {
 		}
 	}
 	run := filepath.Join(dir, "run.sh")
-	script := "#!/bin/sh\nset -e\nipsec rereadall >/dev/null 2>&1 || true\nexec xl2tpd -D -c \"" + conf + "\" -p \"" + filepath.Join(dir, "xl2tpd.pid") + "\" -C \"" + filepath.Join(dir, "xl2tpd.ctl") + "\"\n"
+	script := "#!/bin/sh\nset -e\nipsec rereadsecrets >/dev/null 2>&1 || true\nipsec update >/dev/null 2>&1 || true\nexec xl2tpd -D -c \"" + conf + "\" -p \"" + filepath.Join(dir, "xl2tpd.pid") + "\" -C \"" + filepath.Join(dir, "xl2tpd.ctl") + "\"\n"
 	if err := writeFile(run, script, 0o755); err != nil {
 		return nil, err
 	}
@@ -520,7 +521,6 @@ func prepareIKEv2(t *model.VirtualTunnel, dir string) (*Spec, error) {
 		"    local_addrs = %any",
 		"    remote_addrs = %any",
 		"    proposals = aes256-sha256-modp2048",
-		"    vips = " + vips,
 		"    pools = " + poolName,
 		"    local {",
 		"      auth = psk",

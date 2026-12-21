@@ -169,7 +169,7 @@ func removeSharedConfig(id int) {
 	}
 	if removed {
 		_ = exec.Command("swanctl", "--load-all").Run()
-		_ = exec.Command("ipsec", "rereadall").Run()
+		_ = exec.Command("ipsec", "update").Run()
 	}
 }
 
