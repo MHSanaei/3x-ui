@@ -229,6 +229,11 @@ export default defineConfig({
           runtime: `((window.X_UI_BASE_PATH||'/')+${JSON.stringify(filename)})`,
         };
       }
+      // CSS URLs (fonts, images) must stay relative to the stylesheet: the panel
+      // can be mounted under any base path, and a leading /assets/ misses it.
+      if (hostType === 'css') {
+        return { relative: true };
+      }
       return undefined;
     },
   },
