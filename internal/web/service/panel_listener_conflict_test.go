@@ -574,3 +574,27 @@ func TestPanelListenAddressMustBeLocal(t *testing.T) {
 		}
 	})
 }
+
+// The settings page refuses a port outside 1-65535, but the CLI stored one and the
+// panel then failed to start on it ("address 70000: invalid port").
+func TestSetPortRefusesOutOfRange(t *testing.T) {
+	setupConflictDB(t)
+	s := &SettingService{}
+	if err := s.SetPort(2054); err != nil {
+		t.Fatalf("SetPort(2054): %v", err)
+	}
+	for _, bad := range []int{0, -1, 65536, 70000} {
+		err := s.SetPort(bad)
+		if want := "web port " + strconv.Itoa(bad) + " is not a valid port: use 1-65535"; err == nil || err.Error() != want {
+			t.Fatalf("SetPort(%d) error = %v, want %q", bad, err, want)
+		}
+		if port, _ := s.GetPort(); port != 2054 {
+			t.Fatalf("webPort = %d after refusing %d, want 2054", port, bad)
+		}
+	}
+	for _, good := range []int{1, 65535} {
+		if err := s.SetPort(good); err != nil {
+			t.Fatalf("SetPort(%d): %v", good, err)
+		}
+	}
+}

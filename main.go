@@ -411,10 +411,11 @@ func updateSetting(port int, username string, password string, webBasePath strin
 	settingService := service.SettingService{}
 	userService := panel.UserService{}
 
+	var portErr error
 	if port > 0 {
-		err := settingService.SetPort(port)
-		if err != nil {
-			fmt.Println("Failed to set port:", err)
+		portErr = settingService.SetPort(port)
+		if portErr != nil {
+			fmt.Println("Failed to set port:", portErr)
 		} else {
 			fmt.Printf("Port set successfully: %v\n", port)
 		}
@@ -457,6 +458,10 @@ func updateSetting(port int, username string, password string, webBasePath strin
 		fmt.Printf("listen %v set successfully\n", listenIP)
 	}
 
+	// The other options above still apply; the refused port makes the command exit nonzero.
+	if portErr != nil {
+		return fmt.Errorf("failed to set port: %w", portErr)
+	}
 	return nil
 }
 

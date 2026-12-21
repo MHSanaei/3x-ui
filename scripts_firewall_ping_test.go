@@ -189,6 +189,13 @@ ufw() {
 						t.Errorf("%s =\n%s\nwant\n%s", name, got, want)
 					}
 				}
+				entries, err := os.ReadDir(rulesDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 2 {
+					t.Errorf("%s holds %v, want only before.rules and before6.rules", rulesDir, entries)
+				}
 			}
 			calls, err := os.ReadFile(filepath.Join(dir, "ufw-calls"))
 			if err != nil {

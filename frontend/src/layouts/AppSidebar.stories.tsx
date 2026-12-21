@@ -143,3 +143,36 @@ export const ShortMobileDrawerSettingsExpanded: Story = {
     expect(footer.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight + 1);
   },
 };
+
+export const MobileDrawerKeyboard: Story = {
+  globals: { viewport: { value: 'mobileShort', isRotated: false } },
+  beforeEach: setupSidebarStory(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const page = within(canvasElement.ownerDocument.body);
+    const openMenu = () => canvas.getByRole('button', { name: 'Open menu' });
+
+    openMenu().focus();
+    for (const dismiss of ['escape', 'close button']) {
+      await userEvent.keyboard('{Enter}');
+      const dialog = await page.findByRole('dialog', { name: 'Navigation' });
+      const close = within(dialog).getByRole('button', { name: 'Close' });
+      await waitFor(() => expect(close).toHaveFocus());
+
+      if (dismiss === 'escape') {
+        await userEvent.tab();
+        await userEvent.tab();
+        const overview = within(dialog).getByRole('menuitem', { name: 'Overview' });
+        expect(overview.closest('[role="menu"]')).toHaveFocus();
+        await userEvent.keyboard('{Escape}');
+      } else {
+        await userEvent.click(close);
+      }
+
+      await waitFor(() => {
+        expect(page.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(openMenu()).toHaveFocus();
+      });
+    }
+  },
+};

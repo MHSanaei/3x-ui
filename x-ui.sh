@@ -2026,7 +2026,9 @@ toggle_ping() {
     for file in before.rules before6.rules; do
         [[ -f "${ufw_rules_folder}/${file}" ]] || continue
         rule=$(ufw_ping_rule "${file}")
-        sed -i -E "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        # -i.bak, not a bare -i: BSD sed takes the argument after -i as the backup suffix.
+        sed -E -i.bak "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        rm -f "${ufw_rules_folder}/${file}.bak"
         if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
             LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
             failed=1
