@@ -175,33 +175,36 @@ function formatPct(p?: number | null, available = true): string {
   return `${p.toFixed(1)}%`;
 }
 
-function formatUptime(secs?: number | null, available = true): string {
-  if (!available) return '—';
-  if (!secs) return '-';
-  const days = Math.floor(secs / 86400);
-  const hours = Math.floor((secs % 86400) / 3600);
-  if (days > 0) return `${days}d ${hours}h`;
-  const mins = Math.floor((secs % 3600) / 60);
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
-}
+// Keep the formatters (and the columns that use them) stable between heartbeats.
+function useNodeTimes() {
+  const { t, i18n } = useTranslation();
+  return useMemo(() => {
+    const unit = (unit: Intl.NumberFormatOptions['unit']) =>
+      new Intl.NumberFormat(i18n.language, { style: 'unit', unit, unitDisplay: 'narrow' }).format;
+    const day = unit('day');
+    const hour = unit('hour');
+    const minute = unit('minute');
+    const second = unit('second');
 
-// Stable per language: the columns memo depends on it, and a fresh function each
-// render rebuilt every column, re-rendering all rows on each heartbeat push.
-function useRelativeTime() {
-  const { t } = useTranslation();
-  return useMemo(
-    () => (unixSeconds?: number) => {
-      if (!unixSeconds) return t('pages.nodes.never');
-      const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - unixSeconds));
-      if (diffSec < 5) return t('pages.nodes.justNow');
-      if (diffSec < 60) return `${diffSec}s`;
-      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-      return `${Math.floor(diffSec / 86400)}d`;
-    },
-    [t],
-  );
+    function duration(secs: number, withRemainder: boolean): string {
+      const days = Math.floor(secs / 86400);
+      const hours = Math.floor(secs / 3600);
+      const mins = Math.floor(secs / 60);
+      if (days) return withRemainder ? `${day(days)} ${hour(hours % 24)}` : day(days);
+      if (hours) return withRemainder ? `${hour(hours)} ${minute(mins % 60)}` : hour(hours);
+      return mins ? minute(mins) : second(Math.floor(secs));
+    }
+
+    return {
+      formatUptime: (secs?: number | null) =>
+        secs == null || !Number.isFinite(secs) || secs < 0 ? '—' : duration(secs, true),
+      relativeTime: (unixSeconds?: number) => {
+        if (!unixSeconds) return t('pages.nodes.never');
+        const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - unixSeconds));
+        return diffSec < 5 ? t('pages.nodes.justNow') : duration(diffSec, false);
+      },
+    };
+  }, [i18n.language, t]);
 }
 
 function OnlineTag({
@@ -675,7 +678,7 @@ export default function NodeList({
   restartingIds = noRestarts,
 }: NodeListProps) {
   const { t, i18n } = useTranslation();
-  const relativeTime = useRelativeTime();
+  const { formatUptime, relativeTime } = useNodeTimes();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [historyId, setHistoryId] = useState<number>();
@@ -1004,9 +1007,7 @@ export default function NodeList({
         key: 'uptime',
         title: t('pages.nodes.uptime'),
         onCell: labelled(t('pages.nodes.uptime')),
-        render: (_value, row) => (
-          <bdi>{formatUptime(row.telemetry?.uptimeSecs, row.telemetry?.uptimeSecs != null)}</bdi>
-        ),
+        render: (_value, row) => <bdi>{formatUptime(row.telemetry?.uptimeSecs)}</bdi>,
       },
       {
         key: 'clients',
@@ -1035,6 +1036,7 @@ export default function NodeList({
       />
     );
   }, [
+    formatUptime,
     i18n.language,
     latestVersion,
     nameByGuid,
