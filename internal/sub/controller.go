@@ -458,6 +458,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
+	a.checkSubscriptionLeakEmails(c, c.Param("subid"), page.Emails, 0)
 	return true
 }
 
@@ -648,20 +649,30 @@ func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subsc
 	if a.leakDetector == nil || a.leakPublish == nil {
 		return
 	}
-	subID := c.Param("subid")
+	rawEmails := make([]string, 0, len(observation.identities))
+	for _, id := range observation.identities {
+		rawEmails = append(rawEmails, id.Email)
+	}
+	a.checkSubscriptionLeakEmails(c, c.Param("subid"), rawEmails, observation.omitted)
+}
+
+func (a *SUBController) checkSubscriptionLeakEmails(c *gin.Context, subID string, rawEmails []string, omitted int) {
+	if a.leakDetector == nil || a.leakPublish == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
 	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
 	report, hit := a.leakDetector.observe(subID, ip)
 	if !hit {
 		return
 	}
-	emails, more := uniqueObservationEmails(observation.identities, subLeakEmailCap)
+	emails, more := uniqueCappedEmails(rawEmails, subLeakEmailCap)
 	a.leakPublish(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
 		Source: subID,
 		Data: &eventbus.SubLeakData{
-			SubID:       subID,
+			SubID:       maskSubID(subID),
 			Emails:      emails,
-			MoreEmails:  more,
+			MoreEmails:  more + omitted,
 			DistinctIPs: report.distinctIPs,
 			LimitIPs:    a.leakDetector.limitIPs,
 			WindowHours: a.leakDetector.windowHours(),
@@ -670,20 +681,20 @@ func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subsc
 	})
 }
 
-func uniqueObservationEmails(identities []service.SubscriptionFetchIdentity, capN int) ([]string, int) {
-	seen := make(map[string]struct{}, len(identities))
-	out := make([]string, 0, min(len(identities), capN))
+func uniqueCappedEmails(raw []string, capN int) ([]string, int) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, min(len(raw), capN))
 	more := 0
-	for _, id := range identities {
-		if id.Email == "" {
+	for _, email := range raw {
+		if email == "" {
 			continue
 		}
-		if _, dup := seen[id.Email]; dup {
+		if _, dup := seen[email]; dup {
 			continue
 		}
-		seen[id.Email] = struct{}{}
+		seen[email] = struct{}{}
 		if len(out) < capN {
-			out = append(out, id.Email)
+			out = append(out, email)
 		} else {
 			more++
 		}

@@ -2,9 +2,13 @@ package sub
 
 import (
 	"container/list"
+	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 const (
@@ -14,7 +18,7 @@ const (
 	subLeakDefaultWindowHours = 24
 	subLeakMinWindowHours     = 1
 	subLeakMaxWindowHours     = 168
-	subLeakMaxKeys            = 4096
+	subLeakMaxKeys            = 32768
 	subLeakMaxIPsPerBucket    = 128
 	subLeakSampleIPCap        = 5
 	subLeakEmailCap           = 5
@@ -29,22 +33,25 @@ type subLeakReport struct {
 // subLeakDetector tracks distinct client IPs per subID in a sliding window to
 // spot leaked subscription links without writing to the database.
 type subLeakDetector struct {
-	mu       sync.Mutex
-	limitIPs int
-	window   time.Duration
-	capacity int
-	cooldown time.Duration
-	now      func() time.Time
+	mu            sync.Mutex
+	limitIPs      int
+	window        time.Duration
+	capacity      int
+	cooldown      time.Duration
+	now           func() time.Time
+	warnEvictOnce sync.Once
 
 	buckets map[string]*subLeakBucket
 	lru     *list.List
 }
 
 type subLeakBucket struct {
-	ips      map[string]time.Time
-	lastSeen time.Time
-	lastSent time.Time
-	element  *list.Element
+	ips             map[string]time.Time
+	lastSeen        time.Time
+	lastSent        time.Time
+	alerted         bool
+	dirtySinceAlert bool
+	element         *list.Element
 }
 
 func newSubLeakDetector(limitIPs int, window time.Duration) *subLeakDetector {
@@ -76,7 +83,42 @@ func (d *subLeakDetector) windowHours() int {
 	return h
 }
 
-func (d *subLeakDetector) observe(subID, ip string) (subLeakReport, bool) {
+// normalizeLeakClientKey collapses IPv6 addresses to their /64 prefix so
+// RFC 4941 temporary address rotation on one device counts as one client.
+func normalizeLeakClientKey(rawIP string) string {
+	trimmed := strings.TrimSpace(rawIP)
+	if trimmed == "" {
+		return ""
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+// maskSubID redacts the middle of a subscription secret before sending it to
+// external notification channels.
+func maskSubID(subID string) string {
+	n := len(subID)
+	switch {
+	case n > 8:
+		return subID[:4] + "…" + subID[n-4:]
+	case n > 4:
+		return subID[:2] + "…" + subID[n-2:]
+	case n > 0:
+		return "***"
+	default:
+		return ""
+	}
+}
+
+func (d *subLeakDetector) observe(subID, rawIP string) (subLeakReport, bool) {
+	ip := normalizeLeakClientKey(rawIP)
 	if subID == "" || ip == "" {
 		return subLeakReport{}, false
 	}
@@ -90,6 +132,9 @@ func (d *subLeakDetector) observe(subID, ip string) (subLeakReport, bool) {
 	if b == nil {
 		if len(d.buckets) >= d.capacity {
 			d.evictOldestLocked()
+			d.warnEvictOnce.Do(func() {
+				logger.Warningf("sub: leak detector reached %d tracked subscriptions; older entries are being evicted before the configured window expires", d.capacity)
+			})
 		}
 		b = &subLeakBucket{ips: make(map[string]time.Time)}
 		b.element = d.lru.PushBack(subID)
@@ -104,19 +149,27 @@ func (d *subLeakDetector) observe(subID, ip string) (subLeakReport, bool) {
 			delete(b.ips, seenIP)
 		}
 	}
-	if _, exists := b.ips[ip]; !exists && len(b.ips) >= subLeakMaxIPsPerBucket {
+	_, alreadySeen := b.ips[ip]
+	if !alreadySeen && len(b.ips) >= subLeakMaxIPsPerBucket {
 		dropOldestIP(b.ips)
 	}
 	b.ips[ip] = now
 	b.lastSeen = now
+	if !alreadySeen && b.alerted {
+		b.dirtySinceAlert = true
+	}
 
 	count := len(b.ips)
 	if count <= d.limitIPs {
+		b.alerted = false
+		b.dirtySinceAlert = false
 		return subLeakReport{}, false
 	}
-	if !b.lastSent.IsZero() && now.Sub(b.lastSent) < d.cooldown {
+	if b.alerted && (!b.dirtySinceAlert || now.Sub(b.lastSent) < d.cooldown) {
 		return subLeakReport{}, false
 	}
+	b.alerted = true
+	b.dirtySinceAlert = false
 	b.lastSent = now
 	return subLeakReport{
 		distinctIPs: count,
@@ -168,21 +221,21 @@ func recentSampleIPs(ips map[string]time.Time, capN int) []string {
 		ip string
 		ts time.Time
 	}
-	list := make([]entry, 0, len(ips))
+	entries := make([]entry, 0, len(ips))
 	for ip, ts := range ips {
-		list = append(list, entry{ip: ip, ts: ts})
+		entries = append(entries, entry{ip: ip, ts: ts})
 	}
-	sort.Slice(list, func(i, j int) bool {
-		if !list[i].ts.Equal(list[j].ts) {
-			return list[i].ts.After(list[j].ts)
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].ts.Equal(entries[j].ts) {
+			return entries[i].ts.After(entries[j].ts)
 		}
-		return list[i].ip < list[j].ip
+		return entries[i].ip < entries[j].ip
 	})
-	if len(list) > capN {
-		list = list[:capN]
+	if len(entries) > capN {
+		entries = entries[:capN]
 	}
-	out := make([]string, len(list))
-	for i, e := range list {
+	out := make([]string, len(entries))
+	for i, e := range entries {
 		out[i] = e.ip
 	}
 	return out

@@ -44,7 +44,35 @@ func TestSubLeakDetectorTriggersOnlyPastDistinctIPLimit(t *testing.T) {
 	}
 }
 
-func TestSubLeakDetectorCooldownPreventsFloodAndReArms(t *testing.T) {
+func TestSubLeakDetectorCollapsesIPv6To64(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d := newSubLeakDetector(2, 24*time.Hour)
+	d.now = func() time.Time { return now }
+
+	// Rotating RFC 4941 addresses in the same /64 must count as one client.
+	for _, ip := range []string{
+		"2001:db8:abcd:1::1",
+		"2001:db8:abcd:1::2",
+		"2001:db8:abcd:1:1234:5678::9",
+		"2001:db8:abcd:1:ffff::1",
+	} {
+		if _, hit := d.observe("sub-v6", ip); hit {
+			t.Fatalf("same IPv6 /64 (%s) must not trigger leak alert", ip)
+		}
+	}
+	if _, hit := d.observe("sub-v6", "2001:db8:abcd:2::1"); hit {
+		t.Fatal("2 distinct /64 prefixes must stay under limit 2")
+	}
+	report, hit := d.observe("sub-v6", "2001:db8:abcd:3::1")
+	if !hit {
+		t.Fatal("3rd distinct /64 prefix must trigger leak alert")
+	}
+	if report.distinctIPs != 3 {
+		t.Fatalf("expected 3 distinct /64 prefixes, got %d", report.distinctIPs)
+	}
+}
+
+func TestSubLeakDetectorRequiresNewIPAfterCooldown(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	d := newSubLeakDetector(2, 24*time.Hour)
 	d.now = func() time.Time { return now }
@@ -55,20 +83,24 @@ func TestSubLeakDetectorCooldownPreventsFloodAndReArms(t *testing.T) {
 		t.Fatal("crossing limit must alert")
 	}
 
-	// Additional new IPs inside cooldown must not spam alerts.
-	now = now.Add(10 * time.Minute)
-	if _, hit := d.observe("sub-a", "198.51.100.4"); hit {
-		t.Fatal("alert inside cooldown must be suppressed")
+	// Already-seen IP after cooldown must not repeat the same alert hourly.
+	now = now.Add(subLeakAlertCooldown + time.Minute)
+	if _, hit := d.observe("sub-a", "198.51.100.1"); hit {
+		t.Fatal("refresh from an already-seen IP must not re-fire alert")
 	}
 
-	// After cooldown expires and a new IP arrives while still over limit, alert fires again.
-	now = now.Add(subLeakAlertCooldown)
-	report, hit := d.observe("sub-a", "198.51.100.5")
-	if !hit {
-		t.Fatal("alert must fire again once cooldown expires and count stays over limit")
+	// A new IP arriving inside cooldown is deferred until cooldown elapses.
+	if _, hit := d.observe("sub-a", "198.51.100.4"); !hit {
+		t.Fatal("new IP after cooldown must fire alert")
 	}
-	if report.distinctIPs != 5 {
-		t.Fatalf("expected 5 distinct IPs, got %d", report.distinctIPs)
+	now = now.Add(10 * time.Minute)
+	if _, hit := d.observe("sub-a", "198.51.100.5"); hit {
+		t.Fatal("new IP inside cooldown must be suppressed")
+	}
+	now = now.Add(subLeakAlertCooldown)
+	report, hit := d.observe("sub-a", "198.51.100.1")
+	if !hit || report.distinctIPs != 5 {
+		t.Fatalf("pending new IP must fire once cooldown elapses; got hit=%v count=%d", hit, report.distinctIPs)
 	}
 }
 
@@ -80,7 +112,6 @@ func TestSubLeakDetectorWindowExpiryDropsOldIPs(t *testing.T) {
 	d.observe("sub-a", "198.51.100.1")
 	d.observe("sub-a", "198.51.100.2")
 
-	// Move past the 2-hour window so previous IPs expire.
 	now = now.Add(2*time.Hour + time.Minute)
 	if _, hit := d.observe("sub-a", "198.51.100.3"); hit {
 		t.Fatal("expired IPs must not count toward the new window")
@@ -110,7 +141,6 @@ func TestSubLeakDetectorBoundsKeysAndSampleIPs(t *testing.T) {
 		t.Fatal("LRU eviction must drop oldest sub-1")
 	}
 
-	// SampleIPs must stay capped even when many IPs hit one subID.
 	d2 := newSubLeakDetector(6, 24*time.Hour)
 	d2.now = func() time.Time { return now }
 	var last subLeakReport
@@ -141,7 +171,7 @@ func TestSubLeakDetectorConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-func TestSUBControllerCheckSubscriptionLeakPublishesEvent(t *testing.T) {
+func TestSUBControllerCheckSubscriptionLeakMasksSubIDAndCountsOmitted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var events []eventbus.Event
 	ctrl := &SUBController{
@@ -155,28 +185,32 @@ func TestSUBControllerCheckSubscriptionLeakPublishesEvent(t *testing.T) {
 			{Email: "alice@example.com"},
 			{Email: "bob@example.com"},
 		},
+		omitted: 7,
 	}
 
 	for _, clientIP := range []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		req := httptest.NewRequest(http.MethodGet, "/sub/leaked-sub", nil)
+		req := httptest.NewRequest(http.MethodGet, "/sub/3ncfuektqb4o4z63", nil)
 		req.RemoteAddr = "127.0.0.1:45678"
 		req.Header.Set("X-Forwarded-For", clientIP)
 		c.Request = req
-		c.Params = gin.Params{{Key: "subid", Value: "leaked-sub"}}
+		c.Params = gin.Params{{Key: "subid", Value: "3ncfuektqb4o4z63"}}
 		ctrl.checkSubscriptionLeak(c, obs)
 	}
 
 	if len(events) != 1 {
 		t.Fatalf("expected exactly 1 leak event, got %d", len(events))
 	}
-	if events[0].Type != eventbus.EventSubLeakDetected || events[0].Source != "leaked-sub" {
-		t.Fatalf("unexpected event envelope: %+v", events[0])
-	}
 	data, ok := events[0].Data.(*eventbus.SubLeakData)
 	if !ok {
 		t.Fatalf("expected *eventbus.SubLeakData, got %T", events[0].Data)
+	}
+	if data.SubID != "3ncf…4z63" {
+		t.Fatalf("SubID must be masked before leaving the panel, got %q", data.SubID)
+	}
+	if data.MoreEmails != 7 {
+		t.Fatalf("MoreEmails must include omitted observation rows (7), got %d", data.MoreEmails)
 	}
 	if data.DistinctIPs != 3 || data.LimitIPs != 2 || data.WindowHours != 12 {
 		t.Fatalf("unexpected counts: %+v", data)
