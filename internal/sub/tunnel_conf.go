@@ -14,14 +14,16 @@ import (
 
 // TunnelConfigsForClient renders the client's .conf files for the panel; disabled devices
 // are included so the devices window can list them.
-func (p *LinkProvider) TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) []service.ClientTunnelConfig {
+func (p *LinkProvider) TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) ([]service.ClientTunnelConfig, error) {
 	svc := p.build(host)
-	_ = svc.loadSubscriptionHosts(inbounds)
+	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
+		return nil, err
+	}
 	var out []service.ClientTunnelConfig
 	for _, inbound := range inbounds {
 		out = append(out, svc.tunnelConfigs(inbound, email)...)
 	}
-	return out
+	return out, nil
 }
 
 type tunnelIdentity struct {

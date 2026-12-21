@@ -2,10 +2,14 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -64,6 +68,40 @@ func TestClientTunnelConfigsCoverDevicesAndHosts(t *testing.T) {
 				t.Errorf("config %d lacks %q:\n%s", i, line, config.Text)
 			}
 		}
+	}
+}
+
+// A failed Host read must not fall back to the inbound's direct address.
+func TestClientTunnelConfigsRefuseWhenHostsCannotLoad(t *testing.T) {
+	p := newLinkPanel(t)
+	id := p.addInbound(map[string]any{
+		"remark": "wg", "protocol": "wireguard", "port": 39503, "enable": true,
+		"settings": map[string]any{"secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=", "mtu": 1420, "clients": []any{}},
+	})
+	p.addClient(map[string]any{"email": "carol", "enable": true}, id)
+	dbCreate(t, &model.Host{InboundId: id, Remark: "cdn", Address: "cdn.example.com", Port: 8443})
+	service.InvalidateAllInboundMeta()
+	if configs := p.tunnelConfigs("carol"); len(configs) != 1 || configs[0].Endpoint != "cdn.example.com:8443" {
+		t.Fatalf("configs before the fault = %+v, want one on cdn.example.com:8443", configs)
+	}
+
+	db := database.GetDB()
+	const failHosts = "test:fail_tunnel_hosts"
+	if err := db.Callback().Query().Before("gorm:query").Register(failHosts, func(tx *gorm.DB) {
+		if tx.Statement.Table == "hosts" {
+			_ = tx.AddError(errors.New("hosts table unavailable"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(failHosts) })
+
+	res := p.request(http.MethodGet, "/clients/tunnelConfigs/carol", p.token, nil, directHost)
+	if res.Success || len(res.Obj) != 0 && string(res.Obj) != "null" {
+		t.Errorf("hosts fault = %+v, want a refusal without configs", res)
+	}
+	if cache := res.header.Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("fault Cache-Control = %q, want no-store", cache)
 	}
 }
 

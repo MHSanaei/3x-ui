@@ -34,7 +34,7 @@ type ClientTunnelConfig struct {
 
 // ClientTunnelConfigProvider renders a client's WireGuard and AmneziaWG .conf files.
 type ClientTunnelConfigProvider interface {
-	TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) []ClientTunnelConfig
+	TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) ([]ClientTunnelConfig, error)
 }
 
 var (
@@ -125,7 +125,10 @@ func (s *InboundService) GetClientTunnelConfigs(host string, email string) ([]Cl
 	if len(inbounds) == 0 {
 		return []ClientTunnelConfig{}, nil
 	}
-	configs := provider.TunnelConfigsForClient(host, inbounds, email)
+	configs, err := provider.TunnelConfigsForClient(host, inbounds, email)
+	if err != nil {
+		return nil, err
+	}
 	if configs == nil {
 		configs = []ClientTunnelConfig{}
 	}
