@@ -260,6 +260,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	client.UpdatedAt = now
 
+	if allVirtualTunnelInbounds(payload.InboundIds) {
+		return s.createVirtualInboundClients(client, payload, now)
+	}
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
 		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, nil); handled {
 			return needRestart, err
@@ -1121,6 +1124,13 @@ func (s *ClientService) fillProtocolDefaultsAgainstExisting(c *model.Client, ib 
 		if err := tuic.ValidateRelayEmail(c.Email); err != nil {
 			return err
 		}
+		if c.ID == "" {
+			c.ID = uuid.NewString()
+		}
+		if c.Password == "" {
+			c.Password = strings.ReplaceAll(uuid.NewString(), "-", "")
+		}
+	case model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
 		if c.ID == "" {
 			c.ID = uuid.NewString()
 		}

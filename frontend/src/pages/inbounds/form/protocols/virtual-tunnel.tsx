@@ -5,7 +5,6 @@ import { FormField } from '@/components/form/rhf';
 
 export default function VirtualTunnelFields({ protocol }: { protocol: string }) {
   const { t } = useTranslation();
-  const hasCredentials = protocol !== 'openvpn';
   return (
     <>
       {protocol === 'openvpn' && (
@@ -22,22 +21,6 @@ export default function VirtualTunnelFields({ protocol }: { protocol: string }) 
       <FormField name={['settings', 'dnsServers']} label={t('pages.inbounds.form.tunnelDns')}>
         <Input />
       </FormField>
-      {hasCredentials && (
-        <>
-          <FormField
-            name={['settings', 'username']}
-            label={t('pages.inbounds.form.tunnelUsername')}
-          >
-            <Input autoComplete="off" />
-          </FormField>
-          <FormField
-            name={['settings', 'password']}
-            label={t('pages.inbounds.form.tunnelPassword')}
-          >
-            <Input.Password autoComplete="new-password" />
-          </FormField>
-        </>
-      )}
       {protocol === 'l2tp' && (
         <FormField name={['settings', 'ipsecPsk']} label={t('pages.inbounds.form.tunnelIpsecPsk')}>
           <Input.Password autoComplete="new-password" />

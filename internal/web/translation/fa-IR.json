@@ -836,8 +836,6 @@
         "tunnelTransport": "ترنسپورت (udp یا tcp)",
         "tunnelPool": "استخر IPv4 تونل (CIDR)",
         "tunnelDns": "سرورهای DNS تونل",
-        "tunnelUsername": "نام کاربری VPN",
-        "tunnelPassword": "گذرواژه VPN",
         "tunnelIpsecPsk": "کلید مشترک IPsec",
         "tunnelPsk": "کلید مشترک IKEv2"
       },
@@ -1226,7 +1224,8 @@
       "fieldLimitHwid": "سقف HWID",
       "fieldAdTag": "برچسب تبلیغاتی",
       "fieldGroup": "گروه",
-      "changes": "تغییرات"
+      "changes": "تغییرات",
+      "vpnCredentialsHint": "برای اینباندهای VPN، ایمیل کلاینت همان نام کاربری ورود است و گذرواژهٔ بالا همان گذرواژهٔ VPN است. کلاینت غیرفعال اجازهٔ ورود ندارد."
     },
     "groups": {
       "name": "نام",

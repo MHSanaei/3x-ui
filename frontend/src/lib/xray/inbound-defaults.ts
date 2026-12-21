@@ -403,52 +403,28 @@ export type AnyInboundSettings =
   | Ikev2InboundSettings
   | AnyconnectInboundSettings;
 
-function newTunnelPassword(): string {
-  return RandomUtil.randomLowerAndNum(16);
-}
-
 export function createDefaultOpenvpnInboundSettings(): OpenvpnInboundSettings {
-  return {
-    transport: 'udp',
-    ipv4PoolCidr: '10.66.0.0/16',
-    dnsServers: '1.1.1.1',
-    username: 'vpnuser',
-    password: newTunnelPassword(),
-  };
+  return { transport: 'udp', ipv4PoolCidr: '10.66.0.0/16', dnsServers: '1.1.1.1' };
 }
 export function createDefaultL2tpInboundSettings(): L2tpInboundSettings {
   return {
     ipv4PoolCidr: '10.67.0.0/16',
     dnsServers: '1.1.1.1',
-    username: 'vpnuser',
-    password: newTunnelPassword(),
-    ipsecPsk: newTunnelPassword(),
+    ipsecPsk: RandomUtil.randomLowerAndNum(24),
   };
 }
 export function createDefaultPptpInboundSettings(): PptpInboundSettings {
-  return {
-    ipv4PoolCidr: '10.68.0.0/24',
-    dnsServers: '1.1.1.1',
-    username: 'vpnuser',
-    password: newTunnelPassword(),
-  };
+  return { ipv4PoolCidr: '10.68.0.0/24', dnsServers: '1.1.1.1' };
 }
 export function createDefaultIkev2InboundSettings(): Ikev2InboundSettings {
   return {
     ipv4PoolCidr: '10.70.0.0/16',
     dnsServers: '1.1.1.1',
-    username: 'vpnuser',
-    password: newTunnelPassword(),
-    psk: newTunnelPassword(),
+    psk: RandomUtil.randomLowerAndNum(24),
   };
 }
 export function createDefaultAnyconnectInboundSettings(): AnyconnectInboundSettings {
-  return {
-    ipv4PoolCidr: '10.71.0.0/16',
-    dnsServers: '1.1.1.1',
-    username: 'vpnuser',
-    password: newTunnelPassword(),
-  };
+  return { ipv4PoolCidr: '10.71.0.0/16', dnsServers: '1.1.1.1' };
 }
 
 export function createDefaultInboundSettings(protocol: string): AnyInboundSettings | null {

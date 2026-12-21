@@ -72,11 +72,18 @@ type ExternalApp struct {
 
 // VirtualTunnel is a VPN daemon (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) the panel configures and supervises.
 type VirtualTunnel struct {
-	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Name      string `json:"name" gorm:"uniqueIndex;size:128"`
-	Protocol  string `json:"protocol" gorm:"size:32"`
-	Config    string `json:"config" gorm:"type:text"`
-	AutoStart bool   `json:"autoStart" gorm:"default:false"`
+	Id        int            `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name      string         `json:"name" gorm:"uniqueIndex;size:128"`
+	Protocol  string         `json:"protocol" gorm:"size:32"`
+	Config    string         `json:"config" gorm:"type:text"`
+	AutoStart bool           `json:"autoStart" gorm:"default:false"`
+	Clients   []TunnelClient `json:"-" gorm:"-"`
+}
+
+// TunnelClient is the in-memory credential projection of a panel client for a tunnel daemon.
+type TunnelClient struct {
+	Email    string
+	Password string
 }
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.

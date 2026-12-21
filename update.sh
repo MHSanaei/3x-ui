@@ -212,6 +212,11 @@ install_virtual_tunnel_deps() {
             apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv > /dev/null 2>&1 || true
             ;;
     esac
+    # These daemons are configured per inbound and started by the panel. A distro-default
+    # xl2tpd/ocserv would hold the global pidfile or port and make every new inbound fail.
+    if command -v systemctl > /dev/null 2>&1; then
+        systemctl disable --now xl2tpd ocserv openvpn pptpd > /dev/null 2>&1 || true
+    fi
 }
 
 config_after_update() {

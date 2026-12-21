@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -46,7 +47,55 @@ func inboundConfig(inbound *model.Inbound) (*model.VirtualTunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model.VirtualTunnel{Id: inbound.Id, Name: inbound.Tag, Protocol: string(inbound.Protocol), Config: string(data)}, nil
+	clients, err := activeInboundClients(inbound.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &model.VirtualTunnel{Id: inbound.Id, Name: inbound.Tag, Protocol: string(inbound.Protocol), Config: string(data), Clients: clients}, nil
+}
+
+// activeInboundClients reads the enabled panel clients linked to a virtual inbound.
+func activeInboundClients(inboundID int) ([]model.TunnelClient, error) {
+	if inboundID <= 0 || database.GetDB() == nil {
+		return nil, nil
+	}
+	rows := []struct {
+		Email    string
+		Password string
+	}{}
+	err := database.GetDB().Table("clients").
+		Select("clients.email AS email, clients.password AS password").
+		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+		Where("client_inbounds.inbound_id = ? AND clients.enable = ?", inboundID, true).
+		Order("clients.id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	clients := make([]model.TunnelClient, 0, len(rows))
+	for _, row := range rows {
+		name := strings.TrimSpace(row.Email)
+		if name == "" || row.Password == "" {
+			continue
+		}
+		if strings.ContainsAny(name+row.Password, "\r\n\t") {
+			continue
+		}
+		clients = append(clients, model.TunnelClient{Email: name, Password: row.Password})
+	}
+	return clients, nil
+}
+
+// RefreshInbound regenerates files and restarts the daemon for an enabled virtual inbound.
+func RefreshInbound(id int) error {
+	var inbound model.Inbound
+	if err := database.GetDB().First(&inbound, id).Error; err != nil {
+		return err
+	}
+	if !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
+		return nil
+	}
+	return RestartInbound(&inbound)
 }
 
 // PrepareInbound validates settings and writes the protocol config files.
@@ -55,7 +104,73 @@ func PrepareInbound(inbound *model.Inbound) (*Spec, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Prepare(tunnel)
+	spec, err := Prepare(tunnel)
+	if err != nil {
+		return nil, err
+	}
+	if inbound.Protocol == model.L2TP || inbound.Protocol == model.PPTP {
+		if err := syncPPPSecrets(); err != nil {
+			return nil, err
+		}
+	}
+	return spec, nil
+}
+
+// syncPPPSecrets rebuilds pppd's shared chap-secrets from the enabled L2TP/PPTP clients.
+func syncPPPSecrets() error {
+	if database.GetDB() == nil {
+		return nil
+	}
+	if _, err := os.Stat("/etc/ppp"); err != nil {
+		return nil
+	}
+	rows := []struct {
+		Email    string
+		Password string
+		Protocol string
+	}{}
+	err := database.GetDB().Table("clients").
+		Select("clients.email AS email, clients.password AS password, inbounds.protocol AS protocol").
+		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+		Where("clients.enable = ? AND inbounds.enable = ? AND inbounds.protocol IN ?", true, true, []string{"l2tp", "pptp"}).
+		Order("clients.id").
+		Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	lines := []string{"# Managed by 3x-ui VPN inbounds; changes here are overwritten."}
+	for _, row := range rows {
+		if row.Email == "" || row.Password == "" || strings.ContainsAny(row.Email+row.Password, "\r\n\t") {
+			continue
+		}
+		server := "l2tpd"
+		if row.Protocol == "pptp" {
+			server = "pptpd"
+		}
+		lines = append(lines, row.Email+" "+server+" "+row.Password+" *")
+	}
+	return os.WriteFile("/etc/ppp/chap-secrets", []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+}
+
+// SyncPPPSecrets refreshes the shared L2TP/PPTP credentials after membership changes.
+func SyncPPPSecrets() error { return syncPPPSecrets() }
+
+func removeSharedConfig(id int) {
+	removed := false
+	for _, path := range []string{
+		fmt.Sprintf("/etc/swanctl/conf.d/xui-ikev2-%d.conf", id),
+		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.conf", id),
+		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.secrets", id),
+	} {
+		if err := os.Remove(path); err == nil {
+			removed = true
+		}
+	}
+	if removed {
+		_ = exec.Command("swanctl", "--load-all").Run()
+		_ = exec.Command("ipsec", "rereadall").Run()
+	}
 }
 
 func inboundDir(id int) string { return tunnelDir(id) }
@@ -76,8 +191,12 @@ func StartInbound(inbound *model.Inbound) error {
 	})
 }
 
-// StopInbound terminates the tunnel daemon for an inbound.
-func StopInbound(id int) error { return manager.Stop(id) }
+// StopInbound terminates the tunnel daemon and withdraws its strongSwan registration.
+func StopInbound(id int) error {
+	err := manager.Stop(id)
+	removeSharedConfig(id)
+	return err
+}
 
 // RestartInbound stops the daemon and starts it again from the current settings.
 func RestartInbound(inbound *model.Inbound) error {
@@ -107,6 +226,7 @@ func CleanupInbound(id int) {
 	for manager.Status(id).Running && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
+	removeSharedConfig(id)
 	_ = os.RemoveAll(inboundDir(id))
 }
 

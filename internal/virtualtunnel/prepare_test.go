@@ -1,8 +1,11 @@
 package virtualtunnel
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -120,7 +123,6 @@ func TestPrepareRejectsBadSettings(t *testing.T) {
 		{"bad json", ProtocolOpenVPN, `{"port":`},
 		{"bad port", ProtocolOpenVPN, `{"port":70000}`},
 		{"bad pool", ProtocolPPTP, `{"ipv4PoolCidr":"nope","username":"u","password":"p"}`},
-		{"missing credentials", ProtocolPPTP, `{"ipv4PoolCidr":"10.0.0.0/24"}`},
 		{"pptp pool too wide", ProtocolPPTP, `{"ipv4PoolCidr":"10.0.0.0/16","username":"u","password":"p"}`},
 	}
 	for _, tc := range cases {
@@ -137,6 +139,58 @@ func TestPrepareRejectsBadSettings(t *testing.T) {
 				t.Fatal("invalid settings accepted")
 			}
 		})
+	}
+}
+
+func TestPrepareWritesClientCredentials(t *testing.T) {
+	dir := t.TempDir()
+	tunnel := &model.VirtualTunnel{
+		Id:       1,
+		Protocol: ProtocolOpenVPN,
+		Config:   `{"port":1194,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16"}`,
+		Clients:  []model.TunnelClient{{Email: "alice@example.test", Password: "s3cret-Pass"}},
+	}
+	if _, err := prepareOpenVPN(tunnel, dir); err != nil {
+		t.Fatalf("prepareOpenVPN: %v", err)
+	}
+	users, err := os.ReadFile(filepath.Join(dir, "users.tsv"))
+	if err != nil {
+		t.Fatalf("read users.tsv: %v", err)
+	}
+	if string(users) != "alice@example.test\ts3cret-Pass\n" {
+		t.Fatalf("users.tsv = %q", users)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "server.conf"))
+	if err != nil {
+		t.Fatalf("read server.conf: %v", err)
+	}
+	for _, wanted := range []string{"auth-user-pass-verify", "verify-client-cert none", "username-as-common-name"} {
+		if !strings.Contains(string(conf), wanted) {
+			t.Fatalf("server.conf missing %q", wanted)
+		}
+	}
+	authInfo, err := os.Stat(filepath.Join(dir, "auth.sh"))
+	if err != nil || (runtime.GOOS != "windows" && authInfo.Mode()&0o100 == 0) {
+		t.Fatalf("auth.sh is not executable: %v", err)
+	}
+
+	pptpDir := t.TempDir()
+	pptp := &model.VirtualTunnel{
+		Id:       2,
+		Protocol: ProtocolPPTP,
+		Config:   `{"ipv4PoolCidr":"10.68.0.0/24"}`,
+		Clients:  []model.TunnelClient{{Email: "bob@example.test", Password: "another-Pass"}},
+	}
+	if _, err := preparePPTP(pptp, pptpDir); err != nil {
+		t.Fatalf("preparePPTP: %v", err)
+	}
+	pptpdConf, _ := os.ReadFile(filepath.Join(pptpDir, "pptpd.conf"))
+	if !strings.Contains(string(pptpdConf), "remoteip 10.68.0.10-210") {
+		t.Fatalf("pptpd.conf remoteip = %s", string(pptpdConf))
+	}
+	secrets, _ := os.ReadFile(filepath.Join(pptpDir, "chap-secrets"))
+	if !strings.Contains(string(secrets), "bob@example.test pptpd another-Pass *") {
+		t.Fatalf("chap-secrets = %q", string(secrets))
 	}
 }
 

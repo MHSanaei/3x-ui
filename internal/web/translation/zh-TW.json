@@ -836,8 +836,6 @@
         "tunnelTransport": "Transport (udp or tcp)",
         "tunnelPool": "VPN IPv4 pool (CIDR)",
         "tunnelDns": "VPN DNS servers",
-        "tunnelUsername": "VPN username",
-        "tunnelPassword": "VPN password",
         "tunnelIpsecPsk": "IPsec pre-shared key",
         "tunnelPsk": "IKEv2 pre-shared key"
       },
@@ -1226,7 +1224,8 @@
       "fieldLimitHwid": "HWID 上限",
       "fieldAdTag": "廣告標籤",
       "fieldGroup": "分組",
-      "changes": "變更"
+      "changes": "變更",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password above is the VPN password. Disabled clients are not allowed to sign in."
     },
     "groups": {
       "name": "名稱",

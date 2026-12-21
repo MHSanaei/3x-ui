@@ -55,10 +55,12 @@ func (a *InboundController) addVirtualInbound(c *gin.Context, inbound *model.Inb
 		if err := virtualtunnel.StartInbound(inbound); err != nil {
 			_ = database.GetDB().Delete(&model.Inbound{}, inbound.Id).Error
 			virtualtunnel.CleanupInbound(inbound.Id)
+			_ = virtualtunnel.SyncPPPSecrets()
 			virtualInboundReplyError(c, fmt.Errorf("failed to start tunnel: %w", err))
 			return
 		}
 	}
+	_ = virtualtunnel.SyncPPPSecrets()
 	jsonObj(c, inbound, nil)
 	a.broadcastInboundsUpdate(userID)
 }
@@ -112,6 +114,7 @@ func (a *InboundController) updateVirtualInbound(c *gin.Context, id int, inbound
 	} else {
 		_ = virtualtunnel.StopInbound(id)
 	}
+	_ = virtualtunnel.SyncPPPSecrets()
 	jsonObj(c, inbound, nil)
 	if user := sessionUserIDFromContext(c); user > 0 {
 		a.broadcastInboundsUpdate(user)
@@ -140,6 +143,7 @@ func (a *InboundController) setVirtualInboundEnabled(c *gin.Context, id int, ena
 		c.Abort()
 		return true
 	}
+	_ = virtualtunnel.SyncPPPSecrets()
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), nil)
 	websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	return true
@@ -159,6 +163,7 @@ func (a *InboundController) delVirtualInbound(c *gin.Context, id int) bool {
 		c.Abort()
 		return true
 	}
+	_ = virtualtunnel.SyncPPPSecrets()
 	jsonObj(c, id, nil)
 	if user := sessionUserIDFromContext(c); user > 0 {
 		a.broadcastInboundsUpdate(user)

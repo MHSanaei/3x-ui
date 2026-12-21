@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   AutoComplete,
   Button,
   Col,
@@ -69,6 +70,11 @@ const MULTI_CLIENT_PROTOCOLS = new Set([
   'amneziawg',
   'tuic',
   'masque',
+  'openvpn',
+  'l2tp',
+  'pptp',
+  'ikev2',
+  'anyconnect',
 ]);
 
 const CLIENT_FORM_MODAL_Z_INDEX = 1000;
@@ -516,6 +522,17 @@ export default function ClientFormModal({
   const showMtproto = useMemo(
     () => (inboundIds || []).some((id) => mtprotoIds.has(id)),
     [inboundIds, mtprotoIds],
+  );
+
+  const showVirtualTunnel = useMemo(
+    () =>
+      (inboundIds || []).some((id) => {
+        const protocol = inbounds.find((row) => row.id === id)?.protocol;
+        return (
+          protocol != null && ['openvpn', 'l2tp', 'pptp', 'ikev2', 'anyconnect'].includes(protocol)
+        );
+      }),
+    [inboundIds, inbounds],
   );
 
   function regenerateWireguardKeys() {
@@ -1327,6 +1344,14 @@ export default function ClientFormModal({
                   label: t('pages.clients.tabCredentials'),
                   children: (
                     <>
+                      {showVirtualTunnel && (
+                        <Alert
+                          style={{ marginBottom: 12 }}
+                          type="info"
+                          showIcon
+                          title={t('pages.clients.vpnCredentialsHint')}
+                        />
+                      )}
                       <Form.Item label={t('pages.clients.uuid')} htmlFor={`${uid}-uuid`}>
                         <Space.Compact style={{ display: 'flex' }}>
                           <Input
