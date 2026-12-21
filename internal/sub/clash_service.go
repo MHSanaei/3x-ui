@@ -987,14 +987,13 @@ func buildXhttpClashOpts(xhttp map[string]any) map[string]any {
 }
 
 func xhttpClashDownload(down map[string]any) map[string]any {
-	// Mihomo inherits omitted download values from the upload. Xray builds
-	// an independent stream, including certificate verification and REALITY.
 	port := down["port"]
-	// Stream settings are decoded from JSON into map[string]any, so ports
-	// arrive as float64. Preserve integral ports as integers for YAML output.
+	// JSON decodes the port as float64, which the YAML encoder writes as 9443.0.
 	if n, ok := port.(float64); ok && n == float64(int(n)) {
 		port = int(n)
 	}
+	// Mihomo inherits omitted download values from the upload. Xray builds
+	// an independent stream, including certificate verification and REALITY.
 	ds := map[string]any{
 		"server": down["address"], "port": port,
 		"reality-opts": map[string]any{"public-key": ""}, "skip-cert-verify": false,
