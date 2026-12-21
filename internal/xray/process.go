@@ -618,6 +618,65 @@ func (p *Process) DropInbound(tag string) {
 	})
 }
 
+// LiveInboundMatches reports whether this running process is proven to serve expected
+// with no unverified or divergent dynamic credential mutations for its tag.
+func (p *Process) LiveInboundMatches(expected *InboundConfig) bool {
+	if p == nil || expected == nil || expected.Tag == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.retired.Load() || p.config == nil || p.authorizationUnknown {
+		return false
+	}
+	var applied *InboundConfig
+	for i := range p.config.InboundConfigs {
+		if p.config.InboundConfigs[i].Tag == expected.Tag {
+			applied = &p.config.InboundConfigs[i]
+			break
+		}
+	}
+	if applied == nil || !xrayEffectiveInboundEqual(applied, expected) {
+		return false
+	}
+	if p.liveAuthorization != nil {
+		return inboundAuthorizationEqual(p.liveAuthorization[expected.Tag], handlerAuthorization(expected))
+	}
+	return true
+}
+
+// UpdateInboundConfigSnapshot advances an existing inbound's stored config snapshot
+// after hot user ops when the process config pointer has not been replaced concurrently.
+func (p *Process) UpdateInboundConfigSnapshot(previous *Config, updated *InboundConfig) bool {
+	if p == nil || previous == nil || updated == nil || updated.Tag == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.retired.Load() || p.config == nil || p.config != previous {
+		return false
+	}
+	idx := -1
+	for i := range p.config.InboundConfigs {
+		if p.config.InboundConfigs[i].Tag == updated.Tag {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	next := *p.config
+	inbounds := slices.Clone(p.config.InboundConfigs)
+	inbounds[idx] = *updated
+	next.InboundConfigs = inbounds
+	p.config = &next
+	if !p.servedEmailsIncomplete {
+		p.mergeServedEmailsLocked(InboundClientEmails(updated))
+	}
+	return true
+}
+
 // DropInboundUsers records successful per-user removals from the running core.
 // The remaining settings and clients retain their existing values and order.
 func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool {

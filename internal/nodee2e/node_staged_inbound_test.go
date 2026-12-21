@@ -21,15 +21,17 @@ import (
 )
 
 type stageProxyCounters struct {
-	stageBegin     atomic.Int64
-	stageChunk     atomic.Int64
-	stageCommit    atomic.Int64
-	stageAbort     atomic.Int64
-	ordinaryAdd    atomic.Int64
-	ordinaryUpdate atomic.Int64
-	limit413       atomic.Int64
-	stripStageCap  atomic.Bool
-	overrideLimit  atomic.Int64
+	stageBegin         atomic.Int64
+	stageChunk         atomic.Int64
+	stageCommit        atomic.Int64
+	stageAbort         atomic.Int64
+	ordinaryAdd        atomic.Int64
+	ordinaryUpdate     atomic.Int64
+	limit413           atomic.Int64
+	droppedCommitReply atomic.Int64
+	stripStageCap      atomic.Bool
+	dropNextCommitResp atomic.Bool
+	overrideLimit      atomic.Int64
 }
 
 func startStagedProxy(t *testing.T, targetURL string, initialLimit int64) (*httptest.Server, *stageProxyCounters) {
@@ -69,6 +71,20 @@ func startStagedProxy(t *testing.T, targetURL string, initialLimit int64) (*http
 			c.stageChunk.Add(1)
 		case r.URL.Path == "/panel/api/inbounds/stage/commit":
 			c.stageCommit.Add(1)
+			if c.dropNextCommitResp.CompareAndSwap(true, false) {
+				// Forward commit to node so SQL commits, then drop reply before master receives it.
+				rec := httptest.NewRecorder()
+				proxy.ServeHTTP(rec, r)
+				c.droppedCommitReply.Add(1)
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 		case r.URL.Path == "/panel/api/inbounds/stage/abort":
 			c.stageAbort.Add(1)
 		case r.URL.Path == "/panel/api/inbounds/add":

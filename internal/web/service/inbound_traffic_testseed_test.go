@@ -19,6 +19,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 type trafficFakeCore struct {
@@ -323,4 +324,123 @@ func BenchmarkTrafficBatchVLESSLargeSettings(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestApplyInboundUserOpsResolvesVLESSTestseedOnce(t *testing.T) {
+	t.Run("inherits inbound seed preserves override and conflict retry", func(t *testing.T) {
+		var retryTriggered atomic.Bool
+		core := &trafficFakeCore{
+			seeds: make(map[string][]uint32),
+		}
+		core.onAlter = func(_ string, op, email string) {
+			if op == "add" && email == "retry@test" && retryTriggered.CompareAndSwap(false, true) {
+				core.mu.Lock()
+				core.failAdd[email] = errors.New("User retry@test already exists.")
+				core.mu.Unlock()
+			} else if op == "remove" && email == "retry@test" {
+				core.mu.Lock()
+				delete(core.failAdd, email)
+				core.mu.Unlock()
+			}
+		}
+		core.failAdd = make(map[string]error)
+		local := startTrafficFakeLocal(t, core, nil)
+
+		inboundSeed := []uint32{900, 500, 900, 256}
+		overrideSeed := []uint32{100, 200, 300, 400}
+		ib := &model.Inbound{
+			Tag:      "vless-seed-ops",
+			Protocol: model.VLESS,
+			Settings: `{"decryption":"none","testseed":[900,500,900,256],"clients":[]}`,
+		}
+		diff := &xray.HotDiff{
+			AddedUsers: []xray.UserOp{
+				{Tag: ib.Tag, Protocol: "vless", Email: "inherit@test", User: map[string]any{"email": "inherit@test", "id": "11111111-1111-4111-8111-111111111111", "flow": "xtls-rprx-vision"}},
+				{Tag: ib.Tag, Protocol: "vless", Email: "override@test", User: map[string]any{"email": "override@test", "id": "22222222-2222-4222-8222-222222222222", "flow": "xtls-rprx-vision", "TestSeed": []any{float64(100), float64(200), float64(300), float64(400)}}},
+				{Tag: ib.Tag, Protocol: "vless", Email: "retry@test", User: map[string]any{"email": "retry@test", "id": "33333333-3333-4333-8333-333333333333", "flow": "xtls-rprx-vision"}},
+			},
+		}
+		if !applyInboundUserOpsDiff(local, ib, ib.GenXrayInboundConfig(), diff) {
+			t.Fatal("applyInboundUserOpsDiff failed")
+		}
+		if !retryTriggered.Load() {
+			t.Fatal("conflict retry branch was not exercised")
+		}
+		core.mu.Lock()
+		defer core.mu.Unlock()
+		if got := core.seeds[ib.Tag+"|inherit@test"]; !slices.Equal(got, inboundSeed) {
+			t.Fatalf("inherit seed = %v, want %v", got, inboundSeed)
+		}
+		if got := core.seeds[ib.Tag+"|override@test"]; !slices.Equal(got, overrideSeed) {
+			t.Fatalf("override seed = %v, want %v", got, overrideSeed)
+		}
+		if got := core.seeds[ib.Tag+"|retry@test"]; !slices.Equal(got, inboundSeed) {
+			t.Fatalf("retry seed = %v, want %v", got, inboundSeed)
+		}
+	})
+
+	t.Run("large unseeded and seeded updates avoid per-user settings rescans", func(t *testing.T) {
+		clients := make([]map[string]any, 10000)
+		for i := range clients {
+			clients[i] = map[string]any{
+				"id":      fmt.Sprintf("%08d-1111-4111-8111-111111111111", i),
+				"email":   fmt.Sprintf("scale-%d@example.test", i),
+				"flow":    "xtls-rprx-vision",
+				"enable":  true,
+				"comment": "contains testseed keyword to exercise parser fast-path",
+			}
+		}
+		unseededRaw, _ := json.Marshal(map[string]any{"clients": clients, "decryption": "none"})
+		seededRaw, _ := json.Marshal(map[string]any{"clients": clients, "decryption": "none", "testseed": []uint32{900, 500, 900, 256}})
+
+		const addedCount = 150
+		addedOps := make([]xray.UserOp, addedCount)
+		for i := range addedCount {
+			email := fmt.Sprintf("new-%d@test", i)
+			addedOps[i] = xray.UserOp{
+				Tag:      "vless-scale-ops",
+				Protocol: "vless",
+				Email:    email,
+				User:     map[string]any{"email": email, "id": fmt.Sprintf("%08d-2222-4222-8222-222222222222", i), "flow": "xtls-rprx-vision"},
+			}
+		}
+
+		for _, tc := range []struct {
+			name     string
+			settings string
+			wantSeed []uint32
+		}{
+			{name: "unseeded_with_keyword", settings: string(unseededRaw), wantSeed: nil},
+			{name: "seeded_default", settings: string(seededRaw), wantSeed: []uint32{900, 500, 900, 256}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				core := &trafficFakeCore{seeds: make(map[string][]uint32)}
+				local := startTrafficFakeLocal(t, core, nil)
+				ib := &model.Inbound{Tag: "vless-scale-ops", Protocol: model.VLESS, Settings: tc.settings}
+				diff := &xray.HotDiff{AddedUsers: addedOps}
+				// Verify single-pass parsing via BenchmarkResult (allocs/bytes not proportional to addedCount * len(settings)).
+				res := testing.Benchmark(func(b *testing.B) {
+					b.ReportAllocs()
+					for range b.N {
+						if !applyInboundUserOpsDiff(local, ib, ib.GenXrayInboundConfig(), diff) {
+							b.Fatal("applyInboundUserOpsDiff failed")
+						}
+					}
+				})
+				bytesPerOp := res.AllocedBytesPerOp()
+				// Unfixed per-user JSON parsing allocates >150 * 4x settings (~1.2 GiB/op); single-pass stays well under 40x settings.
+				maxAllowed := int64(len(tc.settings)) * 40
+				if bytesPerOp > maxAllowed {
+					t.Fatalf("alloc bytes/op = %d exceeds bounded single-resolve budget %d (settings=%d added=%d)",
+						bytesPerOp, maxAllowed, len(tc.settings), addedCount)
+				}
+				core.mu.Lock()
+				gotSeed := core.seeds[ib.Tag+"|new-0@test"]
+				core.mu.Unlock()
+				if !slices.Equal(gotSeed, tc.wantSeed) {
+					t.Fatalf("seed = %v, want %v", gotSeed, tc.wantSeed)
+				}
+			})
+		}
+	})
 }

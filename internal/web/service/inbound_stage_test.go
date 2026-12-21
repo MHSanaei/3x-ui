@@ -35,11 +35,108 @@ type stageFakeRuntime struct {
 	delHook     func(*model.Inbound) error
 	addUserHook func(*model.Inbound, map[string]any) error
 	removeHook  func(*model.Inbound, string) error
+	served      map[string]*xray.InboundConfig
 	adds        atomic.Int32
 	updates     atomic.Int32
 	dels        atomic.Int32
 	addUsers    atomic.Int32
 	removeUsers atomic.Int32
+}
+
+func (f *stageFakeRuntime) setServedLocked(ib *model.Inbound) {
+	if f.served == nil {
+		f.served = make(map[string]*xray.InboundConfig)
+	}
+	if ib != nil && ib.Tag != "" {
+		f.served[ib.Tag] = ib.GenXrayInboundConfig()
+	}
+}
+
+func (f *stageFakeRuntime) LiveInboundMatches(expected *xray.InboundConfig) bool {
+	if expected == nil || xrayLifecycleUnsettled() {
+		return false
+	}
+	f.mu.Lock()
+	cur := f.served[expected.Tag]
+	f.mu.Unlock()
+	if cur == nil {
+		return false
+	}
+	diff, ok := xray.InboundUserOps(cur, expected)
+	return ok && diff.Empty()
+}
+
+func (f *stageFakeRuntime) servedClientEmails(tag string) map[string]struct{} {
+	f.mu.Lock()
+	cur := f.served[tag]
+	f.mu.Unlock()
+	if cur == nil {
+		return nil
+	}
+	return xray.InboundClientEmails(cur)
+}
+
+func (f *stageFakeRuntime) hasServed(tag string) bool {
+	f.mu.Lock()
+	_, ok := f.served[tag]
+	f.mu.Unlock()
+	return ok
+}
+
+func (f *stageFakeRuntime) applyServedUserAddLocked(tag string, user map[string]any) {
+	cur := f.served[tag]
+	if cur == nil {
+		return
+	}
+	var settings map[string]any
+	if json.Unmarshal(cur.Settings, &settings) != nil {
+		return
+	}
+	rawClients, _ := settings["clients"].([]any)
+	email, _ := user["email"].(string)
+	kept := make([]any, 0, len(rawClients)+1)
+	for _, entry := range rawClients {
+		if m, ok := entry.(map[string]any); ok && m["email"] == email {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	kept = append(kept, user)
+	settings["clients"] = kept
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return
+	}
+	cloned := *cur
+	cloned.Settings = encoded
+	f.served[tag] = &cloned
+}
+
+func (f *stageFakeRuntime) applyServedUserRemoveLocked(tag, email string) {
+	cur := f.served[tag]
+	if cur == nil {
+		return
+	}
+	var settings map[string]any
+	if json.Unmarshal(cur.Settings, &settings) != nil {
+		return
+	}
+	rawClients, _ := settings["clients"].([]any)
+	kept := make([]any, 0, len(rawClients))
+	for _, entry := range rawClients {
+		if m, ok := entry.(map[string]any); ok && m["email"] == email {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	settings["clients"] = kept
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return
+	}
+	cloned := *cur
+	cloned.Settings = encoded
+	f.served[tag] = &cloned
 }
 
 func (f *stageFakeRuntime) Name() string { return "stage-fake" }
@@ -87,8 +184,13 @@ func (f *stageFakeRuntime) AddInbound(_ context.Context, ib *model.Inbound) erro
 	f.adds.Add(1)
 	add, _, _, _, _ := f.hooks()
 	if add != nil {
-		return add(ib)
+		if err := add(ib); err != nil {
+			return err
+		}
 	}
+	f.mu.Lock()
+	f.setServedLocked(ib)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -96,8 +198,20 @@ func (f *stageFakeRuntime) UpdateInbound(_ context.Context, oldIb, newIb *model.
 	f.updates.Add(1)
 	_, update, _, _, _ := f.hooks()
 	if update != nil {
-		return update(oldIb, newIb)
+		if err := update(oldIb, newIb); err != nil {
+			return err
+		}
 	}
+	f.mu.Lock()
+	if oldIb != nil && oldIb.Tag != "" && (newIb == nil || newIb.Tag != oldIb.Tag) {
+		delete(f.served, oldIb.Tag)
+	}
+	if newIb != nil && newIb.Enable {
+		f.setServedLocked(newIb)
+	} else if newIb != nil {
+		delete(f.served, newIb.Tag)
+	}
+	f.mu.Unlock()
 	return nil
 }
 
@@ -105,8 +219,15 @@ func (f *stageFakeRuntime) DelInbound(_ context.Context, ib *model.Inbound) erro
 	f.dels.Add(1)
 	_, _, del, _, _ := f.hooks()
 	if del != nil {
-		return del(ib)
+		if err := del(ib); err != nil {
+			return err
+		}
 	}
+	f.mu.Lock()
+	if ib != nil {
+		delete(f.served, ib.Tag)
+	}
+	f.mu.Unlock()
 	return nil
 }
 
@@ -114,8 +235,15 @@ func (f *stageFakeRuntime) AddUser(_ context.Context, ib *model.Inbound, user ma
 	f.addUsers.Add(1)
 	_, _, _, addUser, _ := f.hooks()
 	if addUser != nil {
-		return addUser(ib, user)
+		if err := addUser(ib, user); err != nil {
+			return err
+		}
 	}
+	f.mu.Lock()
+	if ib != nil {
+		f.applyServedUserAddLocked(ib.Tag, user)
+	}
+	f.mu.Unlock()
 	return nil
 }
 
@@ -123,8 +251,15 @@ func (f *stageFakeRuntime) RemoveUser(_ context.Context, ib *model.Inbound, emai
 	f.removeUsers.Add(1)
 	_, _, _, _, removeUser := f.hooks()
 	if removeUser != nil {
-		return removeUser(ib, email)
+		if err := removeUser(ib, email); err != nil {
+			return err
+		}
 	}
+	f.mu.Lock()
+	if ib != nil {
+		f.applyServedUserRemoveLocked(ib.Tag, email)
+	}
+	f.mu.Unlock()
 	return nil
 }
 
@@ -1401,6 +1536,215 @@ func TestStageConcurrentCommitAbortAndAdmissionRace(t *testing.T) {
 		}
 		if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
 			t.Fatalf("leaked reservation after admission race: active=%d reserved=%d", active, reserved)
+		}
+	})
+}
+
+func TestStageFailedRuntimeApplyReplayCannotClaimApplied(t *testing.T) {
+	t.Run("failed initial add followed by unchanged update stays pending then recovers", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		caller := f.caller()
+		port := f.nextPort()
+		revB := stageTestInbound(t, "stage-fail-add", port, "rev-b", 2)
+
+		// Initial staged Add commits SQL but runtime AddInbound fails; served runtime has nothing.
+		f.rt.setHooks(func(*model.Inbound) error { return errors.New("add handler failed") }, nil, nil, nil, nil)
+		hAdd, mAdd := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, revB.Tag, revB, nil)
+		addResp, err := f.commitStaged(t, caller, hAdd, mAdd)
+		if err != nil {
+			t.Fatalf("initial failed staged add: %v", err)
+		}
+		if addResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("initial failed add outcome = %v, want RESTART_PENDING", addResp.RuntimeOutcome)
+		}
+		if f.rt.hasServed(revB.Tag) {
+			t.Fatal("failed Add must not appear in fake runtime served state")
+		}
+		armAfterFail := f.arm.Load()
+		if armAfterFail != 1 {
+			t.Fatalf("initial failed add armed restart %d times, want 1", armAfterFail)
+		}
+
+		// Lifecycle stays blocked (pendingXrayRestart armed). Replay exact revision B via Update.
+		revBUpdate := *revB
+		revBUpdate.Id = int(addResp.InboundId)
+		f.rt.resetCounters()
+		hRep, mRep := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, revBUpdate.Id, revBUpdate.Tag, &revBUpdate, nil)
+		repResp, err := f.commitStaged(t, caller, hRep, mRep)
+		if err != nil {
+			t.Fatalf("blocked replay after failed add: %v", err)
+		}
+		if repResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("replay after failed add = %v, want RESTART_PENDING", repResp.RuntimeOutcome)
+		}
+		if f.arm.Load() != armAfterFail {
+			t.Fatalf("unchanged replay armed second restart: %d -> %d", armAfterFail, f.arm.Load())
+		}
+		if f.rt.hasServed(revB.Tag) {
+			t.Fatal("fake runtime falsely serves handler after blocked replay")
+		}
+
+		// Clear transient fault and pending flag: unchanged retry must actually install handler and converge.
+		pendingXrayRestart.Store(nil)
+		f.rt.setHooks(nil, nil, nil, nil, nil)
+		f.rt.resetCounters()
+		hRec, mRec := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, revBUpdate.Id, revBUpdate.Tag, &revBUpdate, nil)
+		recResp, err := f.commitStaged(t, caller, hRec, mRec)
+		if err != nil {
+			t.Fatalf("recovery unchanged retry: %v", err)
+		}
+		if recResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("recovery retry outcome = %v, want APPLIED", recResp.RuntimeOutcome)
+		}
+		if f.rt.adds.Load() != 1 || len(f.rt.servedClientEmails(revB.Tag)) != 2 {
+			t.Fatalf("recovery retry did not install handler: adds=%d served=%v", f.rt.adds.Load(), f.rt.servedClientEmails(revB.Tag))
+		}
+	})
+
+	t.Run("failed enabled update followed by identical update and subsequent delta", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		now := time.Unix(3000, 0)
+		var clockMu sync.Mutex
+		f.mgr.SetClockForTest(func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		})
+		caller := f.caller()
+		port := f.nextPort()
+		seedA := f.addInbound(stageTestInbound(t, "stage-fail-upd", port, "rev-a", 1))
+		if len(f.rt.servedClientEmails(seedA.Tag)) != 1 {
+			t.Fatalf("seed A served = %v, want 1 client", f.rt.servedClientEmails(seedA.Tag))
+		}
+
+		// Staged Update A -> B fails on user ops and fallback replacement; SQL has B while runtime keeps A.
+		revB := stageTestInbound(t, seedA.Tag, port, "rev-b", 2)
+		revB.Id = seedA.Id
+		f.rt.setHooks(
+			func(*model.Inbound) error { return errors.New("replace add failed") },
+			nil,
+			func(*model.Inbound) error { return errors.New("del failed") },
+			func(*model.Inbound, string) error { return errors.New("add user failed") },
+			func(*model.Inbound, string) error { return errors.New("remove user failed") },
+		)
+		hFail, mFail := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seedA.Id, seedA.Tag, revB, nil)
+		failResp, err := f.commitStaged(t, caller, hFail, mFail)
+		if err != nil {
+			t.Fatalf("failed update A->B: %v", err)
+		}
+		if failResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("failed update A->B outcome = %v, want RESTART_PENDING", failResp.RuntimeOutcome)
+		}
+		if got := f.rt.servedClientEmails(seedA.Tag); len(got) != 1 {
+			t.Fatalf("failed update mutated served state: %v", got)
+		}
+		armAfterFail := f.arm.Load()
+		if armAfterFail != 1 {
+			t.Fatalf("failed update armed restart %d times, want 1", armAfterFail)
+		}
+
+		// Replay identical B while lifecycle blocked: must not report APPLIED or arm another restart.
+		f.rt.resetCounters()
+		hRep, mRep := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seedA.Id, seedA.Tag, revB, nil)
+		repResp, err := f.commitStaged(t, caller, hRep, mRep)
+		if err != nil {
+			t.Fatalf("replay B after failed update: %v", err)
+		}
+		if repResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("replay B after failed update = %v, want RESTART_PENDING", repResp.RuntimeOutcome)
+		}
+		if f.arm.Load() != armAfterFail {
+			t.Fatalf("replay B armed second restart: %d -> %d", armAfterFail, f.arm.Load())
+		}
+		if got := f.rt.servedClientEmails(seedA.Tag); len(got) != 1 {
+			t.Fatalf("blocked replay unexpectedly altered served clients: %v", got)
+		}
+
+		// New revision C (3 clients) while runtime still only serves A (1 client) and SQL has B (2 clients):
+		// must NOT apply partial delta B->C (missing client 2); must replace handler so runtime serves all 3 clients.
+		pendingXrayRestart.Store(nil)
+		f.rt.setHooks(nil, nil, nil, nil, nil)
+		f.rt.resetCounters()
+		revC := stageTestInbound(t, seedA.Tag, port, "rev-c", 3)
+		revC.Id = seedA.Id
+		hC, mC := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seedA.Id, seedA.Tag, revC, nil)
+		cResp, err := f.commitStaged(t, caller, hC, mC)
+		if err != nil {
+			t.Fatalf("update C after failed B: %v", err)
+		}
+		if cResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("update C outcome = %v, want APPLIED", cResp.RuntimeOutcome)
+		}
+		if f.rt.adds.Load() != 1 || f.rt.addUsers.Load() != 0 {
+			t.Fatalf("update C against unverified base did not replace handler: adds=%d addUsers=%d", f.rt.adds.Load(), f.rt.addUsers.Load())
+		}
+		if got := f.rt.servedClientEmails(seedA.Tag); len(got) != 3 {
+			t.Fatalf("update C served %d clients (%v), want all 3", len(got), got)
+		}
+
+		// Expire both stage and push receipts, then replay unchanged C on healthy verified runtime:
+		// must confirm APPLIED via live match with 0 Del/Add RPCs and 0 restarts.
+		clockMu.Lock()
+		now = now.Add(3 * time.Minute)
+		clockMu.Unlock()
+		nodePushReceipt.Delete(seedA.Id)
+		f.rt.resetCounters()
+		armBefore := f.arm.Load()
+		hSame, mSame := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seedA.Id, seedA.Tag, revC, nil)
+		sameResp, err := f.commitStaged(t, caller, hSame, mSame)
+		if err != nil {
+			t.Fatalf("verified unchanged retry C: %v", err)
+		}
+		if sameResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("verified unchanged retry C = %v, want APPLIED", sameResp.RuntimeOutcome)
+		}
+		if f.rt.adds.Load() != 0 || f.rt.dels.Load() != 0 || f.arm.Load() != armBefore {
+			t.Fatalf("verified unchanged retry replaced handler or restarted: adds=%d dels=%d arm=%d->%d",
+				f.rt.adds.Load(), f.rt.dels.Load(), armBefore, f.arm.Load())
+		}
+	})
+
+	t.Run("real process live proof rejects drifted config and authorization", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		f.installFakeXray()
+		port := freeLoopbackPort(t)
+		revA := stageTestInbound(t, "stage-proc-proof", port, "rev-a", 1)
+		revB := stageTestInbound(t, "stage-proc-proof", port, "rev-b", 2)
+		proc := f.startFakeXray()
+		local := webruntime.NewLocal(webruntime.LocalDeps{
+			APIPort: func() int { return proc.GetAPIPort() },
+		})
+
+		cfgA := revA.GenXrayInboundConfig()
+		cfgB := revB.GenXrayInboundConfig()
+		// Handler missing from running config must not match.
+		if liveXrayInboundMatches(local, cfgA) {
+			t.Fatal("missing handler falsely matched live process")
+		}
+		proc.PutInbound(cfgA)
+		if !liveXrayInboundMatches(local, cfgA) {
+			t.Fatal("exact applied handler did not match live process")
+		}
+		if liveXrayInboundMatches(local, cfgB) {
+			t.Fatal("stale handler A falsely matched desired revision B")
+		}
+		// Unrecorded dynamic grant drift invalidates live match even when p.config still says A.
+		proc.RecordServedUser(cfgA.Tag, "vless", map[string]any{"email": "rogue@stage.test", "id": "0b6d5c2e-7c1a-4f4e-9d3b-000000009999"})
+		if liveXrayInboundMatches(local, cfgA) {
+			t.Fatal("divergent liveAuthorization falsely matched A")
+		}
+		// Authoritative PutInbound of B restores exact match for B.
+		proc.PutInbound(cfgB)
+		if !liveXrayInboundMatches(local, cfgB) {
+			t.Fatal("authoritative PutInbound B did not match live process")
+		}
+		// UpdateInboundConfigSnapshot advances snapshot only while config pointer matches.
+		prevCfg := proc.GetConfig()
+		if !proc.UpdateInboundConfigSnapshot(prevCfg, cfgA) {
+			t.Fatal("UpdateInboundConfigSnapshot failed for current config pointer")
+		}
+		if proc.UpdateInboundConfigSnapshot(prevCfg, cfgB) {
+			t.Fatal("UpdateInboundConfigSnapshot succeeded for stale config pointer")
 		}
 	})
 }

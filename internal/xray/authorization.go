@@ -116,6 +116,24 @@ func (users inboundAuthorization) add(email string, key authorizationKey) bool {
 	return true
 }
 
+func inboundAuthorizationEqual(live, want inboundAuthorization) bool {
+	if len(live) != len(want) {
+		return false
+	}
+	for email, wantUser := range want {
+		liveUser, ok := live[email]
+		if !ok || len(liveUser.keys) != len(wantUser.keys) {
+			return false
+		}
+		for _, key := range wantUser.keys {
+			if !slices.Contains(liveUser.keys, key) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func configAuthorization(config *Config) runtimeAuthorization {
 	authorization := make(runtimeAuthorization)
 	if config != nil {

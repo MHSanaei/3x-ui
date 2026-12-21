@@ -737,6 +737,175 @@ func rawEqualNormalized(a, b json_util.RawMessage) bool {
 	return bytes.Equal(na, nb)
 }
 
+type vlessLiveClientKey struct {
+	id          string
+	flow        string
+	reverseJSON string
+	level       int64
+	seed        [4]uint32
+	hasSeed     bool
+}
+
+// xrayEffectiveInboundEqual reports whether two inbound configs are equivalent to
+// Xray-core, ignoring panel-only client/stream metadata and client slice order for VLESS.
+func xrayEffectiveInboundEqual(a, b *InboundConfig) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Port != b.Port || a.Protocol != b.Protocol || a.Tag != b.Tag {
+		return false
+	}
+	if !rawEqualNormalized(a.Listen, b.Listen) || !rawEqualNormalized(a.Sniffing, b.Sniffing) {
+		return false
+	}
+	if !strings.EqualFold(a.Protocol, "vless") {
+		return inboundEqualNormalized(a, b)
+	}
+	if !rawEqualNormalized(stripPanelStreamMetadata(a.StreamSettings), stripPanelStreamMetadata(b.StreamSettings)) {
+		return false
+	}
+	aRest, aClients, aOK := canonicalVLESSSettingsForLiveMatch(a.Settings, a.StreamSettings)
+	bRest, bClients, bOK := canonicalVLESSSettingsForLiveMatch(b.Settings, b.StreamSettings)
+	if !aOK || !bOK || !bytes.Equal(aRest, bRest) || len(aClients) != len(bClients) {
+		return false
+	}
+	for email, aKey := range aClients {
+		if bKey, ok := bClients[email]; !ok || aKey != bKey {
+			return false
+		}
+	}
+	return true
+}
+
+func stripPanelStreamMetadata(raw json_util.RawMessage) json_util.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var stream map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&stream) != nil || stream == nil {
+		return raw
+	}
+	if tlsSettings, ok := stream["tlsSettings"].(map[string]any); ok {
+		delete(tlsSettings, "settings")
+	}
+	if realitySettings, ok := stream["realitySettings"].(map[string]any); ok {
+		delete(realitySettings, "settings")
+	}
+	delete(stream, "externalProxy")
+	out, err := json.Marshal(stream)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func vlessStreamAllowsFlow(streamRaw json_util.RawMessage, settings map[string]any) bool {
+	var stream struct {
+		Network  string `json:"network"`
+		Security string `json:"security"`
+	}
+	_ = json.Unmarshal(streamRaw, &stream)
+	if stream.Network == "xdrive" {
+		return false
+	}
+	if (strings.EqualFold(stream.Network, "tcp") || strings.EqualFold(stream.Network, "raw")) &&
+		(stream.Security == "tls" || stream.Security == "reality") {
+		return true
+	}
+	for _, key := range []string{"encryption", "decryption"} {
+		if v, ok := settings[key].(string); ok {
+			v = strings.TrimSpace(v)
+			if v != "" && !strings.EqualFold(v, "none") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func canonicalVLESSSettingsForLiveMatch(raw, streamRaw json_util.RawMessage) ([]byte, map[string]vlessLiveClientKey, bool) {
+	if len(raw) == 0 {
+		return nil, nil, false
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(raw, &settings) != nil || settings == nil {
+		return nil, nil, false
+	}
+	rawClients, hasClients := settings["clients"]
+	if !hasClients {
+		return nil, nil, false
+	}
+	var clientItems []struct {
+		Email    string          `json:"email"`
+		ID       string          `json:"id"`
+		Flow     string          `json:"flow"`
+		Level    int64           `json:"level"`
+		Reverse  json.RawMessage `json:"reverse"`
+		Testseed any             `json:"testseed"`
+	}
+	if json.Unmarshal(rawClients, &clientItems) != nil {
+		return nil, nil, false
+	}
+	var inboundSeed []uint32
+	if mayContainTestseedKey(raw) {
+		inboundSeed = vlessSettingsTestseed(raw)
+	}
+	delete(settings, "clients")
+	restMap := make(map[string]any, len(settings))
+	for k, v := range settings {
+		var decoded any
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.UseNumber()
+		if dec.Decode(&decoded) != nil {
+			return nil, nil, false
+		}
+		restMap[k] = decoded
+	}
+	allowFlow := vlessStreamAllowsFlow(streamRaw, restMap)
+	delete(restMap, "encryption")
+	rest, err := json.Marshal(restMap)
+	if err != nil {
+		return nil, nil, false
+	}
+	clients := make(map[string]vlessLiveClientKey, len(clientItems))
+	for i := range clientItems {
+		item := &clientItems[i]
+		if item.Email == "" {
+			return nil, nil, false
+		}
+		if _, dup := clients[item.Email]; dup {
+			return nil, nil, false
+		}
+		key := vlessLiveClientKey{id: item.ID, level: item.Level}
+		if allowFlow && item.Flow != "" {
+			if item.Flow == "xtls-rprx-vision-udp443" {
+				key.flow = "xtls-rprx-vision"
+			} else {
+				key.flow = item.Flow
+			}
+		}
+		if len(item.Reverse) > 0 && !bytes.Equal(bytes.TrimSpace(item.Reverse), []byte("null")) {
+			if normRev, ok := canonicalJSON(json_util.RawMessage(item.Reverse)); ok {
+				key.reverseJSON = string(normRev)
+			} else {
+				key.reverseJSON = string(item.Reverse)
+			}
+		}
+		seed := parseVLESSTestseed(item.Testseed)
+		if len(seed) < 4 && len(inboundSeed) >= 4 {
+			seed = inboundSeed
+		}
+		if len(seed) >= 4 {
+			key.seed = [4]uint32{seed[0], seed[1], seed[2], seed[3]}
+			key.hasSeed = true
+		}
+		clients[item.Email] = key
+	}
+	return rest, clients, true
+}
+
 // canonicalJSON renders a JSON value in canonical form: sorted object keys,
 // no insignificant whitespace, exact number digits (json.Number). Empty
 // input and JSON null both canonicalize to nil.

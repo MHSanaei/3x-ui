@@ -2616,7 +2616,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 	}
 
-	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed bool
+	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed, runtimeUnverified, xrayConfigChanged bool
 	var runningBefore model.Inbound
 	var storedClientsSnapshot, newClientsSnapshot []model.Client
 	var postCommitApply func()
@@ -2902,7 +2902,26 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 					if runtimeInbound != nil && runningSnap != nil {
 						runningInbound, _ = buildRuntimeInboundFromSnapshot(&runningCopy, runningSnap)
 					}
-					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
+					if s.StageOutcome != nil && runtimeInbound != nil {
+						// Staged VLESS: trust unchanged/delta hot apply only when live runtime matches the base.
+						nextCfg := runtimeInbound.GenXrayInboundConfig()
+						if !xrayConfigChanged {
+							if liveXrayInboundMatches(rt, nextCfg) {
+								return
+							}
+							if xrayLifecycleUnsettled() {
+								runtimeUnverified = true
+								return
+							}
+						} else if runningInbound != nil {
+							oldCfg := runningInbound.GenXrayInboundConfig()
+							if diff, ok := xray.InboundUserOps(oldCfg, nextCfg); ok && !diff.Empty() && liveXrayInboundMatches(rt, oldCfg) {
+								if applyInboundUserOpsDiff(rt, runtimeInbound, nextCfg, diff) {
+									return
+								}
+							}
+						}
+					} else if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
 						return
 					}
 					add := func() error { return rt.AddInbound(context.Background(), runtimeInbound) }
@@ -3057,7 +3076,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	InvalidateInboundSettingsCache(oldInbound.Id)
 	var revokesAccess bool
 	if inbound.NodeID == nil {
-		xrayConfigChanged := fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
+		xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
 		if xrayConfigChanged {
 			revokesAccess = inboundUpdateRevokesAccess(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
 			xrayState.noteConfigChange()
@@ -3083,10 +3102,10 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if needRestart && s.ArmRestart != nil {
 		s.ArmRestart()
 	}
-	receiptOK = !applyFailed
+	receiptOK = !applyFailed && !runtimeUnverified
 	applyOutcome.NeedRestart = needRestart
 	applyOutcome.ApplyFailed = applyFailed
-	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed && !runtimeUnverified
 	return inbound, needRestart, nil
 }
 
@@ -3317,12 +3336,14 @@ func resolveInboundApplyOutcome(outcome InboundApplyOutcome) InboundApplyOutcome
 	return outcome
 }
 
+func xrayLifecycleUnsettled() bool {
+	return isManuallyStopped.Load() || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() ||
+		xrayState.heldBackReason() != "" || xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
+		xrayState.launchingProcess() != nil || xrayState.pendingRecovery() != nil
+}
+
 func xrayLifecycleCoveredAfter(anchor uint64) bool {
-	if isManuallyStopped.Load() || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
-		return false
-	}
-	if xrayState.heldBackReason() != "" || xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
-		xrayState.launchingProcess() != nil || xrayState.pendingRecovery() != nil {
+	if xrayLifecycleUnsettled() {
 		return false
 	}
 	if !(&XrayService{}).IsXrayRunning() {
@@ -3331,13 +3352,49 @@ func xrayLifecycleCoveredAfter(anchor uint64) bool {
 	return xrayLastCompletedSeq.Load() > anchor
 }
 
+type liveInboundVerifier interface {
+	LiveInboundMatches(expected *xray.InboundConfig) bool
+}
+
+func liveXrayInboundMatches(rt runtime.Runtime, expected *xray.InboundConfig) bool {
+	if expected == nil || xrayLifecycleUnsettled() {
+		return false
+	}
+	if local, ok := rt.(*runtime.Local); ok {
+		process := currentXrayProcess()
+		if process == nil || !process.IsRunning() || process.Retired() {
+			return false
+		}
+		epochBefore := local.ClientCredentialEpoch()
+		for _, e := range epochBefore {
+			if e%2 != 0 {
+				return false
+			}
+		}
+		if !process.LiveInboundMatches(expected) {
+			return false
+		}
+		return process == currentXrayProcess() && !process.Retired() &&
+			!xrayLifecycleUnsettled() && epochBefore == local.ClientCredentialEpoch()
+	}
+	if verifier, ok := rt.(liveInboundVerifier); ok {
+		return verifier.LiveInboundMatches(expected)
+	}
+	return false
+}
+
 // applyInboundUserOps handles client-only changes in place, or returns false
 // when the handler must be rebuilt.
 func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool {
-	diff, ok := xray.InboundUserOps(running.GenXrayInboundConfig(), next.GenXrayInboundConfig())
+	nextCfg := next.GenXrayInboundConfig()
+	diff, ok := xray.InboundUserOps(running.GenXrayInboundConfig(), nextCfg)
 	if !ok {
 		return false
 	}
+	return applyInboundUserOpsDiff(rt, next, nextCfg, diff)
+}
+
+func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, nextCfg *xray.InboundConfig, diff *xray.HotDiff) bool {
 	if next.Protocol == model.WireGuard {
 		if !diff.Empty() {
 			if len(diff.RemovedUsers) > 0 {
@@ -3349,6 +3406,15 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 		}
 		return true
 	}
+	local, isLocal := rt.(*runtime.Local)
+	var process *xray.Process
+	var cfgBefore *xray.Config
+	if isLocal && !diff.Empty() {
+		process = currentXrayProcess()
+		if process != nil && !process.Retired() {
+			cfgBefore = process.GetConfig()
+		}
+	}
 	ctx := context.Background()
 	for _, u := range diff.RemovedUsers {
 		if err := rt.RemoveUser(ctx, next, u.Email); err != nil && !xray.IsMissingUserErr(err) {
@@ -3356,17 +3422,32 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 			return false
 		}
 	}
+	var addUser func(map[string]any) error
+	if isLocal && next.Protocol == model.VLESS && len(diff.AddedUsers) > 0 {
+		// Resolve inbound VLESS testseed once instead of scanning next.Settings per added user.
+		testseed := xray.InboundTestseed(string(next.Protocol), next.Settings)
+		addUser = func(user map[string]any) error {
+			return local.AddUserWithResolvedTestseed(ctx, next, user, testseed)
+		}
+	} else {
+		addUser = func(user map[string]any) error {
+			return rt.AddUser(ctx, next, user)
+		}
+	}
 	for _, u := range diff.AddedUsers {
-		err := rt.AddUser(ctx, next, u.User)
+		err := addUser(u.User)
 		if xray.IsUserExistsErr(err) {
 			if err = rt.RemoveUser(ctx, next, u.Email); err == nil {
-				err = rt.AddUser(ctx, next, u.User)
+				err = addUser(u.User)
 			}
 		}
 		if err != nil {
 			logger.Debug("Unable to add client", u.Email, "in place on", rt.Name(), ":", err)
 			return false
 		}
+	}
+	if isLocal && !diff.Empty() && process != nil && cfgBefore != nil && process == currentXrayProcess() && !process.Retired() {
+		process.UpdateInboundConfigSnapshot(cfgBefore, nextCfg)
 	}
 	logger.Debug("Inbound clients updated in place on", rt.Name(), ":", next.Tag)
 	return true

@@ -1152,17 +1152,19 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 		outcome.NeedRestart = true
 		outcome.HasXrayFence = false
 	} else {
-		rec := &inboundStageReceipt{
-			handle:            entry.handle,
-			caller:            caller,
-			dbGen:             entry.dbGen,
-			payloadSHA256:     entry.payloadSHA256,
-			totalBytes:        entry.totalBytes,
-			outcome:           outcome,
-			createdAt:         m.now(),
-			lastAppliedTarget: stageTargetKey{op: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, targetID: outcome.InboundID},
+		if !outcome.ApplyFailed && (outcome.RuntimeApplied || outcome.NeedRestart) {
+			rec := &inboundStageReceipt{
+				handle:            entry.handle,
+				caller:            caller,
+				dbGen:             entry.dbGen,
+				payloadSHA256:     entry.payloadSHA256,
+				totalBytes:        entry.totalBytes,
+				outcome:           outcome,
+				createdAt:         m.now(),
+				lastAppliedTarget: stageTargetKey{op: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, targetID: outcome.InboundID},
+			}
+			m.storeReceipt(rec)
 		}
-		m.storeReceipt(rec)
 		if !outcome.ApplyFailed {
 			outcome = resolveInboundApplyOutcome(outcome)
 		}
