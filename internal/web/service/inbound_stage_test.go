@@ -627,6 +627,7 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 	// Simulate a build that started before the revision committed: its completion
 	// only advances to the post-commit fence, which cannot acknowledge the revision.
 	pendingXrayRestart.Store(nil)
+	f.startFakeXray()
 	xrayLastCompletedSeq.Store(fence)
 	again, err = f.mgr.Begin(t.Context(), caller, beginReq)
 	if err != nil {
@@ -638,7 +639,6 @@ func TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle(t *testing.T) 
 
 	// A real running core whose config covers the commit is only accepted once a
 	// subsequent lifecycle completed past the fence and no held-back cause remains.
-	f.startFakeXray()
 	xrayLastCompletedSeq.Store(fence + 1)
 	xrayState.setMismatchCause("held back")
 	again, err = f.mgr.Begin(t.Context(), caller, beginReq)

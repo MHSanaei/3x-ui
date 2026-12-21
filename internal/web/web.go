@@ -854,6 +854,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	} else {
 		service.ClearServerContext(s.ctx)
 	}
+	if err := runPanelStopPhase("inbound stage cleanup", func() error {
+		service.AbortAllInboundStages()
+		return nil
+	}); err != nil {
+		logger.Warning("inbound stage cleanup on shutdown failed:", err)
+	}
 	if s.cronGuard != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			s.cronGuard.stop()

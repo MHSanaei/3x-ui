@@ -3044,6 +3044,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 		recOutcome = resolveInboundApplyOutcome(recOutcome)
 		applyOutcome = recOutcome
+		if recOutcome.NeedRestart && !recOutcome.RuntimeApplied && s.ArmRestart != nil {
+			s.ArmRestart()
+		}
 		return oldInbound, recOutcome.NeedRestart && !recOutcome.RuntimeApplied, nil
 	}
 	applyOutcome.XrayApplyFence = xrayApplySeq.Load()

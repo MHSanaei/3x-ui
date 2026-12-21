@@ -335,6 +335,21 @@ jobs:
             fi
           done
 
+      - name: PostgreSQL inbound stage receiver regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          test -n "$XUI_TEST_PG_DSN"
+          pattern='^(TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome|TestStageAbortBeforeAdmissionPreventsMutation|TestStageFailedDisableAndSidecarFailureStayPending|TestStageIdleExpiryRemovesSpoolWithoutRPC|TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup|TestStageInUseExpiryRetainsReservationUntilCleanup|TestStageLimitsMaintainedAndReleaseOnce|TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle|TestStageReceiptDoesNotBindConcurrentWriterState|TestStageReceiptReplayAfterExpiryAndRestart|TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision)$'
+          go test ./internal/web/service -run "$pattern" -count=1 -v | tee /tmp/postgres-inbound-stage-service.log
+          for test in TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome TestStageAbortBeforeAdmissionPreventsMutation TestStageFailedDisableAndSidecarFailureStayPending TestStageIdleExpiryRemovesSpoolWithoutRPC TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup TestStageInUseExpiryRetainsReservationUntilCleanup TestStageLimitsMaintainedAndReleaseOnce TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle TestStageReceiptDoesNotBindConcurrentWriterState TestStageReceiptReplayAfterExpiryAndRestart TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-inbound-stage-service.log; then
+              echo "expected PostgreSQL inbound stage receiver test to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL frozen group identity
         run: |
           set -o pipefail
