@@ -51,7 +51,7 @@ func TestTunnelConfGoldenFixtures(t *testing.T) {
 			}
 			s := &SubService{address: fixture.Address, hostsLoaded: map[int]bool{0: true}}
 			got := [][]string{}
-			for _, config := range s.tunnelConfigs(inbound, fixture.Email) {
+			for _, config := range s.tunnelConfigs(inbound, settingsClient(t, inbound, fixture.Email)) {
 				got = append(got, confLines(config.Text))
 			}
 			if !reflect.DeepEqual(got, fixture.Configs) {

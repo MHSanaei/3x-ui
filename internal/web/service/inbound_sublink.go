@@ -34,7 +34,7 @@ type ClientTunnelConfig struct {
 
 // ClientTunnelConfigProvider renders a client's WireGuard and AmneziaWG .conf files.
 type ClientTunnelConfigProvider interface {
-	TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) ([]ClientTunnelConfig, error)
+	TunnelConfigsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) ([]ClientTunnelConfig, error)
 }
 
 var (
@@ -111,21 +111,21 @@ func (s *InboundService) GetClientTunnelConfigs(host string, email string) ([]Cl
 	if !ok {
 		return nil, common.NewError("tunnel config provider not registered")
 	}
-	if _, err := s.clientService.GetRecordByEmail(nil, email); err != nil {
+	rec, err := s.clientService.GetRecordByEmail(nil, email)
+	if err != nil {
 		return nil, err
 	}
 	var inbounds []*model.Inbound
 	if err := database.GetDB().Model(&model.Inbound{}).
 		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Where("clients.email = ? AND inbounds.protocol IN ?", email, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+		Where("client_inbounds.client_id = ? AND inbounds.protocol IN ?", rec.Id, []model.Protocol{model.WireGuard, model.AmneziaWG}).
 		Order("inbounds.id ASC").Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
 	if len(inbounds) == 0 {
 		return []ClientTunnelConfig{}, nil
 	}
-	configs, err := provider.TunnelConfigsForClient(host, inbounds, email)
+	configs, err := provider.TunnelConfigsForClient(host, inbounds, rec)
 	if err != nil {
 		return nil, err
 	}

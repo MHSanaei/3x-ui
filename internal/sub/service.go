@@ -226,11 +226,8 @@ func (s *SubService) primeLinkClients(inboundId int, clients []model.Client, com
 	}
 }
 
-// clientForLink resolves one client of an inbound by email for link
-// generation: from the per-request cache when primed, otherwise via
-// clientsForLinkExport (clients-table UUID identity with settings-JSON
-// fallback for share-link protocols; settings JSON for WireGuard/AmneziaWG
-// tunnel fields) and caches the list.
+// clientForLink resolves one client of an inbound by email: from the per-request cache when
+// primed, otherwise through clientsForLinkExport, whose list it caches.
 func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.Client, bool) {
 	if m, ok := s.clientsByInbound[inbound.Id]; ok {
 		if c, hit := m[email]; hit {

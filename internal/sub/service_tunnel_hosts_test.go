@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func seedTunnelSubInbound(t *testing.T, protocol model.Protocol, tag, subID, email, settings string, port int) *model.Inbound {
@@ -110,8 +111,14 @@ func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
 			ib := seedTunnelSubInbound(t, model.WireGuard, "wg-in", "sub-bound", email, settings, 51820)
 			closed := seedHost(t, &model.Host{GroupId: "closed", InboundId: ib.Id, SortOrder: 1, Remark: "off", Address: "closed.example.com", IsDisabled: true})
 			seedHost(t, &model.Host{GroupId: "open", InboundId: ib.Id, SortOrder: 2, Remark: "on", Address: "open.example.com"})
-			provider := NewLinkProvider()
-			configs, err := provider.TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, email)
+			render := func() ([]service.ClientTunnelConfig, error) {
+				var rec model.ClientRecord
+				if err := database.GetDB().Where("email = ?", email).First(&rec).Error; err != nil {
+					t.Fatal(err)
+				}
+				return NewLinkProvider().TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, &rec)
+			}
+			configs, err := render()
 			if err != nil || len(configs) != 1 || configs[0].Endpoint != "open.example.com:51820" {
 				t.Fatalf("unbound configs = %+v (%v), want one on open.example.com:51820", configs, err)
 			}
@@ -126,7 +133,7 @@ func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
 				setClientGroup(t, email, group.Name)
 				bindHostGroup(t, "closed", group.Id)
 			}
-			configs, err = provider.TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, email)
+			configs, err = render()
 			if err != nil || len(configs) != 0 {
 				t.Fatalf("bound to a disabled Host = %+v (%v), want no configs", configs, err)
 			}

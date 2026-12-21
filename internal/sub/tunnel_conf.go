@@ -14,14 +14,21 @@ import (
 
 // TunnelConfigsForClient renders the client's .conf files for the panel; disabled devices
 // are included so the devices window can list them.
-func (p *LinkProvider) TunnelConfigsForClient(host string, inbounds []*model.Inbound, email string) ([]service.ClientTunnelConfig, error) {
+func (p *LinkProvider) TunnelConfigsForClient(host string, inbounds []*model.Inbound, rec *model.ClientRecord) ([]service.ClientTunnelConfig, error) {
 	svc := p.build(host)
 	if err := svc.loadSubscriptionHosts(inbounds); err != nil {
 		return nil, err
 	}
+	target := []model.Client{*rec.ToClient()}
 	var out []service.ClientTunnelConfig
 	for _, inbound := range inbounds {
-		out = append(out, svc.tunnelConfigs(inbound, email)...)
+		peers, err := svc.overlayInboundTunnelIdentity(inbound, target)
+		if err != nil {
+			return nil, err
+		}
+		for _, client := range peers {
+			out = append(out, svc.tunnelConfigs(inbound, client)...)
+		}
 	}
 	return out, nil
 }
@@ -33,16 +40,12 @@ type tunnelIdentity struct {
 }
 
 // tunnelConfigs follows the client's links: the same host endpoints, bindings and remarks.
-func (s *SubService) tunnelConfigs(inbound *model.Inbound, email string) []service.ClientTunnelConfig {
+func (s *SubService) tunnelConfigs(inbound *model.Inbound, client model.Client) []service.ClientTunnelConfig {
 	if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG {
 		return nil
 	}
 	baseEps, closed := s.hostEndpoints(inbound, "raw")
 	if closed {
-		return nil
-	}
-	client, ok := s.clientForLink(inbound, email)
-	if !ok {
 		return nil
 	}
 	target := inbound
@@ -62,7 +65,7 @@ func (s *SubService) tunnelConfigs(inbound *model.Inbound, email string) []servi
 	var out []service.ClientTunnelConfig
 	for _, identity := range identities {
 		for _, e := range endpoints {
-			text := s.tunnelConfigText(target, identity.client, e.Address, e.Port, s.endpointRemark(target, email, e.ep, ""))
+			text := s.tunnelConfigText(target, identity.client, e.Address, e.Port, s.endpointRemark(target, client.Email, e.ep, ""))
 			if text == "" {
 				continue
 			}

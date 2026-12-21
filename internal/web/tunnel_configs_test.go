@@ -105,6 +105,96 @@ func TestClientTunnelConfigsRefuseWhenHostsCannotLoad(t *testing.T) {
 	}
 }
 
+func addWireguardInbound(p *linkPanel, remark string, port int) int {
+	return p.addInbound(map[string]any{
+		"remark": remark, "protocol": "wireguard", "port": port, "enable": true,
+		"settings": map[string]any{"secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=", "mtu": 1420, "clients": []any{}},
+	})
+}
+
+// The endpoint renders the client it already read: a failing read of every client on the
+// inbound must neither run nor drop the client's Host binding.
+func TestClientTunnelConfigsReadOnlyTheTargetClient(t *testing.T) {
+	p := newLinkPanel(t)
+	id := addWireguardInbound(p, "wg", 39504)
+	p.addClient(map[string]any{"email": "dave", "enable": true}, id)
+	closed := &model.Host{InboundId: id, GroupId: "closed", Remark: "off", Address: "closed.example.com", Port: 8443, IsDisabled: true}
+	dbCreate(t, closed)
+	dbCreate(t, &model.Host{InboundId: id, GroupId: "open", Remark: "on", Address: "open.example.com", Port: 8443})
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", "dave").
+		Update("client_host_rule_ids", model.EncodeClientHostRuleIds([]int{closed.Id})).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.InvalidateAllInboundMeta()
+
+	db := database.GetDB()
+	listed := 0
+	const failClientList = "test:fail_inbound_client_list"
+	if err := db.Callback().Query().Before("gorm:query").Register(failClientList, func(tx *gorm.DB) {
+		if tx.Statement.Table == "clients" && strings.Contains(strings.Join(tx.Statement.Selects, ","), "flow_override") {
+			listed++
+			_ = tx.AddError(errors.New("clients list unavailable"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(failClientList) })
+
+	if configs := p.tunnelConfigs("dave"); len(configs) != 0 {
+		t.Errorf("configs = %+v, want none for a client bound to a disabled Host", configs)
+	}
+	if listed != 0 {
+		t.Errorf("read the inbound's whole client list %d times", listed)
+	}
+}
+
+// Each attached inbound renders its own peer of the client, never another inbound's.
+func TestClientTunnelConfigsKeepEachInboundsPeer(t *testing.T) {
+	p := newLinkPanel(t)
+	first := addWireguardInbound(p, "wg-a", 39505)
+	second := addWireguardInbound(p, "wg-b", 39506)
+	p.addClient(map[string]any{"email": "erin", "enable": true}, first, second)
+
+	configs := p.tunnelConfigs("erin")
+	if len(configs) != 2 {
+		t.Fatalf("configs = %+v, want one per inbound", configs)
+	}
+	for _, config := range configs {
+		var inbound model.Inbound
+		if err := database.GetDB().First(&inbound, config.InboundId).Error; err != nil {
+			t.Fatal(err)
+		}
+		peers, err := service.ParseInboundSettingsClients(inbound.Settings)
+		if err != nil || len(peers) != 1 {
+			t.Fatalf("inbound %d peers = %+v (%v)", inbound.Id, peers, err)
+		}
+		for _, line := range []string{"PrivateKey = " + peers[0].PrivateKey, "Address = " + strings.Join(peers[0].AllowedIPs, ", ")} {
+			if !strings.Contains(config.Text, line+"\n") {
+				t.Errorf("inbound %d config lacks its own %q:\n%s", inbound.Id, line, config.Text)
+			}
+		}
+	}
+	if configs[0].Text == configs[1].Text {
+		t.Error("both inbounds rendered the same peer")
+	}
+}
+
+func TestClientTunnelConfigsRefuseMalformedPeerSettings(t *testing.T) {
+	p := newLinkPanel(t)
+	id := addWireguardInbound(p, "wg", 39507)
+	p.addClient(map[string]any{"email": "frank", "enable": true}, id)
+	dbUpdate(t, &model.Inbound{}, id, "settings", `{"clients":[{"email":"frank","privateKey":`)
+	service.InvalidateAllInboundMeta()
+
+	res := p.request(http.MethodGet, "/clients/tunnelConfigs/frank", p.token, nil, directHost)
+	if res.Success || len(res.Obj) != 0 && string(res.Obj) != "null" {
+		t.Errorf("malformed settings = %+v, want a refusal without configs", res)
+	}
+	if cache := res.header.Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("refusal Cache-Control = %q, want no-store", cache)
+	}
+}
+
 func TestClientTunnelConfigsWithoutATunnel(t *testing.T) {
 	p := newLinkPanel(t)
 	id := p.addInbound(vlessInbound("edge", 39502))

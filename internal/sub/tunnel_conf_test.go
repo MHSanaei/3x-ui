@@ -6,6 +6,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 const (
@@ -65,6 +66,21 @@ func TestWireguardConfigTextFields(t *testing.T) {
 	}
 }
 
+func settingsClient(t *testing.T, inbound *model.Inbound, email string) model.Client {
+	t.Helper()
+	clients, err := service.ParseInboundSettingsClients(inbound.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range clients {
+		if client.Email == email {
+			return client
+		}
+	}
+	t.Fatalf("no client %q in the inbound settings", email)
+	return model.Client{}
+}
+
 func TestTunnelConfigsListEveryDevice(t *testing.T) {
 	inbound := &model.Inbound{
 		Protocol: model.WireGuard,
@@ -76,7 +92,7 @@ func TestTunnelConfigsListEveryDevice(t *testing.T) {
 				{"id":"tablet","name":"Tablet","enable":false,"privateKey":"tablet-key","publicKey":"tablet-pub","allowedIPs":["10.0.0.4/32"]}]}]}`,
 	}
 	s := &SubService{address: "vpn.example.test", hostsLoaded: map[int]bool{0: true}}
-	configs := s.tunnelConfigs(inbound, "alice")
+	configs := s.tunnelConfigs(inbound, settingsClient(t, inbound, "alice"))
 	want := []struct {
 		id, name, key, address string
 		enabled                bool
