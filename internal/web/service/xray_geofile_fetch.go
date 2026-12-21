@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -26,49 +27,82 @@ func (e *geofileDownloadingError) Error() string {
 
 func (e *geofileDownloadingError) Is(target error) bool { return target == ErrGeofileDownloading }
 
+type geofileFetch struct {
+	done       chan struct{}
+	err        string
+	localNames map[string]struct{}
+}
+
 // geofileFetches tracks the databases being downloaded for a config that names them and
 // why the last attempt failed, so a refused config can say whether to wait or what broke.
 type geofileFetches struct {
 	mu       sync.Mutex
 	running  sync.WaitGroup
-	inFlight map[string]struct{}
+	inFlight map[string]*geofileFetch
 	failures map[string]string
 }
 
-var xrayGeofileFetches = &geofileFetches{inFlight: map[string]struct{}{}, failures: map[string]string{}}
+var xrayGeofileFetches = &geofileFetches{inFlight: map[string]*geofileFetch{}, failures: map[string]string{}}
 
-// claim marks the names nobody is downloading yet as in flight and returns them, with the
-// failure of the previous attempt at any of the names.
-func (f *geofileFetches) claim(names []string) (claimed []string, lastFailure string) {
+// claim marks the names nobody is downloading yet as in flight and returns them,
+// any already-running fetches to await, and the previous failure if any.
+func (f *geofileFetches) claim(names []string, localXray bool) (claimed []string, own *geofileFetch, wait []*geofileFetch, lastFailure string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	seen := map[*geofileFetch]struct{}{}
 	for _, name := range names {
+		if xrayAssetExists(name) {
+			continue
+		}
 		if failure := f.failures[name]; failure != "" {
 			lastFailure = failure
 		}
-		if _, busy := f.inFlight[name]; busy {
+		if existing, busy := f.inFlight[name]; busy {
+			if localXray {
+				existing.localNames[name] = struct{}{}
+			}
+			if _, added := seen[existing]; !added {
+				seen[existing] = struct{}{}
+				wait = append(wait, existing)
+			}
 			continue
 		}
-		f.inFlight[name] = struct{}{}
+		if own == nil {
+			own = &geofileFetch{done: make(chan struct{}), localNames: map[string]struct{}{}}
+		}
+		if localXray {
+			own.localNames[name] = struct{}{}
+		}
+		f.inFlight[name] = own
 		claimed = append(claimed, name)
 	}
 	if len(claimed) > 0 {
 		f.running.Add(1)
 	}
-	return claimed, lastFailure
+	return claimed, own, wait, lastFailure
 }
 
-func (f *geofileFetches) release(names []string, failure string) {
+// release publishes the batch result before any local lifecycle action runs.
+func (f *geofileFetches) release(names []string, own *geofileFetch, failure string) (notify, retry bool) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	own.err = failure
 	for _, name := range names {
-		delete(f.inFlight, name)
-		delete(f.failures, name)
-		if failure != "" {
-			f.failures[name] = failure
+		if f.inFlight[name] == own {
+			delete(f.inFlight, name)
+			delete(f.failures, name)
+			if failure != "" && !xrayAssetExists(name) {
+				f.failures[name] = failure
+			}
 		}
 	}
-	f.mu.Unlock()
-	f.running.Done()
+	for name := range own.localNames {
+		if !xrayAssetExists(name) {
+			retry = true
+		}
+	}
+	close(own.done)
+	return len(own.localNames) > 0, retry
 }
 
 // geofilesInstallIntoCoreAssets reports whether a database the panel downloads lands where
@@ -114,18 +148,40 @@ func missingGeofiles(cfg *xray.Config) []string {
 	return missing
 }
 
-// downloadMissingGeofiles fetches the databases cfg names for a caller that asks the core
-// about cfg itself and does not hold the Xray lifecycle lock.
-func downloadMissingGeofiles(cfg *xray.Config) error {
+// downloadMissingGeofilesContext coalesces concurrent geofile downloads through
+// xrayGeofileFetches and stops waiting if ctx is canceled.
+func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	missing := missingGeofiles(cfg)
 	if len(missing) == 0 {
 		return nil
 	}
-	wanted := make(map[string]geofileEntry, len(missing))
-	for _, name := range missing {
-		wanted[name] = geofileAllowlist[name]
+	claimed, own, wait, _ := xrayGeofileFetches.claim(missing, false)
+	if len(claimed) > 0 {
+		wait = append(wait, own)
+		go (&XrayService{}).fetchGeofiles(claimed, own)
 	}
-	if _, failures := (&ServerService{}).installGeofiles(wanted); len(failures) > 0 {
+	var failures []string
+	for _, entry := range wait {
+		select {
+		case <-entry.done:
+			if entry.err != "" {
+				failures = append(failures, entry.err)
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	missing = slices.DeleteFunc(missing, xrayAssetExists)
+	if len(missing) > 0 {
+		if len(failures) == 0 {
+			failures = append(failures, "file still missing after download")
+		}
 		return fmt.Errorf("geo database %s could not be downloaded: %s", strings.Join(missing, ", "), strings.Join(failures, "; "))
 	}
 	return nil
@@ -138,13 +194,12 @@ func (s *XrayService) awaitGeofiles(cfg *xray.Config) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	claimed, lastFailure := xrayGeofileFetches.claim(missing)
+	claimed, own, wait, lastFailure := xrayGeofileFetches.claim(missing, true)
+	if len(claimed) == 0 && len(wait) == 0 {
+		return nil
+	}
 	if len(claimed) > 0 {
-		wanted := make(map[string]geofileEntry, len(claimed))
-		for _, name := range claimed {
-			wanted[name] = geofileAllowlist[name]
-		}
-		go s.fetchGeofiles(claimed, wanted)
+		go s.fetchGeofiles(claimed, own)
 	}
 	names := strings.Join(missing, ", ")
 	if lastFailure != "" {
@@ -153,18 +208,30 @@ func (s *XrayService) awaitGeofiles(cfg *xray.Config) error {
 	return &geofileDownloadingError{names: names}
 }
 
-func (s *XrayService) fetchGeofiles(names []string, wanted map[string]geofileEntry) {
-	failure := ""
-	defer func() { xrayGeofileFetches.release(names, failure) }()
+func (s *XrayService) fetchGeofiles(names []string, own *geofileFetch) {
+	defer xrayGeofileFetches.running.Done()
+	wanted := make(map[string]geofileEntry, len(names))
+	for _, name := range names {
+		wanted[name] = geofileAllowlist[name]
+	}
 	_, failures := (&ServerService{}).installGeofiles(wanted)
-	failure = strings.Join(failures, "; ")
+	failure := strings.Join(failures, "; ")
+	if failure == "" && slices.ContainsFunc(names, func(name string) bool { return !xrayAssetExists(name) }) {
+		failure = "file still missing after download"
+	}
+	notify, retry := xrayGeofileFetches.release(names, own, failure)
+	if !notify {
+		return
+	}
 	if failure != "" {
 		logger.Warningf("geo database %s could not be downloaded: %s", strings.Join(names, ", "), failure)
+	}
+	if retry {
 		// The config stays refused until a later attempt gets the file.
 		s.SetToNeedReconcile()
 		return
 	}
-	logger.Infof("downloaded geo database %s for the Xray config", strings.Join(names, ", "))
+	logger.Info("downloaded the geo databases needed by the local Xray config")
 	if s.IsXrayRunning() {
 		s.ReconcileNow()
 		return
