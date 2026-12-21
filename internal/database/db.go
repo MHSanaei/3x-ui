@@ -12,7 +12,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -3668,11 +3667,11 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			return err
 		}
 	default:
-		dir := path.Dir(dbPath)
+		dir := filepath.Dir(dbPath)
 		if err = os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		if err = cleanupSQLiteBackupDirs(filepath.Dir(dbPath)); err != nil {
+		if err = cleanupSQLiteBackupDirs(dir); err != nil {
 			log.Printf("clean SQLite backup directories: %v", err)
 		}
 
