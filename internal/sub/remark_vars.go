@@ -615,12 +615,8 @@ var inboundTrafficTokens = map[string]bool{
 
 var displayRemoveTokens = mergeTokenSets(usageInfoTokens, connectionTokens, inboundTrafficTokens)
 
-// firstLinkOnlyBodyTokens are stripped from every subscription-body link after a
-// client's first one: the usage/info tokens plus the per-client EMAIL/USERNAME
-// identity. A client app needs the email once, so repeating it on every link of
-// the same subscription is noise — show it on the first link only, like traffic.
-// Note: per-inbound traffic tokens (inboundTrafficTokens) are deliberately kept on
-// each link because each inbound has distinct traffic metrics.
+// firstLinkOnlyBodyTokens strips client usage/identity after the first body link;
+// inboundTrafficTokens stays on every link because each inbound pool differs.
 var firstLinkOnlyBodyTokens = mergeTokenSets(usageInfoTokens, map[string]bool{
 	"EMAIL":    true,
 	"USERNAME": true,
