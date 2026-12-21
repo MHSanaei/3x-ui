@@ -452,6 +452,11 @@ fi
 					t.Fatal(err)
 				}
 			}
+			if distro.name == "ubuntu" {
+				if err := os.Link(filepath.Join(dir, distro.unit), filepath.Join(dir, "x-ui/x-ui.service")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			driver := `red= green= yellow= blue= plain=
 xui_folder="$TEST_ROOT/x-ui"
 xui_service="$TEST_ROOT/systemd"

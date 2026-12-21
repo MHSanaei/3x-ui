@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,6 +260,11 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			wantMsg: "pre-v3.8.0", wantStopped: true,
 		},
 		{
+			name: "rolling release with valid checksum updates",
+			tag:  "dev-latest", mode: "rolling",
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
+		{
 			name: "staged update replaces a running external executable",
 			tag:  "v3.8.0", mode: "running_sidecar",
 			wantMsg: "Checksum verified:", wantStopped: true,
@@ -335,11 +341,12 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-				if tc.mode == "empty_menu" {
+				switch tc.mode {
+				case "empty_menu":
 					if err := os.WriteFile(path, nil, 0o700); err != nil {
 						t.Fatal(err)
 					}
-				} else if tc.mode == "symlink_menu" {
+				case "symlink_menu":
 					if err := os.Symlink("x-ui", path); err != nil {
 						t.Fatal(err)
 					}
@@ -359,6 +366,9 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(dir, "release/x-ui/bin/geoip.dat"), []byte("release-geoip"), 0o640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(filepath.Join(dir, "release/x-ui/bin/geoip.dat"), filepath.Join(dir, "release/x-ui/bin/geoip-copy.dat")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -494,7 +504,8 @@ fi
 			}
 			if tc.mode == "interrupted" {
 				wantCode = "143"
-				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 143 {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 143 {
 					t.Fatalf("interrupted updater exit = %v, want 143", err)
 				}
 			}
@@ -535,6 +546,10 @@ fi
 				if got := readScriptState(t, dir, "x-ui/bin/geoip.dat"); got != "release-geoip" {
 					t.Errorf("release asset was not installed: %q", got)
 				}
+				copyInfo, err := os.Stat(filepath.Join(dir, "x-ui/bin/geoip-copy.dat"))
+				if err != nil || !os.SameFile(info, copyInfo) {
+					t.Errorf("release hardlink was not preserved: %v", err)
+				}
 				if !strings.Contains(events, "systemctl start x-ui\n") {
 					t.Errorf("panel was not started after update: %q", events)
 				}
@@ -568,8 +583,11 @@ func TestNormalizeXUIFolder(t *testing.T) {
 			fn := scriptFunction(t, script, "normalize_xui_folder")
 			for _, tc := range []struct{ path, want string }{
 				{filepath.Join(dir, "alias", "custom") + "///", filepath.Join(dir, "real", "custom")},
-				{"", ""}, {"relative/x-ui", ""}, {"////", ""},
-				{dir + "/real/..", ""}, {filepath.Join(dir, "root-alias"), ""},
+				{"", ""},
+				{"relative/x-ui", ""},
+				{"////", ""},
+				{dir + "/real/..", ""},
+				{filepath.Join(dir, "root-alias"), ""},
 			} {
 				out, err := exec.Command(bash, "-c", fn+`normalize_xui_folder "$1"`, "bash", tc.path).CombinedOutput()
 				if tc.want == "" {
@@ -697,6 +715,7 @@ func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 		{name: "failed custom restore retains the custom backup", mode: "restore_failure", wantMsg: "backup retained at", wantBackup: true},
 		{name: "failed backup enumeration retains the custom backup", mode: "find_failure", wantMsg: "backup retained at", wantBackup: true},
 		{name: "legacy archive need not bundle the separately downloaded CLI", mode: "legacy", wantMsg: "pre-v3.8.0", wantStart: true},
+		{name: "rolling release with valid checksum installs", mode: "rolling", wantMsg: "Checksum verified:", wantStart: true},
 		{name: "linked bin directory custom files are preserved", mode: "linked_bin", wantMsg: "Restored custom file", wantStart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -828,7 +847,11 @@ curl() {
     esac
 }
 ` + waitForStagingInterrupt + installBody + `
-if [[ "$TEST_MODE" == legacy ]]; then install_x-ui v3.7.0; else install_x-ui v3.8.0; fi
+case "$TEST_MODE" in
+    legacy) install_x-ui v3.7.0 ;;
+    rolling) install_x-ui dev ;;
+    *) install_x-ui v3.8.0 ;;
+esac
 `
 
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -837,11 +860,12 @@ if [[ "$TEST_MODE" == legacy ]]; then install_x-ui v3.7.0; else install_x-ui v3.
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_MODE="+tc.mode)
 			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
-			if (err == nil) != (tc.mode == "legacy" || tc.mode == "linked_bin") || !strings.Contains(string(out), tc.wantMsg) {
+			if (err == nil) != (tc.mode == "legacy" || tc.mode == "linked_bin" || tc.mode == "rolling") || !strings.Contains(string(out), tc.wantMsg) {
 				t.Fatalf("unexpected result, want message %q, got err=%v\n%s", tc.wantMsg, err, out)
 			}
 			if tc.mode == "interrupted" {
-				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 143 {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 143 {
 					t.Fatalf("interrupted install exit = %v, want 143", err)
 				}
 			}
