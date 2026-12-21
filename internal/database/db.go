@@ -3678,10 +3678,18 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			return err
 		}
 
-		// DSN sets journal_mode/busy_timeout/synchronous and ConnectHook sets
-		// cache_size/mmap_size/temp_store on every pooled connection.
-		if err := sqlDB.PingContext(context.Background()); err != nil {
-			return err
+		pragmas := []string{
+			"PRAGMA journal_mode=" + journal,
+			"PRAGMA busy_timeout=10000",
+			"PRAGMA synchronous=" + sync,
+			fmt.Sprintf("PRAGMA cache_size=-%d", envInt("XUI_DB_CACHE_MB", 32)*1024),
+			fmt.Sprintf("PRAGMA mmap_size=%d", int64(envInt("XUI_DB_MMAP_MB", 256))*1024*1024),
+			"PRAGMA temp_store=MEMORY",
+		}
+		for _, p := range pragmas {
+			if _, err := sqlDB.ExecContext(context.Background(), p); err != nil {
+				return err
+			}
 		}
 	}
 

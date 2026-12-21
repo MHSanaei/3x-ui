@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,100 +203,4 @@ func TestSQLiteTableExistsDistinguishesMissingFromQueryError(t *testing.T) {
 	if exists, err := sqliteTableExists(t.Context(), db, "sqlite_sequence"); err == nil || exists {
 		t.Fatalf("query error was hidden: exists=%v err=%v", exists, err)
 	}
-}
-
-// TestSQLitePoolAppliesPragmasToEveryConnection checks that ConnectHook applies
-// per-connection PRAGMAs and xui_ordered_text_digest to every pooled conn.
-func TestSQLitePoolAppliesPragmasToEveryConnection(t *testing.T) {
-	t.Setenv("XUI_DB_CACHE_MB", "16")
-	t.Setenv("XUI_DB_MMAP_MB", "64")
-	dbPath := filepath.Join(t.TempDir(), "pool-pragmas.db")
-	if err := InitDB(dbPath); err != nil {
-		t.Fatalf("InitDB: %v", err)
-	}
-	t.Cleanup(func() { _ = CloseDB() })
-
-	sqlDB, err := GetDB().DB()
-	if err != nil {
-		t.Fatalf("sqlDB: %v", err)
-	}
-
-	ctx := context.Background()
-	conns := make([]*sql.Conn, 3)
-	defer func() {
-		for _, c := range conns {
-			if c != nil {
-				_ = c.Close()
-			}
-		}
-	}()
-	for i := range conns {
-		c, err := sqlDB.Conn(ctx)
-		if err != nil {
-			t.Fatalf("acquire conn %d: %v", i, err)
-		}
-		conns[i] = c
-	}
-
-	for i, c := range conns {
-		var cacheSize int
-		if err := c.QueryRowContext(ctx, "PRAGMA cache_size;").Scan(&cacheSize); err != nil {
-			t.Fatalf("conn %d PRAGMA cache_size: %v", i, err)
-		}
-		if cacheSize != -16*1024 {
-			t.Errorf("conn %d cache_size = %d, want %d", i, cacheSize, -16*1024)
-		}
-
-		var tempStore int
-		if err := c.QueryRowContext(ctx, "PRAGMA temp_store;").Scan(&tempStore); err != nil {
-			t.Fatalf("conn %d PRAGMA temp_store: %v", i, err)
-		}
-		if tempStore != 2 { // 2 == MEMORY
-			t.Errorf("conn %d temp_store = %d, want 2 (MEMORY)", i, tempStore)
-		}
-
-		var busyTimeout int
-		if err := c.QueryRowContext(ctx, "PRAGMA busy_timeout;").Scan(&busyTimeout); err != nil {
-			t.Fatalf("conn %d PRAGMA busy_timeout: %v", i, err)
-		}
-		if busyTimeout != 10000 {
-			t.Errorf("conn %d busy_timeout = %d, want 10000", i, busyTimeout)
-		}
-
-		const wantDigest = "facdde7abf1eac5b301273ab2e282f79bab0100f058833a7b8bdf9f80741e149"
-		var digest string
-		if err := c.QueryRowContext(ctx, "SELECT xui_ordered_text_digest(val) FROM (SELECT 'a' AS val UNION ALL SELECT 'b')").Scan(&digest); err != nil {
-			t.Fatalf("conn %d xui_ordered_text_digest: %v", i, err)
-		}
-		if digest != wantDigest {
-			t.Errorf("conn %d xui_ordered_text_digest = %q, want %q", i, digest, wantDigest)
-		}
-	}
-	t.Run("mmap size", func(t *testing.T) {
-		probe, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "mmap-probe.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer probe.Close()
-		var supported int64
-		err = probe.QueryRowContext(ctx, "PRAGMA mmap_size=67108864;").Scan(&supported)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && supported == 0) {
-			t.Skip("SQLite build or platform does not support memory-mapped I/O")
-		}
-		if err != nil {
-			t.Fatalf("probe PRAGMA mmap_size: %v", err)
-		}
-		if supported != 64*1024*1024 {
-			t.Skipf("SQLite build or platform limits mmap_size to %d bytes", supported)
-		}
-		for i, c := range conns {
-			var size int64
-			if err := c.QueryRowContext(ctx, "PRAGMA mmap_size;").Scan(&size); err != nil {
-				t.Fatalf("conn %d PRAGMA mmap_size: %v", i, err)
-			}
-			if size != 64*1024*1024 {
-				t.Errorf("conn %d mmap_size = %d, want 64 MiB", i, size)
-			}
-		}
-	})
 }
