@@ -17,7 +17,7 @@ var processExecutableIdentity = func(process *xray.Process) string {
 }
 
 func processSupportsTargetedCutoff(process *xray.Process) bool {
-	if process == nil || !process.IsRunning() || process.Retired() {
+	if len(verifiedTargetedCutoffDigests) == 0 || process == nil || !process.IsRunning() || process.Retired() {
 		return false
 	}
 	identity := processExecutableIdentity(process)

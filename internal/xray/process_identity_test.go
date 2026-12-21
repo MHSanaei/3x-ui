@@ -1,16 +1,126 @@
 package xray
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+const executableIdentityChildEnv = "XUI_EXEC_IDENTITY_CHILD_HELPER"
+
+// TestExecutableIdentityChild runs as a deterministic helper process for identity tests.
+func TestExecutableIdentityChild(t *testing.T) {
+	if os.Getenv(executableIdentityChildEnv) != "1" {
+		return
+	}
+	if _, err := os.Stdout.Write([]byte("ready\n")); err != nil {
+		os.Exit(2)
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func startIdentityHelperChild(t *testing.T, proc *Process, binPath string) func() {
+	t.Helper()
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	var stderr lockedBuffer
+	cmd := exec.Command(binPath, "-test.run=^TestExecutableIdentityChild$")
+	cmd.Env = append(os.Environ(), executableIdentityChildEnv+"=1")
+	cmd.Stdin = stdinR
+	cmd.Stdout = stdoutW
+	cmd.Stderr = &stderr
+
+	if err := proc.startCommand(cmd); err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		t.Fatalf("start helper child %s: %v", binPath, err)
+	}
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+
+	var stopOnce sync.Once
+	cleanup := func() {
+		stopOnce.Do(func() {
+			_ = stdinW.Close()
+			_ = proc.Stop()
+			_ = stdoutR.Close()
+		})
+	}
+	t.Cleanup(cleanup)
+
+	readyCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdoutR)
+		for scanner.Scan() {
+			if strings.TrimSpace(scanner.Text()) == "ready" {
+				readyCh <- "ready"
+				return
+			}
+		}
+		if scanErr := scanner.Err(); scanErr != nil {
+			readyCh <- scanErr.Error()
+			return
+		}
+		readyCh <- "eof"
+	}()
+
+	select {
+	case msg := <-readyCh:
+		if msg != "ready" {
+			proc.mu.RLock()
+			state := proc.processState
+			proc.mu.RUnlock()
+			t.Fatalf("helper child %s failed before ready (%s): running=%v state=%v err=%v stderr=%q",
+				binPath, msg, proc.IsRunning(), state, proc.GetErr(), strings.TrimSpace(stderr.String()))
+		}
+	case <-time.After(10 * time.Second):
+		proc.mu.RLock()
+		state := proc.processState
+		proc.mu.RUnlock()
+		t.Fatalf("helper child %s timed out waiting for ready: running=%v state=%v err=%v stderr=%q",
+			binPath, proc.IsRunning(), state, proc.GetErr(), strings.TrimSpace(stderr.String()))
+	}
+	return cleanup
+}
 
 func TestExecutableDigestFromFile(t *testing.T) {
 	dir := t.TempDir()
@@ -36,13 +146,13 @@ func TestProcessExecutableIdentityLifecycle(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("/proc/<pid>/exe executable identity is Linux-only")
 	}
-	sleepBin, err := exec.LookPath("sleep")
+	selfExe, err := os.Executable()
 	if err != nil {
-		t.Skip("sleep binary unavailable")
+		t.Fatalf("resolve test executable: %v", err)
 	}
-	origBytes, err := os.ReadFile(sleepBin)
+	origBytes, err := os.ReadFile(selfExe)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read test executable: %v", err)
 	}
 
 	dir := t.TempDir()
@@ -57,10 +167,7 @@ func TestProcessExecutableIdentityLifecycle(t *testing.T) {
 	if got := proc.ExecutableIdentity(); got != "" {
 		t.Fatalf("unstarted process identity = %q, want empty", got)
 	}
-	if err := proc.startCommand(exec.Command(binPath, "30")); err != nil {
-		t.Fatalf("start child 1: %v", err)
-	}
-	t.Cleanup(func() { _ = proc.Stop() })
+	stopChild1 := startIdentityHelperChild(t, proc, binPath)
 
 	if got := proc.ExecutableIdentity(); got != want1 {
 		t.Fatalf("running child identity = %q, want %q", got, want1)
@@ -88,17 +195,14 @@ func TestProcessExecutableIdentityLifecycle(t *testing.T) {
 		t.Fatalf("cached identity after on-disk replace = %q, want original %q", got, want1)
 	}
 
-	if err := proc.Stop(); err != nil {
-		t.Fatalf("stop child 1: %v", err)
-	}
+	stopChild1()
 	if got := proc.ExecutableIdentity(); got != "" {
 		t.Fatalf("stopped process returned stale identity %q, want empty", got)
 	}
 
 	// Relaunching the same Process object must reset its cache and hash child 2.
-	if err := proc.startCommand(exec.Command(binPath, "30")); err != nil {
-		t.Fatalf("start child 2: %v", err)
-	}
+	stopChild2 := startIdentityHelperChild(t, proc, binPath)
+	defer stopChild2()
 	if got := proc.ExecutableIdentity(); got != want2 {
 		t.Fatalf("relaunched child identity = %q, want %q", got, want2)
 	}
@@ -106,11 +210,11 @@ func TestProcessExecutableIdentityLifecycle(t *testing.T) {
 
 func TestProcessExecutableIdentityNegativeCacheAndExitRace(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("uses sleep child on Linux")
+		t.Skip("/proc/<pid>/exe executable identity is Linux-only")
 	}
-	sleepBin, err := exec.LookPath("sleep")
+	selfExe, err := os.Executable()
 	if err != nil {
-		t.Skip("sleep binary unavailable")
+		t.Fatalf("resolve test executable: %v", err)
 	}
 
 	t.Run("caches negative result per launch", func(t *testing.T) {
@@ -123,10 +227,7 @@ func TestProcessExecutableIdentityNegativeCacheAndExitRace(t *testing.T) {
 		t.Cleanup(func() { readRunningExecutableIdentity = prev })
 
 		proc := NewProcess(nil)
-		if err := proc.startCommand(exec.Command(sleepBin, "30")); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = proc.Stop() })
+		startIdentityHelperChild(t, proc, selfExe)
 
 		for range 3 {
 			if got := proc.ExecutableIdentity(); got != "" {
@@ -150,10 +251,7 @@ func TestProcessExecutableIdentityNegativeCacheAndExitRace(t *testing.T) {
 		t.Cleanup(func() { readRunningExecutableIdentity = prev })
 
 		proc := NewProcess(nil)
-		if err := proc.startCommand(exec.Command(sleepBin, "30")); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = proc.Stop() })
+		stopChild := startIdentityHelperChild(t, proc, selfExe)
 
 		result := make(chan string, 1)
 		go func() { result <- proc.ExecutableIdentity() }()
@@ -163,9 +261,7 @@ func TestProcessExecutableIdentityNegativeCacheAndExitRace(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("identity reader did not start")
 		}
-		if err := proc.Stop(); err != nil {
-			t.Fatal(err)
-		}
+		stopChild()
 		close(release)
 
 		if got := <-result; got != "" {

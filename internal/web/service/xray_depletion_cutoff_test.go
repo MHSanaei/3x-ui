@@ -802,7 +802,7 @@ func TestTargetedCutoffDefaultProductionFailClosedAndAddOnlySkipsIdentity(t *tes
 		t.Fatalf("add-only batch probed executable identity %d times, want 0", identityCalls)
 	}
 
-	// Default production allowlist rejects unverified digests and retains fallback.
+	// Default empty production allowlist must fail closed without probing identity.
 	batch := cutoffRemovalBatch(fx.inbounds[0], email)
 	if restart := (&InboundService{}).applyTrafficMutationBatch(batch); restart {
 		t.Fatal("default fallback removal unexpectedly set needRestart")
@@ -813,6 +813,24 @@ func TestTargetedCutoffDefaultProductionFailClosedAndAddOnlySkipsIdentity(t *tes
 	queueLocalDepletionRestart(batch)
 	if !pendingXraySessionDrop.Load() {
 		t.Fatal("default allowlist did not retain fallback restart")
+	}
+	if identityCalls != 0 {
+		t.Fatalf("empty default allowlist probed executable identity %d times, want 0", identityCalls)
+	}
+
+	// Nonempty allowlist probes identity and still rejects unknown digests.
+	const otherDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	verifiedTargetedCutoffDigests[otherDigest] = struct{}{}
+	t.Cleanup(func() { delete(verifiedTargetedCutoffDigests, otherDigest) })
+	batch2 := cutoffRemovalBatch(fx.inbounds[0], email)
+	if restart := (&InboundService{}).applyTrafficMutationBatch(batch2); restart {
+		t.Fatal("unknown digest fallback removal unexpectedly set needRestart")
+	}
+	if batch2.localOutcome.removalsConfirmed {
+		t.Fatal("unknown digest confirmed targeted cutoff against nonempty allowlist")
+	}
+	if identityCalls != 1 {
+		t.Fatalf("nonempty allowlist probed executable identity %d times, want 1", identityCalls)
 	}
 }
 
