@@ -177,6 +177,50 @@ describe('useClientTunnelConfigs', () => {
       expect(result.current.error).toBeNull();
     });
 
+    it('asks again when the window reopens while its first read is still pending', async () => {
+      const first = deferred();
+      const second = deferred();
+      const get = vi
+        .spyOn(HttpUtil, 'get')
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const { result, rerender } = renderHook(
+        ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
+        { wrapper: panelWrapper(), initialProps: { open: true } },
+      );
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      rerender({ open: false });
+      rerender({ open: true });
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+
+      await act(async () => first.settle(new Msg(true, '', served)));
+      expect(result.current.wireguard).toEqual([]);
+      expect(result.current.isLoading).toBe(true);
+
+      await act(async () => second.settle(new Msg(true, '', fresh)));
+      await waitFor(() =>
+        expect(result.current.wireguard.map(({ text }) => text)).toEqual(['new']),
+      );
+    });
+
+    it('lets another open window keep the read it shares', async () => {
+      const first = deferred();
+      const get = vi.spyOn(HttpUtil, 'get').mockReturnValueOnce(first.promise);
+      const { result, rerender } = renderHook(
+        ({ open }) => ({
+          info: useClientTunnelConfigs(client([1]), inboundsById, open),
+          qr: useClientTunnelConfigs(client([1]), inboundsById, true),
+        }),
+        { wrapper: panelWrapper(), initialProps: { open: true } },
+      );
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      rerender({ open: false });
+
+      await act(async () => first.settle(new Msg(true, '', served)));
+      await waitFor(() => expect(result.current.qr.wireguard).toHaveLength(2));
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
     it('tells an empty answer apart from a pending or failed one', async () => {
       const { result, next } = await reopenWithPendingGet();
       await act(async () => next.settle(new Msg(true, '', [])));

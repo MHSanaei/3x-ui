@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { keys } from '@/api/queryKeys';
 import { fetchClientTunnelConfigs } from '@/api/tunnelConfigs';
@@ -46,6 +46,20 @@ export function useClientTunnelConfigs(
     // A refetch picks new random CIDR addresses under the open window's QR codes.
     refetchOnWindowFocus: false,
   });
+  // A read left in flight is dropped, so the next opening asks again instead of joining it.
+  // Runs after useQuery's own effect has detached this observer; a sibling's read stays.
+  const queryClient = useQueryClient();
+  const reading = enabled ? email : null;
+  const lastReading = useRef(reading);
+  useEffect(() => {
+    const left = lastReading.current;
+    lastReading.current = reading;
+    if (left === null || left === reading) return;
+    const cache = queryClient.getQueryCache();
+    const query = cache.find({ queryKey: keys.clients.tunnelConfigs(left), exact: true });
+    if (query?.state.fetchStatus !== 'fetching' || query.isActive()) return;
+    void query.cancel({ revert: true, silent: true });
+  }, [reading, queryClient]);
   // The cache keeps the last answer across closed windows; only a settled fresh read is current.
   const settled = enabled && query.fetchStatus === 'idle';
   const current = settled && query.isSuccess ? query.data : undefined;
