@@ -165,4 +165,26 @@ describe('clients resizable column widths', () => {
       inboundIds: 280,
     });
   });
+
+  it('does not freeze or persist column widths on a stray click or double-click on a pristine table', () => {
+    render(<ResizableClientsTable />);
+    mockHeaderWidths({ actions: 128, email: 320, inboundIds: 230 });
+
+    const emailHandle = document.querySelector<HTMLElement>(
+      'th[data-col-key="email"] .col-resize-handle',
+    )!;
+
+    // Single click without drag.
+    fireEvent.pointerDown(emailHandle, { button: 0, clientX: 500 });
+    fireEvent.pointerUp(window);
+    expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
+
+    // Double-click reset gesture on a pristine table (two pointerdowns + dblclick).
+    fireEvent.pointerDown(emailHandle, { button: 0, clientX: 500 });
+    fireEvent.pointerUp(window);
+    fireEvent.pointerDown(emailHandle, { button: 0, clientX: 500 });
+    fireEvent.pointerUp(window);
+    fireEvent.doubleClick(emailHandle);
+    expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
+  });
 });

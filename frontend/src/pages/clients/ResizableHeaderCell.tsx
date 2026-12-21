@@ -30,7 +30,7 @@ export default function ResizableHeaderCell({
     );
   }
 
-  const handlePointerDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
+  const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -39,30 +39,37 @@ export default function ResizableHeaderCell({
     if (!th) return;
 
     const row = th.closest('tr');
+    let snapshot: Record<string, number> | null = null;
     if (row && onResizeStart) {
-      const snapshot: Record<string, number> = {};
+      snapshot = {};
       for (const cell of Array.from(row.querySelectorAll<HTMLElement>('th[data-col-key]'))) {
         const key = cell.dataset.colKey;
         if (key) snapshot[key] = Math.round(cell.getBoundingClientRect().width);
       }
-      onResizeStart(snapshot);
     }
 
     const startX = e.clientX;
     const startWidth = th.getBoundingClientRect().width;
     const isRtl = getComputedStyle(th).direction === 'rtl';
-
-    setResizing(true);
-    document.body.classList.add('is-col-resizing');
+    let hasMoved = false;
 
     const handleMove = (moveEvent: PointerEvent) => {
       const delta = isRtl ? startX - moveEvent.clientX : moveEvent.clientX - startX;
+      if (!hasMoved) {
+        if (Math.abs(delta) < 3) return;
+        hasMoved = true;
+        setResizing(true);
+        document.body.classList.add('is-col-resizing');
+        if (snapshot) onResizeStart?.(snapshot);
+      }
       onResize(Math.max(minWidth, Math.round(startWidth + delta)));
     };
 
     const handleUp = () => {
-      setResizing(false);
-      document.body.classList.remove('is-col-resizing');
+      if (hasMoved) {
+        setResizing(false);
+        document.body.classList.remove('is-col-resizing');
+      }
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
