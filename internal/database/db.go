@@ -107,6 +107,7 @@ func allModels() []any {
 		&model.InboundMoveParticipantAction{},
 		&model.InboundMovePeer{},
 		&model.MasterRouting{},
+		&model.ExternalApp{},
 	}
 }
 
@@ -116,6 +117,14 @@ func migrateClientTrafficLastSubFetchColumn() error {
 		return nil
 	}
 	return migrator.AddColumn(&xray.ClientTraffic{}, "LastSubFetch")
+}
+
+// normalizeUserRoles upgrades rows created before RBAC existed: an empty role
+// must keep the full access it had, never fall back to a restricted default.
+func normalizeUserRoles(db *gorm.DB) error {
+	return db.Model(&model.User{}).
+		Where("role IS NULL OR role = ''").
+		Update("role", "admin").Error
 }
 
 func migrateOutboundSubscriptionUserAgentColumn() error {
@@ -219,6 +228,9 @@ func initModels() error {
 		}
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
+		return err
+	}
+	if err := normalizeUserRoles(db); err != nil {
 		return err
 	}
 	if err := migrateHostVerifyPeerCertByNameColumn(); err != nil {

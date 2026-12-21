@@ -134,7 +134,8 @@
     "themeLight": "Claro",
     "themeDark": "Escuro",
     "themeUltraDark": "Ultra escuro",
-    "themeSystem": "Sistema"
+    "themeSystem": "Sistema",
+    "admins": "Admins"
   },
   "pages": {
     "login": {
@@ -2159,7 +2160,8 @@
       "wechatReportTime": "Agendamento do relatório",
       "wechatReportTimeDesc": "Use uma expressão cron ou uma opção como @daily.",
       "wechatEvents": "Alertas de eventos",
-      "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta."
+      "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta.",
+      "externalApps": "External Apps"
     },
     "xray": {
       "openvpnImport": {
@@ -2891,6 +2893,60 @@
       "visit": "Visitar",
       "yourBrand": "Sua marca aqui",
       "yourBrandText": "Coloque sua empresa diante de milhares de administradores de servidores que abrem o 3X-UI todos os dias."
+    },
+    "admins": {
+      "title": "Admins",
+      "intro": "Panel accounts and their access.",
+      "add": "Add admin",
+      "editAdmin": "Edit admin",
+      "username": "Username",
+      "password": "Password",
+      "passwordHint": "Leave blank to keep the current password",
+      "role": "Role",
+      "roleAdmin": "Admin (full access)",
+      "roleOperator": "Operator (limited)",
+      "permissions": "Permissions",
+      "view": "View",
+      "manage": "Manage",
+      "save": "Save",
+      "cancel": "Cancel",
+      "delete": "Delete",
+      "deleteConfirm": "Delete this admin?",
+      "created": "Admin created",
+      "updated": "Admin updated",
+      "deleted": "Admin deleted",
+      "adminFullAccess": "Full access to everything."
+    },
+    "externalApps": {
+      "title": "External Apps",
+      "intro": "Processes the panel starts, stops and keeps running for you.",
+      "add": "Add app",
+      "edit": "Edit app",
+      "name": "Name",
+      "command": "Command",
+      "args": "Arguments",
+      "argsHint": "Quotes group an argument; backslash escapes the next character.",
+      "workDir": "Working directory",
+      "env": "Environment",
+      "envHint": "One KEY=value per line.",
+      "autoStart": "Start with the panel",
+      "status": "Status",
+      "running": "Running",
+      "stopped": "Stopped",
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart",
+      "logs": "Logs",
+      "noLogs": "No output yet.",
+      "deleteConfirm": "Delete this app and stop it?",
+      "save": "Save",
+      "cancel": "Cancel",
+      "created": "App created",
+      "updated": "App updated",
+      "deleted": "App deleted",
+      "started": "App started",
+      "stoppedMsg": "App stopped",
+      "restarted": "App restarted"
     }
   },
   "tgbot": {

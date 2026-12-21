@@ -38,6 +38,7 @@ import { ClipboardManager, HttpUtil, SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { useAllSettings } from '@/api/queries/useAllSettings';
+import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import { themeModeKey, useTheme } from '@/hooks/useTheme';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
 import type { ClientRecord, InboundOption } from '@/schemas/client';
@@ -95,6 +96,7 @@ export default function CommandPalette() {
   const { mode, isDark, isUltra, cycleTheme: advanceTheme, antdThemeConfig } = useTheme();
   const { isOpen, close } = useCommandPalette();
   const { allSetting } = useAllSettings();
+  const { can } = useCurrentAdmin();
   const { data: inbounds = [] } = useInboundOptions();
 
   const [query, setQuery] = useState('');
@@ -361,12 +363,14 @@ export default function CommandPalette() {
       });
     });
 
-    const pages = PANEL_ROUTES.map((route) => ({
-      path: route.path,
-      title: t(route.titleKey),
-      keywords: PALETTE_KEYWORDS[route.path] ?? [],
-      icon: <route.icon aria-hidden />,
-    }));
+    const pages = PANEL_ROUTES.filter((route) => !route.permission || can(route.permission)).map(
+      (route) => ({
+        path: route.path,
+        title: t(route.titleKey),
+        keywords: PALETTE_KEYWORDS[route.path] ?? [],
+        icon: <route.icon aria-hidden />,
+      }),
+    );
 
     pages
       .filter((p) => matches(p.title, undefined, p.keywords))
@@ -602,6 +606,7 @@ export default function CommandPalette() {
     isUltra,
     allSetting.subURI,
     t,
+    can,
     close,
     navigate,
     copySubscription,

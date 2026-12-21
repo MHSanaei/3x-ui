@@ -22,6 +22,16 @@ export const keys = {
     root: () => ['sub-balancers'] as const,
     list: () => ['sub-balancers', 'list'] as const,
   },
+  admins: {
+    root: () => ['admins'] as const,
+    list: () => ['admins', 'list'] as const,
+    me: () => ['admins', 'me'] as const,
+  },
+  externalApps: {
+    root: () => ['externalApps'] as const,
+    list: () => ['externalApps', 'list'] as const,
+    logs: (id: number) => ['externalApps', 'logs', id] as const,
+  },
   settings: {
     root: () => ['settings'] as const,
     all: () => ['settings', 'all'] as const,

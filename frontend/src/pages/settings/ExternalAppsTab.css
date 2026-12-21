@@ -1,0 +1,37 @@
+.external-apps-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.external-apps-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.external-apps-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.external-apps-hint {
+  display: block;
+  margin-top: 4px;
+}
+
+.external-apps-log {
+  max-height: 55vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 6%);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

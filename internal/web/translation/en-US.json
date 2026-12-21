@@ -134,7 +134,8 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeUltraDark": "Ultra Dark",
-    "themeSystem": "System"
+    "themeSystem": "System",
+    "admins": "Admins"
   },
   "pages": {
     "login": {
@@ -2289,7 +2290,8 @@
       "wechatReportTime": "Report schedule",
       "wechatReportTimeDesc": "Use a cron expression or a preset such as @daily.",
       "wechatEvents": "Event alerts",
-      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
+      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
+      "externalApps": "External Apps"
     },
     "xray": {
       "openvpnImport": {
@@ -2891,6 +2893,60 @@
       "visit": "Visit",
       "yourBrand": "Your brand here",
       "yourBrandText": "Put your company in front of thousands of server admins who open 3X-UI every day."
+    },
+    "admins": {
+      "title": "Admins",
+      "intro": "Panel accounts and their access.",
+      "add": "Add admin",
+      "editAdmin": "Edit admin",
+      "username": "Username",
+      "password": "Password",
+      "passwordHint": "Leave blank to keep the current password",
+      "role": "Role",
+      "roleAdmin": "Admin (full access)",
+      "roleOperator": "Operator (limited)",
+      "permissions": "Permissions",
+      "view": "View",
+      "manage": "Manage",
+      "save": "Save",
+      "cancel": "Cancel",
+      "delete": "Delete",
+      "deleteConfirm": "Delete this admin?",
+      "created": "Admin created",
+      "updated": "Admin updated",
+      "deleted": "Admin deleted",
+      "adminFullAccess": "Full access to everything."
+    },
+    "externalApps": {
+      "title": "External Apps",
+      "intro": "Processes the panel starts, stops and keeps running for you.",
+      "add": "Add app",
+      "edit": "Edit app",
+      "name": "Name",
+      "command": "Command",
+      "args": "Arguments",
+      "argsHint": "Quotes group an argument; backslash escapes the next character.",
+      "workDir": "Working directory",
+      "env": "Environment",
+      "envHint": "One KEY=value per line.",
+      "autoStart": "Start with the panel",
+      "status": "Status",
+      "running": "Running",
+      "stopped": "Stopped",
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart",
+      "logs": "Logs",
+      "noLogs": "No output yet.",
+      "deleteConfirm": "Delete this app and stop it?",
+      "save": "Save",
+      "cancel": "Cancel",
+      "created": "App created",
+      "updated": "App updated",
+      "deleted": "App deleted",
+      "started": "App started",
+      "stoppedMsg": "App stopped",
+      "restarted": "App restarted"
     }
   },
   "tgbot": {

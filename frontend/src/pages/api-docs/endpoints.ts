@@ -3151,6 +3151,98 @@ export const sections: readonly Section[] = [
   },
 
   {
+    id: 'admins',
+    title: 'Admins',
+    description:
+      'Panel accounts and their capabilities. Admin accounts bypass capability checks; operator accounts are limited to their permission keys. Every route except /admins/me requires the matching admins capability.',
+    endpoints: [
+      {
+        method: 'GET',
+        path: '/panel/api/admins',
+        summary: 'List every panel account without password hashes.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/admins/me',
+        summary: 'Return the signed-in account, its role and its capability keys.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/admins/add',
+        summary: 'Create a panel account. An operator can only grant capabilities it holds.',
+        body: '{\n  "username": "reseller",\n  "password": "s3cret-Pass",\n  "role": "operator",\n  "permissions": ["dashboard.view", "inbounds.view"]\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/admins/update/:id',
+        summary: 'Update an account. An empty password keeps the stored one.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+        body: '{\n  "username": "reseller",\n  "role": "operator",\n  "permissions": ["dashboard.view"]\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/admins/del/:id',
+        summary: 'Delete an account. The last admin and the caller itself are protected.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+    ],
+  },
+  {
+    id: 'external-apps',
+    title: 'External Apps',
+    description:
+      'Panel-supervised processes: bots, sidecars and tunnels that keep running after the panel starts them. Commands run with the panel user permissions, so only grant this capability to trusted operators.',
+    endpoints: [
+      {
+        method: 'GET',
+        path: '/panel/api/externalApps',
+        summary: 'List configured apps together with their live process status.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/externalApps/logs/:id',
+        summary: 'Return the most recent output of one app (memory tail or its on-disk log).',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/add',
+        summary: 'Store a new app. It is not started until /start is called.',
+        body: '{\n  "name": "my-bot",\n  "command": "/usr/bin/my-bot",\n  "args": "--port 9000",\n  "workDir": "/opt/my-bot",\n  "env": "TOKEN=abc",\n  "autoStart": true\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/update/:id',
+        summary: 'Update an app. A running process keeps its old settings until restarted.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/del/:id',
+        summary: 'Stop and delete an app.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/start/:id',
+        summary: 'Start an app and return its status.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/stop/:id',
+        summary: 'Terminate the app and its children.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/externalApps/restart/:id',
+        summary: 'Stop, wait for exit, then start the app.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+    ],
+  },
+  {
     id: 'api-tokens',
     title: 'API Tokens',
     description:

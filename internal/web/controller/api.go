@@ -27,6 +27,8 @@ type APIController struct {
 	hostController        *HostController
 	settingController     *SettingController
 	xraySettingController *XraySettingController
+	adminController       *AdminController
+	externalAppController *ExternalAppController
 	userService           panel.UserService
 	settingService        service.SettingService
 	apiTokenService       panel.ApiTokenService
@@ -241,6 +243,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)
 	api.Use(a.enforceTokenScope)
+	api.Use(middleware.PermissionMiddleware())
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
 	api.Use(middleware.ConfigEnvelopeMiddleware())
@@ -274,6 +277,8 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	// /panel/api/xray/*.
 	a.settingController = NewSettingController(api)
 	a.xraySettingController = NewXraySettingController(api)
+	a.adminController = NewAdminController(api)
+	a.externalAppController = NewExternalAppController(api)
 
 	// Subscription balancers — client-side balancers for the JSON sub output
 	NewSubBalancerController(api)

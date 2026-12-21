@@ -44,10 +44,25 @@ const (
 
 // User represents a user account in the 3x-ui panel.
 type User struct {
-	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	LoginEpoch int64  `json:"-" gorm:"default:0"`
+	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	LoginEpoch  int64  `json:"-" gorm:"default:0"`
+	// Role is "admin" (unrestricted) or "operator" (limited by Permissions).
+	Role        string `json:"role" gorm:"size:16;default:admin"`
+	// Permissions is a JSON array of capability keys; ignored for admins.
+	Permissions string `json:"-" gorm:"type:text;default:''"`
+}
+
+// ExternalApp is a user-managed process the panel supervises (bots, sidecars, tunnels).
+type ExternalApp struct {
+	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name      string `json:"name" gorm:"uniqueIndex;size:128"`
+	Command   string `json:"command" gorm:"size:512"`
+	Args      string `json:"args" gorm:"type:text"`
+	WorkDir   string `json:"workDir" gorm:"size:512"`
+	Env       string `json:"env" gorm:"type:text"`
+	AutoStart bool   `json:"autoStart" gorm:"default:false"`
 }
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.

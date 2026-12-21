@@ -1,0 +1,30 @@
+.admins-inner {
+  padding: 24px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.admins-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.admins-title {
+  margin: 0 0 4px !important;
+}
+
+.admins-title-icon {
+  color: var(--xui-brand);
+}
+
+.admins-permission-group {
+  margin-bottom: 12px;
+}
+
+.admins-permission-group:last-child {
+  margin-bottom: 0;
+}
