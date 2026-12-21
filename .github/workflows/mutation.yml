@@ -1,34 +1,17 @@
 name: Mutation testing
 
-# Mutation testing (gremlins) is the objective check for "fake" tests: it mutates the
-# source and a surviving (LIVED) mutant means no test caught the change. It is SLOW, so it
-# runs weekly / on demand and scoped per package - never per-commit. It is informational:
-# no thresholds are set, so it reports survivors as artifacts without failing the build.
+# Mutation testing (gremlins) is slow and informational: weekly / on-demand
+# per package, never per commit, with no survivor thresholds.
 #
-# The service package is split into 12 buckets owned by
-# .github/mutation/service-buckets.json (see scripts/mutation_buckets.py). The matrix is
-# the fixed index range 1..12 and the target path is written once, outside per-row data;
-# the plan step validates that the bucket names match exactly that range (so a thirteenth
-# bucket fails loudly instead of silently never running) and proves full planned coverage
-# of the tree: existing assignments are kept as hints, and a freshly added upstream file
-# is auto-assigned to exactly one bucket (printed as "plan: NEW: ..." in the job log)
-# instead of failing the run or being mutated by every bucket. Every service job
-# builds its exclusion from the PLANNER output (--planned), so every tree file is owned
-# by exactly one bucket and a newly added file is mutated exactly once (not by every
-# bucket, as with the old manifest-only scheme).
+# The service package uses 12 fixed buckets (1..12) from
+# .github/mutation/service-buckets.json. The plan step validates the fixed
+# range and full coverage: existing hints stay, new files are auto-assigned
+# to one bucket, and the gremlins exclusion is derived from that plan.
 #
-# Every job passes its report, log and gremlins exit code to scripts/report_guard.py:
-# a green job without a report, or without the exact no-mutants marker, fails, and a
-# non-zero gremlins exit fails (GREMLINS_FAILED) even when a report was left on disk.
-# ERRORED
-# mutants are attributed by cause (limit / infra-kill / timeout / other) and reported
-# as a warning; no thresholds are set on survivors.
-#
-# The streaming log of a run must be created under $RUNNER_TEMP, never in the working
-# tree: gremlins detects a file written inside the Go module while the tests run
-# ("the tests wrote into the module") and falls back to one-mutant-at-a-time, which
-# roughly doubles the run time. The log is copied into the workspace only after
-# `gremlins unleash` has exited, for the guard and the artifact upload.
+# The guard step requires exit code 0 and a valid report, or the exact
+# no-mutants marker in the log; ERRORED / TIMED OUT mutants only warn.
+# The streaming log is created under $RUNNER_TEMP, never in the module tree
+# (gremlins would fall back to sequential runs), and copied after exit.
 on:
   schedule:
     - cron: "0 3 * * 1" # 03:00 UTC, weekly on Monday
@@ -63,7 +46,7 @@ jobs:
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Restore gremlins test-map cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/gremlins
           # The test map is stored per package and keyed by the test binary's build ID,
@@ -95,11 +78,7 @@ jobs:
           cp "$LOG_TMP" "gremlins-${{ matrix.name }}.log"
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
-        # Run after the gremlins step has actually executed (success or
-        # failure), but not when it was skipped (an earlier setup step
-        # failed) and not on cancellation: a skipped step would otherwise
-        # produce a spurious missing-report failure that masks the real
-        # cause (review of PR #7551, finding 4b).
+        # Run after gremlins executed (success or failure), not when skipped or cancelled.
         if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
         env:
           OUT: mutation-${{ matrix.name }}.json
@@ -137,7 +116,7 @@ jobs:
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Restore gremlins test-map cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/gremlins
           key: grem-testmap-${{ runner.os }}-service-${{ matrix.bucket-index }}-${{ github.sha }}
@@ -152,7 +131,7 @@ jobs:
           BUCKET: service-${{ matrix.bucket-index }}
         run: |
           set -o pipefail
-          EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$BUCKET" --planned)"
+          EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$BUCKET" --expect-buckets 12)"
           ARGS=(--test-selection --map-workers 4 --test-memory-limit 2G -o "$OUT" -E "$EXCLUDE")
           LOG_TMP="$RUNNER_TEMP/gremlins-$BUCKET.log"
           set +e
@@ -162,8 +141,7 @@ jobs:
           cp "$LOG_TMP" "gremlins-$BUCKET.log"
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
-        # Same rationale as in mutation-packages: run only after the
-        # gremlins step actually executed, never when it was skipped.
+        # Run after gremlins executed (success or failure), not when skipped or cancelled.
         if: ${{ !cancelled() && steps.gremlins.outcome != 'skipped' }}
         env:
           OUT: mutation-service-${{ matrix.bucket-index }}.json

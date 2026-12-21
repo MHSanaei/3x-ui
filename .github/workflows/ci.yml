@@ -1218,6 +1218,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *setup-go
+      - name: Mutation helper unit tests
+        run: |
+          python3 -m py_compile scripts/mutation_buckets.py scripts/report_guard.py
+          python3 -m unittest scripts/test/mutation_test.py
       - name: actionlint
         # The shellcheck integration is off: it reports the stylistic rules
         # (SC2086, SC2046) that main's own workflows trip. The shell scripts
@@ -1246,19 +1250,6 @@ jobs:
           bash scripts/test/ip-ssl-acme-lifecycle-test.sh "$RUNNER_TEMP/acme-3.1.5.sh" "$RUNNER_TEMP/acme-3.1.6.sh"
       - name: Installer panel port regression tests
         run: bash deploy/test/installer-panel-port.sh
-
-  mutation-tooling:
-    # Unit tests of the mutation-testing tooling (scripts/test/*_test.py):
-    # the bucket planner and the report guard. Stdlib-only (unittest), no
-    # Go build, no gremlins — the mutation runs themselves stay weekly in
-    # mutation.yml. Fails the job (non-zero unittest exit) on any failure.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Compile the tooling
-        run: python3 -m py_compile scripts/mutation_buckets.py scripts/report_guard.py
-      - name: Run the mutation-tooling test suite
-        run: python3 -m unittest discover -s scripts/test -p "*_test.py" -v
 
   frontend:
     # Keep browser dependencies stable across ubuntu-latest image migrations.
