@@ -433,6 +433,9 @@ func (s *AllSetting) CheckValid() error {
 	if !strings.HasSuffix(s.SubClashPath, "/") {
 		s.SubClashPath += "/"
 	}
+	if err := s.checkSubPathsRoutable(); err != nil {
+		return err
+	}
 
 	for _, sched := range []struct{ name, spec string }{
 		{"tgRunTime", s.TgRunTime},
@@ -553,4 +556,36 @@ type HostGroup struct {
 	MihomoX25519           bool     `json:"mihomoX25519"`
 	ShuffleHost            bool     `json:"shuffleHost"`
 	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
+}
+
+// checkSubPathsRoutable refuses served subscription paths Gin would panic on at startup:
+// two formats on one path, or a path at or under a static asset catch-all.
+func (s *AllSetting) checkSubPathsRoutable() error {
+	if !s.SubEnable {
+		return nil
+	}
+	served := []struct{ name, path string }{{"subscription path", s.SubPath}}
+	if s.SubJsonEnable {
+		served = append(served, struct{ name, path string }{"subscription JSON path", s.SubJsonPath})
+	}
+	if s.SubClashEnable {
+		served = append(served, struct{ name, path string }{"subscription Clash path", s.SubClashPath})
+	}
+	subAssets := strings.Trim(strings.Trim(s.SubPath, "/")+"/assets", "/") // sub.go mounts assets here too
+	for i, p := range served {
+		trimmed := strings.Trim(p.path, "/")
+		if underPath(trimmed, "assets") || underPath(trimmed, subAssets) {
+			return common.NewErrorf("%s %s is reserved for the subscription page's assets", p.name, p.path)
+		}
+		for _, other := range served[:i] {
+			if strings.Trim(p.path, "/") == strings.Trim(other.path, "/") {
+				return common.NewErrorf("%s and %s are both %s; each subscription format needs its own path", other.name, p.name, p.path)
+			}
+		}
+	}
+	return nil
+}
+
+func underPath(path, mount string) bool {
+	return path == mount || strings.HasPrefix(path, mount+"/")
 }
