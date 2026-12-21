@@ -99,7 +99,7 @@ func ValidProbeURL(raw string, requireHost bool) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	return !requireHost || (u.Host != "" && u.Opaque == "")
+	return !requireHost || (u.Hostname() != "" && u.Opaque == "")
 }
 
 // ValidSubBalancerObservatoryInterval is the strict interval check of a

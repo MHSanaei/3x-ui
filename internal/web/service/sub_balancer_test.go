@@ -268,6 +268,7 @@ func TestSubBalancerServiceObservatoryValidation(t *testing.T) {
 		{"sampling int32 overflow", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: 1 << 31}}, "between 1 and 1000"},
 		{"hostless destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "http://"}}, "with a host"},
 		{"opaque destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "http:opaque"}}, "with a host"},
+		{"port-only destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "https://:443"}}, "with a host"},
 		{"hostless https destination", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "https:///generate_204"}}, "with a host"},
 	}
 	for _, tc := range cases {
