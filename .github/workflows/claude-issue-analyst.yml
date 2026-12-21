@@ -40,6 +40,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Unpack the upstream sources the default branch pins
+        continue-on-error: true
+        uses: ./.github/actions/unpack-upstream
       - uses: anthropics/claude-code-action@v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -197,8 +200,10 @@ jobs:
           MARKER: claude-issue:analyst
         run: |
           set -euo pipefail
+          # --jq runs once per page, so a thread over one page prints a count per line.
           posted=$(gh api "repos/${REPO}/issues/${ISSUE}/comments" --paginate \
-            --jq "[.[] | select(.created_at >= \"${STARTED_AT}\") | select(.body | contains(\"${MARKER}\"))] | length")
+            --jq "[.[] | select(.user.login == \"github-actions[bot]\") | select(.created_at >= \"${STARTED_AT}\") | select(.body | contains(\"${MARKER}\"))] | length" \
+            | awk '{n += $1} END {print n + 0}')
           if [ "$posted" = "0" ]; then
             echo "::error::The issue analysis ended without commenting on #${ISSUE}. Read the uploaded transcript before re-running."
             exit 1
