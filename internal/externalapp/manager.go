@@ -61,19 +61,29 @@ type instance struct {
 	errText   string
 }
 
-// Manager owns every external app process of this panel.
+// Manager owns the processes of one feature area (external apps or tunnels).
 type Manager struct {
 	mu        sync.Mutex
 	instances map[int]*instance
+	namespace string
 }
 
-var defaultManager = &Manager{instances: map[int]*instance{}}
+// NewManager returns an isolated supervisor whose logs live under its own folder.
+func NewManager(namespace string) *Manager {
+	return &Manager{instances: map[int]*instance{}, namespace: namespace}
+}
+
+var defaultManager = NewManager("external-apps")
 
 // Default returns the process-wide manager.
 func Default() *Manager { return defaultManager }
 
 func (m *Manager) logPath(id int) string {
-	return filepath.Join(config.GetBinFolderPath(), "external-apps", fmt.Sprintf("%d.log", id))
+	namespace := m.namespace
+	if namespace == "" {
+		namespace = "external-apps"
+	}
+	return filepath.Join(config.GetBinFolderPath(), namespace, fmt.Sprintf("%d.log", id))
 }
 
 // Start launches the app unless it is already running.

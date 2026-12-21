@@ -3243,6 +3243,75 @@ export const sections: readonly Section[] = [
     ],
   },
   {
+    id: 'virtual-tunnels',
+    title: 'Virtual Tunnels',
+    description:
+      'VPN daemons (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) configured and supervised by the panel. Starting a tunnel writes config files under the panel bin folder and runs the protocol daemon, so the matching package must be installed on the host.',
+    endpoints: [
+      {
+        method: 'GET',
+        path: '/panel/api/virtualTunnels',
+        summary: 'List tunnels with their live process status.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/virtualTunnels/protocols',
+        summary: 'Return the supported protocol keys.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/virtualTunnels/logs/:id',
+        summary: 'Return recent daemon output for one tunnel.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/add',
+        summary: 'Create a tunnel; its settings are validated by generating config files once.',
+        body: JSON.stringify(
+          {
+            name: 'office-vpn',
+            protocol: 'openvpn',
+            config: JSON.stringify({ port: 11940, transport: 'udp', ipv4PoolCidr: '10.66.0.0/16' }),
+            autoStart: true,
+          },
+          null,
+          2,
+        ),
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/update/:id',
+        summary: 'Update a tunnel. Invalid settings are rejected before the row changes.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/del/:id',
+        summary: 'Stop and delete a tunnel.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/start/:id',
+        summary: 'Write configs and start the daemon.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/stop/:id',
+        summary: 'Terminate the daemon.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/virtualTunnels/restart/:id',
+        summary: 'Stop, wait for exit, then start the daemon.',
+        params: [{ name: 'id', in: 'path', type: 'integer' }],
+      },
+    ],
+  },
+  {
     id: 'api-tokens',
     title: 'API Tokens',
     description:

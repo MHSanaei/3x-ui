@@ -31,6 +31,8 @@ const (
 	AdminsEdit    = "admins.edit"
 	ExternalAppsView = "external_apps.view"
 	ExternalAppsEdit = "external_apps.edit"
+	TunnelsView      = "virtual_tunnels.view"
+	TunnelsEdit      = "virtual_tunnels.edit"
 	APIDocsView   = "api_docs.view"
 )
 
@@ -45,6 +47,7 @@ var Keys = []string{
 	SettingsView, SettingsEdit,
 	AdminsView, AdminsEdit,
 	ExternalAppsView, ExternalAppsEdit,
+	TunnelsView, TunnelsEdit,
 	APIDocsView,
 }
 
@@ -120,6 +123,7 @@ var familyPrefixes = []struct {
 	{"/setting", "settings"},
 	{"/admins", "admins"},
 	{"/externalApps", "external_apps"},
+	{"/virtualTunnels", "virtual_tunnels"},
 }
 
 // readOverrides are GET routes whose payload is too sensitive for a viewer.

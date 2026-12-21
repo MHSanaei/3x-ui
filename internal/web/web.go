@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
@@ -827,6 +828,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 	}
 
 	externalapp.Default().StartAutoStart()
+	virtualtunnel.StartAutoStart()
 
 	return nil
 }
@@ -845,6 +847,7 @@ func (s *Server) StopPanelOnly(ctx context.Context) error {
 func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
 	externalapp.Default().StopAll()
+	virtualtunnel.StopAll()
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {

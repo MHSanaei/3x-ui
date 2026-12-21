@@ -169,6 +169,15 @@ func (a *AdminController) del(c *gin.Context) {
 	if me != nil {
 		actorID = me.Id
 	}
+	target, err := a.adminService.GetView(id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if me != nil && me.Role != permission.RoleAdmin && target.Role == permission.RoleAdmin {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("only an admin can delete an admin"))
+		return
+	}
 	if err := a.adminService.Delete(id, actorID); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

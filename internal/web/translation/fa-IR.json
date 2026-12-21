@@ -135,7 +135,8 @@
     "themeDark": "تیره",
     "themeUltraDark": "تیره فوق‌العاده",
     "themeSystem": "سیستم",
-    "admins": "مدیران"
+    "admins": "مدیران",
+    "tunnels": "تونل‌های مجازی"
   },
   "pages": {
     "login": {
@@ -2947,6 +2948,43 @@
       "started": "برنامه اجرا شد",
       "stoppedMsg": "برنامه متوقف شد",
       "restarted": "برنامه دوباره اجرا شد"
+    },
+    "tunnels": {
+      "title": "تونل‌های مجازی",
+      "intro": "سرورهای VPN که توسط پنل تنظیم و مدیریت می‌شوند.",
+      "add": "افزودن تونل",
+      "edit": "ویرایش تونل",
+      "name": "نام",
+      "protocol": "پروتکل",
+      "autoStart": "شروع همراه پنل",
+      "status": "وضعیت",
+      "running": "در حال اجرا",
+      "stopped": "متوقف",
+      "start": "شروع",
+      "stop": "توقف",
+      "restart": "راه‌اندازی مجدد",
+      "logs": "لاگ‌ها",
+      "noLogs": "هنوز خروجی‌ای نیست.",
+      "deleteConfirm": "این تونل حذف و متوقف شود؟",
+      "save": "ذخیره",
+      "cancel": "انصراف",
+      "created": "تونل ساخته شد",
+      "updated": "تونل به‌روزرسانی شد",
+      "deleted": "تونل حذف شد",
+      "started": "تونل اجرا شد",
+      "stoppedMsg": "تونل متوقف شد",
+      "restarted": "تونل دوباره اجرا شد",
+      "daemonHint": "سرویس مربوطه باید روی سرور نصب باشد: openvpn، xl2tpd، pptpd، strongSwan (swanctl) یا ocserv.",
+      "fields": {
+        "port": "پورت",
+        "transport": "ترنسپورت",
+        "ipv4PoolCidr": "استخر IPv4 (CIDR)",
+        "dnsServers": "سرورهای DNS",
+        "username": "نام کاربری",
+        "password": "گذرواژه",
+        "ipsecPsk": "کلید IPsec",
+        "psk": "کلید IKEv2"
+      }
     }
   },
   "tgbot": {

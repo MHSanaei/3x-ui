@@ -108,6 +108,7 @@ func allModels() []any {
 		&model.InboundMovePeer{},
 		&model.MasterRouting{},
 		&model.ExternalApp{},
+		&model.VirtualTunnel{},
 	}
 }
 

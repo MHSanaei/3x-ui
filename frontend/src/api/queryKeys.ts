@@ -32,6 +32,11 @@ export const keys = {
     list: () => ['externalApps', 'list'] as const,
     logs: (id: number) => ['externalApps', 'logs', id] as const,
   },
+  virtualTunnels: {
+    root: () => ['virtualTunnels'] as const,
+    list: () => ['virtualTunnels', 'list'] as const,
+    logs: (id: number) => ['virtualTunnels', 'logs', id] as const,
+  },
   settings: {
     root: () => ['settings'] as const,
     all: () => ['settings', 'all'] as const,

@@ -55,6 +55,7 @@ const PERMISSION_GROUPS: { family: string; keys: string[] }[] = [
   { family: 'menu.settings', keys: ['settings.view', 'settings.edit'] },
   { family: 'menu.admins', keys: ['admins.view', 'admins.edit'] },
   { family: 'pages.settings.externalApps', keys: ['external_apps.view', 'external_apps.edit'] },
+  { family: 'menu.tunnels', keys: ['virtual_tunnels.view', 'virtual_tunnels.edit'] },
   { family: 'menu.apiDocs', keys: ['api_docs.view'] },
 ];
 

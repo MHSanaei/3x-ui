@@ -135,7 +135,8 @@
     "themeDark": "Escuro",
     "themeUltraDark": "Ultra escuro",
     "themeSystem": "Sistema",
-    "admins": "Admins"
+    "admins": "Admins",
+    "tunnels": "Virtual Tunnels"
   },
   "pages": {
     "login": {
@@ -2947,6 +2948,43 @@
       "started": "App started",
       "stoppedMsg": "App stopped",
       "restarted": "App restarted"
+    },
+    "tunnels": {
+      "title": "Virtual Tunnels",
+      "intro": "VPN servers configured and supervised by the panel.",
+      "add": "Add tunnel",
+      "edit": "Edit tunnel",
+      "name": "Name",
+      "protocol": "Protocol",
+      "autoStart": "Start with the panel",
+      "status": "Status",
+      "running": "Running",
+      "stopped": "Stopped",
+      "start": "Start",
+      "stop": "Stop",
+      "restart": "Restart",
+      "logs": "Logs",
+      "noLogs": "No output yet.",
+      "deleteConfirm": "Delete this tunnel and stop it?",
+      "save": "Save",
+      "cancel": "Cancel",
+      "created": "Tunnel created",
+      "updated": "Tunnel updated",
+      "deleted": "Tunnel deleted",
+      "started": "Tunnel started",
+      "stoppedMsg": "Tunnel stopped",
+      "restarted": "Tunnel restarted",
+      "daemonHint": "The matching daemon must be installed on the server: openvpn, xl2tpd, pptpd, strongSwan (swanctl) or ocserv.",
+      "fields": {
+        "port": "Port",
+        "transport": "Transport",
+        "ipv4PoolCidr": "IPv4 pool (CIDR)",
+        "dnsServers": "DNS servers",
+        "username": "Username",
+        "password": "Password",
+        "ipsecPsk": "IPsec PSK",
+        "psk": "IKEv2 PSK"
+      }
     }
   },
   "tgbot": {

@@ -65,6 +65,15 @@ type ExternalApp struct {
 	AutoStart bool   `json:"autoStart" gorm:"default:false"`
 }
 
+// VirtualTunnel is a VPN daemon (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) the panel configures and supervises.
+type VirtualTunnel struct {
+	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name      string `json:"name" gorm:"uniqueIndex;size:128"`
+	Protocol  string `json:"protocol" gorm:"size:32"`
+	Config    string `json:"config" gorm:"type:text"`
+	AutoStart bool   `json:"autoStart" gorm:"default:false"`
+}
+
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
 type Inbound struct {
 	SnapshotRevision     string               `json:"-" gorm:"->;not null;default:''"`

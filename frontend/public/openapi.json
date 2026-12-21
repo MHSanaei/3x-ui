@@ -8151,6 +8151,10 @@
       "description": "Panel-supervised processes: bots, sidecars and tunnels that keep running after the panel starts them. Commands run with the panel user permissions, so only grant this capability to trusted operators."
     },
     {
+      "name": "Virtual Tunnels",
+      "description": "VPN daemons (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) configured and supervised by the panel. Starting a tunnel writes config files under the panel bin folder and runs the protocol daemon, so the matching package must be installed on the host."
+    },
+    {
       "name": "API Tokens",
       "description": "Manage scoped Bearer tokens for programmatic auth. admin grants the full panel API; monitor is read-only for status and metrics; node-sync manages node configuration without panel updates; node-admin adds panel self-update and shared routing rules from a master to node-sync. Tokens may expire and are stored as SHA-256 hashes. The plaintext is returned only once at creation."
     },
@@ -21704,6 +21708,358 @@
         ],
         "summary": "Stop, wait for exit, then start the app.",
         "operationId": "post_panel_api_externalApps_restart_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels": {
+      "get": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "List tunnels with their live process status.",
+        "operationId": "get_panel_api_virtualTunnels",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/protocols": {
+      "get": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Return the supported protocol keys.",
+        "operationId": "get_panel_api_virtualTunnels_protocols",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/logs/{id}": {
+      "get": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Return recent daemon output for one tunnel.",
+        "operationId": "get_panel_api_virtualTunnels_logs_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/add": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Create a tunnel; its settings are validated by generating config files once.",
+        "operationId": "post_panel_api_virtualTunnels_add",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "name": "office-vpn",
+                "protocol": "openvpn",
+                "config": "{\"port\":11940,\"transport\":\"udp\",\"ipv4PoolCidr\":\"10.66.0.0/16\"}",
+                "autoStart": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/update/{id}": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Update a tunnel. Invalid settings are rejected before the row changes.",
+        "operationId": "post_panel_api_virtualTunnels_update_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/del/{id}": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Stop and delete a tunnel.",
+        "operationId": "post_panel_api_virtualTunnels_del_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/start/{id}": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Write configs and start the daemon.",
+        "operationId": "post_panel_api_virtualTunnels_start_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/stop/{id}": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Terminate the daemon.",
+        "operationId": "post_panel_api_virtualTunnels_stop_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/virtualTunnels/restart/{id}": {
+      "post": {
+        "tags": [
+          "Virtual Tunnels"
+        ],
+        "summary": "Stop, wait for exit, then start the daemon.",
+        "operationId": "post_panel_api_virtualTunnels_restart_id",
         "parameters": [
           {
             "name": "id",
