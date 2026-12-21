@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { message } from 'antd';
 import 'antd/dist/reset.css';
+import '@fontsource-variable/vazirmatn';
 import '@/styles/design-tokens.css';
 
 import { setupHttp } from '@/api/http-init';
