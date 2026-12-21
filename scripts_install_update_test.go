@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -170,10 +172,18 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			tag:  "v3.7.0", mode: "sha_404",
 			wantMsg: "pre-v3.8.0", wantStopped: true,
 		},
+		{
+			name: "staged update replaces a running external executable",
+			tag:  "v3.8.0", mode: "running_sidecar",
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == "running_sidecar" && runtime.GOOS != "linux" {
+				t.Skip("requires Linux executable inode locking")
+			}
 			dir := t.TempDir()
 			for _, sub := range []string{"x-ui", "systemd", "init.d", "release/x-ui", "empty/x-ui", "bin"} {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
@@ -193,6 +203,27 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if tc.mode == "running_sidecar" {
+				// Use a real ELF to exercise ETXTBSY independently of any specific sidecar.
+				binary, err := os.ReadFile(bash)
+				if err != nil || !bytes.HasPrefix(binary, []byte("\x7fELF")) {
+					t.Fatalf("expected a native Bash executable: %v", err)
+				}
+				for _, sub := range []string{"x-ui/bin", "release/x-ui/bin"} {
+					if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for name, content := range map[string][]byte{
+					"x-ui/bin/external-helper":         binary,
+					"release/x-ui/bin/external-helper": []byte("#!/bin/bash\nprintf 'new-helper\\n'\n"),
+					"x-ui/bin/custom.dat":              []byte("custom-geodata"),
+				} {
+					if err := os.WriteFile(filepath.Join(dir, name), content, 0o700); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 
@@ -233,7 +264,35 @@ fake_curl() {
             esac ;;
     esac
 }
-` + updateBody + "update_x-ui\n"
+` + updateBody + `
+if [[ "$TEST_MODE" == running_sidecar ]]; then
+    sidecar="$TEST_ROOT/x-ui/bin/external-helper"
+    ready="$TEST_ROOT/sidecar-ready"
+    fifo="$TEST_ROOT/sidecar.fifo"
+    mkfifo "$fifo" || exit 1
+    exec 8<>"$fifo"
+    "$sidecar" --noprofile --norc -c '
+        printf "ready\n" > "$1"
+        read -r -t 15 message <&8 && [[ "$message" == "still running" ]]
+    ' external-helper "$ready" &
+    sidecar_pid=$!
+    trap 'kill "$sidecar_pid" 2>/dev/null || true; wait "$sidecar_pid" 2>/dev/null || true' EXIT
+    for ((i=0; i<100; i++)); do
+        [[ -s "$ready" ]] && break
+        kill -0 "$sidecar_pid" || exit 1
+        sleep 0.05
+    done
+    [[ -s "$ready" && "$(readlink "/proc/$sidecar_pid/exe")" == "$sidecar" ]] || exit 1
+fi
+update_x-ui || exit $?
+if [[ "$TEST_MODE" == running_sidecar ]]; then
+    kill -0 "$sidecar_pid" || exit 1
+    printf 'still running\n' >&8
+    wait "$sidecar_pid" || exit 1
+    trap - EXIT
+    [[ "$("$sidecar")" == new-helper ]] || exit 1
+fi
+`
 
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -260,6 +319,14 @@ fake_curl() {
 			events := readScriptState(t, dir, "events")
 			if stopped := strings.Contains(events, "systemctl stop x-ui"); stopped != tc.wantStopped {
 				t.Errorf("panel stopped = %t, want %t; events=%q", stopped, tc.wantStopped, events)
+			}
+			if tc.mode == "running_sidecar" {
+				if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
+					t.Errorf("custom geodata was lost: %q", got)
+				}
+				if !strings.Contains(events, "systemctl start x-ui\n") {
+					t.Errorf("panel was not started after update: %q", events)
+				}
 			}
 		})
 	}

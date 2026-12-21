@@ -667,7 +667,9 @@ update_x-ui() {
     fi
 
     echo -e "${green}Installing new x-ui version...${plain}"
-    if ! cp -a "${stage_dir}/x-ui/." "${xui_folder}/"; then
+    # External services may still be executing a packaged binary; -f unlinks
+    # and retries a destination that cannot be opened (e.g. ETXTBSY).
+    if ! cp -af "${stage_dir}/x-ui/." "${xui_folder}/"; then
         rm -rf "${stage_dir}"
         _fail "ERROR: Failed to copy staged x-ui files into ${xui_folder}"
     fi
