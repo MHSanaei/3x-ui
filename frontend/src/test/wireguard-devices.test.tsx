@@ -63,6 +63,7 @@ function showDevices(state = deviceState()) {
       subLink=""
       clientEmail="alexander"
       configs={configs}
+      configsLoading={false}
       inboundsById={{ [inbound.id]: inbound }}
     />,
   );

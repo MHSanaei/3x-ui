@@ -165,7 +165,10 @@ describe('ClientInfoModal WireGuard devices without a current config', () => {
     expect(screen.queryByRole('button', { name: 'Primary device Copy' })).toBeNull();
     await waitFor(() => expect(document.querySelector('.ant-spin-spinning')).not.toBeNull());
     expect(screen.queryByRole('button', { name: 'Primary device Copy' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Phone more' })).toBeTruthy();
+    // The pending read must not cover the rows that can still disable or delete a device.
+    expect(
+      screen.getByRole('button', { name: 'Phone more' }).closest('.ant-spin-spinning'),
+    ).toBeNull();
   });
 });
 

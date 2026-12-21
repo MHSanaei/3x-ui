@@ -777,49 +777,47 @@ export default function ClientInfoModal({
               </>
             )}
 
-            {client && (hasWireguard || showAwgConfigs) && (
-              <Spin aria-live="off" spinning={tunnelConfigsLoading}>
-                {tunnelConfigsError && (
-                  <Alert
-                    showIcon
-                    type="error"
-                    title={tunnelConfigsError.message || t('somethingWentWrong')}
-                    action={<Button onClick={retryTunnelConfigs}>{t('refresh')}</Button>}
-                  />
-                )}
-                {hasWireguard && (
-                  <ClientWireguardDevices
-                    state={wireguardDevices}
-                    subLink={subLink}
-                    clientEmail={client.email}
-                    configs={wgConfigs}
-                    inboundsById={inboundsById}
-                  />
-                )}
+            {tunnelConfigsError && (
+              <Alert
+                showIcon
+                type="error"
+                title={tunnelConfigsError.message || t('somethingWentWrong')}
+                action={<Button onClick={retryTunnelConfigs}>{t('refresh')}</Button>}
+              />
+            )}
 
-                {showAwgConfigs && (
-                  <>
-                    <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
-                    {awgConfigs.map(({ inbound, endpoint, text }) => {
-                      const meta = formatTunnelConfigMeta(
-                        inbound,
-                        client.email,
-                        awgConfigs.length,
-                        endpoint,
-                      );
-                      return (
-                        <ConfigBlock
-                          key={`awg-${inbound.id}-${endpoint}`}
-                          label={meta.label || t('pages.clients.config')}
-                          text={text}
-                          fileName={meta.fileName}
-                          qrRemark={meta.qrRemark}
-                          tagColor="purple"
-                        />
-                      );
-                    })}
-                  </>
-                )}
+            {client && hasWireguard && (
+              <ClientWireguardDevices
+                state={wireguardDevices}
+                subLink={subLink}
+                clientEmail={client.email}
+                configs={wgConfigs}
+                configsLoading={tunnelConfigsLoading}
+                inboundsById={inboundsById}
+              />
+            )}
+
+            {client && showAwgConfigs && (
+              <Spin aria-live="off" spinning={tunnelConfigsLoading}>
+                <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
+                {awgConfigs.map(({ inbound, endpoint, text }) => {
+                  const meta = formatTunnelConfigMeta(
+                    inbound,
+                    client.email,
+                    awgConfigs.length,
+                    endpoint,
+                  );
+                  return (
+                    <ConfigBlock
+                      key={`awg-${inbound.id}-${endpoint}`}
+                      label={meta.label || t('pages.clients.config')}
+                      text={text}
+                      fileName={meta.fileName}
+                      qrRemark={meta.qrRemark}
+                      tagColor="purple"
+                    />
+                  );
+                })}
               </Spin>
             )}
           </>

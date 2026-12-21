@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { Alert, Button, Divider, Dropdown, Modal, Popover, Tag, Tooltip, message } from 'antd';
+import {
+  Alert,
+  Button,
+  Divider,
+  Dropdown,
+  Modal,
+  Popover,
+  Spin,
+  Tag,
+  Tooltip,
+  message,
+} from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -64,12 +75,14 @@ export default function ClientWireguardDevices({
   subLink,
   clientEmail,
   configs,
+  configsLoading,
   inboundsById,
 }: {
   state: DevicesState;
   subLink: string;
   clientEmail: string;
   configs: TunnelConfig[];
+  configsLoading: boolean;
   inboundsById: Record<number, InboundOption>;
 }) {
   const { t } = useTranslation();
@@ -93,6 +106,12 @@ export default function ClientWireguardDevices({
       {modalContext}
       {messageContext}
       <Divider>{t('pages.clients.wgDevices.title')}</Divider>
+      {/* Rows stay usable while the configs load: a device can be disabled without its export. */}
+      {configsLoading && (
+        <div style={{ textAlign: 'center' }}>
+          <Spin aria-live="off" size="small" />
+        </div>
+      )}
       {deviceRows(state, configs, inboundsById).map((row) => {
         const { inbound, deviceId, deviceName, enabled, config } = row;
         const name = deviceName || t('pages.clients.wgDevices.primary');
