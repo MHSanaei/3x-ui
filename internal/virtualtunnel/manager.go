@@ -2,6 +2,7 @@ package virtualtunnel
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -138,6 +139,7 @@ func Create(t *model.VirtualTunnel) error {
 	}
 	if _, err := Prepare(t); err != nil {
 		_ = database.GetDB().Delete(&model.VirtualTunnel{}, t.Id).Error
+		_ = os.RemoveAll(tunnelDir(t.Id))
 		return err
 	}
 	return nil
@@ -151,6 +153,16 @@ func Update(t *model.VirtualTunnel) error {
 	if err := uniqueName(t.Name, t.Id); err != nil {
 		return err
 	}
+	previous, err := Get(t.Id)
+	if err != nil {
+		return err
+	}
+	// A protocol switch must not leave the old daemon's keys and configs behind.
+	if previous.Protocol != t.Protocol {
+		if err := os.RemoveAll(tunnelDir(t.Id)); err != nil {
+			return err
+		}
+	}
 	if _, err := Prepare(t); err != nil {
 		return err
 	}
@@ -162,10 +174,17 @@ func Update(t *model.VirtualTunnel) error {
 	}).Error
 }
 
-// Delete stops the daemon and removes the row.
+// Delete stops the daemon, removes the row and wipes its keys and configs.
 func Delete(id int) error {
 	_ = manager.Stop(id)
-	return database.GetDB().Delete(&model.VirtualTunnel{}, id).Error
+	deadline := time.Now().Add(5 * time.Second)
+	for manager.Status(id).Running && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := database.GetDB().Delete(&model.VirtualTunnel{}, id).Error; err != nil {
+		return err
+	}
+	return os.RemoveAll(tunnelDir(id))
 }
 
 // StartAutoStart launches every tunnel flagged for boot.

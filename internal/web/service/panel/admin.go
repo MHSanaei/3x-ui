@@ -188,5 +188,12 @@ func (s *AdminService) Delete(id, actorID int) error {
 			return errors.New("at least one admin is required")
 		}
 	}
+	var owned int64
+	if err := database.GetDB().Model(&model.Inbound{}).Where("user_id = ?", id).Count(&owned).Error; err != nil {
+		return err
+	}
+	if owned > 0 {
+		return errors.New("this admin still owns inbounds; move or delete them first")
+	}
 	return database.GetDB().Delete(&model.User{}, id).Error
 }

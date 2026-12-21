@@ -56,6 +56,32 @@ func TestAdminServiceLifecycle(t *testing.T) {
 	}
 }
 
+func TestAdminServiceRefusesDeleteWithOwnedInbounds(t *testing.T) {
+	freshAdminDB(t)
+	svc := &AdminService{}
+	owner, err := svc.Create("owner", "s3cret-Pass", permission.RoleAdmin, nil)
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	second, err := svc.Create("second", "s3cret-Pass", permission.RoleAdmin, nil)
+	if err != nil {
+		t.Fatalf("create second: %v", err)
+	}
+	inbound := &model.Inbound{UserId: owner.Id, Remark: "owned", Tag: "owned-tag"}
+	if err := database.GetDB().Create(inbound).Error; err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	if err := svc.Delete(owner.Id, second.Id); err == nil {
+		t.Fatal("deleted an admin that still owns an inbound")
+	}
+	if err := database.GetDB().Delete(&model.Inbound{}, inbound.Id).Error; err != nil {
+		t.Fatalf("delete inbound: %v", err)
+	}
+	if err := svc.Delete(owner.Id, second.Id); err != nil {
+		t.Fatalf("delete after moving inbounds: %v", err)
+	}
+}
+
 func TestAdminServiceKeepsLastAdminOnDemotion(t *testing.T) {
 	freshAdminDB(t)
 	svc := &AdminService{}

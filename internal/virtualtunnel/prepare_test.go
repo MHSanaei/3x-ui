@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -156,5 +157,28 @@ func TestPrepareAnyConnectRequiresOcserv(t *testing.T) {
 	}
 	if spec.Command != "ocserv" || !fileExists(filepath.Join(dir, "ocserv.conf")) {
 		t.Fatalf("unexpected spec %+v", spec)
+	}
+}
+
+func TestDeleteRemovesTunnelFiles(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	t.Chdir(t.TempDir())
+	tunnel := &model.VirtualTunnel{
+		Name:     "cleanup",
+		Protocol: ProtocolPPTP,
+		Config:   `{"ipv4PoolCidr":"10.68.0.0/24","username":"u","password":"p"}`,
+	}
+	if err := Create(tunnel); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	dir := tunnelDir(tunnel.Id)
+	if !fileExists(filepath.Join(dir, "pptpd.conf")) {
+		t.Fatal("config file was not written")
+	}
+	if err := Delete(tunnel.Id); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if fileExists(dir) {
+		t.Fatal("tunnel files survived delete")
 	}
 }
