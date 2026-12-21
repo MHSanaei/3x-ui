@@ -68,8 +68,8 @@ you control in Panel Settings (`remarkTemplate`). The default is:
 
 Tokens use `{{UPPER_CASE}}` syntax. The template is split on `|` into segments;
 a segment whose only value is the unlimited marker `∞` (for `TRAFFIC_LEFT`,
-`TRAFFIC_TOTAL`, `DAYS_LEFT`, or `TIME_LEFT`) is dropped, so unlimited clients
-don't show empty decorations.
+`TRAFFIC_TOTAL`, `INBOUND_TRAFFIC_LEFT`, `INBOUND_TRAFFIC_TOTAL`, `DAYS_LEFT`,
+or `TIME_LEFT`) is dropped, so unlimited clients don't show empty decorations.
 
 ### Available tokens
 
@@ -87,8 +87,21 @@ don't show empty decorations.
 | `{{TRAFFIC_USED}}` / `{{TRAFFIC_LEFT}}` / `{{TRAFFIC_TOTAL}}` | Human-readable usage (`∞` if unlimited) |
 | `{{TRAFFIC_USED_BYTES}}` / `{{TRAFFIC_LEFT_BYTES}}` / `{{TRAFFIC_TOTAL_BYTES}}` | Same, in bytes |
 | `{{UP}}` / `{{DOWN}}` | Upload / download (human-readable) |
+| `{{INBOUND_TRAFFIC_USED}}` / `{{INBOUND_TRAFFIC_LEFT}}` / `{{INBOUND_TRAFFIC_TOTAL}}` | Inbound pool usage / remaining / total (`∞` if unlimited; remaining clamps at `0.00B` over quota) |
+| `{{INBOUND_TRAFFIC_USED_BYTES}}` / `{{INBOUND_TRAFFIC_LEFT_BYTES}}` / `{{INBOUND_TRAFFIC_TOTAL_BYTES}}` | Same inbound pool values, in raw bytes (`0` for remaining/total when unlimited) |
+| `{{INBOUND_UP}}` / `{{INBOUND_DOWN}}` | Inbound upload / download (human-readable) |
 | `{{RESET_DAYS}}` · `{{USAGE_PERCENTAGE}}` | Reset period (days) · used percent |
 | `{{PROTOCOL}}` / `{{TRANSPORT}}` / `{{SECURITY}}` | e.g. `VLESS` / `ws` / `REALITY` |
+
+Inbound traffic tokens read the pool of the link's own inbound (`Up`, `Down`,
+`Total`). They stay on every subscription body link, even when the info node is
+enabled, and are stripped from the display/QR view together with the other usage
+tokens. On the info node itself they resolve empty, because the info node has no
+single inbound. An unlimited inbound renders `∞` for the human-readable remaining
+and total tokens (and those segments drop like any other unlimited segment) and
+`0` for `INBOUND_TRAFFIC_LEFT_BYTES` / `INBOUND_TRAFFIC_TOTAL_BYTES`. Shared
+inbound traffic is disclosed only when the administrator adds one of these tokens
+to the remark template.
 
 <Callout type="info">
   Usage tokens (traffic, days, status) appear in the subscription **body** but

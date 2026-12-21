@@ -41,8 +41,8 @@ icon: Link
 ```
 
 占位符使用 `{{UPPER_CASE}}` 语法。模板会按 `|` 拆分成若干段；若某一段的唯一值是无限标记 `∞`
-（用于 `TRAFFIC_LEFT`、`TRAFFIC_TOTAL`、`DAYS_LEFT` 或 `TIME_LEFT`），该段会被丢弃，
-这样不限量的客户端就不会显示空白的修饰内容。
+（用于 `TRAFFIC_LEFT`、`TRAFFIC_TOTAL`、`INBOUND_TRAFFIC_LEFT`、`INBOUND_TRAFFIC_TOTAL`、
+`DAYS_LEFT` 或 `TIME_LEFT`），该段会被丢弃，这样不限量的客户端就不会显示空白的修饰内容。
 
 ### 可用的占位符
 
@@ -60,8 +60,18 @@ icon: Link
 | `{{TRAFFIC_USED}}` / `{{TRAFFIC_LEFT}}` / `{{TRAFFIC_TOTAL}}` | 人类可读的用量（不限量时为 `∞`） |
 | `{{TRAFFIC_USED_BYTES}}` / `{{TRAFFIC_LEFT_BYTES}}` / `{{TRAFFIC_TOTAL_BYTES}}` | 同上，以字节为单位 |
 | `{{UP}}` / `{{DOWN}}` | 上传 / 下载（人类可读） |
+| `{{INBOUND_TRAFFIC_USED}}` / `{{INBOUND_TRAFFIC_LEFT}}` / `{{INBOUND_TRAFFIC_TOTAL}}` | 入站流量池的已用 / 剩余 / 总量（不限量时为 `∞`；超额时剩余量钳制为 `0.00B`） |
+| `{{INBOUND_TRAFFIC_USED_BYTES}}` / `{{INBOUND_TRAFFIC_LEFT_BYTES}}` / `{{INBOUND_TRAFFIC_TOTAL_BYTES}}` | 同上，以原始字节为单位的入站流量池数值（不限量时剩余 / 总量为 `0`） |
+| `{{INBOUND_UP}}` / `{{INBOUND_DOWN}}` | 入站上传 / 下载（人类可读） |
 | `{{RESET_DAYS}}` · `{{USAGE_PERCENTAGE}}` | 重置周期（天）· 已用百分比 |
 | `{{PROTOCOL}}` / `{{TRANSPORT}}` / `{{SECURITY}}` | 例如 `VLESS` / `ws` / `REALITY` |
+
+入站流量占位符读取该链接所属入站的流量池（`Up`、`Down`、`Total`）。即使启用了信息节点
+（info node），它们仍会保留在每条订阅正文链接中，并与其他用量占位符一样从显示 / 二维码
+视图中剥离。信息节点本身没有唯一的入站，因此这些占位符在其中解析为空。不限量的入站对
+人类可读的剩余和总量占位符显示 `∞`（这些段同样会像其他不限量段一样被丢弃），而
+`INBOUND_TRAFFIC_LEFT_BYTES` / `INBOUND_TRAFFIC_TOTAL_BYTES` 显示 `0`。只有当管理员将
+这些占位符加入备注模板时，入站共享流量才会被披露。
 
 <Callout type="info">
   用量类占位符（流量、天数、状态）会出现在订阅**正文**中，但会从显示 / 二维码视图中剥离，
