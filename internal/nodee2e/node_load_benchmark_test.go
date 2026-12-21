@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -425,4 +426,131 @@ func loadPercentiles(values []int) string {
 	}
 	slices.Sort(values)
 	return fmt.Sprintf("n%d/%d/%d/%d", len(values), values[(50*len(values)+99)/100-1], values[(95*len(values)+99)/100-1], values[(99*len(values)+99)/100-1])
+}
+
+// readProcessPeakRSSKB returns Linux /proc/<pid>/status VmHWM in KiB when available.
+func readProcessPeakRSSKB(p *panel) int64 {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.cmd.Process.Pid))
+	if err != nil {
+		return 0
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if after, ok := strings.CutPrefix(line, "VmHWM:"); ok {
+			fields := strings.Fields(after)
+			if len(fields) > 0 {
+				v, _ := strconv.ParseInt(fields[0], 10, 64)
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+// TestNodeE2E_StagedInboundScaleBenchmark runs opt-in real paired scale tests (7,349 / 10k / 20k / 54k).
+func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
+	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
+		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run full 7.3k/10k/20k/54k real master/node staged scale suite")
+	}
+	bin := panelBinary(t)
+	counts := []int{7349, 10000, 20000, 54000}
+	for _, n := range counts {
+		t.Run(fmt.Sprintf("members=%d", n), func(t *testing.T) {
+			master := newPanel(t, bin, fmt.Sprintf("scale-m-%d", n))
+			node := newPanel(t, bin, fmt.Sprintf("scale-n-%d", n))
+			master.requestTimeout = 120 * time.Second
+			node.requestTimeout = 120 * time.Second
+			token := node.mintToken("scale-link", "node-sync")
+			node.start()
+			master.start()
+
+			// Default real 8 MiB ceiling: 7.3k/10k/20k protobuf fit single RPC, 54k triggers real >8 MiB staging.
+			proxySrv, wire := startStagedProxy(t, node.url(), 0)
+			proxyAddr := proxySrv.Listener.Addr().(*net.TCPAddr)
+
+			nodeAddObj := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+				"name": "scale-peer", "scheme": "http", "address": "127.0.0.1", "port": proxyAddr.Port,
+				"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
+			})
+			var createdNode struct {
+				Id int `json:"id"`
+			}
+			if err := json.Unmarshal(nodeAddObj, &createdNode); err != nil || createdNode.Id <= 0 {
+				t.Fatalf("decode added node: err=%v", err)
+			}
+			eventually(t, settleTimeout, "node online", func() (bool, string) {
+				raw := master.call(http.MethodGet, "/panel/api/nodes/list", nil)
+				return strings.Contains(string(raw), `"status":"online"`), ""
+			})
+
+			port := freePort(t)
+			clients := buildStagedVLESSClients(n, "scale")
+			var started time.Time
+			if n <= 15000 {
+				started = time.Now()
+				master.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload(fmt.Sprintf("scale-%d", n), port, &createdNode.Id, clients))
+			} else {
+				// Seed an initial inbound via API, then store the accumulated settings on master (bypassing the 10 MiB browser form cap) and trigger scheduled reconcile.
+				seedObj := master.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload(fmt.Sprintf("scale-%d", n), port, &createdNode.Id, clients[:1]))
+				var seedIb inboundView
+				if err := json.Unmarshal(seedObj, &seedIb); err != nil || seedIb.Id <= 0 {
+					t.Fatalf("decode seed inbound: err=%v", err)
+				}
+				eventually(t, settleTimeout, "seed inbound reaches node", func() (bool, string) {
+					_, ok := node.inboundOnPort(port)
+					return ok, "seed inbound pending"
+				})
+				rawSettings, err := json.Marshal(map[string]any{
+					"clients":             clients,
+					"decryption":          "none",
+					"fallbacks":           []any{},
+					"customSettingsField": "preserve-opaque-7457",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				setFixtureInboundSettings(master, seedIb.Id, string(rawSettings))
+				db, closeDB := master.openDB(false)
+				nowMS := time.Now().UnixMilli()
+				if err := db.Exec("UPDATE nodes SET config_dirty = true, config_dirty_at = ? WHERE id = ?", nowMS, createdNode.Id).Error; err != nil {
+					closeDB()
+					t.Fatal(err)
+				}
+				closeDB()
+				started = time.Now()
+			}
+			eventually(t, 120*time.Second, fmt.Sprintf("node converges %d memberships", n), func() (bool, string) {
+				ib, ok := node.inboundOnPort(port)
+				if !ok {
+					return false, "inbound not yet on node"
+				}
+				return len(ib.emails()) == n, fmt.Sprintf("emails=%d begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
+					len(ib.emails()), wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
+			})
+			elapsed := time.Since(started).Round(time.Millisecond)
+			nodeIb, _ := node.inboundOnPort(port)
+			var nodeSettings map[string]any
+			if err := json.Unmarshal([]byte(nodeIb.Settings), &nodeSettings); err != nil || nodeSettings["customSettingsField"] != "preserve-opaque-7457" {
+				t.Fatalf("scale unknown settings field lost: err=%v val=%v", err, nodeSettings["customSettingsField"])
+			}
+			for _, idx := range []int{0, n / 2, n - 1} {
+				want := clients[idx]
+				got := nodeIb.client(want["email"].(string))
+				if got == nil || got["id"] != want["id"] || got["enable"] != want["enable"] ||
+					got["comment"] != want["comment"] || int64(got["tgId"].(float64)) != want["tgId"].(int64) {
+					t.Fatalf("scale parity mismatch at idx=%d: got=%v want=%v", idx, got, want)
+				}
+			}
+			t.Logf("scale members=%d elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d ordinaryAdd=%d ordinaryUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d",
+				n, elapsed, readProcessPeakRSSKB(master), readProcessPeakRSSKB(node),
+				wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load(),
+				wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
+			if n >= 54000 && (wire.stageBegin.Load() == 0 || wire.stageChunk.Load() < 5 || wire.stageCommit.Load() == 0) {
+				t.Fatalf("54k fixture did not stage over real 8 MiB ceiling: begin=%d chunk=%d commit=%d",
+					wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
+			}
+		})
+	}
 }

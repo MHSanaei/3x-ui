@@ -1,6 +1,7 @@
 package nodee2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,12 +10,12 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
@@ -124,6 +125,164 @@ func buildStagedInboundPayload(remark string, port int, nodeID *int, clients []m
 	return body
 }
 
+var stagedClientParityFields = []string{"id", "email", "enable", "flow", "subId", "comment", "tgId", "totalGB", "expiryTime", "limitIp", "reset"}
+
+func stagedClientValueKey(client map[string]any, field string) string {
+	value, ok := client[field]
+	if !ok {
+		return "absent"
+	}
+	switch typed := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "s:" + typed
+	case bool:
+		return "b:" + strconv.FormatBool(typed)
+	case json.Number:
+		return "n:" + typed.String()
+	case int:
+		return "n:" + strconv.Itoa(typed)
+	case int64:
+		return "n:" + strconv.FormatInt(typed, 10)
+	case float64:
+		return "n:" + strconv.FormatInt(int64(typed), 10)
+	default:
+		return fmt.Sprintf("%T:%v", typed, typed)
+	}
+}
+
+func decodeStagedInboundClients(t *testing.T, label string, ib inboundView) map[string]map[string]any {
+	t.Helper()
+	raw := ib.Settings
+	var encoded string
+	if json.Unmarshal(raw, &encoded) == nil {
+		raw = json.RawMessage(encoded)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var settings struct {
+		Clients []map[string]any `json:"clients"`
+	}
+	if err := decoder.Decode(&settings); err != nil {
+		t.Fatalf("%s: decode inbound settings: %v", label, err)
+	}
+	clients := make(map[string]map[string]any, len(settings.Clients))
+	for _, client := range settings.Clients {
+		email, _ := client["email"].(string)
+		if email == "" {
+			t.Fatalf("%s: client has no email: %v", label, client)
+		}
+		if _, duplicate := clients[email]; duplicate {
+			t.Fatalf("%s: duplicate client email %q", label, email)
+		}
+		clients[email] = client
+	}
+	return clients
+}
+
+func assertStagedClientParity(t *testing.T, label string, nodeIb inboundView, want []map[string]any) map[string]map[string]any {
+	t.Helper()
+	got := decodeStagedInboundClients(t, label, nodeIb)
+	wantByEmail := make(map[string]map[string]any, len(want))
+	for _, expected := range want {
+		email, _ := expected["email"].(string)
+		if email == "" {
+			t.Fatalf("%s: expected client has no email: %v", label, expected)
+		}
+		if _, duplicate := wantByEmail[email]; duplicate {
+			t.Fatalf("%s: duplicate expected client email %q", label, email)
+		}
+		wantByEmail[email] = expected
+		actual, ok := got[email]
+		if !ok {
+			t.Fatalf("%s: missing client %q on node", label, email)
+		}
+		for _, field := range stagedClientParityFields {
+			wantKey := stagedClientValueKey(expected, field)
+			gotKey := stagedClientValueKey(actual, field)
+			if wantKey != gotKey {
+				t.Fatalf("%s: client %q field %q = %s, want %s (got=%v want=%v)",
+					label, email, field, gotKey, wantKey, actual[field], expected[field])
+			}
+		}
+	}
+	if len(got) != len(wantByEmail) {
+		var extra []string
+		for email := range got {
+			if _, ok := wantByEmail[email]; !ok {
+				extra = append(extra, email)
+			}
+		}
+		slices.Sort(extra)
+		t.Fatalf("%s: node has %d clients, want %d; extra=%v", label, len(got), len(wantByEmail), extra)
+	}
+	return got
+}
+
+func assertStagedEnableMix(t *testing.T, label string, clients map[string]map[string]any, wantEnabled, wantDisabled int) {
+	t.Helper()
+	enabled, disabled := 0, 0
+	for email, client := range clients {
+		enable, ok := client["enable"].(bool)
+		if !ok {
+			t.Fatalf("%s: client %q enable = %v", label, email, client["enable"])
+		}
+		if enable {
+			enabled++
+		} else {
+			disabled++
+		}
+	}
+	if enabled != wantEnabled || disabled != wantDisabled {
+		t.Fatalf("%s: enabled=%d disabled=%d, want enabled=%d disabled=%d", label, enabled, disabled, wantEnabled, wantDisabled)
+	}
+}
+
+func assertStagedOpaqueSettings(t *testing.T, label string, ib inboundView) {
+	t.Helper()
+	var settings map[string]any
+	if err := json.Unmarshal(ib.Settings, &settings); err != nil {
+		t.Fatalf("%s: decode inbound settings: %v", label, err)
+	}
+	if settings["customSettingsField"] != "preserve-opaque-7457" {
+		t.Fatalf("%s: unknown top-level settings field = %v, want preserve-opaque-7457", label, settings["customSettingsField"])
+	}
+}
+
+func assertStagedNodeTraffic(t *testing.T, node *panel, email string, wantUp, wantDown int64) {
+	t.Helper()
+	db, closeDB := node.openDB(true)
+	defer closeDB()
+	var up, down int64
+	if err := db.Raw("SELECT up, down FROM client_traffics WHERE email = ?", email).Row().Scan(&up, &down); err != nil {
+		t.Fatalf("read node traffic %s: %v", email, err)
+	}
+	if up != wantUp || down != wantDown {
+		t.Fatalf("node traffic %s = up:%d down:%d, want up:%d down:%d", email, up, down, wantUp, wantDown)
+	}
+}
+
+func panelLogSize(p *panel) int64 {
+	info, err := os.Stat(filepath.Join(p.dir, "log", "3xui.log"))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+func panelLogSince(t *testing.T, p *panel, offset int64) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(p.dir, "log", "3xui.log"))
+	if err != nil {
+		return ""
+	}
+	if offset < 0 || offset > int64(len(raw)) {
+		return string(raw)
+	}
+	return string(raw[offset:])
+}
+
 func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 	bin := panelBinary(t)
 	master := newPanel(t, bin, "stage-master")
@@ -170,34 +329,18 @@ func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 		return ib.Remark == "staged-v1" && len(ib.emails()) == 300,
 			fmt.Sprintf("remark=%q emails=%d begin=%d chunk=%d commit=%d", ib.Remark, len(ib.emails()), wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
 	})
-	if wire.stageBegin.Load() == 0 || wire.stageChunk.Load() < 2 || wire.stageCommit.Load() == 0 || wire.ordinaryAdd.Load() != 0 {
-		t.Fatalf("ADD did not use multi-chunk staging: begin=%d chunk=%d commit=%d ordinaryAdd=%d",
-			wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load())
+	if wire.stageBegin.Load() == 0 || wire.stageChunk.Load() < 2 || wire.stageCommit.Load() == 0 || wire.ordinaryAdd.Load() != 0 || wire.ordinaryUpdate.Load() != 0 {
+		t.Fatalf("ADD did not use multi-chunk staging: begin=%d chunk=%d commit=%d ordinaryAdd=%d ordinaryUpdate=%d",
+			wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
 	}
 
-	// Verify exact field parity on sample enabled, disabled, first, and last memberships plus unknown top-level settings field.
 	nodeIb, ok := node.inboundOnPort(port)
 	if !ok {
 		t.Fatal("staged inbound disappeared from node")
 	}
-	var nodeSettings map[string]any
-	if err := json.Unmarshal([]byte(nodeIb.Settings), &nodeSettings); err != nil || nodeSettings["customSettingsField"] != "preserve-opaque-7457" {
-		t.Fatalf("unknown top-level settings field lost: err=%v val=%v", err, nodeSettings["customSettingsField"])
-	}
-	for _, idx := range []int{0, 10, 11, 299} {
-		want := addClients[idx]
-		got := nodeIb.client(want["email"].(string))
-		if got == nil {
-			t.Fatalf("missing client %s on node", want["email"])
-		}
-		if got["id"] != want["id"] || got["enable"] != want["enable"] || got["flow"] != want["flow"] ||
-			got["subId"] != want["subId"] || got["comment"] != want["comment"] ||
-			int64(got["tgId"].(float64)) != want["tgId"].(int64) ||
-			int64(got["totalGB"].(float64)) != want["totalGB"].(int64) ||
-			int64(got["expiryTime"].(float64)) != want["expiryTime"].(int64) {
-			t.Fatalf("client %s parity mismatch: got=%v want=%v", want["email"], got, want)
-		}
-	}
+	assertStagedOpaqueSettings(t, "staged ADD", nodeIb)
+	addNodeClients := assertStagedClientParity(t, "staged ADD", nodeIb, addClients)
+	assertStagedEnableMix(t, "staged ADD", addNodeClients, 272, 28)
 
 	// 2. Seed nonzero traffic on the node, add 2 new clients via /clients/add + update remark via /inbounds/update/:id;
 	// verify staged UPDATE delivers all 302 memberships and preserves existing nonzero traffic counters.
@@ -220,32 +363,66 @@ func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 			"inboundIds": []int{createdIb.Id},
 		})
 	}
-	commitsBefore := wire.stageCommit.Load()
+	beginsBeforeUpdate := wire.stageBegin.Load()
+	chunksBeforeUpdate := wire.stageChunk.Load()
+	commitsBeforeUpdate := wire.stageCommit.Load()
 	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", createdIb.Id), buildStagedInboundPayload("staged-v2", port, &createdNode.Id, addClients))
+
+	masterIb, ok := master.inboundOnPort(port)
+	if !ok || masterIb.Remark != "staged-v2" {
+		t.Fatalf("master update not stored: ok=%t remark=%q", ok, masterIb.Remark)
+	}
+	assertStagedOpaqueSettings(t, "master after UPDATE", masterIb)
+	masterClients := decodeStagedInboundClients(t, "master after UPDATE", masterIb)
+	if len(masterClients) != 302 {
+		t.Fatalf("master has %d clients after UPDATE, want 302", len(masterClients))
+	}
+	wantUpdateClients := append([]map[string]any{}, addClients...)
+	for _, suffix := range []int{301, 302} {
+		email := fmt.Sprintf("staged-%06d@example.test", suffix)
+		added := masterClients[email]
+		if added == nil {
+			t.Fatalf("master missing added client %q after UPDATE", email)
+		}
+		if added["id"] != fmt.Sprintf("00000000-0000-4000-8000-%012d", suffix) ||
+			added["email"] != email || added["enable"] != true || added["comment"] != "added-via-api" {
+			t.Fatalf("added client %q fields mismatch after UPDATE: %v", email, added)
+		}
+		if subID, _ := added["subId"].(string); subID == "" {
+			t.Fatalf("added client %q has empty subId after UPDATE: %v", email, added)
+		}
+		wantUpdateClients = append(wantUpdateClients, added)
+	}
 
 	eventually(t, settleTimeout, "node receives staged UPDATE with exact 302 memberships", func() (bool, string) {
 		ib, ok := node.inboundOnPort(port)
 		if !ok {
 			return false, "inbound missing"
 		}
-		return ib.Remark == "staged-v2" && len(ib.emails()) == 302 && wire.stageCommit.Load() > commitsBefore,
+		return ib.Remark == "staged-v2" && len(ib.emails()) == 302 && wire.stageCommit.Load() > commitsBeforeUpdate,
 			fmt.Sprintf("remark=%q emails=%d commits=%d", ib.Remark, len(ib.emails()), wire.stageCommit.Load())
 	})
-	if wire.ordinaryUpdate.Load() != 0 {
-		t.Fatalf("oversized UPDATE unexpectedly used ordinary endpoint %d times", wire.ordinaryUpdate.Load())
+	if wire.ordinaryAdd.Load() != 0 || wire.ordinaryUpdate.Load() != 0 {
+		t.Fatalf("staged UPDATE used ordinary endpoints: add=%d update=%d", wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
 	}
-	// Verify nonzero traffic counters survived the staged UPDATE intact.
-	nodeDBRo, closeNodeDBRo := node.openDB(true)
-	var up, down int64
-	if err := nodeDBRo.Raw("SELECT up, down FROM client_traffics WHERE email = ?", "staged-000001@example.test").Row().Scan(&up, &down); err != nil || up != 7777 || down != 8888 {
-		closeNodeDBRo()
-		t.Fatalf("traffic counters altered by staged UPDATE: up=%d down=%d err=%v", up, down, err)
+	if wire.stageBegin.Load() <= beginsBeforeUpdate || wire.stageChunk.Load() <= chunksBeforeUpdate || wire.stageCommit.Load() <= commitsBeforeUpdate {
+		t.Fatalf("staged UPDATE did not advance proxy counters: begin=%d->%d chunk=%d->%d commit=%d->%d",
+			beginsBeforeUpdate, wire.stageBegin.Load(), chunksBeforeUpdate, wire.stageChunk.Load(), commitsBeforeUpdate, wire.stageCommit.Load())
 	}
-	closeNodeDBRo()
+	nodeIbAfterUpdate, ok := node.inboundOnPort(port)
+	if !ok {
+		t.Fatal("staged UPDATE inbound missing from node")
+	}
+	assertStagedOpaqueSettings(t, "staged UPDATE", nodeIbAfterUpdate)
+	updateNodeClients := assertStagedClientParity(t, "staged UPDATE", nodeIbAfterUpdate, wantUpdateClients)
+	assertStagedEnableMix(t, "staged UPDATE", updateNodeClients, 274, 28)
+	assertStagedNodeTraffic(t, node, "staged-000001@example.test", 7777, 8888)
 
 	// 3. Downgrade peer (strip inbound-config-stage-v1): oversized update must be rejected cleanly with prior revision intact.
 	wire.stripStageCap.Store(true)
 	// Trigger a catalog/status refresh via normal small inbound so master learns the downgraded caps.
+	stageBeginsBeforeSmall := wire.stageBegin.Load()
+	stageCommitsBeforeSmall := wire.stageCommit.Load()
 	smallPort := freePort(t)
 	master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("small-normal", smallPort, &createdNode.Id, vlessClient("small@example.test")))
 	eventually(t, settleTimeout, "small inbound uses ordinary push without staging", func() (bool, string) {
@@ -255,142 +432,38 @@ func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 	if wire.ordinaryAdd.Load() == 0 {
 		t.Fatal("small inbound did not use ordinary add endpoint")
 	}
+	if wire.stageBegin.Load() != stageBeginsBeforeSmall || wire.stageCommit.Load() != stageCommitsBeforeSmall {
+		t.Fatalf("small inbound unexpectedly used staging: begin=%d->%d commit=%d->%d",
+			stageBeginsBeforeSmall, wire.stageBegin.Load(), stageCommitsBeforeSmall, wire.stageCommit.Load())
+	}
 
 	beginsBeforeDowngrade := wire.stageBegin.Load()
+	commitsBeforeDowngrade := wire.stageCommit.Load()
+	logOffset := panelLogSize(master)
 	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", createdIb.Id), buildStagedInboundPayload("staged-downgraded", port, &createdNode.Id, addClients))
-	time.Sleep(2 * time.Second)
-	if wire.stageBegin.Load() != beginsBeforeDowngrade {
-		t.Fatalf("downgraded peer attempted staging: begin before=%d after=%d", beginsBeforeDowngrade, wire.stageBegin.Load())
+	rejectionInbound := fmt.Sprintf("reconcile inbound %d:", createdIb.Id)
+	eventually(t, settleTimeout, "downgraded peer reconciles oversized UPDATE as CONFIG_TOO_LARGE", func() (bool, string) {
+		fresh := panelLogSince(t, master, logOffset)
+		if strings.Contains(fresh, rejectionInbound) && strings.Contains(fresh, "CONFIG_TOO_LARGE:") {
+			return true, ""
+		}
+		return false, "no CONFIG_TOO_LARGE reconcile rejection logged yet"
+	})
+	if wire.stageBegin.Load() != beginsBeforeDowngrade || wire.stageCommit.Load() != commitsBeforeDowngrade {
+		t.Fatalf("downgraded peer attempted staging: begin=%d->%d commit=%d->%d",
+			beginsBeforeDowngrade, wire.stageBegin.Load(), commitsBeforeDowngrade, wire.stageCommit.Load())
+	}
+	if wire.ordinaryUpdate.Load() != 0 {
+		t.Fatalf("downgraded oversized UPDATE reached ordinary endpoint %d times", wire.ordinaryUpdate.Load())
 	}
 	afterDowngrade, ok := node.inboundOnPort(port)
-	if !ok || afterDowngrade.Remark != "staged-v2" || len(afterDowngrade.emails()) != 302 {
-		t.Fatalf("downgraded rejection altered prior applied inbound: ok=%t remark=%q emails=%d", ok, afterDowngrade.Remark, len(afterDowngrade.emails()))
+	if !ok {
+		t.Fatal("staged inbound disappeared from node after downgraded rejection")
 	}
-}
-
-// readProcessPeakRSSKB returns Linux /proc/<pid>/status VmHWM in KiB when available.
-func readProcessPeakRSSKB(p *panel) int64 {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
-		return 0
+	if afterDowngrade.Remark != "staged-v2" {
+		t.Fatalf("downgraded rejection altered prior applied inbound remark: %q", afterDowngrade.Remark)
 	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.cmd.Process.Pid))
-	if err != nil {
-		return 0
-	}
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if after, ok := strings.CutPrefix(line, "VmHWM:"); ok {
-			fields := strings.Fields(after)
-			if len(fields) > 0 {
-				v, _ := strconv.ParseInt(fields[0], 10, 64)
-				return v
-			}
-		}
-	}
-	return 0
-}
-
-// TestNodeE2E_StagedInboundScaleBenchmark runs opt-in real paired scale tests (7,349 / 10k / 20k / 54k).
-func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
-	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
-		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run full 7.3k/10k/20k/54k real master/node staged scale suite")
-	}
-	bin := panelBinary(t)
-	counts := []int{7349, 10000, 20000, 54000}
-	for _, n := range counts {
-		t.Run(fmt.Sprintf("members=%d", n), func(t *testing.T) {
-			master := newPanel(t, bin, fmt.Sprintf("scale-m-%d", n))
-			node := newPanel(t, bin, fmt.Sprintf("scale-n-%d", n))
-			master.requestTimeout = 120 * time.Second
-			node.requestTimeout = 120 * time.Second
-			token := node.mintToken("scale-link", "node-sync")
-			node.start()
-			master.start()
-
-			// Default real 8 MiB ceiling: 7.3k/10k/20k protobuf fit single RPC, 54k triggers real >8 MiB staging.
-			proxySrv, wire := startStagedProxy(t, node.url(), 0)
-			proxyAddr := proxySrv.Listener.Addr().(*net.TCPAddr)
-
-			nodeAddObj := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
-				"name": "scale-peer", "scheme": "http", "address": "127.0.0.1", "port": proxyAddr.Port,
-				"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
-			})
-			var createdNode struct {
-				Id int `json:"id"`
-			}
-			if err := json.Unmarshal(nodeAddObj, &createdNode); err != nil || createdNode.Id <= 0 {
-				t.Fatalf("decode added node: err=%v", err)
-			}
-			eventually(t, settleTimeout, "node online", func() (bool, string) {
-				raw := master.call(http.MethodGet, "/panel/api/nodes/list", nil)
-				return strings.Contains(string(raw), `"status":"online"`), ""
-			})
-
-			port := freePort(t)
-			clients := buildStagedVLESSClients(n, "scale")
-			var started time.Time
-			if n <= 15000 {
-				started = time.Now()
-				master.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload(fmt.Sprintf("scale-%d", n), port, &createdNode.Id, clients))
-			} else {
-				// Seed an initial inbound via API, then store the accumulated settings on master (bypassing the 10 MiB browser form cap) and trigger scheduled reconcile.
-				seedObj := master.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload(fmt.Sprintf("scale-%d", n), port, &createdNode.Id, clients[:1]))
-				var seedIb inboundView
-				if err := json.Unmarshal(seedObj, &seedIb); err != nil || seedIb.Id <= 0 {
-					t.Fatalf("decode seed inbound: err=%v", err)
-				}
-				eventually(t, settleTimeout, "seed inbound reaches node", func() (bool, string) {
-					_, ok := node.inboundOnPort(port)
-					return ok, "seed inbound pending"
-				})
-				rawSettings, err := json.Marshal(map[string]any{
-					"clients":             clients,
-					"decryption":          "none",
-					"fallbacks":           []any{},
-					"customSettingsField": "preserve-opaque-7457",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				setFixtureInboundSettings(master, seedIb.Id, string(rawSettings))
-				db, closeDB := master.openDB(false)
-				nowMS := time.Now().UnixMilli()
-				if err := db.Exec("UPDATE nodes SET config_dirty = true, config_dirty_at = ? WHERE id = ?", nowMS, createdNode.Id).Error; err != nil {
-					closeDB()
-					t.Fatal(err)
-				}
-				closeDB()
-				started = time.Now()
-			}
-			eventually(t, 120*time.Second, fmt.Sprintf("node converges %d memberships", n), func() (bool, string) {
-				ib, ok := node.inboundOnPort(port)
-				if !ok {
-					return false, "inbound not yet on node"
-				}
-				return len(ib.emails()) == n, fmt.Sprintf("emails=%d begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
-					len(ib.emails()), wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
-			})
-			elapsed := time.Since(started).Round(time.Millisecond)
-			nodeIb, _ := node.inboundOnPort(port)
-			var nodeSettings map[string]any
-			if err := json.Unmarshal([]byte(nodeIb.Settings), &nodeSettings); err != nil || nodeSettings["customSettingsField"] != "preserve-opaque-7457" {
-				t.Fatalf("scale unknown settings field lost: err=%v val=%v", err, nodeSettings["customSettingsField"])
-			}
-			for _, idx := range []int{0, n / 2, n - 1} {
-				want := clients[idx]
-				got := nodeIb.client(want["email"].(string))
-				if got == nil || got["id"] != want["id"] || got["enable"] != want["enable"] ||
-					got["comment"] != want["comment"] || int64(got["tgId"].(float64)) != want["tgId"].(int64) {
-					t.Fatalf("scale parity mismatch at idx=%d: got=%v want=%v", idx, got, want)
-				}
-			}
-			t.Logf("scale members=%d elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d ordinaryAdd=%d ordinaryUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d",
-				n, elapsed, readProcessPeakRSSKB(master), readProcessPeakRSSKB(node),
-				wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load(),
-				wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
-			if n >= 54000 && (wire.stageBegin.Load() == 0 || wire.stageChunk.Load() < 5 || wire.stageCommit.Load() == 0) {
-				t.Fatalf("54k fixture did not stage over real 8 MiB ceiling: begin=%d chunk=%d commit=%d",
-					wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
-			}
-		})
-	}
+	assertStagedOpaqueSettings(t, "downgraded rejection", afterDowngrade)
+	assertStagedClientParity(t, "downgraded rejection", afterDowngrade, wantUpdateClients)
+	assertStagedNodeTraffic(t, node, "staged-000001@example.test", 7777, 8888)
 }
