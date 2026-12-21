@@ -8008,5 +8008,23 @@ export const SCHEMAS: Record<string, unknown> = {
       "publicKey"
     ],
     "type": "object"
+  },
+  "subscriptionPayload": {
+    "description": "subscriptionPayload carries the rendered body back to the browser.",
+    "properties": {
+      "content": {
+        "example": "c3Vic2NyaXB0aW9u",
+        "type": "string"
+      },
+      "contentType": {
+        "example": "text/plain; charset=utf-8",
+        "type": "string"
+      }
+    },
+    "required": [
+      "content",
+      "contentType"
+    ],
+    "type": "object"
   }
 };

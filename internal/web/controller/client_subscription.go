@@ -10,12 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 // maxSubscriptionBodySize caps the loopback response so a misconfigured
@@ -24,11 +25,6 @@ const maxSubscriptionBodySize = 8 << 20
 
 // subscriptionDownloadTimeout bounds the whole loopback round trip.
 const subscriptionDownloadTimeout = 15 * time.Second
-
-// subscriptionIDPattern bounds what may be interpolated into the loopback path.
-// Generated ids are 16 lower-case alphanumerics; the wider pattern keeps
-// hand-issued ids working while still excluding path separators.
-var subscriptionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9]{1,32}$`)
 
 var (
 	errSubscriptionJSONDisabled  = errors.New("json subscription is disabled")
@@ -46,21 +42,15 @@ const (
 
 // subscriptionPayload carries the rendered body back to the browser.
 type subscriptionPayload struct {
-	Content     string `json:"content"`
-	ContentType string `json:"contentType"`
+	Content     string `json:"content" example:"c3Vic2NyaXB0aW9u"`
+	ContentType string `json:"contentType" example:"text/plain; charset=utf-8"`
 }
 
-// downloadSubscription renders a subscription payload through the panel origin.
-//
-// The panel used to fetch subURI straight from the browser, which cannot work in
-// the default setup: the subscription listener has no certificate of its own
-// while the panel is served over HTTPS, so the browser blocks the request as
-// mixed content before it leaves the page. The subscription port is a different
-// origin from the panel as well. Proxying here keeps the request same-origin and
-// lets the subscription listener stay closed to the internet.
+// downloadSubscription renders a subscription payload through the panel origin,
+// keeping same-origin access and letting the listener stay closed to the internet.
 func (a *ClientController) downloadSubscription(c *gin.Context) {
 	subId := c.Param("subId")
-	if !subscriptionIDPattern.MatchString(subId) {
+	if !service.SubIDValid(subId) {
 		jsonMsg(c, "", errors.New("invalid subscription id"))
 		return
 	}
@@ -74,7 +64,7 @@ func (a *ClientController) downloadSubscription(c *gin.Context) {
 		return
 	}
 
-	payload, contentType, err := a.fetchSubscriptionPayload(c, subId, path)
+	payload, contentType, err := a.fetchSubscriptionPayload(c, subId, format, path)
 	if err != nil {
 		jsonMsg(c, "", err)
 		return
@@ -111,14 +101,33 @@ func (a *ClientController) subscriptionPath(format subscriptionFormat) (string, 
 	}
 }
 
+// subscriptionConfiguredURI returns the operator's advertised URI for format.
+func (a *ClientController) subscriptionConfiguredURI(format subscriptionFormat) (string, error) {
+	switch format {
+	case subscriptionFormatJSON:
+		return a.settingService.GetSubJsonURI()
+	case subscriptionFormatClash:
+		return a.settingService.GetSubClashURI()
+	default:
+		return a.settingService.GetSubURI()
+	}
+}
+
 // fetchSubscriptionPayload performs the loopback request. The Host header carries
-// the advertised subscription host so the generated links point at the address
-// the operator published rather than at the loopback one.
-func (a *ClientController) fetchSubscriptionPayload(c *gin.Context, subId, path string) (string, string, error) {
-	advertised := a.settingService.BuildSubURIBase(resolveHost(c))
-	advertisedURL, err := url.Parse(advertised)
+// the published subscription host so generated links use the operator's URI.
+func (a *ClientController) fetchSubscriptionPayload(c *gin.Context, subId string, format subscriptionFormat, path string) (string, string, error) {
+	advertisedURL, err := url.Parse(a.settingService.BuildSubURIBase(resolveHost(c)))
 	if err != nil {
 		return "", "", err
+	}
+	configuredURI, err := a.subscriptionConfiguredURI(format)
+	if err != nil {
+		return "", "", err
+	}
+	if configuredURI = strings.TrimSpace(configuredURI); configuredURI != "" {
+		if parsed, parseErr := url.Parse(configuredURI); parseErr == nil && parsed.Host != "" {
+			advertisedURL.Host = parsed.Host
+		}
 	}
 
 	listen, err := a.settingService.GetSubListen()
@@ -160,9 +169,12 @@ func (a *ClientController) fetchSubscriptionPayload(c *gin.Context, subId, path 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBodySize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBodySize+1))
 	if err != nil {
 		return "", "", err
+	}
+	if len(body) > maxSubscriptionBodySize {
+		return "", "", fmt.Errorf("subscription payload exceeds %d bytes", maxSubscriptionBodySize)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("subscription listener returned %s", resp.Status)
@@ -175,9 +187,8 @@ func (a *ClientController) fetchSubscriptionPayload(c *gin.Context, subId, path 
 	return string(body), contentType, nil
 }
 
-// subscriptionLoopbackClient builds the client for the process-local request.
-// The listener certificate is issued for the advertised host rather than for the
-// loopback address, so verification is pinned to that host instead of skipped.
+// subscriptionLoopbackClient pins TLS verification to the advertised hostname
+// rather than the loopback address, using the listener's own certificate.
 func (a *ClientController) subscriptionLoopbackClient(advertised *url.URL) (*http.Client, error) {
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext,

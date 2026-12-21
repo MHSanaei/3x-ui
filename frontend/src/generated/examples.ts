@@ -2185,5 +2185,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "preSharedKey": "",
     "privateKey": "",
     "publicKey": ""
+  },
+  "subscriptionPayload": {
+    "content": "c3Vic2NyaXB0aW9u",
+    "contentType": "text/plain; charset=utf-8"
   }
 };

@@ -11,6 +11,7 @@ export type ProcessState = string;
 export type Protocol = string;
 export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
+export type subscriptionFormat = string;
 
 export interface AllSetting {
   clientTrafficAlertMB: number;
@@ -1827,5 +1828,10 @@ export interface WireguardDevice {
   preSharedKey?: string;
   privateKey: string;
   publicKey: string;
+}
+
+export interface subscriptionPayload {
+  content: string;
+  contentType: string;
 }
 

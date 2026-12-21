@@ -240,11 +240,8 @@ export default function ClientInfoModal({
     if (!subId || downloadingFormat) return;
     setDownloadingFormat(format);
     try {
-      // The subscription listener sits on its own port and serves plain HTTP
-      // whenever it has no certificate of its own, so a direct browser fetch is
-      // blocked as mixed content while the panel is on HTTPS. Render it through
-      // the panel instead: same-origin, and the listener can stay closed to the
-      // internet.
+      // The listener serves plain HTTP while the panel is HTTPS by default, which
+      // blocks direct fetches as mixed content; proxy it through the panel origin.
       const msg = await HttpUtil.get<{ content: string; contentType: string }>(
         `/panel/api/clients/subscription/download/${encodeURIComponent(subId)}`,
         { format },
