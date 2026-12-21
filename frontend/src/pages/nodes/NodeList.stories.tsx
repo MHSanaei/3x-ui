@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fireEvent, waitFor, within } from 'storybook/test';
+import i18next from 'i18next';
+import ruRU from '../../../../internal/web/translation/ru-RU.json';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
 import type { NodeRecord } from '@/schemas/node';
@@ -33,10 +35,12 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       name: 'Finland edge',
       status: 'online',
       enable: true,
+      configDirty: false,
+      xrayState: 'running',
       xrayVersion: '26.1.1',
       panelVersion: '3.12.0',
       latencyMs: 42,
-      lastHeartbeat: Math.floor(now / 1000) - 2,
+      lastHeartbeat: Math.floor(now / 1000) - 125,
       scheme: 'https',
       address: '2001:db8::3',
       port: 2053,
@@ -74,7 +78,14 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       scheme: 'https',
       address: 'frankfurt-with-a-very-long-hostname.example.test',
       port: 443,
-      telemetry: { sampledAt: now, cpuPct: 40, logicalCores: 4, tcpCount: 4, load1: 0.75 },
+      telemetry: {
+        sampledAt: now,
+        cpuPct: 40,
+        logicalCores: 4,
+        tcpCount: 4,
+        load1: 0.75,
+        uptimeSecs: 1,
+      },
     },
     {
       id: 3,
@@ -158,18 +169,29 @@ export const Desktop: Story = {
       name: /42 ms/,
     });
     await waitFor(() => expect(within(tooltip).getByText('42 ms')).toBeVisible());
+    await expect(tooltip).toHaveTextContent('Xray Version · 26.1.1');
+    await expect(tooltip).toHaveTextContent('Xray · running');
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
+    const label = within(edge).getByRole('img', { name: 'Master sync clear' });
+    // Larger system text exposes the wrap at the old width cap.
+    label.style.transition = 'none';
+    label.style.fontSize = '14px';
+    const textRange = label.ownerDocument.createRange();
+    textRange.selectNodeContents(label);
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
       container.style.width = `${viewport - 260}px`;
       await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+      await expect(textRange.getClientRects().length).toBe(1);
       const table = container.querySelector('.ant-table-content') as HTMLElement;
       if (viewport >= 1920) {
         await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
       }
       container.style.width = '';
     }
+    label.style.fontSize = '';
+    label.style.transition = '';
     const narrow = canvas.getByRole('region', { name: 'Nodes' });
     narrow.style.width = '360px';
     await expect(narrow.scrollWidth).toBeLessThanOrEqual(narrow.clientWidth + 1);
@@ -233,5 +255,34 @@ export const HeldBackConfigWithPendingSync: Story = {
     const status = row.getByRole('button', { name: /Xray Error/ });
     await expect(status.scrollWidth).toBeLessThanOrEqual(status.parentElement!.clientWidth);
     nodes.style.width = '';
+    status.focus();
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip', {
+      name: /config refused: port 8443 is in use/,
+    });
+    await expect(tooltip).toHaveTextContent('Xray · running');
+    await expect(tooltip).not.toHaveTextContent('Xray Version');
+  },
+};
+
+export const RussianDurations: Story = {
+  beforeEach: async () => {
+    const original = i18next.language;
+    i18next.addResourceBundle('ru-RU', 'translation', ruRU);
+    await i18next.changeLanguage('ru-RU');
+    return async () => {
+      await i18next.changeLanguage(original);
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const edge = within(canvas.getByRole('row', { name: /Finland edge/ }));
+    const frankfurt = within(canvas.getByRole('row', { name: /Frankfurt/ }));
+    await expect(edge.getByText(/^1\s*ч\s+23\s*мин$/)).toBeVisible();
+    await expect(frankfurt.getByText(/^1\s*с$/)).toBeVisible();
+    edge.getByRole('button', { name: i18next.t('pages.nodes.statusValues.online') }).focus();
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip', {
+      name: /42 ms/,
+    });
+    await waitFor(() => expect(within(tooltip).getByText(/^2\s*мин$/)).toBeVisible());
   },
 };

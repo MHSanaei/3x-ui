@@ -128,34 +128,46 @@ func (s *UserService) BumpLoginEpoch() error {
 		Error
 }
 
-func (s *UserService) UpdateUser(id int, username string, password string) error {
+var ErrUserEpochConflict = errors.New("user session epoch changed; please sign in again")
+
+// UpdateUserWithEpoch commits credentials and their 2FA reset only at the
+// authenticated epoch, returning the epoch created by this write.
+func (s *UserService) UpdateUserWithEpoch(id int, expectedEpoch int64, username, password string) (int64, error) {
 	if len(username) > MaxUsernameLength {
-		return fmt.Errorf("username can not be longer than %d bytes", MaxUsernameLength)
+		return 0, fmt.Errorf("username can not be longer than %d bytes", MaxUsernameLength)
+	}
+	if username == "" || password == "" {
+		return 0, errors.New("username and password must not be empty")
 	}
 	db := database.GetDB()
 	hashedPassword, err := crypto.HashPasswordAsBcrypt(password)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	twoFactorEnable, err := s.settingService.GetTwoFactorEnable()
+	nextEpoch := expectedEpoch + 1
+	err = db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(model.User{}).
+			Where("id = ? AND login_epoch = ?", id, expectedEpoch).
+			Updates(map[string]any{
+				"username":    username,
+				"password":    hashedPassword,
+				"login_epoch": nextEpoch,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrUserEpochConflict
+		}
+		return s.settingService.ResetTwoFactorOnCredentialUpdate(tx)
+	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-
-	if twoFactorEnable {
-		_ = s.settingService.SetTwoFactorEnable(false)
-		_ = s.settingService.SetTwoFactorToken("")
-	}
-
-	return db.Model(model.User{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"username":    username,
-			"password":    hashedPassword,
-			"login_epoch": gorm.Expr("login_epoch + 1"),
-		}).
-		Error
+	service.InvalidateSettingKey("twoFactorEnable")
+	service.InvalidateSettingKey("twoFactorToken")
+	return nextEpoch, nil
 }
 
 func (s *UserService) UpdateFirstUser(username string, password string) error {

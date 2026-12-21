@@ -29,9 +29,9 @@ export interface RoutingRule {
   domain?: string | string[] | null;
   domains?: string | string[] | null;
   ip?: string | string[] | null;
-  port?: string;
-  sourcePort?: string;
-  vlessRoute?: string;
+  port?: string | number;
+  sourcePort?: string | number;
+  vlessRoute?: string | number;
   network?: string;
   sourceIP?: string | string[] | null;
   source?: string | string[] | null;
@@ -205,9 +205,11 @@ export default function RuleFormModal({
         comment: rule.comment || '',
         domain: domainDisplay,
         ip: ipDisplay,
-        port: rule.port || '',
-        sourcePort: rule.sourcePort || '',
-        vlessRoute: rule.vlessRoute || '',
+        port: rule.port != null && rule.port !== '' ? String(rule.port) : '',
+        sourcePort:
+          rule.sourcePort != null && rule.sourcePort !== '' ? String(rule.sourcePort) : '',
+        vlessRoute:
+          rule.vlessRoute != null && rule.vlessRoute !== '' ? String(rule.vlessRoute) : '',
         network: rule.network || '',
         sourceIP: sourceIPDisplay,
         user: userDisplay,

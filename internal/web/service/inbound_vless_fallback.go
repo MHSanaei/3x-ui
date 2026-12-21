@@ -65,16 +65,23 @@ func vlessFallbackConflict(id int) error {
 	return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundFallbackInvalid)
 }
 
-func validateVlessManagedFallbacks(tx *gorm.DB, inbound *model.Inbound) error {
-	if inbound.Protocol != model.VLESS || !vlessDecryptionEnabled(inbound.Settings) || inbound.Id == 0 {
+func validateVlessManagedFallbacksWithDecryption(tx *gorm.DB, inboundID int, protocol model.Protocol, vlessDecryption bool) error {
+	if protocol != model.VLESS || !vlessDecryption || inboundID == 0 {
 		return nil
 	}
-	fallbacks, err := (&FallbackService{}).BuildFallbacksJSON(tx, inbound.Id)
+	fallbacks, err := (&FallbackService{}).BuildFallbacksJSON(tx, inboundID)
 	if err != nil {
 		return err
 	}
 	if len(fallbacks) > 0 {
-		return vlessFallbackConflict(inbound.Id)
+		return vlessFallbackConflict(inboundID)
 	}
 	return nil
+}
+
+func validateVlessManagedFallbacks(tx *gorm.DB, inbound *model.Inbound) error {
+	if inbound == nil {
+		return nil
+	}
+	return validateVlessManagedFallbacksWithDecryption(tx, inbound.Id, inbound.Protocol, inbound.Protocol == model.VLESS && vlessDecryptionEnabled(inbound.Settings))
 }

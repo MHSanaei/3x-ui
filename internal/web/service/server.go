@@ -662,6 +662,51 @@ func (s *ServerService) publicIPs() (ipv4 string, ipv6 string) {
 	return s.cachedIPv4, s.cachedIPv6
 }
 
+var (
+	cpuSpeedProbe   = sys.CPUSpeedMHz
+	cpuSpeedTimeout = 1500 * time.Millisecond
+)
+
+func (s *ServerService) cpuSpeedMHz() float64 {
+	s.mu.Lock()
+	if s.cachedCpuSpeedMhz != 0 {
+		mhz := s.cachedCpuSpeedMhz
+		s.mu.Unlock()
+		return mhz
+	}
+	if time.Since(s.lastCpuInfoAttempt) <= 5*time.Minute {
+		s.mu.Unlock()
+		return 0
+	}
+	s.lastCpuInfoAttempt = time.Now()
+	s.mu.Unlock()
+
+	probe := cpuSpeedProbe
+	result := make(chan float64, 1)
+	go func() {
+		mhz, err := probe()
+		if err != nil {
+			logger.Warning("get cpu speed failed:", err)
+			close(result)
+			return
+		}
+		s.mu.Lock()
+		s.cachedCpuSpeedMhz = mhz
+		s.mu.Unlock()
+		result <- mhz
+	}()
+
+	timer := time.NewTimer(cpuSpeedTimeout)
+	defer timer.Stop()
+	select {
+	case mhz := <-result:
+		return mhz
+	case <-timer.C:
+		logger.Warning("cpu info query timed out; will retry later")
+		return 0
+	}
+}
+
 func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	now := time.Now()
 	status := &Status{
@@ -691,27 +736,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 
 		status.LogicalPro = runtime.NumCPU()
 
-		if status.CpuSpeedMhz = s.cachedCpuSpeedMhz; s.cachedCpuSpeedMhz == 0 && time.Since(s.lastCpuInfoAttempt) > 5*time.Minute {
-			s.lastCpuInfoAttempt = time.Now()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				mhz, err := sys.CPUSpeedMHz()
-				if err != nil {
-					logger.Warning("get cpu speed failed:", err)
-					return
-				}
-				s.cachedCpuSpeedMhz = mhz
-				status.CpuSpeedMhz = mhz
-			}()
-			select {
-			case <-done:
-			case <-time.After(1500 * time.Millisecond):
-				logger.Warning("cpu info query timed out; will retry later")
-			}
-		} else if s.cachedCpuSpeedMhz != 0 {
-			status.CpuSpeedMhz = s.cachedCpuSpeedMhz
-		}
+		status.CpuSpeedMhz = s.cpuSpeedMHz()
 
 		// Uptime
 		upTime, err := host.Uptime()

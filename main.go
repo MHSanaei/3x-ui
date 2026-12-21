@@ -407,14 +407,15 @@ func encryptNodeTokens() {
 }
 
 // updateSetting updates various panel settings including port, credentials, base path, listen IP, and two-factor authentication.
-func updateSetting(port int, username string, password string, webBasePath string, listenIP string, resetTwoFactor bool) error {
+func updateSetting(port int, username string, password string, webBasePath string, listenIP string, listenIPSet bool, resetTwoFactor bool) error {
 	settingService := service.SettingService{}
 	userService := panel.UserService{}
 
+	var portErr error
 	if port > 0 {
-		err := settingService.SetPort(port)
-		if err != nil {
-			fmt.Println("Failed to set port:", err)
+		portErr = settingService.SetPort(port)
+		if portErr != nil {
+			fmt.Println("Failed to set port:", portErr)
 		} else {
 			fmt.Printf("Port set successfully: %v\n", port)
 		}
@@ -449,16 +450,27 @@ func updateSetting(port int, username string, password string, webBasePath strin
 		}
 	}
 
-	if listenIP != "" {
-		err := settingService.SetListen(listenIP)
-		if err != nil {
-			fmt.Println("Failed to set listen IP:", err)
-		} else {
-			fmt.Printf("listen %v set successfully\n", listenIP)
+	if listenIPSet {
+		if err := settingService.SetListen(listenIP); err != nil {
+			return fmt.Errorf("failed to set listen IP: %w", err)
 		}
+		// x-ui.sh and install.sh match this exact line; keep its format.
+		fmt.Printf("listen %v set successfully\n", listenIP)
 	}
 
+	// The other options above still apply; the refused port makes the command exit nonzero.
+	if portErr != nil {
+		return fmt.Errorf("failed to set port: %w", portErr)
+	}
 	return nil
+}
+
+// flagPassed reports whether name was given on the command line, so an explicit
+// empty value (-listenIP "") can clear a setting instead of reading as "not given".
+func flagPassed(fs *flag.FlagSet, name string) bool {
+	passed := false
+	fs.Visit(func(f *flag.Flag) { passed = passed || f.Name == name })
+	return passed
 }
 
 // updateCert updates the SSL certificate files for the panel.
@@ -756,7 +768,7 @@ func main() {
 				if err := resetSetting(); err != nil {
 					return err
 				}
-			} else if err := updateSetting(port, username, password, webBasePath, listenIP, resetTwoFactor); err != nil {
+			} else if err := updateSetting(port, username, password, webBasePath, listenIP, flagPassed(settingCmd, "listenIP"), resetTwoFactor); err != nil {
 				return err
 			}
 			if webCertFile != "" || webKeyFile != "" {

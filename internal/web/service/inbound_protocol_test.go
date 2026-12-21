@@ -21,6 +21,9 @@ func TestInboundCanEnableTlsFlow(t *testing.T) {
 	}{
 		{"vless tcp tls", string(model.VLESS), `{"network":"tcp","security":"tls"}`, "", true},
 		{"vless tcp reality", string(model.VLESS), `{"network":"tcp","security":"reality"}`, "", true},
+		{"vless raw tls", string(model.VLESS), `{"network":"raw","security":"tls"}`, "", true},
+		{"vless raw reality", string(model.VLESS), `{"network":"raw","security":"reality"}`, "", true},
+		{"vless raw none no enc", string(model.VLESS), `{"network":"raw","security":"none"}`, "", false},
 		{"vless tcp none no enc", string(model.VLESS), `{"network":"tcp","security":"none"}`, "", false},
 		{"vless ws tls", string(model.VLESS), `{"network":"ws","security":"tls"}`, "", false},
 		{"vless grpc reality", string(model.VLESS), `{"network":"grpc","security":"reality"}`, "", false},

@@ -496,6 +496,11 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 	if err := checkUntrustedBuildInput(detour.StreamSetting, outbound); err != nil {
 		return err
 	}
+	if strings.EqualFold(detour.Protocol, "vless") && detour.Settings != nil {
+		if err := ValidateVLESSOutboundTestseed(*detour.Settings); err != nil {
+			return err
+		}
+	}
 	localizeNoiseScripts(detour.StreamSetting)
 	built, err := detour.Build()
 	if err != nil {
@@ -571,7 +576,7 @@ func validateHandlerSettings(settings *serial.TypedMessage) error {
 	case *wireguard.DeviceConfig:
 		return validateWireguardClient(config)
 	case *vlessOutbound.Config:
-		return validateVlessEncryption(config)
+		return validateVlessOutbound(config)
 	case *shadowsocks_2022.ClientConfig:
 		return validateShadowsocks2022Key(config)
 	}
@@ -611,9 +616,9 @@ func validateWireguardClient(device *wireguard.DeviceConfig) error {
 	return nil
 }
 
-// validateVlessEncryption mirrors proxy/vless/outbound.New, which parses the padding spec
-// and the X25519 / ML-KEM-768 keys of "encryption" through ClientInstance.Init.
-func validateVlessEncryption(config *vlessOutbound.Config) error {
+// validateVlessOutbound mirrors proxy/vless/outbound.New and XtlsPadding,
+// rejecting unusable encryption keys and zero testseed random bounds (#7693).
+func validateVlessOutbound(config *vlessOutbound.Config) error {
 	if config.Vnext == nil || config.Vnext.User == nil {
 		return nil
 	}
@@ -622,7 +627,13 @@ func validateVlessEncryption(config *vlessOutbound.Config) error {
 		return err
 	}
 	account, ok := user.Account.(*vless.MemoryAccount)
-	if !ok || account.Encryption == "" || account.Encryption == "none" {
+	if !ok {
+		return nil
+	}
+	if err := validateVLESSTestseedValues(account.Testseed); err != nil {
+		return err
+	}
+	if account.Encryption == "" || account.Encryption == "none" {
 		return nil
 	}
 	var keys [][]byte
@@ -1176,7 +1187,7 @@ func buildUserAccount(protocolName string, user map[string]any) (*serial.TypedMe
 		if tag := reverseTag(user["reverse"]); tag != "" {
 			vlessAccount.Reverse = &vless.Reverse{Tag: tag}
 		}
-		if testseed := parseVLESSTestseed(user["testseed"]); testseed != nil {
+		if testseed := parseVLESSTestseed(lookupVLESSTestseedValue(user)); testseed != nil {
 			vlessAccount.Testseed = testseed
 		}
 		if testpreVal, ok := user["testpre"]; ok {
@@ -1286,8 +1297,8 @@ func masqueUserPassword(user map[string]any) (string, error) {
 	return getRequiredUserString(user, "password")
 }
 
-// parseVLESSTestseed validates a VLESS testseed and rejects zero random bounds
-// at indices 1 or 3, which panic Xray-core's XtlsPadding via crypto/rand.Int.
+// parseVLESSTestseed validates a VLESS testseed for live/hot-diff updates,
+// returning nil when malformed or unsafe for Xray-core's XtlsPadding.
 func parseVLESSTestseed(v any) []uint32 {
 	var seed []uint32
 	switch arr := v.(type) {
@@ -1311,7 +1322,7 @@ func parseVLESSTestseed(v any) []uint32 {
 	default:
 		return nil
 	}
-	if seed[1] == 0 || seed[3] == 0 {
+	if validateVLESSTestseedValues(seed) != nil {
 		return nil
 	}
 	return seed
@@ -1697,10 +1708,12 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 				lastValue = 0
 			}
 			value := stat.Value - lastValue
-			if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
+			if family == "user>>>" {
+				if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
+					processClientTraffic(matches, value, emailTrafficMap)
+				}
+			} else if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
 				processTraffic(matches, value, tagTrafficMap)
-			} else if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
-				processClientTraffic(matches, value, emailTrafficMap)
 			}
 		}
 	}
@@ -1790,14 +1803,17 @@ func processTraffic(matches []string, value int64, trafficMap map[string]*Traffi
 		return
 	}
 
-	traffic, ok := trafficMap[tag]
+	// Key by direction + tag so an inbound and an outbound that share the same
+	// tag never overwrite each other's counters or flags.
+	key := matches[1] + ":" + tag
+	traffic, ok := trafficMap[key]
 	if !ok {
 		traffic = &Traffic{
 			IsInbound:  isInbound,
 			IsOutbound: !isInbound,
 			Tag:        tag,
 		}
-		trafficMap[tag] = traffic
+		trafficMap[key] = traffic
 	}
 
 	if isDown {
