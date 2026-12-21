@@ -16,9 +16,98 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/discord"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
+
+func TestUpdateUserRefreshesLoginEpochAndRevokesOldSessions(t *testing.T) {
+	engine, auth := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope, middleware.CSRFMiddleware(getRemoteIp))
+	NewSettingController(api)
+	engine.GET("/test-csrf", func(c *gin.Context) {
+		token, err := session.EnsureCSRFToken(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.String(http.StatusOK, token)
+	})
+
+	user, err := auth.userService.GetFirstUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.userService.UpdateUser(user.Id, "epoch-admin", "old-password"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := auth.userService.GetFirstUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(method, path, body string, login *http.Cookie, csrf string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		if login != nil {
+			req.AddCookie(login)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+	login := func() *http.Cookie {
+		t.Helper()
+		rec := request(http.MethodGet, "/test-login", "", nil, "")
+		cookies := rec.Result().Cookies()
+		if rec.Code != http.StatusOK || len(cookies) != 1 || cookies[0].Name != "3x-ui" {
+			t.Fatalf("login did not issue a session cookie: %d %s", rec.Code, rec.Body)
+		}
+		return cookies[0]
+	}
+	actor, stale := login(), login()
+	for _, browser := range []*http.Cookie{actor, stale} {
+		if rec := request(http.MethodGet, "/panel/api/ping", "", browser, ""); rec.Code != http.StatusOK {
+			t.Fatalf("initial session was not authenticated: %d %s", rec.Code, rec.Body)
+		}
+	}
+	csrf := request(http.MethodGet, "/test-csrf", "", actor, "")
+	if csrf.Code != http.StatusOK || csrf.Body.Len() == 0 {
+		t.Fatalf("failed to obtain CSRF token: %d %s", csrf.Code, csrf.Body)
+	}
+	if cookies := csrf.Result().Cookies(); len(cookies) > 0 {
+		actor = cookies[0]
+	}
+	const update = `{"oldUsername":"epoch-admin","oldPassword":"old-password","newUsername":"updated-admin","newPassword":"new-password"}`
+	res := request(http.MethodPost, "/panel/api/setting/updateUser", update, actor, csrf.Body.String())
+	var response struct {
+		Success bool `json:"success"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil || res.Code != http.StatusOK || !response.Success {
+		t.Fatalf("credential update failed: %d %s (decode: %v)", res.Code, res.Body, err)
+	}
+	cookies := res.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "3x-ui" {
+		t.Fatal("credential update did not issue a refreshed login cookie")
+	}
+	after, err := auth.userService.GetFirstUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LoginEpoch != before.LoginEpoch+1 || after.Username != "updated-admin" || !crypto.CheckPasswordHash(after.Password, "new-password") {
+		t.Fatalf("credential update did not persist the new epoch and credentials: epoch %d -> %d, username %q", before.LoginEpoch, after.LoginEpoch, after.Username)
+	}
+	if rec := request(http.MethodGet, "/panel/api/ping", "", cookies[0], ""); rec.Code != http.StatusOK {
+		t.Errorf("refreshed login was rejected after credential update: %d %s", rec.Code, rec.Body)
+	}
+	if rec := request(http.MethodGet, "/panel/api/ping", "", stale, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("old session survived credential update: %d %s", rec.Code, rec.Body)
+	}
+}
 
 func TestValidateRegex(t *testing.T) {
 	gin.SetMode(gin.TestMode)
