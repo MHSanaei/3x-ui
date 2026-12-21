@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-webauthn/webauthn/protocol"
@@ -15,6 +16,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
+
+var passkeyBeginLimiter = newLoginLimiter(20, time.Minute, time.Minute)
 
 func (a *IndexController) passkeyRoutes(g *gin.RouterGroup) {
 	p := g.Group("/passkeys", middleware.MaxBodyBytes(64<<10), middleware.CSRFMiddleware(getRemoteIp))
@@ -52,10 +55,10 @@ func relyingParty(c *gin.Context) (*webauthn.WebAuthn, string) {
 }
 
 type passkeyForm struct {
-	Name     string `form:"name"`
-	ID       int    `form:"id"`
-	Password string `form:"password"`
-	Code     string `form:"twoFactorCode"`
+	Name     string `json:"name" form:"name"`
+	ID       int    `json:"id" form:"id"`
+	Password string `json:"password" form:"password"`
+	Code     string `json:"twoFactorCode" form:"twoFactorCode"`
 }
 
 func (a *IndexController) confirmPasskey(c *gin.Context) (*model.User, passkeyForm) {
@@ -145,6 +148,12 @@ func (a *IndexController) savePasskey(c *gin.Context) {
 }
 
 func (a *IndexController) beginPasskeyLogin(c *gin.Context) {
+	ip := getRemoteIp(c)
+	if _, ok := passkeyBeginLimiter.allow(ip, "begin"); !ok {
+		passkeyFailure(c)
+		return
+	}
+	passkeyBeginLimiter.registerFailure(ip, "begin")
 	w, origin := relyingParty(c)
 	if w == nil {
 		passkeyFailure(c)

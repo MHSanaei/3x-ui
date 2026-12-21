@@ -79,7 +79,7 @@ export default function LoginPage() {
   async function passkeyLogin() {
     setSubmitting(true);
     try {
-      if (await signInWithPasskey()) window.location.href = basePath + 'panel/';
+      if (await signInWithPasskey()) window.location.reload();
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'NotAllowedError'))
         messageApi.error(t('passkeys.failed'));

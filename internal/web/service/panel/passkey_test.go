@@ -1,8 +1,14 @@
 package panel
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestPasskeyChallengeIsBoundAndSingleUse(t *testing.T) {
@@ -32,5 +38,65 @@ func TestPasskeyChallengeIsBoundAndSingleUse(t *testing.T) {
 		if _, again := store.Take(tc.session, tc.origin, tc.id); again {
 			t.Fatal("accepted replay")
 		}
+	}
+}
+
+func TestPasskeyChallengeStoreEvictsOldestWhenFull(t *testing.T) {
+	var store PasskeyChallenges
+	now := time.Now()
+	for i := 0; i < 1024; i++ {
+		flow := PasskeyFlow{Origin: "https://panel.test", UserID: 1, Deadline: now.Add(time.Duration(i+1) * time.Second)}
+		if !store.Put(fmt.Sprintf("k%d", i), flow) {
+			t.Fatalf("fill %d rejected", i)
+		}
+	}
+	if !store.Put("new", PasskeyFlow{Origin: "https://panel.test", UserID: 1, Deadline: now.Add(time.Hour)}) {
+		t.Fatal("full store rejected a new ceremony")
+	}
+	if _, ok := store.Take("k0", "https://panel.test", 1); ok {
+		t.Fatal("oldest ceremony was not evicted")
+	}
+	if _, ok := store.Take("new", "https://panel.test", 1); !ok {
+		t.Fatal("new ceremony missing")
+	}
+}
+
+func TestCredentialChangeRemovesPasskeys(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	var s UserService
+	user, err := s.GetFirstUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credID := 0
+	seed := func() {
+		t.Helper()
+		credID++
+		row := &model.Passkey{UserID: user.Id, Name: "k", Origin: "https://panel.example.org", Handle: "h", CredentialID: fmt.Sprintf("cred-%d", credID), Credential: "{}"}
+		if err := database.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int64 {
+		t.Helper()
+		var n int64
+		if err := database.GetDB().Model(&model.Passkey{}).Where("user_id = ?", user.Id).Count(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	seed()
+	if err := s.UpdateUser(user.Id, "renamed", "new password value"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("UpdateUser left %d passkeys", got)
+	}
+	seed()
+	if err := s.UpdateFirstUser("renamed-again", "another password"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("UpdateFirstUser left %d passkeys", got)
 	}
 }

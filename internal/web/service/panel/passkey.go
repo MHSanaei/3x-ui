@@ -35,6 +35,9 @@ type PasskeyChallenges struct {
 func (s *PasskeyChallenges) Put(key string, flow PasskeyFlow) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if key == "" {
+		return false
+	}
 	if s.pending == nil {
 		s.pending = make(map[string]PasskeyFlow)
 	}
@@ -44,11 +47,18 @@ func (s *PasskeyChallenges) Put(key string, flow PasskeyFlow) bool {
 			delete(s.pending, k)
 		}
 	}
-	if len(s.pending) >= 1024 || key == "" {
-		return false
-	}
 	if flow.Deadline.IsZero() {
 		flow.Deadline = now.Add(3 * time.Minute)
+	}
+	if len(s.pending) >= 1024 {
+		var oldestKey string
+		var oldestDeadline time.Time
+		for k, f := range s.pending {
+			if oldestKey == "" || f.Deadline.Before(oldestDeadline) {
+				oldestKey, oldestDeadline = k, f.Deadline
+			}
+		}
+		delete(s.pending, oldestKey)
 	}
 	s.pending[key] = flow
 	return true
