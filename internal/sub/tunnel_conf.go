@@ -41,9 +41,6 @@ type tunnelIdentity struct {
 
 // tunnelConfigs follows the client's links: the same host endpoints, bindings and remarks.
 func (s *SubService) tunnelConfigs(inbound *model.Inbound, client model.Client) []service.ClientTunnelConfig {
-	if inbound.Protocol != model.WireGuard && inbound.Protocol != model.AmneziaWG {
-		return nil
-	}
 	baseEps, closed := s.hostEndpoints(inbound, "raw")
 	if closed {
 		return nil

@@ -58,7 +58,13 @@ function showDevices(state = deviceState()) {
     text: `[Interface]\nPrivateKey = ${device.privateKey}`,
   }));
   render(
-    <ClientWireguardDevices state={state} subLink="" clientEmail="alexander" configs={configs} />,
+    <ClientWireguardDevices
+      state={state}
+      subLink=""
+      clientEmail="alexander"
+      configs={configs}
+      inboundsById={{ [inbound.id]: inbound }}
+    />,
   );
 }
 

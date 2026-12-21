@@ -122,9 +122,6 @@ func (s *InboundService) GetClientTunnelConfigs(host string, email string) ([]Cl
 		Order("inbounds.id ASC").Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
-	if len(inbounds) == 0 {
-		return []ClientTunnelConfig{}, nil
-	}
 	configs, err := provider.TunnelConfigsForClient(host, inbounds, rec)
 	if err != nil {
 		return nil, err

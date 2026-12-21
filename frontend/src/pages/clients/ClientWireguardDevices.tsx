@@ -64,13 +64,13 @@ export default function ClientWireguardDevices({
   subLink,
   clientEmail,
   configs,
-  inboundsById = {},
+  inboundsById,
 }: {
   state: DevicesState;
   subLink: string;
   clientEmail: string;
   configs: TunnelConfig[];
-  inboundsById?: Record<number, InboundOption>;
+  inboundsById: Record<number, InboundOption>;
 }) {
   const { t } = useTranslation();
   const [modal, modalContext] = Modal.useModal();
