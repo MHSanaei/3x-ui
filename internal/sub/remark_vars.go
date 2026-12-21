@@ -655,15 +655,19 @@ func inboundSecurity(inbound *model.Inbound) string {
 	return security
 }
 
-// genTemplatedRemark expands the remark template for one client. Both the global
-// template and the host remark obey the same per-link token policy.
-func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
+// genTemplatedRemark expands the remark template for one client. managedHost
+// opts the {{HOST}} value into expansion; legacy labels stay verbatim.
+func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string, managedHost bool) string {
 	ctx := s.newRemarkContext(inbound, client, transport)
 	remove := displayRemoveTokens
 	if s.subscriptionBody {
 		remove = s.linkRemoveSet(client)
 	}
-	ctx.hostRemark = s.expandHostRemark(hostRemark, ctx, remove)
+	if managedHost {
+		ctx.hostRemark = s.expandHostRemark(hostRemark, ctx, remove)
+	} else {
+		ctx.hostRemark = hostRemark
+	}
 	tmpl := translateUISingleBrackets(s.remarkTemplate)
 	if remove != nil {
 		tmpl = filterRemarkTemplate(tmpl, remove)
@@ -710,7 +714,7 @@ func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remo
 // with a global template; without one, only a remark containing tokens is the name.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
-		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
+		return s.genTemplatedRemark(inbound, client, hostRemark, transport, true)
 	}
 	if !hostRemarkHasTokens(hostRemark) {
 		return fallbackRemark(inbound.Remark, hostRemark, client.Email)
