@@ -16,6 +16,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
   push:
     branches:
       - main
@@ -33,6 +37,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
 
 permissions:
   contents: read
@@ -1210,6 +1218,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *setup-go
+      - name: Mutation helper unit tests
+        run: |
+          python3 -m py_compile scripts/mutation_buckets.py scripts/report_guard.py
+          python3 -m unittest scripts/test/mutation_test.py
       - name: actionlint
         # The shellcheck integration is off: it reports the stylistic rules
         # (SC2086, SC2046) that main's own workflows trip. The shell scripts
