@@ -112,6 +112,26 @@ func addWireguardInbound(p *linkPanel, remark string, port int) int {
 	})
 }
 
+// failInboundClientLists fails every read of an inbound's whole client list and counts them.
+func failInboundClientLists(t *testing.T) *int {
+	t.Helper()
+	service.InvalidateAllInboundMeta()
+	db := database.GetDB()
+	listed := 0
+	const callback = "test:fail_inbound_client_list"
+	err := db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "clients" && strings.Contains(strings.Join(tx.Statement.Selects, ","), "flow_override") {
+			listed++
+			_ = tx.AddError(errors.New("clients list unavailable"))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+	return &listed
+}
+
 // The endpoint renders the client it already read: a failing read of every client on the
 // inbound must neither run nor drop the client's Host binding.
 func TestClientTunnelConfigsReadOnlyTheTargetClient(t *testing.T) {
@@ -125,26 +145,29 @@ func TestClientTunnelConfigsReadOnlyTheTargetClient(t *testing.T) {
 		Update("client_host_rule_ids", model.EncodeClientHostRuleIds([]int{closed.Id})).Error; err != nil {
 		t.Fatal(err)
 	}
-	service.InvalidateAllInboundMeta()
-
-	db := database.GetDB()
-	listed := 0
-	const failClientList = "test:fail_inbound_client_list"
-	if err := db.Callback().Query().Before("gorm:query").Register(failClientList, func(tx *gorm.DB) {
-		if tx.Statement.Table == "clients" && strings.Contains(strings.Join(tx.Statement.Selects, ","), "flow_override") {
-			listed++
-			_ = tx.AddError(errors.New("clients list unavailable"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Callback().Query().Remove(failClientList) })
+	listed := failInboundClientLists(t)
 
 	if configs := p.tunnelConfigs("dave"); len(configs) != 0 {
 		t.Errorf("configs = %+v, want none for a client bound to a disabled Host", configs)
 	}
-	if listed != 0 {
-		t.Errorf("read the inbound's whole client list %d times", listed)
+	if *listed != 0 {
+		t.Errorf("read the inbound's whole client list %d times", *listed)
+	}
+}
+
+// Without a Host the remark resolves its client by email, which must not list the inbound either.
+func TestClientTunnelConfigsNameTheClientWithoutListingTheInbound(t *testing.T) {
+	p := newLinkPanel(t)
+	id := addWireguardInbound(p, "wg", 39508)
+	p.addClient(map[string]any{"email": "gina", "enable": true}, id)
+	listed := failInboundClientLists(t)
+
+	configs := p.tunnelConfigs("gina")
+	if len(configs) != 1 || !strings.Contains(configs[0].Text, "\n# wg-gina\n") {
+		t.Errorf("configs = %+v, want one named after its client", configs)
+	}
+	if *listed != 0 {
+		t.Errorf("read the inbound's whole client list %d times", *listed)
 	}
 }
 

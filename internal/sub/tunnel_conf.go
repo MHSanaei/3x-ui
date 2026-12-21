@@ -26,6 +26,8 @@ func (p *LinkProvider) TunnelConfigsForClient(host string, inbounds []*model.Inb
 		if err != nil {
 			return nil, err
 		}
+		// The remark looks its client up by email, which would otherwise list the whole inbound.
+		svc.primeLinkClients(inbound.Id, peers, true)
 		for _, client := range peers {
 			out = append(out, svc.tunnelConfigs(inbound, client)...)
 		}
