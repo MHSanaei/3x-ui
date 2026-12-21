@@ -17,7 +17,7 @@ export const SHARE_LINK_SCHEMES = [
 
 const NATIVE_SHARE_LINK_SCHEMES = new Set<string>(SHARE_LINK_SCHEMES);
 
-const BLOCKED_CUSTOM_SHARE_LINK_SCHEMES = new Set([
+export const BLOCKED_CUSTOM_SHARE_LINK_SCHEMES = [
   'http',
   'https',
   'javascript',
@@ -27,7 +27,9 @@ const BLOCKED_CUSTOM_SHARE_LINK_SCHEMES = new Set([
   'ftp',
   'blob',
   'about',
-]);
+] as const;
+
+const BLOCKED_CUSTOM_SHARE_LINK_SCHEME_SET = new Set<string>(BLOCKED_CUSTOM_SHARE_LINK_SCHEMES);
 
 const RFC3986_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*$/;
 
@@ -52,7 +54,7 @@ export function isValidCustomShareLink(value: string): boolean {
   const scheme = trimmed.slice(0, sep);
   if (!RFC3986_SCHEME.test(scheme)) return false;
   const lower = scheme.toLowerCase();
-  return !NATIVE_SHARE_LINK_SCHEMES.has(lower) && !BLOCKED_CUSTOM_SHARE_LINK_SCHEMES.has(lower);
+  return !NATIVE_SHARE_LINK_SCHEMES.has(lower) && !BLOCKED_CUSTOM_SHARE_LINK_SCHEME_SET.has(lower);
 }
 
 export function isCustomShareLinkScheme(value: string): boolean {

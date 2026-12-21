@@ -179,14 +179,13 @@ func nestsWithin(v any, depth int) bool {
 // ErrUnsupportedLinkScheme is returned when a link's scheme is not natively parsed.
 var ErrUnsupportedLinkScheme = errors.New("unsupported link scheme")
 
+var nativeLinkSchemes = []string{
+	"vmess", "vless", "trojan", "ss", "hysteria2", "hy2", "wireguard", "wg", "masque", "vpn",
+}
+
 // IsNativeScheme reports whether scheme (case-insensitively) is one ParseLink handles.
 func IsNativeScheme(scheme string) bool {
-	switch strings.ToLower(scheme) {
-	case "vmess", "vless", "trojan", "ss", "hysteria2", "hy2", "wireguard", "wg", "masque", "vpn":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(nativeLinkSchemes, strings.ToLower(scheme))
 }
 
 func parseLinkByScheme(link string, inflateBudget *int) (*ParseResult, error) {

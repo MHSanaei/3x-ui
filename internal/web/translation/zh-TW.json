@@ -1187,7 +1187,7 @@
       "bulkAppendLinksHint": "附加至所有選取的用戶端。保留現有項目及其設定，略過類型和值相同的重複項目。其他調整請單獨套用。",
       "bulkAppendLinksRequired": "請至少新增一個外部連結或訂閱。",
       "externalLinkInvalid": "請輸入支援的分享連結。",
-      "externalLinkCustomSchemeWarning": "此協定方案不受原生解析支援；該連結僅會包含在 raw/base64 訂閱中，並在 JSON 與 Clash 輸出中被略過。",
+      "externalLinkCustomSchemeWarning": "此連結將作為原始 URI 透傳，不會轉換為 JSON 或 Clash 設定。",
       "externalSubscriptionInvalid": "請輸入 http(s) 訂閱網址。",
       "usageHistory": "用量與變更記錄",
       "lifetimeTraffic": "累計流量",

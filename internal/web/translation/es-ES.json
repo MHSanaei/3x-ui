@@ -1187,7 +1187,7 @@
       "bulkAppendLinksHint": "Se añaden a todos los clientes seleccionados. Se conservan las entradas y los ajustes existentes; se omiten los pares de tipo y valor duplicados. Aplica los demás ajustes por separado.",
       "bulkAppendLinksRequired": "Añade al menos un enlace o una suscripción externa.",
       "externalLinkInvalid": "Introduce un enlace compartido compatible.",
-      "externalLinkCustomSchemeWarning": "Este esquema no se analiza de forma nativa; el enlace solo se incluirá en suscripciones raw/base64 y se omitirá en las salidas JSON y Clash.",
+      "externalLinkCustomSchemeWarning": "Este enlace se pasa tal cual como URI; no se convierte en configuraciones JSON ni Clash.",
       "externalSubscriptionInvalid": "Introduce una URL de suscripción http(s).",
       "usageHistory": "Historial de uso y cambios",
       "lifetimeTraffic": "Tráfico total",

@@ -289,3 +289,35 @@ func TestCustomOnlyExternalLinkSubDoesNotErrorInJsonOrClash(t *testing.T) {
 		t.Fatalf("GetClash = (%q, %v), want empty without error", clashOut, err)
 	}
 }
+
+func TestCustomExternalLinkRespectsDisabledAndExpiredOwner(t *testing.T) {
+	initSubDB(t)
+	db := database.GetDB()
+
+	disabled := &model.ClientRecord{Email: "disabled-custom@x", SubID: "sub-disabled-custom", UUID: "u-dis", Enable: true}
+	expired := &model.ClientRecord{Email: "expired-custom@x", SubID: "sub-expired-custom", UUID: "u-exp", Enable: true, ExpiryTime: time.Now().Add(-time.Hour).UnixMilli()}
+	for _, rec := range []*model.ClientRecord{disabled, expired} {
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatalf("seed client %s: %v", rec.Email, err)
+		}
+		if err := (&service.ClientService{}).SetExternalLinksForRecord(rec.Id, []service.ExternalLinkInput{
+			{Kind: model.ExternalLinkKindLink, Value: "dnst://payload?k=v", Remark: "Custom"},
+		}); err != nil {
+			t.Fatalf("set custom link for %s: %v", rec.Email, err)
+		}
+	}
+	if err := db.Model(disabled).Update("enable", false).Error; err != nil {
+		t.Fatalf("disable client: %v", err)
+	}
+
+	base := NewSubService("")
+	for _, subID := range []string{disabled.SubID, expired.SubID} {
+		links, _, _, _, err := base.ForRequest("sub.example.com").GetSubs(subID, "sub.example.com")
+		if err != nil {
+			t.Fatalf("GetSubs(%s) err = %v", subID, err)
+		}
+		if len(links) != 0 {
+			t.Fatalf("GetSubs(%s) = %#v, want empty for inactive owner", subID, links)
+		}
+	}
+}

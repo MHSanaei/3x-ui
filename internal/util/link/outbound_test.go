@@ -918,3 +918,22 @@ func TestParseLinkErrUnsupportedScheme(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeLinkSchemesAreDispatchedByParser(t *testing.T) {
+	for _, scheme := range nativeLinkSchemes {
+		if !IsNativeScheme(scheme) || !IsNativeScheme(strings.ToUpper(scheme)) {
+			t.Errorf("IsNativeScheme(%q) must be true case-insensitively", scheme)
+		}
+		if _, err := parseLinkByScheme(scheme+"://", nil); errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("parseLinkByScheme(%q) returned ErrUnsupportedLinkScheme", scheme+"://")
+		}
+	}
+	for _, custom := range []string{"dnst", "tuic", "anytls"} {
+		if IsNativeScheme(custom) {
+			t.Errorf("IsNativeScheme(%q) = true, want false", custom)
+		}
+		if _, err := parseLinkByScheme(custom+"://payload", nil); !errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("parseLinkByScheme(%q) err = %v, want ErrUnsupportedLinkScheme", custom+"://payload", err)
+		}
+	}
+}

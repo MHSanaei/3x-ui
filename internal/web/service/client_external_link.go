@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -100,6 +101,10 @@ func validateExternalShareLink(value string) error {
 	return err
 }
 
+var blockedCustomShareLinkSchemes = []string{
+	"http", "https", "javascript", "data", "file", "mailto", "ftp", "blob", "about",
+}
+
 func isValidCustomShareLink(value string) bool {
 	for _, r := range value {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
@@ -110,11 +115,7 @@ func isValidCustomShareLink(value string) bool {
 	if !ok || rest == "" || !isValidURIScheme(scheme) || link.IsNativeScheme(scheme) {
 		return false
 	}
-	switch strings.ToLower(scheme) {
-	case "http", "https", "javascript", "data", "file", "mailto", "ftp", "blob", "about":
-		return false
-	}
-	return true
+	return !slices.Contains(blockedCustomShareLinkSchemes, strings.ToLower(scheme))
 }
 
 // isValidURIScheme checks RFC 3986 section 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).

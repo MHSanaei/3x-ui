@@ -341,7 +341,7 @@ it('shows a non-blocking warning for custom share link schemes and allows saving
       />,
     );
     fireEvent.click(screen.getByRole('tab', { name: /Links/ }));
-    expect(screen.getByText(/only be included in raw\/base64 subscriptions/i)).toBeTruthy();
+    expect(screen.getByText(/passed through as a URI/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(
