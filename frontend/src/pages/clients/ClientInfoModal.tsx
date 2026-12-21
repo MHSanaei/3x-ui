@@ -2,7 +2,7 @@ import ClientWireguardDevices from './ClientWireguardDevices';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Divider, Modal, Popover, Spin, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Divider, Modal, Popover, Spin, Tag, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
   DownloadOutlined,
@@ -179,8 +179,11 @@ export default function ClientInfoModal({
     wireguard: wgConfigs,
     amneziawg: awgConfigs,
     isLoading: tunnelConfigsLoading,
+    error: tunnelConfigsError,
+    retry: retryTunnelConfigs,
   } = useClientTunnelConfigs(client, inboundsById, open);
-  const showAwgConfigs = awgConfigs.length > 0 || (hasAmneziaWG && tunnelConfigsLoading);
+  const showAwgConfigs =
+    awgConfigs.length > 0 || (hasAmneziaWG && (tunnelConfigsLoading || !!tunnelConfigsError));
 
   async function copyValue(text: string) {
     if (!text) return;
@@ -776,12 +779,21 @@ export default function ClientInfoModal({
 
             {client && (hasWireguard || showAwgConfigs) && (
               <Spin aria-live="off" spinning={tunnelConfigsLoading}>
+                {tunnelConfigsError && (
+                  <Alert
+                    showIcon
+                    type="error"
+                    title={tunnelConfigsError.message || t('somethingWentWrong')}
+                    action={<Button onClick={retryTunnelConfigs}>{t('refresh')}</Button>}
+                  />
+                )}
                 {hasWireguard && (
                   <ClientWireguardDevices
                     state={wireguardDevices}
                     subLink={subLink}
                     clientEmail={client.email}
                     configs={wgConfigs}
+                    inboundsById={inboundsById}
                   />
                 )}
 

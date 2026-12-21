@@ -35,9 +35,10 @@ export function useClientTunnelConfigs(
 ) {
   const email = client?.email ?? '';
   const hasTunnel = tunnelInbounds(client, inboundsById).length > 0;
+  const enabled = active && hasTunnel && email !== '';
   const query = useQuery({
     queryKey: keys.clients.tunnelConfigs(email),
-    enabled: active && hasTunnel && email !== '',
+    enabled,
     queryFn: () => fetchClientTunnelConfigs(email),
     // A Host or inbound edit changes them without touching the clients cache.
     staleTime: 0,
@@ -45,8 +46,11 @@ export function useClientTunnelConfigs(
     // A refetch picks new random CIDR addresses under the open window's QR codes.
     refetchOnWindowFocus: false,
   });
+  // The cache keeps the last answer across closed windows; only a settled fresh read is current.
+  const settled = enabled && query.fetchStatus === 'idle';
+  const current = settled && query.isSuccess ? query.data : undefined;
   const { wireguard, amneziawg } = useMemo(() => {
-    const configs: TunnelConfig[] = (hasTunnel ? (query.data ?? []) : []).flatMap((config) => {
+    const configs: TunnelConfig[] = (current ?? []).flatMap((config) => {
       const inbound = inboundsById[config.inboundId];
       if (!inbound) return [];
       const endpoint = [config.deviceName, config.endpoint].filter(Boolean).join(' - ');
@@ -56,6 +60,12 @@ export function useClientTunnelConfigs(
       wireguard: configs.filter((config) => config.inbound.protocol === 'wireguard'),
       amneziawg: configs.filter((config) => config.inbound.protocol === 'amneziawg'),
     };
-  }, [hasTunnel, query.data, inboundsById]);
-  return { wireguard, amneziawg, isLoading: query.isLoading };
+  }, [current, inboundsById]);
+  return {
+    wireguard,
+    amneziawg,
+    isLoading: enabled && !settled,
+    error: settled && query.isError ? query.error : null,
+    retry: () => void query.refetch(),
+  };
 }

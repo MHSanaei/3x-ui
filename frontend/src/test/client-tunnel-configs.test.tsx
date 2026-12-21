@@ -113,6 +113,79 @@ describe('useClientTunnelConfigs', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  describe('after the window reopens', () => {
+    const fresh = [
+      {
+        inboundId: 1,
+        deviceId: 'primary',
+        deviceName: '',
+        enabled: true,
+        endpoint: '',
+        text: 'new',
+      },
+    ];
+
+    function deferred() {
+      let settle!: (msg: Msg) => void;
+      const promise = new Promise<Msg>((resolve) => {
+        settle = resolve;
+      });
+      return { promise, settle };
+    }
+
+    // Shows the window once with the old configs, then reopens it with the next GET pending.
+    async function reopenWithPendingGet() {
+      const next = deferred();
+      const get = vi
+        .spyOn(HttpUtil, 'get')
+        .mockResolvedValueOnce(new Msg(true, '', served))
+        .mockReturnValueOnce(next.promise);
+      const hook = renderHook(
+        ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
+        { wrapper: panelWrapper(), initialProps: { open: true } },
+      );
+      await waitFor(() => expect(hook.result.current.wireguard).toHaveLength(2));
+      hook.rerender({ open: false });
+      hook.rerender({ open: true });
+      return { ...hook, get, next };
+    }
+
+    it('offers none of the old configs until the fresh ones arrive', async () => {
+      const { result, next } = await reopenWithPendingGet();
+      expect(result.current.wireguard).toEqual([]);
+      expect(result.current.isLoading).toBe(true);
+
+      await act(async () => next.settle(new Msg(true, '', fresh)));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.wireguard.map(({ text }) => text)).toEqual(['new']);
+    });
+
+    it('reports a failed refresh instead of the old configs, and recovers on retry', async () => {
+      const { result, next, get } = await reopenWithPendingGet();
+      await act(async () => next.settle(new Msg(false, 'Obtain Failed: database locked')));
+      await waitFor(() =>
+        expect(result.current.error?.message).toBe('Obtain Failed: database locked'),
+      );
+      expect(result.current.wireguard).toEqual([]);
+      expect(result.current.isLoading).toBe(false);
+
+      get.mockResolvedValueOnce(new Msg(true, '', fresh));
+      await act(async () => result.current.retry());
+      await waitFor(() =>
+        expect(result.current.wireguard.map(({ text }) => text)).toEqual(['new']),
+      );
+      expect(result.current.error).toBeNull();
+    });
+
+    it('tells an empty answer apart from a pending or failed one', async () => {
+      const { result, next } = await reopenWithPendingGet();
+      await act(async () => next.settle(new Msg(true, '', [])));
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.wireguard).toEqual([]);
+      expect(result.current.error).toBeNull();
+    });
+  });
+
   it('asks nothing for a client without a tunnel inbound or a closed window', () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
     renderHook(() => useClientTunnelConfigs(client([3]), inboundsById, true), { wrapper });

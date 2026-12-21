@@ -526,7 +526,15 @@ function ClientQrModalContent({
             {t('pages.clients.noSubId')}
           </div>
         )}
-        {client?.subId && !hasAnything && !busy && (
+        {tunnelConfigs.error && (
+          <Alert
+            showIcon
+            type="error"
+            title={tunnelConfigs.error.message || t('somethingWentWrong')}
+            action={<Button onClick={tunnelConfigs.retry}>{t('refresh')}</Button>}
+          />
+        )}
+        {client?.subId && !hasAnything && !busy && !tunnelConfigs.error && (
           <div style={{ padding: 24, textAlign: 'center', opacity: 0.6 }}>
             {t('pages.clients.noLinks')}
           </div>
