@@ -587,14 +587,24 @@ function tunnelEndpoints(
   return [{ address: addr, port: inbound.port, remark: '' }];
 }
 
+// Settings peers are a narrower projection than a full ClientRecord: they stamp
+// created_at (snake_case) and may omit uuid/resetDay, so each is read defensively.
 function peerRemarkContext(peer: unknown): HostRemarkDisplayContext {
   const p = (peer ?? {}) as Record<string, unknown>;
   return {
     email: typeof p.email === 'string' ? p.email : '',
     subId: typeof p.subId === 'string' ? p.subId : '',
+    uuid: typeof p.uuid === 'string' ? p.uuid : typeof p.id === 'string' ? p.id : '',
     comment: typeof p.comment === 'string' ? p.comment : '',
     tgId: typeof p.tgId === 'number' || typeof p.tgId === 'string' ? p.tgId : 0,
     reset: typeof p.reset === 'number' ? p.reset : 0,
+    resetDay: typeof p.resetDay === 'number' ? p.resetDay : 0,
+    createdAt:
+      typeof p.createdAt === 'number'
+        ? p.createdAt
+        : typeof p.created_at === 'number'
+          ? p.created_at
+          : undefined,
   };
 }
 

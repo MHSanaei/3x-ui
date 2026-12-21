@@ -141,6 +141,42 @@ describe('inbounds page tunnel configs follow Hosts', () => {
     expect(links.join('\n')).toContain('# awg-alice-1');
     expect([...links, ...configs].join('\n')).not.toContain('{EMAIL}');
   });
+
+  it('expands the creation-time token in WireGuard peer remarks', () => {
+    const inbound = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      remark: 'wg',
+      settings: {
+        secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=',
+        peers: [],
+        clients: [
+          {
+            email: 'alice',
+            created_at: 1700000000000,
+            privateKey: 'QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=',
+            allowedIPs: ['10.0.0.2/32'],
+          },
+        ],
+      },
+    });
+    const hosts: HostRecord[] = [
+      {
+        groupId: 'vars',
+        inboundIds: [7],
+        hosts: ['edge.example.com:443'],
+        remark: '{{CREATED_UNIX}}',
+      },
+    ];
+    const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
+    const links = genWireguardPeerLinks({
+      inbound: marked,
+      remark: 'wg',
+      fallbackHostname: PANEL,
+    }).flat();
+    expect(links.join('\n')).toContain('wg-1700000000-1');
+    expect(links.join('\n')).not.toContain('{{');
+  });
 });
 
 describe('clients page tunnel configs follow Hosts', () => {
