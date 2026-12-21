@@ -72,9 +72,12 @@ export function wrapToken(token: string): string {
   return `{{${token}}}`;
 }
 
-/** Whether a remark string uses any {{VAR}} token at all. */
-export function hasRemarkTokens(template: string): boolean {
-  return template.includes('{{');
+/** Whether a remark uses any {{VAR}} token; single-brace aliases count only
+ * when the field accepts them (opt-in, e.g. Host remarks). */
+export function hasRemarkTokens(template: string, singleBraceAliases = false): boolean {
+  return singleBraceAliases
+    ? tokenSpans(translateSingleBrace(template)).length > 0
+    : template.includes('{{');
 }
 
 /**
@@ -87,10 +90,12 @@ export function previewRemark(
   template: string,
   variables: RemarkVar[] = REMARK_VARIABLES,
   keepUnknown = false,
+  singleBraceAliases = false,
 ): string {
-  if (!hasRemarkTokens(template)) return template;
+  const normalized = singleBraceAliases ? translateSingleBrace(template) : template;
+  if (!hasRemarkTokens(normalized)) return template;
   const allowed = new Set(variables.map((v) => v.token));
-  return template.replace(TOKEN_RE, (match, tok: string) => {
+  return normalized.replace(TOKEN_RE, (match, tok: string) => {
     if (!allowed.has(tok)) return keepUnknown ? match : '';
     return SAMPLE_BY_TOKEN[tok] ?? '';
   });
@@ -291,8 +296,9 @@ export function expandHostRemarkDisplay(
   ctx: HostRemarkDisplayContext,
   inboundRemark = '',
 ): string {
-  if (!hasHostRemarkTokens(remark)) return remark;
-  const filtered = translateSingleBrace(remark)
+  const normalized = translateSingleBrace(remark);
+  if (tokenSpans(normalized).length === 0) return remark;
+  const filtered = normalized
     .split('|')
     .map((seg) => filterDisplaySegment(seg, DISPLAY_REMOVE))
     .filter((seg) => seg !== '')
@@ -302,4 +308,15 @@ export function expandHostRemarkDisplay(
     .map((seg) => expandDisplaySegment(seg, ctx, inboundRemark))
     .filter((seg): seg is string => seg !== null)
     .join('|');
+}
+
+/** Managed Host endpoint remark for panel config names: empty without a Host
+ * endpoint, otherwise expanded per client under the display policy. */
+export function managedHostEndpointRemark(
+  endpointRemark: string | undefined,
+  client: HostRemarkDisplayContext,
+  inboundRemark?: string,
+): string {
+  if (!endpointRemark) return '';
+  return expandHostRemarkDisplay(endpointRemark, client, inboundRemark ?? '');
 }

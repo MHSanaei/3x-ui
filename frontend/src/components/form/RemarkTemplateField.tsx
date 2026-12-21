@@ -25,6 +25,8 @@ interface RemarkTemplateFieldProps {
   rows?: number;
   metadataOnly?: boolean;
   variables?: RemarkVar[];
+  /** Preview and detect {TOKEN} single-brace aliases (Host remarks). */
+  singleBraceAliases?: boolean;
   id?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
@@ -44,6 +46,7 @@ export default function RemarkTemplateField({
   rows,
   metadataOnly = false,
   variables: customVariables,
+  singleBraceAliases = false,
   id,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
@@ -127,11 +130,11 @@ export default function RemarkTemplateField({
           suffix={pickerButton}
         />
       )}
-      {hasRemarkTokens(value) && (
+      {hasRemarkTokens(value, singleBraceAliases) && (
         <div style={{ fontSize: 12, marginTop: 4, opacity: 0.7 }}>
           {t('pages.hosts.remarkVars.preview')}:{' '}
           <span style={{ fontFamily: 'monospace' }}>
-            {previewRemark(value, previewVariables, metadataOnly) || '—'}
+            {previewRemark(value, previewVariables, metadataOnly, singleBraceAliases) || '—'}
           </span>
         </div>
       )}

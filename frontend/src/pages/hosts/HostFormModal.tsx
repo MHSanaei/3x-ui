@@ -498,7 +498,11 @@ function HostFormSession({
                       tooltip={t('pages.hosts.hints.remark')}
                       rules={{ validate: rhfZodValidate(BulkAddHostSchema.shape.remark) }}
                     >
-                      <RemarkTemplateField maxLength={256} variables={HOST_REMARK_VARIABLES} />
+                      <RemarkTemplateField
+                        maxLength={256}
+                        variables={HOST_REMARK_VARIABLES}
+                        singleBraceAliases
+                      />
                     </FormField>
                     <FormField
                       name="serverDescription"
