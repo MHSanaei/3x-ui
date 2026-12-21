@@ -458,7 +458,8 @@ xui_service="$TEST_ROOT/systemd"
 release="$TEST_DISTRO"
 XUI_UPDATE_TAG=test
 XUI_ALLOW_UNVERIFIED_UPDATE=true
-curl_bin=fake_curl
+curl_cmd=(fake_curl)
+require_repo_files() { :; }
 load_xui_env() { :; }
 setup_fail2ban() { :; }
 config_after_update() { :; }
@@ -477,13 +478,18 @@ fake_curl() {
     esac
 }
 `
-			driver += scriptFunction(t, "update.sh", "_fail") + scriptFunction(t, "update.sh", "_install_xui_service_unit")
+			driver += scriptFunction(t, "update.sh", "_fail") + scriptFunction(t, "update.sh", "_install_xui_service_unit") +
+				scriptFunction(t, "update.sh", "is_nonempty_regular_file") +
+				scriptFunction(t, "update.sh", "is_legacy_checksum_tag") +
+				scriptFunction(t, "update.sh", "verify_release_checksum") +
+				scriptFunction(t, "update.sh", "_report_update_exit") +
+				scriptFunction(t, "update.sh", "_write_update_status")
 			driver += strings.NewReplacer(
 				"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 				"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
 				"/var/log/x-ui", "$TEST_ROOT/log",
 			).Replace(scriptFunction(t, "update.sh", "update_x-ui"))
-			driver += "update_x-ui\n"
+			driver += "xui_update_run_id=1\nxui_update_status_file=\"$TEST_ROOT/status.json\"\ntrap _report_update_exit EXIT\nupdate_x-ui\n"
 
 			run := func(failMigration string) (string, error) {
 				t.Helper()

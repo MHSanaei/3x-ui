@@ -1163,8 +1163,8 @@ func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) stri
 // its network once xray-core and Go's dialer have read it.
 func namesInternalHost(host string) bool {
 	host = strings.TrimSpace(host)
-	// Reject Unix domain sockets (absolute/relative paths like /var/run/docker.sock)
-	// and Linux abstract sockets (@service.sock) that xray-core dials natively.
+	// Reject socket-like paths and abstract socket names as defense in depth,
+	// independent of which address forms the downstream dialer supports.
 	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") ||
 		strings.ContainsAny(host, "/\\") {
 		return true
@@ -1177,8 +1177,8 @@ func namesInternalHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return isBlockedIP(ip)
 	}
-	// Reject non-canonical IPv4 literals accepted by glibc inet_aton/getaddrinfo
-	// (e.g. 127.1, 0177.0.0.1, 0x7f.0.0.1, 169.254.43518, 2130706433) that bypass net.ParseIP.
+	// Classify legacy IPv4 forms used by libc resolvers as defense in depth
+	// (e.g. 127.1, 0177.0.0.1, 0x7f.0.0.1, 169.254.43518, 2130706433).
 	if ip, ok := parseLegacyIPv4(host); ok {
 		return isBlockedIP(ip)
 	}
@@ -1188,8 +1188,8 @@ func namesInternalHost(host string) bool {
 	return !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
-// parseLegacyIPv4 parses glibc inet_aton shorthand IPv4 literals (1..4 decimal,
-// octal, or hex parts) so they cannot bypass net.ParseIP when private dials are blocked.
+// parseLegacyIPv4 classifies shorthand, octal, hex and integer IPv4 forms
+// for defense-in-depth blocking of internal addresses.
 func parseLegacyIPv4(s string) (net.IP, bool) {
 	if s == "" || strings.Contains(s, "_") {
 		return nil, false
@@ -1203,7 +1203,13 @@ func parseLegacyIPv4(s string) (net.IP, bool) {
 		if p == "" || strings.HasPrefix(p, "+") || strings.HasPrefix(p, "-") {
 			return nil, false
 		}
-		v, err := strconv.ParseUint(p, 0, 32)
+		base := 10
+		if strings.HasPrefix(p, "0x") || strings.HasPrefix(p, "0X") {
+			base, p = 16, p[2:]
+		} else if len(p) > 1 && p[0] == '0' {
+			base = 8
+		}
+		v, err := strconv.ParseUint(p, base, 32)
 		if err != nil {
 			return nil, false
 		}

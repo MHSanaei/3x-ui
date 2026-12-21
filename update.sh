@@ -40,6 +40,9 @@ _fail() {
 xui_update_run_id="${XUI_UPDATE_RUN_ID:-0}"
 [[ "${xui_update_run_id}" =~ ^[0-9]+$ ]] || xui_update_run_id="0"
 xui_update_status_file="${XUI_UPDATE_STATUS_FILE:-/etc/x-ui/update-status.json}"
+stage_dir=""
+xui_rc_temp=""
+xui_script_temp=""
 
 _write_update_status() {
     local state="$1"
@@ -55,6 +58,9 @@ _write_update_status() {
 
 _report_update_exit() {
     local code=$?
+    [[ -z "${stage_dir:-}" ]] || rm -rf -- "${stage_dir}"
+    [[ -z "${xui_rc_temp:-}" ]] || rm -f -- "${xui_rc_temp}"
+    [[ -z "${xui_script_temp:-}" ]] || rm -f -- "${xui_script_temp}"
     if [[ "${code}" -eq 0 ]]; then
         _write_update_status "success" "0"
     else
@@ -73,11 +79,6 @@ if _command_exists curl; then
 else
     _fail "ERROR: Command 'curl' not found."
 fi
-# The panel sets XUI_UPDATE_PROXY to its egress bridge's socks5h URL for the GitHub downloads.
-# The IP lookups use plain curl so they still report this server's own address.
-curl_cmd=("${curl_bin}")
-[[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
-
 # Check OS and set release variable
 if [[ -f /etc/os-release ]]; then
     source /etc/os-release
@@ -135,6 +136,35 @@ load_xui_env() {
         source "$env_file"
         set +a
     fi
+}
+
+# Resolve the existing parent and reject relative paths and the filesystem root.
+normalize_xui_folder() {
+    local folder="$1" parent name resolved
+    while [[ "$folder" == */ && "$folder" != "/" ]]; do folder="${folder%/}"; done
+    [[ "$folder" == /* && "$folder" != "/" ]] || return 1
+    name="${folder##*/}"
+    [[ "$name" != "." && "$name" != ".." ]] || return 1
+    parent="${folder%/*}"
+    parent="$(cd -- "${parent:-/}" && pwd -P)" || return 1
+    folder="${parent%/}/${name}"
+    if [[ -d "$folder" ]]; then
+        resolved="$(cd -- "$folder" && pwd -P)" || return 1
+        [[ "$resolved" != "/" ]] || return 1
+    fi
+    printf '%s\n' "$folder"
+}
+
+is_nonempty_regular_file() {
+    [[ ! -L "$1" && -f "$1" && -s "$1" ]]
+}
+
+prepare_update_environment() {
+    load_xui_env
+    xui_folder="$(normalize_xui_folder "${XUI_MAIN_FOLDER-$xui_folder}")" || _fail "ERROR: Invalid XUI_MAIN_FOLDER."
+    # GitHub downloads use the panel egress bridge; IP lookups use plain curl.
+    curl_cmd=("${curl_bin}")
+    [[ -z "${XUI_UPDATE_PROXY:-}" ]] || curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
 }
 
 install_base() {
@@ -273,8 +303,9 @@ setup_fail2ban() {
 # cannot write anything this update needs. Say so once, up front, instead of
 # dying partway through with "Failed to download x-ui".
 require_writable_update_paths() {
-    local dir probe
-    for dir in "${xui_folder%/*}" "/usr/bin"; do
+    local dir probe parent_dir
+    parent_dir="$(dirname "${xui_folder}")"
+    for dir in "$parent_dir" "/usr/bin"; do
         [[ -n "$dir" && -d "$dir" ]] || continue
         probe="${dir}/.x-ui-write-test.$$"
         # A real write test rather than [[ -w ]]: this runs as root, where a
@@ -454,10 +485,6 @@ _install_xui_service_unit() {
 
     rm -f "$temp_file"
     if [[ "$source_is_url" == "true" ]]; then
-        if (( ${#curl_cmd[@]} == 0 )); then
-            curl_cmd=("${curl_bin:-curl}")
-            [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
-        fi
         "${curl_cmd[@]}" -fLRo "$temp_file" "$source" > /dev/null 2>&1
     else
         cp -f "$source" "$temp_file" > /dev/null 2>&1
@@ -490,10 +517,6 @@ require_repo_files() {
     local ref="$1" name status
     shift
     [[ "${ref}" == "main" ]] && return 0
-    if (( ${#curl_cmd[@]} == 0 )); then
-        curl_cmd=("${curl_bin:-curl}")
-        [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
-    fi
     for name in "$@"; do
         status=$("${curl_cmd[@]}" -sIL --retry 3 --connect-timeout 15 -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/MHSanaei/3x-ui/${ref}/${name}")
         if [[ "${status}" != "200" ]]; then
@@ -502,16 +525,46 @@ require_repo_files() {
     done
 }
 
+# Legacy pinned releases may genuinely lack a checksum. Bound the numeric
+# components before bash arithmetic to avoid accepting overflowing tags.
+is_legacy_checksum_tag() {
+    [[ "$1" =~ ^v?([0-9]{1,6})\.([0-9]{1,6})(\.[0-9]{1,6})?([.-][0-9A-Za-z.-]+)?$ ]] &&
+        (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 8) ))
+}
+
+verify_release_checksum() {
+    local url="$1" file="$2" tag="${3:-}" sums="$2.sha256" code expected actual curl_rc=0
+    rm -f "${sums}"
+    code=$("${curl_cmd[@]}" -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${sums}" -w '%{http_code}' "${url}.sha256") || curl_rc=$?
+    if [[ "${code}" == "200" ]] && { [[ "$curl_rc" -eq 0 ]] || [[ -s "${sums}" ]]; }; then
+        expected=$(awk 'NR == 1 {print $1}' "${sums}")
+        actual=$(sha256sum "${file}" | awk '{print $1}')
+        if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${expected}" != "${actual}" ]]; then
+            rm -f "${sums}" "${file}"
+            echo -e "${red}Checksum mismatch for $(basename "${file}"): expected ${expected:-<none>}, got ${actual}${plain}"
+            return 1
+        fi
+        if [[ "$curl_rc" -eq 0 ]]; then
+            rm -f "${sums}"
+            echo -e "${green}Checksum verified: ${actual}${plain}"
+            return 0
+        fi
+    fi
+    rm -f "${sums}"
+    if [[ "$curl_rc" -eq 0 && "${code}" == "404" ]] && is_legacy_checksum_tag "${tag}"; then
+        echo -e "${yellow}No checksum published for legacy release ${tag} (pre-v3.8.0), skipping verification${plain}"
+        return 0
+    fi
+    if [[ "${XUI_ALLOW_UNVERIFIED_UPDATE:-}" == "true" ]]; then
+        echo -e "${yellow}Could not verify checksum for $(basename "${file}") (HTTP ${code}, curl exit ${curl_rc}); proceeding because XUI_ALLOW_UNVERIFIED_UPDATE=true${plain}"
+        return 0
+    fi
+    rm -f "${file}"
+    echo -e "${red}Failed to verify checksum for $(basename "${file}") (HTTP ${code}, curl exit ${curl_rc}). Set XUI_ALLOW_UNVERIFIED_UPDATE=true to override.${plain}"
+    return 1
+}
+
 update_x-ui() {
-    load_xui_env
-    [[ -n "${XUI_MAIN_FOLDER:-}" ]] && xui_folder="${XUI_MAIN_FOLDER%/}"
-    if [[ -z "${xui_folder}" || "${xui_folder}" == "/" ]]; then
-        _fail "ERROR: Refusing to update invalid xui_folder: '${xui_folder}'"
-    fi
-    if (( ${#curl_cmd[@]} == 0 )); then
-        curl_cmd=("${curl_bin:-curl}")
-        [[ -n "${XUI_UPDATE_PROXY:-}" ]] && curl_cmd+=(--proxy "${XUI_UPDATE_PROXY}")
-    fi
     local parent_dir
     parent_dir="$(dirname "${xui_folder}")"
     cd "${parent_dir}" || _fail "ERROR: Cannot enter parent directory ${parent_dir}"
@@ -548,55 +601,28 @@ update_x-ui() {
     # The unit files are only fetched when the release tarball lacks them, so
     # they are checked at that point instead of here.
     [[ $release == "alpine" ]] && require_repo_files "${script_ref}" "x-ui.rc"
-    local stage_dir
     stage_dir="$(mktemp -d "${parent_dir}/.x-ui-update-stage.XXXXXX")" || _fail "ERROR: Failed to create staging directory in ${parent_dir}"
     archive="${stage_dir}/x-ui-linux-$(arch).tar.gz"
     "${curl_cmd[@]}" -fLRo "${archive}" "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" 2> /dev/null
     if [[ $? -ne 0 ]]; then
-        rm -rf "${stage_dir}"
         _fail "ERROR: Failed to download x-ui, please be sure that your server can access GitHub"
     fi
     if [[ ! -s "${archive}" ]]; then
-        rm -rf "${stage_dir}"
         _fail "ERROR: Downloaded x-ui release archive is empty, please be sure that your server can access GitHub"
     fi
-    # Releases since v3.8.0 publish <asset>.sha256 next to each archive. Fail
-    # closed on mismatch or missing sidecar; tolerate HTTP 404 only for pinned
-    # < v3.8.0 tags or when XUI_ALLOW_UNVERIFIED_UPDATE=true is set.
-    rm -f "${archive}.sha256"
-    sidecar_code=$("${curl_cmd[@]}" -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${archive}.sha256" -w '%{http_code}' "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz.sha256" 2> /dev/null)
-    if [[ "${sidecar_code}" == "200" ]]; then
-        expected_sha256=$(awk 'NR == 1 {print $1}' "${archive}.sha256")
-        actual_sha256=$(sha256sum "${archive}" | awk '{print $1}')
-        rm -f "${archive}.sha256"
-        if [[ ! "${expected_sha256}" =~ ^[0-9a-f]{64}$ || "${expected_sha256}" != "${actual_sha256}" ]]; then
-            rm -rf "${stage_dir}"
-            _fail "ERROR: Checksum mismatch for $(basename "${archive}"): expected ${expected_sha256:-<none>}, got ${actual_sha256}"
-        fi
-        echo -e "${green}Checksum verified: ${actual_sha256}${plain}"
-    elif [[ "${sidecar_code}" == "404" && "${requested_tag}" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([.-][0-9A-Za-z.-]*)?$ ]] &&
-        (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 8) )); then
-        rm -f "${archive}.sha256"
-        echo -e "${yellow}No checksum published for legacy release ${requested_tag} (pre-v3.8.0), skipping verification${plain}"
-    elif [[ "${XUI_ALLOW_UNVERIFIED_UPDATE:-}" == "true" ]]; then
-        rm -f "${archive}.sha256"
-        echo -e "${yellow}Could not verify checksum for x-ui-linux-$(arch).tar.gz (HTTP ${sidecar_code}); proceeding because XUI_ALLOW_UNVERIFIED_UPDATE=true${plain}"
-    else
-        rm -rf "${stage_dir}"
-        _fail "ERROR: Failed to verify checksum for x-ui-linux-$(arch).tar.gz (HTTP ${sidecar_code}). Set XUI_ALLOW_UNVERIFIED_UPDATE=true to override."
-    fi
+    verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "${requested_tag}" || _fail "ERROR: Release checksum verification failed. The current installation is untouched."
 
     # Extract and verify the release archive in staging BEFORE stopping or
     # modifying the live installation, so corrupt downloads never brick the panel.
     echo -e "${green}Verifying new x-ui release archive...${plain}"
     if ! tar -xzf "${archive}" -C "${stage_dir}" > /dev/null 2>&1; then
-        rm -rf "${stage_dir}"
         _fail "ERROR: Failed to extract the x-ui release archive. The current installation is untouched."
     fi
     rm -f "${archive}"
-    if [[ ! -s "${stage_dir}/x-ui/x-ui" ]]; then
-        rm -rf "${stage_dir}"
-        _fail "ERROR: Extracted x-ui archive is missing the x-ui binary. The current installation is untouched."
+    if [[ -L "${stage_dir}/x-ui" || ! -d "${stage_dir}/x-ui" ]] ||
+        ! is_nonempty_regular_file "${stage_dir}/x-ui/x-ui" ||
+        ! is_nonempty_regular_file "${stage_dir}/x-ui/x-ui.sh"; then
+        _fail "ERROR: Extracted release must contain a real x-ui directory and nonempty regular x-ui and x-ui.sh files. The current installation is untouched."
     fi
 
     # Download everything before x-ui stops, because its Xray and any panel egress bridge
@@ -607,11 +633,9 @@ update_x-ui() {
         rm -f "${xui_rc_temp}"
         "${curl_cmd[@]}" -fLRo "${xui_rc_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.rc" > /dev/null 2>&1
         if [[ $? -ne 0 ]]; then
-            rm -rf "${xui_rc_temp}" "${stage_dir}"
             _fail "ERROR: Failed to download startup unit x-ui.rc, please be sure that your server can access GitHub"
         fi
         if [[ ! -s "${xui_rc_temp}" ]]; then
-            rm -rf "${xui_rc_temp}" "${stage_dir}"
             _fail "ERROR: Downloaded startup unit x-ui.rc is empty, please be sure that your server can access GitHub"
         fi
     fi
@@ -625,7 +649,6 @@ update_x-ui() {
                 rc-service x-ui stop > /dev/null 2>&1
                 rc-update del x-ui > /dev/null 2>&1
             else
-                rm -rf "${stage_dir}" "${xui_rc_temp:-}" > /dev/null 2>&1
                 _fail "ERROR: x-ui service unit not installed."
             fi
         else
@@ -633,7 +656,6 @@ update_x-ui() {
                 systemctl stop x-ui > /dev/null 2>&1
                 systemctl disable x-ui > /dev/null 2>&1
             else
-                rm -rf "${stage_dir}" > /dev/null 2>&1
                 _fail "ERROR: x-ui systemd unit not installed."
             fi
         fi
@@ -662,21 +684,18 @@ update_x-ui() {
         rm -f "${xui_folder}/bin/tuic-server" > /dev/null 2>&1
         rm -rf "${xui_folder}/bin/tuic" > /dev/null 2>&1
     else
-        rm -rf "${stage_dir}" "${xui_rc_temp:-}" > /dev/null 2>&1
         _fail "ERROR: x-ui not installed."
     fi
 
     echo -e "${green}Installing new x-ui version...${plain}"
-    # External services may still be executing a packaged binary; -f unlinks
-    # and retries a destination that cannot be opened (e.g. ETXTBSY).
-    if ! cp -af "${stage_dir}/x-ui/." "${xui_folder}/"; then
-        rm -rf "${stage_dir}"
-        _fail "ERROR: Failed to copy staged x-ui files into ${xui_folder}"
+    # Tar replaces colliding entries (including running binaries and symlinks).
+    # pipefail catches an archive producer failure as well as extraction failure.
+    if ! (set -o pipefail; tar -cf - -C "${stage_dir}/x-ui" . | tar -xf - -C "${xui_folder}"); then
+        _fail "ERROR: Failed to apply staged x-ui files into ${xui_folder}"
     fi
-    rm -rf "${stage_dir}"
     cd "${xui_folder}" || _fail "ERROR: Failed to enter ${xui_folder}"
-    if [[ ! -s x-ui ]]; then
-        _fail "ERROR: Installed x-ui binary is missing in ${xui_folder}"
+    if ! is_nonempty_regular_file x-ui || ! is_nonempty_regular_file x-ui.sh; then
+        _fail "ERROR: Installed x-ui binary or x-ui.sh is invalid in ${xui_folder}"
     fi
     chmod +x x-ui > /dev/null 2>&1
 
@@ -701,13 +720,14 @@ update_x-ui() {
 
     # The archive's x-ui.sh is built from the same commit as the binary.
     echo -e "${green}Installing x-ui.sh script...${plain}"
-    local xui_script_temp="/usr/bin/x-ui-temp.$$"
+    xui_script_temp="/usr/bin/x-ui-temp.$$"
     if ! cp -f x-ui.sh "${xui_script_temp}" || ! mv -f "${xui_script_temp}" /usr/bin/x-ui; then
         rm -f "${xui_script_temp}"
         _fail "ERROR: Failed to install x-ui.sh script"
     fi
 
-    chmod +x ${xui_folder}/x-ui.sh > /dev/null 2>&1
+    xui_script_temp=""
+    chmod +x "${xui_folder}/x-ui.sh" > /dev/null 2>&1
     chmod +x /usr/bin/x-ui > /dev/null 2>&1
     mkdir -p /var/log/x-ui > /dev/null 2>&1
 
@@ -736,6 +756,7 @@ update_x-ui() {
             rm -f "${xui_rc_temp}"
             _fail "ERROR: Failed to install startup unit x-ui.rc"
         fi
+        xui_rc_temp=""
         chmod +x /etc/init.d/x-ui > /dev/null 2>&1
         chown root:root /etc/init.d/x-ui > /dev/null 2>&1
         rc-update add x-ui > /dev/null 2>&1
@@ -829,6 +850,7 @@ update_x-ui() {
 }
 
 echo -e "${green}Running...${plain}"
+prepare_update_environment
 require_writable_update_paths
 install_base
 update_x-ui $1

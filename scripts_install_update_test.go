@@ -8,20 +8,22 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 func TestVerifyReleaseChecksumPolicy(t *testing.T) {
 	bash := requireBash(t)
-	fn := scriptFunction(t, "install.sh", "verify_release_checksum")
 
 	cases := []struct {
 		name      string
 		tag       string
 		httpCode  string
+		curlRC    string
 		allowEnv  string
 		mismatch  bool
+		malformed bool
 		wantFail  bool
 		wantMsg   string
 		keepAsset bool
@@ -70,17 +72,45 @@ func TestVerifyReleaseChecksumPolicy(t *testing.T) {
 			name: "checksum mismatch always fails even with opt-in", tag: "v3.7.0", httpCode: "200",
 			allowEnv: "true", mismatch: true, wantFail: true, wantMsg: "Checksum mismatch",
 		},
+		{
+			name: "incomplete 404 cannot use the legacy exception", tag: "v3.7.0", httpCode: "404", curlRC: "28",
+			wantFail: true, wantMsg: "curl exit 28",
+		},
+		{
+			name: "incomplete 200 cannot establish verification", tag: "v3.8.0", httpCode: "200", curlRC: "56",
+			wantFail: true, wantMsg: "curl exit 56",
+		},
+		{
+			name: "malformed checksum always fails even with opt-in", tag: "v3.8.0", httpCode: "200",
+			allowEnv: "true", malformed: true, wantFail: true, wantMsg: "Checksum mismatch",
+		},
+		{
+			name: "interrupted response containing mismatched checksum still fails", tag: "v3.8.0", httpCode: "200",
+			allowEnv: "true", mismatch: true, curlRC: "56", wantFail: true, wantMsg: "Checksum mismatch",
+		},
+		{
+			name: "interrupted transfer with opt-in warns", tag: "v3.8.0", httpCode: "200",
+			allowEnv: "true", curlRC: "56", wantMsg: "curl exit 56", keepAsset: true,
+		},
+		{
+			name: "overflowing legacy version fails closed", tag: "v18446744073709551616.0.0", httpCode: "404",
+			wantFail: true, wantMsg: "XUI_ALLOW_UNVERIFIED_UPDATE=true",
+		},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			asset := filepath.Join(dir, "x-ui-linux-amd64.tar.gz")
-			if err := os.WriteFile(asset, []byte("archive-bytes"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			driver := `set -u
+	for _, script := range []string{"install.sh", "update.sh"} {
+		t.Run(script, func(t *testing.T) {
+			fn := scriptFunction(t, script, "is_legacy_checksum_tag") + scriptFunction(t, script, "verify_release_checksum")
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					asset := filepath.Join(dir, "x-ui-linux-amd64.tar.gz")
+					if err := os.WriteFile(asset, []byte("archive-bytes"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					driver := `set -u
 red= green= yellow= plain=
+curl_cmd=(curl)
 curl() {
     local out=""
     while [[ $# -gt 0 ]]; do
@@ -88,41 +118,51 @@ curl() {
         shift
     done
     if [[ "$TEST_CODE" == "200" ]]; then
-        if [[ "$TEST_MISMATCH" == "1" ]]; then
+        if [[ "$TEST_MALFORMED" == "1" ]]; then
+            printf 'invalid SHA-256\n' > "$out"
+        elif [[ "$TEST_MISMATCH" == "1" ]]; then
             printf '%s  x-ui-linux-amd64.tar.gz\n' '0000000000000000000000000000000000000000000000000000000000000000' > "$out"
         else
             sha256sum "$TEST_ASSET" > "$out"
         fi
     fi
     printf '%s' "$TEST_CODE"
+    return "${TEST_CURL_RC:-0}"
 }
 ` + fn + `
 verify_release_checksum "https://example.invalid/x-ui-linux-amd64.tar.gz" "$TEST_ASSET" "$TEST_TAG"
 `
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, bash, "-c", driver)
-			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"),
-				"TEST_ASSET="+asset, "TEST_TAG="+tc.tag, "TEST_CODE="+tc.httpCode,
-			)
-			if tc.mismatch {
-				cmd.Env = append(cmd.Env, "TEST_MISMATCH=1")
-			} else {
-				cmd.Env = append(cmd.Env, "TEST_MISMATCH=0")
-			}
-			if tc.allowEnv != "" {
-				cmd.Env = append(cmd.Env, "XUI_ALLOW_UNVERIFIED_UPDATE="+tc.allowEnv)
-			}
-			out, err := cmd.CombinedOutput()
-			if (err != nil) != tc.wantFail {
-				t.Fatalf("exit err = %v, wantFail %t\n%s", err, tc.wantFail, out)
-			}
-			if !strings.Contains(string(out), tc.wantMsg) {
-				t.Errorf("output missing %q:\n%s", tc.wantMsg, out)
-			}
-			_, statErr := os.Stat(asset)
-			if (statErr == nil) != tc.keepAsset {
-				t.Errorf("asset present = %t, want %t (stat %v)", statErr == nil, tc.keepAsset, statErr)
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, bash, "-c", driver)
+					cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"),
+						"TEST_ASSET="+asset, "TEST_TAG="+tc.tag, "TEST_CODE="+tc.httpCode, "TEST_CURL_RC="+tc.curlRC,
+					)
+					if tc.mismatch {
+						cmd.Env = append(cmd.Env, "TEST_MISMATCH=1")
+					} else {
+						cmd.Env = append(cmd.Env, "TEST_MISMATCH=0")
+					}
+					if tc.malformed {
+						cmd.Env = append(cmd.Env, "TEST_MALFORMED=1")
+					} else {
+						cmd.Env = append(cmd.Env, "TEST_MALFORMED=0")
+					}
+					if tc.allowEnv != "" {
+						cmd.Env = append(cmd.Env, "XUI_ALLOW_UNVERIFIED_UPDATE="+tc.allowEnv)
+					}
+					out, err := cmd.CombinedOutput()
+					if (err != nil) != tc.wantFail {
+						t.Fatalf("exit err = %v, wantFail %t\n%s", err, tc.wantFail, out)
+					}
+					if !strings.Contains(string(out), tc.wantMsg) {
+						t.Errorf("output missing %q:\n%s", tc.wantMsg, out)
+					}
+					_, statErr := os.Stat(asset)
+					if (statErr == nil) != tc.keepAsset {
+						t.Errorf("asset present = %t, want %t (stat %v)", statErr == nil, tc.keepAsset, statErr)
+					}
+				})
 			}
 		})
 	}
@@ -132,6 +172,11 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 	bash := requireBash(t)
 	updateBody := scriptFunction(t, "update.sh", "_fail") +
 		scriptFunction(t, "update.sh", "_install_xui_service_unit") +
+		scriptFunction(t, "update.sh", "is_nonempty_regular_file") +
+		scriptFunction(t, "update.sh", "is_legacy_checksum_tag") +
+		scriptFunction(t, "update.sh", "verify_release_checksum") +
+		scriptFunction(t, "update.sh", "_report_update_exit") +
+		scriptFunction(t, "update.sh", "_write_update_status") +
 		strings.NewReplacer(
 			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 			"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
@@ -142,6 +187,7 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 		name        string
 		tag         string
 		mode        string
+		tarImpl     string
 		wantFail    bool
 		wantMsg     string
 		wantOldBin  bool
@@ -155,7 +201,47 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 		{
 			name: "archive missing binary leaves live installation untouched",
 			tag:  "v3.8.0", mode: "missing_bin",
-			wantFail: true, wantMsg: "missing the x-ui binary", wantOldBin: true,
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive directory is not a panel binary", tag: "v3.8.0", mode: "directory_bin",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive empty binary leaves live installation untouched", tag: "v3.8.0", mode: "empty_bin",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive symlink is not a panel binary", tag: "v3.8.0", mode: "symlink_bin",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive missing CLI leaves live installation untouched", tag: "v3.8.0", mode: "missing_menu",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive empty CLI leaves live installation untouched", tag: "v3.8.0", mode: "empty_menu",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "archive symlink is not a CLI script", tag: "v3.8.0", mode: "symlink_menu",
+			wantFail: true, wantMsg: "nonempty regular x-ui", wantOldBin: true,
+		},
+		{
+			name: "symlinked staging root is rejected", tag: "v3.8.0", mode: "symlink_root",
+			wantFail: true, wantMsg: "real x-ui directory", wantOldBin: true,
+		},
+		{
+			name: "stage producer failure prevents restart", tag: "v3.8.0", mode: "producer_failure",
+			wantFail: true, wantMsg: "Failed to apply staged", wantStopped: true,
+		},
+		{
+			name: "stage consumer failure prevents restart", tag: "v3.8.0", mode: "consumer_failure",
+			wantFail: true, wantMsg: "Failed to apply staged", wantStopped: true,
+		},
+		{
+			name: "interrupted archive download cleans stage", tag: "v3.8.0", mode: "interrupted",
+			wantFail: true, wantMsg: "Downloading new x-ui", wantOldBin: true,
 		},
 		{
 			name: "v3.8.0 HTTP 404 checksum fails closed",
@@ -177,15 +263,35 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			tag:  "v3.8.0", mode: "running_sidecar",
 			wantMsg: "Checksum verified:", wantStopped: true,
 		},
+		{
+			name: "staged update replaces colliding symlink without touching its target",
+			tag:  "v3.8.0", mode: "symlink_collision",
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
+		{
+			name: "BusyBox tar replaces a running external executable",
+			tag:  "v3.8.0", mode: "running_sidecar", tarImpl: "busybox",
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
+		{
+			name: "BusyBox tar replaces colliding symlink without touching its target",
+			tag:  "v3.8.0", mode: "symlink_collision", tarImpl: "busybox",
+			wantMsg: "Checksum verified:", wantStopped: true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.tarImpl == "busybox" {
+				if _, err := exec.LookPath("busybox"); err != nil {
+					t.Skip("BusyBox is required for this tar implementation")
+				}
+			}
 			if tc.mode == "running_sidecar" && runtime.GOOS != "linux" {
 				t.Skip("requires Linux executable inode locking")
 			}
 			dir := t.TempDir()
-			for _, sub := range []string{"x-ui", "systemd", "init.d", "release/x-ui", "empty/x-ui", "bin"} {
+			for _, sub := range []string{"x-ui/bin", "systemd", "init.d", "release/x-ui/bin", "empty/x-ui", "bin"} {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -199,9 +305,60 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 				"release/x-ui/x-ui.sh":      "#!/bin/bash\n",
 				"release/x-ui/x-ui.service": "new unit\n",
 				"empty/x-ui/README.md":      "no binary\n",
+				"x-ui/bin/custom.dat":       "custom-geodata",
 				"events":                    "",
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.mode {
+			case "directory_bin", "empty_bin", "symlink_bin":
+				path := filepath.Join(dir, "release/x-ui/x-ui")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				switch tc.mode {
+				case "directory_bin":
+					err = os.Mkdir(path, 0o700)
+				case "empty_bin":
+					err = os.WriteFile(path, nil, 0o700)
+				case "symlink_bin":
+					err = os.Symlink("x-ui.sh", path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "missing_menu", "empty_menu", "symlink_menu":
+				path := filepath.Join(dir, "release/x-ui/x-ui.sh")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if tc.mode == "empty_menu" {
+					if err := os.WriteFile(path, nil, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else if tc.mode == "symlink_menu" {
+					if err := os.Symlink("x-ui", path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "symlink_root":
+				if err := os.Rename(filepath.Join(dir, "release/x-ui"), filepath.Join(dir, "real-tree")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "real-tree"), filepath.Join(dir, "release/x-ui")); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink_collision":
+				if err := os.WriteFile(filepath.Join(dir, "sentinel.dat"), []byte("sentinel-original"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "sentinel.dat"), filepath.Join(dir, "x-ui/bin/geoip.dat")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "release/x-ui/bin/geoip.dat"), []byte("release-geoip"), 0o640); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -231,8 +388,25 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 xui_folder="$TEST_ROOT/x-ui"
 xui_service="$TEST_ROOT/systemd"
 release=ubuntu
-curl_bin=fake_curl
+curl_cmd=(fake_curl)
+xui_update_run_id=17
+xui_update_status_file="$TEST_ROOT/status.json"
 load_xui_env() { :; }
+tar() {
+    if [[ "$TEST_MODE" == producer_failure && "$1" == -cf ]]; then
+        command tar "$@"
+        return 42
+    fi
+    if [[ "$TEST_MODE" == consumer_failure && "$1" == -xf ]]; then
+        cat >/dev/null
+        return 42
+    fi
+    if [[ "$TEST_TAR" == busybox ]]; then
+        command busybox tar "$@"
+    else
+        command tar "$@"
+    fi
+}
 setup_fail2ban() { :; }
 config_after_update() { :; }
 _xui_service_write_paths_dropin() { :; }
@@ -259,12 +433,16 @@ fake_curl() {
         *)
             case "$TEST_MODE" in
                 corrupt) printf 'not-a-valid-gzip-archive' > "$2" ;;
+                interrupted) printf partial > "$2"; wait_for_interrupt ;;
                 missing_bin) tar -czf "$2" -C "$TEST_ROOT/empty" x-ui ;;
                 *) tar -czf "$2" -C "$TEST_ROOT/release" x-ui ;;
             esac ;;
     esac
 }
-` + updateBody + `
+` + waitForStagingInterrupt + updateBody + `
+trap _report_update_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 if [[ "$TEST_MODE" == running_sidecar ]]; then
     sidecar="$TEST_ROOT/x-ui/bin/external-helper"
     ready="$TEST_ROOT/sidecar-ready"
@@ -276,7 +454,7 @@ if [[ "$TEST_MODE" == running_sidecar ]]; then
         read -r -t 15 message <&8 && [[ "$message" == "still running" ]]
     ' external-helper "$ready" &
     sidecar_pid=$!
-    trap 'kill "$sidecar_pid" 2>/dev/null || true; wait "$sidecar_pid" 2>/dev/null || true' EXIT
+    trap 'code=$?; kill "$sidecar_pid" 2>/dev/null || true; wait "$sidecar_pid" 2>/dev/null || true; (exit "$code"); _report_update_exit' EXIT
     for ((i=0; i<100; i++)); do
         [[ -s "$ready" ]] && break
         kill -0 "$sidecar_pid" || exit 1
@@ -289,7 +467,7 @@ if [[ "$TEST_MODE" == running_sidecar ]]; then
     kill -0 "$sidecar_pid" || exit 1
     printf 'still running\n' >&8
     wait "$sidecar_pid" || exit 1
-    trap - EXIT
+    trap _report_update_exit EXIT
     [[ "$("$sidecar")" == new-helper ]] || exit 1
 fi
 `
@@ -299,26 +477,67 @@ fi
 			cmd := exec.CommandContext(ctx, bash, "-c", driver)
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"),
-				"TEST_ROOT="+dir, "TEST_MODE="+tc.mode, "XUI_UPDATE_TAG="+tc.tag,
+				"TEST_ROOT="+dir, "TEST_MODE="+tc.mode, "TEST_TAR="+tc.tarImpl, "XUI_UPDATE_TAG="+tc.tag,
 			)
-			out, err := cmd.CombinedOutput()
+			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
 			if (err != nil) != tc.wantFail {
 				t.Fatalf("exit err = %v, wantFail %t\n%s", err, tc.wantFail, out)
 			}
 			if !strings.Contains(string(out), tc.wantMsg) {
 				t.Errorf("output missing %q:\n%s", tc.wantMsg, out)
 			}
-			gotBin := readScriptState(t, dir, "x-ui/x-ui")
-			wantBin := newBin
-			if tc.wantOldBin {
-				wantBin = oldBin
+			status := readScriptState(t, dir, "status.json")
+			wantState := "success"
+			wantCode := "0"
+			if tc.wantFail {
+				wantState, wantCode = "failed", "2"
 			}
-			if gotBin != wantBin {
-				t.Errorf("x-ui/x-ui content = %q, want %q", gotBin, wantBin)
+			if tc.mode == "interrupted" {
+				wantCode = "143"
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 143 {
+					t.Fatalf("interrupted updater exit = %v, want 143", err)
+				}
+			}
+			if !strings.Contains(status, `"runId":"17","state":"`+wantState+`","exitCode":`+wantCode+",") {
+				t.Errorf("wrong update status: %s", status)
+			}
+			if stages, err := filepath.Glob(filepath.Join(dir, ".x-ui-update-stage.*")); err != nil || len(stages) != 0 {
+				t.Errorf("update stage leaked: %v (%v)", stages, err)
+			}
+			if tc.mode != "consumer_failure" {
+				gotBin := readScriptState(t, dir, "x-ui/x-ui")
+				wantBin := newBin
+				if tc.wantOldBin {
+					wantBin = oldBin
+				}
+				if gotBin != wantBin {
+					t.Errorf("x-ui/x-ui content = %q, want %q", gotBin, wantBin)
+				}
 			}
 			events := readScriptState(t, dir, "events")
+			if tc.wantFail && strings.Contains(events, "systemctl start x-ui") {
+				t.Errorf("failed update restarted panel: %q", events)
+			}
 			if stopped := strings.Contains(events, "systemctl stop x-ui"); stopped != tc.wantStopped {
 				t.Errorf("panel stopped = %t, want %t; events=%q", stopped, tc.wantStopped, events)
+			}
+			if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
+				t.Errorf("custom geodata was lost: %q", got)
+			}
+			if tc.mode == "symlink_collision" {
+				if got := readScriptState(t, dir, "sentinel.dat"); got != "sentinel-original" {
+					t.Errorf("external symlink target overwritten: %q", got)
+				}
+				info, err := os.Lstat(filepath.Join(dir, "x-ui/bin/geoip.dat"))
+				if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o640 {
+					t.Fatalf("release asset did not replace symlink with mode 0640: %v, %v", info, err)
+				}
+				if got := readScriptState(t, dir, "x-ui/bin/geoip.dat"); got != "release-geoip" {
+					t.Errorf("release asset was not installed: %q", got)
+				}
+				if !strings.Contains(events, "systemctl start x-ui\n") {
+					t.Errorf("panel was not started after update: %q", events)
+				}
 			}
 			if tc.mode == "running_sidecar" {
 				if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
@@ -332,86 +551,342 @@ fi
 	}
 }
 
+func TestNormalizeXUIFolder(t *testing.T) {
+	bash := requireBash(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", filepath.Join(dir, "root-alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []string{"install.sh", "update.sh"} {
+		t.Run(script, func(t *testing.T) {
+			fn := scriptFunction(t, script, "normalize_xui_folder")
+			for _, tc := range []struct{ path, want string }{
+				{filepath.Join(dir, "alias", "custom") + "///", filepath.Join(dir, "real", "custom")},
+				{"", ""}, {"relative/x-ui", ""}, {"////", ""},
+				{dir + "/real/..", ""}, {filepath.Join(dir, "root-alias"), ""},
+			} {
+				out, err := exec.Command(bash, "-c", fn+`normalize_xui_folder "$1"`, "bash", tc.path).CombinedOutput()
+				if tc.want == "" {
+					if err == nil {
+						t.Errorf("invalid folder %q accepted: %s", tc.path, out)
+					}
+				} else if err != nil || strings.TrimSpace(string(out)) != tc.want {
+					t.Errorf("normalize %q: got %q (%v), want %q", tc.path, out, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareUpdateEnvironmentUsesEffectiveEnv(t *testing.T) {
+	bash := requireBash(t)
+	dir := t.TempDir()
+	fn := scriptFunction(t, "update.sh", "_fail") +
+		scriptFunction(t, "update.sh", "load_xui_env") +
+		scriptFunction(t, "update.sh", "normalize_xui_folder") +
+		scriptFunction(t, "update.sh", "prepare_update_environment")
+	driver := `red= plain=
+xui_folder="$TEST_ROOT/old"
+curl_bin=/fake/curl
+XUI_UPDATE_PROXY=http://old-proxy.invalid
+xui_env_file_path() { printf '%s\n' "$TEST_ROOT/panel-env"; }
+` + fn + `
+prepare_update_environment
+printf '%s\n' "$xui_folder" "${curl_cmd[@]}"
+`
+	for _, proxy := range []string{"http://new-proxy.invalid:3128", ""} {
+		if err := os.WriteFile(filepath.Join(dir, "panel-env"), []byte("XUI_MAIN_FOLDER=\"$TEST_ROOT/new///\"\nXUI_UPDATE_PROXY="+proxy+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bash, "-c", driver)
+		cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir)
+		out, err := cmd.CombinedOutput()
+		want := filepath.Join(dir, "new") + "\n/fake/curl\n"
+		if proxy != "" {
+			want += "--proxy\n" + proxy + "\n"
+		}
+		if err != nil || string(out) != want {
+			t.Errorf("effective environment proxy %q: got %q (%v), want %q", proxy, out, err, want)
+		}
+	}
+}
+
+// The fake download blocks in a shell builtin so SIGTERM reaches the real
+// script's trap without waiting for a separate sleep process to finish.
+const waitForStagingInterrupt = `
+wait_for_interrupt() {
+    mkfifo "$TEST_ROOT/download.fifo" || exit 1
+    exec 9<>"$TEST_ROOT/download.fifo"
+    printf 'ready\n' > "$TEST_ROOT/download-ready"
+    read -r -t 15 ignored <&9
+}
+`
+
+func runStagingScript(t *testing.T, cmd *exec.Cmd, dir string, interrupt bool) ([]byte, error) {
+	t.Helper()
+	if !interrupt {
+		return cmd.CombinedOutput()
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "download-ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("download never reached the staging barrier:\n%s", &out)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	return out.Bytes(), err
+}
+
 func TestInstallStagesArchiveBeforeRemovingExisting(t *testing.T) {
 	bash := requireBash(t)
 	installBody := scriptFunction(t, "install.sh", "verify_release_checksum") +
-		strings.ReplaceAll(scriptFunction(t, "install.sh", "install_x-ui"), "/usr/bin/x-ui-temp.$$", "$TEST_ROOT/x-ui-temp.$$")
+		scriptFunction(t, "install.sh", "is_legacy_checksum_tag") +
+		scriptFunction(t, "install.sh", "normalize_xui_folder") +
+		scriptFunction(t, "install.sh", "is_nonempty_regular_file") +
+		scriptFunction(t, "install.sh", "_cleanup_install_exit") +
+		strings.NewReplacer(
+			"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
+			"/var/log/x-ui", "$TEST_ROOT/log",
+			"/etc/.git", "$TEST_ROOT/etc/.git",
+			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
+		).Replace(scriptFunction(t, "install.sh", "install_x-ui"))
 
 	for _, tc := range []struct {
-		name    string
-		mode    string
-		wantMsg string
+		name       string
+		mode       string
+		wantMsg    string
+		preStop    bool
+		wantBackup bool
+		wantStart  bool
 	}{
-		{name: "corrupt archive leaves existing install untouched", mode: "corrupt", wantMsg: "Failed to extract"},
-		{name: "archive missing binary leaves existing install untouched", mode: "missing_bin", wantMsg: "missing the x-ui binary"},
+		{name: "corrupt archive leaves existing install untouched", mode: "corrupt", wantMsg: "Failed to extract", preStop: true},
+		{name: "archive missing binary leaves existing install untouched", mode: "missing_bin", wantMsg: "nonempty regular x-ui", preStop: true},
+		{name: "archive directory is not a panel binary", mode: "directory_bin", wantMsg: "nonempty regular x-ui", preStop: true},
+		{name: "archive empty binary leaves existing install untouched", mode: "empty_bin", wantMsg: "nonempty regular x-ui", preStop: true},
+		{name: "archive symlink is not a panel binary", mode: "symlink_bin", wantMsg: "nonempty regular x-ui", preStop: true},
+		{name: "symlinked staging root is rejected", mode: "symlink_root", wantMsg: "real x-ui directory", preStop: true},
+		{name: "empty downloaded menu rejected", mode: "empty_menu", wantMsg: "Downloaded x-ui.sh", preStop: true},
+		{name: "symlink downloaded menu rejected", mode: "symlink_menu", wantMsg: "Downloaded x-ui.sh", preStop: true},
+		{name: "interrupted install cleans stage", mode: "interrupted", wantMsg: "Beginning to install", preStop: true},
+		{name: "backup failure aborts before deletion and restarts the old panel", mode: "backup_failure", wantMsg: "back up bin/", wantStart: true},
+		{name: "backup failure leaves inactive panel stopped", mode: "inactive_backup_failure", wantMsg: "back up bin/"},
+		{name: "failed old tree removal retains the custom backup", mode: "remove_failure", wantMsg: "backup retained at", wantBackup: true},
+		{name: "failed staged publication retains the custom backup", mode: "publish_failure", wantMsg: "backup retained at", wantBackup: true},
+		{name: "failed custom restore retains the custom backup", mode: "restore_failure", wantMsg: "backup retained at", wantBackup: true},
+		{name: "failed backup enumeration retains the custom backup", mode: "find_failure", wantMsg: "backup retained at", wantBackup: true},
+		{name: "legacy archive need not bundle the separately downloaded CLI", mode: "legacy", wantMsg: "pre-v3.8.0", wantStart: true},
+		{name: "linked bin directory custom files are preserved", mode: "linked_bin", wantMsg: "Restored custom file", wantStart: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			for _, sub := range []string{"x-ui/bin", "empty/x-ui"} {
+			for _, sub := range []string{"x-ui/bin", "empty/x-ui", "release/x-ui/bin", "systemd", "init.d", "bin"} {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for name, content := range map[string]string{
-				"x-ui/x-ui":            "existing-binary",
-				"x-ui/bin/custom.dat":  "custom-geodata",
-				"empty/x-ui/README.md": "no binary",
-				"events":               "",
+				"x-ui/x-ui":                 "existing-binary",
+				"x-ui/bin/custom.dat":       "custom-geodata",
+				"empty/x-ui/README.md":      "no binary\n",
+				"release/x-ui/x-ui":         "#!/bin/bash\nexit 0\n",
+				"release/x-ui/x-ui.service": "new unit\n",
+				"systemd/x-ui.service":      "old unit\n",
+				"events":                    "",
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
+			if tc.mode == "directory_bin" || tc.mode == "empty_bin" || tc.mode == "symlink_bin" {
+				path := filepath.Join(dir, "release/x-ui/x-ui")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				switch tc.mode {
+				case "directory_bin":
+					err = os.Mkdir(path, 0o700)
+				case "empty_bin":
+					err = os.WriteFile(path, nil, 0o700)
+				case "symlink_bin":
+					err = os.Symlink("x-ui.service", path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mode == "symlink_root" {
+				if err := os.Rename(filepath.Join(dir, "release/x-ui"), filepath.Join(dir, "real-tree")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "real-tree"), filepath.Join(dir, "release/x-ui")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mode == "linked_bin" {
+				if err := os.Rename(filepath.Join(dir, "x-ui/bin"), filepath.Join(dir, "custom-bin")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../custom-bin", filepath.Join(dir, "x-ui/bin")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.mode == "legacy" {
+				if err := os.WriteFile(filepath.Join(dir, "x-ui/bin/owned.dat"), []byte("old"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("missing-release-target", filepath.Join(dir, "release/x-ui/bin/owned.dat")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "x-ui/bin/config.json"), []byte("stale config"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			driver := `red= green= yellow= blue= plain=
 xui_folder="$TEST_ROOT/x-ui"
+xui_service="$TEST_ROOT/systemd"
 release=ubuntu
 load_xui_env() { :; }
 require_repo_files() { :; }
 arch() { printf 'amd64\n'; }
-systemctl() { printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"; }
+systemctl() {
+    printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"
+    if [[ "$TEST_MODE" == inactive_backup_failure && "$1" == is-active ]]; then return 1; fi
+}
+config_after_install() { :; }
+setup_fail2ban() { :; }
+pkill() { :; }
+chown() { :; }
+_install_xui_service_unit() { command cp "$1" "$xui_service/x-ui.service"; }
+mv() {
+    local src="${@: -2:1}"
+    if [[ "$TEST_MODE" == *backup_failure && "$src" == "$TEST_ROOT/x-ui/bin" ]]; then return 42; fi
+    if [[ "$TEST_MODE" == publish_failure && "$src" == "$TEST_ROOT"/.x-ui-install-stage.*/x-ui ]]; then return 42; fi
+    command mv "$@"
+}
+cp() {
+    if [[ "$TEST_MODE" == restore_failure && "${@: -1}" == *bin/custom.dat ]]; then return 42; fi
+    command cp "$@"
+}
+rm() {
+    if [[ "$TEST_MODE" == remove_failure && "${@: -1}" == "$TEST_ROOT/x-ui" ]]; then return 42; fi
+    command rm "$@"
+}
+find() {
+    if [[ "$TEST_MODE" == find_failure && "$1" == "$TEST_ROOT"/x-ui-bin-backup.*/bin ]]; then return 42; fi
+    command find "$@"
+}
 curl() {
     local out=""
     local args="$*"
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -o) out="$2"; shift 2 ;;
-            -fLRo) out="$2"; shift 2 ;;
+            -o|-fLRo) out="$2"; shift 2 ;;
             *) shift ;;
         esac
     done
     case "$args" in
         *.sha256*)
+            if [[ "$TEST_MODE" == legacy ]]; then printf 404; return 0; fi
             sha256sum "${out%.sha256}" > "$out"
             printf 200 ;;
         *x-ui.sh*)
-            printf '#!/bin/bash\n' > "$out" ;;
+            case "$TEST_MODE" in
+                empty_menu) : > "$out" ;;
+                symlink_menu) ln -s "$TEST_ROOT/x-ui/x-ui" "$out" ;;
+                *) printf '#!/bin/bash\n' > "$out" ;;
+            esac ;;
         *)
-            if [[ "$TEST_MODE" == corrupt ]]; then
-                printf 'not-a-valid-gzip-archive' > "$out"
-            else
-                tar -czf "$out" -C "$TEST_ROOT/empty" x-ui
-            fi ;;
+            case "$TEST_MODE" in
+                corrupt) printf 'not-a-valid-gzip-archive' > "$out" ;;
+                interrupted) printf partial > "$out"; wait_for_interrupt ;;
+                missing_bin) tar -czf "$out" -C "$TEST_ROOT/empty" x-ui ;;
+                *) tar -czf "$out" -C "$TEST_ROOT/release" x-ui ;;
+            esac ;;
     esac
 }
-` + installBody + "install_x-ui v3.8.0\n"
+` + waitForStagingInterrupt + installBody + `
+if [[ "$TEST_MODE" == legacy ]]; then install_x-ui v3.7.0; else install_x-ui v3.8.0; fi
+`
 
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-c", driver)
 			cmd.Dir = dir
 			cmd.Env = append(filterEnv(os.Environ(), "XUI_", "TEST_"), "TEST_ROOT="+dir, "TEST_MODE="+tc.mode)
-			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), tc.wantMsg) {
-				t.Fatalf("expected failure with %q, got err=%v\n%s", tc.wantMsg, err, out)
+			out, err := runStagingScript(t, cmd, dir, tc.mode == "interrupted")
+			if (err == nil) != (tc.mode == "legacy" || tc.mode == "linked_bin") || !strings.Contains(string(out), tc.wantMsg) {
+				t.Fatalf("unexpected result, want message %q, got err=%v\n%s", tc.wantMsg, err, out)
 			}
-			if got := readScriptState(t, dir, "x-ui/x-ui"); got != "existing-binary" {
-				t.Errorf("existing binary modified: %q", got)
+			if tc.mode == "interrupted" {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 143 {
+					t.Fatalf("interrupted install exit = %v, want 143", err)
+				}
 			}
-			if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
-				t.Errorf("existing bin/custom.dat modified: %q", got)
+			if tc.preStop || strings.HasSuffix(tc.mode, "backup_failure") {
+				if got := readScriptState(t, dir, "x-ui/x-ui"); got != "existing-binary" {
+					t.Errorf("existing binary modified: %q", got)
+				}
 			}
-			if events := readScriptState(t, dir, "events"); events != "" {
+			backups, globErr := filepath.Glob(filepath.Join(dir, "x-ui-bin-backup.*"))
+			if globErr != nil {
+				t.Fatal(globErr)
+			}
+			if tc.wantBackup {
+				if len(backups) != 1 || !strings.Contains(string(out), backups[0]) {
+					t.Fatalf("expected exact retained-backup path, got %v\n%s", backups, out)
+				}
+				if got := readScriptState(t, backups[0], "bin/custom.dat"); got != "custom-geodata" {
+					t.Errorf("backup custom geodata changed: %q", got)
+				}
+			} else {
+				if len(backups) != 0 {
+					t.Errorf("unexpected retained backup: %v", backups)
+				}
+				if got := readScriptState(t, dir, "x-ui/bin/custom.dat"); got != "custom-geodata" {
+					t.Errorf("existing bin/custom.dat modified: %q", got)
+				}
+			}
+			events := readScriptState(t, dir, "events")
+			if tc.mode == "legacy" {
+				if target, err := os.Readlink(filepath.Join(dir, "x-ui/bin/owned.dat")); err != nil || target != "missing-release-target" {
+					t.Errorf("release's dangling symlink was overwritten: %q (%v)", target, err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "x-ui/bin/config.json")); !os.IsNotExist(err) {
+					t.Errorf("generated config restored: %v", err)
+				}
+			}
+			if tc.preStop && events != "" {
 				t.Errorf("systemctl should not run before archive staging succeeds, got %q", events)
+			}
+			started := strings.Contains(events, "systemctl start x-ui\n") || strings.Contains(events, "systemctl restart x-ui\n")
+			if started != tc.wantStart {
+				t.Errorf("panel started = %t, want %t; events=%q", started, tc.wantStart, events)
+			}
+			if stages, err := filepath.Glob(filepath.Join(dir, ".x-ui-install-stage.*")); err != nil || len(stages) != 0 {
+				t.Errorf("install stage leaked: %v (%v)", stages, err)
 			}
 		})
 	}

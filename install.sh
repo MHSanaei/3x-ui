@@ -2292,38 +2292,43 @@ resolve_latest_tag() {
     curl -Ls --retry 5 --retry-delay 3 --connect-timeout 15 --max-time 60 "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/'
 }
 
-# Releases since v3.8.0 publish <asset>.sha256 next to each archive. Fail closed
-# on mismatch or missing sidecar; tolerate HTTP 404 only for pinned < v3.8.0
-# tags or when XUI_ALLOW_UNVERIFIED_UPDATE=true is set.
+# Legacy pinned releases may genuinely lack a checksum. Bound the numeric
+# components before bash arithmetic to avoid accepting overflowing tags.
+is_legacy_checksum_tag() {
+    [[ "$1" =~ ^v?([0-9]{1,6})\.([0-9]{1,6})(\.[0-9]{1,6})?([.-][0-9A-Za-z.-]+)?$ ]] &&
+        (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 8) ))
+}
+
 verify_release_checksum() {
-    local url="$1" file="$2" tag="${3:-}" sums="$2.sha256" code expected actual
+    local url="$1" file="$2" tag="${3:-}" sums="$2.sha256" code expected actual curl_rc=0
     rm -f "${sums}"
-    code=$(curl -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${sums}" -w '%{http_code}' "${url}.sha256")
-    if [[ "${code}" == "200" ]]; then
+    code=$(curl -sL --retry 3 --retry-delay 3 --connect-timeout 15 --max-time 60 -o "${sums}" -w '%{http_code}' "${url}.sha256") || curl_rc=$?
+    if [[ "${code}" == "200" ]] && { [[ "$curl_rc" -eq 0 ]] || [[ -s "${sums}" ]]; }; then
         expected=$(awk 'NR == 1 {print $1}' "${sums}")
         actual=$(sha256sum "${file}" | awk '{print $1}')
-        rm -f "${sums}"
         if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${expected}" != "${actual}" ]]; then
-            rm -f "${file}"
+            rm -f "${sums}" "${file}"
             echo -e "${red}Checksum mismatch for $(basename "${file}"): expected ${expected:-<none>}, got ${actual}${plain}"
-            exit 1
+            return 1
         fi
-        echo -e "${green}Checksum verified: ${actual}${plain}"
-        return 0
+        if [[ "$curl_rc" -eq 0 ]]; then
+            rm -f "${sums}"
+            echo -e "${green}Checksum verified: ${actual}${plain}"
+            return 0
+        fi
     fi
     rm -f "${sums}"
-    if [[ "${code}" == "404" && "${tag}" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([.-][0-9A-Za-z.-]*)?$ ]] &&
-        (( 10#${BASH_REMATCH[1]} < 3 || (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} < 8) )); then
+    if [[ "$curl_rc" -eq 0 && "${code}" == "404" ]] && is_legacy_checksum_tag "${tag}"; then
         echo -e "${yellow}No checksum published for legacy release ${tag} (pre-v3.8.0), skipping verification${plain}"
         return 0
     fi
     if [[ "${XUI_ALLOW_UNVERIFIED_UPDATE:-}" == "true" ]]; then
-        echo -e "${yellow}Could not verify checksum for $(basename "${file}") (HTTP ${code}); proceeding because XUI_ALLOW_UNVERIFIED_UPDATE=true${plain}"
+        echo -e "${yellow}Could not verify checksum for $(basename "${file}") (HTTP ${code}, curl exit ${curl_rc}); proceeding because XUI_ALLOW_UNVERIFIED_UPDATE=true${plain}"
         return 0
     fi
     rm -f "${file}"
-    echo -e "${red}Failed to verify checksum for $(basename "${file}") (HTTP ${code}). Set XUI_ALLOW_UNVERIFIED_UPDATE=true to override.${plain}"
-    exit 1
+    echo -e "${red}Failed to verify checksum for $(basename "${file}") (HTTP ${code}, curl exit ${curl_rc}). Set XUI_ALLOW_UNVERIFIED_UPDATE=true to override.${plain}"
+    return 1
 }
 
 # Older tags predate some of these files (x-ui.rc arrived in v2.8.4). Serving
@@ -2343,13 +2348,56 @@ require_repo_files() {
     done
 }
 
+# Resolve the existing parent and reject relative paths and the filesystem root.
+normalize_xui_folder() {
+    local folder="$1" parent name resolved
+    while [[ "$folder" == */ && "$folder" != "/" ]]; do folder="${folder%/}"; done
+    [[ "$folder" == /* && "$folder" != "/" ]] || return 1
+    name="${folder##*/}"
+    [[ "$name" != "." && "$name" != ".." ]] || return 1
+    parent="${folder%/*}"
+    parent="$(cd -- "${parent:-/}" && pwd -P)" || return 1
+    folder="${parent%/}/${name}"
+    if [[ -d "$folder" ]]; then
+        resolved="$(cd -- "$folder" && pwd -P)" || return 1
+        [[ "$resolved" != "/" ]] || return 1
+    fi
+    printf '%s\n' "$folder"
+}
+
+is_nonempty_regular_file() {
+    [[ ! -L "$1" && -f "$1" && -s "$1" ]]
+}
+
+# Staging and temporary downloads are disposable. A backup may be the only
+# remaining copy of custom files, so retain it on every failed installation.
+_cleanup_install_exit() {
+    local code=$?
+    [[ -z "${install_stage:-}" ]] || rm -rf -- "${install_stage}"
+    [[ -z "${xui_script_temp:-}" ]] || rm -f -- "${xui_script_temp}"
+    [[ -z "${xui_rc_temp:-}" ]] || rm -f -- "${xui_rc_temp}"
+    if [[ "$code" -ne 0 ]]; then
+        if [[ -n "${custom_bin_backup:-}" && -d "${custom_bin_backup}" ]]; then
+            echo -e "${yellow}Custom bin backup retained at ${custom_bin_backup}${plain}" >&2
+        fi
+        if [[ "${restore_old_service:-}" == "true" ]] &&
+            { [[ "${backup_moving:-}" != "true" ]] ||
+                [[ -d "${xui_folder}/bin" && ! -e "${custom_bin_backup}/bin" && ! -L "${custom_bin_backup}/bin" ]]; }; then
+            if [[ "$release" == "alpine" ]]; then
+                rc-service x-ui start || echo "Failed to restart the previous x-ui service" >&2
+            else
+                systemctl start x-ui || echo "Failed to restart the previous x-ui service" >&2
+            fi
+        fi
+    fi
+}
+
 install_x-ui() {
     load_xui_env
-    [[ -n "${XUI_MAIN_FOLDER:-}" ]] && xui_folder="${XUI_MAIN_FOLDER%/}"
-    if [[ -z "${xui_folder}" || "${xui_folder}" == "/" ]]; then
-        echo -e "${red}Refusing to install into invalid xui_folder: '${xui_folder}'${plain}"
+    xui_folder="$(normalize_xui_folder "${XUI_MAIN_FOLDER-$xui_folder}")" || {
+        echo -e "${red}Invalid XUI_MAIN_FOLDER${plain}"
         exit 1
-    fi
+    }
     local install_parent
     install_parent="$(dirname "${xui_folder}")"
     cd "${install_parent}" || {
@@ -2361,7 +2409,20 @@ install_x-ui() {
         fail2ban_mode=update
     fi
     local archive
-    archive="${xui_folder}-linux-$(arch).tar.gz"
+    install_stage=""
+    custom_bin_backup=""
+    xui_script_temp=""
+    xui_rc_temp=""
+    restore_old_service=false
+    backup_moving=false
+    trap _cleanup_install_exit EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    install_stage="$(mktemp -d "${install_parent}/.x-ui-install-stage.XXXXXX")" || {
+        echo -e "${red}Failed to create install staging directory${plain}"
+        exit 1
+    }
+    archive="${install_stage}/x-ui-linux-$(arch).tar.gz"
 
     # Download resources
     if [ $# == 0 ]; then
@@ -2381,7 +2442,7 @@ install_x-ui() {
             echo -e "${red}Downloaded x-ui release archive is empty${plain}"
             exit 1
         fi
-        verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "latest"
+        verify_release_checksum "https://github.com/MHSanaei/3x-ui/releases/download/${tag_version}/x-ui-linux-$(arch).tar.gz" "${archive}" "latest" || exit 1
     else
         tag_version=$1
         # The rolling dev channel ships under a fixed, non-semver tag that is
@@ -2412,7 +2473,7 @@ install_x-ui() {
             echo -e "${red}Downloaded x-ui release archive is empty${plain}"
             exit 1
         fi
-        verify_release_checksum "${url}" "${archive}" "${tag_version}"
+        verify_release_checksum "${url}" "${archive}" "${tag_version}" || exit 1
     fi
     # x-ui.sh, x-ui.rc and the unit files must come from the same release as
     # the binary; only the rolling dev build tracks main.
@@ -2425,7 +2486,7 @@ install_x-ui() {
     local required_files=("x-ui.sh")
     [[ $release == "alpine" ]] && required_files+=("x-ui.rc")
     require_repo_files "${script_ref}" "${required_files[@]}"
-    local xui_script_temp="/usr/bin/x-ui-temp.$$"
+    xui_script_temp="/usr/bin/x-ui-temp.$$"
     rm -f "${xui_script_temp}"
     curl -fLRo "${xui_script_temp}" "https://raw.githubusercontent.com/MHSanaei/3x-ui/${script_ref}/x-ui.sh"
     if [[ $? -ne 0 ]]; then
@@ -2433,7 +2494,7 @@ install_x-ui() {
         echo -e "${red}Failed to download x-ui.sh${plain}"
         exit 1
     fi
-    if [[ ! -s "${xui_script_temp}" ]]; then
+    if ! is_nonempty_regular_file "${xui_script_temp}"; then
         rm -f "${xui_script_temp}" "${archive}"
         echo -e "${red}Downloaded x-ui.sh is empty${plain}"
         exit 1
@@ -2442,31 +2503,34 @@ install_x-ui() {
     # Extract and verify the release archive in a staging directory BEFORE
     # stopping or removing any existing installation, so a corrupt tarball
     # leaves the previous installation and its bin/ untouched.
-    local install_stage
-    install_stage="$(mktemp -d "${install_parent}/.x-ui-install-stage.XXXXXX")" || {
-        rm -f "${xui_script_temp}" "${archive}"
-        echo -e "${red}Failed to create install staging directory${plain}"
-        exit 1
-    }
     if ! tar -xzf "${archive}" -C "${install_stage}"; then
         rm -rf "${install_stage}" "${archive}" "${xui_script_temp}"
         echo -e "${red}Failed to extract the x-ui release archive -- the previous installation was left untouched${plain}"
         exit 1
     fi
     rm -f "${archive}"
-    if [[ ! -s "${install_stage}/x-ui/x-ui" ]]; then
-        rm -rf "${install_stage}" "${xui_script_temp}"
-        echo -e "${red}Extracted x-ui archive is missing the x-ui binary -- the previous installation was left untouched${plain}"
+    if [[ -L "${install_stage}/x-ui" || ! -d "${install_stage}/x-ui" ]] ||
+        ! is_nonempty_regular_file "${install_stage}/x-ui/x-ui"; then
+        echo -e "${red}Extracted release must contain a real x-ui directory and a nonempty regular x-ui binary -- the previous installation was left untouched${plain}"
         exit 1
     fi
 
     # Stop x-ui service and remove old resources
-    local custom_bin_backup=""
     if [[ -e "${xui_folder}/" ]]; then
         if [[ $release == "alpine" ]]; then
-            rc-service x-ui stop
+            if rc-service x-ui status > /dev/null 2>&1; then
+                restore_old_service=true
+                rc-service x-ui stop || exit 1
+            else
+                rc-service x-ui stop
+            fi
         else
-            systemctl stop x-ui
+            if systemctl is-active --quiet x-ui; then
+                restore_old_service=true
+                systemctl stop x-ui || exit 1
+            else
+                systemctl stop x-ui
+            fi
         fi
         # Kill any leftover mtg (MTProto) sidecars. x-ui runs them outside its own
         # lifecycle, so on Linux a stale one can survive the stop and keep holding
@@ -2479,20 +2543,38 @@ install_x-ui() {
         # any admin-placed files (e.g. custom geoip/geosite files) via an atomic
         # rename on the same filesystem.
         if [[ -d "${xui_folder}/bin" ]]; then
-            custom_bin_backup="${install_parent}/x-ui-bin-backup.$$"
-            rm -rf "${custom_bin_backup}"
-            if ! mv "${xui_folder}/bin" "${custom_bin_backup}"; then
-                custom_bin_backup=""
-                echo -e "${yellow}Could not back up bin/ -- custom files there will not be preserved across this update${plain}"
+            custom_bin_backup="$(mktemp -d "${install_parent}/x-ui-bin-backup.XXXXXX")" || exit 1
+            if [[ -L "${xui_folder}/bin" ]]; then
+                # Copy the linked directory contents before removing the old tree.
+                if ! cp -a "${xui_folder}/bin/." "${custom_bin_backup}/bin"; then
+                    echo -e "${red}Could not back up linked bin/; installation aborted${plain}"
+                    exit 1
+                fi
+            else
+                backup_moving=true
+                if ! mv "${xui_folder}/bin" "${custom_bin_backup}/bin"; then
+                    # A failed rename normally leaves the live tree intact.
+                    if [[ -d "${xui_folder}/bin" && ! -e "${custom_bin_backup}/bin" && ! -L "${custom_bin_backup}/bin" ]]; then
+                        rmdir "${custom_bin_backup}"
+                        custom_bin_backup=""
+                        backup_moving=false
+                    else
+                        restore_old_service=false
+                    fi
+                    echo -e "${red}Could not back up bin/; installation aborted${plain}"
+                    exit 1
+                fi
             fi
         fi
-        # Sole cleanup path for the backup and staging dir from here on --
-        # covers move failures and an interrupted install (Ctrl-C, signal)
-        # before the restore runs. Cleared once the restore below finishes normally.
-        trap '[[ -n "${custom_bin_backup}" ]] && rm -rf "${custom_bin_backup}"; [[ -n "${install_stage}" ]] && rm -rf "${install_stage}"' EXIT INT TERM
-        rm -rf "${xui_folder}"
-    else
-        trap '[[ -n "${install_stage}" ]] && rm -rf "${install_stage}"' EXIT INT TERM
+        restore_old_service=false
+        if ! rm -rf -- "${xui_folder}"; then
+            echo -e "${red}Could not remove the previous x-ui tree${plain}"
+            exit 1
+        fi
+    fi
+    if [[ -e "${xui_folder}" || -L "${xui_folder}" ]]; then
+        echo -e "${red}Installation destination still exists: ${xui_folder}${plain}"
+        exit 1
     fi
 
     if ! mv "${install_stage}/x-ui" "${xui_folder}"; then
@@ -2508,8 +2590,14 @@ install_x-ui() {
         echo -e "${red}Failed to enter ${xui_folder}${plain}"
         exit 1
     }
+    if ! is_nonempty_regular_file x-ui; then
+        echo -e "${red}Installed x-ui binary is invalid${plain}"
+        exit 1
+    fi
     chmod +x x-ui
-    chmod +x x-ui.sh
+    if [[ -f x-ui.sh ]]; then
+        chmod +x x-ui.sh
+    fi
 
     # Check the system's architecture and rename the file accordingly.
     # The panel binary maps GOARCH=arm to "arm32" (internal/xray/process.go),
@@ -2543,25 +2631,33 @@ install_x-ui() {
     # directory permissions.
     if [[ -n "${custom_bin_backup}" ]]; then
         local restored_custom_bin=()
+        local restore_list="${custom_bin_backup}/.restore-files"
+        if ! find "${custom_bin_backup}/bin" \( -type f -o -type l \) -print0 > "${restore_list}"; then
+            echo -e "${red}Could not enumerate custom bin files${plain}"
+            exit 1
+        fi
         while IFS= read -r -d '' f; do
-            local rel="${f#"${custom_bin_backup}"/}"
+            local rel="${f#"${custom_bin_backup}/bin"/}"
             case "${rel}" in
                 config.json | mtproto | mtproto/* | tuic | tuic/* | tuic-server | tuic-server-*) continue ;;
             esac
-            if [[ ! -e "bin/${rel}" ]]; then
-                mkdir -p "bin/$(dirname "${rel}")"
-                cp -a "${f}" "bin/${rel}"
+            if [[ ! -e "bin/${rel}" && ! -L "bin/${rel}" ]]; then
+                if ! mkdir -p "bin/$(dirname "${rel}")" || ! cp -a "${f}" "bin/${rel}"; then
+                    echo -e "${red}Could not restore custom bin file: ${rel}${plain}"
+                    exit 1
+                fi
                 restored_custom_bin+=("${rel}")
             fi
-        done < <(find "${custom_bin_backup}" \( -type f -o -type l \) -print0)
-        rm -rf "${custom_bin_backup}"
-        custom_bin_backup=""
+        done < "${restore_list}"
+        if rm -rf -- "${custom_bin_backup}"; then
+            custom_bin_backup=""
+        else
+            echo -e "${yellow}Custom files restored; backup remains at ${custom_bin_backup}${plain}"
+        fi
         if [[ ${#restored_custom_bin[@]} -gt 0 ]]; then
             echo -e "${green}Restored custom file(s) in bin/ not shipped by this release: ${restored_custom_bin[*]}${plain}"
         fi
     fi
-    trap - EXIT INT TERM
-
     rm -f bin/tuic-server bin/tuic-server-* > /dev/null 2>&1 || true
     rm -rf bin/tuic > /dev/null 2>&1 || true
 
@@ -2572,6 +2668,7 @@ install_x-ui() {
         echo -e "${red}Failed to install x-ui.sh${plain}"
         exit 1
     fi
+    xui_script_temp=""
     chmod +x /usr/bin/x-ui
     mkdir -p /var/log/x-ui
     config_after_install
@@ -2615,6 +2712,7 @@ install_x-ui() {
             echo -e "${red}Failed to install x-ui.rc${plain}"
             exit 1
         fi
+        xui_rc_temp=""
         chmod +x /etc/init.d/x-ui
         rc-update add x-ui
         rc-service x-ui restart
