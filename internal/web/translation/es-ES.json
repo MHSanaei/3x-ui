@@ -1893,7 +1893,11 @@
           "json_incapable_protocol": "El protocolo no tiene outbound JSON, así que no puede ser miembro",
           "no_members": "Ningún miembro utilizable: el balanceador se omite de la suscripción JSON",
           "inbound_without_clients": "El inbound no tiene clientes, así que no llega a ninguna suscripción",
-          "hosts_excluded_from_json": "Todos los hosts habilitados de este inbound están excluidos del formato JSON"
+          "hosts_excluded_from_json": "Todos los hosts habilitados de este inbound están excluidos del formato JSON",
+          "invalid_observatory_destination": "La URL de sondeo guardada no es válida, por lo que se ignora y se usa el valor del panel",
+          "invalid_observatory_interval": "El intervalo de sondeo guardado no es válido, por lo que se ignora y se usa el valor del panel",
+          "invalid_observatory_sampling": "El valor de muestreo guardado no es válido, por lo que se ignora y se usa el valor del panel",
+          "invalid_observatory_timing": "El intervalo y el muestreo de sondeo guardados juntos superan el rango del temporizador del cliente, por lo que se ignoran ambas sobrescrituras de tiempo y se usan los valores del panel o los integrados"
         },
         "weights": "Pesos de miembros",
         "weightsHelp": "Solo para LeastLoad: un peso más bajo se elige con más frecuencia; los miembros sin valor pesan 1.",
@@ -1904,6 +1908,11 @@
         "errInboundsRequired": "Selecciona al menos un inbound",
         "errSortOrder": "El orden debe ser un número entero ≥ 1",
         "errWeightPositive": "Los pesos deben ser mayores que 0",
+        "observatoryOverride": "Invalidar la configuración de sondeo",
+        "observatoryOverrideHelp": "Solo para Menor ping / Menor carga: reemplaza los parámetros de sondeo globales del panel (pestaña Observatorio) para este balanceador. Deja un campo vacío para mantener el valor del panel. El marcador de posición muestra el valor en uso.",
+        "errObservatoryDestination": "La URL de sondeo debe ser una URL http(s) absoluta",
+        "errObservatoryInterval": "El intervalo de probe debe ser una duración de al menos 60s, p. ej. 1m",
+        "errObservatorySampling": "El muestreo debe ser un número entero entre 1 y 1000",
         "toasts": {
           "list": "No se pudieron listar los balanceadores de suscripción",
           "create": "No se pudo crear el balanceador de suscripción",

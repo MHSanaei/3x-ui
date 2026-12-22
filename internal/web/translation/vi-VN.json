@@ -1893,7 +1893,11 @@
           "json_incapable_protocol": "Giao thức không có outbound JSON nên không thể là thành viên",
           "no_members": "Không có thành viên khả dụng: bộ cân bằng bị bỏ khỏi đăng ký JSON",
           "inbound_without_clients": "Inbound không có ứng dụng khách nên không xuất hiện trong đăng ký nào",
-          "hosts_excluded_from_json": "Tất cả máy chủ được bật của inbound này đều bị loại khỏi định dạng JSON"
+          "hosts_excluded_from_json": "Tất cả máy chủ được bật của inbound này đều bị loại khỏi định dạng JSON",
+          "invalid_observatory_destination": "URL thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_interval": "Khoảng thời gian thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_sampling": "Giá trị lấy mẫu đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_timing": "Khoảng thời gian và lấy mẫu thăm dò đã lưu cùng nhau vượt quá phạm vi bộ hẹn giờ của máy khách, vì vậy các ghi đè thời gian bị bỏ qua và giá trị bảng điều khiển hoặc mặc định được dùng"
         },
         "weights": "Trọng số thành viên",
         "weightsHelp": "Chỉ dành cho LeastLoad: trọng số nhỏ hơn được chọn thường xuyên hơn; thành viên không có giá trị mang trọng số 1.",
@@ -1904,6 +1908,11 @@
         "errInboundsRequired": "Chọn ít nhất một inbound",
         "errSortOrder": "Thứ tự phải là số nguyên ≥ 1",
         "errWeightPositive": "Trọng số phải lớn hơn 0",
+        "observatoryOverride": "Ghi đè cài đặt thăm dò",
+        "observatoryOverrideHelp": "Chỉ dành cho Ping thấp nhất / Tải thấp nhất: thay thế tham số thăm dò toàn panel (tab Observatory) cho bộ cân bằng này. Để trống trường để giữ giá trị của panel. Văn bản gợi ý hiển thị giá trị đang dùng.",
+        "errObservatoryDestination": "URL thăm dò phải là URL http(s) tuyệt đối",
+        "errObservatoryInterval": "Khoảng thời gian thăm dò phải tối thiểu 60s, ví dụ 1m",
+        "errObservatorySampling": "Lấy mẫu phải là số nguyên từ 1 đến 1000",
         "toasts": {
           "list": "Không thể liệt kê các bộ cân bằng đăng ký",
           "create": "Không thể tạo bộ cân bằng đăng ký",
