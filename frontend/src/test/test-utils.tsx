@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { render, fireEvent } from '@testing-library/react';
+import { act, render, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { ThemeProvider } from '@/hooks/useTheme';
@@ -7,6 +7,12 @@ import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 
 export function makeTestQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+// A query tells its observers about an answer in a later task: checked any sooner, a late answer
+// looks ignored even when it was not.
+export function settleQueries() {
+  return act(() => new Promise((resolve) => setTimeout(resolve, 10)));
 }
 
 export function renderWithProviders(ui: ReactElement, options?: { queryClient?: QueryClient }) {

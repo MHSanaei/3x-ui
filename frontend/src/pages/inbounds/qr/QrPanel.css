@@ -37,6 +37,12 @@
   line-height: 0;
 }
 
+.qr-panel-canvas .qr-code-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .qr-panel-canvas .qr-code svg {
   display: block;
   width: 100%;

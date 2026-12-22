@@ -11,8 +11,9 @@ import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import ClientInfoModal from '@/pages/clients/ClientInfoModal';
 import ClientQrModal from '@/pages/clients/ClientQrModal';
-import { HttpUtil, Msg } from '@/utils';
-import { makeTestQueryClient, renderWithProviders } from './test-utils';
+import { QrPanel } from '@/pages/inbounds/qr';
+import { ClipboardManager, HttpUtil, Msg } from '@/utils';
+import { makeTestQueryClient, renderWithProviders, settleQueries } from './test-utils';
 
 const wgInbound = {
   id: 201,
@@ -176,26 +177,29 @@ describe('ClientInfoModal WireGuard devices without a current config', () => {
 // Every client edit on the panel, also of another client, makes an open window read them again.
 describe('An open window whose configs are read again', () => {
   const awgInbound = { ...wgInbound, id: 101, protocol: 'amneziawg' } as InboundOption;
+  // A CIDR Host draws another address for every read.
+  const endpointOf = (read: number) => `198.51.100.${read}:51820`;
+  const textOf = (deviceId: string, read: number) => `${deviceId} at ${endpointOf(read)}`;
 
   function renderWindow(
     Window: typeof ClientQrModal | typeof ClientInfoModal,
     inbound: InboundOption,
     deviceIds: string[],
   ) {
-    // A CIDR Host draws another address for every answer.
-    const drawn = (endpoint: string) => {
-      const configs = deviceIds.map((id) => conf(id, `${id} at ${endpoint}`));
-      return new Msg(
+    const reply = (read: number, enabled = true) =>
+      new Msg(
         true,
         '',
-        configs.map((config) => ({ ...config, inboundId: inbound.id, endpoint })),
+        deviceIds.map((id) => ({
+          ...conf(id, textOf(id, read)),
+          inboundId: inbound.id,
+          endpoint: endpointOf(read),
+          enabled,
+        })),
       );
-    };
-    let answer!: () => void;
-    const again = new Promise<Msg>((resolve) => {
-      answer = () => resolve(drawn('198.51.100.2:51820'));
-    });
-    serve(Promise.resolve(drawn('198.51.100.1:51820')), again);
+    const pending: ((msg: Msg) => void)[] = [];
+    const later = () => new Promise<Msg>((resolve) => pending.push(resolve));
+    serve(Promise.resolve(reply(1)), later(), later(), later());
     const queryClient = makeTestQueryClient();
     renderWithProviders(
       <MemoryRouter initialEntries={['/clients']}>
@@ -210,18 +214,70 @@ describe('An open window whose configs are read again', () => {
       { queryClient },
     );
     return {
+      reply,
       edit: () => act(() => void queryClient.invalidateQueries({ queryKey: keys.clients.root() })),
-      answer: () => act(async () => answer()),
+      // The first read is answered at once, each next one here.
+      answer: (read: number, msg = reply(read)) => pending[read - 2](msg),
     };
   }
 
-  const qrPanels = () => Array.from(document.querySelectorAll('.qr-panel'));
+  const qrPanels = () => Array.from(document.querySelectorAll<HTMLElement>('.qr-panel'));
+  const codesIn = (root: ParentNode) =>
+    Array.from(root.querySelectorAll('.qr-code path:last-child'), (path) => path.getAttribute('d'));
+
+  function codeOf(text: string) {
+    const { container, unmount } = render(<QrPanel value={text} />);
+    const [code] = codesIn(container);
+    unmount();
+    return code;
+  }
+
+  // Takes the open panels through a read that a second edit outdates, with its late answer, then
+  // the current read and a failed one.
+  async function expectOnlyFreshCodes(
+    { edit, answer }: ReturnType<typeof renderWindow>,
+    deviceIds: string[],
+    exports: HTMLElement[] = [],
+  ) {
+    const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    const [first, third] = [1, 3].map((read) => deviceIds.map((id) => codeOf(textOf(id, read))));
+    const shown = qrPanels();
+    // Each panel stays with a spinner in place of its code, and no spinner covers the window.
+    const expectNoCode = () => {
+      expect(shown.every((panel) => panel.isConnected && panel.hasAttribute('inert'))).toBe(true);
+      expect(exports.every((button) => button.hasAttribute('disabled'))).toBe(true);
+      expect(document.querySelector('.qr-code svg')).toBeNull();
+      const spinners = document.querySelectorAll('.ant-spin-spinning');
+      expect(Array.from(spinners, (spinner) => spinner.closest('.qr-panel'))).toEqual(shown);
+    };
+    expect(codesIn(document)).toEqual(first);
+
+    edit();
+    await waitFor(expectNoCode);
+
+    edit();
+    answer(2);
+    await settleQueries();
+    expectNoCode();
+
+    answer(3);
+    await waitFor(() => expect(codesIn(document)).toEqual(third));
+    expect(shown.every((panel) => panel.isConnected && !panel.hasAttribute('inert'))).toBe(true);
+    expect(exports.some((button) => button.hasAttribute('disabled'))).toBe(false);
+    fireEvent.click(within(shown[0]).getAllByRole('button', { name: 'Copy' })[0]);
+    expect(copy).toHaveBeenLastCalledWith(textOf(deviceIds[0], 3));
+
+    edit();
+    answer(4, new Msg(false, 'Obtain Failed: hosts unavailable'));
+    expect(await screen.findByText('Obtain Failed: hosts unavailable')).toBeTruthy();
+    expect(qrPanels()).toHaveLength(0);
+  }
 
   it.each([
     ['a WireGuard device', wgInbound],
     ['an AmneziaWG config', awgInbound],
-  ])('keeps the open QR code of %s, with its exports off until the answer', async (_, inbound) => {
-    const { edit, answer } = renderWindow(ClientInfoModal, inbound, ['primary']);
+  ])('keeps the QR popover of %s open, with a fresh code only', async (_, inbound) => {
+    const opened = renderWindow(ClientInfoModal, inbound, ['primary']);
     const opener = await screen.findByRole('button', { name: /QR Code$/ });
     const exports = within(
       opener.closest('.link-row-actions, .config-block-actions') as HTMLElement,
@@ -229,20 +285,20 @@ describe('An open window whose configs are read again', () => {
     expect(exports).toHaveLength(3);
     fireEvent.click(opener);
     await waitFor(() => expect(qrPanels()).toHaveLength(1));
-    const [shown] = qrPanels();
-    const code = shown.innerHTML;
+
+    await expectOnlyFreshCodes(opened, ['primary'], exports);
+  });
+
+  it('closes the QR popover of a device disabled meanwhile', async () => {
+    const { reply, edit, answer } = renderWindow(ClientInfoModal, wgInbound, ['primary']);
+    const opener = await screen.findByRole('button', { name: /QR Code$/ });
+    fireEvent.click(opener);
+    await waitFor(() => expect(qrPanels()).toHaveLength(1));
 
     edit();
-    await waitFor(() => expect(exports.every((b) => b.hasAttribute('disabled'))).toBe(true));
-    expect(shown.isConnected).toBe(true);
-    expect(shown.hasAttribute('inert')).toBe(true);
-    expect(document.querySelector('.ant-spin-spinning')).toBeNull();
-
-    await answer();
-    await waitFor(() => expect(exports.some((b) => b.hasAttribute('disabled'))).toBe(false));
-    expect(shown.isConnected).toBe(true);
-    expect(shown.hasAttribute('inert')).toBe(false);
-    expect(shown.innerHTML).not.toBe(code);
+    answer(2, reply(2, false));
+    await waitFor(() => expect(qrPanels()).toHaveLength(0), { timeout: 3000 });
+    expect(opener.isConnected && opener.hasAttribute('disabled')).toBe(true);
   });
 
   // One click selects the whole text.
@@ -255,29 +311,21 @@ describe('An open window whose configs are read again', () => {
     edit();
     await waitFor(() => expect(text.hasAttribute('inert')).toBe(true));
 
-    await answer();
+    answer(2);
     await waitFor(() => expect(text.hasAttribute('inert')).toBe(false));
   });
 
   it.each([
     ['WireGuard', wgInbound, ['primary', 'phone']],
     ['AmneziaWG', awgInbound, ['primary']],
-  ])('keeps the expanded %s codes of the QR window', async (_, inbound, deviceIds) => {
-    const { edit, answer } = renderWindow(ClientQrModal, inbound, deviceIds);
+  ])('keeps the QR window open for %s, with fresh codes only', async (_, inbound, deviceIds) => {
+    const opened = renderWindow(ClientQrModal, inbound, deviceIds);
     await waitFor(() => expect(qrPanels()).toHaveLength(1));
     const collapsed = document.querySelector('.ant-collapse-header[aria-expanded="false"]');
     if (collapsed) fireEvent.click(collapsed);
     await waitFor(() => expect(qrPanels()).toHaveLength(deviceIds.length));
-    const shown = qrPanels();
 
-    edit();
-    await waitFor(() => expect(shown.every((panel) => panel.hasAttribute('inert'))).toBe(true));
-    expect(shown.every((panel) => panel.isConnected)).toBe(true);
-    expect(document.querySelector('.ant-spin-spinning')).toBeNull();
-
-    await answer();
-    await waitFor(() => expect(shown.some((panel) => panel.hasAttribute('inert'))).toBe(false));
-    expect(shown.every((panel) => panel.isConnected)).toBe(true);
+    await expectOnlyFreshCodes(opened, deviceIds);
   });
 });
 

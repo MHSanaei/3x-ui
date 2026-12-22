@@ -190,6 +190,8 @@ export default function ClientWireguardDevices({
                     trigger="click"
                     placement="left"
                     destroyOnHidden
+                    // A disabled device exports nothing, so a popover left open closes.
+                    open={enabled ? undefined : false}
                     content={
                       <QrPanel
                         value={config.text}

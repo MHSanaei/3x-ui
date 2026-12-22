@@ -58,7 +58,7 @@ export function useClientTunnelConfigs(
     drop();
     return drop;
   }, [enabled, email, queryClient]);
-  // The last answer stays in view while it is read again, with its exports off (isRefetching);
+  // The last answer is kept while it is read again, with its exports off (isRefetching);
   // isFetched tells an answer from the initial [].
   const settled = enabled && query.fetchStatus === 'idle';
   const current = enabled && query.isSuccess && query.isFetched ? query.data : undefined;

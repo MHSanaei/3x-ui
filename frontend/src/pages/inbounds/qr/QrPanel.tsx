@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, QRCode, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, QRCode, Spin, Tag, Tooltip, message } from 'antd';
 import { CopyOutlined, DownloadOutlined, PictureOutlined } from '@ant-design/icons';
 
 import { ClipboardManager, FileManager } from '@/utils';
@@ -14,7 +14,8 @@ interface QrPanelProps {
   downloadName?: string;
   size?: number;
   showQr?: boolean;
-  // Leaves the code in view but out of reach, while its text is being read again.
+  // Keeps the panel's place but hands nothing out while its text is read again: a camera would
+  // still read an outdated code, so none is drawn.
   disabled?: boolean;
 }
 
@@ -146,19 +147,25 @@ export default function QrPanel({
           onClick={copyImage}
           onKeyDown={(event) => activateOnKey(copyImage)(event)}
         >
-          <Tooltip title={t('copy')}>
-            <QRCode
-              className="qr-code"
-              value={value}
-              size={size}
-              errorLevel="L"
-              marginSize={2}
-              type="svg"
-              bordered={false}
-              color="#000000"
-              bgColor="#ffffff"
-            />
-          </Tooltip>
+          {disabled ? (
+            <div className="qr-code qr-code-pending" style={{ width: size, height: size }}>
+              <Spin />
+            </div>
+          ) : (
+            <Tooltip title={t('copy')}>
+              <QRCode
+                className="qr-code"
+                value={value}
+                size={size}
+                errorLevel="L"
+                marginSize={2}
+                type="svg"
+                bordered={false}
+                color="#000000"
+                bgColor="#ffffff"
+              />
+            </Tooltip>
+          )}
         </div>
       )}
     </div>
