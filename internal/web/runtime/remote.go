@@ -154,7 +154,7 @@ func remoteIOError(err error) error {
 type Remote struct {
 	node        *model.Node
 	configLimit int // protected by mu
-	// Decoded size caps, fixed after construction; tests lower them to reach a boundary cheaply.
+
 	maxResponseBytes          int64
 	maxSnapshotAggregateBytes int64
 
