@@ -404,6 +404,9 @@ func TestExpandHostRemarkDisplayGoldenVectors(t *testing.T) {
 		{"short id and sub id", "{{SHORT_ID}}/{{SUB_ID}}", "", "3f2a9c1b/subABC"},
 		{"missing reset day drops", "{{RESET_DAY}}", "", ""},
 		{"reset days present", "{{RESET_DAYS}}", "", "30"},
+		{"prototype key stays literal", "{constructor} {EMAIL}", "", "{constructor} john@example.com"},
+		{"__proto__ key stays literal", "{__proto__}|{{EMAIL}}", "", "{__proto__}|john@example.com"},
+		{"unknown single-brace literal kept", "{NOPE} {EMAIL}", "", "{NOPE} john@example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -207,7 +207,12 @@ describe('inbounds page tunnel configs follow Hosts', () => {
       },
     });
     const hosts: HostRecord[] = [
-      { groupId: 'vars', inboundIds: [7], hosts: ['edge.example.com:443'], remark: '{{ID}}|{{EMAIL}}' },
+      {
+        groupId: 'vars',
+        inboundIds: [7],
+        hosts: ['edge.example.com:443'],
+        remark: '{{ID}}|{{EMAIL}}',
+      },
     ];
     const marked = withHostEndpoints(inbound, 7, hosts, '', PANEL);
     const links = genWireguardPeerLinks({

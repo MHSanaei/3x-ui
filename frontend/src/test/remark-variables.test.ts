@@ -46,6 +46,12 @@ describe('remark variables', () => {
     expect(previewRemark('{{HOST}}', hostVars, false, true)).toBe('');
     // Unknown single-brace text stays literal, like the backend leaves it.
     expect(previewRemark('{EMAIL} {NOPE}', hostVars, false, true)).toBe('john {NOPE}');
+    // Prototype-chain keys must not resolve through Object.prototype.
+    expect(previewRemark('{constructor} {EMAIL}', hostVars, false, true)).toBe(
+      '{constructor} john',
+    );
+    expect(previewRemark('{__proto__}|{{EMAIL}}', hostVars, false, true)).toBe('{__proto__}|john');
+    expect(previewRemark('{NOPE} {EMAIL}', hostVars, false, true)).toBe('{NOPE} john');
   });
 });
 
@@ -54,21 +60,89 @@ describe('remark variables', () => {
 describe('expandHostRemarkDisplay golden vectors', () => {
   const email = 'john@example.com';
   const uuid = '3f2a9c1b-aaaa-bbbb-cccc-1234567890ab';
-  const vectors: Array<{ name: string; remark: string; ctx: HostRemarkDisplayContext; want: string }> = [
+  const vectors: Array<{
+    name: string;
+    remark: string;
+    ctx: HostRemarkDisplayContext;
+    want: string;
+  }> = [
     { name: 'plain label keeps spaces and pipes', remark: 'A | B', ctx: {}, want: 'A | B' },
-    { name: 'single-brace alias, display trims around the pipe', remark: '{EMAIL} | DE', ctx: { email }, want: 'john@example.com|DE' },
+    {
+      name: 'single-brace alias, display trims around the pipe',
+      remark: '{EMAIL} | DE',
+      ctx: { email },
+      want: 'john@example.com|DE',
+    },
     { name: 'unknown token drops the segment', remark: '{{NOPE}}', ctx: { email }, want: '' },
-    { name: 'HOST self-reference drops the segment', remark: 'A{{HOST}}B', ctx: { email }, want: '' },
-    { name: 'missing identity elides the hyphen', remark: '{{INBOUND}}-{{COMMENT}}', ctx: { email }, want: 'DE' },
-    { name: 'usage tokens stripped, identity kept', remark: '{{EMAIL}} 📊{{TRAFFIC_LEFT}}', ctx: { email }, want: 'john@example.com' },
-    { name: 'usage-only segment drops', remark: '📊{{TRAFFIC_LEFT}}|{{EMAIL}}', ctx: { email }, want: 'john@example.com' },
-    { name: 'connection-only segment drops', remark: '{{PROTOCOL}}|{{EMAIL}}', ctx: { email }, want: 'john@example.com' },
-    { name: 'creation timestamp', remark: '{{CREATED_UNIX}}', ctx: { email, createdAt: 1700000000000 }, want: '1700000000' },
+    {
+      name: 'HOST self-reference drops the segment',
+      remark: 'A{{HOST}}B',
+      ctx: { email },
+      want: '',
+    },
+    {
+      name: 'missing identity elides the hyphen',
+      remark: '{{INBOUND}}-{{COMMENT}}',
+      ctx: { email },
+      want: 'DE',
+    },
+    {
+      name: 'usage tokens stripped, identity kept',
+      remark: '{{EMAIL}} 📊{{TRAFFIC_LEFT}}',
+      ctx: { email },
+      want: 'john@example.com',
+    },
+    {
+      name: 'usage-only segment drops',
+      remark: '📊{{TRAFFIC_LEFT}}|{{EMAIL}}',
+      ctx: { email },
+      want: 'john@example.com',
+    },
+    {
+      name: 'connection-only segment drops',
+      remark: '{{PROTOCOL}}|{{EMAIL}}',
+      ctx: { email },
+      want: 'john@example.com',
+    },
+    {
+      name: 'creation timestamp',
+      remark: '{{CREATED_UNIX}}',
+      ctx: { email, createdAt: 1700000000000 },
+      want: '1700000000',
+    },
     { name: 'unicode plus alias', remark: '🌐{EMAIL}', ctx: { email }, want: '🌐john@example.com' },
-    { name: 'expanded values are not re-scanned', remark: '{{EMAIL}}', ctx: { email: 'a{B}|{{Y}}' }, want: 'a{B}|{{Y}}' },
-    { name: 'short id and sub id', remark: '{{SHORT_ID}}/{{SUB_ID}}', ctx: { email, uuid, subId: 'subABC' }, want: '3f2a9c1b/subABC' },
+    {
+      name: 'expanded values are not re-scanned',
+      remark: '{{EMAIL}}',
+      ctx: { email: 'a{B}|{{Y}}' },
+      want: 'a{B}|{{Y}}',
+    },
+    {
+      name: 'short id and sub id',
+      remark: '{{SHORT_ID}}/{{SUB_ID}}',
+      ctx: { email, uuid, subId: 'subABC' },
+      want: '3f2a9c1b/subABC',
+    },
     { name: 'missing reset day drops', remark: '{{RESET_DAY}}', ctx: { email }, want: '' },
     { name: 'reset days present', remark: '{{RESET_DAYS}}', ctx: { email, reset: 30 }, want: '30' },
+    {
+      name: 'prototype key stays literal',
+      remark: '{constructor} {EMAIL}',
+      ctx: { email },
+      want: '{constructor} john@example.com',
+    },
+    {
+      name: '__proto__ key stays literal',
+      remark: '{__proto__}|{{EMAIL}}',
+      ctx: { email },
+      want: '{__proto__}|john@example.com',
+    },
+    {
+      name: 'unknown single-brace literal kept',
+      remark: '{NOPE} {EMAIL}',
+      ctx: { email },
+      want: '{NOPE} john@example.com',
+    },
   ];
 
   it('matches the Go display path on every vector', () => {

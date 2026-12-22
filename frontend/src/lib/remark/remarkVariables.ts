@@ -157,7 +157,9 @@ function translateSingleBrace(template: string): string {
     if (template[i] === '{' && (i === 0 || template[i - 1] !== '{')) {
       const j = template.indexOf('}', i + 1);
       if (j !== -1) {
-        const mapped = UI_SINGLE_BRACE[template.slice(i + 1, j)];
+        // hasOwn gate: {constructor}/{__proto__} stay literal, like the Go map.
+        const key = template.slice(i + 1, j);
+        const mapped = Object.hasOwn(UI_SINGLE_BRACE, key) ? UI_SINGLE_BRACE[key] : undefined;
         if (mapped) {
           out += `{{${mapped}}}`;
           i = j;
@@ -283,11 +285,6 @@ function expandDisplaySegment(
   }
   out += seg.slice(start);
   return out;
-}
-
-/** Host-remark token detection after single-brace alias translation. */
-export function hasHostRemarkTokens(remark: string): boolean {
-  return tokenSpans(translateSingleBrace(remark)).length > 0;
 }
 
 /** Expands a host remark the way the Go display path does for a panel preview. */
