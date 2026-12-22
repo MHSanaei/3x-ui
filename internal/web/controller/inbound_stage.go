@@ -43,14 +43,13 @@ func (a *APIController) registerInboundStageRoutes(parent *gin.RouterGroup) {
 		a.checkAPIAuth,
 		a.enforceTokenScope,
 		a.checkInboundStageAuth,
-		a.requireInboundStageEnabled,
-		a.admitInboundStageRequest,
-		middleware.ConfigEnvelopeMiddleware(a.nodeCaps),
 	)
-	stage.POST("/begin", a.inboundStageBegin)
-	stage.POST("/chunk", a.inboundStageChunk)
-	stage.POST("/commit", a.inboundStageCommit)
-	stage.POST("/abort", a.inboundStageAbort)
+	envelope := middleware.ConfigEnvelopeMiddleware(a.nodeCaps)
+	enabled := stage.Group("", a.requireInboundStageEnabled, a.admitInboundStageRequest, envelope)
+	enabled.POST("/begin", a.inboundStageBegin)
+	enabled.POST("/chunk", a.inboundStageChunk)
+	enabled.POST("/commit", a.inboundStageCommit)
+	stage.POST("/abort", a.admitInboundStageRequest, envelope, a.inboundStageAbort)
 }
 
 func (a *APIController) checkInboundStageAuth(c *gin.Context) {
@@ -84,7 +83,7 @@ func (a *APIController) checkInboundStageAuth(c *gin.Context) {
 // Check before admission and decompression, even when the sender has stale caps.
 // Authenticated abort remains available to release an already opened stage.
 func (a *APIController) requireInboundStageEnabled(c *gin.Context) {
-	if c.FullPath() != inboundStageRouteBase+"/abort" && !a.settingService.StagedInboundEnabled() {
+	if !a.settingService.StagedInboundEnabled() {
 		c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps)
 		writeStageHTTPFailure(c, http.StatusConflict, wirecodec.StageDisabledCode, "")
 		return

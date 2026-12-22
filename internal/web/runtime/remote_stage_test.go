@@ -907,8 +907,10 @@ func TestRemoteStageOptInAndHourlyNotice(t *testing.T) {
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
 	}
-	ib := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
-		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`}
+	ib := &model.Inbound{
+		Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`,
+	}
 	at := time.Now()
 	now := func() time.Time { return at }
 	var sizeErr *InboundConfigTooLargeError
@@ -941,6 +943,51 @@ func TestRemoteStageOptInAndHourlyNotice(t *testing.T) {
 	}
 }
 
+func TestRemoteStageOptOutStillRetriesOrdinaryConfig(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(strconv.FormatBool(exists), func(t *testing.T) {
+			const limit = 16 << 10
+			fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+			srv := httptest.NewServer(fs.handler())
+			defer srv.Close()
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return false })
+			ctx := t.Context()
+			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+				t.Fatal(err)
+			}
+			ib := &model.Inbound{
+				Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+				Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`,
+			}
+			at := time.Now()
+			now := func() time.Time { return at }
+			if pushed, err := r.reconcileInboundAt(ctx, ib, exists, now); pushed || !errors.Is(err, ErrInboundStageDisabled) {
+				t.Fatalf("first attempt: pushed=%v err=%v", pushed, err)
+			}
+			if len(r.pushedFP) != 0 {
+				t.Fatal("refused revision was marked pushed")
+			}
+			fs.mu.Lock()
+			fs.configLimit = 4 * limit
+			fs.mu.Unlock()
+			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+				t.Fatal(err)
+			}
+
+			at = at.Add(17 * time.Second)
+			if pushed, err := r.reconcileInboundAt(ctx, ib, exists, now); !pushed || err != nil {
+				t.Fatalf("ordinary retry after limit increase: pushed=%v err=%v", pushed, err)
+			}
+			if fs.beginCalls != 0 || fs.ordinaryCalls != 1 || len(r.inboundRetries) != 0 {
+				t.Fatalf("ordinary retry: begin=%d ordinary=%d retries=%d", fs.beginCalls, fs.ordinaryCalls, len(r.inboundRetries))
+			}
+			if got := r.pushedFP[ib.Tag].fingerprint; got != wireFingerprint(wireInbound(ib, r.node.Id)) {
+				t.Fatalf("pushed fingerprint = %q", got)
+			}
+		})
+	}
+}
+
 func TestRemoteStageStaleCapabilityHonorsReceiverOptOut(t *testing.T) {
 	const limit = 16 << 10
 	fs := &fakeStageServer{caps: wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage, configLimit: limit}
@@ -956,8 +1003,10 @@ func TestRemoteStageStaleCapabilityHonorsReceiverOptOut(t *testing.T) {
 	fs.failStatus = http.StatusConflict
 	fs.failCode = wirecodec.StageDisabledCode
 	fs.mu.Unlock()
-	ib := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
-		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`}
+	ib := &model.Inbound{
+		Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`,
+	}
 	at := time.Now()
 	now := func() time.Time { return at }
 	if pushed, err := r.reconcileInboundAt(ctx, ib, false, now); pushed || !errors.Is(err, ErrInboundStageDisabled) {

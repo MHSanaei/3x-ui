@@ -78,8 +78,9 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	var statusErr *remoteHTTPError
 	var rejection wirecodec.InboundConfigRejection
 	var sizeError *InboundConfigTooLargeError
+	retry.stageBlocked = errors.Is(err, ErrInboundStageDisabled)
 	switch {
-	case errors.As(err, &sizeError):
+	case retry.stageBlocked || errors.As(err, &sizeError):
 		base = 15 * time.Second
 	case errors.As(err, &rejection) && rejection != wirecodec.InboundApplyFailed:
 		base = 15 * time.Second
@@ -90,20 +91,12 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 		}
 	}
 	retry.attempt = min(retry.attempt+1, 30)
-	retry.stageBlocked = errors.Is(err, ErrInboundStageDisabled)
-	quietStageBlock := false
-	if retry.stageBlocked {
-		// First refusal is actionable; repeat at most hourly per inbound, even
-		// when its desired revision changes. The ordinary retry map owns this
-		// state, so deletion/replacement/success naturally clears it.
-		current := now()
-		quietStageBlock = current.Before(retry.stageNoticeAt)
-		if !quietStageBlock {
-			retry.stageNoticeAt = current.Add(time.Hour)
-		}
-		retry.next = retry.stageNoticeAt
-	} else {
-		retry.next = now().Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	current := now()
+	retry.next = current.Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	// Rate-limit only the stage warning. Ordinary pushes can retry on the usual schedule.
+	quietStageBlock := retry.stageBlocked && current.Before(retry.stageNoticeAt)
+	if retry.stageBlocked && !quietStageBlock {
+		retry.stageNoticeAt = current.Add(time.Hour)
 	}
 	r.mu.Lock()
 	if r.inboundRetryGeneration != generation || r.snapshotEpochs.identity != identity {

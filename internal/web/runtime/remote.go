@@ -490,6 +490,11 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	switch b := body.(type) {
 	case nil:
 	case proto.Message:
+		if inboundPush {
+			if size, limit := proto.Size(b), r.inboundConfigLimit(); size > limit {
+				return nil, &InboundConfigTooLargeError{EncodedBytes: size, LimitBytes: limit, Origin: inboundConfigLimitPreflight}
+			}
+		}
 		buf, perr := proto.Marshal(b)
 		if perr != nil {
 			return nil, fmt.Errorf("marshal protobuf body: %w", perr)

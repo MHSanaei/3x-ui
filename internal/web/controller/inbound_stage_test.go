@@ -35,12 +35,18 @@ import (
 )
 
 type stageTestFixture struct {
-	engine  *gin.Engine
-	api     *APIController
-	manager *service.InboundStageManager
+	engine   *gin.Engine
+	api      *APIController
+	manager  *service.InboundStageManager
+	basePath string
 }
 
-func newStageTestFixture(t *testing.T, enabled ...bool) *stageTestFixture {
+func newStageTestFixture(t *testing.T) *stageTestFixture {
+	t.Helper()
+	return newStageTestFixtureAt(t, "", true)
+}
+
+func newStageTestFixtureAt(t *testing.T, basePath string, enabled bool) *stageTestFixture {
 	t.Helper()
 	cleanupPG, err := testpg.IsolatePackage("inbound_stage")
 	if err != nil {
@@ -57,7 +63,7 @@ func newStageTestFixture(t *testing.T, enabled ...bool) *stageTestFixture {
 	dbDir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dbDir)
 	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
-	if len(enabled) == 0 || enabled[0] {
+	if enabled {
 		if err := database.GetDB().Create(&model.Setting{Key: "nodeStagedInboundEnable", Value: "true"}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +81,7 @@ func newStageTestFixture(t *testing.T, enabled ...bool) *stageTestFixture {
 	engine := gin.New()
 	engine.Use(sessions.Sessions("3x-ui", cookie.NewStore([]byte("stage-test-secret"))))
 	api := &APIController{}
-	api.registerInboundStageRoutes(engine.Group(""))
+	api.registerInboundStageRoutes(engine.Group(basePath))
 	apiGroup := engine.Group("/panel/api", api.checkAPIAuth, api.enforceTokenScope)
 	api.inboundController = NewInboundController(apiGroup.Group("/inbounds"))
 	engine.GET("/test-login", func(c *gin.Context) {
@@ -102,7 +108,7 @@ func newStageTestFixture(t *testing.T, enabled ...bool) *stageTestFixture {
 			t.Fatal(err)
 		}
 	}
-	return &stageTestFixture{engine: engine, api: api, manager: mgr}
+	return &stageTestFixture{engine: engine, api: api, manager: mgr, basePath: basePath}
 }
 
 func (f *stageTestFixture) postStage(t *testing.T, path, token, masterGuid string, msg proto.Message, opts ...func(*http.Request)) (*httptest.ResponseRecorder, *nodepb.Envelope) {
@@ -120,7 +126,7 @@ func (f *stageTestFixture) postStage(t *testing.T, path, token, masterGuid strin
 			compressed = true
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, inboundStageRouteBase+path, bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, f.basePath+inboundStageRouteBase+path, bytes.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -947,7 +953,16 @@ func TestInboundStageDisabledInboundLifecycleAndExistingHandler(t *testing.T) {
 }
 
 func TestInboundStageDefaultOffAndLiveOptIn(t *testing.T) {
-	fx := newStageTestFixture(t, false)
+	for _, basePath := range []string{"", "/private-panel"} {
+		t.Run(basePath+"/", func(t *testing.T) {
+			testInboundStageOptInAt(t, basePath)
+		})
+	}
+}
+
+func testInboundStageOptInAt(t *testing.T, basePath string) {
+	t.Helper()
+	fx := newStageTestFixtureAt(t, basePath, false)
 	if strings.Contains(fx.api.nodeCaps(), wirecodec.CapInboundConfigStage) {
 		t.Fatal("default-off capability advertised")
 	}
@@ -998,8 +1013,20 @@ func TestInboundStageDefaultOffAndLiveOptIn(t *testing.T) {
 	if w.Code != http.StatusConflict || env.GetCode() != wirecodec.StageDisabledCode {
 		t.Fatalf("disabled commit: %d %v", w.Code, env)
 	}
-	w, env = fx.postStage(t, "/abort", "sync-a", "m1", &nodepb.InboundStageAbortRequest{Handle: handle})
-	if w.Code != http.StatusOK || !env.GetSuccess() {
+	abort := &nodepb.InboundStageAbortRequest{Handle: handle}
+	w, env = fx.postStage(t, "/abort", "sync-b", "m1", abort)
+	if w.Code != http.StatusForbidden || env.GetSuccess() {
+		t.Fatalf("abort with a different credential: %d %v", w.Code, env)
+	}
+	if count, reserved := fx.manager.ActiveCount(); count != 1 || reserved != int64(len(raw)) {
+		t.Fatalf("stage changed after forbidden abort: active=%d reserved=%d", count, reserved)
+	}
+	w, env = fx.postStage(t, "/abort", "sync-a", "m1", abort)
+	if w.Code != http.StatusOK || !env.GetSuccess() ||
+		strings.Contains(w.Header().Get(wirecodec.CapsHeader), wirecodec.CapInboundConfigStage) {
 		t.Fatalf("cleanup abort while off: %d %v", w.Code, env)
+	}
+	if count, reserved := fx.manager.ActiveCount(); count != 0 || reserved != 0 {
+		t.Fatalf("abort left active=%d reserved=%d", count, reserved)
 	}
 }

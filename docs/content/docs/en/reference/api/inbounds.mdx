@@ -476,14 +476,15 @@ _openapi:
           snapshot. Each contains at most 50 peers. Export consumers must check
           offsets and the total before publishing a completed download.
         heading: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
-      - content: 'Internal master-to-node endpoint negotiated via X-3x-Node-Caps:
-          inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds;
-          other protocols and cross-protocol transitions are rejected with
-          STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded
-          temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks,
-          65,536 memberships, 2 min TTL), and returns an opaque handle bound to
-          the authenticated API credential. Request bodies use
-          `application/x-protobuf`; callers send `Accept:
+      - content: 'Internal master-to-node endpoint, off by default; enable Large inbound
+          synchronization in Settings > General on both panels. Negotiated via
+          X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for
+          vless inbounds; other protocols and cross-protocol transitions are
+          rejected with STAGE_INVALID_REQUEST). Captures the target baseline,
+          reserves bounded temporary spool space (max 64 MiB total, 2 MiB
+          chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an
+          opaque handle bound to the authenticated API credential. Request
+          bodies use `application/x-protobuf`; callers send `Accept:
           application/x-protobuf` and receive a Protobuf
           `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both
           success and error responses. An optional zstd request envelope is
