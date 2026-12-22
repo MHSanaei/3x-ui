@@ -8,4 +8,7 @@ type NodePendingReset struct {
 	Email  string `json:"email" gorm:"uniqueIndex:idx_node_pending_reset,priority:2;not null"`
 	// QueuedAt (ns) tells a delivery apart from a reset re-queued while it ran.
 	QueuedAt int64 `json:"queuedAt"`
+	// AfterRenewal marks a reset owed only if the node did not renew the client by itself: the merge
+	// settles that on the node's next snapshot, and nothing is sent before.
+	AfterRenewal bool `json:"afterRenewal" gorm:"not null;default:false"`
 }

@@ -221,7 +221,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down {
 				changes[email] = model.NodeClientTraffic{
 					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down,
-					DippedWhileFrozen: base.DippedWhileFrozen || dip,
+					DippedWhileFrozen: base.DippedWhileFrozen || dip, ResetCount: base.ResetCount,
 				}
 			}
 		}

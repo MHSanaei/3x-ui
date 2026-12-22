@@ -78,6 +78,9 @@ func serveFakeMtgAPI(configPath, logPath string) {
 			if unescaped, err := url.PathUnescape(name); err == nil {
 				appendFakeMtgLog(logPath, "reset:"+unescaped)
 			}
+			if os.Getenv("MTG_FAKE_RESET_HANGS") != "" {
+				<-r.Context().Done()
+			}
 		}
 		_, _ = w.Write([]byte("{}"))
 	}))
