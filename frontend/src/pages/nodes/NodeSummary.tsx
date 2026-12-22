@@ -76,14 +76,14 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
         <Col xs={12} md={6} lg={4}>
           <Statistic
             title={t('pages.nodes.avgLatency')}
-            value={totals.avgLatency > 0 ? `${totals.avgLatency} ms` : '-'}
+            value={totals.avgLatency > 0 ? `${totals.avgLatency} ms` : '—'}
             prefix={<ThunderboltOutlined aria-hidden />}
           />
         </Col>
         <Col xs={24} sm={12} lg={5}>
           <Statistic
             title={t('clients')}
-            value={fleet ? count.format(fleet.clientCount) : '-'}
+            value={fleet ? count.format(fleet.clientCount) : '—'}
             prefix={<TeamOutlined aria-hidden />}
             suffix={
               fleet &&
