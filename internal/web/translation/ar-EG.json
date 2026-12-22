@@ -2424,6 +2424,7 @@
         "disableTitle": "تعطيل {tag}؟",
         "disableHeader": "حتى تعيد تفعيله:",
         "disableRule": "سيتم تخطي القاعدة {label}",
+        "disableMasterRules": "القواعد المتخطاة من لوحة رئيسية: {n}",
         "disableBalancer": "يتوقف الموازن {tag} (لا أهداف متبقية)",
         "disableChained": "يتوقف المخرج {tag} (يتصل عبر هذا المخرج)",
         "disableDefault": "يصبح المخرج الافتراضي {tag}",

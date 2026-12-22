@@ -953,7 +953,8 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 	}
-	if _, err := suppressUnavailableTargets(xrayConfig, disabledOutbounds, generatedReverseTags(xrayConfig.InboundConfigs)); err != nil {
+	unavailable, err := suppressUnavailableTargets(xrayConfig, disabledOutbounds, generatedReverseTags(xrayConfig.InboundConfigs))
+	if err != nil {
 		return nil, err
 	}
 	if redactOpenVPN {
@@ -1032,7 +1033,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 		logger.Warning("read panelOutbound setting failed:", err)
 	} else if egressTag != "" {
-		injectPanelEgress(xrayConfig, egressTag)
+		injectPanelEgress(xrayConfig, egressTag, unavailable)
 	}
 
 	nodes, err := listOperationalNodes(db)
@@ -1042,7 +1043,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 		logger.Warning("read nodes for egress injection failed:", err)
 	} else {
-		injectNodeEgresses(xrayConfig, nodes)
+		injectNodeEgresses(xrayConfig, nodes, unavailable)
 	}
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
@@ -1062,11 +1063,9 @@ const PanelEgressInboundTag = "panel-egress"
 // already taken by other inbounds in the generated config are skipped.
 const panelEgressBasePort = 62790
 
-// injectPanelEgress appends a loopback SOCKS inbound and routing rule only when
-// outboundTag resolves in the final outbound or balancer set. Otherwise the
-// entire injection is skipped. Generated state is hot-appliable and never
-// modifies the stored template or restarts the core.
-func injectPanelEgress(cfg *xray.Config, outboundTag string) {
+// injectPanelEgress bridges the panel's own traffic to outboundTag. A target lost to a disabled
+// outbound gets a closed bridge; one that does not exist gets none. The template is never modified.
+func injectPanelEgress(cfg *xray.Config, outboundTag string, unavailable unavailableTargets) {
 	for i := range cfg.InboundConfigs {
 		if cfg.InboundConfigs[i].Tag == PanelEgressInboundTag {
 			logger.Warning("panel egress: inbound tag [", PanelEgressInboundTag, "] already exists, skipping injection")
@@ -1083,7 +1082,8 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 			return
 		}
 	}
-	if !routingTargetExists(routing, cfg.OutboundConfigs, outboundTag) {
+	closed := unavailable.has(outboundTag)
+	if !closed && !routingTargetExists(routing, cfg.OutboundConfigs, outboundTag) {
 		logger.Warning("panel egress: target tag [", outboundTag, "] not found, skipping injection")
 		return
 	}
@@ -1096,9 +1096,13 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 	// outbound. A field rule can target either, so emit the matching key —
 	// balancerTag load-balances the panel's own traffic across the balancer's
 	// outbounds, while a plain outbound tag keeps the original behavior.
-	if routingTagIsBalancer(routing, outboundTag) {
+	switch {
+	case closed:
+		logger.Warning("panel egress: target tag [", outboundTag, "] is disabled or unavailable, refusing the panel's connections")
+		rule["outboundTag"] = closedEgressTag
+	case routingTagIsBalancer(routing, outboundTag):
 		rule["balancerTag"] = outboundTag
-	} else {
+	default:
 		rule["outboundTag"] = outboundTag
 	}
 	routing["rules"] = append([]any{rule}, rules...)
@@ -1160,7 +1164,7 @@ const nodeEgressBasePort = 62800
 // injectNodeEgresses appends a loopback SOCKS inbound per enabled node that has
 // an OutboundTag, and prepends a routing rule sending that inbound's traffic to
 // the selected outbound tag. These bridges are hot-appliable.
-func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node) {
+func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node, unavailable unavailableTargets) {
 	routing := map[string]any{}
 	if len(cfg.RouterConfig) > 0 {
 		if err := json.Unmarshal(cfg.RouterConfig, &routing); err != nil {
@@ -1183,7 +1187,8 @@ func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node) {
 		if !n.Enable || n.OutboundTag == "" {
 			continue
 		}
-		if !routingTargetExists(routing, cfg.OutboundConfigs, n.OutboundTag) {
+		closed := unavailable.has(n.OutboundTag)
+		if !closed && !routingTargetExists(routing, cfg.OutboundConfigs, n.OutboundTag) {
 			logger.Warning("node egress: target tag [", n.OutboundTag, "] not found, skipping node [", n.Id, "]")
 			continue
 		}
@@ -1198,9 +1203,13 @@ func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node) {
 			"type":       "field",
 			"inboundTag": []any{tag},
 		}
-		if routingTagIsBalancer(routing, n.OutboundTag) {
+		switch {
+		case closed:
+			logger.Warning("node egress: target tag [", n.OutboundTag, "] is disabled or unavailable, refusing connections to node [", n.Id, "]")
+			rule["outboundTag"] = closedEgressTag
+		case routingTagIsBalancer(routing, n.OutboundTag):
 			rule["balancerTag"] = n.OutboundTag
-		} else {
+		default:
 			rule["outboundTag"] = n.OutboundTag
 		}
 		newRules = append(newRules, rule)

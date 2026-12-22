@@ -2554,6 +2554,7 @@
         "disableTitle": "Disable {tag}?",
         "disableHeader": "Until you enable it again:",
         "disableRule": "Rule {label} is skipped",
+        "disableMasterRules": "Rules from a master panel skipped: {n}",
         "disableBalancer": "Balancer {tag} is out of use (no targets left)",
         "disableChained": "Outbound {tag} is out of use (it connects through this one)",
         "disableDefault": "The default outbound becomes {tag}",

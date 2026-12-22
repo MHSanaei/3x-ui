@@ -89,7 +89,7 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
         const template = (payload.xraySetting || {}) as Record<string, unknown>;
         const lost = resolveOutboundAvailability(
           template as XraySettingsValue,
-          [payload.clientReverseTags, payload.subscriptionOutboundTags].flatMap((tags) =>
+          [payload.runningReverseTags, payload.subscriptionOutboundTags].flatMap((tags) =>
             Array.isArray(tags) ? (tags as string[]) : [],
           ),
         );

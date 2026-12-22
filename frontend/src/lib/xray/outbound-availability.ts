@@ -14,6 +14,8 @@ export interface OutboundAvailability {
 
 export interface OutboundDisableImpact {
   rules: string[];
+  /** How many rules pushed by a master panel stop with it. */
+  masterRules: number;
   balancers: string[];
   outbounds: string[];
   /** The outbound that becomes the default, when the current default is lost. */
@@ -23,6 +25,7 @@ export interface OutboundDisableImpact {
 }
 
 type Raw = Record<string, unknown>;
+type RuleTarget = { outboundTag?: unknown; balancerTag?: unknown };
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 const list = (value: unknown): Raw[] =>
@@ -33,6 +36,11 @@ const isLoopback = (tag: string) => tag.startsWith(BALANCER_LOOPBACK_PREFIX);
 export function isOutboundDisabled(outbound: unknown): boolean {
   const { enabled, tag } = (outbound ?? {}) as Raw;
   return enabled === false && !isLoopback(text(tag));
+}
+
+/** An outbound that replaces another keeps its switch: only the switch itself turns it back on. */
+export function keepOutboundSwitch<T extends object>(previous: unknown, next: T): T {
+  return isOutboundDisabled(previous) ? { ...next, enabled: false } : next;
 }
 
 // xhttp downloadSettings and ECH carry their own sockopt, so the key is looked up at any depth.
@@ -108,10 +116,7 @@ export function resolveOutboundAvailability(
 }
 
 /** The core reads outboundTag first, so a balancerTag beside it is unused. */
-export function lostRuleTarget(
-  rule: { outboundTag?: unknown; balancerTag?: unknown },
-  availability: OutboundAvailability,
-): string {
+export function lostRuleTarget(rule: RuleTarget, availability: OutboundAvailability): string {
   const outbound = text(rule.outboundTag);
   if (outbound) return availability.outbounds.has(outbound) ? outbound : '';
   const balancer = text(rule.balancerTag);
@@ -134,6 +139,7 @@ export function planOutboundDisable(
   settings: XraySettingsValue,
   index: number,
   externalTags: readonly string[] = [],
+  masterRules: readonly RuleTarget[] = [],
 ): OutboundDisableImpact {
   const outbounds = settings.outbounds ?? [];
   const next: XraySettingsValue = {
@@ -148,16 +154,17 @@ export function planOutboundDisable(
   const shown = list(settings.routing?.rules).filter(
     (rule) => !(Array.isArray(rule.inboundTag) && rule.inboundTag.map(text).some(isLoopback)),
   );
+  const stops = (rule: RuleTarget) =>
+    !lostRuleTarget(rule, before) && !!lostRuleTarget(rule, after);
   const rules = shown.flatMap((rule, i) =>
-    rule.enabled !== false && !lostRuleTarget(rule, before) && lostRuleTarget(rule, after)
-      ? [text(rule.ruleTag).trim() || `#${i + 1}`]
-      : [],
+    rule.enabled !== false && stops(rule) ? [text(rule.ruleTag).trim() || `#${i + 1}`] : [],
   );
   const running = runningOutbounds(next.outbounds ?? [], after);
   const defaultBefore = runningOutbounds(outbounds, before)[0]?.tag ?? '';
   const defaultAfter = running[0]?.tag ?? '';
   return {
     rules,
+    masterRules: masterRules.filter(stops).length,
     balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
     outbounds: [...after.outbounds.keys()].filter(
       (tag) => isNew(tag) && !before.outbounds.has(tag),

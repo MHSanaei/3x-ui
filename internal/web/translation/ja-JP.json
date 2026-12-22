@@ -2424,6 +2424,7 @@
         "disableTitle": "{tag} を無効にしますか？",
         "disableHeader": "再度有効にするまで：",
         "disableRule": "ルール {label} はスキップされます",
+        "disableMasterRules": "スキップされるマスターパネルのルール: {n}",
         "disableBalancer": "バランサー {tag} は使用できません（対象が残っていません）",
         "disableChained": "アウトバウンド {tag} は使用できません（このアウトバウンド経由で接続しています）",
         "disableDefault": "デフォルトのアウトバウンドは {tag} になります",

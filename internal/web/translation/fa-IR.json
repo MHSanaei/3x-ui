@@ -2424,6 +2424,7 @@
         "disableTitle": "{tag} غیرفعال شود؟",
         "disableHeader": "تا وقتی دوباره فعالش کنید:",
         "disableRule": "قانون {label} نادیده گرفته می‌شود",
+        "disableMasterRules": "قانون‌های پنل اصلی که نادیده گرفته می‌شوند: {n}",
         "disableBalancer": "متعادل‌کنندهٔ {tag} از کار می‌افتد (مقصدی نمی‌ماند)",
         "disableChained": "خروجی {tag} از کار می‌افتد (از طریق این خروجی وصل می‌شود)",
         "disableDefault": "خروجی پیش‌فرض {tag} می‌شود",

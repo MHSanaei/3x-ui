@@ -56,9 +56,11 @@ import {
 } from '../reference-cleanup';
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
+import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
 import OutboundDisableImpactList from './OutboundDisableImpactList';
 import {
   isOutboundDisabled,
+  keepOutboundSwitch,
   planOutboundDisable,
   resolveOutboundAvailability,
 } from '@/lib/xray/outbound-availability';
@@ -166,7 +168,7 @@ interface OutboundsTabProps {
   outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
-  clientReverseTags?: string[];
+  runningReverseTags?: string[];
   subscriptionOutbounds?: unknown[];
   subscriptionOutboundTags?: string[];
   openvpnEnabled?: boolean;
@@ -188,7 +190,7 @@ export default function OutboundsTab({
   outboundTestStates,
   testingAll,
   inboundTags: _inboundTags,
-  clientReverseTags,
+  runningReverseTags,
   subscriptionOutbounds,
   subscriptionOutboundTags,
   openvpnEnabled,
@@ -255,9 +257,10 @@ export default function OutboundsTab({
     [templateSettings?.outbounds],
   );
 
+  const { data: masterRouting = [] } = useMasterRouting();
   const externalTags = useMemo(
-    () => [...(clientReverseTags ?? []), ...(subscriptionOutboundTags ?? [])],
-    [clientReverseTags, subscriptionOutboundTags],
+    () => [...(runningReverseTags ?? []), ...(subscriptionOutboundTags ?? [])],
+    [runningReverseTags, subscriptionOutboundTags],
   );
   const availability = useMemo(
     () => resolveOutboundAvailability(templateSettings, externalTags),
@@ -292,6 +295,9 @@ export default function OutboundsTab({
   );
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
+  // The memoized columns keep an older toggle, which must still see rules that load after the rows.
+  const masterRulesRef = useRef<MasterRules['rules']>([]);
+  masterRulesRef.current = masterRouting.flatMap((master) => master.rules);
 
   const tagCounts = useMemo(
     () => outboundTagCounts(templateSettings?.outbounds),
@@ -394,10 +400,7 @@ export default function OutboundsTab({
       } else {
         const previous = tt.outbounds[editingIndex];
         const oldTag = previous?.tag;
-        // The form does not carry the switch, so editing a disabled outbound must not turn it on.
-        tt.outbounds[editingIndex] = (
-          isOutboundDisabled(previous) ? { ...outbound, enabled: false } : outbound
-        ) as never;
+        tt.outbounds[editingIndex] = keepOutboundSwitch(previous, outbound) as never;
         if (oldTag && newTag && oldTag !== newTag) {
           propagateOutboundTagRename(tt, oldTag, newTag);
         }
@@ -475,14 +478,19 @@ export default function OutboundsTab({
       apply();
       return;
     }
-    const impact = planOutboundDisable(templateSettings, target, externalTags);
+    const impact = planOutboundDisable(
+      templateSettings,
+      target,
+      externalTags,
+      masterRulesRef.current,
+    );
     if (impact.last) {
       messageApi.warning(t('pages.xray.outbound.lastEnabled'));
       return;
     }
     const used =
-      impact.rules.length + impact.balancers.length + impact.outbounds.length > 0 ||
-      impact.nextDefault !== '';
+      impact.rules.length + impact.masterRules + impact.balancers.length + impact.outbounds.length >
+        0 || impact.nextDefault !== '';
     if (!used) {
       apply();
       return;

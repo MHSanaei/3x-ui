@@ -2554,6 +2554,7 @@
         "disableTitle": "Zakázať {tag}?",
         "disableHeader": "Kým ho znova nepovolíte:",
         "disableRule": "Pravidlo {label} sa preskočí",
+        "disableMasterRules": "Preskočené pravidlá z hlavného panela: {n}",
         "disableBalancer": "Vyvažovač {tag} je mimo prevádzky (nezostali žiadne ciele)",
         "disableChained": "Odchádzajúce {tag} je mimo prevádzky (pripája sa cez toto)",
         "disableDefault": "Predvoleným odchádzajúcim sa stane {tag}",

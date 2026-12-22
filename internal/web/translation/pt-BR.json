@@ -2424,6 +2424,7 @@
         "disableTitle": "Desativar {tag}?",
         "disableHeader": "Até você ativá-la novamente:",
         "disableRule": "A regra {label} é ignorada",
+        "disableMasterRules": "Regras de um painel mestre ignoradas: {n}",
         "disableBalancer": "O balanceador {tag} fica fora de uso (sem destinos restantes)",
         "disableChained": "A saída {tag} fica fora de uso (ela se conecta por esta)",
         "disableDefault": "A saída padrão passa a ser {tag}",

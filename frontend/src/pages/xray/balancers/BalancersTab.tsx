@@ -63,6 +63,7 @@ interface BalancersTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
   clientReverseTags: string[];
+  runningReverseTags?: string[];
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -90,6 +91,7 @@ export default function BalancersTab({
   templateSettings,
   setTemplateSettings,
   clientReverseTags,
+  runningReverseTags,
   subscriptionOutboundTags,
   isMobile,
 }: BalancersTabProps) {
@@ -134,11 +136,11 @@ export default function BalancersTab({
 
   const disabledTags = useMemo(() => {
     const lost = resolveOutboundAvailability(templateSettings, [
-      ...(clientReverseTags || []),
+      ...(runningReverseTags ?? clientReverseTags),
       ...(subscriptionOutboundTags || []),
     ]);
     return new Set([...lost.outbounds.keys(), ...lost.balancers]);
-  }, [templateSettings, clientReverseTags, subscriptionOutboundTags]);
+  }, [templateSettings, runningReverseTags, clientReverseTags, subscriptionOutboundTags]);
 
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);

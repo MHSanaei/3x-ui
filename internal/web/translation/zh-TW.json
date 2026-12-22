@@ -2424,6 +2424,7 @@
         "disableTitle": "停用 {tag}？",
         "disableHeader": "在重新啟用之前：",
         "disableRule": "規則 {label} 將被略過",
+        "disableMasterRules": "被略過的主面板規則：{n}",
         "disableBalancer": "負載平衡器 {tag} 停用（沒有剩餘目標）",
         "disableChained": "出站 {tag} 停用（它透過此出站連線）",
         "disableDefault": "預設出站變為 {tag}",

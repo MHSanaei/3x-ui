@@ -107,6 +107,7 @@ export interface UseXraySettingResult {
   setOutboundTestUrl: (v: string) => void;
   inboundTags: string[];
   clientReverseTags: string[];
+  runningReverseTags: string[];
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
   openvpnEnabled: boolean;
@@ -199,6 +200,7 @@ export function useXraySetting(): UseXraySettingResult {
   const config = configQuery.data;
   const inboundTags = useMemo(() => config?.inboundTags || [], [config]);
   const clientReverseTags = useMemo(() => config?.clientReverseTags || [], [config]);
+  const runningReverseTags = useMemo(() => config?.runningReverseTags || [], [config]);
   const subscriptionOutbounds = useMemo<unknown[]>(
     () => config?.subscriptionOutbounds || [],
     [config],
@@ -488,6 +490,7 @@ export function useXraySetting(): UseXraySettingResult {
       setOutboundTestUrl,
       inboundTags,
       clientReverseTags,
+      runningReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
       openvpnEnabled: config?.openvpnEnabled ?? false,
@@ -521,6 +524,7 @@ export function useXraySetting(): UseXraySettingResult {
       setOutboundTestUrl,
       inboundTags,
       clientReverseTags,
+      runningReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
       config,

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, fn, screen, userEvent, waitFor, within } from 'storybook/test';
 
+import { keys } from '@/api/queryKeys';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/schemas/xray';
 import { HttpUtil, Msg } from '@/utils';
@@ -31,42 +33,49 @@ const template = {
   },
 } as unknown as XraySettingsValue;
 
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+});
+queryClient.setQueryData(keys.xray.masterRouting(), []);
+
 function StatefulTab({ isMobile }: { isMobile: boolean }) {
   const [settings, setSettings] = useState<XraySettingsValue | null>(template);
   return (
-    <div className="xray-page">
-      <OutboundsTab
-        templateSettings={settings}
-        setTemplateSettings={setSettings}
-        outboundsTraffic={template.outbounds!.map((o) => ({
-          tag: o.tag ?? '',
-          up: 1_070_000_000,
-          down: 107_300_000_000,
-          total: 108_370_000_000,
-        }))}
-        outboundTestStates={{
-          [outboundTestKey(frankfurt)]: {
-            testing: false,
-            mode: 'http',
-            result: {
-              success: true,
-              delay: 1234,
+    <QueryClientProvider client={queryClient}>
+      <div className="xray-page">
+        <OutboundsTab
+          templateSettings={settings}
+          setTemplateSettings={setSettings}
+          outboundsTraffic={template.outbounds!.map((o) => ({
+            tag: o.tag ?? '',
+            up: 1_070_000_000,
+            down: 107_300_000_000,
+            total: 108_370_000_000,
+          }))}
+          outboundTestStates={{
+            [outboundTestKey(frankfurt)]: {
+              testing: false,
               mode: 'http',
-              egress: { ipv4: '198.51.100.223', country: 'GB' },
+              result: {
+                success: true,
+                delay: 1234,
+                mode: 'http',
+                egress: { ipv4: '198.51.100.223', country: 'GB' },
+              },
             },
-          },
-        }}
-        testingAll={false}
-        inboundTags={[]}
-        isMobile={isMobile}
-        onResetTraffic={fn()}
-        onTest={fn()}
-        onTestAll={fn()}
-        onShowWarp={fn()}
-        onShowNord={fn()}
-        onShowPia={fn()}
-      />
-    </div>
+          }}
+          testingAll={false}
+          inboundTags={[]}
+          isMobile={isMobile}
+          onResetTraffic={fn()}
+          onTest={fn()}
+          onTestAll={fn()}
+          onShowWarp={fn()}
+          onShowNord={fn()}
+          onShowPia={fn()}
+        />
+      </div>
+    </QueryClientProvider>
   );
 }
 

@@ -6,6 +6,9 @@ export default function OutboundDisableImpactList({ impact }: { impact: Outbound
   const { t } = useTranslation();
   const lines = [
     ...impact.rules.map((label) => t('pages.xray.outbound.disableRule', { label })),
+    ...(impact.masterRules > 0
+      ? [t('pages.xray.outbound.disableMasterRules', { n: impact.masterRules })]
+      : []),
     ...impact.balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
     ...impact.outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
     ...(impact.nextDefault
@@ -22,7 +25,7 @@ export default function OutboundDisableImpactList({ impact }: { impact: Outbound
           </li>
         ))}
       </ul>
-      {impact.rules.length > 0 && (
+      {impact.rules.length + impact.masterRules > 0 && (
         <p style={{ marginTop: 8, marginBottom: 0 }}>
           {t('pages.xray.outbound.disableFallThrough')}
         </p>

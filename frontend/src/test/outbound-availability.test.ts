@@ -112,11 +112,17 @@ describe('planOutboundDisable', () => {
   });
 
   it('lists only what this outbound newly takes down, numbered as the routing table shows it', () => {
-    expect(planOutboundDisable(settings, 0)).toEqual({
+    const fromMaster = [
+      { outboundTag: 'chained' },
+      { balancerTag: 'pool' },
+      { outboundTag: 'direct' },
+    ];
+    expect(planOutboundDisable(settings, 0, [], fromMaster)).toEqual({
       rules: ['#2', 'streaming', 'by chain'],
       balancers: ['pool'],
       outbounds: ['chained'],
       nextDefault: 'direct',
+      masterRules: 2,
       last: false,
     });
   });
@@ -127,6 +133,7 @@ describe('planOutboundDisable', () => {
       balancers: [],
       outbounds: [],
       nextDefault: '',
+      masterRules: 0,
       last: false,
     });
   });

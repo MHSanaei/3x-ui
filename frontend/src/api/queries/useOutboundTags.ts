@@ -8,7 +8,7 @@ import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
 // Traffic pinned to a disabled outbound has nowhere to go, so no picker offers one.
 function availabilityOf(data: Awaited<ReturnType<typeof fetchXrayConfig>>) {
   return resolveOutboundAvailability(data?.xraySetting, [
-    ...(data?.clientReverseTags ?? []),
+    ...(data?.runningReverseTags ?? []),
     ...(data?.subscriptionOutboundTags ?? []),
   ]);
 }

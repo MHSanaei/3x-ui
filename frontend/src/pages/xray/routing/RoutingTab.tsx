@@ -35,6 +35,7 @@ interface RoutingTabProps {
   setTemplateSettings: SetTemplate;
   inboundTags: string[];
   clientReverseTags: string[];
+  runningReverseTags?: string[];
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -44,6 +45,7 @@ export default function RoutingTab({
   setTemplateSettings,
   inboundTags,
   clientReverseTags,
+  runningReverseTags,
   subscriptionOutboundTags,
   isMobile,
 }: RoutingTabProps) {
@@ -66,10 +68,10 @@ export default function RoutingTab({
   const availability = useMemo(
     () =>
       resolveOutboundAvailability(templateSettings, [
-        ...(clientReverseTags || []),
+        ...(runningReverseTags ?? clientReverseTags),
         ...(subscriptionOutboundTags || []),
       ]),
-    [templateSettings, clientReverseTags, subscriptionOutboundTags],
+    [templateSettings, runningReverseTags, clientReverseTags, subscriptionOutboundTags],
   );
   const disabledTags = useMemo(
     () => new Set([...availability.outbounds.keys(), ...availability.balancers]),
@@ -341,7 +343,7 @@ export default function RoutingTab({
             ),
             children: (
               <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-                <MasterRoutingNotice />
+                <MasterRoutingNotice availability={availability} />
                 <Space wrap>
                   <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
                     {t('pages.xray.Routings')}

@@ -1,13 +1,18 @@
 import { useEffect } from 'react';
+import { ConfigProvider } from 'antd';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { keys } from '@/api/queryKeys';
 import { useXraySetting, type SetTemplate, type XraySettingsValue } from '@/hooks/useXraySetting';
+import XrayPage from '@/pages/xray/XrayPage';
 import OutboundsTab from '@/pages/xray/outbounds/OutboundsTab';
+import RoutingBasic from '@/pages/xray/routing/RoutingBasic';
 import RoutingTab from '@/pages/xray/routing/RoutingTab';
 import { HttpUtil, Msg } from '@/utils';
 
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
 const socks = (tag: string, extra: object = {}) => ({
   tag,
@@ -199,5 +204,108 @@ describe('routing rules of a disabled outbound', () => {
       (row) => within(row).queryAllByText('Unavailable').length,
     );
     expect(marked).toEqual([0, 1, 1]);
+  });
+
+  it('counts the rules a master panel pushed among what stops', async () => {
+    mockPanel({ outbounds: [socks('a'), socks('b')] });
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) =>
+      url === '/panel/api/xray/masterRouting'
+        ? new Msg(true, '', [
+            {
+              masterGuid: 'master-1',
+              rules: JSON.stringify([{ ip: ['geoip:cn'], outboundTag: 'b' }]),
+              hash: 'h',
+              updatedAt: 1,
+            },
+          ])
+        : new Msg(true, '', []),
+    );
+    const queryClient = makeTestQueryClient();
+    renderWithProviders(<Panel />, { queryClient });
+    await toggle('b');
+    await waitFor(() =>
+      expect(queryClient.getQueryData(keys.xray.masterRouting())).toHaveLength(1),
+    );
+    // The cache notifies its observers on the next timer, so let the tab render the rules.
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+
+    fireEvent.click(await toggle('b'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe(
+      'Rules from a master panel skipped: 1',
+    );
+  });
+});
+
+describe('basic routing over a disabled outbound', () => {
+  const template = (enabled?: boolean) =>
+    ({
+      outbounds: [socks('direct'), { tag: 'blocked', protocol: 'blackhole', enabled }],
+      routing: {
+        rules: [{ type: 'field', outboundTag: 'blocked', protocol: ['bittorrent'] }],
+      },
+    }) as unknown as XraySettingsValue;
+  const renderBasic = (enabled?: boolean) => {
+    renderWithProviders(
+      <RoutingBasic templateSettings={template(enabled)} setTemplateSettings={vi.fn()} />,
+    );
+    return {
+      torrent: screen.getByRole('switch', { name: /BitTorrent/ }),
+      blockedIps: screen.getByRole('combobox', { name: 'Block IPs' }),
+      directIps: screen.getByRole('combobox', { name: 'Direct IPs' }),
+      notes: screen.queryAllByText('Skipped while blocked is disabled or unavailable.').length,
+    };
+  };
+
+  it('does not show blocking as active, nor take entries that would be skipped', () => {
+    const { torrent, blockedIps, directIps, notes } = renderBasic(false);
+    expect(torrent.getAttribute('aria-checked')).toBe('false');
+    expect(torrent).toHaveProperty('disabled', true);
+    expect(blockedIps).toHaveProperty('disabled', true);
+    expect(directIps).toHaveProperty('disabled', false);
+    expect(notes).toBe(3);
+  });
+
+  it('shows it as active while the outbound runs', () => {
+    const { torrent, blockedIps, notes } = renderBasic();
+    expect(torrent.getAttribute('aria-checked')).toBe('true');
+    expect(blockedIps).toHaveProperty('disabled', false);
+    expect(notes).toBe(0);
+  });
+});
+
+describe('resetting a disabled provider outbound', () => {
+  it('renews its keys and leaves it off', async () => {
+    const masque = { tag: 'warp-masque', protocol: 'masque', enabled: false, settings: {} };
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+      if (url === '/panel/api/xray/') {
+        const xraySetting = { outbounds: [socks('a'), masque], routing: { rules: [] } };
+        return new Msg(true, '', JSON.stringify({ xraySetting, inboundTags: [] }));
+      }
+      if (url === '/panel/api/xray/warp/regMasque') {
+        const key = { privateKey: 'p', publicKey: 'q', address: ['172.16.0.2'] };
+        return new Msg(true, '', JSON.stringify({ ...key, endpoint: '162.159.198.1' }));
+      }
+      return new Msg(true, '', url.includes('/warp/') ? '' : {});
+    });
+    const router = createMemoryRouter([{ path: '/outbound', element: <XrayPage /> }], {
+      initialEntries: ['/outbound'],
+    });
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <RouterProvider router={router} />
+      </ConfigProvider>,
+    );
+    expect((await toggle('warp-masque')).getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(screen.getAllByRole('button', { name: /more/i })[0]);
+    fireEvent.click(await screen.findByText('WARP'));
+    const add = await screen.findByRole('button', { name: /Add WARP over MASQUE outbound/ });
+    await waitFor(() => expect(add.className).not.toContain('ant-btn-loading'));
+    fireEvent.click(add);
+
+    await screen.findByText('162.159.198.1:443');
+    expect((await toggle('warp-masque')).getAttribute('aria-checked')).toBe('false');
   });
 });

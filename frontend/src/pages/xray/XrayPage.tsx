@@ -40,6 +40,7 @@ import {
 } from './balancers/balancer-loopback';
 import { DnsTab } from './dns';
 import { WarpModal, NordModal, PiaModal } from './overrides';
+import { keepOutboundSwitch } from '@/lib/xray/outbound-availability';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
@@ -68,6 +69,7 @@ export default function XrayPage() {
     setOutboundTestUrl,
     inboundTags,
     clientReverseTags,
+    runningReverseTags,
     subscriptionOutbounds,
     subscriptionOutboundTags,
     outboundsTraffic,
@@ -135,7 +137,10 @@ export default function XrayPage() {
   }) {
     mutate((tt) => {
       if (!tt.outbounds || payload.index < 0) return;
-      tt.outbounds[payload.index] = payload.outbound as never;
+      tt.outbounds[payload.index] = keepOutboundSwitch(
+        tt.outbounds[payload.index],
+        payload.outbound,
+      ) as never;
       if (payload.oldTag && payload.newTag) {
         propagateOutboundTagRename(tt, payload.oldTag, payload.newTag);
       }
@@ -232,6 +237,7 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             inboundTags={inboundTags}
             clientReverseTags={clientReverseTags}
+            runningReverseTags={runningReverseTags}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -245,7 +251,7 @@ export default function XrayPage() {
             outboundTestStates={outboundTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
-            clientReverseTags={clientReverseTags}
+            runningReverseTags={runningReverseTags}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             openvpnEnabled={xs.openvpnEnabled}
@@ -266,6 +272,7 @@ export default function XrayPage() {
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
             clientReverseTags={clientReverseTags}
+            runningReverseTags={runningReverseTags}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />

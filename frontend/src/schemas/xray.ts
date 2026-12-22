@@ -59,6 +59,8 @@ export const XrayConfigPayloadSchema = z
     xraySetting: XraySettingsValueSchema,
     inboundTags: z.array(z.string()).optional(),
     clientReverseTags: z.array(z.string()).optional(),
+    // The part of clientReverseTags this panel's own core serves.
+    runningReverseTags: z.array(z.string()).optional(),
     outboundTestUrl: z.string().optional(),
     openvpnEnabled: z.boolean().optional(),
     openvpnStatuses: OpenVPNStatusMapSchema.optional(),

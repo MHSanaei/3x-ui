@@ -2424,6 +2424,7 @@
         "disableTitle": "Nonaktifkan {tag}?",
         "disableHeader": "Sampai Anda mengaktifkannya lagi:",
         "disableRule": "Aturan {label} dilewati",
+        "disableMasterRules": "Aturan dari panel master yang dilewati: {n}",
         "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
         "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
         "disableDefault": "Outbound default menjadi {tag}",

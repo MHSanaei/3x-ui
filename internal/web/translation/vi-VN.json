@@ -2424,6 +2424,7 @@
         "disableTitle": "Tắt {tag}?",
         "disableHeader": "Cho đến khi bạn bật lại:",
         "disableRule": "Quy tắc {label} bị bỏ qua",
+        "disableMasterRules": "Quy tắc từ bảng điều khiển chính bị bỏ qua: {n}",
         "disableBalancer": "Bộ cân bằng {tag} ngừng hoạt động (không còn đích)",
         "disableChained": "Outbound {tag} ngừng hoạt động (kết nối qua outbound này)",
         "disableDefault": "Outbound mặc định trở thành {tag}",

@@ -7,7 +7,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -15,11 +17,19 @@ import (
 
 const balancerLoopbackPrefix = "_bl_"
 
+// closedEgressTag names no outbound on purpose: the core closes a connection routed to a tag it
+// does not have, so an egress pinned to an unavailable target never becomes a direct connection.
+const closedEgressTag = "_egress_closed_"
+
 // unavailableTargets names what a disabled outbound takes out of the generated config:
 // itself, the chains dialing through it, and the balancers it leaves without a member.
 type unavailableTargets struct {
 	outbounds map[string]bool
 	balancers map[string]bool
+}
+
+func (u unavailableTargets) has(tag string) bool {
+	return u.outbounds[tag] || u.balancers[tag]
 }
 
 // IsOutboundDisabled reports the panel-only `enabled: false` switch. A generated balancer
@@ -265,6 +275,7 @@ func ruleTargetLost(item any, gone unavailableTargets) bool {
 func reverseTagsOf(settings []byte) []string {
 	var parsed struct {
 		Clients []struct {
+			Enable  *bool `json:"enable"`
 			Reverse struct {
 				Tag string `json:"tag"`
 			} `json:"reverse"`
@@ -275,7 +286,7 @@ func reverseTagsOf(settings []byte) []string {
 	}
 	var tags []string
 	for _, client := range parsed.Clients {
-		if tag := strings.TrimSpace(client.Reverse.Tag); tag != "" {
+		if tag := strings.TrimSpace(client.Reverse.Tag); tag != "" && (client.Enable == nil || *client.Enable) {
 			tags = append(tags, tag)
 		}
 	}
@@ -292,83 +303,119 @@ func generatedReverseTags(inbounds []xray.InboundConfig) []string {
 	return tags
 }
 
-// checkDisabledOutbounds refuses a template whose disabled outbounds leave the core without an
-// outbound, or a pinned egress without its target, which the panel would then dial directly.
-func checkDisabledOutbounds(db *gorm.DB, template string) error {
-	cfg := &xray.Config{}
-	if err := json.Unmarshal([]byte(template), cfg); err != nil {
-		return err
+func runningReverseTags(db *gorm.DB) ([]string, error) {
+	var settings []string
+	if err := db.Model(&model.Inbound{}).
+		Where("enable = ? AND node_id IS NULL AND protocol = ?", true, model.VLESS).
+		Order("id asc").Pluck("settings", &settings).Error; err != nil {
+		return nil, err
 	}
-	disabled := dropDisabledOutbounds(cfg)
-	if len(disabled) == 0 {
-		return nil
+	tags := []string{}
+	for _, raw := range settings {
+		tags = append(tags, reverseTagsOf([]byte(raw))...)
 	}
-	prepend, appendList, err := activeOutboundsSplitOn(db, template)
-	if err != nil {
-		return err
-	}
-	mergeSubscriptionOutbounds(cfg, prepend, appendList)
-
-	var inbounds []*model.Inbound
-	if err := db.Where("enable = ? AND node_id IS NULL AND protocol IN ?", true, []model.Protocol{model.VLESS, model.MTProto}).
-		Order("id asc").Find(&inbounds).Error; err != nil {
-		return err
-	}
-	var reverseTags []string
-	for _, inbound := range inbounds {
-		if inbound.Protocol == model.VLESS {
-			reverseTags = append(reverseTags, reverseTagsOf([]byte(inbound.Settings))...)
-		}
-	}
-	gone, err := suppressUnavailableTargets(cfg, disabled, reverseTags)
-	if err != nil {
-		return err
-	}
-
-	var left []json.RawMessage
-	if err := json.Unmarshal(cfg.OutboundConfigs, &left); err != nil {
-		return err
-	}
-	if len(left) == 0 {
-		return common.NewError("xray template config invalid: at least one outbound must stay enabled")
-	}
-	return checkPinnedEgress(db, cfg, inbounds, gone)
+	return tags, nil
 }
 
-func checkPinnedEgress(db *gorm.DB, cfg *xray.Config, inbounds []*model.Inbound, gone unavailableTargets) error {
-	refuse := func(tag, consumer string) error {
-		if !gone.outbounds[tag] && !gone.balancers[tag] {
-			return nil
-		}
-		return common.NewError(fmt.Sprintf("disabling this outbound leaves %q unavailable, but it carries %s; select another outbound there first", tag, consumer))
-	}
-	panelTag, err := getStringSetting(db, "panelOutbound")
-	if err != nil {
-		return err
-	}
-	if err := refuse(panelTag, "the panel's own traffic"); err != nil {
-		return err
+// GetRunningReverseTags lists the reverse portal tags of the clients this panel's own core serves.
+func (s *InboundService) GetRunningReverseTags() ([]string, error) {
+	return runningReverseTags(database.GetDB())
+}
+
+// templateReach is what a template's disabled outbounds leave of it.
+type templateReach struct {
+	gone     unavailableTargets
+	geodata  string
+	noneLeft bool
+}
+
+func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
+	var reach templateReach
+	cfg := &xray.Config{}
+	if err := json.Unmarshal([]byte(template), cfg); err != nil {
+		return reach, err
 	}
 	var geodata struct {
 		Outbound string `json:"outbound"`
 	}
 	_ = json.Unmarshal(cfg.Geodata, &geodata)
-	if err := refuse(geodata.Outbound, "geodata updates"); err != nil {
+	reach.geodata = geodata.Outbound
+	disabled := dropDisabledOutbounds(cfg)
+	if disabled == nil {
+		return reach, nil
+	}
+	prepend, appendList, err := activeOutboundsSplitOn(db, template)
+	if err != nil {
+		return reach, err
+	}
+	mergeSubscriptionOutbounds(cfg, prepend, appendList)
+	reverseTags, err := runningReverseTags(db)
+	if err != nil {
+		return reach, err
+	}
+	if reach.gone, err = suppressUnavailableTargets(cfg, disabled, reverseTags); err != nil {
+		return reach, err
+	}
+	var left []json.RawMessage
+	if err := json.Unmarshal(cfg.OutboundConfigs, &left); err != nil {
+		return reach, err
+	}
+	reach.noneLeft = len(left) == 0
+	return reach, nil
+}
+
+// checkDisabledOutbounds refuses a save that leaves the core without an outbound or takes the
+// target of a pinned egress away. What the stored template already lost does not block other edits.
+func checkDisabledOutbounds(db *gorm.DB, template string) error {
+	after, err := reachOfTemplate(db, template)
+	if err != nil || (!after.noneLeft && len(after.gone.outbounds) == 0) {
 		return err
+	}
+	stored, err := getStringSetting(db, "xrayTemplateConfig")
+	if err != nil {
+		return err
+	}
+	before, err := reachOfTemplate(db, stored)
+	if err != nil {
+		logger.Warning("the stored xray template is unreadable, checking the new one in full:", err)
+		before = templateReach{}
+	}
+	if after.noneLeft && !before.noneLeft {
+		return common.NewError("xray template config invalid: at least one outbound must stay enabled")
+	}
+	return checkPinnedEgress(db, before, after)
+}
+
+func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
+	refuse := func(tag, consumer string) error {
+		return common.NewError(fmt.Sprintf("disabling this outbound leaves %q unavailable, but it carries %s; select another outbound there first", tag, consumer))
+	}
+	newlyLost := func(tag string) bool { return after.gone.has(tag) && !before.gone.has(tag) }
+
+	if after.gone.has(after.geodata) && (newlyLost(after.geodata) || after.geodata != before.geodata) {
+		return refuse(after.geodata, "geodata updates")
+	}
+	panelTag, err := getStringSetting(db, "panelOutbound")
+	if err != nil {
+		return err
+	}
+	if newlyLost(panelTag) {
+		return refuse(panelTag, "the panel's own traffic")
 	}
 	var nodes []*model.Node
 	if err := db.Where("enable = ? AND outbound_tag <> ''", true).Order("id asc").Find(&nodes).Error; err != nil {
 		return err
 	}
 	for _, node := range nodes {
-		if err := refuse(node.OutboundTag, fmt.Sprintf("node %q", node.Name)); err != nil {
-			return err
+		if newlyLost(node.OutboundTag) {
+			return refuse(node.OutboundTag, fmt.Sprintf("node %q", node.Name))
 		}
 	}
+	var inbounds []*model.Inbound
+	if err := db.Where("enable = ? AND node_id IS NULL AND protocol = ?", true, model.MTProto).Order("id asc").Find(&inbounds).Error; err != nil {
+		return err
+	}
 	for _, inbound := range inbounds {
-		if inbound.Protocol != model.MTProto {
-			continue
-		}
 		var settings struct {
 			RouteThroughXray bool   `json:"routeThroughXray"`
 			OutboundTag      string `json:"outboundTag"`
@@ -376,8 +423,8 @@ func checkPinnedEgress(db *gorm.DB, cfg *xray.Config, inbounds []*model.Inbound,
 		if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !settings.RouteThroughXray {
 			continue
 		}
-		if err := refuse(settings.OutboundTag, fmt.Sprintf("inbound %q", inbound.Tag)); err != nil {
-			return err
+		if newlyLost(settings.OutboundTag) {
+			return refuse(settings.OutboundTag, fmt.Sprintf("inbound %q", inbound.Tag))
 		}
 	}
 	return nil

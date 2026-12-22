@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func initDisabledOutboundsDB(t *testing.T) {
@@ -185,8 +187,10 @@ func TestDisabledOutboundTagIsNotTakenOverBySubscription(t *testing.T) {
 
 func TestBalancerWithReverseMemberOutlivesDisabledOutbound(t *testing.T) {
 	initDisabledOutboundsDB(t)
-	inbound := &model.Inbound{Enable: true, Port: 23451, Protocol: model.VLESS, Tag: "portal", StreamSettings: `{"network":"tcp"}`,
-		Settings: `{"clients":[{"id":"6f1a3a0e-6b0f-4c59-9c0e-0a4b0b6f2f11","email":"bridge","enable":true,"reverse":{"tag":"home"}}],"decryption":"none"}`}
+	inbound := &model.Inbound{
+		Enable: true, Port: 23451, Protocol: model.VLESS, Tag: "portal", StreamSettings: `{"network":"tcp"}`,
+		Settings: `{"clients":[{"id":"6f1a3a0e-6b0f-4c59-9c0e-0a4b0b6f2f11","email":"bridge","enable":true,"reverse":{"tag":"home"}}],"decryption":"none"}`,
+	}
 	if err := database.GetDB().Create(inbound).Error; err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -236,6 +240,11 @@ func TestSaveRefusesUnsafeOutboundDisable(t *testing.T) {
 			wantErr:  "at least one outbound must stay enabled",
 		},
 		{
+			name:     "the only outbound disabled and untagged",
+			template: `{"outbounds":[{"protocol":"freedom","enabled":false}],"routing":{"rules":[]}}`,
+			wantErr:  "at least one outbound must stay enabled",
+		},
+		{
 			name: "panel traffic", template: `{"outbounds":[` + proxyOff + `],"routing":{` + rules + `}}`,
 			setup: pinPanel("proxy"), wantErr: `leaves "proxy" unavailable, but it carries the panel's own traffic;`,
 		},
@@ -252,8 +261,10 @@ func TestSaveRefusesUnsafeOutboundDisable(t *testing.T) {
 		},
 		{
 			name: "mtproto traffic", template: `{"outbounds":[` + proxyOff + `],"routing":{` + rules + `}}`,
-			setup: create(&model.Inbound{Enable: true, Port: 23452, Protocol: model.MTProto, Tag: "tg",
-				Settings: `{"routeThroughXray":true,"routeXrayPort":23999,"outboundTag":"proxy"}`}),
+			setup: create(&model.Inbound{
+				Enable: true, Port: 23452, Protocol: model.MTProto, Tag: "tg",
+				Settings: `{"routeThroughXray":true,"routeXrayPort":23999,"outboundTag":"proxy"}`,
+			}),
 			wantErr: `leaves "proxy" unavailable, but it carries inbound "tg";`,
 		},
 		{
@@ -289,5 +300,165 @@ func TestSaveRefusesUnsafeOutboundDisable(t *testing.T) {
 				t.Fatalf("the refused template was stored")
 			}
 		})
+	}
+}
+
+// A pin can meet a disabled outbound after the save that disabled it, for example when a node is
+// enabled later. The panel must reach a closed bridge then, never the direct connection.
+func TestPinToDisabledOutboundIsClosed(t *testing.T) {
+	const direct = `{"protocol":"freedom","tag":"direct"}`
+	const proxyOff = `{"protocol":"freedom","tag":"proxy","enabled":false}`
+	tests := []struct {
+		name     string
+		template string
+		pin      string
+	}{
+		{"disabled outbound", `{"outbounds":[` + direct + `,` + proxyOff + `],"routing":{"rules":[]}}`, "proxy"},
+		{
+			"outbound chained through it",
+			`{"outbounds":[` + direct + `,` + proxyOff + `,{"protocol":"freedom","tag":"exit","streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}],"routing":{"rules":[]}}`,
+			"exit",
+		},
+		{
+			"balancer sharing its tag with a running outbound",
+			`{"outbounds":[` + direct + `,` + proxyOff + `],"routing":{"rules":[],"balancers":[{"tag":"direct","selector":["proxy"]}]}}`,
+			"direct",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			initDisabledOutboundsDB(t)
+			settings := &SettingService{}
+			if err := settings.saveSetting("xrayTemplateConfig", tt.template); err != nil {
+				t.Fatalf("store template: %v", err)
+			}
+			if err := settings.SetPanelOutbound(tt.pin); err != nil {
+				t.Fatalf("pin panel: %v", err)
+			}
+			node := &model.Node{Name: "tokyo", Address: "node.example", Port: 2053, OutboundTag: tt.pin}
+			if err := database.GetDB().Create(node).Error; err != nil {
+				t.Fatalf("create node: %v", err)
+			}
+			if err := (&NodeService{}).SetEnable(node.Id, true); err != nil {
+				t.Fatalf("enable node: %v", err)
+			}
+			cfg, err := (&XrayService{}).GetRedactedXrayConfig()
+			if err != nil {
+				t.Fatalf("GetRedactedXrayConfig: %v", err)
+			}
+			for _, bridge := range []string{PanelEgressInboundTag, NodeEgressInboundTag(node.Id)} {
+				if !slices.ContainsFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool { return in.Tag == bridge }) {
+					t.Fatalf("no %q bridge, so the panel would dial directly", bridge)
+				}
+				if got := bridgeTarget(t, cfg, bridge); got != closedEgressTag {
+					t.Errorf("%q routes to %q, want the closed target %q", bridge, got, closedEgressTag)
+				}
+			}
+			if outboundTagExists(cfg.OutboundConfigs, closedEgressTag) {
+				t.Errorf("%q exists, so the bridges are not closed", closedEgressTag)
+			}
+		})
+	}
+}
+
+func bridgeTarget(t *testing.T, cfg *xray.Config, bridge string) string {
+	t.Helper()
+	var routing struct {
+		Rules []struct {
+			InboundTag  []string `json:"inboundTag"`
+			OutboundTag string   `json:"outboundTag"`
+			BalancerTag string   `json:"balancerTag"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(cfg.RouterConfig, &routing); err != nil {
+		t.Fatalf("parse routing: %v", err)
+	}
+	for _, rule := range routing.Rules {
+		if slices.Contains(rule.InboundTag, bridge) {
+			return rule.OutboundTag + rule.BalancerTag
+		}
+	}
+	t.Fatalf("no rule for bridge %q", bridge)
+	return ""
+}
+
+func TestSaveJudgesOnlyWhatItDisables(t *testing.T) {
+	const outbounds = `{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"proxy","enabled":false}`
+	stored := `{"outbounds":[` + outbounds + `,{"protocol":"freedom","tag":"geo"}],"routing":{"rules":[]}}`
+	tests := []struct {
+		name     string
+		template string
+		wantErr  string
+	}{
+		{
+			name:     "an unrelated edit passes with a pin already closed",
+			template: `{"outbounds":[` + outbounds + `,{"protocol":"freedom","tag":"geo"}],"routing":{"rules":[{"type":"field","port":"25","outboundTag":"direct"}]}}`,
+		},
+		{
+			name:     "a new pin to a disabled outbound is refused",
+			template: `{"geodata":{"outbound":"proxy"},"outbounds":[` + outbounds + `,{"protocol":"freedom","tag":"geo"}],"routing":{"rules":[]}}`,
+			wantErr:  "geodata updates",
+		},
+		{
+			name:     "another pinned outbound is still protected",
+			template: `{"outbounds":[` + outbounds + `,{"protocol":"freedom","tag":"geo","enabled":false}],"routing":{"rules":[]}}`,
+			wantErr:  `leaves "geo" unavailable, but it carries node "osaka"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			initDisabledOutboundsDB(t)
+			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", stored); err != nil {
+				t.Fatalf("store template: %v", err)
+			}
+			nodes := []*model.Node{
+				{Name: "tokyo", Address: "a.example", Port: 2053, Enable: true, OutboundTag: "proxy"},
+				{Name: "osaka", Address: "b.example", Port: 2053, Enable: true, OutboundTag: "geo"},
+			}
+			if err := database.GetDB().Create(&nodes).Error; err != nil {
+				t.Fatalf("create nodes: %v", err)
+			}
+			err := (&XraySettingService{}).SaveXraySetting(tt.template)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("save refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("save error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunningReverseTagsSkipsWhatTheLocalCoreDoesNotServe(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	node := &model.Node{Name: "tokyo", Address: "a.example", Port: 2053}
+	if err := database.GetDB().Create(node).Error; err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	portal := func(port int, tag string, enable, clientEnable bool, nodeID *int) *model.Inbound {
+		return &model.Inbound{
+			Port: port, Protocol: model.VLESS, Tag: tag, Enable: enable, NodeID: nodeID,
+			Settings: fmt.Sprintf(`{"clients":[{"email":%q,"enable":%t,"reverse":{"tag":%q}}]}`, tag, clientEnable, tag+"-home"),
+		}
+	}
+	for _, inbound := range []*model.Inbound{
+		portal(23461, "live", true, true, nil),
+		portal(23462, "off", false, true, nil),
+		portal(23463, "remote", true, true, &node.Id),
+		portal(23464, "client-off", true, false, nil),
+	} {
+		if err := database.GetDB().Select("*").Omit("id").Create(inbound).Error; err != nil {
+			t.Fatalf("create inbound: %v", err)
+		}
+	}
+	got, err := (&InboundService{}).GetRunningReverseTags()
+	if err != nil {
+		t.Fatalf("GetRunningReverseTags: %v", err)
+	}
+	if want := []string{"live-home"}; !slices.Equal(got, want) {
+		t.Fatalf("tags = %v, want %v", got, want)
 	}
 }
