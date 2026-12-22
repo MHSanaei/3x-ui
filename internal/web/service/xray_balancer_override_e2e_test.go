@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/testport"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -77,6 +78,7 @@ func freeLoopbackPort(t *testing.T) int {
 // current process, the way RestartXray does.
 func startBalancerTestXray(t *testing.T, spec balancerTestConfig) (*xray.Process, int) {
 	t.Helper()
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	return startBalancerTestXrayOnPort(t, spec, freeLoopbackPort(t))
 }
 
@@ -117,6 +119,15 @@ func startBalancerTestXrayOnPort(t *testing.T, spec balancerTestConfig, apiPort 
 			t.Fatalf("xray api never became ready: %v", err)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// probeThroughBridge hands fn no bridge when the probe is refused, so a waiting test fails at once.
+func probeThroughBridge(t *testing.T, fn func(proxyURL string)) {
+	t.Helper()
+	if err := (&NodeService{}).withOutboundBridge(1, "direct", fn); err != nil {
+		t.Errorf("withOutboundBridge: %v", err)
+		fn("")
 	}
 }
 
@@ -218,7 +229,7 @@ func TestBalancerOverrideSurvivesNodeOutboundBridge(t *testing.T) {
 	}
 
 	var duringProbe string
-	(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+	probeThroughBridge(t, func(proxyURL string) {
 		if proxyURL == "" {
 			t.Fatal("bridge was not built, so the routing swap under test never ran")
 		}
@@ -239,7 +250,7 @@ func TestBalancerOverrideSetDuringNodeBridgeSurvivesTeardown(t *testing.T) {
 	process, apiPort := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
 	withProxyC := balancerTestConfig{outbounds: []string{"direct", "blocked", "proxy-a", "proxy-b", "proxy-c"}}.build(t, apiPort)
 
-	(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+	probeThroughBridge(t, func(proxyURL string) {
 		if proxyURL == "" {
 			t.Fatal("bridge was not built, so the teardown under test never runs")
 		}
@@ -260,7 +271,7 @@ func TestNodeBridgeTeardownKeepsRoutingSavedDuringProbe(t *testing.T) {
 	process, apiPort := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
 	withPort8888Rule := balancerTestConfig{outbounds: allBalancerTestOutbounds, extraRule: true}.build(t, apiPort)
 
-	(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+	probeThroughBridge(t, func(proxyURL string) {
 		if proxyURL == "" {
 			t.Fatal("bridge was not built, so the teardown under test never runs")
 		}
@@ -295,7 +306,7 @@ func TestNodeBridgeOpenedDuringConfigApplyRoutesByTheAppliedConfig(t *testing.T)
 	}
 	go func() {
 		defer close(torndown)
-		(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+		probeThroughBridge(t, func(proxyURL string) {
 			route, err := routeFor(process, 8888)
 			seen <- probeView{proxyURL, route, err}
 		})
@@ -331,7 +342,7 @@ func TestNodeBridgeTeardownDuringConfigApplyRestoresTheAppliedRouting(t *testing
 	probing, finishProbe, torndown := make(chan string), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(torndown)
-		(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+		probeThroughBridge(t, func(proxyURL string) {
 			probing <- proxyURL
 			<-finishProbe
 		})
@@ -367,7 +378,7 @@ func TestNodeBridgeTeardownLeavesRestartedCoreAlone(t *testing.T) {
 	}
 
 	var restarted *xray.Process
-	(&NodeService{}).withOutboundBridge(1, "direct", func(proxyURL string) {
+	probeThroughBridge(t, func(proxyURL string) {
 		if proxyURL == "" {
 			t.Fatal("bridge was not built, so the teardown under test never runs")
 		}
