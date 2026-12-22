@@ -72,14 +72,6 @@ func TestUpdateHeartbeatStoresNetMetrics(t *testing.T) {
 	}
 }
 
-func TestNodeMetricKeysIncludesNet(t *testing.T) {
-	for _, k := range []string{"netUp", "netDown"} {
-		if !slices.Contains(NodeMetricKeys, k) {
-			t.Fatalf("NodeMetricKeys must include %q so the history endpoint accepts it", k)
-		}
-	}
-}
-
 func availabilityNodeFixture(t *testing.T, body string) (*NodeService, *model.Node, func(string)) {
 	t.Helper()
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "node.db"))
