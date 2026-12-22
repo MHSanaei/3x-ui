@@ -255,7 +255,8 @@ func TestPinnedEgressAcrossSaveAndApplyOnARealCore(t *testing.T) {
 	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
 		t.Fatalf("pin panel: %v", err)
 	}
-	requests := pinnedRequests(target, egressNode(t, target, "proxy"), manager)
+	node := egressNode(t, target, "proxy")
+	requests := pinnedRequests(target, node, manager)
 	wantRefused(t, "pinned, not applied", requests, hits)
 	apply("pinned")
 	wantRefused(t, "pinned and applied", requests, hits)
@@ -269,14 +270,46 @@ func TestPinnedEgressAcrossSaveAndApplyOnARealCore(t *testing.T) {
 	store(directOut + "," + proxyOff)
 	wantRefused(t, "disabled again, not applied", requests, hits)
 	apply("disabled again")
-	store(directOut)
-	if err := service.RestartXray(false); err != nil {
-		t.Fatalf("reconcile after deleting the disabled outbound: %v", err)
+	nodes, save := &NodeService{}, (&XraySettingService{}).SaveXraySetting
+	if err := nodes.SetEnable(node.Id, false); err != nil {
+		t.Fatalf("disable node: %v", err)
 	}
-	// Only a pin to a tag that no longer exists goes direct, as before; the core closes a temporary bridge.
-	wantArrives(t, "disabled outbound deleted", map[string]func() error{
-		"panel request": requests["panel request"], "node remote": requests["node remote"],
+	stored, err := (&SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutProxy := strings.Replace(stored, proxyOff+",", "", 1)
+	if withoutProxy == stored {
+		t.Fatalf("no proxy to delete in %s", stored)
+	}
+	if err := save(withoutProxy); err == nil || !strings.Contains(err.Error(), "the panel's own traffic") {
+		t.Fatalf("deleting the pinned outbound = %v, want the panel pin named", err)
+	}
+	if err := (&SettingService{}).SetPanelOutbound("direct"); err != nil {
+		t.Fatalf("move panel pin: %v", err)
+	}
+	if err := save(withoutProxy); err == nil || !strings.Contains(err.Error(), `node "tokyo"`) {
+		t.Fatalf("deleting the pinned outbound = %v, want the disabled node named", err)
+	}
+	if err := nodes.SetEnable(node.Id, true); err != nil {
+		t.Fatalf("enable node: %v", err)
+	}
+	apply("deletion refused")
+	wantRefused(t, "node enabled after the refused deletion", map[string]func() error{
+		"node probe": requests["node probe"], "node inbound list": requests["node inbound list"], "node remote": requests["node remote"],
 	}, hits)
+	if err := database.GetDB().Model(node).Update("outbound_tag", "direct").Error; err != nil {
+		t.Fatalf("move node pin: %v", err)
+	}
+	if err := save(withoutProxy); err != nil {
+		t.Fatalf("still refused with every pin moved: %v", err)
+	}
+	if err := database.GetDB().Model(node).Update("outbound_tag", "proxy").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
+		t.Fatal(err)
+	}
 
 	store(directOut + "," + proxyOff)
 	if err := service.StopXray(); err != nil {

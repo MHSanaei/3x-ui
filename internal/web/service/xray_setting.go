@@ -67,7 +67,7 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
 		return err
 	}
-	if err := checkDisabledOutbounds(database.GetDB(), newXraySettings); err != nil {
+	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {

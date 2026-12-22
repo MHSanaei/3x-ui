@@ -264,6 +264,16 @@ func TestSaveRefusesUnsafeOutboundDisable(t *testing.T) {
 			wantErr: `leaves "proxy" unavailable, but it carries node "tokyo";`,
 		},
 		{
+			name: "a node that is switched off uses nothing", template: `{"outbounds":[` + proxyOff + `],"routing":{` + rules + `}}`,
+			setup: func(t *testing.T) {
+				create(&model.Node{Name: "tokyo", Address: "node.example", Port: 2053, OutboundTag: "proxy"})(t)
+				if err := database.GetDB().Model(&model.Node{}).Where("name = ?", "tokyo").Update("enable", false).Error; err != nil {
+					t.Fatalf("switch node off: %v", err)
+				}
+				storeTemplate(t, directOut+","+proxyOn, "")
+			},
+		},
+		{
 			name: "mtproto traffic", template: `{"outbounds":[` + proxyOff + `],"routing":{` + rules + `}}`,
 			setup: create(&model.Inbound{
 				Enable: true, Port: 23452, Protocol: model.MTProto, Tag: "tg",
@@ -355,6 +365,147 @@ func TestSaveJudgesOnlyWhatItDisables(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSaveRefusesToTakeAPinnedTargetAway(t *testing.T) {
+	const (
+		direct  = `{"protocol":"freedom","tag":"direct"}`
+		proxy   = `{"protocol":"freedom","tag":"proxy"}`
+		off     = `{"protocol":"freedom","tag":"proxy","enabled":false}`
+		renamed = `{"protocol":"freedom","tag":"proxy-2"}`
+		pool    = `{"tag":"pool","selector":["direct"]}`
+	)
+	template := func(outbounds, balancers, geodata string) string {
+		return fmt.Sprintf(`{"geodata":{"outbound":%q},"outbounds":[%s],"routing":{"rules":[],"balancers":[%s]}}`, geodata, outbounds, balancers)
+	}
+	create := func(t *testing.T, row any) {
+		t.Helper()
+		if err := database.GetDB().Create(row).Error; err != nil {
+			t.Fatalf("create %T: %v", row, err)
+		}
+	}
+	node := func(enable bool) func(*testing.T, string) {
+		return func(t *testing.T, tag string) {
+			create(t, &model.Node{Name: "tokyo", Address: "node.example", Port: 2053, Enable: true, OutboundTag: tag})
+			if err := database.GetDB().Model(&model.Node{}).Where("name = ?", "tokyo").Update("enable", enable).Error; err != nil {
+				t.Fatalf("set node enable: %v", err)
+			}
+		}
+	}
+	mtproto := func(enable bool) func(*testing.T, string) {
+		return func(t *testing.T, tag string) {
+			create(t, &model.Inbound{
+				Enable: enable, Port: 23452, Protocol: model.MTProto, Tag: "tg",
+				Settings: fmt.Sprintf(`{"routeThroughXray":true,"routeXrayPort":23999,"outboundTag":%q}`, tag),
+			})
+		}
+	}
+	pinPanel := func(t *testing.T, tag string) {
+		if err := (&SettingService{}).SetPanelOutbound(tag); err != nil {
+			t.Fatalf("pin panel: %v", err)
+		}
+	}
+	twoSubs := []string{`[{"protocol":"freedom","tag":"exit","sendThrough":"127.0.0.1"}]`, `[{"protocol":"freedom","tag":"exit","sendThrough":"127.0.0.2"}]`}
+	tests := []struct {
+		name          string
+		subscribed    []string
+		pin           func(*testing.T, string)
+		tag           string
+		geodata       string
+		before, after string
+		balancers     string
+		wantErr       string
+	}{
+		{name: "panel, deleted", pin: pinPanel, tag: "proxy", before: direct + "," + proxy, after: direct, wantErr: `removes "proxy", but it carries the panel's own traffic;`},
+		{name: "panel, renamed", pin: pinPanel, tag: "proxy", before: direct + "," + proxy, after: direct + "," + renamed, wantErr: `removes "proxy", but it carries the panel's own traffic;`},
+		{name: "panel, disabled then deleted", pin: pinPanel, tag: "proxy", before: direct + "," + off, after: direct, wantErr: `removes "proxy", but it carries the panel's own traffic;`},
+		{name: "panel, deleted while another outbound is disabled", pin: pinPanel, tag: "direct", before: direct + "," + off + "," + renamed, after: off + "," + renamed, wantErr: `removes "direct", but it carries the panel's own traffic;`},
+		{name: "panel, balancer deleted", pin: pinPanel, tag: "pool", before: direct, after: direct, balancers: pool, wantErr: `removes "pool", but it carries the panel's own traffic;`},
+		{name: "enabled node, deleted", pin: node(true), tag: "proxy", before: direct + "," + proxy, after: direct, wantErr: `removes "proxy", but it carries node "tokyo";`},
+		{name: "disabled node, disabled outbound renamed", pin: node(false), tag: "proxy", before: direct + "," + off, after: direct + "," + renamed, wantErr: `removes "proxy", but it carries node "tokyo";`},
+		{name: "MTProto, deleted", pin: mtproto(true), tag: "proxy", before: direct + "," + proxy, after: direct, wantErr: `removes "proxy", but it carries inbound "tg";`},
+		{name: "disabled MTProto, renamed", pin: mtproto(false), tag: "proxy", before: direct + "," + proxy, after: direct + "," + renamed, wantErr: `removes "proxy", but it carries inbound "tg";`},
+		{name: "geodata, renamed", geodata: "proxy", before: direct + "," + proxy, after: direct + "," + renamed, wantErr: `removes "proxy", but it carries geodata updates;`},
+		{
+			name: "a subscription takes the deleted tag over", subscribed: []string{`[{"protocol":"freedom","tag":"proxy"}]`},
+			pin: node(false), tag: "proxy", before: direct + "," + off, after: direct,
+			wantErr: `gives "proxy" to another outbound, but it carries node "tokyo";`,
+		},
+		{
+			name: "a new outbound takes a subscription's tag over", subscribed: twoSubs[:1],
+			pin: pinPanel, tag: "exit", before: direct, after: direct + `,{"protocol":"freedom","tag":"exit"}`,
+			wantErr: `gives "exit" to another outbound, but it carries the panel's own traffic;`,
+		},
+		{
+			name: "a new outbound shifts the tag to another subscription", subscribed: twoSubs,
+			pin: pinPanel, tag: "exit-1", before: direct, after: direct + `,{"protocol":"freedom","tag":"exit"}`,
+			wantErr: `gives "exit-1" to another outbound, but it carries the panel's own traffic;`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			initDisabledOutboundsDB(t)
+			for i, outbounds := range tt.subscribed {
+				create(t, &model.OutboundSubscription{Url: "https://provider.example/sub", Priority: i, Enabled: true, LastFetchedOutbounds: outbounds})
+			}
+			before := template(tt.before, tt.balancers, tt.geodata)
+			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", before); err != nil {
+				t.Fatalf("store template: %v", err)
+			}
+			if tt.pin != nil {
+				tt.pin(t, tt.tag)
+			}
+			save := (&XraySettingService{}).SaveXraySetting
+			if err := save(template(tt.after, "", tt.geodata)); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("save error = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if stored, err := (&SettingService{}).GetXrayConfigTemplate(); err != nil || stored != before {
+				t.Fatalf("the refused save changed the stored template to %s (%v)", stored, err)
+			}
+
+			// The advice in the error has to work: with no pin left on the tag, the same change is saved.
+			db := database.GetDB()
+			pinPanel(t, "")
+			if err := db.Model(&model.Node{}).Where("1 = 1").Update("outbound_tag", "direct").Error; err != nil {
+				t.Fatalf("move node pin: %v", err)
+			}
+			if err := db.Model(&model.Inbound{}).Where("1 = 1").Update("settings", `{"routeThroughXray":true,"outboundTag":"direct"}`).Error; err != nil {
+				t.Fatalf("move MTProto pin: %v", err)
+			}
+			if err := save(template(tt.after, "", "")); err != nil {
+				t.Fatalf("still refused after the pin moved: %v", err)
+			}
+		})
+	}
+}
+
+// A pin that already named nothing keeps its old behaviour and must not block unrelated edits.
+func TestSaveIgnoresAPinThatAlreadyNamedNothing(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	target, hits := egressTarget(t)
+	manager := useEgressManager(t)
+	storeTemplate(t, directOut+","+proxyOn, "")
+	if err := (&SettingService{}).SetPanelOutbound("ghost"); err != nil {
+		t.Fatalf("pin panel: %v", err)
+	}
+	requests := pinnedRequests(target, egressNode(t, target, "ghost"), manager)
+	stored, err := (&SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stored), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["outbounds"] = json.RawMessage("[" + directOut + "]")
+	edited, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&XraySettingService{}).SaveXraySetting(string(edited)); err != nil {
+		t.Fatalf("deleting an unpinned outbound is refused: %v", err)
+	}
+	wantArrives(t, "pin to a tag that never existed", requests, hits)
 }
 
 func TestRunningReverseTagsSkipsWhatTheLocalCoreDoesNotServe(t *testing.T) {

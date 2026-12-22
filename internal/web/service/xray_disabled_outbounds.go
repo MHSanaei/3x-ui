@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -330,6 +331,40 @@ type templateReach struct {
 	geodata   string
 	outbounds json_util.RawMessage
 	noneLeft  bool
+	// owners says what each tag a pin can name stands for, switched off or not.
+	owners map[string]string
+}
+
+const (
+	ownedByTemplate = "outbound"
+	ownedByBalancer = "balancer"
+)
+
+// tagOwners has the balancer win a shared tag, as the egress bridges do. A subscription outbound is
+// told apart by its content, because its tag moves when the template takes the same one.
+func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
+	owners := map[string]string{}
+	for _, item := range subscribed {
+		outbound, _ := item.(map[string]any)
+		content := maps.Clone(outbound)
+		delete(content, "tag")
+		encoded, _ := json.Marshal(content)
+		owners[stringField(item, "tag")] = "subscription " + string(encoded)
+	}
+	// A section the core could not parse either names nothing.
+	var outbounds []any
+	_ = json.Unmarshal(cfg.OutboundConfigs, &outbounds)
+	for _, item := range outbounds {
+		owners[stringField(item, "tag")] = ownedByTemplate
+	}
+	var routing map[string]any
+	_ = json.Unmarshal(cfg.RouterConfig, &routing)
+	balancers, _ := routing["balancers"].([]any)
+	for _, item := range balancers {
+		owners[stringField(item, "tag")] = ownedByBalancer
+	}
+	delete(owners, "")
+	return owners
 }
 
 func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
@@ -343,12 +378,13 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 	}
 	_ = json.Unmarshal(cfg.Geodata, &geodata)
 	reach.geodata = geodata.Outbound
-	cfg.RouterConfig = stripDisabledRules(cfg.RouterConfig)
-	disabled := dropDisabledOutbounds(cfg)
 	prepend, appendList, err := activeOutboundsSplitOn(db, template)
 	if err != nil {
 		return reach, err
 	}
+	reach.owners = tagOwners(cfg, slices.Concat(prepend, appendList))
+	cfg.RouterConfig = stripDisabledRules(cfg.RouterConfig)
+	disabled := dropDisabledOutbounds(cfg)
 	mergeSubscriptionOutbounds(cfg, prepend, appendList)
 	if disabled != nil {
 		reverseTags, err := runningReverseTags(db)
@@ -423,11 +459,11 @@ func refuseLostEgress(tag string) error {
 	return nil
 }
 
-// checkDisabledOutbounds refuses a save that leaves the core without an outbound or takes the
-// target of a pinned egress away. What the stored template already lost does not block other edits.
-func checkDisabledOutbounds(db *gorm.DB, template string) error {
+// checkOutboundChange refuses a save that leaves the core without an outbound or takes the target
+// of a pinned egress away. What the stored template already lost does not block other edits.
+func checkOutboundChange(db *gorm.DB, template string) error {
 	after, err := reachOfTemplate(db, template)
-	if err != nil || (!after.noneLeft && len(after.gone.outbounds) == 0) {
+	if err != nil {
 		return err
 	}
 	stored, err := getStringSetting(db, "xrayTemplateConfig")
@@ -445,38 +481,66 @@ func checkDisabledOutbounds(db *gorm.DB, template string) error {
 	return checkPinnedEgress(db, before, after)
 }
 
-func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
-	refuse := func(tag, consumer string) error {
-		return common.NewError(fmt.Sprintf("disabling this outbound leaves %q unavailable, but it carries %s; select another outbound there first", tag, consumer))
+// lossOf says how a save takes tag from what is pinned to it, or "" when it does not. A tag that
+// already named nothing is no loss.
+func lossOf(before, after templateReach, tag string) string {
+	owner, known := before.owners[tag]
+	switch now, kept := after.owners[tag]; {
+	case known && !kept:
+		return fmt.Sprintf("this change removes %q", tag)
+	case known && now != owner:
+		return fmt.Sprintf("this change gives %q to another outbound", tag)
+	case after.gone.has(tag) && !before.gone.has(tag):
+		return fmt.Sprintf("disabling this outbound leaves %q unavailable", tag)
 	}
-	newlyLost := func(tag string) bool { return after.gone.has(tag) && !before.gone.has(tag) }
+	return ""
+}
 
-	if after.gone.has(after.geodata) && (newlyLost(after.geodata) || after.geodata != before.geodata) {
-		return refuse(after.geodata, "geodata updates")
+func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
+	refuse := func(loss, consumer string) error {
+		return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
+	}
+
+	previous := before
+	if after.geodata != before.geodata {
+		// A pin this save makes must not start on a target that is already lost.
+		previous.gone = unavailableTargets{}
+	}
+	if loss := lossOf(previous, after, after.geodata); loss != "" {
+		return refuse(loss, "geodata updates")
 	}
 	panelTag, err := getStringSetting(db, "panelOutbound")
 	if err != nil {
 		return err
 	}
-	if newlyLost(panelTag) {
-		return refuse(panelTag, "the panel's own traffic")
+	if loss := lossOf(before, after, panelTag); loss != "" {
+		return refuse(loss, "the panel's own traffic")
+	}
+
+	// Switched off, a node or inbound uses nothing now, but its pin must still name the same
+	// target when it is switched on again. A disabled outbound refuses it by itself then.
+	pinned := func(tag string, enabled bool) string {
+		if !enabled && after.owners[tag] == before.owners[tag] {
+			return ""
+		}
+		return lossOf(before, after, tag)
 	}
 	var nodes []*model.Node
-	if err := db.Where("enable = ? AND outbound_tag <> ''", true).Order("id asc").Find(&nodes).Error; err != nil {
+	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {
 		return err
 	}
 	for _, node := range nodes {
-		if newlyLost(node.OutboundTag) {
-			return refuse(node.OutboundTag, fmt.Sprintf("node %q", node.Name))
+		if loss := pinned(node.OutboundTag, node.Enable); loss != "" {
+			return refuse(loss, fmt.Sprintf("node %q", node.Name))
 		}
 	}
 	var inbounds []*model.Inbound
-	if err := db.Where("enable = ? AND node_id IS NULL AND protocol = ?", true, model.MTProto).Order("id asc").Find(&inbounds).Error; err != nil {
+	if err := db.Where("node_id IS NULL AND protocol = ?", model.MTProto).Order("id asc").Find(&inbounds).Error; err != nil {
 		return err
 	}
 	for _, inbound := range inbounds {
-		if tag := mtprotoEgressTag(inbound); newlyLost(tag) {
-			return refuse(tag, fmt.Sprintf("inbound %q", inbound.Tag))
+		if loss := pinned(mtprotoEgressTag(inbound), inbound.Enable); loss != "" {
+			return refuse(loss, fmt.Sprintf("inbound %q", inbound.Tag))
 		}
 	}
 	return nil
