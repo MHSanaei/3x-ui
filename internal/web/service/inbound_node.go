@@ -563,16 +563,114 @@ func liftActivatedClientRecordExpiries(scope *gorm.DB) error {
 		UpdateColumn("expiry_time", gorm.Expr("("+deadline+")")).Error
 }
 
+// inboundsOfClients scopes a query to the inbounds the scoped clients are attached to.
+func inboundsOfClients(db *gorm.DB, clients *gorm.DB) *gorm.DB {
+	return db.Where("id IN (?)", db.Table("client_inbounds").Select("client_inbounds.inbound_id").
+		Where("client_inbounds.client_id IN (?)", clients.Select("clients.id")))
+}
+
+// inboundsMissingDeadline returns the scoped inbounds that still store the duration of a client whose
+// deadline is running, with that deadline already put into Settings.
+func inboundsMissingDeadline(db *gorm.DB, scope *gorm.DB) ([]*model.Inbound, error) {
+	var inbounds []*model.Inbound
+	// The text match spares parsing every blob that holds no duration at all.
+	if err := scope.Select("id", "settings").
+		Where(`settings LIKE '%"expiryTime":-%' OR settings LIKE '%"expiryTime": -%'`).
+		Order("id").Find(&inbounds).Error; err != nil {
+		return nil, err
+	}
+	cache := &nodeSettingsCache{}
+	delayed := make(map[string]struct{})
+	for _, ib := range inbounds {
+		for _, m := range cache.rawMeta(ib.Settings).meta {
+			if m.ok && m.email != "" && m.expiryTime < 0 {
+				delayed[m.email] = struct{}{}
+			}
+		}
+	}
+	deadlines := make(map[string]int64)
+	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(delayed)), sqlInChunk) {
+		var rows []xray.ClientTraffic
+		if err := db.Select("email", "expiry_time").Where("email IN ? AND expiry_time > 0", emails).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			deadlines[rows[i].Email] = rows[i].ExpiryTime
+		}
+	}
+	return slices.DeleteFunc(inbounds, func(ib *model.Inbound) bool {
+		activated := make(map[string]*xray.ClientTraffic)
+		for _, m := range cache.rawMeta(ib.Settings).meta {
+			if deadline, ok := deadlines[m.email]; ok && m.expiryTime < 0 {
+				// The entry keeps its own enable: only the deadline is stale here.
+				activated[m.email] = &xray.ClientTraffic{ExpiryTime: deadline, Enable: m.enable}
+			}
+		}
+		settings, changed := liftClientLifecycleInSettingsCached(ib.Settings, activated, cache)
+		ib.Settings = settings
+		return !changed
+	}), nil
+}
+
+// liftActivatedInboundExpiries stores a running deadline in every scoped inbound that still has the
+// client's duration: saving such an inbound would restart the first use (#7714).
+func liftActivatedInboundExpiries(tx *gorm.DB, scope *gorm.DB) (bool, error) {
+	inbounds, err := inboundsMissingDeadline(tx, scope)
+	if err != nil {
+		return false, err
+	}
+	lifted := false
+	for _, ib := range inbounds {
+		// A move digests the settings it reserved; the repair job lifts them once it ends.
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", ib.Settings).Error; err != nil {
+			return false, err
+		}
+		lifted = true
+	}
+	return lifted, nil
+}
+
 // RepairClientActivationExpiries visits a bounded primary-key window for legacy drift.
 func (s *ClientService) RepairClientActivationExpiries(afterID int) (int, error) {
 	var upperID int
+	inWindow := func(db *gorm.DB) *gorm.DB {
+		return db.Model(&model.ClientRecord{}).Where("clients.id > ? AND clients.id <= ?", afterID, upperID)
+	}
 	err := runSerializedTx(func(tx *gorm.DB) error {
 		window := tx.Model(&model.ClientRecord{}).Select("id").Where("id > ?", afterID).Order("id").Limit(4000)
 		if err := tx.Table("(?) AS window_ids", window).Select("COALESCE(MAX(id), 0)").Scan(&upperID).Error; err != nil || upperID == 0 {
 			return err
 		}
-		return liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("id > ? AND id <= ?", afterID, upperID))
+		return liftActivatedClientRecordExpiries(inWindow(tx))
 	})
+	if err != nil || upperID == 0 {
+		return upperID, err
+	}
+	// Clients nobody has used yet always match the text filter, so parse off the writer
+	// and take it only for real drift, which is read again there.
+	db := database.GetDB()
+	drifted, err := inboundsMissingDeadline(db, inboundsOfClients(db, inWindow(db)))
+	if err != nil || len(drifted) == 0 {
+		return upperID, err
+	}
+	ids := make([]int, len(drifted))
+	for i, ib := range drifted {
+		ids[i] = ib.Id
+	}
+	var lifted bool
+	err = runSerializedTx(func(tx *gorm.DB) error {
+		var err error
+		lifted, err = liftActivatedInboundExpiries(tx, tx.Where("id IN ?", ids))
+		return err
+	})
+	if err == nil && lifted {
+		InvalidateSubData()
+	}
 	return upperID, err
 }
 
@@ -1268,7 +1366,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 	structuralChange := false
 	activatedEmails := make(map[string]struct{})
-	adoptedSettingsChanged := false
+	storedSettingsChanged := false
 	lifecycleLifted := false
 	var sweptTags []string
 
@@ -1970,7 +2068,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			for _, id := range linkResult.detached {
 				detached[id] = struct{}{}
 			}
-			adoptedSettingsChanged = adoptedSettingsChanged || settingsChanged
+			storedSettingsChanged = storedSettingsChanged || settingsChanged
 			lifecycleLifted = lifecycleLifted || liftChanged
 			// Stamp the un-lifted wire blob so reconciliation can push lifecycle lifts.
 			if adopt && !isNew && (liftChanged || c.Settings != p.wireSettings || adoptedWireConfigChanged(c, snapIb)) {
@@ -2001,6 +2099,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		if err := liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)); err != nil {
 			return false, err
 		}
+		lifted, err := liftActivatedInboundExpiries(tx, inboundsOfClients(tx, tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)))
+		if err != nil {
+			return false, err
+		}
+		storedSettingsChanged = storedSettingsChanged || lifted
 	}
 
 	var legacyDomains map[string]legacyCounterDomain
@@ -2043,7 +2146,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		reportedRemoteTagConflict.Delete(fmt.Sprintf("%d:%s", nodeID, tag))
 	}
 	logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=true", nodeID, time.Since(txStarted).Milliseconds())
-	if adoptedSettingsChanged {
+	if storedSettingsChanged {
 		InvalidateSubData()
 	}
 
