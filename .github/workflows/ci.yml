@@ -359,6 +359,8 @@ jobs:
             TestNodeFirstUseReachesLinkedInboundsPostgres
             TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
+            TestNodeCutOffReachesLinkedInboundsPostgres
+            TestClientCutOffByNodeUsageComesBackPostgres
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-deadlines.log

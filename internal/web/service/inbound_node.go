@@ -351,7 +351,7 @@ func upsertNodeBaselines(tx *gorm.DB, changes map[string]model.NodeClientTraffic
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen"}),
+		DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen", "reset_count"}),
 	}).CreateInBatches(rows, sqliteMaxVars/6).Error
 }
 
@@ -555,6 +555,18 @@ func nodeClientRenewed(existing *xray.ClientTraffic, cs xray.ClientTraffic, coun
 	return counterDipped
 }
 
+// nodeRenewedItself reports a node that began the client's new period on its own clock, so its counters are
+// of that period. Without a baseline only the master's own count can tell.
+func nodeRenewedItself(master *xray.ClientTraffic, cs xray.ClientTraffic, lastCount int, seen, dipped bool, now int64) bool {
+	if cs.ExpiryTime <= now {
+		return false
+	}
+	if !seen {
+		return cs.ResetCount >= master.ResetCount
+	}
+	return dipped || cs.ResetCount > lastCount
+}
+
 // liftActivatedClientRecordExpiries copies a node-activated deadline from
 // client_traffics onto client records still holding the negative duration (#5714).
 func liftActivatedClientRecordExpiries(scope *gorm.DB) error {
@@ -622,12 +634,16 @@ func inboundsMissingDeadline(db *gorm.DB, scope *gorm.DB) ([]*model.Inbound, err
 	}), nil
 }
 
-// liftActivatedInboundExpiries stores a running deadline in every scoped inbound that still has the
+// liftActivatedInboundExpiries stores a running deadline in each of the inbounds that still has the
 // client's duration: saving such an inbound would restart the first use (#7714).
-func liftActivatedInboundExpiries(tx *gorm.DB, scope *gorm.DB) (bool, error) {
-	inbounds, err := inboundsMissingDeadline(tx, scope)
-	if err != nil {
-		return false, err
+func liftActivatedInboundExpiries(tx *gorm.DB, ids []int) (bool, error) {
+	var inbounds []*model.Inbound
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		missing, err := inboundsMissingDeadline(tx, tx.Where("id IN ?", batch))
+		if err != nil {
+			return false, err
+		}
+		inbounds = append(inbounds, missing...)
 	}
 	lifted := false
 	for _, ib := range inbounds {
@@ -645,19 +661,13 @@ func liftActivatedInboundExpiries(tx *gorm.DB, scope *gorm.DB) (bool, error) {
 	return lifted, nil
 }
 
-// cutOffClients returns the switched-off clients their quota or deadline cut off, not an operator. The
-// node's own counters are judged as well: a master that adopted it undercounts them (#4917).
-func cutOffClients(tx *gorm.DB, stats map[string]*xray.ClientTraffic, node map[string]nodeTrafficCounter) (map[string]struct{}, error) {
+// cutOffClients returns the switched-off clients their quota or deadline cut off, not an operator.
+func cutOffClients(tx *gorm.DB, stats map[string]*xray.ClientTraffic) (map[string]struct{}, error) {
 	var switchedOff []xray.ClientTraffic
-	for email, row := range stats {
-		if row.Enable {
-			continue
+	for _, row := range stats {
+		if !row.Enable {
+			switchedOff = append(switchedOff, *row)
 		}
-		off := *row
-		if used := node[email]; used.Up+used.Down > off.Up+off.Down {
-			off.Up, off.Down = used.Up, used.Down
-		}
-		switchedOff = append(switchedOff, off)
 	}
 	return lifecycleDisabledEmails(tx, switchedOff)
 }
@@ -673,10 +683,13 @@ type nodeRenewal struct {
 func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *trafficMutationBatch) (bool, error) {
 	carried := false
 	cache := &nodeSettingsCache{}
-	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(renewals)), sqlInChunk) {
+	ids, err := linkedInboundIDs(tx, slices.Sorted(maps.Keys(renewals)))
+	if err != nil {
+		return false, err
+	}
+	for _, page := range chunkInts(ids, sqlInChunk) {
 		var inbounds []*model.Inbound
-		if err := inboundsOfClients(tx, tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)).
-			Order("id").Find(&inbounds).Error; err != nil {
+		if err := tx.Where("id IN ?", page).Order("id").Find(&inbounds).Error; err != nil {
 			return false, err
 		}
 		for _, ib := range inbounds {
@@ -693,7 +706,8 @@ func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *traf
 				}
 			}
 			settings, changed := liftClientLifecycleInSettingsCached(ib.Settings, rows, cache)
-			if !changed {
+			// A client that is back needs the core even when its entry already reads so.
+			if !changed && len(restored) == 0 {
 				continue
 			}
 			// A move digests the settings it reserved; the next save of the inbound catches up.
@@ -702,10 +716,12 @@ func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *traf
 			} else if err != nil {
 				return false, err
 			}
-			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", settings).Error; err != nil {
-				return false, err
+			if changed {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", settings).Error; err != nil {
+					return false, err
+				}
+				carried = true
 			}
-			carried = true
 			// Nodes renew on their own clock, so only the local core needs the client back.
 			if ib.NodeID == nil && ib.Enable && len(restored) > 0 {
 				ib.Settings = settings
@@ -714,6 +730,28 @@ func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *traf
 		}
 	}
 	return carried, nil
+}
+
+// spreadNodeCutOff takes clients a node cut off away from their other inbounds. The shared row is off by
+// now, so disableInvalidClients, which looks for enabled rows, would never find them.
+func (s *InboundService) spreadNodeCutOff(tx *gorm.DB, nodeID int, emails []string, now int64, cutSessions bool, batch *trafficMutationBatch) error {
+	byNode, err := s.switchOffOnInbounds(tx, emails, batch)
+	if err != nil {
+		return err
+	}
+	if err := switchOffClientRecords(tx, emails, now); err != nil {
+		return err
+	}
+	// The reporting node has done all of this already.
+	delete(batch.nodeIDs, nodeID)
+	delete(byNode, nodeID)
+	if err := batch.markNodesTx(tx); err != nil {
+		return err
+	}
+	if cutSessions && len(byNode) > 0 {
+		return queueRemoteDepletion(tx, byNode)
+	}
+	return nil
 }
 
 // RepairClientActivationExpiries visits a bounded primary-key window for legacy drift.
@@ -746,7 +784,7 @@ func (s *ClientService) RepairClientActivationExpiries(afterID int) (int, error)
 	var lifted bool
 	err = runSerializedTx(func(tx *gorm.DB) error {
 		var err error
-		lifted, err = liftActivatedInboundExpiries(tx, tx.Where("id IN ?", ids))
+		lifted, err = liftActivatedInboundExpiries(tx, ids)
 		return err
 	})
 	if err == nil && lifted {
@@ -1082,6 +1120,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	masterGuid, _ := (&SettingService{}).GetPanelGuid()
+	cutSessions, settingErr := (&SettingService{}).GetRestartXrayOnClientDepleted()
+	if settingErr != nil {
+		logger.Warning("get RestartXrayOnClientDepleted failed:", settingErr)
+	}
 
 	var tx *gorm.DB
 	var txStarted time.Time
@@ -1263,6 +1305,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	nodeBaselines := make(map[string]nodeTrafficCounter)
+	nodeResetCounts := make(map[string]int)
 	dippedWhileFrozen := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
 	if err := readDB.Model(&model.NodeClientTraffic{}).
@@ -1272,6 +1315,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 	for i := range baselineRows {
 		nodeBaselines[baselineRows[i].Email] = nodeTrafficCounter{Up: baselineRows[i].Up, Down: baselineRows[i].Down}
+		nodeResetCounts[baselineRows[i].Email] = baselineRows[i].ResetCount
 		if baselineRows[i].DippedWhileFrozen {
 			dippedWhileFrozen[baselineRows[i].Email] = true
 		}
@@ -1383,7 +1427,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		*replay = nodeAccountingReplay{
 			checked: true, master: masterRevision, lifecycle: lifecycleRevision,
-			dirty: dirty, dirtyAt: nodeRow.ConfigDirtyAt, owedResets: owedResets,
+			dirty: dirty, dirtyAt: nodeRow.ConfigDirtyAt, owedResets: maps.Clone(owedResets),
 		}
 	}
 	if skipStructure {
@@ -1452,7 +1496,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	storedSettingsChanged := false
 	renewals := make(map[string]nodeRenewal)
 	var cutOff map[string]struct{}
-	coreAdds := newTrafficMutationBatch()
+	var cutOffHere, renewedThere, pushedThere []string
+	coreChanges := newTrafficMutationBatch()
 	lifecycleLifted := false
 	var sweptTags []string
 
@@ -1803,11 +1848,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 	baselineChanges := make(map[string]model.NodeClientTraffic)
 	var trafficWrites []nodeClientTrafficWrite
-	stageBaseline := func(email string, counter nodeTrafficCounter, dipped bool) {
+	stageBaseline := func(email string, counter nodeTrafficCounter, resetCount int, dipped bool) {
 		baselineChanges[email] = model.NodeClientTraffic{
-			NodeId: nodeID, Email: email, Up: counter.Up, Down: counter.Down, DippedWhileFrozen: dipped,
+			NodeId: nodeID, Email: email, Up: counter.Up, Down: counter.Down, DippedWhileFrozen: dipped, ResetCount: resetCount,
 		}
 		nodeBaselines[email] = counter
+		nodeResetCounts[email] = resetCount
 		if dipped {
 			dippedWhileFrozen[email] = true
 		} else {
@@ -1846,6 +1892,27 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 			// Node-wide total, not this inbound's possibly-stale copy (#5274).
 			canon := nodeEmailTotals[cs.Email]
+			base, seen := nodeBaselines[cs.Email]
+			dippedNow := seen && (canon.Up < base.Up || canon.Down < base.Down)
+			// A dip seen while frozen stays owed until an unfrozen tick judges it.
+			counterDipped := dippedWhileFrozen[cs.Email] || dippedNow
+			sameRenewal := false
+			if master := statByEmail[cs.Email]; master != nil && owedResets[cs.Email] {
+				lastCount := nodeResetCounts[cs.Email]
+				switch {
+				case nodeRenewedItself(master, cs, lastCount, seen, counterDipped, now):
+					sameRenewal = true
+					delete(owedResets, cs.Email)
+					renewedThere = append(renewedThere, cs.Email)
+					if dippedNow || cs.ResetCount > lastCount {
+						// Its counters started again from zero, and none of that has been counted yet.
+						base = nodeTrafficCounter{}
+					}
+				case cs.ExpiryTime <= 0 || cs.ExpiryTime >= master.ExpiryTime:
+					owedResets[cs.Email] = false
+					pushedThere = append(pushedThere, cs.Email)
+				}
+			}
 			// Until the node applies a reset it owes, its verdict rests on the
 			// pre-reset counters: only usage may move for this client.
 			_, owed := owedResets[cs.Email]
@@ -1853,7 +1920,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			_, movingEmail := fencedEmails[strings.ToLower(cs.Email)]
 			clientFrozen := lifecycleFrozen || owed || onlyUsage || protected || movingEmail
 
-			base, seen := nodeBaselines[cs.Email]
 			var deltaUp, deltaDown int64
 			if seen {
 				if deltaUp = canon.Up - base.Up; deltaUp < 0 {
@@ -1863,8 +1929,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					deltaDown = 0
 				}
 			}
-			// A dip seen while frozen stays owed until an unfrozen tick judges it.
-			counterDipped := dippedWhileFrozen[cs.Email] || (seen && (canon.Up < base.Up || canon.Down < base.Down))
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
 				if dirty || protected || movingEmail {
@@ -1909,7 +1973,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					activatedEmails[row.Email] = struct{}{}
 				}
 				structuralChange = true
-				stageBaseline(cs.Email, canon, false)
+				stageBaseline(cs.Email, canon, cs.ResetCount, false)
 				continue
 			}
 
@@ -1926,7 +1990,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 			}
 
-			renewed := !clientFrozen && seen && existing != nil && nodeClientRenewed(existing, cs, counterDipped)
+			renewed := !clientFrozen && !sameRenewal && seen && existing != nil && nodeClientRenewed(existing, cs, counterDipped)
 			if renewed {
 				// Reject when the node's own settings still carry the old absolute:
 				// lagging ClientStats after a master shorten mimic a renew (#6228).
@@ -1939,14 +2003,19 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 			if renewed {
 				renewal := nodeRenewal{deadline: cs.ExpiryTime}
-				if cs.Enable && !existing.Enable {
-					// Nodes before v3.12 also switch on a client the operator disabled by hand.
+				if !existing.Enable {
+					// The node cannot tell: old ones switch every client on, others keep off one they were told
+					// is off. And the core checks no limit, so the period must run by the master's clock too.
 					if cutOff == nil {
-						if cutOff, err = cutOffClients(tx, statByEmail, nodeBaselines); err != nil {
+						if cutOff, err = cutOffClients(tx, statByEmail); err != nil {
 							return false, err
 						}
 					}
-					_, renewal.restore = cutOff[cs.Email]
+					period := cs
+					period.Up, period.Down = canon.Up, canon.Down
+					_, cs.Enable = cutOff[cs.Email]
+					cs.Enable = cs.Enable && masterLimitsAllowClient(&period, now, 0, 0)
+					renewal.restore = cs.Enable
 				}
 				renewals[cs.Email] = renewal
 				// A renewal starts a fresh quota window: adopt the node's counters
@@ -1989,16 +2058,19 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					if row.ExpiryTime <= 0 && next.ExpiryTime > 0 {
 						activatedEmails[cs.Email] = struct{}{}
 					}
+					if row.Enable && !next.Enable {
+						cutOffHere = append(cutOffHere, cs.Email)
+					}
 					*row = next
 				}
 			}
-			// The baseline always follows the node so a delta is added once; a frozen
-			// tick cannot judge a renewal, so its dip is carried on the row instead.
-			stillOwed := clientFrozen && counterDipped
-			if seen && base == canon && stillOwed == dippedWhileFrozen[cs.Email] {
+			// The baseline follows the node so a delta is added once. A frozen tick cannot judge a renewal and
+			// carries the dip on the row, unless it was seen in a period that has ended.
+			stillOwed := clientFrozen && counterDipped && !owedResets[cs.Email]
+			if seen && nodeBaselines[cs.Email] == canon && nodeResetCounts[cs.Email] == cs.ResetCount && stillOwed == dippedWhileFrozen[cs.Email] {
 				continue
 			}
-			stageBaseline(cs.Email, canon, stillOwed)
+			stageBaseline(cs.Email, canon, cs.ResetCount, stillOwed)
 		}
 
 		if skipStructure || protected {
@@ -2192,21 +2264,37 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if err := applyNodeTrafficWrites(tx, trafficWrites, now); err != nil {
 		return false, err
 	}
-	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(activatedEmails)), sqlInChunk) {
+	activated := slices.Sorted(maps.Keys(activatedEmails))
+	for _, emails := range chunkStrings(activated, sqlInChunk) {
 		if err := liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)); err != nil {
 			return false, err
 		}
-		lifted, err := liftActivatedInboundExpiries(tx, inboundsOfClients(tx, tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)))
-		if err != nil {
-			return false, err
-		}
-		storedSettingsChanged = storedSettingsChanged || lifted
 	}
-	carried, err := carryNodeRenewals(tx, renewals, coreAdds)
+	activatedInbounds, err := linkedInboundIDs(tx, activated)
+	if err != nil {
+		return false, err
+	}
+	lifted, err := liftActivatedInboundExpiries(tx, activatedInbounds)
+	if err != nil {
+		return false, err
+	}
+	storedSettingsChanged = storedSettingsChanged || lifted
+	carried, err := carryNodeRenewals(tx, renewals, coreChanges)
 	if err != nil {
 		return false, err
 	}
 	storedSettingsChanged = storedSettingsChanged || carried
+	if err := settleNodePeriods(tx, nodeID, renewedThere, pushedThere); err != nil {
+		return false, err
+	}
+	if err := closeNodePeriods(tx, slices.Sorted(maps.Keys(renewals)), nodeID); err != nil {
+		return false, err
+	}
+	if len(cutOffHere) > 0 {
+		if err := s.spreadNodeCutOff(tx, nodeID, cutOffHere, now, cutSessions, coreChanges); err != nil {
+			return false, err
+		}
+	}
 
 	var legacyDomains map[string]legacyCounterDomain
 	if authority != nil {
@@ -2251,8 +2339,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if storedSettingsChanged {
 		InvalidateSubData()
 	}
-	if s.applyTrafficMutationBatch(coreAdds) {
+	if s.applyTrafficMutationBatch(coreChanges) {
 		(&XrayService{}).SetToNeedRestart()
+	}
+	if len(cutOffHere) > 0 {
+		queueLocalDepletionRestart(coreChanges)
 	}
 	if replay != nil {
 		replay.renewedEmails = slices.Sorted(maps.Keys(renewals))
