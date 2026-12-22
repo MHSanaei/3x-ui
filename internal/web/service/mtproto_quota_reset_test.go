@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -106,6 +107,50 @@ func TestPanelResetsZeroSidecarQuota(t *testing.T) {
 			t.Fatalf("sidecar quota resets %v, want [mtga]", got)
 		}
 	})
+}
+
+// A renewal a node reports zeroes the local sidecar's quota too, but only once the database
+// writer is free: a sidecar that does not answer must not hold up every other write.
+func TestNodeRenewalResetsSidecarQuotaOffTheWriter(t *testing.T) {
+	t.Setenv("MTG_FAKE_RESET_HANGS", "1")
+	ended := time.Now().Add(-time.Second).UnixMilli()
+	renewed := ended + 30*24*time.Hour.Milliseconds()
+	_, logPath := startQuotaSidecar(t, 46208, model.Client{Enable: true, Reset: 30, ExpiryTime: ended})
+	resetTrafficWriterForTest(t)
+	StartTrafficWriter()
+	db := database.GetDB()
+	node := model.Node{Name: "renewing", Address: "127.0.0.1", Port: 2097, Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	createNodeInboundWithClient(t, db, node.Id, "renewing-in", 46209, "mtga")
+	svc := &InboundService{}
+	report := func(stats xray.ClientTraffic) error {
+		stats.Email, stats.Enable, stats.Reset = "mtga", true, 30
+		settings := fmt.Sprintf(`{"clients":[{"email":"mtga","enable":true,"expiryTime":%d,"reset":30}]}`, stats.ExpiryTime)
+		_, err := svc.SetRemoteTraffic(node.Id, &runtime.TrafficSnapshot{
+			Inbounds: []*model.Inbound{{Tag: "renewing-in", Settings: settings, ClientStats: []xray.ClientTraffic{stats}}},
+		}, false, false)
+		return err
+	}
+	if err := report(xray.ClientTraffic{Up: 5, ExpiryTime: ended}); err != nil {
+		t.Fatal(err)
+	}
+
+	merged := make(chan error, 1)
+	go func() { merged <- report(xray.ClientTraffic{ExpiryTime: renewed, ResetCount: 1}) }()
+	waitFakeMtgLog(t, logPath, "reset:mtga")
+	start := time.Now()
+	if err := submitTrafficWrite(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The sidecar call gives up after 3 seconds.
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("a database write waited %v for the sidecar", waited)
+	}
+	if err := <-merged; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Resetting inbound counters leaves every client's usage in place, so the

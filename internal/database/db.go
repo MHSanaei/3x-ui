@@ -149,6 +149,19 @@ func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
 }
 
+func migrateNodeRenewalColumns(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if migrator.HasTable(&model.NodeClientTraffic{}) && !migrator.HasColumn(&model.NodeClientTraffic{}, "reset_count") {
+		if err := migrator.AddColumn(&model.NodeClientTraffic{}, "ResetCount"); err != nil {
+			return err
+		}
+	}
+	if migrator.HasTable(&model.NodePendingReset{}) && !migrator.HasColumn(&model.NodePendingReset{}, "after_renewal") {
+		return migrator.AddColumn(&model.NodePendingReset{}, "AfterRenewal")
+	}
+	return nil
+}
+
 // Existing nodes start with NULL telemetry until their next successful heartbeat.
 func migrateNodeTelemetryColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
@@ -198,6 +211,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeRenewalColumns(db); err != nil {
 		return err
 	}
 	if err := migrateNodeTelemetryColumn(db); err != nil {

@@ -45,12 +45,13 @@ func TestNodeRenew_ReenablesDepletedClient(t *testing.T) {
 	svc := &InboundService{}
 
 	const email = "renew-enable"
-	syncNode(t, svc, 1, "n1-in", xray.ClientTraffic{Email: email, Up: 900, Down: 100, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Enable: true})
+	syncNode(t, svc, 1, "n1-in", xray.ClientTraffic{Email: email, Total: 1000, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Enable: true})
+	syncNode(t, svc, 1, "n1-in", xray.ClientTraffic{Email: email, Up: 900, Down: 100, Total: 1000, ExpiryTime: renewFirstExpiry, Reset: renewPeriodDays, Enable: true})
 	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Update("enable", false).Error; err != nil {
 		t.Fatalf("force-disable master row: %v", err)
 	}
 
-	syncNode(t, svc, 1, "n1-in", xray.ClientTraffic{Email: email, Up: 0, Down: 0, ExpiryTime: renewSecondExpiry, Reset: renewPeriodDays, Enable: true})
+	syncNode(t, svc, 1, "n1-in", xray.ClientTraffic{Email: email, Up: 0, Down: 0, Total: 1000, ExpiryTime: renewSecondExpiry, Reset: renewPeriodDays, Enable: true})
 	if ct := readTraffic(t, db, email); !ct.Enable {
 		t.Error("renewal must re-enable the master row when the node reports the client enabled")
 	}
