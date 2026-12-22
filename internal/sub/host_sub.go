@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 )
 
 // hostBinding is how a client's host binding applies to one inbound.
@@ -529,6 +530,7 @@ func hostFinalMask(ep map[string]any) map[string]any {
 	return masks
 }
 
+
 func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 	if e.ep == nil {
 		return "", false
@@ -544,7 +546,9 @@ func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 			base = baseMap
 		}
 	}
-	return marshalFinalMask(mergeFinalMask(base, masks))
+	merged := mergeFinalMask(base, masks)
+	streamcompat.ReplaceRefusedValues(map[string]any{"network": network, "finalmask": merged})
+	return marshalFinalMask(merged)
 }
 
 // applyEndpointHostPathObj is applyEndpointHostPath for the VMess object form.

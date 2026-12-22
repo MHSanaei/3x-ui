@@ -37,7 +37,7 @@ func finalRulesOfFirstOutbound(t *testing.T, raw string) (json.RawMessage, []any
 func TestRewriteFreedomFinalRuleDelay(t *testing.T) {
 	before, _ := finalRulesOfFirstOutbound(t, legacyFinalRuleDelayTemplate)
 	err := xray.ValidateOutboundConfig(before)
-	if err == nil || !strings.Contains(err.Error(), "only supported for block finalRules") {
+	if err == nil || !strings.Contains(err.Error(), "only supported for firewall action block") {
 		t.Fatalf("expected the vendored core to refuse a delay on an allow rule, got %v", err)
 	}
 

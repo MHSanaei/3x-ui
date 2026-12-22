@@ -336,7 +336,7 @@ func TestParseTrojanAndSS_CoreFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse trojan: %v", err)
 	}
-	srv := tr.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	srv := tr.Outbound["settings"].(map[string]any)
 	if srv["address"] != "t.com" || srv["port"] != 443 || srv["password"] != "secret" {
 		t.Errorf("trojan server = %#v", srv)
 	}
@@ -346,7 +346,7 @@ func TestParseTrojanAndSS_CoreFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ss: %v", err)
 	}
-	ssrv := ss.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	ssrv := ss.Outbound["settings"].(map[string]any)
 	if ssrv["address"] != "s.com" || ssrv["port"] != 8388 || ssrv["password"] != "sspass" || ssrv["method"] != "aes-256-gcm" {
 		t.Errorf("ss server = %#v", ssrv)
 	}

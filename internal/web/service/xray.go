@@ -30,6 +30,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -674,10 +676,15 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
+	xrayConfig.OutboundConfigs = upgradeLegacyOutbounds(xrayConfig.OutboundConfigs)
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
 		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamUDPHop)
 	xrayConfig.OutboundConfigs = dropXDriveOutboundsRefusedByCore(xrayConfig.OutboundConfigs)
 	sanitizeVlessInboundTestseeds(xrayConfig.InboundConfigs)
+	for i := range xrayConfig.InboundConfigs {
+		stream := &xrayConfig.InboundConfigs[i].StreamSettings
+		*stream = json_util.RawMessage(canonicalizeStream(string(*stream), streamcompat.ReplaceRefusedValues))
+	}
 	// Bridge amneziawg outbounds before anything else reads OutboundConfigs;
 	// the core has no amneziawg proxy and would reject the raw entry.
 	if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
@@ -914,6 +921,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 
 			// A row that skipped the save path can still carry an xdns shape older than 26.10.10.
 			maskcompat.UpgradeLegacyXdns(stream["finalmask"])
+			streamcompat.ReplaceRefusedValues(stream)
 
 			// xray-core v26.6.22 (#6258) renamed the XHTTP session keys and
 			// kept no fallback. Lift legacy sessionPlacement/sessionKey onto the
@@ -3420,6 +3428,13 @@ func liftXhttpSessionIDKeys(stream map[string]any) bool {
 	return changed
 }
 
+// upgradeLegacyOutbounds heals a template that skipped the seeder and the save path (a restored
+// backup, a direct DB edit): one outbound in a removed shape stops the whole core.
+func upgradeLegacyOutbounds(raw json_util.RawMessage) json_util.RawMessage {
+	upgraded, _ := outboundcompat.UpgradeList(raw, outboundcompat.Upgrade)
+	return upgraded
+}
+
 // healOutboundStreams applies every heal to each outbound's streamSettings, returning the
 // original bytes when none changed anything so the hot-reload diff sees no edit.
 func healOutboundStreams(raw json_util.RawMessage, heals ...func(stream map[string]any) bool) json_util.RawMessage {
@@ -3486,7 +3501,7 @@ func sanitizeVlessOutboundTestseeds(raw json_util.RawMessage) json_util.RawMessa
 }
 
 // dropXDriveOutboundsRefusedByCore keeps out an XDRIVE outbound stored before xray-core 26.10.17
-// required VLESS encryption and mux on it (#7182), which would stop the whole core at startup.
+// required VLESS encryption on it (#7182), which would stop the whole core at startup.
 func dropXDriveOutboundsRefusedByCore(raw json_util.RawMessage) json_util.RawMessage {
 	var outbounds []json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &outbounds) != nil {

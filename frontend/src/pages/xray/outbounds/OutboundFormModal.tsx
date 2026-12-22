@@ -62,7 +62,7 @@ import {
   HysteriaForm,
   KcpForm,
   MasqueForm,
-  MuxForm,
+  MultiplexForm,
   RawForm,
   SockoptForm,
   WsForm,
@@ -304,11 +304,13 @@ export default function OutboundFormModal({
    * wsSettings, etc.) so the DU branch matches. Preserve security if
    * the new network supports it, otherwise force back to 'none'.
    */
-  // xray-core 26.10.17 (#7182) dials XDRIVE only through Mux, so picking XDRIVE turns Mux on.
+  // XDRIVE multiplexes even when nothing asks for it and refuses "skip" (validateXDrive).
   function onNetworkChange(next: string) {
     const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
     methods.setValue('streamSettings', applyNetworkChange(protocol, stream, next) as StreamValue);
-    if (next === 'xdrive') methods.setValue('mux.enabled', true);
+    if (next === 'xdrive' && methods.getValues('multiplex.xudpProxyUDP443') === 'skip') {
+      methods.setValue('multiplex.xudpProxyUDP443', 'reject');
+    }
   }
 
   function onXmuxToggle(checked: boolean) {
@@ -735,7 +737,7 @@ export default function OutboundFormModal({
                         />
                       )}
 
-                      <MuxForm protocol={protocol} network={network} flow={flow} />
+                      <MultiplexForm protocol={protocol} network={network} flow={flow} />
                     </>
                   ),
                 },

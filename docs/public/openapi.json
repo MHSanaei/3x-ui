@@ -22215,13 +22215,9 @@
                     "protocol": "trojan",
                     "tag": "edge",
                     "settings": {
-                      "servers": [
-                        {
-                          "address": "example.com",
-                          "port": 443,
-                          "password": "secret"
-                        }
-                      ]
+                      "address": "example.com",
+                      "port": 443,
+                      "password": "secret"
                     },
                     "streamSettings": {
                       "network": "tcp",

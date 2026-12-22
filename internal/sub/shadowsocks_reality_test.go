@@ -32,10 +32,8 @@ func TestShadowsocksRealityJSONOutbound(t *testing.T) {
 			var outbound struct {
 				Protocol string `json:"protocol"`
 				Settings struct {
-					Servers []struct {
-						Method   string `json:"method"`
-						Password string `json:"password"`
-					} `json:"servers"`
+					Method   string `json:"method"`
+					Password string `json:"password"`
 				} `json:"settings"`
 				StreamSettings struct {
 					Security        string         `json:"security"`
@@ -45,10 +43,10 @@ func TestShadowsocksRealityJSONOutbound(t *testing.T) {
 			if err := json.Unmarshal(raw, &outbound); err != nil {
 				t.Fatalf("outbound json: %v\n%s", err, raw)
 			}
-			if outbound.Protocol != "shadowsocks" || len(outbound.Settings.Servers) != 1 {
+			if outbound.Protocol != "shadowsocks" {
 				t.Fatalf("unexpected outbound: %s", raw)
 			}
-			server := outbound.Settings.Servers[0]
+			server := outbound.Settings
 			if server.Method != tc.method || server.Password != tc.wantPassword {
 				t.Fatalf("server method/password = %q/%q, want %q/%q", server.Method, server.Password, tc.method, tc.wantPassword)
 			}
@@ -103,9 +101,7 @@ func TestShadowsocksRealityHostOverrides(t *testing.T) {
 	}
 	var outbound struct {
 		Settings struct {
-			Servers []struct {
-				Server string `json:"address"`
-			} `json:"servers"`
+			Address string `json:"address"`
 		} `json:"settings"`
 		StreamSettings struct {
 			Security string `json:"security"`
@@ -114,7 +110,7 @@ func TestShadowsocksRealityHostOverrides(t *testing.T) {
 	if err := json.Unmarshal(config.Outbounds[0], &outbound); err != nil {
 		t.Fatal(err)
 	}
-	if outbound.Settings.Servers[0].Server != "same.example" || outbound.StreamSettings.Security != "reality" {
+	if outbound.Settings.Address != "same.example" || outbound.StreamSettings.Security != "reality" {
 		t.Fatalf("unexpected JSON override outbound: %s", outbounds[0])
 	}
 

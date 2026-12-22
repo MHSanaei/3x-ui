@@ -45,8 +45,8 @@ network writes its own settings key on the wire (`tcpSettings`, `kcpSettings`, �
 
 | Field              | Default     | Meaning                                                          |
 | ------------------ | ----------- | ---------------------------------------------------------------- |
-| `mtu`              | `1350`      | Maximum transmission unit, in bytes (21–8192; keep it at 4000 or less behind a FinalMask UDP mask). |
-| `tti`              | `20`        | Transmission time interval, in ms (10–1000). Lower = more responsive, more overhead. |
+| `mtu`              | `1350`      | Maximum transmission unit, in bytes (576–1460).                  |
+| `tti`              | `20`        | Transmission time interval, in ms (10–100). Lower = more responsive, more overhead. |
 | `uplinkCapacity`   | `5`         | Upload bandwidth budget, in **MB/s**.                            |
 | `downlinkCapacity` | `20`        | Download bandwidth budget, in **MB/s**.                          |
 | `cwndMultiplier`   | `1`         | Congestion-window multiplier; raise to push harder on good links. |
@@ -158,62 +158,26 @@ disguise transports that don't carry TLS (like mKCP) or add a second skin on top
 TLS. Masks are configured per direction:
 
 - **TCP masks** — `fragment`, `sudoku`, `header-custom`, `xmc` (disguises the
-  stream as a Minecraft login; see below), `proxy-protocol`, plus the inbound-only
-  `filter`.
+  stream as Minecraft protocol traffic; requires a password, with optional
+  hostname and player usernames), plus the inbound-only `filter`.
 - **UDP masks** — `salamander`, `mkcp-legacy`, `header-custom`, `xdns`, `xicmp`,
-  `noise`, `sudoku`, `realm`, plus the client-only `udphop` and `turn` and the
-  inbound-only `filter`. (`mkcp-legacy`
+  `noise`, `sudoku`, `realm`, plus the client-only `udphop` and the inbound-only
+  `filter`. (`mkcp-legacy`
   reproduces the old mKCP header obfuscation; `udphop` rotates the remote port —
   and optionally the remote IP — on an interval or per connection to dodge port
   blocking.)
-- **QUIC params** — congestion control (`reno`, `bbr`, `brutal`, `force-brutal`, or
-  Auto: Hysteria negotiates the rate and everything else runs BBR), Brutal up/down
-  rates, and receive-window tuning. On an inbound, **UDP Hop** sets
+- **QUIC params** — congestion control (`reno`, `bbr`, `brutal`, `force-brutal`),
+  Brutal up/down rates, and receive-window tuning. On an inbound, **UDP Hop** sets
   the port range advertised to clients (the share link's `mport` and the JSON
   subscription's `udphop` mask); the server still listens on its own port. Since
   Xray 26.9.9 a client hops only through the `udphop` mask, so the panel converts
   an older client `quicParams.udpHop` to it. `brutal` is for Hysteria only: Xray
   26.12.22 refuses it on XHTTP, where the panel turns a stored one into `bbr`.
-  Brutal rates belong to the side they are set on: an inbound's **Brutal Up** is what
-  the server sends, so its clients' download, and clients get the two rates swapped.
 
 `filter` (Xray 26.10.21) drops an inbound's connections by source IP:
 `allowedSourceIPs` admits only the listed sources, `blockedSourceIPs` drops its
 sources, and a blocked match wins. Both take CIDRs or `geoip:` entries. Share links
 and JSON subscriptions leave it out, since it only acts on the listener.
-
-`xmc` needs a password and at least one signed player profile, the same on both ends.
-Since Xray 26.12.22 a **Yggdrasil** API can replace both: players log in to that API,
-and an inbound can limit them to an allowed list, which links leave out. The same
-version adds a custom startup padding schedule, custom channel names and a pinned
-Minecraft protocol version. It also changed the wire format, so an older client cannot
-connect to an `xmc` inbound on this version, or the other way round.
-
-An `xdns` domain can set its own `alphabet` (Xray 26.12.22): 32 different letters or
-digits that carry the data in the queried names. Both ends must use the same one.
-
-`turn` (Xray 26.12.22) sends an outbound's UDP through a TURN relay. List one or more
-`servers` with a username and password each; they are tried in order. It opens the
-socket itself, so the panel keeps it last in the list and drops a `udphop` beside it.
-A **Freedom** outbound takes it too: open its FinalMask section in the outbound form.
-
-`proxy-protocol` (Xray 26.12.22) writes a PROXY protocol header (`version` 1 or 2) on
-an outbound, and requires one on an inbound. Keep it last in the TCP list so that the
-header goes out first. An inbound's own mask expects the header from the balancer in
-front of it, so share links and JSON subscriptions leave it out; set the mask on a
-host when clients must send the header themselves.
-
-Not every network can carry every mask, so the form offers only those known to work:
-
-- **REALITY** takes the TCP masks `filter`, `proxy-protocol` and `sudoku`. The panel
-  refuses the others, because they can crash Xray under it.
-- **Hysteria** and **MASQUE** take every UDP mask except `xdns` and `xicmp`. A
-  `hysteria2://` link and Clash can name only `salamander`; clients get the others
-  through the JSON subscription.
-- **XHTTP** and **MASQUE** use the UDP masks and QUIC params over HTTP/3, on both sides.
-- **XDRIVE** takes `noise` as its only UDP mask, and only over HTTP/3.
-- **Shadowsocks** runs its native UDP through the UDP masks, except `noise`, `realm`,
-  `xdns` and `xicmp`.
 
 FinalMask replaces the per-transport `header`/`seed` obfuscation that older Xray
 builds exposed.
@@ -226,7 +190,7 @@ useful fields:
 | Field                 | Default | Meaning                                                          |
 | --------------------- | ------- | ---------------------------------------------------------------- |
 | `tcpFastOpen`         | `false` | Enable TCP Fast Open.                                            |
-| `tcpcongestion`       | `bbr`   | Any algorithm the kernel has, such as `bbr`, `cubic` or `reno`; empty uses the system default. |
+| `tcpcongestion`       | `bbr`   | Congestion control: `bbr`, `cubic`, or `reno`.                  |
 | `tproxy`              | `off`   | Transparent proxy mode: `off`, `redirect`, or `tproxy`.          |
 | `domainStrategy`      | `AsIs`  | How addresses resolve (`UseIP`, `ForceIPv4`, …).                 |
 | `dialerProxy`         | _(none)_| Chain this outbound's dialing through another outbound tag.      |

@@ -371,6 +371,7 @@ export default function FinalMaskForm({
               base={[...base, 'quicParams']}
               form={form}
               showUdpHop={side === 'server'}
+              allowBrutal={isHysteria || showAll}
             />
           )}
         </>
@@ -2108,10 +2109,12 @@ function QuicParamsForm({
   base,
   form,
   showUdpHop,
+  allowBrutal,
 }: {
   base: (string | number)[];
   form: FormInstance;
   showUdpHop: boolean;
+  allowBrutal: boolean;
 }) {
   const uid = useId();
   const congestion = Form.useWatch([...base, 'congestion'], form) as string | undefined;
@@ -2127,7 +2130,8 @@ function QuicParamsForm({
           options={[
             { value: 'reno', label: 'Reno' },
             { value: 'bbr', label: 'BBR' },
-            { value: 'brutal', label: 'Brutal' },
+            // Hysteria negotiates its rate; xray-core 26.12.22 (#7564) refuses it on XHTTP.
+            ...(allowBrutal ? [{ value: 'brutal', label: 'Brutal' }] : []),
             { value: 'force-brutal', label: 'Force Brutal' },
           ]}
         />

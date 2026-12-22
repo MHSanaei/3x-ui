@@ -148,7 +148,7 @@ func coreDialsUDP(t *testing.T, stream map[string]any) {
 		t.Fatalf("memory stream: %v", err)
 	}
 	port := listener.LocalAddr().(*net.UDPAddr).Port
-	conn, err := mss.FinalMask.DialUDP(context.Background(), xnet.UDPDestination(xnet.LocalHostIP, xnet.Port(port)))
+	conn, err := mss.DialUDP(context.Background(), xnet.UDPDestination(xnet.LocalHostIP, xnet.Port(port)))
 	if err != nil {
 		t.Fatalf("the core cannot dial through the finalmask: %v", err)
 	}
