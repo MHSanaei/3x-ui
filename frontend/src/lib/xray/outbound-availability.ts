@@ -173,6 +173,37 @@ export function runningOutbounds<T>(
   return outbounds.filter((outbound) => outboundLostVia(outbound, availability) === undefined);
 }
 
+const inCoreOrder = (own: readonly unknown[], external: ExternalOutbounds) =>
+  [...(external.before ?? []), ...own, ...(external.after ?? [])] as (Raw | null)[];
+
+const defaultIndex = (ordered: readonly unknown[], availability: OutboundAvailability) =>
+  ordered.findIndex((outbound) => outboundLostVia(outbound, availability) === undefined);
+
+export interface DefaultOutbound {
+  /** Empty for an untagged outbound, which only its protocol can describe. */
+  tag: string;
+  protocol: string;
+  /** A subscription holds the first place, so reordering the template cannot change it. */
+  subscribed: boolean;
+}
+
+/** The outbound the core sends unmatched traffic to: the first one it runs. */
+export function effectiveDefaultOutbound(
+  settings: XraySettingsValue | null | undefined,
+  external: ExternalOutbounds = {},
+): DefaultOutbound | null {
+  const own = settings?.outbounds ?? [];
+  const ordered = inCoreOrder(own, external);
+  const index = defaultIndex(ordered, resolveOutboundAvailability(settings, external));
+  if (index < 0) return null;
+  const ownIndex = index - (external.before?.length ?? 0);
+  return {
+    tag: text(ordered[index]?.tag),
+    protocol: text(ordered[index]?.protocol),
+    subscribed: ownIndex < 0 || ownIndex >= own.length,
+  };
+}
+
 export function planOutboundDisable(
   settings: XraySettingsValue,
   index: number,
@@ -198,15 +229,12 @@ export function planOutboundDisable(
   );
 
   // Compared by position in the core's order, since tags can be missing or repeated.
-  const effective = (own: readonly unknown[]) =>
-    [...(external.before ?? []), ...own, ...(external.after ?? [])] as (Raw | null)[];
-  const listBefore = effective(outbounds);
-  const listAfter = effective(next.outbounds ?? []);
+  const listAfter = inCoreOrder(next.outbounds ?? [], external);
   const target = (external.before?.length ?? 0) + index;
   const runs = (outbound: unknown, availability: OutboundAvailability) =>
     outboundLostVia(outbound, availability) === undefined;
-  const defaultBefore = listBefore.findIndex((o) => runs(o, before));
-  const defaultAfter = listAfter.findIndex((o) => runs(o, after));
+  const defaultBefore = defaultIndex(inCoreOrder(outbounds, external), before);
+  const defaultAfter = defaultIndex(listAfter, after);
   const nextDefault = defaultAfter === defaultBefore ? undefined : listAfter[defaultAfter];
 
   return {

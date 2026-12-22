@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-import { getDefaultOutboundTag, setDefaultOutboundTag } from '@/pages/xray/basics/helpers';
+import { effectiveDefaultOutbound } from '@/lib/xray/outbound-availability';
+import { setDefaultOutboundTag } from '@/pages/xray/basics/helpers';
 
 function tpl(
   outbounds: Array<{ tag?: string; protocol?: string; settings?: unknown }>,
@@ -13,19 +14,22 @@ function tpl(
 describe('routing default outbound', () => {
   it('reads first outbound tag', () => {
     expect(
-      getDefaultOutboundTag(
+      effectiveDefaultOutbound(
         tpl([
           { tag: 'warp', protocol: 'socks' },
           { tag: 'direct', protocol: 'freedom' },
         ]),
       ),
-    ).toBe('warp');
-    expect(getDefaultOutboundTag(tpl([]))).toBe('direct');
+    ).toEqual({ tag: 'warp', protocol: 'socks', subscribed: false });
   });
 
   it('skips disabled outbounds, as the core does', () => {
     const tt = { outbounds: [{ tag: 'warp', enabled: false }, { tag: 'direct' }] };
-    expect(getDefaultOutboundTag(tt as XraySettingsValue)).toBe('direct');
+    expect(effectiveDefaultOutbound(tt as XraySettingsValue)?.tag).toBe('direct');
+  });
+
+  it('is unset while no outbound runs, rather than a direct one the core does not have', () => {
+    expect(effectiveDefaultOutbound(tpl([]))).toBeNull();
   });
 
   it('moves existing outbound to first position', () => {

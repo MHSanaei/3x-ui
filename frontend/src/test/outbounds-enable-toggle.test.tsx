@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { keys } from '@/api/queryKeys';
+import type { ExternalOutbounds } from '@/lib/xray/outbound-availability';
 import { useXraySetting, type SetTemplate, type XraySettingsValue } from '@/hooks/useXraySetting';
 import XrayPage from '@/pages/xray/XrayPage';
 import OutboundsTab from '@/pages/xray/outbounds/OutboundsTab';
@@ -314,6 +315,79 @@ describe('basic routing over a disabled outbound', () => {
     expect(torrent.getAttribute('aria-checked')).toBe('true');
     expect(blockedIps).toHaveProperty('disabled', false);
     expect(notes).toBe(0);
+  });
+});
+
+describe('the default outbound basic routing shows', () => {
+  const via = (tag: string) => socks('', through(tag));
+  const untagged = { protocol: 'freedom', settings: {} };
+  const off = socks('proxy', { enabled: false });
+
+  it.each<{
+    name: string;
+    own: object[];
+    external?: ExternalOutbounds;
+    shown: string;
+    readOnly: boolean;
+  }>([
+    {
+      name: 'a subscription placed before the template',
+      own: [socks('proxy')],
+      external: { before: [socks('sub-eu')] },
+      shown: 'sub-eu',
+      readOnly: true,
+    },
+    {
+      name: 'a subscription placed after a template that is all disabled',
+      own: [off],
+      external: { after: [socks('sub-eu')] },
+      shown: 'sub-eu',
+      readOnly: true,
+    },
+    {
+      name: 'the template once the subscription before it is lost with its chain',
+      own: [off, socks('spare')],
+      external: { before: [socks('sub-eu', through('proxy'))] },
+      shown: 'spare',
+      readOnly: false,
+    },
+    {
+      name: 'an untagged outbound',
+      own: [untagged, socks('proxy')],
+      shown: 'Untagged · freedom',
+      readOnly: false,
+    },
+    {
+      name: 'the next one after a disabled and an untagged chained one',
+      own: [off, via('proxy'), socks('spare')],
+      shown: 'spare',
+      readOnly: false,
+    },
+  ])('is $name', async ({ own, external, shown, readOnly }) => {
+    const setTemplate = vi.fn();
+    const settings = { outbounds: own, routing: { rules: [] } } as unknown as XraySettingsValue;
+    renderWithProviders(
+      <RoutingBasic
+        templateSettings={settings}
+        setTemplateSettings={setTemplate}
+        externalOutbounds={external}
+      />,
+    );
+    const select = screen.getByRole('combobox', { name: 'Default Outbound' });
+    expect(select.closest('.ant-select')?.textContent).toBe(shown);
+    expect(select).toHaveProperty('disabled', readOnly);
+    expect(screen.queryAllByText(/The default comes from a subscription/)).toHaveLength(
+      readOnly ? 1 : 0,
+    );
+    if (readOnly) return;
+
+    fireEvent.mouseDown(select);
+    fireEvent.click(await screen.findByTitle('blocked'));
+    const [update] = setTemplate.mock.calls[0] as [(prev: XraySettingsValue) => XraySettingsValue];
+    expect(update(settings).outbounds?.map((o) => o?.tag)).toEqual([
+      'blocked',
+      ...own.map((o) => (o as { tag?: string }).tag),
+    ]);
   });
 });
 

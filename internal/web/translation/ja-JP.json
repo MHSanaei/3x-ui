@@ -2778,6 +2778,8 @@
       },
       "defaultOutbound": "デフォルトアウトバウンド",
       "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。",
+      "defaultOutboundSubscribed": "サブスクリプションのアウトバウンドが一覧で最初の有効なものであるため、それがデフォルトになっています。アウトバウンドページで変更できます。",
+      "untaggedOutbound": "タグなし · {protocol}",
       "routingScript": "ルーティングスクリプト",
       "routingScriptDesc": "HandleRoute を定義した .lua ファイルのパス（絶対パス、または Xray の bin フォルダからの相対パス）。設定するとスクリプトがすべての経路を選び、Xray はパネルの api ルールを含むすべてのルーティングルールを無視します。api インバウンドを api アウトバウンドへ送らないと、トラフィック統計とクライアント変更の即時反映が止まります。ファイルが存在しないか不正な場合、Xray は起動しません。",
       "routingScriptActive": "{section} でルーティングスクリプトが設定されているため、Xray はこれらのルールを無視します。"

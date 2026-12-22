@@ -1,8 +1,3 @@
-import {
-  resolveOutboundAvailability,
-  runningOutbounds,
-  type ExternalOutbounds,
-} from '@/lib/xray/outbound-availability';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import { freedomDomainStrategyFromWire } from '@/lib/xray/outbound-form-adapter';
 import { blockedSettings, directSettings } from './constants';
@@ -128,15 +123,6 @@ export function syncOutbound(t: XraySettingsValue, tag: string, settings: Record
   const idx = t.outbounds.findIndex((o) => o?.tag === tag);
   if (!haveRules && idx > 0) t.outbounds.splice(idx, 1);
   if (haveRules && idx < 0) t.outbounds.push(settings as never);
-}
-
-export function getDefaultOutboundTag(
-  t: XraySettingsValue | null,
-  external?: ExternalOutbounds,
-): string {
-  const [first] = runningOutbounds(t?.outbounds ?? [], resolveOutboundAvailability(t, external));
-  const tag = first?.tag;
-  return typeof tag === 'string' && tag.length > 0 ? tag : 'direct';
 }
 
 export function setDefaultOutboundTag(t: XraySettingsValue, tag: string): void {

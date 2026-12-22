@@ -5,6 +5,7 @@ import { Alert, Select, Switch } from 'antd';
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
 import {
+  effectiveDefaultOutbound,
   resolveOutboundAvailability,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
@@ -19,13 +20,7 @@ import {
   directSettings,
   ipv4Settings,
 } from '../basics/constants';
-import {
-  getDefaultOutboundTag,
-  ruleGetter,
-  ruleSetter,
-  setDefaultOutboundTag,
-  syncOutbound,
-} from '../basics/helpers';
+import { ruleGetter, ruleSetter, setDefaultOutboundTag, syncOutbound } from '../basics/helpers';
 
 interface RoutingBasicProps {
   templateSettings: XraySettingsValue | null;
@@ -64,14 +59,20 @@ export default function RoutingBasic({
     () => resolveOutboundAvailability(templateSettings, externalOutbounds).outbounds,
     [templateSettings, externalOutbounds],
   );
-  const defaultOutboundTag = getDefaultOutboundTag(templateSettings, externalOutbounds);
+  const defaultOutbound = useMemo(
+    () => effectiveDefaultOutbound(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
   const defaultOutboundOptions = useMemo(() => {
     const tags = new Set<string>(['direct', 'blocked']);
     for (const o of templateSettings?.outbounds ?? []) {
       if (o?.tag) tags.add(o.tag);
     }
-    return outboundTagOptions([...tags], new Set(lost.keys()), t('disabled'));
-  }, [templateSettings, lost, t]);
+    const options = outboundTagOptions([...tags], new Set(lost.keys()), t('disabled'));
+    if (!defaultOutbound || defaultOutbound.tag) return options;
+    const label = t('pages.xray.untaggedOutbound', { protocol: defaultOutbound.protocol });
+    return [{ value: '', label, disabled: true }, ...options];
+  }, [templateSettings, defaultOutbound, lost, t]);
 
   // The core skips every rule of a lost outbound, so its lists must not read as active.
   const lostNote = (tag: string) =>
@@ -88,11 +89,16 @@ export default function RoutingBasic({
 
       <SettingListItem
         title={t('pages.xray.defaultOutbound')}
-        description={t('pages.xray.defaultOutboundDesc')}
+        description={t(
+          defaultOutbound?.subscribed
+            ? 'pages.xray.defaultOutboundSubscribed'
+            : 'pages.xray.defaultOutboundDesc',
+        )}
         paddings="small"
         control={
           <Select
-            value={defaultOutboundTag}
+            value={defaultOutbound?.tag}
+            disabled={defaultOutbound?.subscribed}
             style={{ width: '100%' }}
             options={defaultOutboundOptions}
             onChange={(tag) => mutate((tt) => setDefaultOutboundTag(tt, tag))}

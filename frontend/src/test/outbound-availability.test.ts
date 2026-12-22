@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
+  effectiveDefaultOutbound,
   planOutboundDisable,
   resolveOutboundAvailability,
   runningOutbounds,
@@ -93,10 +94,9 @@ describe('cases shared with the config builder', () => {
   ) as SharedCase[];
 
   it.each(cases)('$name', ({ outbounds, balancers, reverseTags, prepend, append, want }) => {
-    const availability = resolveOutboundAvailability(
-      template({ outbounds, routing: { balancers } }),
-      { reverseTags, before: prepend, after: append },
-    );
+    const settings = template({ outbounds, routing: { balancers } });
+    const external = { reverseTags, before: prepend, after: append };
+    const availability = resolveOutboundAvailability(settings, external);
     const everything = [...(prepend ?? []), ...outbounds, ...(append ?? [])] as Array<{
       tag?: string;
       protocol: string;
@@ -106,6 +106,8 @@ describe('cases shared with the config builder', () => {
       balancers: [...availability.balancers].sort(),
       running: runningOutbounds(everything, availability).map((o) => o.tag ?? o.protocol),
     }).toEqual(want);
+    const shown = effectiveDefaultOutbound(settings, external);
+    expect(shown?.tag || shown?.protocol).toBe(want.running[0]);
   });
 });
 
