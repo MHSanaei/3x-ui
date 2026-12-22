@@ -88,6 +88,13 @@ export function flattenXhttpExtra(raw: Record<string, unknown>): Record<string, 
 
 export const H2_FRAME_SIZE_MIN = 16384;
 export const H2_FRAME_SIZE_MAX = 16777215;
+const h2FrameSizeMessage = 'pages.inbounds.form.h2MaxFrameSizeInvalid';
+export const H2MaxFrameSizeSchema = z
+  .number(h2FrameSizeMessage)
+  .int(h2FrameSizeMessage)
+  .min(H2_FRAME_SIZE_MIN, h2FrameSizeMessage)
+  .max(H2_FRAME_SIZE_MAX, h2FrameSizeMessage)
+  .nullish();
 
 // Go matches keys case-insensitively, the last non-null one wins, and the panel sorts
 // keys before core reads them. Mirror that, keeping the form field's spelling (#7739).

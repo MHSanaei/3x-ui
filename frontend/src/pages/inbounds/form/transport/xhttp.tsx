@@ -10,6 +10,7 @@ import { RandomUtil } from '@/utils';
 import {
   H2_FRAME_SIZE_MAX,
   H2_FRAME_SIZE_MIN,
+  H2MaxFrameSizeSchema,
   XHttpChunkSizeSchema,
   xhttpUplinkMethods,
   XHTTP_SESSION_ID_TABLES,
@@ -159,6 +160,7 @@ export default function XhttpForm() {
         name={['streamSettings', 'xhttpSettings', 'h2Params', 'MaxReadFrameSize']}
         label={t('pages.inbounds.form.h2MaxFrameSize')}
         tooltip={t('pages.inbounds.form.h2MaxFrameSizeHelp')}
+        rules={{ validate: rhfZodValidate(H2MaxFrameSizeSchema) }}
       >
         <InputNumber
           min={H2_FRAME_SIZE_MIN}

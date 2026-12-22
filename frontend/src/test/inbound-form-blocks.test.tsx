@@ -1,8 +1,8 @@
-import { fireEvent, screen } from '@testing-library/react';
-import { describe, it, expect } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
 import { Form } from 'antd';
 import type { ReactNode } from 'react';
-import { FormProvider, useForm, useWatch } from 'react-hook-form';
+import { FormProvider, useForm, useFormContext, useWatch } from 'react-hook-form';
 
 import {
   GrpcForm,
@@ -37,6 +37,27 @@ function renderInForm(node: ReactNode, defaultValues?: Record<string, unknown>) 
 }
 
 const noop = () => {};
+
+function renderXhttpFrameSize(MaxReadFrameSize: unknown) {
+  const onSave = vi.fn();
+  function Save() {
+    const { handleSubmit } = useFormContext();
+    return (
+      <button type="button" onClick={handleSubmit((values) => onSave(values))}>
+        Save
+      </button>
+    );
+  }
+  const h2Params = { MaxConcurrentStreams: 512, MaxReadFrameSize };
+  renderInForm(
+    <>
+      <XhttpForm />
+      <Save />
+    </>,
+    { streamSettings: { xhttpSettings: { h2Params } } },
+  );
+  return { onSave, input: screen.getByLabelText('HTTP/2 Max Frame Size') };
+}
 
 describe('inbound transport forms', () => {
   it('RawForm field structure is stable', () => {
@@ -90,6 +111,34 @@ describe('inbound transport forms', () => {
       MaxReadFrameSize: 16384,
     });
   });
+
+  // Core fails to start the listener on a string or a fraction, so neither may look healthy.
+  it.each(['16384', 16384.5, 16383, 16777216])(
+    'XhttpForm refuses a stored frame size of %j until it is cleared',
+    async (stored) => {
+      const { onSave, input } = renderXhttpFrameSize(stored);
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(input.getAttribute('aria-invalid')).toBe('true'));
+      expect(onSave).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+      expect(onSave.mock.calls[0][0].streamSettings.xhttpSettings.h2Params).toEqual({
+        MaxConcurrentStreams: 512,
+        MaxReadFrameSize: null,
+      });
+    },
+  );
+
+  it.each([16384, 16777215, null, undefined])(
+    'XhttpForm accepts a stored frame size of %j',
+    async (stored) => {
+      const { onSave } = renderXhttpFrameSize(stored);
+      fireEvent.click(screen.getByText('Save'));
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    },
+  );
 
   it('SockoptForm field structure is stable (server-side fields only)', () => {
     /* The inbound sockopt form shows only server/listening-side fields;
