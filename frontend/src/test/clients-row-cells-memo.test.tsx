@@ -3,8 +3,13 @@ import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ClientInboundChips, ClientRowActions } from '@/pages/clients/RowCells';
-import type { InboundOption } from '@/hooks/useClients';
+import {
+  ClientInboundChips,
+  ClientRowActions,
+  ClientStatusSpeedCell,
+} from '@/pages/clients/RowCells';
+import type { ClientSpeedStore } from '@/pages/clients/RowCells';
+import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
 
 const PROTOCOL_COLORS = { vless: 'blue', trojan: 'volcano' };
 
@@ -129,5 +134,40 @@ describe('clients table row cells', () => {
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');
+  });
+
+  it('re-renders only the ClientStatusSpeedCell whose client speed actually changed', () => {
+    let speeds: Record<string, ClientSpeedEntry> = {};
+    const listeners = new Set<() => void>();
+    const store: ClientSpeedStore = {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSpeed: (email) => speeds[email],
+    };
+
+    const badge = <span>Online</span>;
+    render(
+      <>
+        <div data-testid="alice">
+          <ClientStatusSpeedCell email="alice@x" statusBadge={badge} speedStore={store} />
+        </div>
+        <div data-testid="bob">
+          <ClientStatusSpeedCell email="bob@x" statusBadge={badge} speedStore={store} />
+        </div>
+      </>,
+    );
+
+    expect(screen.getByTestId('alice').textContent).toContain('—');
+    expect(screen.getByTestId('bob').textContent).toContain('—');
+
+    act(() => {
+      speeds = { 'alice@x': { up: 1024, down: 4096 } };
+      for (const listener of listeners) listener();
+    });
+
+    expect(screen.getByTestId('alice').textContent).toContain('↑');
+    expect(screen.getByTestId('bob').textContent).toContain('—');
   });
 });

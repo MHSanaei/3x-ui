@@ -182,7 +182,7 @@ describe('clients resizable column widths', () => {
 
     const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
     fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
-    fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + 2000 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + MAX_COLUMN_WIDTH + 500 });
     fireEvent.pointerUp(window, { pointerId: 1 });
     expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}').email).toBe(
       MAX_COLUMN_WIDTH,

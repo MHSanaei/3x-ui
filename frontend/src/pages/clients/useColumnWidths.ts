@@ -2,8 +2,9 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 const COLUMN_WIDTHS_KEY = 'clientsColumnWidths';
 
-// Upper bound prevents corrupt or extreme stored values from breaking table layout.
-export const MAX_COLUMN_WIDTH = 800;
+// Upper bound prevents corrupt or extreme stored values from breaking table layout
+// while staying above fluid Client widths on 2K/4K viewports.
+export const MAX_COLUMN_WIDTH = 2400;
 
 export const CLIENT_COLUMN_SIZING = {
   actionsEnable: { defaultWidth: 148, minWidth: 120 },
