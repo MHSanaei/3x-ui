@@ -207,7 +207,7 @@ install_virtual_tunnel_deps() {
     case "${release}" in
         ubuntu | debian | armbian)
             apt-get update > /dev/null 2>&1 || true
-            apt-get install -y -q openvpn xl2tpd strongswan-swanctl strongswan-starter ocserv > /dev/null 2>&1 || true
+            apt-get install -y -q openvpn xl2tpd strongswan-swanctl strongswan-starter ocserv nftables > /dev/null 2>&1 || true
             if ! apt-get install -y -q pptpd > /dev/null 2>&1; then
                 install_pptpd_source_fallback || echo -e "${yellow}Could not install pptpd from packages or source; PPTP inbounds need it manually.${plain}"
             fi
@@ -221,20 +221,20 @@ install_virtual_tunnel_deps() {
             ipsec update > /dev/null 2>&1 || true
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
-            dnf install -y -q openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            dnf install -y -q openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
             dnf install -y -q pptpd > /dev/null 2>&1 || true
             ;;
         centos)
-            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn xl2tpd strongswan ocserv pptpd || yum install -y -q openvpn xl2tpd strongswan ocserv pptpd) > /dev/null 2>&1 || true
+            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn xl2tpd strongswan ocserv pptpd nftables || yum install -y -q openvpn xl2tpd strongswan ocserv pptpd nftables) > /dev/null 2>&1 || true
             ;;
         arch | manjaro | parch)
-            pacman -Sy --noconfirm openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            pacman -Sy --noconfirm openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
             ;;
         opensuse-tumbleweed | opensuse-leap)
-            zypper -q install -y openvpn xl2tpd strongswan ocserv > /dev/null 2>&1 || true
+            zypper -q install -y openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
             ;;
         alpine)
-            apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv > /dev/null 2>&1 || true
+            apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv nftables > /dev/null 2>&1 || true
             ;;
     esac
     install_vpn_kernel_modules

@@ -181,21 +181,28 @@ func StartInbound(inbound *model.Inbound) error {
 	if err != nil {
 		return err
 	}
-	return manager.Start(&procman.Spec{
+	if err := ApplyNetworkRules(inbound); err != nil {
+		return err
+	}
+	if err := manager.Start(&procman.Spec{
 		Id:      inbound.Id,
 		Name:    inbound.Tag,
 		Command: spec.Command,
 		Args:    joinArgs(spec.Args),
 		WorkDir: spec.WorkDir,
 		Env:     strings.Join(spec.Env, "\n"),
-	})
+	}); err != nil {
+		_ = RemoveNetworkRules(inbound.Id)
+		return err
+	}
+	return nil
 }
 
 // StopInbound terminates the tunnel daemon and withdraws its strongSwan registration.
 func StopInbound(id int) error {
 	err := manager.Stop(id)
 	removeSharedConfig(id)
-	return err
+	return errors.Join(err, RemoveNetworkRules(id))
 }
 
 // RestartInbound stops the daemon and starts it again from the current settings.
@@ -227,12 +234,14 @@ func CleanupInbound(id int) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	removeSharedConfig(id)
+	_ = RemoveNetworkRules(id)
 	_ = os.RemoveAll(inboundDir(id))
 }
 
 // RemoveInboundFiles handles a protocol switch to a non-tunnel protocol.
 func RemoveInboundFiles(id int) {
 	_ = manager.Stop(id)
+	_ = RemoveNetworkRules(id)
 	_ = os.RemoveAll(inboundDir(id))
 }
 
@@ -250,6 +259,23 @@ func StartEnabledInbounds() {
 	for i := range inbounds {
 		if err := StartInbound(&inbounds[i]); err != nil {
 			logger.Warningf("virtual tunnel %q startup: %v", inbounds[i].Tag, err)
+		}
+	}
+}
+
+// RestartEnabledInbounds reapplies generated credentials after quota enforcement.
+func RestartEnabledInbounds() {
+	if database.GetDB() == nil {
+		return
+	}
+	inbounds := []model.Inbound{}
+	if err := database.GetDB().Where("enable = ? AND protocol IN ?", true, []string{"openvpn", "l2tp", "pptp", "ikev2", "anyconnect"}).Find(&inbounds).Error; err != nil {
+		logger.Warning("virtual tunnel credential refresh:", err)
+		return
+	}
+	for i := range inbounds {
+		if err := RestartInbound(&inbounds[i]); err != nil {
+			logger.Warningf("virtual tunnel %q credential refresh: %v", inbounds[i].Tag, err)
 		}
 	}
 }

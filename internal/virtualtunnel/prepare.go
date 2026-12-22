@@ -264,7 +264,7 @@ exit 1
 		"keepalive 10 60",
 		"persist-key",
 		"persist-tun",
-		"status "+filepath.Join(dir, "status.log"),
+		"status "+filepath.Join(dir, "status.log")+" 10",
 		"verb 3",
 	)
 	conf := filepath.Join(dir, "server.conf")

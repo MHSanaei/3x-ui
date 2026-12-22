@@ -13,6 +13,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -57,6 +58,14 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
+	virtualOnlineEmails, virtualOnlineTags, virtualOnlineErr := virtualtunnel.OpenVPNOnline()
+	if virtualOnlineErr != nil {
+		logger.Warning("OpenVPN online attribution:", virtualOnlineErr)
+	}
+	virtualOnlineSet := make(map[string]struct{}, len(virtualOnlineEmails))
+	for _, email := range virtualOnlineEmails {
+		virtualOnlineSet[email] = struct{}{}
+	}
 	for _, ib := range inbounds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -74,8 +83,20 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		}
 		if inboundSummaryTracksClients(ib.Protocol) {
 			if virtualtunnel.IsVirtualInboundProtocol(ib.Protocol) {
-				counts, _, next := inboundsummary.ObserveIndexed(ib.Enable, virtualMembers[ib.Id], trafficByInbound[ib.Id], nil, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
-				row.Counts, row.NextRefreshAt, row.OnlineAttribution = counts, next, "unsupported"
+				var online map[string]struct{}
+				attribution := "unsupported"
+				if ib.Protocol == model.OpenVPN {
+					attribution = "inbound"
+					online = map[string]struct{}{}
+					if slices.Contains(virtualOnlineTags, ib.Tag) {
+						online = virtualOnlineSet
+					}
+				}
+				counts, onlineCount, next := inboundsummary.ObserveIndexed(ib.Enable, virtualMembers[ib.Id], trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+				row.Counts, row.NextRefreshAt, row.OnlineAttribution = counts, next, attribution
+				if attribution == "inbound" {
+					row.Online = new(onlineCount)
+				}
 				rows = append(rows, row)
 				continue
 			}
