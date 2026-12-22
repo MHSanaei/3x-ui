@@ -30,8 +30,7 @@ const (
 var Protocols = []string{ProtocolOpenVPN, ProtocolL2TP, ProtocolPPTP, ProtocolIKEv2, ProtocolAnyConnect}
 
 const (
-	defaultL2TPPSK  = "change-me-ipsec-psk"
-	defaultIKEv2PSK = "change-me-ikev2-psk"
+	defaultL2TPPSK = "change-me-ipsec-psk"
 )
 
 // Spec is what the process manager needs after config files exist on disk.
@@ -62,11 +61,6 @@ type pptpConfig struct {
 type l2tpConfig struct {
 	baseConfig
 	IPSecPSK string `json:"ipsecPsk"`
-}
-
-type ikev2Config struct {
-	baseConfig
-	PSK string `json:"psk"`
 }
 
 type anyConnectConfig struct {
@@ -500,86 +494,6 @@ func prepareL2TP(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	}
 	run := filepath.Join(dir, "run.sh")
 	script := "#!/bin/sh\nset -e\nipsec rereadsecrets >/dev/null 2>&1 || true\nipsec update >/dev/null 2>&1 || true\nexec xl2tpd -D -c \"" + conf + "\" -p \"" + filepath.Join(dir, "xl2tpd.pid") + "\" -C \"" + filepath.Join(dir, "xl2tpd.ctl") + "\"\n"
-	if err := writeFile(run, script, 0o755); err != nil {
-		return nil, err
-	}
-	return &Spec{Command: run, WorkDir: dir}, nil
-}
-
-func prepareIKEv2(t *model.VirtualTunnel, dir string) (*Spec, error) {
-	cfg := ikev2Config{baseConfig: baseConfig{
-		IPv4PoolCIDR: "10.70.0.0/16", DNSServers: "1.1.1.1", Username: "vpnuser",
-	}, PSK: ""}
-	if err := decodeConfig(t.Config, &cfg); err != nil {
-		return nil, err
-	}
-	p, err := parsePool(cfg.IPv4PoolCIDR)
-	if err != nil {
-		return nil, err
-	}
-	psk := cfg.PSK
-	if psk == "" {
-		psk = defaultIKEv2PSK
-	}
-	connName := fmt.Sprintf("xui-ikev2-%d", t.Id)
-	childName := fmt.Sprintf("xui-child-%d", t.Id)
-	poolName := fmt.Sprintf("xui-pool-%d", t.Id)
-	vips := addIP(p.First, 0).String() + "-" + p.Last.String()
-	bodyLines := []string{
-		"connections {",
-		"  " + connName + " {",
-		"    local_addrs = %any",
-		"    remote_addrs = %any",
-		"    proposals = aes256-sha256-modp2048",
-		"    pools = " + poolName,
-		"    local {",
-		"      auth = psk",
-		"    }",
-		"    remote {",
-		"      auth = eap",
-		"      eap_id = %any",
-		"    }",
-		"    children {",
-		"      " + childName + " {",
-		"        local_ts = " + cfg.IPv4PoolCIDR,
-		"        remote_ts = dynamic",
-		"        esp_proposals = aes256-sha256",
-		"        dpd_action = clear",
-		"      }",
-		"    }",
-		"  }",
-		"}",
-		"pools {",
-		"  " + poolName + " {",
-		"    addrs = " + vips,
-		"  }",
-		"}",
-		"secrets {",
-		"  ike-psk {",
-		"    secret = \"" + psk + "\"",
-		"  }",
-	}
-	for i, client := range t.Clients {
-		bodyLines = append(bodyLines,
-			fmt.Sprintf("  eap-%d {", i+1),
-			"    id = \""+client.Email+"\"",
-			"    secret = \""+client.Password+"\"",
-			"  }",
-		)
-	}
-	bodyLines = append(bodyLines, "}")
-	body := strings.Join(bodyLines, "\n") + "\n"
-	conf := filepath.Join(dir, "swanctl.conf")
-	if err := writeFile(conf, body, 0o600); err != nil {
-		return nil, err
-	}
-	if st, err := os.Stat("/etc/swanctl/conf.d"); err == nil && st.IsDir() {
-		if err := writeFile("/etc/swanctl/conf.d/"+connName+".conf", body, 0o600); err != nil {
-			return nil, err
-		}
-	}
-	run := filepath.Join(dir, "run.sh")
-	script := "#!/bin/sh\nset -e\nswanctl --load-all >/dev/null 2>&1 || true\nexec swanctl --monitor\n"
 	if err := writeFile(run, script, 0o755); err != nil {
 		return nil, err
 	}

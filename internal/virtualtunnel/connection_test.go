@@ -56,16 +56,17 @@ func TestConnectionForOtherProtocolsExposesConnectionData(t *testing.T) {
 		wantPSK   string
 		wantTrans string
 		wantCA    bool
+		wantId    string
 	}{
-		{model.L2TP, 1701, `{"ipsecPsk":"l2tp-key"}`, "l2tp-key", "udp", false},
-		{model.PPTP, 1723, `{}`, "", "tcp", false},
-		{model.IKEv2, 500, `{"psk":"ike-key"}`, "ike-key", "udp", false},
-		{model.AnyConnect, 4443, `{}`, "", "tcp+udp", true},
+		{model.L2TP, 1701, `{"ipsecPsk":"l2tp-key"}`, "l2tp-key", "udp", false, ""},
+		{model.PPTP, 1723, `{}`, "", "tcp", false, ""},
+		{model.IKEv2, 500, `{"serverIdentity":"ike.example.test"}`, "", "udp", true, "ike.example.test"},
+		{model.AnyConnect, 4443, `{}`, "", "tcp+udp", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.protocol), func(t *testing.T) {
 			dir := t.TempDir()
-			if tc.wantCA {
+			if tc.protocol == model.AnyConnect {
 				if err := ensurePKI(dir); err != nil {
 					t.Fatalf("ensurePKI: %v", err)
 				}
@@ -80,6 +81,9 @@ func TestConnectionForOtherProtocolsExposesConnectionData(t *testing.T) {
 			}
 			if got.PSK != tc.wantPSK || got.Transport != tc.wantTrans {
 				t.Fatalf("PSK/transport = %q / %q, want %q / %q", got.PSK, got.Transport, tc.wantPSK, tc.wantTrans)
+			}
+			if got.ServerIdentity != tc.wantId {
+				t.Fatalf("ServerIdentity = %q, want %q", got.ServerIdentity, tc.wantId)
 			}
 			if got.Username != client.Email || got.Password != client.Password {
 				t.Fatalf("credentials = %q / %q", got.Username, got.Password)
@@ -99,21 +103,38 @@ func TestConnectionForOtherProtocolsExposesConnectionData(t *testing.T) {
 
 func TestConnectionForDefaultPSKMatchesPreparedSecrets(t *testing.T) {
 	client := model.Client{Email: "alice@example.test", Password: "s3cret-Pass"}
-	for _, tc := range []struct {
-		protocol model.Protocol
-		settings string
-		want     string
-	}{
-		{model.L2TP, `{}`, defaultL2TPPSK},
-		{model.IKEv2, `{}`, defaultIKEv2PSK},
-	} {
-		got, err := connectionFor(&model.Inbound{Id: 3, Protocol: tc.protocol, Port: 1701, Settings: tc.settings}, client, "vpn.example.test", t.TempDir())
-		if err != nil {
-			t.Fatalf("%s: %v", tc.protocol, err)
-		}
-		if got.PSK != tc.want {
-			t.Fatalf("%s PSK = %q, want %q", tc.protocol, got.PSK, tc.want)
-		}
+	got, err := connectionFor(&model.Inbound{Id: 3, Protocol: model.L2TP, Port: 1701, Settings: `{}`}, client, "vpn.example.test", t.TempDir())
+	if err != nil {
+		t.Fatalf("l2tp: %v", err)
+	}
+	if got.PSK != defaultL2TPPSK {
+		t.Fatalf("l2tp PSK = %q, want %q", got.PSK, defaultL2TPPSK)
+	}
+}
+
+func TestConnectionForIKEv2ExposesCAAndServerIdentityWithoutPSK(t *testing.T) {
+	dir := t.TempDir()
+	inbound := &model.Inbound{Id: 8, Tag: "ike-in", Protocol: model.IKEv2, Port: 500, Enable: true, Settings: `{"serverIdentity":"vpn.example.test"}`}
+	client := model.Client{Email: "alice@example.test", Password: "s3cret-Pass"}
+	got, err := connectionFor(inbound, client, "203.0.113.10", dir)
+	if err != nil {
+		t.Fatalf("connectionFor: %v", err)
+	}
+	if got.PSK != "" {
+		t.Fatalf("IKEv2 PSK = %q, want empty for EAP auth", got.PSK)
+	}
+	if got.ServerIdentity != "vpn.example.test" {
+		t.Fatalf("ServerIdentity = %q", got.ServerIdentity)
+	}
+	if !strings.Contains(got.CA, "BEGIN CERTIFICATE") {
+		t.Fatalf("CA = %q", got.CA)
+	}
+	cert, err := readCertificate(filepath.Join(dir, "server.crt"))
+	if err != nil {
+		t.Fatalf("read server certificate: %v", err)
+	}
+	if cert.Subject.CommonName != "vpn.example.test" {
+		t.Fatalf("server certificate CN = %q", cert.Subject.CommonName)
 	}
 }
 

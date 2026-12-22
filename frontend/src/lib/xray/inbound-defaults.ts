@@ -420,7 +420,10 @@ export function createDefaultIkev2InboundSettings(): Ikev2InboundSettings {
   return {
     ipv4PoolCidr: '10.70.0.0/16',
     dnsServers: '1.1.1.1',
-    psk: RandomUtil.randomLowerAndNum(24),
+    serverIdentity: '',
+    ikeProposals: '',
+    espProposals: '',
+    routes: '',
   };
 }
 export function createDefaultAnyconnectInboundSettings(): AnyconnectInboundSettings {

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,7 +64,7 @@ func TestPrepareWritesConfigs(t *testing.T) {
 		{
 			name:     "ikev2",
 			protocol: ProtocolIKEv2,
-			config:   `{"ipv4PoolCidr":"10.70.0.0/16","dnsServers":"1.1.1.1","username":"u","password":"p","psk":"k"}`,
+			config:   `{"ipv4PoolCidr":"10.70.0.0/16","dnsServers":"1.1.1.1","serverIdentity":"vpn.example.test"}`,
 			wantFile: "swanctl.conf",
 		},
 	}
@@ -114,6 +115,95 @@ func TestPrepareOpenVPNCreatesPKI(t *testing.T) {
 	}
 }
 
+func TestPrepareIKEv2UsesCertificateAuthAndEAPClients(t *testing.T) {
+	dir := t.TempDir()
+	tunnel := &model.VirtualTunnel{
+		Id:       5,
+		Protocol: ProtocolIKEv2,
+		Config:   `{"ipv4PoolCidr":"10.70.0.0/24","dnsServers":"1.1.1.1, 9.9.9.9","serverIdentity":"vpn.example.test","ikeProposals":"aes256-sha256-modp2048,aes256-sha256-ecp256","espProposals":"aes256-sha256,aes128-sha256","routes":"10.0.0.0/8, 192.168.0.0/16"}`,
+		Clients: []model.TunnelClient{
+			{Email: "alice@example.test", Password: "s3cret-Pass"},
+			{Email: "bob@example.test", Password: "other-Pass"},
+		},
+	}
+	if _, err := prepareIKEv2(tunnel, dir); err != nil {
+		t.Fatalf("prepareIKEv2: %v", err)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "swanctl.conf"))
+	if err != nil {
+		t.Fatalf("read swanctl.conf: %v", err)
+	}
+	body := string(conf)
+	for _, want := range []string{
+		"version = 2",
+		"auth = pubkey",
+		"auth = eap-mschapv2",
+		"private-xui-ikev2-5 {",
+		"file = " + swanctlQuote(filepath.Join(dir, "server.key")),
+		`id = "alice@example.test"`,
+		`secret = "s3cret-Pass"`,
+		`id = "bob@example.test"`,
+		`secret = "other-Pass"`,
+		`id = "vpn.example.test"`,
+		"proposals = aes256-sha256-modp2048,aes256-sha256-ecp256",
+		"esp_proposals = aes256-sha256,aes128-sha256",
+		"local_ts = 10.0.0.0/8,192.168.0.0/16",
+		"remote_ts = dynamic",
+		"addrs = 10.70.0.1-10.70.0.254",
+		"dns = 1.1.1.1,9.9.9.9",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("swanctl.conf missing %q\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "auth = psk") || strings.Contains(body, "ike-psk") {
+		t.Fatalf("swanctl.conf still uses PSK auth\n%s", body)
+	}
+	cert, err := readCertificate(filepath.Join(dir, "server.crt"))
+	if err != nil {
+		t.Fatalf("read server certificate: %v", err)
+	}
+	if cert.Subject.CommonName != "vpn.example.test" || !slices.Contains(cert.DNSNames, "vpn.example.test") {
+		t.Fatalf("server certificate identity = CN %q SAN %v", cert.Subject.CommonName, cert.DNSNames)
+	}
+}
+
+func TestInstallSwanctlFilesPublishesCredentials(t *testing.T) {
+	base := t.TempDir()
+	source := t.TempDir()
+	files := map[string]string{
+		"server.crt": "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n",
+		"ca.crt":     "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
+		"server.key": "-----BEGIN EC PRIVATE KEY-----\nkey\n-----END EC PRIVATE KEY-----\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	body := "connections {}\n"
+	if err := installSwanctlFiles(base, "xui-ikev2-9", body, source); err != nil {
+		t.Fatalf("installSwanctlFiles: %v", err)
+	}
+	for _, item := range []struct{ path, want string }{
+		{filepath.Join(base, "conf.d", "xui-ikev2-9.conf"), body},
+		{filepath.Join(base, "x509", "xui-ikev2-9.crt"), files["server.crt"]},
+		{filepath.Join(base, "x509ca", "xui-ikev2-9.ca.crt"), files["ca.crt"]},
+		{filepath.Join(base, "private", "xui-ikev2-9.key"), files["server.key"]},
+	} {
+		got, err := os.ReadFile(item.path)
+		if err != nil || string(got) != item.want {
+			t.Fatalf("%s = %q, %v", item.path, got, err)
+		}
+	}
+	if !removeSwanctlFiles(base, "xui-ikev2-9") {
+		t.Fatal("removeSwanctlFiles reported nothing removed")
+	}
+	if fileExists(filepath.Join(base, "conf.d", "xui-ikev2-9.conf")) || fileExists(filepath.Join(base, "private", "xui-ikev2-9.key")) {
+		t.Fatal("swanctl files survived removal")
+	}
+}
+
 func TestPrepareRejectsBadSettings(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -124,6 +214,9 @@ func TestPrepareRejectsBadSettings(t *testing.T) {
 		{"bad port", ProtocolOpenVPN, `{"port":70000}`},
 		{"bad pool", ProtocolPPTP, `{"ipv4PoolCidr":"nope","username":"u","password":"p"}`},
 		{"pptp pool too wide", ProtocolPPTP, `{"ipv4PoolCidr":"10.0.0.0/16","username":"u","password":"p"}`},
+		{"ikev2 bad route", ProtocolIKEv2, `{"routes":"10.0.0.0/33"}`},
+		{"ikev2 bad identity", ProtocolIKEv2, `{"serverIdentity":"vpn example"}`},
+		{"ikev2 bad proposal", ProtocolIKEv2, `{"ikeProposals":"aes256-sha256; rm -rf /"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +225,8 @@ func TestPrepareRejectsBadSettings(t *testing.T) {
 			switch tc.protocol {
 			case ProtocolOpenVPN:
 				_, err = prepareOpenVPN(tunnel, t.TempDir())
+			case ProtocolIKEv2:
+				_, err = prepareIKEv2(tunnel, t.TempDir())
 			default:
 				_, err = preparePPTP(tunnel, t.TempDir())
 			}

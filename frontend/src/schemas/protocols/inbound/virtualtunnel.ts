@@ -26,7 +26,10 @@ export const PptpInboundSettingsSchema = z.object({
 export const Ikev2InboundSettingsSchema = z.object({
   ...commonFields,
   ipv4PoolCidr: z.string().trim().min(1).default('10.70.0.0/16'),
-  psk: z.string().default(''),
+  serverIdentity: z.string().default(''),
+  ikeProposals: z.string().default(''),
+  espProposals: z.string().default(''),
+  routes: z.string().default(''),
 });
 
 export const AnyconnectInboundSettingsSchema = z.object({

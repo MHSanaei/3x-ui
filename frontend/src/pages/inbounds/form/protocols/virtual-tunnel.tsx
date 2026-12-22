@@ -27,8 +27,11 @@ export default function VirtualTunnelFields({ protocol }: { protocol: string }) 
         </FormField>
       )}
       {protocol === 'ikev2' && (
-        <FormField name={['settings', 'psk']} label={t('pages.inbounds.form.tunnelPsk')}>
-          <Input.Password autoComplete="new-password" />
+        <FormField
+          name={['settings', 'serverIdentity']}
+          label={t('pages.inbounds.form.tunnelServerIdentity')}
+        >
+          <Input placeholder="vpn.example.com" />
         </FormField>
       )}
     </>

@@ -43,6 +43,15 @@ func inboundConfig(inbound *model.Inbound) (*model.VirtualTunnel, error) {
 	// Other Xray protocols keep the listener port in the inbound row; the generators
 	// read it from settings, so mirror it there before decoding.
 	cfg["port"] = inbound.Port
+	// IKEv2's certificate must name the address clients dial; before a request
+	// arrives the inbound address is the only one known.
+	if inbound.Protocol == model.IKEv2 {
+		if identity, _ := cfg["serverIdentity"].(string); strings.TrimSpace(identity) == "" {
+			if address := ResolveServerAddress(inbound, ""); address != "" {
+				cfg["serverIdentity"] = address
+			}
+		}
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -157,9 +166,8 @@ func syncPPPSecrets() error {
 func SyncPPPSecrets() error { return syncPPPSecrets() }
 
 func removeSharedConfig(id int) {
-	removed := false
+	removed := removeSwanctlFiles(swanctlBaseDir, fmt.Sprintf("xui-ikev2-%d", id))
 	for _, path := range []string{
-		fmt.Sprintf("/etc/swanctl/conf.d/xui-ikev2-%d.conf", id),
 		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.conf", id),
 		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.secrets", id),
 	} {

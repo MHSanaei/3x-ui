@@ -15,6 +15,7 @@ export const VirtualConnectionSchema = z.object({
   password: z.string(),
   psk: z.string().optional(),
   ca: z.string().optional(),
+  serverIdentity: z.string().optional(),
   config: z.string().optional(),
   configFilename: z.string().optional(),
 });

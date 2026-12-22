@@ -118,12 +118,13 @@
       "port": "Port",
       "transport": "Transport",
       "preSharedKey": "Pre-shared key",
+      "serverIdentity": "Server identity",
       "downloadProfile": "Download OpenVPN profile",
       "downloadCa": "Download CA certificate",
       "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password.",
       "l2tpHint": "Connect with L2TP/IPsec using the server address, username, password and pre-shared key.",
       "pptpHint": "Connect with PPTP using the server address, username and password.",
-      "ikev2Hint": "Connect with IKEv2 using the EAP username and password together with the pre-shared key. Also allow UDP 500 and 4500.",
+      "ikev2Hint": "Connect with IKEv2 using the EAP username and password. Install the downloaded CA certificate on the device first, and allow UDP 500 and 4500.",
       "anyconnectHint": "Trust the downloaded CA certificate in your AnyConnect-compatible client, then sign in with the username and password."
     }
   },
@@ -852,7 +853,7 @@
         "tunnelPool": "VPN IPv4 pool (CIDR)",
         "tunnelDns": "VPN DNS servers",
         "tunnelIpsecPsk": "IPsec pre-shared key",
-        "tunnelPsk": "IKEv2 pre-shared key"
+        "tunnelServerIdentity": "IKEv2 server identity"
       },
       "info": {
         "mode": "الوضع",

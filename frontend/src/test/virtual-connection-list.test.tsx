@@ -65,6 +65,40 @@ describe('VirtualConnectionList', () => {
     expect(screen.queryByRole('button', { name: /Download OpenVPN profile/i })).toBeNull();
   });
 
+  it('shows the IKEv2 server identity and CA download without a PSK', () => {
+    const download = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
+    renderWithProviders(
+      <VirtualConnectionList
+        connections={[
+          {
+            ...base,
+            inboundId: 32,
+            protocol: 'ikev2',
+            tag: 'in-500-ikev2',
+            remark: 'Phone IKEv2',
+            port: 500,
+            transport: 'udp',
+            psk: undefined,
+            serverIdentity: 'vpn.example.test',
+            ca: '-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----',
+            config: undefined,
+            configFilename: undefined,
+          },
+        ]}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('vpn.example.test')).toBeTruthy();
+    expect(screen.queryByText('Pre-shared key')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Download CA certificate/i }));
+    expect(download).toHaveBeenCalledWith(
+      expect.stringContaining('BEGIN CERTIFICATE'),
+      'ca-32.crt',
+    );
+    download.mockRestore();
+  });
+
   it('offers the AnyConnect CA certificate download', () => {
     const download = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
     renderWithProviders(

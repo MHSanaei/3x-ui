@@ -60,7 +60,9 @@ function download(connection: VirtualConnection, kind: 'config' | 'ca') {
     return;
   }
   if (kind === 'ca' && connection.ca) {
-    FileManager.downloadTextFile(`${connection.ca}\n`, `ca-${connection.inboundId}.pem`);
+    // iOS and Android only offer certificate installation for .crt/.cer.
+    const extension = connection.protocol === 'ikev2' ? 'crt' : 'pem';
+    FileManager.downloadTextFile(`${connection.ca}\n`, `ca-${connection.inboundId}.${extension}`);
   }
 }
 
@@ -103,6 +105,13 @@ export default function VirtualConnectionList({ connections, onCopy }: VirtualCo
                 <DetailField
                   label={t('subscription.vpn.transport')}
                   value={connection.transport.toUpperCase()}
+                  onCopy={onCopy}
+                />
+              )}
+              {connection.serverIdentity && (
+                <DetailField
+                  label={t('subscription.vpn.serverIdentity')}
+                  value={connection.serverIdentity}
                   onCopy={onCopy}
                 />
               )}
