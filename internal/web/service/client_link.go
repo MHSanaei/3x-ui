@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -183,7 +184,8 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 	if len(deltas) == 0 {
 		return nil
 	}
-	if tx == nil {
+	rootTx := tx == nil
+	if rootTx {
 		tx = database.GetDB()
 	}
 
@@ -386,10 +388,14 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	var rotatedSubIDs []string
 	for _, email := range touchedExisting {
 		row := existing[email]
 		if reflect.DeepEqual(*row, beforeByEmail[email]) {
 			continue
+		}
+		if oldSub := strings.TrimSpace(beforeByEmail[email].SubID); oldSub != "" && oldSub != strings.TrimSpace(row.SubID) {
+			rotatedSubIDs = append(rotatedSubIDs, oldSub)
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
 		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(row.UpdatedAt) }})
@@ -424,6 +430,21 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				UpdateColumn("enable", false).Error; err != nil {
 				return err
 			}
+		}
+	}
+	if len(rotatedSubIDs) > 0 {
+		var err error
+		switch {
+		case isSerializedTx(tx):
+			err = deleteUnownedOrphanHWIDs(tx, rotatedSubIDs)
+		case node != nil:
+			// Node merges already run on the serial writer under LockPostgresWriter.
+			err = deleteUnownedOrphanHWIDs(tx.WithContext(context.WithValue(tx.Statement.Context, serializedTxContextKey{}, &serializedTx{})), rotatedSubIDs)
+		case rootTx:
+			err = runSerializedTx(func(stx *gorm.DB) error { return deleteUnownedOrphanHWIDs(stx, rotatedSubIDs) })
+		}
+		if err != nil {
+			return err
 		}
 	}
 

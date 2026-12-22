@@ -1552,14 +1552,14 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// settings JSON; this direct write only covers records with no inbound left.
 	if updated.Email != existing.Email {
 		// Zero rows when the inbound fan-out above already renamed the record and its history.
-		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := runSerializedTx(func(tx *gorm.DB) error {
 			renamed := tx.Model(&model.ClientRecord{}).
 				Where("id = ? AND email = ?", id, existing.Email).
 				Update("email", updated.Email)
 			if renamed.Error != nil || renamed.RowsAffected == 0 {
 				return renamed.Error
 			}
-			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel)
+			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel, true)
 		}); err != nil {
 			return needRestart, err
 		}
@@ -1567,6 +1567,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	if len(inboundIds) == 0 {
 		merged := *existing
+		merged.Email = updated.Email
 		applyClientRecordMerge(&merged, updated.ToRecord())
 		keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
 		if keepAliveErr != nil {
@@ -1612,9 +1613,14 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			Updates(updateFields).Error; err != nil {
 			return needRestart, err
 		}
+		if oldSub := strings.TrimSpace(existing.SubID); oldSub != "" && oldSub != strings.TrimSpace(merged.SubID) {
+			if err := runSerializedTx(func(tx *gorm.DB) error { return deleteUnownedOrphanHWIDs(tx, []string{oldSub}) }); err != nil {
+				return needRestart, err
+			}
+		}
 		// No inbound left, so UpdateInboundClient never syncs the enforcement row the
 		// renewal and auto-disable loops read (#7160).
-		if err := inboundSvc.UpdateClientStat(database.GetDB(), existing.Email, merged.ToClient()); err != nil {
+		if err := inboundSvc.UpdateClientStat(database.GetDB(), merged.Email, merged.ToClient()); err != nil {
 			return needRestart, err
 		}
 	}
@@ -2120,14 +2126,17 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			return err
 		}
 		// A later create can commit while this delete's node turn is waiting.
-		var currentID int
-		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", existing.Email).Scan(&currentID).Error; err != nil {
+		var current struct {
+			ID    int
+			SubID string
+		}
+		if err := tx.Model(&model.ClientRecord{}).Select("id", "sub_id").Where("email = ?", existing.Email).Scan(&current).Error; err != nil {
 			return err
 		}
-		if currentID == 0 {
+		if current.ID == 0 {
 			return nil
 		}
-		if currentID != id {
+		if current.ID != id {
 			return errClientDeleteIncarnationChanged
 		}
 		if identity != "" {
@@ -2162,24 +2171,22 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		if err := tx.Where("client_id = ?", id).Delete(&model.ClientExternalLink{}).Error; err != nil {
 			return err
 		}
-		if err := clearClientHwidsBySubIDTx(tx, existing.SubID); err != nil {
-			return err
+		res := tx.Delete(&model.ClientRecord{}, id)
+		if res.Error != nil {
+			return res.Error
 		}
-		if !keepTraffic && existing.Email != "" {
-			if err := tx.Where("email = ?", existing.Email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-				return err
-			}
-			if err := clearGlobalTraffic(tx, existing.Email); err != nil {
-				return err
-			}
-			if err := tx.Where("client_email = ?", existing.Email).Delete(&model.InboundClientIps{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("email = ?", existing.Email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
+		if res.RowsAffected != 1 {
+			return errors.New("client record missing during final deletion")
+		}
+		if trimmedSubID := strings.TrimSpace(current.SubID); trimmedSubID != "" {
+			if err := deleteUnownedOrphanHWIDs(tx, []string{trimmedSubID}); err != nil {
 				return err
 			}
 		}
-		return tx.Delete(&model.ClientRecord{}, id).Error
+		if !keepTraffic && existing.Email != "" {
+			return deleteFinalOrphanTraffic(tx, []string{existing.Email})
+		}
+		return nil
 	}, func() { NotifyReplicaRetirementsPending(promotedReplicaNodes...) }); err != nil {
 		withdrawClientTombstones(existing.Email)
 		return needRestart, err
@@ -2723,16 +2730,7 @@ func (s *ClientService) deleteLegacyClientByEmail(ctx context.Context, inboundSv
 		if currentID != 0 {
 			return errClientDeleteIncarnationChanged
 		}
-		if err := tx.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-			return err
-		}
-		if err := clearGlobalTraffic(tx, email); err != nil {
-			return err
-		}
-		if err := tx.Where("client_email = ?", email).Delete(&model.InboundClientIps{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error
+		return deleteFinalOrphanTraffic(tx, []string{email})
 	})
 }
 

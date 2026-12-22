@@ -147,6 +147,8 @@ waiting:
 func TestNodeTrafficSyncDispatchesWhileTrafficWriterIsBusy(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
 	db := database.GetDB()
+	process := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(process))
 	service.StartTrafficWriter()
 	t.Cleanup(service.StopTrafficWriter)
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
@@ -910,5 +912,170 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 	if node.ConfigDirty || updates.Load() != 1 || unexpectedWrites.Load() != 0 || !slices.Equal(aliases, []string{"deployed-alias"}) {
 		t.Fatalf("after recovery: dirty=%t, updates=%d, unexpected writes=%d, aliases=%v",
 			node.ConfigDirty, updates.Load(), unexpectedWrites.Load(), aliases)
+	}
+}
+
+// Verify syncOne cooldown suppression preserves resets/globals and uses manifest ObservedAt (#7646).
+func TestNodeTrafficSyncCooldownAndManifestObservedAt(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+	db := database.GetDB()
+	process := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(process))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(mgr)
+	t.Cleanup(func() { runtime.SetManager(nil) })
+
+	if err := db.Create(&model.Setting{Key: "panelGuid", Value: "master-7646-guid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		snapshotReqs  atomic.Int32
+		resetReqs     atomic.Int32
+		pushGlobalReq atomic.Int32
+		serveMode     atomic.Int32 // 0 = oversize (non-split peer), 1 = split with delayed part
+		manifestAt    atomic.Int64
+		partDoneAt    atomic.Int64
+	)
+	tok := strings.Repeat("d", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveMode.Load() == 0 {
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
+		} else {
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot+","+wirecodec.CapTrafficSnapshotStructureParts)
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/inbounds/catalog"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/inbounds/trafficSnapshot"):
+			snapshotReqs.Add(1)
+			if serveMode.Load() == 0 {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", strconv.Itoa((64<<20)+1024))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if r.URL.Query().Get("structureMode") == "" && r.URL.Query().Get("structurePart") == "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", strconv.Itoa((64<<20)+1024))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if r.URL.Query().Get("structurePart") != "" {
+				time.Sleep(120 * time.Millisecond)
+				partDoneAt.Store(time.Now().UnixMilli())
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(wirecodec.SnapshotPartTokenHeader, tok)
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"id":7,"tag":"split-job-tag","enable":true,"protocol":"vless","port":46401,"settings":"{\"clients\":[]}","originNodeGuid":"split-peer-guid"}}`))
+				return
+			}
+			manifestAt.Store(time.Now().UnixMilli())
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"version":1,"revision":"rev-split-1","structureRevision":"` + strings.Repeat("b", 64) + `","structure":{"inboundRefs":[{"id":7,"token":"` + tok + `"}],"attachments":[]},"inboundTraffic":[{"id":7,"tag":"split-job-tag","up":10,"down":20}],"clients":[],"onlineTree":{"split-peer-guid":["alice@test"]},"activeInboundTree":{"split-peer-guid":["split-job-tag"]}}}`))
+		case strings.HasSuffix(r.URL.Path, "/inbounds/pushClientTraffics"):
+			pushGlobalReq.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		case strings.Contains(r.URL.Path, "/clients/bulkResetTraffic"), strings.Contains(r.URL.Path, "/clients/resetTraffic/"):
+			resetReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"obj":{}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	node := &model.Node{
+		Name: "cooldown-peer", Guid: "split-peer-guid", Address: u.Hostname(), Port: port,
+		Scheme: "http", BasePath: "/", ApiToken: "fixture", Enable: true, Status: "online",
+		AllowPrivateAddress: true, InboundSyncMode: "all",
+	}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Seed a pending reset + client traffic so DeliverNodeResets and pushGlobals execute.
+	if err := db.Create(&model.NodePendingReset{NodeId: node.Id, Email: "alice@test"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{Email: "alice@test", Enable: true, Up: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodeClientTraffic{NodeId: node.Id, Email: "alice@test", Up: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := mgr.RemoteFor(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(job.Close)
+	state := &nodePollState{}
+
+	// Poll 1: hits 64 MiB size_limit, logs warning, enters cooldown, still delivers resets & pushes globals.
+	poll1 := job.inboundService.BeginNodeOnlinePoll(node.Id)
+	job.syncOne(t.Context(), mgr, node, false, true, 5*time.Second, poll1, state, 0)
+	if snapshotReqs.Load() != 1 || state.consecutiveSnapshotFailures != 1 || state.snapshotSampling.Failures() != 1 {
+		t.Fatalf("after Poll 1: reqs=%d consecutive=%d sampling=%d", snapshotReqs.Load(), state.consecutiveSnapshotFailures, state.snapshotSampling.Failures())
+	}
+	if resetReqs.Load() != 1 || pushGlobalReq.Load() != 1 {
+		t.Fatalf("Poll 1 skipped resets/globals: resets=%d globals=%d", resetReqs.Load(), pushGlobalReq.Load())
+	}
+
+	// Poll 2 during cooldown: zero snapshot HTTP requests, no streak bump, still fails online poll & runs pushGlobals.
+	if err := db.Create(&model.NodePendingReset{NodeId: node.Id, Email: "alice@test"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	poll2 := job.inboundService.BeginNodeOnlinePoll(node.Id)
+	job.syncOne(t.Context(), mgr, node, false, true, 5*time.Second, poll2, state, 0)
+	if snapshotReqs.Load() != 1 {
+		t.Fatalf("cooldown poll issued snapshot HTTP request: total=%d", snapshotReqs.Load())
+	}
+	if state.consecutiveSnapshotFailures != 1 || state.snapshotSampling.Failures() != 1 {
+		t.Fatalf("cooldown poll mutated failure counters: consecutive=%d sampling=%d", state.consecutiveSnapshotFailures, state.snapshotSampling.Failures())
+	}
+	if resetReqs.Load() != 2 || pushGlobalReq.Load() != 2 {
+		t.Fatalf("cooldown poll skipped resets/globals: resets=%d globals=%d", resetReqs.Load(), pushGlobalReq.Load())
+	}
+	if obs := process.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Failure == "" {
+		t.Fatalf("cooldown poll did not mark online poll failed: %+v", obs)
+	}
+
+	// Switch peer to split-capable fresh remote and verify ObservedAt reflects manifest receipt, not delayed part finish.
+	serveMode.Store(1)
+	mgr2 := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(mgr2)
+	rt2, err := mgr2.RemoteFor(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt2.ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Poll 3 discovers oversize V1 and flips split mode; Poll 4 fetches split manifest + delayed part.
+	state2 := &nodePollState{}
+	poll3 := job.inboundService.BeginNodeOnlinePoll(node.Id)
+	job.syncOne(t.Context(), mgr2, node, false, false, 5*time.Second, poll3, state2, 0)
+	poll4 := job.inboundService.BeginNodeOnlinePoll(node.Id)
+	job.syncOne(t.Context(), mgr2, node, false, false, 5*time.Second, poll4, state2, 0)
+	obs := process.GetNodeOnlineObservations(time.Now())[node.Id]
+	if obs.Status != "fresh" || obs.ObservedAt == 0 {
+		t.Fatalf("split poll online observation = %+v, want fresh with ObservedAt", obs)
+	}
+	if obs.ObservedAt >= partDoneAt.Load() || obs.ObservedAt < manifestAt.Load()-5 {
+		t.Fatalf("ObservedAt=%d not anchored to manifest receipt (manifestAt=%d, partDoneAt=%d)", obs.ObservedAt, manifestAt.Load(), partDoneAt.Load())
 	}
 }

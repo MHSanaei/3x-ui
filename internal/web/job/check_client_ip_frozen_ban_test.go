@@ -35,9 +35,9 @@ func TestUpdateInboundClientIps_FrozenLastSeenBannedOnce(t *testing.T) {
 	}
 
 	j := NewCheckClientIpJob()
-	inbound, err := j.getInboundByEmail(email)
+	inbound, err := j.findInboundBySettingsFallback(email)
 	if err != nil {
-		t.Fatalf("getInboundByEmail: %v", err)
+		t.Fatalf("findInboundBySettingsFallback: %v", err)
 	}
 	row := seedClientIps(t, email, nil)
 

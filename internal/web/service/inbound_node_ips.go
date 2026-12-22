@@ -192,13 +192,7 @@ func applyNodeClientIpChanges(tx *gorm.DB, guid string, changes []nodeClientIpCh
 }
 
 func nodeClientIpSnapshot(row model.NodeClientIp) clause.Expression {
-	id := clause.Column{Table: clause.CurrentTable, Name: "id"}
-	ips := clause.Column{Table: clause.CurrentTable, Name: "ips"}
-	content := clause.Expression(clause.Eq{Column: ips, Value: row.Ips})
-	if row.Ips == "" {
-		content = clause.Or(content, clause.Eq{Column: ips, Value: nil})
-	}
-	return clause.And(clause.Eq{Column: id, Value: row.Id}, content)
+	return clientIpSnapshot(row.Id, row.Ips)
 }
 
 // ErrIneligibleNodeIPReport identifies work invalidated while in flight.
