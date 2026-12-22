@@ -271,7 +271,7 @@ func runServingOversizedSnapshotSplitParity(t *testing.T, useProto bool) {
 		t.Fatal(err)
 	}
 	remote := runtime.NewRemote(node, nil)
-	remote.SetSizeCapsForTest(responseCap, aggregateCap)
+	runtime.SetRemoteSizeCapsForTest(remote, responseCap, aggregateCap)
 	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
 		t.Fatalf("negotiate capabilities: %v", err)
 	}

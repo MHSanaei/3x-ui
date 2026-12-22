@@ -1,7 +1,7 @@
 package runtime
 
-// SetSizeCapsForTest lowers the decoded-size caps, before the Remote is shared, so tests in
+// SetRemoteSizeCapsForTest lowers r's decoded-size caps, before r is shared, so tests in
 // other packages can overflow them without moving 64 MiB. Never call it in production.
-func (r *Remote) SetSizeCapsForTest(responseBytes, aggregateBytes int64) {
+func SetRemoteSizeCapsForTest(r *Remote, responseBytes, aggregateBytes int64) {
 	r.maxResponseBytes, r.maxSnapshotAggregateBytes = responseBytes, aggregateBytes
 }
