@@ -150,8 +150,7 @@
     "themeLight": "فاتح",
     "themeDark": "داكن",
     "themeUltraDark": "داكن فائق",
-    "themeSystem": "النظام",
-    "admins": "Admins"
+    "themeSystem": "النظام"
   },
   "pages": {
     "login": {
@@ -2919,42 +2918,6 @@
       "visit": "زيارة",
       "yourBrand": "علامتك التجارية هنا",
       "yourBrandText": "ضع شركتك أمام آلاف مسؤولي الخوادم الذين يفتحون 3X-UI كل يوم."
-    },
-    "admins": {
-      "title": "Admins",
-      "add": "Add admin",
-      "editAdmin": "Edit admin",
-      "username": "Username",
-      "password": "Password",
-      "passwordHint": "Leave blank to keep the current password",
-      "role": "Role",
-      "permissions": "Permissions",
-      "view": "View",
-      "manage": "Manage",
-      "save": "Save",
-      "cancel": "Cancel",
-      "delete": "Delete",
-      "deleteConfirm": "Delete this admin?",
-      "created": "Admin created",
-      "updated": "Admin updated",
-      "deleted": "Admin deleted",
-      "adminFullAccess": "Full access to everything.",
-      "roleFullAccess": "Full access",
-      "roleSudo": "Sudo",
-      "roleReseller": "Reseller",
-      "roleStandard": "Standard",
-      "roleFullAccessDesc": "Unrestricted access to every part of the panel, including all admins.",
-      "roleSudoDesc": "Almost everything: all sections and admin management, except managing sudo and full-access accounts.",
-      "roleResellerDesc": "Can manage users, inbounds and sub-admins; infrastructure settings are hidden.",
-      "roleStandardDesc": "Day-to-day user and inbound access; no infrastructure or admin settings.",
-      "summaryTotal": "Admins",
-      "summaryFullAccess": "Full access",
-      "summarySudo": "Sudo",
-      "summaryReseller": "Reseller",
-      "summaryStandard": "Standard",
-      "defaultHint": "Changing the role loads its default permissions; you can fine-tune them below.",
-      "searchPlaceholder": "Search admins",
-      "noAccess": "You do not have permission to view this page."
     }
   },
   "tgbot": {

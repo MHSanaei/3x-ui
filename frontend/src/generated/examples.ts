@@ -2173,7 +2173,6 @@ export const EXAMPLES: Record<string, unknown> = {
   "User": {
     "id": 0,
     "password": "",
-    "role": "",
     "username": ""
   },
   "WireguardDevice": {

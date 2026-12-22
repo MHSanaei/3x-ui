@@ -39,7 +39,6 @@ import type { ThemeMode } from '@/hooks/useTheme';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { useCommandPalette } from '@/components/command-palette/useCommandPalette';
 import { PANEL_ROUTES } from '@/routes/panelRoutes';
-import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import './AppSidebar.css';
 
 const DONATE_URL = 'https://donate.sanaei.dev/';
@@ -167,7 +166,6 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const navigate = useNavigate();
   const { pathname, hash } = useLocation();
   const { allSetting } = useAllSettings();
-  const { can } = useCurrentAdmin();
   const showSubFormats = !!(allSetting.subJsonEnable || allSetting.subClashEnable);
   const showSubBalancers = !!allSetting.subJsonEnable;
 
@@ -205,16 +203,14 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
 
   const tabs = useMemo<{ key: string; icon: ComponentType; title: string }[]>(
     () => [
-      ...PANEL_ROUTES.filter((route) => !route.permission || can(route.permission)).map(
-        (route) => ({
-          key: route.path,
-          icon: route.icon,
-          title: t(route.titleKey),
-        }),
-      ),
+      ...PANEL_ROUTES.map((route) => ({
+        key: route.path,
+        icon: route.icon,
+        title: t(route.titleKey),
+      })),
       { key: LOGOUT_KEY, icon: LogoutOutlined, title: t('logout') },
     ],
-    [t, can],
+    [t],
   );
 
   const navItems = useMemo(() => tabs.filter((tab) => tab.key !== LOGOUT_KEY), [tabs]);

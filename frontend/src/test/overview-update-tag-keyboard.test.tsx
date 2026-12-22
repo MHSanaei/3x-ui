@@ -17,8 +17,6 @@ describe('OverviewActionBar update tag', () => {
       <OverviewActionBar
         status={new Status()}
         isMobile={false}
-        mayControlCore
-        mayUpdatePanel
         accessLogEnable={false}
         panelVersion="v3.10.1"
         latestVersion="v3.10.2"

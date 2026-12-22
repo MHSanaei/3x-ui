@@ -7984,10 +7984,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "password": {
         "type": "string"
       },
-      "role": {
-        "description": "Role is one of full_access, sudo, reseller or standard (see permission package).",
-        "type": "string"
-      },
       "username": {
         "type": "string"
       }
@@ -7995,7 +7991,6 @@ export const SCHEMAS: Record<string, unknown> = {
     "required": [
       "id",
       "password",
-      "role",
       "username"
     ],
     "type": "object"

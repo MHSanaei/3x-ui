@@ -118,20 +118,6 @@ func migrateClientTrafficLastSubFetchColumn() error {
 	return migrator.AddColumn(&xray.ClientTraffic{}, "LastSubFetch")
 }
 
-// normalizeUserRoles upgrades rows created before RBAC existed: an empty role
-// must keep the full access it had, never fall back to a restricted default.
-func normalizeUserRoles(db *gorm.DB) error {
-	if err := db.Model(&model.User{}).
-		Where("role IS NULL OR role = ''").
-		Update("role", "full_access").Error; err != nil {
-		return err
-	}
-	if err := db.Model(&model.User{}).Where("role = ?", "admin").Update("role", "full_access").Error; err != nil {
-		return err
-	}
-	return db.Model(&model.User{}).Where("role = ?", "operator").Update("role", "standard").Error
-}
-
 // dropExternalAppsTable removes the retired standalone process manager's storage.
 func dropExternalAppsTable() error {
 	migrator := db.Migrator()
@@ -245,9 +231,6 @@ func initModels() error {
 		return err
 	}
 	if err := dropExternalAppsTable(); err != nil {
-		return err
-	}
-	if err := normalizeUserRoles(db); err != nil {
 		return err
 	}
 	if err := migrateHostVerifyPeerCertByNameColumn(); err != nil {

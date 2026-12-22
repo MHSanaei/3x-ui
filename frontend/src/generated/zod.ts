@@ -1969,7 +1969,6 @@ export type TuicServerSettings = z.infer<typeof TuicServerSettingsSchema>;
 export const UserSchema = z.object({
   id: z.number().int(),
   password: z.string(),
-  role: z.string(),
   username: z.string(),
 });
 export type User = z.infer<typeof UserSchema>;

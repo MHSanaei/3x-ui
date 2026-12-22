@@ -53,10 +53,6 @@ type User struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
-	// Role is one of full_access, sudo, reseller or standard (see permission package).
-	Role string `json:"role" gorm:"size:16;default:full_access"`
-	// Permissions is a JSON array of capability keys; full_access ignores it.
-	Permissions string `json:"-" gorm:"type:text;default:''"`
 }
 
 // VirtualTunnel is a VPN daemon (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) the panel configures and supervises.

@@ -21,8 +21,6 @@ function renderBar(
     <OverviewActionBar
       status={status}
       isMobile={false}
-      mayControlCore
-      mayUpdatePanel
       accessLogEnable={false}
       panelVersion="v3.10.1"
       latestVersion="v3.10.1"
@@ -66,45 +64,6 @@ describe('OverviewActionBar stop confirmation', () => {
   });
 });
 
-describe('OverviewActionBar restricted admin', () => {
-  it('shows core controls disabled when the admin may not manage the core', () => {
-    const status = new Status();
-    status.xray.state = 'running';
-    renderWithProviders(
-      <OverviewActionBar
-        status={status}
-        isMobile={false}
-        mayControlCore={false}
-        mayUpdatePanel={false}
-        accessLogEnable={false}
-        panelVersion="v3.10.1"
-        latestVersion="v3.10.2"
-        updateAvailable
-        historyRange={2}
-        onHistoryRangeChange={() => undefined}
-        onStopXray={noop}
-        onRestartXray={noop}
-        onOpenLogs={noop}
-        onOpenXrayLogs={noop}
-        onOpenAmneziaWGLogs={noop}
-        onOpenConfig={noop}
-        onOpenBackup={noop}
-        onOpenSystemHistory={noop}
-        onOpenXrayMetrics={noop}
-        onOpenPanelUpdate={noop}
-        onOpenVersionSwitch={noop}
-      />,
-    );
-    const restart = screen.getByRole('button', { name: 'Restart' }) as HTMLButtonElement;
-    const stop = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement;
-    expect(restart.disabled).toBe(true);
-    expect(stop.disabled).toBe(true);
-    expect(screen.queryByRole('button', { name: /3\.10\.2/ })).toBeNull();
-  });
-});
-
-// Stop on a stopped core only errors and sets the manual-stop flag. In the crash
-// state Stop is the one dashboard control that halts the restart loop.
 describe('OverviewActionBar start / disabled stop', () => {
   it('offers Start and disables Stop when the core is stopped', () => {
     const onRestartXray = vi.fn();
