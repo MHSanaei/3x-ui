@@ -528,9 +528,11 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
     expect(saved).toEqual({ actionsEnable: 120, traffic: 244 });
   });
 
-  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
-    document.documentElement.clientWidth + 1,
-  );
+  const shell = canvasElement.querySelector<HTMLElement>('[data-testid="clients-layout-shell"]');
+  const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content');
+  expect(shell && tableContent).toBeTruthy();
+  expect(shell!.scrollWidth).toBeLessThanOrEqual(shell!.clientWidth + 1);
+  expect(tableContent!.scrollWidth).toBeLessThanOrEqual(tableContent!.clientWidth + 1);
 
   const firstRow = canvasElement.querySelector<HTMLElement>('tbody tr.ant-table-row');
   expect(firstRow).not.toBeNull();
