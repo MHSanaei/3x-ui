@@ -614,6 +614,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -777,6 +780,23 @@ func (s *SettingService) GetTwoFactorToken() (string, error) {
 
 func (s *SettingService) SetTwoFactorToken(value string) error {
 	return s.setString("twoFactorToken", value)
+}
+
+// ResetTwoFactorOnCredentialUpdate applies the existing credential-change
+// 2FA policy within the same transaction as the authenticated user update.
+func (s *SettingService) ResetTwoFactorOnCredentialUpdate(tx *gorm.DB) error {
+	raw, err := getStringSetting(tx, "twoFactorEnable")
+	if err != nil {
+		return err
+	}
+	enabled, err := strconv.ParseBool(effectiveSettingValue("twoFactorEnable", raw))
+	if err != nil || !enabled {
+		return err
+	}
+	if err := saveSettingOn(tx, "twoFactorEnable", "false"); err != nil {
+		return err
+	}
+	return saveSettingOn(tx, "twoFactorToken", "")
 }
 
 func (s *SettingService) VerifyTwoFactorCode(code string) error {
@@ -1948,7 +1968,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 
