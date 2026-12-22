@@ -41,6 +41,7 @@
   margin-left: auto;
 }
 
-.xray-page .hint-alert {
-  text-align: center;
+/* The hint opens a new group of rows, so it needs air below the previous row's border. */
+.xray-page .setting-list-item + .hint-alert {
+  margin-top: 16px;
 }

@@ -278,7 +278,7 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
           return {
             key: m.key,
             label: isMobile ? (
-              <span title={tabLabel} aria-label={tabLabel}>
+              <span className="cat-tab-icon" title={tabLabel} aria-label={tabLabel}>
                 {m.icon}
               </span>
             ) : (

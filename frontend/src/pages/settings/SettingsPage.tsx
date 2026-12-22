@@ -248,7 +248,7 @@ export default function SettingsPage() {
                     />
                   )}
 
-                  <Row gutter={[isMobile ? 8 : 16, isMobile ? 0 : 12]}>
+                  <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
                     <Col span={24}>
                       <Card hoverable>
                         <Row className="header-row">

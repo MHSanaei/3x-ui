@@ -60,7 +60,7 @@ export default function SponsorsPage() {
         <AppSidebar />
         <Layout className="content-shell">
           <Layout.Content className="content-area">
-            <div className="sponsors-inner">
+            <div>
               <div className="sponsors-header">
                 <div>
                   <Typography.Title level={3} className="sponsors-title">

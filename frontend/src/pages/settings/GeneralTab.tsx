@@ -418,6 +418,7 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                   min={1}
                   max={30}
                   precision={0}
+                  style={{ width: '100%' }}
                   aria-label={t('pages.settings.nodeTrafficFetchTimeout')}
                   value={allSetting.nodeTrafficFetchTimeout}
                   onChange={onNumber((v) => updateSetting({ nodeTrafficFetchTimeout: v }))}
