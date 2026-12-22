@@ -98,6 +98,7 @@ export const AllSettingFieldsSchema = z
     restartXrayOnClientDisable: z.boolean().optional(),
     restartXrayOnClientDepleted: z.boolean().optional(),
     nodeTrafficFetchTimeout: z.number().int().min(1).max(30).optional(),
+    nodeStagedInboundEnable: z.boolean().optional(),
     mcpEnable: z.boolean().optional(),
     subCertFile: z.string().optional(),
     subKeyFile: z.string().optional(),

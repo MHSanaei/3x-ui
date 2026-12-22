@@ -40,7 +40,7 @@ type stageTestFixture struct {
 	manager *service.InboundStageManager
 }
 
-func newStageTestFixture(t *testing.T) *stageTestFixture {
+func newStageTestFixture(t *testing.T, enabled ...bool) *stageTestFixture {
 	t.Helper()
 	cleanupPG, err := testpg.IsolatePackage("inbound_stage")
 	if err != nil {
@@ -57,6 +57,11 @@ func newStageTestFixture(t *testing.T) *stageTestFixture {
 	dbDir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dbDir)
 	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	if len(enabled) == 0 || enabled[0] {
+		if err := database.GetDB().Create(&model.Setting{Key: "nodeStagedInboundEnable", Value: "true"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	mgr := service.DefaultInboundStageManager()
 	mgr.AbortAll()
@@ -939,4 +944,62 @@ func TestInboundStageDisabledInboundLifecycleAndExistingHandler(t *testing.T) {
 			t.Fatalf("unsettled disabled add = %+v, want Committed RESTART_PENDING", resp)
 		}
 	})
+}
+
+func TestInboundStageDefaultOffAndLiveOptIn(t *testing.T) {
+	fx := newStageTestFixture(t, false)
+	if strings.Contains(fx.api.nodeCaps(), wirecodec.CapInboundConfigStage) {
+		t.Fatal("default-off capability advertised")
+	}
+	for _, tc := range []struct {
+		path string
+		msg  proto.Message
+	}{
+		{"/begin", &nodepb.InboundStageBeginRequest{}},
+		{"/chunk", &nodepb.InboundStageChunkRequest{}},
+		{"/commit", &nodepb.InboundStageCommitRequest{}},
+	} {
+		w, env := fx.postStage(t, tc.path, "sync-a", "m1", tc.msg, func(r *http.Request) {
+			// Invalid encoding must never reach the decoder when disabled.
+			r.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+		})
+		if w.Code != http.StatusConflict || env.GetCode() != wirecodec.StageDisabledCode ||
+			strings.Contains(w.Header().Get(wirecodec.CapsHeader), wirecodec.CapInboundConfigStage) {
+			t.Fatalf("%s: got %d %v; want STAGE_DISABLED without capability", tc.path, w.Code, env)
+		}
+	}
+	spool := filepath.Join(os.Getenv("XUI_DB_FOLDER"), ".x-ui-inbound-stage")
+	if _, err := os.Stat(spool); !os.IsNotExist(err) {
+		t.Fatalf("disabled stage touched spool: %v", err)
+	}
+	if err := database.GetDB().Create(&model.Setting{Key: "nodeStagedInboundEnable", Value: "true"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fx.api.nodeCaps(), wirecodec.CapInboundConfigStage) {
+		t.Fatal("enabled capability not advertised")
+	}
+	ib := sampleStageInbound("opt-in-edge", 21019, 4)
+	raw, sum := marshalStagePush(t, ib)
+	req := &nodepb.InboundStageBeginRequest{
+		Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD,
+		TargetTag: ib.Tag, CodecVersion: wirecodec.StageCodecVersion,
+		TotalBytes: int64(len(raw)), ChunkSize: 512,
+		ChunkCount: int32((len(raw) + 511) / 512), PayloadSha256: sum, MembershipCount: 4,
+	}
+	w, env := fx.postStage(t, "/begin", "sync-a", "m1", req)
+	if w.Code != http.StatusOK || !env.GetSuccess() {
+		t.Fatalf("live opt-in begin: %d %v", w.Code, env)
+	}
+	handle := env.GetInboundStageBegin().GetHandle()
+	if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "nodeStagedInboundEnable").Update("value", "false").Error; err != nil {
+		t.Fatal(err)
+	}
+	w, env = fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{Handle: handle})
+	if w.Code != http.StatusConflict || env.GetCode() != wirecodec.StageDisabledCode {
+		t.Fatalf("disabled commit: %d %v", w.Code, env)
+	}
+	w, env = fx.postStage(t, "/abort", "sync-a", "m1", &nodepb.InboundStageAbortRequest{Handle: handle})
+	if w.Code != http.StatusOK || !env.GetSuccess() {
+		t.Fatalf("cleanup abort while off: %d %v", w.Code, env)
+	}
 }

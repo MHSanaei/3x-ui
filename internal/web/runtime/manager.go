@@ -18,18 +18,23 @@ type NodeEgressResolver interface {
 type Manager struct {
 	local Runtime
 
-	mu             sync.RWMutex
-	remotes        map[int]*Remote
-	overrides      map[int]Runtime // test-only: forces RuntimeFor to return a stub
-	localOverride  Runtime         // test-only: forces RuntimeFor(nil) to return a stub
-	egressResolver NodeEgressResolver
+	mu                  sync.RWMutex
+	remotes             map[int]*Remote
+	overrides           map[int]Runtime // test-only: forces RuntimeFor to return a stub
+	localOverride       Runtime         // test-only: forces RuntimeFor(nil) to return a stub
+	egressResolver      NodeEgressResolver
+	stagedConfigEnabled func() bool
 }
 
-func NewManager(localDeps LocalDeps) *Manager {
-	return &Manager{
+func NewManager(localDeps LocalDeps, stageEnabled ...func() bool) *Manager {
+	m := &Manager{
 		local:   NewLocal(localDeps),
 		remotes: make(map[int]*Remote),
 	}
+	if len(stageEnabled) > 0 {
+		m.stagedConfigEnabled = stageEnabled[0]
+	}
+	return m
 }
 
 // SetRuntimeOverride makes RuntimeFor(nodeID) return rt instead of building a
@@ -106,7 +111,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 	if !n.Enable {
 		return nil, errors.New("node " + n.Name + " is disabled")
 	}
-	rt := NewRemote(n, m.egressResolver)
+	rt := NewRemote(n, m.egressResolver, m.stagedConfigEnabled)
 	m.remotes[*nodeID] = rt
 	return rt, nil
 }
@@ -156,7 +161,7 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if previous := m.remotes[node.Id]; previous != nil {
 		previous.invalidateSnapshotIdentity()
 	}
-	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
+	rt := NewRemote(cloneRemoteNode(node), m.egressResolver, m.stagedConfigEnabled)
 	m.remotes[node.Id] = rt
 	return rt, nil
 }

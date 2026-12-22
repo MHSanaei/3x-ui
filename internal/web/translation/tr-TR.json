@@ -1624,6 +1624,8 @@
       "restartXrayOnClientDisable": "İstemci Devre Dışı Bırakıldığında Xray'i Yeniden Başlat",
       "restartXrayOnClientDisableDesc": "Bir istemci artık sunulmadığında — süre dolumu veya trafik limiti nedeniyle otomatik, ya da elle devre dışı bırakıldığında veya silindiğinde — açık bağlantıları bitsin diye Xray'i yeniden başlatır.",
       "restartXrayOnClientDepleted": "İstemci kotası dolduğunda veya süresi bittiğinde Xray’i yeniden başlat",
+      "nodeStagedInboundEnable": "Büyük inbound senkronizasyonu",
+      "nodeStagedInboundEnableDesc": "Normal istek sınırını aşan VLESS inbound'larının aşamalı senkronizasyonuna izin verir. Yalnızca yeterli RAM ve CPU varsa ana panelde ve alıcı düğümde etkinleştirin. Varsayılan olarak kapalıdır; normal senkronizasyon etkilenmez.",
       "nodeTrafficFetchTimeout": "Düğüm trafik sorgusu zaman aşımı (saniye)",
       "fragment": "Parçalama",
       "fragmentDesc": "TLS merhaba paketinin parçalanmasını etkinleştirir.",

@@ -103,9 +103,18 @@ rejection report the encoded size and the limit. JSON is compacted only for
 transport, and a rejected push leaves the previous applied config in place.
 If a compact payload still exceeds the limit, review its membership and
 accounting requirements before changing the inbound. Size failures use the
-same revision-scoped retry delay as other configuration rejections. When both
-peers negotiate `protobuf-v1` and `inbound-config-stage-v1`, `vless` payloads
-exceeding the single-request envelope automatically switch to bounded staged
+same revision-scoped retry delay as other configuration rejections. Large inbound synchronization is **off by default**. Only enable **Settings →
+General → Large inbound synchronization** on both the master and the receiving
+node if their resources can handle the workload. A weak node retains the
+ordinary request ceiling. The master logs an actionable warning on the first
+eligible oversized rejection and at most hourly per affected inbound while
+blocked. A changed revision may retry sooner, and enabling both peers resumes
+reconciliation without waiting for the hourly reminder. Normal-size requests
+are unaffected. A disabled receiver refuses new begin/chunk/commit requests
+before decompression; authenticated abort remains available for cleanup.
+When both peers opt in and negotiate `protobuf-v1` and
+`inbound-config-stage-v1`, `vless` payloads exceeding the single-request
+envelope switch to bounded staged
 transfer (`/panel/api/inbounds/stage/{begin,chunk,commit,abort}`): up to 64 MiB
 total serialized bytes, 2 MiB raw chunks (clamped to the negotiated envelope
 limit), 64 sequential chunks, 65,536 memberships, 1 MiB / 16,384 JSON tokens

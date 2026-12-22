@@ -83,6 +83,7 @@ export class AllSetting {
   restartXrayOnClientDisable = true;
   restartXrayOnClientDepleted = true;
   nodeTrafficFetchTimeout = 4;
+  nodeStagedInboundEnable = false;
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';

@@ -245,11 +245,11 @@ func writeFakeProto(w http.ResponseWriter, status int, env *nodepb.Envelope) {
 func TestRemoteStagedBoundaryAndMixedVersionCompatibility(t *testing.T) {
 	// Boundary: exact limit uses single ordinary RPC; limit+1 uses staged transfer on capable peer.
 	const limit = 16 << 10
-	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	fs := &fakeStageServer{caps: (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage), configLimit: limit}
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
 
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -309,11 +309,11 @@ func TestRemoteStagedBoundaryAndMixedVersionCompatibility(t *testing.T) {
 
 func TestRemoteStagedRecheckAbortsAndPreservesFingerprint(t *testing.T) {
 	const limit = 12 << 10
-	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	fs := &fakeStageServer{caps: (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage), configLimit: limit}
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
 
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -346,14 +346,14 @@ func TestRemoteStagedRecheckAbortsAndPreservesFingerprint(t *testing.T) {
 func TestRemoteStagedRuntimePendingAndAlreadyAppliedConvergence(t *testing.T) {
 	const limit = 12 << 10
 	fs := &fakeStageServer{
-		caps:          wirecodec.NodeCaps,
+		caps:          (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage),
 		configLimit:   limit,
 		commitOutcome: nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING,
 	}
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
 
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -401,7 +401,7 @@ func TestRemoteStagedRuntimePendingAndAlreadyAppliedConvergence(t *testing.T) {
 func TestRemoteStagedErrorSanitization(t *testing.T) {
 	const limit = 12 << 10
 	fs := &fakeStageServer{
-		caps:        wirecodec.NodeCaps,
+		caps:        (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage),
 		configLimit: limit,
 		failStatus:  http.StatusTooManyRequests,
 		failCode:    wirecodec.StageBusyCode,
@@ -410,7 +410,7 @@ func TestRemoteStagedErrorSanitization(t *testing.T) {
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
 
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -466,7 +466,7 @@ func TestRemoteStagedSupersessionBeforePublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &fakeStageServer{
-				caps:           wirecodec.NodeCaps,
+				caps:           (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage),
 				configLimit:    limit,
 				alreadyApplied: tc.alreadyApplied,
 				commitOutcome:  tc.commitOutcome,
@@ -474,7 +474,7 @@ func TestRemoteStagedSupersessionBeforePublication(t *testing.T) {
 			}
 			srv := httptest.NewServer(fs.handler())
 			defer srv.Close()
-			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 			ctx := t.Context()
 			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 				t.Fatal(err)
@@ -645,7 +645,7 @@ func TestRemoteStagedRejectsInconsistentAcknowledgments(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &fakeStageServer{
-				caps:           wirecodec.NodeCaps,
+				caps:           (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage),
 				configLimit:    limit,
 				alreadyApplied: tc.alreadyApplied,
 				beginRespMod:   tc.beginMod,
@@ -653,7 +653,7 @@ func TestRemoteStagedRejectsInconsistentAcknowledgments(t *testing.T) {
 			}
 			srv := httptest.NewServer(fs.handler())
 			defer srv.Close()
-			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 			ctx := t.Context()
 			if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 				t.Fatal(err)
@@ -696,10 +696,10 @@ func TestRemoteStagedRejectsInconsistentAcknowledgments(t *testing.T) {
 
 func TestRemoteReconcileInboundOrdinarySkipUnchanged(t *testing.T) {
 	const limit = 12 << 10
-	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	fs := &fakeStageServer{caps: (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage), configLimit: limit}
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -723,11 +723,11 @@ func TestRemoteReconcileInboundOrdinarySkipUnchanged(t *testing.T) {
 
 func TestRemoteStagedRejectsUnsupportedProtocolsAndTransitions(t *testing.T) {
 	const limit = 12 << 10
-	fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+	fs := &fakeStageServer{caps: (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage), configLimit: limit}
 	srv := httptest.NewServer(fs.handler())
 	defer srv.Close()
 
-	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 	ctx := t.Context()
 	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 		t.Fatal(err)
@@ -802,7 +802,7 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 
 	t.Run("oversized control response rejected without cache pollution", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+			w.Header().Set(wirecodec.CapsHeader, (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage))
 			w.Header().Set(wirecodec.ConfigLimitHeader, strconv.Itoa(limit))
 			if strings.HasSuffix(r.URL.Path, "/stage/begin") {
 				w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
@@ -815,7 +815,7 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 		ctx := t.Context()
 		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 			t.Fatal(err)
@@ -836,7 +836,7 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 	t.Run("delayed commit ack after identity invalidation does not publish cache or pushedFP", func(t *testing.T) {
 		var r *Remote
 		fs := &fakeStageServer{
-			caps:        wirecodec.NodeCaps,
+			caps:        (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage),
 			configLimit: limit,
 			commitRespMod: func(*nodepb.InboundStageCommitResponse) {
 				// Simulate concurrent node reset/rebind before Commit response is finalized.
@@ -846,7 +846,7 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 		srv := httptest.NewServer(fs.handler())
 		defer srv.Close()
 
-		r = NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		r = NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 		ctx := t.Context()
 		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 			t.Fatal(err)
@@ -865,11 +865,11 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 	})
 
 	t.Run("sender preflight rejects non-canonical roster and oversized non-roster metadata", func(t *testing.T) {
-		fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+		fs := &fakeStageServer{caps: (wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage), configLimit: limit}
 		srv := httptest.NewServer(fs.handler())
 		defer srv.Close()
 
-		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
 		ctx := t.Context()
 		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
 			t.Fatal(err)
@@ -894,4 +894,94 @@ func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
 			t.Fatalf("preflight-rejected payloads called /stage/begin %d times", fs.beginCalls)
 		}
 	})
+}
+
+func TestRemoteStageOptInAndHourlyNotice(t *testing.T) {
+	const limit = 16 << 10
+	fs := &fakeStageServer{caps: wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage, configLimit: limit}
+	srv := httptest.NewServer(fs.handler())
+	defer srv.Close()
+	enabled := false
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return enabled })
+	ctx := t.Context()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	ib := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`}
+	at := time.Now()
+	now := func() time.Time { return at }
+	var sizeErr *InboundConfigTooLargeError
+	if pushed, err := r.reconcileInboundAt(ctx, ib, false, now); pushed ||
+		!errors.Is(err, ErrInboundStageDisabled) || !errors.As(err, &sizeErr) {
+		t.Fatalf("default off: pushed=%v err=%v", pushed, err)
+	}
+	if fs.beginCalls != 0 {
+		t.Fatal("disabled master attempted staging")
+	}
+	at = at.Add(10 * time.Minute)
+	if _, err := r.reconcileInboundAt(ctx, ib, false, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
+		t.Fatalf("early retry: %v", err)
+	}
+	ib.Remark = "new revision"
+	if _, err := r.reconcileInboundAt(ctx, ib, false, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
+		t.Fatalf("revision edit repeated the warning: %v", err)
+	}
+	at = at.Add(50 * time.Minute)
+	if _, err := r.reconcileInboundAt(ctx, ib, false, now); !errors.Is(err, ErrInboundStageDisabled) {
+		t.Fatalf("missing hourly reminder: %v", err)
+	}
+	enabled = true
+	at = at.Add(time.Second)
+	if pushed, err := r.reconcileInboundAt(ctx, ib, false, now); !pushed || err != nil {
+		t.Fatalf("opt-in should bypass cooldown: pushed=%v err=%v", pushed, err)
+	}
+	if fs.beginCalls != 1 || fs.commitCalls != 1 {
+		t.Fatalf("opt-in did not use stage: begin=%d commit=%d", fs.beginCalls, fs.commitCalls)
+	}
+}
+
+func TestRemoteStageStaleCapabilityHonorsReceiverOptOut(t *testing.T) {
+	const limit = 16 << 10
+	fs := &fakeStageServer{caps: wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage, configLimit: limit}
+	srv := httptest.NewServer(fs.handler())
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return true })
+	ctx := t.Context()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	fs.mu.Lock()
+	fs.caps = wirecodec.NodeCaps
+	fs.failStatus = http.StatusConflict
+	fs.failCode = wirecodec.StageDisabledCode
+	fs.mu.Unlock()
+	ib := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+		Settings: `{"clients":[],"note":"` + strings.Repeat("a", 2*limit) + `"}`}
+	at := time.Now()
+	now := func() time.Time { return at }
+	if pushed, err := r.reconcileInboundAt(ctx, ib, false, now); pushed || !errors.Is(err, ErrInboundStageDisabled) {
+		t.Fatalf("receiver opt-out: pushed=%v err=%v", pushed, err)
+	}
+	if r.nodeSupportsStagedConfig() || fs.beginCalls != 1 || fs.chunkCalls != 0 {
+		t.Fatalf("stale advertised capability not retired: begin=%d chunks=%d", fs.beginCalls, fs.chunkCalls)
+	}
+	at = at.Add(time.Minute)
+	if _, err := r.reconcileInboundAt(ctx, ib, false, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
+		t.Fatalf("unexpected retry while peer is off: %v", err)
+	}
+	fs.mu.Lock()
+	fs.caps = wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage
+	fs.failStatus = 0
+	fs.failCode = ""
+	fs.mu.Unlock()
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	if pushed, err := r.reconcileInboundAt(ctx, ib, false, now); !pushed || err != nil {
+		t.Fatalf("receiver opt-in did not bypass cooldown: pushed=%v err=%v", pushed, err)
+	}
+	if fs.commitCalls != 1 {
+		t.Fatal("enabled transfer did not commit")
+	}
 }

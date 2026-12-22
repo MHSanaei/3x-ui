@@ -59,6 +59,7 @@ export interface AllSetting {
   networkTrafficInterface: string;
   networkTrafficMode: string;
   nodeDownThreshold: number;
+  nodeStagedInboundEnable?: boolean | null;
   nodeTrafficFetchTimeout: number;
   outboundDownThreshold: number;
   pageSize: number;
@@ -279,6 +280,7 @@ export interface AllSettingView {
   networkTrafficInterface: string;
   networkTrafficMode: string;
   nodeDownThreshold: number;
+  nodeStagedInboundEnable?: boolean | null;
   nodeTrafficFetchTimeout: number;
   outboundDownThreshold: number;
   pageSize: number;

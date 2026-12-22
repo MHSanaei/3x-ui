@@ -34,6 +34,8 @@ const (
 	StageTooLargeCode = "STAGE_TOO_LARGE"
 	// StageBusyCode marks a staged inbound transfer rejected due to concurrency or spool budget.
 	StageBusyCode = "STAGE_BUSY"
+	// StageDisabledCode marks a receiver whose operator has not enabled staged sync.
+	StageDisabledCode = "STAGE_DISABLED"
 	// StageStaleCode marks a staged inbound handle or baseline that is no longer valid.
 	StageStaleCode = "STAGE_STALE"
 	// StageIntegrityFailedCode marks a chunk or full-payload integrity or ordering mismatch.
@@ -80,8 +82,8 @@ const (
 	CapMasterRouting = "master-routing-v1"
 	// CapInboundConfigStage marks a node supporting bounded staged inbound pushes beyond the single-request limit.
 	CapInboundConfigStage = "inbound-config-stage-v1"
-	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf + "," + CapInboundConfigStage
+	// NodeCaps contains capabilities advertised even when large inbound synchronization is off.
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapTrafficSnapshotStructureParts + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapMasterRouting + "," + CapProtobuf
 
 	// Bounded staged inbound reconciliation limits shared by sender and receiver.
 	StageCodecVersion       = 1

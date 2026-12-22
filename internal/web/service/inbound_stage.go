@@ -574,7 +574,7 @@ func (m *InboundStageManager) acquireSpoolForBegin() (string, uint64, func(), er
 	if err := sweepOwnedStageSpool(root); err != nil {
 		_ = unlockStageDir(lockFile)
 		_ = lockFile.Close()
-		return "", 0, nil, fmt.Errorf("%w: clean staged spool: %v", ErrInboundStageBusy, err)
+		return "", 0, nil, fmt.Errorf("%w: clean staged spool: %w", ErrInboundStageBusy, err)
 	}
 
 	m.mu.Lock()

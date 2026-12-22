@@ -233,9 +233,10 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
-	restartOnDepletedKey:    "",
-	nodeFetchTimeoutKey:     "4",
-	sharedRoutingSettingKey: "[]",
+	restartOnDepletedKey:       "",
+	nodeFetchTimeoutKey:        "4",
+	nodeStagedInboundEnableKey: "false",
+	sharedRoutingSettingKey:    "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",
@@ -394,6 +395,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
 	if allSetting.RestartOnClientDepleted == nil {
 		allSetting.RestartOnClientDepleted = new(allSetting.RestartXrayOnClientDisable)
+	}
+	if allSetting.NodeStagedInboundEnable == nil {
+		allSetting.NodeStagedInboundEnable = new(false)
 	}
 	return allSetting, nil
 }
@@ -2012,11 +2016,12 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			}
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
-				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
+				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) ||
+				(key == nodeStagedInboundEnableKey && allSetting.NodeStagedInboundEnable == nil) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey {
+			if key == restartOnDepletedKey || key == nodeStagedInboundEnableKey {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

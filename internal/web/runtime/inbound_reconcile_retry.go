@@ -21,10 +21,12 @@ type inboundReconcileAttemptKey struct{}
 var ErrInboundReconcileCoolingDown = errors.New("inbound config retry is cooling down")
 
 type inboundReconcileRetry struct {
-	fingerprint string
-	inboundID   int
-	attempt     int
-	next        time.Time
+	fingerprint   string
+	inboundID     int
+	attempt       int
+	next          time.Time
+	stageBlocked  bool
+	stageNoticeAt time.Time
 }
 
 func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, existsOnNode bool, now func() time.Time) (bool, error) {
@@ -40,12 +42,17 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	retry := r.inboundRetries[ib.Tag]
 	r.mu.Unlock()
 	if retry.fingerprint != fp || retry.inboundID != ib.Id {
-		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
+		noticeAt := retry.stageNoticeAt
+		if retry.inboundID != ib.Id {
+			noticeAt = time.Time{}
+		}
+		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id, stageNoticeAt: noticeAt}
 	}
 	if existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
 		return false, nil
 	}
-	if now().Before(retry.next) {
+	// A changed opt-in/capability can resume a blocked revision immediately.
+	if now().Before(retry.next) && !(retry.stageBlocked && r.nodeSupportsStagedConfig()) {
 		return false, ErrInboundReconcileCoolingDown
 	}
 	var attempted bool
@@ -83,7 +90,21 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 		}
 	}
 	retry.attempt = min(retry.attempt+1, 30)
-	retry.next = now().Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	retry.stageBlocked = errors.Is(err, ErrInboundStageDisabled)
+	quietStageBlock := false
+	if retry.stageBlocked {
+		// First refusal is actionable; repeat at most hourly per inbound, even
+		// when its desired revision changes. The ordinary retry map owns this
+		// state, so deletion/replacement/success naturally clears it.
+		current := now()
+		quietStageBlock = current.Before(retry.stageNoticeAt)
+		if !quietStageBlock {
+			retry.stageNoticeAt = current.Add(time.Hour)
+		}
+		retry.next = retry.stageNoticeAt
+	} else {
+		retry.next = now().Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	}
 	r.mu.Lock()
 	if r.inboundRetryGeneration != generation || r.snapshotEpochs.identity != identity {
 		r.mu.Unlock()
@@ -94,6 +115,9 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	}
 	r.inboundRetries[ib.Tag] = retry
 	r.mu.Unlock()
+	if quietStageBlock {
+		return false, ErrInboundReconcileCoolingDown
+	}
 	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
 }
 

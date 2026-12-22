@@ -598,6 +598,8 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 		t.Run(fmt.Sprintf("members=%d", n), func(t *testing.T) {
 			master := newPanel(t, bin, fmt.Sprintf("scale-m-%d", n))
 			node := newPanel(t, bin, fmt.Sprintf("scale-n-%d", n))
+			enableFixtureStagedInbound(master)
+			enableFixtureStagedInbound(node)
 			master.requestTimeout = 120 * time.Second
 			node.requestTimeout = 120 * time.Second
 			target := newPayloadTarget(t)

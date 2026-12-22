@@ -34,6 +34,10 @@ var ErrInboundStageRuntimePending = errors.New("staged inbound committed durably
 // ErrInboundStageBusy indicates local sender staging capacity is currently saturated.
 var ErrInboundStageBusy = errors.New("sender staging capacity is busy")
 
+// ErrInboundStageDisabled is actionable and deliberately contains no credentials
+// or peer-supplied text. Both operators must opt in on supported panels.
+var ErrInboundStageDisabled = errors.New("large VLESS inbound sync is disabled or unavailable; enable Large inbound synchronization in Settings > General on both Master and Node if both panels support it and have sufficient RAM, or split the inbound")
+
 var globalSenderStageGate = make(chan struct{}, maxGlobalSenderStages)
 
 type inboundReconcileRecheckKey struct{}
@@ -115,7 +119,14 @@ func validateStagedOutcomeAck(op nodepb.InboundStageOperation, targetID int, exp
 	return nil
 }
 
+func (r *Remote) localStagedConfigEnabled() bool {
+	return r.stagedConfigEnabled != nil && r.stagedConfigEnabled()
+}
+
 func (r *Remote) nodeSupportsStagedConfig() bool {
+	if !r.localStagedConfigEnabled() {
+		return false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.supportsProtobuf && r.supportsStagedConfig
@@ -181,6 +192,9 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 	identityEpoch := r.snapshotEpochs.identity
 	r.mu.RUnlock()
 	checkTransferEpoch := func() error {
+		if !r.localStagedConfigEnabled() {
+			return ErrInboundStageDisabled
+		}
 		if err := runInboundReconcileRecheck(ctx); err != nil {
 			return err
 		}
@@ -213,6 +227,12 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 			Origin:       inboundConfigLimitPreflight,
 		}
 	}
+	releaseSlots, err := r.acquireSenderStageSlots(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseSlots()
+
 	memberships, err := wirecodec.ValidateStagedVLESSPayload(
 		pbReq.Settings,
 		pbReq.StreamSettings,
@@ -239,12 +259,6 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 	} else if strings.TrimSpace(targetTag) == "" {
 		return wirecodec.InboundValidationFailed
 	}
-
-	releaseSlots, err := r.acquireSenderStageSlots(ctx)
-	if err != nil {
-		return err
-	}
-	defer releaseSlots()
 
 	raw, err := proto.Marshal(pbReq)
 	if err != nil {

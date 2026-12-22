@@ -413,6 +413,17 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                   onChange={(v) => updateSetting({ restartXrayOnClientDepleted: v })}
                 />
               </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.nodeStagedInboundEnable')}
+                description={t('pages.settings.nodeStagedInboundEnableDesc')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.nodeStagedInboundEnable')}
+                  checked={allSetting.nodeStagedInboundEnable}
+                  onChange={(v) => updateSetting({ nodeStagedInboundEnable: v })}
+                />
+              </SettingListItem>
               <SettingListItem paddings="small" title={t('pages.settings.nodeTrafficFetchTimeout')}>
                 <InputNumber
                   min={1}

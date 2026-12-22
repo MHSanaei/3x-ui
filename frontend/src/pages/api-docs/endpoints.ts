@@ -93,7 +93,7 @@ const stagedProtobufResponses = (successDescription: string) => ({
   },
   '409': {
     description:
-      'Stage handle or target baseline is stale. Envelope has success=false and code STAGE_STALE.',
+      'Stage handle or target baseline is stale, or staged synchronization is disabled on the receiver. Envelope has success=false and code STAGE_STALE or STAGE_DISABLED.',
     content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
   },
   '413': {
@@ -752,7 +752,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/stage/begin',
         summary: 'Begin a bounded staged inbound config push (internal master-to-node Protobuf).',
         description:
-          'Internal master-to-node endpoint negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds; other protocols and cross-protocol transitions are rejected with STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. ' +
+          'Internal master-to-node endpoint, off by default; enable Large inbound synchronization in Settings > General on both panels. Negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds; other protocols and cross-protocol transitions are rejected with STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. ' +
           stagedProtobufTransportDescription,
         requestSchema: protobufMessageSchema('InboundStageBeginRequest'),
         requestContentType: 'application/x-protobuf',

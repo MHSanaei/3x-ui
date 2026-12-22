@@ -1624,6 +1624,8 @@
       "restartXrayOnClientDisable": "Khởi Động Lại Xray Sau Khi Vô Hiệu Hóa Máy Khách",
       "restartXrayOnClientDisableDesc": "Khi một máy khách không còn được phục vụ — bị vô hiệu hóa tự động do hết hạn hoặc giới hạn lưu lượng, hoặc bị vô hiệu hóa hay xóa thủ công — hãy khởi động lại Xray để các kết nối đang mở của nó kết thúc.",
       "restartXrayOnClientDepleted": "Khởi động lại Xray khi máy khách hết hạn mức hoặc hết hạn",
+      "nodeStagedInboundEnable": "Đồng bộ inbound lớn",
+      "nodeStagedInboundEnableDesc": "Cho phép đồng bộ theo giai đoạn các inbound VLESS vượt giới hạn yêu cầu thông thường. Chỉ bật ở cả máy chủ chính và nút nhận khi có đủ RAM và CPU. Mặc định tắt; không ảnh hưởng đồng bộ thông thường.",
       "nodeTrafficFetchTimeout": "Thời gian chờ lấy lưu lượng nút (giây)",
       "fragment": "Sự phân mảnh",
       "fragmentDesc": "Kích hoạt phân mảnh cho gói TLS hello",

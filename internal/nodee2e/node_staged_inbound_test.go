@@ -299,10 +299,22 @@ func panelLogSince(t *testing.T, p *panel, offset int64) string {
 	return string(raw[offset:])
 }
 
+func enableFixtureStagedInbound(p *panel) {
+	p.t.Helper()
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	var setting model.Setting
+	if err := db.Where(model.Setting{Key: "nodeStagedInboundEnable"}).Assign(model.Setting{Value: "true"}).FirstOrCreate(&setting).Error; err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 	bin := panelBinary(t)
 	master := newPanel(t, bin, "stage-master")
 	node := newPanel(t, bin, "stage-node")
+	enableFixtureStagedInbound(master)
+	enableFixtureStagedInbound(node)
 	token := node.mintToken("stage-link", "node-sync")
 	node.start()
 	master.start()

@@ -43,8 +43,9 @@ func (a *APIController) registerInboundStageRoutes(parent *gin.RouterGroup) {
 		a.checkAPIAuth,
 		a.enforceTokenScope,
 		a.checkInboundStageAuth,
+		a.requireInboundStageEnabled,
 		a.admitInboundStageRequest,
-		middleware.ConfigEnvelopeMiddleware(),
+		middleware.ConfigEnvelopeMiddleware(a.nodeCaps),
 	)
 	stage.POST("/begin", a.inboundStageBegin)
 	stage.POST("/chunk", a.inboundStageChunk)
@@ -75,6 +76,17 @@ func (a *APIController) checkInboundStageAuth(c *gin.Context) {
 
 	if !wirecodec.IsProtobufMediaType(c.GetHeader("Content-Type")) {
 		writeInboundStageError(c, service.ErrInboundStageInvalid)
+		return
+	}
+	c.Next()
+}
+
+// Check before admission and decompression, even when the sender has stale caps.
+// Authenticated abort remains available to release an already opened stage.
+func (a *APIController) requireInboundStageEnabled(c *gin.Context) {
+	if c.FullPath() != inboundStageRouteBase+"/abort" && !a.settingService.StagedInboundEnabled() {
+		c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps)
+		writeStageHTTPFailure(c, http.StatusConflict, wirecodec.StageDisabledCode, "")
 		return
 	}
 	c.Next()

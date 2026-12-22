@@ -1624,6 +1624,8 @@
       "restartXrayOnClientDisable": "Reiniciar Xray al desactivar un cliente",
       "restartXrayOnClientDisableDesc": "Cuando un cliente deja de atenderse — desactivado automáticamente por vencimiento o límite de tráfico, o desactivado o eliminado a mano — reiniciar Xray para que terminen sus conexiones activas.",
       "restartXrayOnClientDepleted": "Reiniciar Xray al agotar la cuota o vencer el cliente",
+      "nodeStagedInboundEnable": "Sincronización de entradas grandes",
+      "nodeStagedInboundEnableDesc": "Permite sincronizar por etapas entradas VLESS que superan el límite normal. Actívela en el maestro y el nodo receptor solo si disponen de suficiente RAM y CPU. Desactivada por defecto; no afecta a la sincronización normal.",
       "nodeTrafficFetchTimeout": "Tiempo de espera de tráfico del nodo (segundos)",
       "fragment": "Fragmentación",
       "fragmentDesc": "Habilitar la fragmentación para el paquete de saludo de TLS",

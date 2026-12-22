@@ -241,6 +241,14 @@ func relAPIPath(fullPath string) string {
 	return after
 }
 
+// nodeCaps advertises staged sync only when the local operator opted in.
+func (a *APIController) nodeCaps() string {
+	if a.settingService.StagedInboundEnabled() {
+		return wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage
+	}
+	return wirecodec.NodeCaps
+}
+
 // initRouter sets up the API routes for inbounds, server, and other endpoints.
 func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	a.registerInboundMovePeerRoutes(g)
@@ -251,7 +259,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	api.Use(a.enforceTokenScope)
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
-	api.Use(middleware.ConfigEnvelopeMiddleware())
+	api.Use(middleware.ConfigEnvelopeMiddleware(a.nodeCaps))
 	api.Use(middleware.CSRFMiddleware(getRemoteIp))
 
 	api.GET("/openapi.json", ServeOpenAPISpec)
