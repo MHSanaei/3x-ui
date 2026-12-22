@@ -593,7 +593,7 @@ export const DesktopColumnResizeMinimumContainment: Story = {
     viewport: { options: DESKTOP_1920_VIEWPORT },
   },
   globals: { viewport: { value: 'desktop1920', isRotated: false } },
-  render: () => <Fixture width={1920} />,
+  render: () => <Fixture />,
   beforeEach: () => mockWorstCaseClientsApi(true),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -609,7 +609,7 @@ export const DesktopColumnResizeMinimumContainmentRTL: Story = {
     viewport: { options: DESKTOP_1920_VIEWPORT },
   },
   globals: { viewport: { value: 'desktop1920', isRotated: false } },
-  render: () => <Fixture width={1920} rtl />,
+  render: () => <Fixture rtl />,
   beforeEach: async () => {
     const cleanupApi = mockWorstCaseClientsApi(true);
     const originalLng = i18next.language;
