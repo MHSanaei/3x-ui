@@ -308,22 +308,33 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
 
   const firstRow = tableContent!.querySelector<HTMLElement>('tbody tr.ant-table-row');
   expect(firstRow).not.toBeNull();
+  const actionsCell = firstRow!.querySelector<HTMLElement>('td:nth-child(2)');
+  expect(actionsCell).not.toBeNull();
+  const actionsCellRect = actionsCell!.getBoundingClientRect();
   const actionButtons = Array.from(
-    firstRow!.querySelectorAll<HTMLElement>('td:nth-child(2) .client-actions-grid button'),
+    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
   );
   expect(actionButtons).toHaveLength(6);
   for (const btn of actionButtons) {
     const rect = btn.getBoundingClientRect();
-    expect(rect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
-    expect(rect.right).toBeLessThanOrEqual(contentRect.right + 1);
+    expect(rect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
+    expect(rect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
   }
-  const enableSwitch = firstRow!.querySelector<HTMLElement>(
-    'td:nth-child(2) button[role="switch"]',
-  );
+  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
   expect(enableSwitch).not.toBeNull();
   const switchRect = enableSwitch!.getBoundingClientRect();
-  expect(switchRect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
-  expect(switchRect.right).toBeLessThanOrEqual(contentRect.right + 1);
+  expect(switchRect.left).toBeGreaterThanOrEqual(actionsCellRect.left - 1);
+  expect(switchRect.right).toBeLessThanOrEqual(actionsCellRect.right + 1);
+
+  for (const cell of Array.from(
+    firstRow!.querySelectorAll<HTMLElement>(
+      'td.client-inbounds-col, td.client-nowrap-col, td.client-status-speed-col',
+    ),
+  )) {
+    const cellRect = cell.getBoundingClientRect();
+    expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth + 1);
+    expect(cellRect.right).toBeLessThanOrEqual(contentRect.right + 1);
+  }
 
   for (const cell of Array.from(
     tableContent!.querySelectorAll<HTMLElement>('.client-traffic-cell'),
@@ -431,6 +442,64 @@ export const DesktopLayoutFitRTL: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
     await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
+export const DesktopColumnResizeAndReflow: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+
+    const inboundsTh = canvasElement.querySelector<HTMLElement>(
+      'thead th[data-col-key="inboundIds"]',
+    );
+    const emailTh = canvasElement.querySelector<HTMLElement>('thead th[data-col-key="email"]');
+    expect(inboundsTh && emailTh).toBeTruthy();
+    const initialInbounds = inboundsTh!.getBoundingClientRect().width;
+    const handle = inboundsTh!.querySelector<HTMLElement>('.col-resize-handle')!;
+    const handleRect = handle.getBoundingClientRect();
+
+    handle.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 1,
+        clientX: handleRect.left + 4,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerId: 1,
+        clientX: handleRect.left + 84,
+      }),
+    );
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}');
+      expect(Object.keys(saved)).toEqual(['inboundIds']);
+      expect(inboundsTh!.getBoundingClientRect().width).toBeGreaterThan(initialInbounds + 50);
+    });
+
+    // Narrowing to 1024px scrolls locally inside the table without overflowing the document.
+    const shell = canvas.getByTestId('clients-layout-shell');
+    shell.style.width = '1024px';
+    await waitFor(() => {
+      const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content')!;
+      expect(tableContent.scrollWidth).toBeGreaterThan(tableContent.clientWidth);
+    });
+    shell.style.width = '1920px';
+
+    await userEvent.click(canvas.getByRole('button', { name: /columns/i }));
+    const resetItem = await within(document.body).findByText('Reset column widths');
+    await userEvent.click(resetItem);
+    await waitFor(() => {
+      expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
+    });
   },
 };
 
