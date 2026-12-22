@@ -53,11 +53,11 @@ func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	previous := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-test", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-		Protocol: "socks", TuicRelay: true,
-		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+		Protocol: "trojan", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 	}}}
 	next := &xray.Config{InboundConfigs: append([]xray.InboundConfig(nil), previous.InboundConfigs...)}
-	next.InboundConfigs[0].Settings = json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"new@test","pass":"secret"}]}`)
+	next.InboundConfigs[0].Settings = json_util.RawMessage(`{"clients":[{"email":"new@test","password":"secret"}]}`)
 	process := xray.NewTestProcess(previous, filepath.Join(t.TempDir(), "config.json"))
 	t.Cleanup(SetXrayProcessForTest(process))
 	applied, err := (&XrayService{}).tryHotApply(process, next)
@@ -99,8 +99,8 @@ func TestUnchangedConfigRepairFailureRegistersTuicCause(t *testing.T) {
 	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-repair", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-		Protocol: "socks", TuicRelay: true,
-		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+		Protocol: "trojan", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 	}}}
 	process := xray.NewTestProcess(config, filepath.Join(t.TempDir(), "config.json"))
 	gate := tuic.ManagedRelayGate(64001)
@@ -157,8 +157,8 @@ func TestUnchangedConfigEarlyReturnHeldBackByReportKind(t *testing.T) {
 	// exactly as TestUnchangedConfigRepairFailureRegistersTuicCause forces it.
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-early-return", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-		Protocol: "socks", TuicRelay: true,
-		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+		Protocol: "trojan", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 	}}}
 	process := xray.NewTestProcess(config, filepath.Join(t.TempDir(), "config.json"))
 	if err := process.Start(); err != nil {
@@ -253,8 +253,8 @@ func TestUnchangedConfigRepairFailureRetainsRuntimeHeldBack(t *testing.T) {
 	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-repair-runtime", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-		Protocol: "socks", TuicRelay: true,
-		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+		Protocol: "trojan", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 	}}}
 	process := xray.NewTestProcess(config, filepath.Join(t.TempDir(), "config.json"))
 	gate := tuic.ManagedRelayGate(64001)
@@ -309,8 +309,8 @@ func TestRecordHotApplyResultHeldBackReports(t *testing.T) {
 			RouterConfig: json_util.RawMessage(router),
 			InboundConfigs: []xray.InboundConfig{{
 				Tag: "tuic-record", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-				Protocol: "socks", TuicRelay: true,
-				Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+				Protocol: "trojan", TuicRelay: true,
+				Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 			}},
 		}
 	}
@@ -488,8 +488,8 @@ func TestOwnershipAndTuicCausesClearIndependently(t *testing.T) {
 	}
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-ownership", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
-		Protocol: "socks", TuicRelay: true,
-		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+		Protocol: "trojan", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"clients":[{"email":"old@test","password":"secret"}]}`),
 	}}}
 	process := xray.NewTestProcess(config, filepath.Join(t.TempDir(), "config.json"))
 	if err := process.Start(); err != nil {

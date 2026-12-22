@@ -23,7 +23,7 @@ import (
 )
 
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
-// client: it drops the credential only, so the restart is queued here, not left to a config diff.
+// client: a core before 26.12.22 drops the credential only, so the restart is queued here.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
 	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
 		xrayState.noteConfigChange()

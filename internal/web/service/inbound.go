@@ -1836,17 +1836,17 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			}
 		}
 		if inbound.NodeID == nil && inbound.Protocol == model.TUIC {
-			if self := tuicSocksSelfConflict(inbound, inbound.Id); self != "" {
+			if self := tuicRelaySelfConflict(inbound, inbound.Id); self != "" {
 				return common.NewError(self)
 			}
-			conflict, cErr := checkTuicSocksRelayCollision(tx, inbound.Id)
+			conflict, cErr := checkTuicRelayCollision(tx, inbound.Id)
 			if cErr != nil {
 				return cErr
 			}
 			if conflict != nil {
 				return common.NewError(conflict.String())
 			}
-			conflict, cErr = checkTuicSocksReverseConflict(tx, inbound.Id)
+			conflict, cErr = checkTuicRelayReverseConflict(tx, inbound.Id)
 			if cErr != nil {
 				return cErr
 			}
