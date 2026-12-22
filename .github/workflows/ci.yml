@@ -350,6 +350,25 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node-reported client deadlines
+        run: |
+          set -o pipefail
+          tests=(
+            TestActivationRepairIsScopedPostgres
+            TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
+            TestNodeFirstUseReachesLinkedInboundsPostgres
+            TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestNodeRenewalReachesLinkedInboundsPostgres
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-deadlines.log
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-deadlines.log; then
+              echo "expected PostgreSQL regression to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL client usage history
         run: |
           set -o pipefail
