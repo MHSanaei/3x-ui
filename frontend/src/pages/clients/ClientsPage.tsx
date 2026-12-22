@@ -696,8 +696,8 @@ export default function ClientsPage() {
     return 'green';
   }
 
-  // Info then QR on one client share the read in flight; a dialog other than Info or QR,
-  // or a change to that client, ends the sharing so a later click reads afresh.
+  // Info then QR on one client share the read in flight; a dialog other than Info or QR, a
+  // change to that client or an explicit Refresh ends the sharing so a later click reads afresh.
   const pendingDetailReads = useRef(new Map<string, ReturnType<typeof hydrate>>());
 
   async function onToggleEnable(row: ClientRecord, next: boolean) {
@@ -870,10 +870,12 @@ export default function ClientsPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const onRefreshClick = useCallback(async () => {
+    pendingDetailReads.current.clear();
     setRefreshing(true);
     try {
       await Promise.all([refresh(), refetchHosts()]);
     } finally {
+      pendingDetailReads.current.clear();
       setRefreshing(false);
     }
   }, [refresh, refetchHosts]);

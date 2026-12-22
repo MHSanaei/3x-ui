@@ -405,6 +405,43 @@ describe('Clients page dialog order', () => {
     },
   );
 
+  it('reads Info again after an explicit Refresh instead of joining the read from before it', async () => {
+    const before = deferHydration();
+    const after = deferHydration();
+    const readClient = vi
+      .fn<(email: string) => Promise<Msg>>()
+      .mockReturnValueOnce(before.promise)
+      .mockReturnValueOnce(after.promise);
+    renderPage(readClient);
+    fireEvent.click(await rowAction(0, 'Client Information'));
+
+    // Refresh is offered once the list fails to load, here for a new search.
+    const get = vi.mocked(HttpUtil.get);
+    const load = get.getMockImplementation()!;
+    get.mockImplementation(async (url, ...rest) =>
+      url.startsWith(API + '/list/paged?') ? new Msg(false, 'list failed') : load(url, ...rest),
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: /search/i }), {
+      target: { value: 'a' },
+    });
+    const refresh = await screen.findByRole('button', { name: 'Refresh' });
+    get.mockImplementation(load);
+    fireEvent.click(refresh);
+
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    expect(readClient).toHaveBeenCalledTimes(2);
+    await act(async () => before.resolve(withComment('read before the refresh')));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // The older read settling must not drop the newer one, so this click joins it.
+    fireEvent.click(await rowAction(0, 'Client Information'));
+    expect(readClient).toHaveBeenCalledTimes(2);
+    await act(async () => after.resolve(withComment('read after the refresh')));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('read after the refresh')).toBeTruthy();
+    expect(within(dialog).queryByText('read before the refresh')).toBeNull();
+  });
+
   it('lets the enable switch read the client itself while an Info read is pending', async () => {
     const display = deferHydration();
     const readClient = vi
