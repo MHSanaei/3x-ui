@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -146,4 +147,92 @@ func TestJSONIncapableProtocolsMatchFormList(t *testing.T) {
 				protocol, offeredByForm, listedByUs)
 		}
 	}
+}
+
+// Every Go problem code must be in the frontend enum (or Zod drops the list
+// response) and in en-US translations (the tooltip renders the raw key otherwise).
+func TestSubBalancerProblemCodesMatchContract(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate test file")
+	}
+	serviceDir := filepath.Dir(thisFile)
+	repoRoot := filepath.Join(serviceDir, "..", "..", "..")
+
+	goCodes := goProblemCodes(t, filepath.Join(serviceDir, "sub_balancer_problems.go"))
+	if len(goCodes) == 0 {
+		t.Fatal("parsed no Go problem codes")
+	}
+
+	tsSource, err := os.ReadFile(filepath.Join(repoRoot, "frontend", "src", "schemas", "subBalancer.ts"))
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	enumBlock := regexp.MustCompile(`SubBalancerProblemCodeSchema\s*=\s*z\.enum\(\[([^\]]*)\]\)`).FindSubmatch(tsSource)
+	if enumBlock == nil {
+		t.Fatal("SubBalancerProblemCodeSchema not found")
+	}
+	frontendCodes := map[string]bool{}
+	for _, m := range regexp.MustCompile(`'([a-z0-9_]+)'`).FindAllSubmatch(enumBlock[1], -1) {
+		frontendCodes[string(m[1])] = true
+	}
+
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "internal", "web", "translation", "en-US.json"))
+	if err != nil {
+		t.Fatalf("read en-US: %v", err)
+	}
+	var en struct {
+		Pages struct {
+			Settings struct {
+				SubBalancers struct {
+					Problem map[string]string `json:"problem"`
+				} `json:"subBalancers"`
+			} `json:"settings"`
+		} `json:"pages"`
+	}
+	if err := json.Unmarshal(raw, &en); err != nil {
+		t.Fatalf("parse en-US: %v", err)
+	}
+
+	for _, code := range goCodes {
+		if !frontendCodes[code] {
+			t.Errorf("problem code %q missing from SubBalancerProblemCodeSchema", code)
+		}
+		if en.Pages.Settings.SubBalancers.Problem[code] == "" {
+			t.Errorf("problem code %q missing from en-US pages.settings.subBalancers.problem", code)
+		}
+	}
+}
+
+func goProblemCodes(t *testing.T, path string) []string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	var codes []string
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range valueSpec.Names {
+				if !strings.HasPrefix(name.Name, "SubBalancerProblem") || i >= len(valueSpec.Values) {
+					continue
+				}
+				lit, ok := valueSpec.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				codes = append(codes, strings.Trim(lit.Value, `"`))
+			}
+		}
+	}
+	sort.Strings(codes)
+	return codes
 }

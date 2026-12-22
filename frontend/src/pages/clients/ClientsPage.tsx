@@ -94,6 +94,7 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import { emptyFilters, activeFilterCount } from './filters';
@@ -692,7 +693,12 @@ export default function ClientsPage() {
     return 'green';
   }
 
+  // Info then QR on one client share the read in flight; a dialog other than Info or QR, a
+  // change to that client or an explicit Refresh ends the sharing so a later click reads afresh.
+  const pendingDetailReads = useRef(new Map<string, ReturnType<typeof hydrate>>());
+
   async function onToggleEnable(row: ClientRecord, next: boolean) {
+    pendingDetailReads.current.delete(row.email);
     setTogglingEmail(row.email);
     try {
       const msg = await setEnable(row, next);
@@ -700,17 +706,44 @@ export default function ClientsPage() {
         messageApi.error(msg?.msg || t('somethingWentWrong'));
       }
     } finally {
+      pendingDetailReads.current.delete(row.email);
       setTogglingEmail(null);
     }
   }
 
+  // Info, QR, Edit and Clone open only after a read; every dialog entry point claims
+  // a new turn, so a slower earlier read never opens over or after a newer dialog.
+  const dialogTurn = useRef(0);
+  const claimDialogTurn = useCallback((reusePendingDetails = false) => {
+    if (!reusePendingDetails) pendingDetailReads.current.clear();
+    return ++dialogTurn.current;
+  }, []);
+
+  // Edit, Clone and the enable switch keep their own reads, so a strict form read never
+  // takes a display result; a settled read only removes its own entry.
+  const readClientDetail = useCallback(
+    (email: string) => {
+      const pending = pendingDetailReads.current.get(email);
+      if (pending) return pending;
+      const read = hydrate(email).finally(() => {
+        if (pendingDetailReads.current.get(email) === read) {
+          pendingDetailReads.current.delete(email);
+        }
+      });
+      pendingDetailReads.current.set(email, read);
+      return read;
+    },
+    [hydrate],
+  );
+
   const onAdd = useCallback(() => {
+    claimDialogTurn();
     const intent = formIntent.current;
     const id = ++intent.latest;
     intent.active = id;
     setFormSession({ id, mode: 'add', client: null });
     setFormOpen(true);
-  }, []);
+  }, [claimDialogTurn]);
 
   const hydrateForm = useCallback(
     async (email: string, mode: 'edit' | 'clone') => {
@@ -718,8 +751,9 @@ export default function ClientsPage() {
       if (!row) return;
       const intent = formIntent.current;
       const id = ++intent.latest;
+      const turn = claimDialogTurn();
       const full = await hydrate(email, true).catch(() => null);
-      if (id !== intent.latest) return;
+      if (id !== intent.latest || turn !== dialogTurn.current) return;
       if (!full) {
         messageApi.error(t('somethingWentWrong'));
         return;
@@ -742,7 +776,7 @@ export default function ClientsPage() {
       setFormSession(nextSession);
       setFormOpen(true);
     },
-    [hydrate, messageApi, t],
+    [hydrate, claimDialogTurn, messageApi, t],
   );
 
   const onEdit = useCallback((email: string) => hydrateForm(email, 'edit'), [hydrateForm]);
@@ -763,6 +797,7 @@ export default function ClientsPage() {
     (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      claimDialogTurn();
       modal.confirm({
         title: t('pages.clients.deleteConfirmTitle', { email: row.email }),
         content: t('pages.clients.deleteConfirmContent'),
@@ -777,7 +812,7 @@ export default function ClientsPage() {
         },
       });
     },
-    [modal, t, remove, messageApi, setSelectedRowKeys],
+    [modal, t, remove, messageApi, setSelectedRowKeys, claimDialogTurn],
   );
 
   const onResetTraffic = useCallback(
@@ -787,6 +822,7 @@ export default function ClientsPage() {
         messageApi.warning(t('pages.clients.resetNotPossible'));
         return;
       }
+      claimDialogTurn();
       modal.confirm({
         title: `${t('pages.inbounds.resetTraffic')} — ${row.email}`,
         content: t('pages.inbounds.resetTrafficContent'),
@@ -798,37 +834,43 @@ export default function ClientsPage() {
         },
       });
     },
-    [modal, t, resetTraffic, messageApi],
+    [modal, t, resetTraffic, messageApi, claimDialogTurn],
   );
 
   const onShowInfo = useCallback(
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      const full = await hydrate(row.email);
+      const turn = claimDialogTurn(true);
+      const full = await readClientDetail(row.email);
+      if (turn !== dialogTurn.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setInfoOpen(true);
     },
-    [hydrate],
+    [readClientDetail, claimDialogTurn],
   );
 
   const onShowQr = useCallback(
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      const full = await hydrate(row.email);
+      const turn = claimDialogTurn(true);
+      const full = await readClientDetail(row.email);
+      if (turn !== dialogTurn.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setQrOpen(true);
     },
-    [hydrate],
+    [readClientDetail, claimDialogTurn],
   );
 
   const [refreshing, setRefreshing] = useState(false);
   const onRefreshClick = useCallback(async () => {
+    pendingDetailReads.current.clear();
     setRefreshing(true);
     try {
       await Promise.all([refresh(), refetchHosts()]);
     } finally {
+      pendingDetailReads.current.clear();
       setRefreshing(false);
     }
   }, [refresh, refetchHosts]);
@@ -873,7 +915,13 @@ export default function ClientsPage() {
     [promptHandler],
   );
 
+  function openToolbarDialog(setOpen: (open: boolean) => void) {
+    claimDialogTurn();
+    setOpen(true);
+  }
+
   function onResetAllTraffics() {
+    claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.resetAllTrafficsTitle'),
       content: t('pages.clients.resetAllTrafficsContent'),
@@ -888,6 +936,7 @@ export default function ClientsPage() {
   }
 
   function onDelDepleted() {
+    claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.delDepletedConfirmTitle'),
       content: t('pages.clients.delDepletedConfirmContent'),
@@ -905,6 +954,7 @@ export default function ClientsPage() {
   }
 
   function onDeleteOrphans() {
+    claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.delOrphansConfirmTitle'),
       content: t('pages.clients.delOrphansConfirmContent'),
@@ -922,8 +972,9 @@ export default function ClientsPage() {
   }
 
   async function onExportClients() {
+    const turn = claimDialogTurn();
     const items = await exportClients();
-    if (!items) return;
+    if (!items || turn !== dialogTurn.current) return;
     openText({
       title: t('pages.clients.exportClients'),
       content: JSON.stringify(items, null, 2),
@@ -932,6 +983,7 @@ export default function ClientsPage() {
   }
 
   function onImportClients() {
+    claimDialogTurn();
     openPrompt({
       title: t('pages.clients.importClients'),
       okText: t('pages.clients.import'),
@@ -959,6 +1011,7 @@ export default function ClientsPage() {
   function onBulkUngroup() {
     const emails = [...selectedRowKeys];
     if (emails.length === 0) return;
+    claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.ungroupConfirmTitle', { count: emails.length }),
       content: t('pages.clients.ungroupConfirmContent'),
@@ -980,6 +1033,7 @@ export default function ClientsPage() {
   function onBulkSetEnable(enable: boolean) {
     const emails = [...selectedRowKeys];
     if (emails.length === 0) return;
+    claimDialogTurn();
     modal.confirm({
       title: t(
         enable ? 'pages.clients.bulkEnableConfirmTitle' : 'pages.clients.bulkDisableConfirmTitle',
@@ -1022,6 +1076,7 @@ export default function ClientsPage() {
   function onBulkDelete() {
     const emails = [...selectedRowKeys];
     if (emails.length === 0) return;
+    claimDialogTurn();
     modal.confirm({
       title: t('pages.clients.bulkDeleteConfirmTitle', { count: emails.length }),
       content: t('pages.clients.bulkDeleteConfirmContent'),
@@ -1103,6 +1158,9 @@ export default function ClientsPage() {
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
   };
 
+  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
+  const actionsHidden = hiddenColumns.includes('actions');
+
   const baseColumns = useMemo<ColumnsType<ClientRecord>>(
     () => [
       {
@@ -1174,8 +1232,21 @@ export default function ClientsPage() {
         // No width: this column absorbs what the others leave (see .email-cell).
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email" title={record.email}>
-              {record.email}
+            <span className="email-line">
+              <span className="email" title={record.email}>
+                {record.email}
+              </span>
+              {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
+              {actionsHidden && (
+                <Button
+                  type="text"
+                  size="small"
+                  className="email-cell-info"
+                  icon={<InfoCircleOutlined aria-hidden />}
+                  aria-label={t('pages.clients.clientInfo')}
+                  onClick={() => onShowInfo(record.email)}
+                />
+              )}
             </span>
             {record.subId && (
               <span className="sub" title={record.subId}>
@@ -1301,10 +1372,9 @@ export default function ClientsPage() {
       datepicker,
       trafficDiff,
       clientSpeed,
+      actionsHidden,
     ],
   );
-
-  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
 
   const columnOptions = useMemo(() => clientColumnOptions(baseColumns), [baseColumns]);
   const columns = useMemo(
@@ -1320,6 +1390,15 @@ export default function ClientsPage() {
       return '';
     },
     [clientBucket],
+  );
+
+  const onRow = useCallback<NonNullable<TableProps<ClientRecord>['onRow']>>(
+    (record) => ({
+      onClick: (e) => {
+        if (isRowInfoClick(e)) onShowInfo(record.email);
+      },
+    }),
+    [onShowInfo],
   );
 
   const tablePagination = {
@@ -1499,20 +1578,20 @@ export default function ClientsPage() {
                                         key: 'attach',
                                         icon: <UsergroupAddOutlined aria-hidden />,
                                         label: t('pages.clients.attach'),
-                                        onClick: () => setBulkAttachOpen(true),
+                                        onClick: () => openToolbarDialog(setBulkAttachOpen),
                                       },
                                       {
                                         key: 'detach',
                                         icon: <UsergroupDeleteOutlined aria-hidden />,
                                         label: t('pages.clients.detach'),
                                         danger: true,
-                                        onClick: () => setBulkDetachOpen(true),
+                                        onClick: () => openToolbarDialog(setBulkDetachOpen),
                                       },
                                       {
                                         key: 'addToGroup',
                                         icon: <TagsOutlined aria-hidden />,
                                         label: t('pages.clients.addToGroup'),
-                                        onClick: () => setBulkGroupOpen(true),
+                                        onClick: () => openToolbarDialog(setBulkGroupOpen),
                                       },
                                       {
                                         key: 'ungroup',
@@ -1539,13 +1618,13 @@ export default function ClientsPage() {
                                         key: 'adjust',
                                         icon: <ClockCircleOutlined aria-hidden />,
                                         label: t('pages.clients.adjust'),
-                                        onClick: () => setBulkAdjustOpen(true),
+                                        onClick: () => openToolbarDialog(setBulkAdjustOpen),
                                       },
                                       {
                                         key: 'subLinks',
                                         icon: <LinkOutlined aria-hidden />,
                                         label: t('pages.clients.subLinks'),
-                                        onClick: () => setSubLinksOpen(true),
+                                        onClick: () => openToolbarDialog(setSubLinksOpen),
                                       },
                                     ]
                                   : [
@@ -1553,7 +1632,7 @@ export default function ClientsPage() {
                                         key: 'bulk',
                                         icon: <UsergroupAddOutlined aria-hidden />,
                                         label: t('pages.clients.bulk'),
-                                        onClick: () => setBulkAddOpen(true),
+                                        onClick: () => openToolbarDialog(setBulkAddOpen),
                                       },
                                       {
                                         key: 'export',
@@ -1624,7 +1703,7 @@ export default function ClientsPage() {
                           <Button
                             icon={<FilterOutlined aria-hidden />}
                             size={isMobile ? 'small' : 'middle'}
-                            onClick={() => setFilterDrawerOpen(true)}
+                            onClick={() => openToolbarDialog(setFilterDrawerOpen)}
                             type={activeCount > 0 ? 'primary' : 'default'}
                             aria-label={t('filter')}
                           >
@@ -1789,6 +1868,7 @@ export default function ClientsPage() {
                           rowKey="email"
                           rowSelection={rowSelection}
                           rowClassName={rowClassName}
+                          onRow={onRow}
                           pagination={tablePagination}
                           size="small"
                           scroll={{ x: true }}
@@ -1854,7 +1934,15 @@ export default function ClientsPage() {
                               if (bucket === 'depleted' || bucket === 'expiring')
                                 cardClass.push(`is-${bucket}`);
                               return (
-                                <div key={row.email} className={cardClass.join(' ')}>
+                                // Mouse shortcut only: the card's info button stays the keyboard path.
+                                // oxlint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+                                <div
+                                  key={row.email}
+                                  className={cardClass.join(' ')}
+                                  onClick={(e) => {
+                                    if (isRowInfoClick(e)) onShowInfo(row.email);
+                                  }}
+                                >
                                   <div className="card-head">
                                     <Checkbox
                                       checked={selectedRowKeys.includes(row.email)}

@@ -2103,10 +2103,20 @@ export const EXAMPLES: Record<string, unknown> = {
       3
     ],
     "memberWeights": {},
+    "observatory": {
+      "destination": "https://www.gstatic.com/generate_204",
+      "interval": "2m",
+      "sampling": 3
+    },
     "remark": "auto-fastest",
     "sortOrder": 1,
     "strategy": "random",
     "updatedAt": 1710000000000
+  },
+  "SubBalancerObservatory": {
+    "destination": "https://www.gstatic.com/generate_204",
+    "interval": "2m",
+    "sampling": 3
   },
   "SubBalancerProblem": {
     "code": "unknown_inbound",
@@ -2125,6 +2135,11 @@ export const EXAMPLES: Record<string, unknown> = {
       3
     ],
     "memberWeights": {},
+    "observatory": {
+      "destination": "https://www.gstatic.com/generate_204",
+      "interval": "2m",
+      "sampling": 3
+    },
     "problems": [
       {
         "code": "unknown_inbound",

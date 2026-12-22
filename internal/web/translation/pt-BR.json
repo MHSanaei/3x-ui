@@ -1865,7 +1865,11 @@
           "json_incapable_protocol": "O protocolo não tem outbound JSON, então não pode ser membro",
           "no_members": "Nenhum membro utilizável: o balanceador é omitido da assinatura JSON",
           "inbound_without_clients": "O inbound não tem clientes, então não chega a nenhuma assinatura",
-          "hosts_excluded_from_json": "Todos os hosts habilitados deste inbound estão excluídos do formato JSON"
+          "hosts_excluded_from_json": "Todos os hosts habilitados deste inbound estão excluídos do formato JSON",
+          "invalid_observatory_destination": "A URL de sondagem armazenada é inválida, por isso é ignorada e o valor do painel é usado",
+          "invalid_observatory_interval": "O intervalo de sondagem armazenado é inválido, por isso é ignorado e o valor do painel é usado",
+          "invalid_observatory_sampling": "O valor de amostragem armazenado é inválido, por isso é ignorado e o valor do painel é usado",
+          "invalid_observatory_timing": "O intervalo e a amostragem de sondagem armazenados juntos excedem o intervalo do temporizador do cliente, portanto as sobrescritas de tempo são ignoradas e os valores do painel ou internos são usados"
         },
         "weights": "Pesos dos membros",
         "weightsHelp": "Apenas para LeastLoad: peso menor é escolhido com mais frequência; membros sem valor têm peso 1.",
@@ -1876,6 +1880,11 @@
         "errInboundsRequired": "Selecione ao menos um inbound",
         "errSortOrder": "A ordem deve ser um inteiro ≥ 1",
         "errWeightPositive": "Os pesos devem ser maiores que 0",
+        "observatoryOverride": "Substituir configurações de probe",
+        "observatoryOverrideHelp": "Apenas para Menor ping / Menor carga: substitui os parâmetros de probe globais do painel (aba Observatório) para este balanceador. Deixe um campo vazio para manter o valor do painel. O espaço reservado mostra o valor em uso.",
+        "errObservatoryDestination": "A URL de probe deve ser uma URL http(s) absoluta",
+        "errObservatoryInterval": "O intervalo de probe deve ser uma duração de pelo menos 60s, ex.: 1m",
+        "errObservatorySampling": "A amostragem deve ser um número inteiro de 1 a 1000",
         "toasts": {
           "list": "Falha ao listar os balanceadores de assinatura",
           "create": "Falha ao criar o balanceador de assinatura",

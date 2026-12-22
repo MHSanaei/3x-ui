@@ -1865,7 +1865,11 @@
           "json_incapable_protocol": "協定沒有 JSON 出站，因此不能作為成員",
           "no_members": "沒有可用的成員：負載平衡器已從 JSON 訂閱中省略",
           "inbound_without_clients": "入站沒有用戶端，因此不會出現在任何訂閱中",
-          "hosts_excluded_from_json": "此入站的所有已啟用主機都已從 JSON 格式中排除"
+          "hosts_excluded_from_json": "此入站的所有已啟用主機都已從 JSON 格式中排除",
+          "invalid_observatory_destination": "已儲存的探測 URL 覆寫值無效，已忽略並使用面板值",
+          "invalid_observatory_interval": "已儲存的探活間隔覆寫值無效，已忽略並使用面板值",
+          "invalid_observatory_sampling": "已儲存的取樣次數覆寫值無效，已忽略並使用面板值",
+          "invalid_observatory_timing": "已儲存的探測間隔與取樣次數合計超出用戶端計時器範圍，因此計時覆寫值將被忽略，並改用面板值或內建值"
         },
         "weights": "成員權重",
         "weightsHelp": "僅適用於 LeastLoad：權重越小越常被選中；未設定的成員權重為 1。",
@@ -1876,6 +1880,11 @@
         "errInboundsRequired": "請至少選擇一個入站",
         "errSortOrder": "順序必須為不小於 1 的整數",
         "errWeightPositive": "權重必須大於 0",
+        "observatoryOverride": "覆寫探測設定",
+        "observatoryOverrideHelp": "僅用於最低延遲 / 最小負載:為此平衡器取代面板層級的探測參數(「觀測器」分頁)。留空表示沿用面板值,預留位置顯示目前生效的值。",
+        "errObservatoryDestination": "探測 URL 必須是絕對的 http(s) URL",
+        "errObservatoryInterval": "探活間隔必須是不小於 60s 的時間長度,例如 1m",
+        "errObservatorySampling": "取樣次數必須是 1 到 1000 的整數",
         "toasts": {
           "list": "列出訂閱平衡器失敗",
           "create": "建立訂閱平衡器失敗",
