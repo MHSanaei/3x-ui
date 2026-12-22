@@ -64,6 +64,7 @@ function showDevices(state = deviceState()) {
       clientEmail="alexander"
       configs={configs}
       configsLoading={false}
+      configsRefetching={false}
       inboundsById={{ [inbound.id]: inbound }}
     />,
   );

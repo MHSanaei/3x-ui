@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { keys } from '@/api/queryKeys';
@@ -37,32 +37,31 @@ export function useClientTunnelConfigs(
   const hasTunnel = tunnelInbounds(client, inboundsById).length > 0;
   const enabled = active && hasTunnel && email !== '';
   const query = useQuery({
-    queryKey: keys.clients.tunnelConfigs(email),
+    queryKey: keys.clients.tunnelConfigs.byClient(email),
     enabled,
     queryFn: () => fetchClientTunnelConfigs(email),
+    // With data to replace, a client edit restarts a first read in flight instead of joining it.
+    initialData: [],
     // A Host or inbound edit changes them without touching the clients cache.
     staleTime: 0,
     refetchOnMount: 'always',
     // A refetch picks new random CIDR addresses under the open window's QR codes.
     refetchOnWindowFocus: false,
   });
-  // A read left in flight is dropped, so the next opening asks again instead of joining it.
-  // Runs after useQuery's own effect has detached this observer; a sibling's read stays.
+  // The configs carry private keys, and the next opening must not join a read still in flight: drop
+  // both when the window closes (it stays mounted) or its page is left.
   const queryClient = useQueryClient();
-  const reading = enabled ? email : null;
-  const lastReading = useRef(reading);
   useEffect(() => {
-    const left = lastReading.current;
-    lastReading.current = reading;
-    if (left === null || left === reading) return;
-    const cache = queryClient.getQueryCache();
-    const query = cache.find({ queryKey: keys.clients.tunnelConfigs(left), exact: true });
-    if (query?.state.fetchStatus !== 'fetching' || query.isActive()) return;
-    void query.cancel({ revert: true, silent: true });
-  }, [reading, queryClient]);
-  // The cache keeps the last answer across closed windows; only a settled fresh read is current.
+    // Runs after useQuery's own effects, so a query this window has left is already inactive.
+    const drop = () =>
+      queryClient.removeQueries({ queryKey: keys.clients.tunnelConfigs.root(), type: 'inactive' });
+    drop();
+    return drop;
+  }, [enabled, email, queryClient]);
+  // The last answer stays in view while it is read again, with its exports off (isRefetching);
+  // isFetched tells an answer from the initial [].
   const settled = enabled && query.fetchStatus === 'idle';
-  const current = settled && query.isSuccess ? query.data : undefined;
+  const current = enabled && query.isSuccess && query.isFetched ? query.data : undefined;
   const { wireguard, amneziawg } = useMemo(() => {
     const configs: TunnelConfig[] = (current ?? []).flatMap((config) => {
       const inbound = inboundsById[config.inboundId];
@@ -78,7 +77,8 @@ export function useClientTunnelConfigs(
   return {
     wireguard,
     amneziawg,
-    isLoading: enabled && !settled,
+    isLoading: enabled && !settled && !current,
+    isRefetching: !settled && !!current,
     error: settled && query.isError ? query.error : null,
     retry: () => void query.refetch(),
   };

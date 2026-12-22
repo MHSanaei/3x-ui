@@ -14,6 +14,8 @@ interface QrPanelProps {
   downloadName?: string;
   size?: number;
   showQr?: boolean;
+  // Leaves the code in view but out of reach, while its text is being read again.
+  disabled?: boolean;
 }
 
 async function svgToPngBlob(svgEl: SVGSVGElement | null, size: number): Promise<Blob | null> {
@@ -62,6 +64,7 @@ export default function QrPanel({
   downloadName = '',
   size = 360,
   showQr = true,
+  disabled = false,
 }: QrPanelProps) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
@@ -97,7 +100,7 @@ export default function QrPanel({
   }
 
   return (
-    <div className="qr-panel">
+    <div className="qr-panel" inert={disabled}>
       {messageContextHolder}
       <div className="qr-panel-header">
         <Tag color="green" className="qr-remark">

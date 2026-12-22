@@ -310,7 +310,7 @@ function ClientQrModalContent({
   }, [navigate, onOpenChange]);
 
   const tunnelConfigs = useClientTunnelConfigs(client, inboundsById, open);
-  const { wireguard: wgConfigs, amneziawg: awgConfigs } = tunnelConfigs;
+  const { wireguard: wgConfigs, amneziawg: awgConfigs, isRefetching } = tunnelConfigs;
 
   const tuicInbound = useMemo(() => findTuicInbound(client, inboundsById), [client, inboundsById]);
   const tuicConfigs = useMemo(() => {
@@ -419,7 +419,8 @@ function ClientQrModalContent({
         ),
       });
     });
-    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }) => {
+    // Both keyed by position: a CIDR Host has another endpoint after every read.
+    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }, i) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, wgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -430,7 +431,7 @@ function ClientQrModalContent({
         </span>
       );
       out.push({
-        key: `wg-config-${inbound.id}-${deviceId}-${endpoint}`,
+        key: `wg-config-${inbound.id}-${deviceId}-${i}`,
         label,
         children: (
           <QrPanel
@@ -441,11 +442,12 @@ function ClientQrModalContent({
                 ? meta.fileName
                 : meta.fileName.replace(/\.conf$/, `-${deviceId}.conf`)
             }
+            disabled={isRefetching}
           />
         ),
       });
     });
-    awgConfigs.forEach(({ inbound, endpoint, text }) => {
+    awgConfigs.forEach(({ inbound, endpoint, text }, i) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, awgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -456,9 +458,16 @@ function ClientQrModalContent({
         </span>
       );
       out.push({
-        key: `awg-config-${inbound.id}-${endpoint}`,
+        key: `awg-config-${inbound.id}-${i}`,
         label,
-        children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
+        children: (
+          <QrPanel
+            value={text}
+            remark={meta.qrRemark}
+            downloadName={meta.fileName}
+            disabled={isRefetching}
+          />
+        ),
       });
     });
     tuicConfigs.forEach(({ endpoint, text }) => {
@@ -494,6 +503,7 @@ function ClientQrModalContent({
     happLinkEnabled,
     wgConfigs,
     awgConfigs,
+    isRefetching,
     links,
     client?.email,
     selectVariant,

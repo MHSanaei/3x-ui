@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { keys } from '@/api/queryKeys';
 import { useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { makeTestQueryClient } from '@/test/test-utils';
@@ -38,17 +39,32 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 // The panel's defaults: queries stay fresh for 30 s and refetch on window focus.
-function panelWrapper() {
-  const panelClient = new QueryClient({
+function makePanelClient() {
+  return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: true } },
   });
+}
+
+function panelWrapper(panelClient = makePanelClient()) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={panelClient}>{children}</QueryClientProvider>
   );
 }
 
-function client(inboundIds: number[]): ClientRecord {
-  return { email: 'alice@example.test', inboundIds } as ClientRecord;
+function client(inboundIds: number[], email = 'alice@example.test'): ClientRecord {
+  return { email, inboundIds } as ClientRecord;
+}
+
+const fresh = [
+  { inboundId: 1, deviceId: 'primary', deviceName: '', enabled: true, endpoint: '', text: 'new' },
+];
+
+function deferred() {
+  let settle!: (msg: Msg) => void;
+  const promise = new Promise<Msg>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
 }
 
 describe('useClientTunnelConfigs', () => {
@@ -60,7 +76,12 @@ describe('useClientTunnelConfigs', () => {
     );
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(get).toHaveBeenCalledWith('/panel/api/clients/tunnelConfigs/alice%40example.test');
+    // Silent: the window shows a failure itself.
+    expect(get).toHaveBeenCalledWith(
+      '/panel/api/clients/tunnelConfigs/alice%40example.test',
+      undefined,
+      { silent: true },
+    );
     expect(
       result.current.wireguard.map(({ inbound, deviceId, enabled, endpoint, text }) => ({
         inbound: inbound.id,
@@ -113,26 +134,94 @@ describe('useClientTunnelConfigs', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
-  describe('after the window reopens', () => {
-    const fresh = [
-      {
-        inboundId: 1,
-        deviceId: 'primary',
-        deviceName: '',
-        enabled: true,
-        endpoint: '',
-        text: 'new',
-      },
-    ];
-
-    function deferred() {
-      let settle!: (msg: Msg) => void;
-      const promise = new Promise<Msg>((resolve) => {
-        settle = resolve;
+  // Every client edit on the panel invalidates the clients root, this client's or another's.
+  describe('after a client edit in an open window', () => {
+    async function editWithPendingGet(answer = served) {
+      const next = deferred();
+      vi.spyOn(HttpUtil, 'get')
+        .mockResolvedValueOnce(new Msg(true, '', answer))
+        .mockReturnValueOnce(next.promise);
+      const panel = makePanelClient();
+      const { result } = renderHook(() => useClientTunnelConfigs(client([1]), inboundsById, true), {
+        wrapper: panelWrapper(panel),
       });
-      return { promise, settle };
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      const shown = result.current.wireguard;
+      act(() => void panel.invalidateQueries({ queryKey: keys.clients.root() }));
+      await waitFor(() => expect(result.current.isRefetching).toBe(true));
+      return { result, next, shown };
     }
 
+    it.each([
+      ['the configs', served, 2],
+      ['an empty answer', [], 0],
+    ])('keeps %s in view while it reads them again', async (_, answer, count) => {
+      const { result, next, shown } = await editWithPendingGet(answer);
+      expect(shown).toHaveLength(count);
+      expect(result.current.wireguard).toBe(shown);
+      expect(result.current.isLoading).toBe(false);
+
+      await act(async () => next.settle(new Msg(true, '', structuredClone(answer))));
+      await waitFor(() => expect(result.current.isRefetching).toBe(false));
+      expect(result.current.wireguard).toBe(shown);
+    });
+
+    it('replaces the ones the edit changed', async () => {
+      const { result, next } = await editWithPendingGet();
+      await act(async () => next.settle(new Msg(true, '', fresh)));
+      await waitFor(() =>
+        expect(result.current.wireguard.map(({ text }) => text)).toEqual(['new']),
+      );
+    });
+
+    it('takes them away when they cannot be read again', async () => {
+      const { result, next } = await editWithPendingGet();
+      await act(async () => next.settle(new Msg(false, 'Obtain Failed: database locked')));
+      await waitFor(() =>
+        expect(result.current.error?.message).toBe('Obtain Failed: database locked'),
+      );
+      expect(result.current.wireguard).toEqual([]);
+    });
+
+    it('restarts a first read that has not answered yet', async () => {
+      const first = deferred();
+      const get = vi
+        .spyOn(HttpUtil, 'get')
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(new Msg(true, '', fresh));
+      const panel = makePanelClient();
+      const { result } = renderHook(() => useClientTunnelConfigs(client([1]), inboundsById, true), {
+        wrapper: panelWrapper(panel),
+      });
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      act(() => void panel.invalidateQueries({ queryKey: keys.clients.root() }));
+      const texts = () => result.current.wireguard.map(({ text }) => text);
+      await waitFor(() => expect(texts()).toEqual(['new']));
+
+      await act(async () => first.settle(new Msg(true, '', served)));
+      expect(texts()).toEqual(['new']);
+    });
+  });
+
+  // They carry private keys.
+  it.each(['the window closes', 'the page is left with the window open'])(
+    'drops the configs from the cache when %s',
+    async (how) => {
+      vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+      const panel = makePanelClient();
+      const { result, rerender, unmount } = renderHook(
+        ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
+        { wrapper: panelWrapper(panel), initialProps: { open: true } },
+      );
+      await waitFor(() => expect(result.current.wireguard).toHaveLength(2));
+      if (how === 'the window closes') rerender({ open: false });
+      else unmount();
+      const cached = () => panel.getQueriesData({ queryKey: keys.clients.root() });
+      await waitFor(() => expect(cached().flatMap(([, configs]) => configs ?? [])).toEqual([]));
+    },
+  );
+
+  describe('after the window reopens', () => {
     // Shows the window once with the old configs, then reopens it with the next GET pending.
     async function reopenWithPendingGet() {
       const next = deferred();
@@ -177,21 +266,27 @@ describe('useClientTunnelConfigs', () => {
       expect(result.current.error).toBeNull();
     });
 
-    it('asks again when the window reopens while its first read is still pending', async () => {
+    it.each([
+      ['reopens', { open: false, email: 'alice@example.test' }],
+      ['returns from another client', { open: true, email: 'bob@example.test' }],
+    ])('asks again when the window %s while its first read is still pending', async (_, away) => {
       const first = deferred();
       const second = deferred();
+      const reads = [first.promise, second.promise];
       const get = vi
         .spyOn(HttpUtil, 'get')
-        .mockReturnValueOnce(first.promise)
-        .mockReturnValueOnce(second.promise);
+        .mockImplementation((url) =>
+          url.includes('bob') ? new Promise(() => {}) : reads.shift()!,
+        );
+      const here = { open: true, email: 'alice@example.test' };
       const { result, rerender } = renderHook(
-        ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
-        { wrapper: panelWrapper(), initialProps: { open: true } },
+        ({ open, email }) => useClientTunnelConfigs(client([1], email), inboundsById, open),
+        { wrapper: panelWrapper(), initialProps: here },
       );
       await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-      rerender({ open: false });
-      rerender({ open: true });
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      rerender(away);
+      rerender(here);
+      await waitFor(() => expect(reads).toHaveLength(0));
 
       await act(async () => first.settle(new Msg(true, '', served)));
       expect(result.current.wireguard).toEqual([]);
@@ -201,6 +296,26 @@ describe('useClientTunnelConfigs', () => {
       await waitFor(() =>
         expect(result.current.wireguard.map(({ text }) => text)).toEqual(['new']),
       );
+    });
+
+    it('asks again after its page was left while the first read was still pending', async () => {
+      const first = deferred();
+      const get = vi
+        .spyOn(HttpUtil, 'get')
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(new Msg(true, '', fresh));
+      const page = { wrapper: panelWrapper() };
+      const openWindow = () =>
+        renderHook(() => useClientTunnelConfigs(client([1]), inboundsById, true), page);
+      const { unmount } = openWindow();
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      unmount();
+      const { result } = openWindow();
+      const texts = () => result.current.wireguard.map(({ text }) => text);
+      await waitFor(() => expect(texts()).toEqual(['new']));
+
+      await act(async () => first.settle(new Msg(true, '', served)));
+      expect(texts()).toEqual(['new']);
     });
 
     it('lets another open window keep the read it shares', async () => {

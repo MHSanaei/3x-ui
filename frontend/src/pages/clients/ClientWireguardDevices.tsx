@@ -46,8 +46,9 @@ function deviceRows(
   configs: TunnelConfig[],
   inboundsById: Record<number, InboundOption>,
 ): DeviceRow[] {
-  const rows: DeviceRow[] = configs.map((config) => ({
-    key: `${config.inbound.id}-${config.deviceId}-${config.endpoint}`,
+  const rows: DeviceRow[] = configs.map((config, i) => ({
+    // By position: a CIDR Host has another endpoint after every read.
+    key: `${config.inbound.id}-${config.deviceId}-${i}`,
     inbound: config.inbound,
     deviceId: config.deviceId,
     deviceName: config.deviceName,
@@ -76,6 +77,7 @@ export default function ClientWireguardDevices({
   clientEmail,
   configs,
   configsLoading,
+  configsRefetching,
   inboundsById,
 }: {
   state: DevicesState;
@@ -83,6 +85,7 @@ export default function ClientWireguardDevices({
   clientEmail: string;
   configs: TunnelConfig[];
   configsLoading: boolean;
+  configsRefetching: boolean;
   inboundsById: Record<number, InboundOption>;
 }) {
   const { t } = useTranslation();
@@ -114,6 +117,7 @@ export default function ClientWireguardDevices({
       )}
       {deviceRows(state, configs, inboundsById).map((row) => {
         const { inbound, deviceId, deviceName, enabled, config } = row;
+        const exportable = enabled && !configsRefetching;
         const name = deviceName || t('pages.clients.wgDevices.primary');
         const meta = config
           ? formatTunnelConfigMeta(config.inbound, clientEmail, configs.length, config.endpoint)
@@ -162,7 +166,7 @@ export default function ClientWireguardDevices({
                       size="small"
                       aria-label={`${name} ${t('copy')}`}
                       icon={<CopyOutlined aria-hidden />}
-                      disabled={!enabled}
+                      disabled={!exportable}
                       onClick={() => void copy(config.text)}
                     />
                   </Tooltip>
@@ -171,7 +175,7 @@ export default function ClientWireguardDevices({
                       size="small"
                       aria-label={`${name} ${t('download')}`}
                       icon={<DownloadOutlined aria-hidden />}
-                      disabled={!enabled}
+                      disabled={!exportable}
                       onClick={() =>
                         FileManager.downloadTextFile(
                           config.text,
@@ -187,7 +191,12 @@ export default function ClientWireguardDevices({
                     placement="left"
                     destroyOnHidden
                     content={
-                      <QrPanel value={config.text} remark={meta.qrRemark || label} size={220} />
+                      <QrPanel
+                        value={config.text}
+                        remark={meta.qrRemark || label}
+                        size={220}
+                        disabled={!exportable}
+                      />
                     }
                   >
                     <Tooltip title={t('pages.clients.qrCode')}>
@@ -195,7 +204,7 @@ export default function ClientWireguardDevices({
                         size="small"
                         aria-label={`${name} ${t('pages.clients.qrCode')}`}
                         icon={<QrcodeOutlined aria-hidden />}
-                        disabled={!enabled}
+                        disabled={!exportable}
                       />
                     </Tooltip>
                   </Popover>

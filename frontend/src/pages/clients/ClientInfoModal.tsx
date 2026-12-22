@@ -179,6 +179,7 @@ export default function ClientInfoModal({
     wireguard: wgConfigs,
     amneziawg: awgConfigs,
     isLoading: tunnelConfigsLoading,
+    isRefetching: tunnelConfigsRefetching,
     error: tunnelConfigsError,
     retry: retryTunnelConfigs,
   } = useClientTunnelConfigs(client, inboundsById, open);
@@ -793,6 +794,7 @@ export default function ClientInfoModal({
                 clientEmail={client.email}
                 configs={wgConfigs}
                 configsLoading={tunnelConfigsLoading}
+                configsRefetching={tunnelConfigsRefetching}
                 inboundsById={inboundsById}
               />
             )}
@@ -800,7 +802,7 @@ export default function ClientInfoModal({
             {client && showAwgConfigs && (
               <Spin aria-live="off" spinning={tunnelConfigsLoading}>
                 <Divider>{t('pages.clients.amneziaWgConfig')}</Divider>
-                {awgConfigs.map(({ inbound, endpoint, text }) => {
+                {awgConfigs.map(({ inbound, endpoint, text }, i) => {
                   const meta = formatTunnelConfigMeta(
                     inbound,
                     client.email,
@@ -809,12 +811,13 @@ export default function ClientInfoModal({
                   );
                   return (
                     <ConfigBlock
-                      key={`awg-${inbound.id}-${endpoint}`}
+                      key={`awg-${inbound.id}-${i}`}
                       label={meta.label || t('pages.clients.config')}
                       text={text}
                       fileName={meta.fileName}
                       qrRemark={meta.qrRemark}
                       tagColor="purple"
+                      disabled={tunnelConfigsRefetching}
                     />
                   );
                 })}

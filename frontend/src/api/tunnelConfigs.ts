@@ -7,10 +7,10 @@ const TUNNEL_CONFIGS_PATH = '/panel/api/clients/tunnelConfigs/';
 
 const ClientTunnelConfigsSchema = z.array(ClientTunnelConfigSchema);
 
-// Not silent, like the modals' link requests: a refusal shows the server's message.
+// Silent: the window shows a failure in place, next to its Refresh.
 export async function fetchClientTunnelConfigs(email: string): Promise<ClientTunnelConfig[]> {
   const path = TUNNEL_CONFIGS_PATH + encodeURIComponent(email);
-  const msg = await HttpUtil.get(path);
+  const msg = await HttpUtil.get(path, undefined, { silent: true });
   if (!msg.success) throw new Error(msg.msg);
   const configs = ClientTunnelConfigsSchema.safeParse(msg.obj);
   if (!configs.success) {

@@ -6,6 +6,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: opacity 0.2s;
+}
+
+.qr-panel[inert] {
+  opacity: 0.5;
 }
 
 .qr-panel-header {
