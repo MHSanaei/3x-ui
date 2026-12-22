@@ -24,8 +24,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -547,10 +549,28 @@ func marshalScaleSettings(t *testing.T, clients []map[string]any) string {
 	return string(raw)
 }
 
+func isMasterNodeDirty(master *panel, nodeID int) bool {
+	db, closeDB := master.openDB(true)
+	defer closeDB()
+	var dirty bool
+	_ = db.Raw("SELECT config_dirty FROM nodes WHERE id = ?", nodeID).Row().Scan(&dirty)
+	return dirty
+}
+
+func assertVLESSRejected(t *testing.T, label string, port int, credential string, target *httptest.Server) {
+	t.Helper()
+	if _, err := measureVLESSPayload(port, credential, target); err == nil {
+		t.Fatalf("%s: unauthorized VLESS client %s unexpectedly succeeded", label, credential)
+	}
+}
+
 // TestNodeE2E_StagedInboundScaleBenchmark runs opt-in real paired scale tests (7,349 / 10k / 20k / 54k).
 func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
 		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run full 7.3k/10k/20k/54k real master/node staged scale suite")
+	}
+	if os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
+		t.Fatal("XUI_NODE_E2E_XRAY_BINARY must be set so real Xray authentication and PID stability are enforced")
 	}
 	bin := panelBinary(t)
 	counts := []int{7349, 10000, 20000, 54000}
@@ -560,6 +580,8 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			node := newPanel(t, bin, fmt.Sprintf("scale-n-%d", n))
 			master.requestTimeout = 120 * time.Second
 			node.requestTimeout = 120 * time.Second
+			target := newPayloadTarget(t)
+			node.allowFixturePayload(target.Listener.Addr().(*net.TCPAddr).Port)
 			token := node.mintToken("scale-link", "node-sync")
 			node.start()
 			master.start()
@@ -590,6 +612,13 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 
 			port := freePort(t)
 			clients := buildStagedVLESSClients(n, "scale-add")
+			rawAddSettings := marshalScaleSettings(t, clients)
+			rawProtoBytes := proto.Size(panelruntime.InboundConfigPushToProto(&model.Inbound{
+				Tag: fmt.Sprintf("inbound-127.0.0.1:%d", port), Remark: fmt.Sprintf("scale-%d", n),
+				Enable: true, Listen: "127.0.0.1", Port: port, Protocol: model.VLESS,
+				Settings: rawAddSettings, StreamSettings: `{"network":"tcp","security":"none"}`,
+				Sniffing: `{"enabled":true,"destOverride":["http","tls"]}`,
+			}, 0))
 			var addStarted time.Time
 			var masterIbID int
 			if n <= 15000 {
@@ -607,7 +636,7 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 					t.Fatalf("decode seed inbound: err=%v", err)
 				}
 				masterIbID = seedIb.Id
-				setFixtureInboundSettings(master, seedIb.Id, marshalScaleSettings(t, clients))
+				setFixtureInboundSettings(master, seedIb.Id, rawAddSettings)
 				// Enable the node now so master reconciles the 54k inbound via real staged ADD.
 				db, closeDB := master.openDB(false)
 				if err := db.Exec("UPDATE nodes SET enable = true, config_dirty = true, config_dirty_at = ? WHERE id = ?", time.Now().UnixMilli(), createdNode.Id).Error; err != nil {
@@ -617,25 +646,31 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 				closeDB()
 				addStarted = time.Now()
 			}
-			eventually(t, 120*time.Second, fmt.Sprintf("node converges ADD %d memberships", n), func() (bool, string) {
+			// Wait for actual confirmed convergence (config_dirty cleared on master) before timing or PID checks.
+			eventually(t, 120*time.Second, fmt.Sprintf("node converges ADD %d memberships and clears dirty", n), func() (bool, string) {
 				ib, ok := node.inboundOnPort(port)
 				if !ok {
 					return false, fmt.Sprintf("inbound absent begin=%d chunk=%d commit=%d", wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
 				}
-				return len(ib.emails()) == n, fmt.Sprintf("emails=%d begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
-					len(ib.emails()), wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
+				dirty := isMasterNodeDirty(master, createdNode.Id)
+				return len(ib.emails()) == n && !dirty, fmt.Sprintf("emails=%d dirty=%t begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
+					len(ib.emails()), dirty, wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
 			})
 			addElapsed := time.Since(addStarted).Round(time.Millisecond)
 			nodeIb, _ := node.inboundOnPort(port)
 			assertStagedOpaqueSettings(t, fmt.Sprintf("scale ADD %d", n), nodeIb)
 			assertStagedClientParity(t, fmt.Sprintf("scale ADD %d", n), nodeIb, clients)
-			if os.Getenv("XUI_NODE_E2E_XRAY_BINARY") != "" {
-				eventually(t, 60*time.Second, fmt.Sprintf("node xray listens on port %d", port), func() (bool, string) {
-					if err := dialFixturePort(port); err != nil {
-						return false, err.Error()
-					}
-					return true, ""
-				})
+			// Verify real VLESS auth (index 1 enabled, index 0 disabled) and capture live Xray PID.
+			eventually(t, 30*time.Second, fmt.Sprintf("real VLESS client authenticates after ADD %d", n), func() (bool, string) {
+				if _, err := measureVLESSPayload(port, clients[1]["id"].(string), target); err != nil {
+					return false, err.Error()
+				}
+				return true, ""
+			})
+			assertVLESSRejected(t, fmt.Sprintf("scale ADD %d disabled client", n), port, clients[0]["id"].(string), target)
+			xrayPIDAfterAdd := findChildXrayPID(node)
+			if xrayPIDAfterAdd <= 0 {
+				t.Fatal("node xray child PID not found after ADD")
 			}
 			if n >= 54000 && (wire.stageBegin.Load() == 0 || wire.stageChunk.Load() < 5 || wire.stageCommit.Load() == 0 || wire.ordinaryAdd.Load() != 0) {
 				t.Fatalf("54k ADD did not stage over real 8 MiB ceiling: begin=%d chunk=%d commit=%d ordAdd=%d",
@@ -654,8 +689,7 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			}
 			closeNodeDB()
 
-			xrayPIDBeforeUpdate := findChildXrayPID(node)
-			// Build delta: drop 100 middle clients, modify 50 comments, append 200 new clients (net +100).
+			// Build delta: drop 100 middle clients (500..599, including enabled index 501), modify 50 comments, append 200 new clients.
 			updatedClients := make([]map[string]any, 0, n+100)
 			for i, c := range clients {
 				if i >= 500 && i < 600 {
@@ -691,13 +725,14 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			setFixtureInboundSettings(master, masterIbID, marshalScaleSettings(t, updatedClients))
 			markMasterNodeDirty(t, master, createdNode.Id)
 			updStarted := time.Now()
-			eventually(t, 120*time.Second, fmt.Sprintf("node converges UPDATE %d memberships", len(updatedClients)), func() (bool, string) {
+			eventually(t, 120*time.Second, fmt.Sprintf("node converges UPDATE %d memberships and clears dirty", len(updatedClients)), func() (bool, string) {
 				ib, ok := node.inboundOnPort(port)
 				if !ok {
 					return false, "inbound missing"
 				}
-				return len(ib.emails()) == len(updatedClients), fmt.Sprintf("emails=%d want=%d commits=%d ordUpd=%d",
-					len(ib.emails()), len(updatedClients), wire.stageCommit.Load(), wire.ordinaryUpdate.Load())
+				dirty := isMasterNodeDirty(master, createdNode.Id)
+				return len(ib.emails()) == len(updatedClients) && !dirty, fmt.Sprintf("emails=%d want=%d dirty=%t commits=%d ordUpd=%d",
+					len(ib.emails()), len(updatedClients), dirty, wire.stageCommit.Load(), wire.ordinaryUpdate.Load())
 			})
 			updElapsed := time.Since(updStarted).Round(time.Millisecond)
 			nodeIbUpd, _ := node.inboundOnPort(port)
@@ -705,7 +740,15 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			assertStagedClientParity(t, fmt.Sprintf("scale UPDATE %d", n), nodeIbUpd, updatedClients)
 			assertStagedNodeTraffic(t, node, clients[0]["email"].(string), 7777, 8888)
 			assertStagedNodeTraffic(t, node, clients[n-1]["email"].(string), 9999, 11111)
+			// Enforce nonzero stable Xray PID and verify retained/added/removed/disabled auth.
 			xrayPIDAfterUpdate := findChildXrayPID(node)
+			if xrayPIDAfterUpdate != xrayPIDAfterAdd {
+				t.Fatalf("membership-only UPDATE restarted xray: pid %d -> %d", xrayPIDAfterAdd, xrayPIDAfterUpdate)
+			}
+			probeVLESSPayload(t, port, clients[1]["id"].(string), target)
+			probeVLESSPayload(t, port, updatedClients[len(updatedClients)-1]["id"].(string), target)
+			assertVLESSRejected(t, fmt.Sprintf("scale UPDATE %d removed client", n), port, clients[501]["id"].(string), target)
+			assertVLESSRejected(t, fmt.Sprintf("scale UPDATE %d disabled client", n), port, clients[0]["id"].(string), target)
 			if n >= 54000 && (wire.stageCommit.Load() <= commitsBeforeUpdate || wire.ordinaryUpdate.Load() != ordUpdBeforeUpdate) {
 				t.Fatalf("54k UPDATE did not stage: commits=%d->%d ordUpd=%d->%d",
 					commitsBeforeUpdate, wire.stageCommit.Load(), ordUpdBeforeUpdate, wire.ordinaryUpdate.Load())
@@ -713,9 +756,10 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 
 			var recoveryElapsed time.Duration
 			if n >= 54000 {
-				// Inject one lost /stage/commit reply after node commits; verify recovery + full parity + unchanged replay stability.
+				// Inject one lost /stage/commit reply after node commits; verify recovery + full parity + auth + unchanged PID.
+				const recUUID = "00000000-0000-4000-9999-000000000001"
 				recoveredClients := append(updatedClients, map[string]any{
-					"id":         "00000000-0000-4000-9999-000000000001",
+					"id":         recUUID,
 					"email":      "staged-recovery-final@example.test",
 					"enable":     true,
 					"flow":       "xtls-rprx-vision",
@@ -739,43 +783,45 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 					if len(ib.emails()) != len(recoveredClients) {
 						return false, fmt.Sprintf("emails=%d want=%d", len(ib.emails()), len(recoveredClients))
 					}
-					// Wait for master's config_dirty to clear after recovery retry receives AlreadyApplied.
-					db, closeDB := master.openDB(true)
-					defer closeDB()
-					var dirty bool
-					_ = db.Raw("SELECT config_dirty FROM nodes WHERE id = ?", createdNode.Id).Row().Scan(&dirty)
+					dirty := isMasterNodeDirty(master, createdNode.Id)
 					return !dirty, fmt.Sprintf("config_dirty=%t begin=%d chunk=%d commit=%d", dirty, wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
 				})
 				recoveryElapsed = time.Since(recStarted).Round(time.Millisecond)
 				nodeIbRec, _ := node.inboundOnPort(port)
 				assertStagedClientParity(t, "scale 54k lost-reply recovery", nodeIbRec, recoveredClients)
 				assertStagedNodeTraffic(t, node, clients[0]["email"].(string), 7777, 8888)
+				if xrayPIDAfterRec := findChildXrayPID(node); xrayPIDAfterRec != xrayPIDAfterAdd {
+					t.Fatalf("lost-reply recovery restarted xray: pid %d -> %d", xrayPIDAfterAdd, xrayPIDAfterRec)
+				}
+				probeVLESSPayload(t, port, recUUID, target)
+
 				// Unchanged dirty trigger must not re-upload staged chunks or restart xray.
-				xrayPIDBeforeNoop := findChildXrayPID(node)
 				chunksBeforeNoop := wire.stageChunk.Load()
 				markMasterNodeDirty(t, master, createdNode.Id)
 				eventually(t, 30*time.Second, "unchanged reconcile clears dirty without re-uploading", func() (bool, string) {
-					db, closeDB := master.openDB(true)
-					defer closeDB()
-					var dirty bool
-					_ = db.Raw("SELECT config_dirty FROM nodes WHERE id = ?", createdNode.Id).Row().Scan(&dirty)
+					dirty := isMasterNodeDirty(master, createdNode.Id)
 					return !dirty, fmt.Sprintf("dirty=%t", dirty)
 				})
 				if wire.stageChunk.Load() != chunksBeforeNoop {
 					t.Fatalf("unchanged reconcile re-uploaded chunks: %d -> %d", chunksBeforeNoop, wire.stageChunk.Load())
 				}
-				if xrayPIDAfterNoop := findChildXrayPID(node); xrayPIDBeforeNoop > 0 && xrayPIDAfterNoop != xrayPIDBeforeNoop {
-					t.Fatalf("unchanged reconcile restarted xray: pid %d -> %d", xrayPIDBeforeNoop, xrayPIDAfterNoop)
+				if xrayPIDAfterNoop := findChildXrayPID(node); xrayPIDAfterNoop != xrayPIDAfterAdd {
+					t.Fatalf("unchanged reconcile restarted xray: pid %d -> %d", xrayPIDAfterAdd, xrayPIDAfterNoop)
 				}
 			}
 
+			// Verify zero residual stage spool files remain after convergence.
+			if residual, _ := filepath.Glob(filepath.Join(os.TempDir(), "3x-ui-inbound-stage-*", "stage-*.bin")); len(residual) != 0 {
+				t.Fatalf("residual stage spool files left after convergence: %v", residual)
+			}
+
 			xrayPID := findChildXrayPID(node)
-			t.Logf("scale members=%d add_elapsed=%s upd_elapsed=%s recovery_elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d xray_peak_rss_kib=%d master_cpu_s=%.2f node_cpu_s=%.2f xray_cpu_s=%.2f node_db_kib=%d xray_pid=%d->%d ordAdd=%d ordUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d stageAbort=%d droppedCommit=%d",
-				n, addElapsed, updElapsed, recoveryElapsed,
+			t.Logf("scale members=%d raw_proto_bytes=%d add_elapsed=%s upd_elapsed=%s recovery_elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d xray_peak_rss_kib=%d master_cpu_s=%.2f node_cpu_s=%.2f xray_cpu_s=%.2f node_db_kib=%d xray_pid=%d->%d ordAdd=%d ordUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d stageAbort=%d droppedCommit=%d",
+				n, rawProtoBytes, addElapsed, updElapsed, recoveryElapsed,
 				readProcessPeakRSSKB(master), readProcessPeakRSSKB(node), readPIDPeakRSSKB(xrayPID),
 				readPIDCPUTimeSec(master.cmd.Process.Pid), readPIDCPUTimeSec(node.cmd.Process.Pid), readPIDCPUTimeSec(xrayPID),
 				fileSizeBytes(filepath.Join(node.dir, "db", "x-ui.db"))/1024,
-				xrayPIDBeforeUpdate, xrayPIDAfterUpdate,
+				xrayPIDAfterAdd, xrayPIDAfterUpdate,
 				wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load(),
 				wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.stageAbort.Load(), wire.droppedCommitReply.Load())
 		})

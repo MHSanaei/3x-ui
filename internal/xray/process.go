@@ -626,7 +626,21 @@ func (p *Process) LiveInboundMatches(expected *InboundConfig) bool {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.retired.Load() || p.config == nil || p.authorizationUnknown {
+	return p.liveInboundMatchesLocked(p.config, expected)
+}
+
+// LiveInboundMatchesConfig verifies expected against a caller-captured config pointer.
+func (p *Process) LiveInboundMatchesConfig(expectedCfg *Config, expected *InboundConfig) bool {
+	if p == nil || expectedCfg == nil || expected == nil || expected.Tag == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.liveInboundMatchesLocked(expectedCfg, expected)
+}
+
+func (p *Process) liveInboundMatchesLocked(expectedCfg *Config, expected *InboundConfig) bool {
+	if p.retired.Load() || p.config == nil || p.config != expectedCfg || p.authorizationUnknown {
 		return false
 	}
 	var applied *InboundConfig
@@ -646,14 +660,17 @@ func (p *Process) LiveInboundMatches(expected *InboundConfig) bool {
 }
 
 // UpdateInboundConfigSnapshot advances an existing inbound's stored config snapshot
-// after hot user ops when the process config pointer has not been replaced concurrently.
+// after verified staged hot user ops when config and grant ownership remain intact.
 func (p *Process) UpdateInboundConfigSnapshot(previous *Config, updated *InboundConfig) bool {
 	if p == nil || previous == nil || updated == nil || updated.Tag == "" {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.retired.Load() || p.config == nil || p.config != previous {
+	if p.retired.Load() || p.config == nil || p.config != previous || p.authorizationUnknown {
+		return false
+	}
+	if p.liveAuthorization != nil && !inboundAuthorizationEqual(p.liveAuthorization[updated.Tag], handlerAuthorization(updated)) {
 		return false
 	}
 	idx := -1

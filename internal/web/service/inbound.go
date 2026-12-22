@@ -2903,20 +2903,33 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 						runningInbound, _ = buildRuntimeInboundFromSnapshot(&runningCopy, runningSnap)
 					}
 					if s.StageOutcome != nil && runtimeInbound != nil {
-						// Staged VLESS: trust unchanged/delta hot apply only when live runtime matches the base.
+						// Staged VLESS: base hot-apply decisions on effective runtime diff and live proof.
 						nextCfg := runtimeInbound.GenXrayInboundConfig()
-						if !xrayConfigChanged {
-							if liveXrayInboundMatches(rt, nextCfg) {
+						effectiveEmpty := !xrayConfigChanged
+						var oldCfg *xray.InboundConfig
+						var diff *xray.HotDiff
+						var diffOK bool
+						if !effectiveEmpty && runningInbound != nil {
+							oldCfg = runningInbound.GenXrayInboundConfig()
+							diff, diffOK = xray.InboundUserOps(oldCfg, nextCfg)
+							if diffOK && diff.Empty() {
+								effectiveEmpty = true
+							}
+						}
+						if effectiveEmpty {
+							if proveLiveXrayInbound(rt, nextCfg).matched {
 								return
 							}
 							if xrayLifecycleUnsettled() {
 								runtimeUnverified = true
 								return
 							}
-						} else if runningInbound != nil {
-							oldCfg := runningInbound.GenXrayInboundConfig()
-							if diff, ok := xray.InboundUserOps(oldCfg, nextCfg); ok && !diff.Empty() && liveXrayInboundMatches(rt, oldCfg) {
-								if applyInboundUserOpsDiff(rt, runtimeInbound, nextCfg, diff) {
+						} else if diffOK && !diff.Empty() {
+							if proof := proveLiveXrayInbound(rt, oldCfg); proof.matched {
+								if applyInboundUserOpsDiff(rt, runtimeInbound, diff) {
+									if !commitStagedInboundSnapshot(proof, nextCfg) {
+										runtimeUnverified = true
+									}
 									return
 								}
 							}
@@ -3338,7 +3351,8 @@ func resolveInboundApplyOutcome(outcome InboundApplyOutcome) InboundApplyOutcome
 
 func xrayLifecycleUnsettled() bool {
 	return isManuallyStopped.Load() || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() ||
-		xrayState.heldBackReason() != "" || xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
+		xrayState.hotStateUnconfirmed() || xrayState.heldBackReason() != "" ||
+		xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
 		xrayState.launchingProcess() != nil || xrayState.pendingRecovery() != nil
 }
 
@@ -3356,45 +3370,86 @@ type liveInboundVerifier interface {
 	LiveInboundMatches(expected *xray.InboundConfig) bool
 }
 
-func liveXrayInboundMatches(rt runtime.Runtime, expected *xray.InboundConfig) bool {
+type liveInboundProof struct {
+	matched   bool
+	isLocal   bool
+	local     *runtime.Local
+	process   *xray.Process
+	cfgBefore *xray.Config
+}
+
+func credentialEpochIdle(epoch [5]uint64) bool {
+	for _, e := range epoch {
+		if e%2 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func proveLiveXrayInbound(rt runtime.Runtime, expected *xray.InboundConfig) liveInboundProof {
 	if expected == nil || xrayLifecycleUnsettled() {
-		return false
+		return liveInboundProof{}
 	}
 	if local, ok := rt.(*runtime.Local); ok {
 		process := currentXrayProcess()
 		if process == nil || !process.IsRunning() || process.Retired() {
-			return false
+			return liveInboundProof{}
 		}
 		epochBefore := local.ClientCredentialEpoch()
-		for _, e := range epochBefore {
-			if e%2 != 0 {
-				return false
-			}
+		if !credentialEpochIdle(epochBefore) {
+			return liveInboundProof{}
 		}
-		if !process.LiveInboundMatches(expected) {
-			return false
+		cfgBefore := process.GetConfig()
+		if cfgBefore == nil || !process.LiveInboundMatchesConfig(cfgBefore, expected) {
+			return liveInboundProof{}
 		}
-		return process == currentXrayProcess() && !process.Retired() &&
-			!xrayLifecycleUnsettled() && epochBefore == local.ClientCredentialEpoch()
+		if process != currentXrayProcess() || process.Retired() || xrayLifecycleUnsettled() ||
+			epochBefore != local.ClientCredentialEpoch() || process.GetConfig() != cfgBefore {
+			return liveInboundProof{}
+		}
+		return liveInboundProof{
+			matched:   true,
+			isLocal:   true,
+			local:     local,
+			process:   process,
+			cfgBefore: cfgBefore,
+		}
 	}
-	if verifier, ok := rt.(liveInboundVerifier); ok {
-		return verifier.LiveInboundMatches(expected)
+	if verifier, ok := rt.(liveInboundVerifier); ok && verifier.LiveInboundMatches(expected) {
+		return liveInboundProof{matched: true}
 	}
-	return false
+	return liveInboundProof{}
+}
+
+func commitStagedInboundSnapshot(proof liveInboundProof, nextCfg *xray.InboundConfig) bool {
+	if !proof.matched {
+		return false
+	}
+	if !proof.isLocal {
+		return true
+	}
+	if xrayLifecycleUnsettled() || proof.process == nil || proof.process != currentXrayProcess() ||
+		!proof.process.IsRunning() || proof.process.Retired() || !credentialEpochIdle(proof.local.ClientCredentialEpoch()) {
+		return false
+	}
+	if !proof.process.UpdateInboundConfigSnapshot(proof.cfgBefore, nextCfg) {
+		return false
+	}
+	return proof.process == currentXrayProcess() && !proof.process.Retired() && !xrayLifecycleUnsettled()
 }
 
 // applyInboundUserOps handles client-only changes in place, or returns false
 // when the handler must be rebuilt.
 func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool {
-	nextCfg := next.GenXrayInboundConfig()
-	diff, ok := xray.InboundUserOps(running.GenXrayInboundConfig(), nextCfg)
+	diff, ok := xray.InboundUserOps(running.GenXrayInboundConfig(), next.GenXrayInboundConfig())
 	if !ok {
 		return false
 	}
-	return applyInboundUserOpsDiff(rt, next, nextCfg, diff)
+	return applyInboundUserOpsDiff(rt, next, diff)
 }
 
-func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, nextCfg *xray.InboundConfig, diff *xray.HotDiff) bool {
+func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, diff *xray.HotDiff) bool {
 	if next.Protocol == model.WireGuard {
 		if !diff.Empty() {
 			if len(diff.RemovedUsers) > 0 {
@@ -3406,15 +3461,6 @@ func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, nextCfg *x
 		}
 		return true
 	}
-	local, isLocal := rt.(*runtime.Local)
-	var process *xray.Process
-	var cfgBefore *xray.Config
-	if isLocal && !diff.Empty() {
-		process = currentXrayProcess()
-		if process != nil && !process.Retired() {
-			cfgBefore = process.GetConfig()
-		}
-	}
 	ctx := context.Background()
 	for _, u := range diff.RemovedUsers {
 		if err := rt.RemoveUser(ctx, next, u.Email); err != nil && !xray.IsMissingUserErr(err) {
@@ -3423,7 +3469,7 @@ func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, nextCfg *x
 		}
 	}
 	var addUser func(map[string]any) error
-	if isLocal && next.Protocol == model.VLESS && len(diff.AddedUsers) > 0 {
+	if local, ok := rt.(*runtime.Local); ok && next.Protocol == model.VLESS && len(diff.AddedUsers) > 0 {
 		// Resolve inbound VLESS testseed once instead of scanning next.Settings per added user.
 		testseed := xray.InboundTestseed(string(next.Protocol), next.Settings)
 		addUser = func(user map[string]any) error {
@@ -3445,9 +3491,6 @@ func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, nextCfg *x
 			logger.Debug("Unable to add client", u.Email, "in place on", rt.Name(), ":", err)
 			return false
 		}
-	}
-	if isLocal && !diff.Empty() && process != nil && cfgBefore != nil && process == currentXrayProcess() && !process.Retired() {
-		process.UpdateInboundConfigSnapshot(cfgBefore, nextCfg)
 	}
 	logger.Debug("Inbound clients updated in place on", rt.Name(), ":", next.Tag)
 	return true
@@ -3606,6 +3649,14 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		disabled = snap.disabled
 		trafficIDs = snap.tuicTrafficIDs
 	}
+	var flowAllowed bool
+	if built.Protocol == model.VLESS && !built.DisableFlow {
+		enc, _ := settings["encryption"].(string)
+		dec, _ := settings["decryption"].(string)
+		flowAllowed = inboundCanEnableTlsFlowIdx(string(built.Protocol), built.StreamSettings, "", &fastSettingsIndex{
+			hasVlessEnc: vlessEncValueSet(enc) || vlessEncValueSet(dec),
+		})
+	}
 	finalClients := make([]any, 0, len(clients))
 	for _, client := range clients {
 		c, ok := client.(map[string]any)
@@ -3618,6 +3669,19 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		}
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
+		}
+		if built.Protocol == model.VLESS || built.Protocol == model.Trojan {
+			// Match GetXrayConfig flow normalization and gating so hot RPCs do not inject ineligible Vision flows.
+			if flow, _ := c["flow"].(string); flow != "" {
+				if flow == "xtls-rprx-vision-udp443" {
+					flow = "xtls-rprx-vision"
+				}
+				if !flowAllowed {
+					delete(c, "flow")
+				} else {
+					c["flow"] = flow
+				}
+			}
 		}
 		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")

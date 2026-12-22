@@ -1718,33 +1718,375 @@ func TestStageFailedRuntimeApplyReplayCannotClaimApplied(t *testing.T) {
 		cfgA := revA.GenXrayInboundConfig()
 		cfgB := revB.GenXrayInboundConfig()
 		// Handler missing from running config must not match.
-		if liveXrayInboundMatches(local, cfgA) {
+		if proveLiveXrayInbound(local, cfgA).matched {
 			t.Fatal("missing handler falsely matched live process")
 		}
 		proc.PutInbound(cfgA)
-		if !liveXrayInboundMatches(local, cfgA) {
+		if !proveLiveXrayInbound(local, cfgA).matched {
 			t.Fatal("exact applied handler did not match live process")
 		}
-		if liveXrayInboundMatches(local, cfgB) {
+		if proveLiveXrayInbound(local, cfgB).matched {
 			t.Fatal("stale handler A falsely matched desired revision B")
 		}
+		// Hot-state-unconfirmed process must never be treated as live proof.
+		xrayState.markHotStateUnconfirmed()
+		if proveLiveXrayInbound(local, cfgA).matched {
+			t.Fatal("hot-state-unconfirmed process falsely matched live proof")
+		}
+		xrayState.replace(proc)
 		// Unrecorded dynamic grant drift invalidates live match even when p.config still says A.
 		proc.RecordServedUser(cfgA.Tag, "vless", map[string]any{"email": "rogue@stage.test", "id": "0b6d5c2e-7c1a-4f4e-9d3b-000000009999"})
-		if liveXrayInboundMatches(local, cfgA) {
+		if proveLiveXrayInbound(local, cfgA).matched {
 			t.Fatal("divergent liveAuthorization falsely matched A")
 		}
 		// Authoritative PutInbound of B restores exact match for B.
 		proc.PutInbound(cfgB)
-		if !liveXrayInboundMatches(local, cfgB) {
+		if !proveLiveXrayInbound(local, cfgB).matched {
 			t.Fatal("authoritative PutInbound B did not match live process")
 		}
 		// UpdateInboundConfigSnapshot advances snapshot only while config pointer matches.
 		prevCfg := proc.GetConfig()
-		if !proc.UpdateInboundConfigSnapshot(prevCfg, cfgA) {
+		if !proc.UpdateInboundConfigSnapshot(prevCfg, cfgB) {
 			t.Fatal("UpdateInboundConfigSnapshot failed for current config pointer")
 		}
 		if proc.UpdateInboundConfigSnapshot(prevCfg, cfgB) {
 			t.Fatal("UpdateInboundConfigSnapshot succeeded for stale config pointer")
+		}
+	})
+}
+
+func TestOrdinaryUpdateMustNotOverwriteProcessConfigSnapshot(t *testing.T) {
+	for _, proto := range []model.Protocol{model.VLESS, model.VMESS} {
+		t.Run(string(proto), func(t *testing.T) {
+			f := newStageServiceFixture(t)
+			f.installFakeXray()
+			core := &trafficFakeCore{seeds: make(map[string][]uint32)}
+			local := startTrafficFakeLocal(t, core, nil)
+			mgr := webruntime.NewManager(webruntime.LocalDeps{SetNeedRestart: func() {}})
+			mgr.SetLocalRuntimeOverride(local)
+			webruntime.SetManager(mgr)
+
+			port := freeLoopbackPort(t)
+			tag := fmt.Sprintf("ord-snap-%s", proto)
+			c1 := map[string]any{"id": "11111111-1111-4111-8111-111111111111", "email": tag + "-c1@test", "enable": true}
+			c2 := map[string]any{"id": "22222222-2222-4222-8222-222222222222", "email": tag + "-c2@test", "enable": true}
+			mkSettings := func(clients ...map[string]any) string {
+				m := map[string]any{"clients": clients}
+				if proto == model.VLESS {
+					m["decryption"] = "none"
+				}
+				raw, _ := json.Marshal(m)
+				return string(raw)
+			}
+
+			// Applied handler A in running Xray uses TCP; SQL row B has unapplied WS transport.
+			revA := &model.Inbound{
+				UserId: 1, Tag: tag, Remark: "rev-a", Enable: true, Port: port, Protocol: proto,
+				Listen: "127.0.0.1", Settings: mkSettings(c1),
+				StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":false}`,
+			}
+			proc := f.startFakeXray()
+			proc.PutInbound(revA.GenXrayInboundConfig())
+
+			revB := *revA
+			revB.Remark = "rev-b"
+			revB.StreamSettings = `{"network":"ws","security":"none","wsSettings":{"path":"/unapplied"}}`
+			if err := database.GetDB().Create(&revB).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := (&ClientService{}).SyncInbound(database.GetDB(), revB.Id, []model.Client{{ID: c1["id"].(string), Email: c1["email"].(string), Enable: true}}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Ordinary membership-only update B -> C adds c2 while transport in SQL remains WS.
+			revC := revB
+			revC.Remark = "rev-c"
+			revC.Settings = mkSettings(c1, c2)
+			if _, _, err := (&InboundService{}).UpdateInboundContext(t.Context(), &revC); err != nil {
+				t.Fatalf("ordinary UpdateInboundContext B->C: %v", err)
+			}
+
+			// Running process snapshot must still show A's TCP transport, never the unapplied WS transport.
+			snap := proc.GetConfig()
+			var got *xray.InboundConfig
+			for i := range snap.InboundConfigs {
+				if snap.InboundConfigs[i].Tag == tag {
+					got = &snap.InboundConfigs[i]
+					break
+				}
+			}
+			if got == nil {
+				t.Fatal("applied inbound vanished from process snapshot")
+			}
+			if strings.Contains(string(got.StreamSettings), `"ws"`) || !strings.Contains(string(got.StreamSettings), `"tcp"`) {
+				t.Fatalf("ordinary update manufactured unapplied transport snapshot: %s", string(got.StreamSettings))
+			}
+			if _, ok := xray.InboundUserOps(got, revC.GenXrayInboundConfig()); ok {
+				t.Fatal("reconcile diff against snapshot would falsely skip transport repair")
+			}
+		})
+	}
+}
+
+func TestStageDisabledMembershipChangeKeepsHealthyHandlerWithoutReplacement(t *testing.T) {
+	f := newStageServiceFixture(t)
+	caller := f.caller()
+	port := f.nextPort()
+	seed := f.addInbound(stageTestInbound(t, "stage-disabled-noop", port, "v1", 2))
+	if len(f.rt.servedClientEmails(seed.Tag)) != 2 {
+		t.Fatalf("seed served = %v, want 2 enabled clients", f.rt.servedClientEmails(seed.Tag))
+	}
+
+	// Add a manually disabled 3rd client: SQL membership count changes, active runtime config does not.
+	withDisabled := *seed
+	withDisabled.Remark = "v2-add-disabled"
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(seed.Settings), &settings); err != nil {
+		t.Fatal(err)
+	}
+	clients := settings["clients"].([]any)
+	clients = append(clients, map[string]any{
+		"id":     "0b6d5c2e-7c1a-4f4e-9d3b-000000000099",
+		"email":  "stage-disabled-noop-off@stage.test",
+		"enable": false,
+		"flow":   "xtls-rprx-vision",
+	})
+	settings["clients"] = clients
+	rawWithDisabled, _ := json.Marshal(settings)
+	withDisabled.Settings = string(rawWithDisabled)
+
+	f.rt.resetCounters()
+	armBefore := f.arm.Load()
+	h1, m1 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &withDisabled, nil)
+	resp1, err := f.commitStaged(t, caller, h1, m1)
+	if err != nil {
+		t.Fatalf("add disabled client commit: %v", err)
+	}
+	if resp1.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		t.Fatalf("add disabled client outcome = %v, want APPLIED", resp1.RuntimeOutcome)
+	}
+	if f.rt.adds.Load() != 0 || f.rt.dels.Load() != 0 || f.rt.addUsers.Load() != 0 || f.rt.removeUsers.Load() != 0 || f.arm.Load() != armBefore {
+		t.Fatalf("disabled client add triggered runtime work: adds=%d dels=%d addUsers=%d remUsers=%d arm=%d->%d",
+			f.rt.adds.Load(), f.rt.dels.Load(), f.rt.addUsers.Load(), f.rt.removeUsers.Load(), armBefore, f.arm.Load())
+	}
+	var stored1 model.Inbound
+	if err := database.GetDB().First(&stored1, seed.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if storedClients, err := (&InboundService{}).GetClients(&stored1); err != nil || len(storedClients) != 3 {
+		t.Fatalf("stored SQL clients after disabled add = (%d, %v), want 3", len(storedClients), err)
+	}
+
+	// Remove the disabled client and reorder streamSettings keys: still an effective empty diff -> APPLIED with 0 RPCs.
+	removedDisabled := *seed
+	removedDisabled.Remark = "v3-drop-disabled"
+	removedDisabled.StreamSettings = `{"security":"none","network":"tcp"}`
+	h2, m2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &removedDisabled, nil)
+	resp2, err := f.commitStaged(t, caller, h2, m2)
+	if err != nil {
+		t.Fatalf("remove disabled client commit: %v", err)
+	}
+	if resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		t.Fatalf("remove disabled client outcome = %v, want APPLIED", resp2.RuntimeOutcome)
+	}
+	if f.rt.adds.Load() != 0 || f.rt.dels.Load() != 0 || f.rt.addUsers.Load() != 0 || f.rt.removeUsers.Load() != 0 || f.arm.Load() != armBefore {
+		t.Fatalf("disabled client removal triggered runtime work: adds=%d dels=%d addUsers=%d remUsers=%d arm=%d->%d",
+			f.rt.adds.Load(), f.rt.dels.Load(), f.rt.addUsers.Load(), f.rt.removeUsers.Load(), armBefore, f.arm.Load())
+	}
+	var stored2 model.Inbound
+	if err := database.GetDB().First(&stored2, seed.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if storedClients, err := (&InboundService{}).GetClients(&stored2); err != nil || len(storedClients) != 2 {
+		t.Fatalf("stored SQL clients after disabled remove = (%d, %v), want 2", len(storedClients), err)
+	}
+}
+
+func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
+	setupLocalStage := func(t *testing.T, tag string, port int) (*stageServiceFixture, *trafficFakeCore, *webruntime.Local, *xray.Process, *model.Inbound) {
+		t.Helper()
+		f := newStageServiceFixture(t)
+		f.installFakeXray()
+		core := &trafficFakeCore{seeds: make(map[string][]uint32), failAdd: make(map[string]error)}
+		local := startTrafficFakeLocal(t, core, nil)
+		mgr := webruntime.NewManager(webruntime.LocalDeps{SetNeedRestart: func() {}})
+		mgr.SetLocalRuntimeOverride(local)
+		webruntime.SetManager(mgr)
+		proc := f.startFakeXray()
+		seed := stageTestInbound(t, tag, port, "v1", 1)
+		if err := database.GetDB().Create(seed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := (&ClientService{}).SyncInbound(database.GetDB(), seed.Id, []model.Client{
+			{ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000001", Email: tag + "-c1@stage.test", Enable: true, Flow: "xtls-rprx-vision"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		proc.PutInbound(seed.GenXrayInboundConfig())
+		return f, core, local, proc, seed
+	}
+
+	t.Run("snapshot CAS failure between proof and publication stays pending then converges", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, proc, seed := setupLocalStage(t, "stage-cas-fail", port)
+		caller := f.caller()
+		updated := stageTestInbound(t, seed.Tag, port, "v2", 2)
+		updated.Id = seed.Id
+
+		// Replace proc.config mid-AddUser so the final snapshot CAS fails deterministically.
+		concurrentCfg := *proc.GetConfig()
+		concurrentCfg.RouterConfig = []byte(`{"rules":[{"type":"field","outboundTag":"direct"}]}`)
+		var swapped atomic.Bool
+		core.onAlter = func(_ string, op, _ string) {
+			if op == "add" && swapped.CompareAndSwap(false, true) {
+				proc.SetConfig(&concurrentCfg)
+			}
+		}
+
+		armBefore := f.arm.Load()
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil {
+			t.Fatalf("staged commit with CAS conflict: %v", err)
+		}
+		if !swapped.Load() {
+			t.Fatal("test did not trigger mid-RPC config swap")
+		}
+		if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("CAS conflict outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
+		}
+		if proc.GetConfig() != &concurrentCfg {
+			t.Fatal("failed CAS overwrote concurrent process config snapshot")
+		}
+		if f.arm.Load() != armBefore {
+			t.Fatalf("CAS conflict armed unexpected restart: %d -> %d", armBefore, f.arm.Load())
+		}
+
+		// After lifecycle converges with the updated config, unchanged replay confirms APPLIED cleanly.
+		core.onAlter = nil
+		proc.PutInbound(updated.GenXrayInboundConfig())
+		h2, m2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp2, err := f.commitStaged(t, caller, h2, m2)
+		if err != nil || resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("post-convergence replay = (%+v, %v), want APPLIED", resp2, err)
+		}
+	})
+
+	t.Run("process owner replacement between proof and publication stays pending", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, proc1, seed := setupLocalStage(t, "stage-owner-swap", port)
+		caller := f.caller()
+		updated := stageTestInbound(t, seed.Tag, port, "v2", 2)
+		updated.Id = seed.Id
+
+		cfg1Before := proc1.GetConfig()
+		proc2 := xray.NewProcess(&xray.Config{})
+		var swapped atomic.Bool
+		core.onAlter = func(_ string, op, _ string) {
+			if op == "add" && swapped.CompareAndSwap(false, true) {
+				xrayState.replace(proc2)
+			}
+		}
+
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil {
+			t.Fatalf("staged commit with owner swap: %v", err)
+		}
+		if !swapped.Load() {
+			t.Fatal("test did not swap currentXrayProcess mid-RPC")
+		}
+		if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("owner swap outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
+		}
+		if proc1.GetConfig() != cfg1Before {
+			t.Fatal("replaced owner snapshot was unexpectedly mutated")
+		}
+		if len(proc2.GetConfig().InboundConfigs) != 0 {
+			t.Fatal("new owner snapshot was unexpectedly populated without proof")
+		}
+	})
+
+	t.Run("partial delta failure leaves snapshot untouched and stays pending", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, proc, seed := setupLocalStage(t, "stage-partial-fail", port)
+		caller := f.caller()
+		updated := stageTestInbound(t, seed.Tag, port, "v3", 3)
+		updated.Id = seed.Id
+
+		// Fail the 3rd user add; fallback AddInbound on UnimplementedHandlerServiceServer also fails.
+		core.failAdd[seed.Tag+"-c3@stage.test"] = errors.New("injected partial failure")
+		cfgBefore := proc.GetConfig()
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil {
+			t.Fatalf("partial failure staged commit: %v", err)
+		}
+		if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("partial failure outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
+		}
+		if proc.GetConfig() != cfgBefore {
+			t.Fatal("partial delta failure unexpectedly advanced process snapshot")
+		}
+	})
+
+	t.Run("runtime flow gating matches GetXrayConfig for hot user ops", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, _, seed := setupLocalStage(t, "stage-flow-gate", port)
+		core.flows = make(map[string]string)
+		caller := f.caller()
+		updated := stageTestInbound(t, seed.Tag, port, "flow-v2", 2)
+		updated.Id = seed.Id
+		// Attach ineligible Vision flow on security:none TCP; runtime must strip it while SQL retains it.
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(updated.Settings), &parsed); err != nil {
+			t.Fatalf("unmarshal settings: %v", err)
+		}
+		for _, raw := range parsed["clients"].([]any) {
+			raw.(map[string]any)["flow"] = "xtls-rprx-vision"
+		}
+		rawSettings, _ := json.Marshal(parsed)
+		updated.Settings = string(rawSettings)
+
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil || resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("flow-gated staged commit = (%+v, %v), want APPLIED", resp, err)
+		}
+		core.mu.Lock()
+		gotFlow := core.flows[seed.Tag+"|"+seed.Tag+"-c2@stage.test"]
+		core.mu.Unlock()
+		if gotFlow != "" {
+			t.Fatalf("hot AddUser passed ineligible flow %q on security:none TCP, want empty", gotFlow)
+		}
+		var stored model.Inbound
+		if err := database.GetDB().First(&stored, seed.Id).Error; err != nil {
+			t.Fatalf("load stored inbound: %v", err)
+		}
+		storedClients, err := ParseInboundSettingsClients(stored.Settings)
+		if err != nil || len(storedClients) != 2 || storedClients[1].Flow != "xtls-rprx-vision" {
+			t.Fatalf("stored SQL flow was not preserved: clients=%+v err=%v", storedClients, err)
+		}
+		// TLS TCP normalizes xtls-rprx-vision-udp443 to xtls-rprx-vision, unless DisableFlow is set.
+		tlsIb := stored
+		tlsIb.StreamSettings = `{"network":"tcp","security":"tls"}`
+		tlsIb.Settings = strings.ReplaceAll(tlsIb.Settings, `"xtls-rprx-vision"`, `"xtls-rprx-vision-udp443"`)
+		tlsRuntime, err := buildRuntimeInboundFromSnapshot(&tlsIb, nil)
+		if err != nil {
+			t.Fatalf("buildRuntimeInboundFromSnapshot(tls): %v", err)
+		}
+		tlsClients, _ := ParseInboundSettingsClients(tlsRuntime.Settings)
+		if len(tlsClients) != 2 || tlsClients[1].Flow != "xtls-rprx-vision" {
+			t.Fatalf("tls runtime flow = %+v, want normalized xtls-rprx-vision", tlsClients)
+		}
+		tlsIb.DisableFlow = true
+		disabledRuntime, err := buildRuntimeInboundFromSnapshot(&tlsIb, nil)
+		if err != nil {
+			t.Fatalf("buildRuntimeInboundFromSnapshot(disableFlow): %v", err)
+		}
+		disabledClients, _ := ParseInboundSettingsClients(disabledRuntime.Settings)
+		if len(disabledClients) != 2 || disabledClients[1].Flow != "" {
+			t.Fatalf("DisableFlow runtime flow = %+v, want empty", disabledClients)
 		}
 	})
 }

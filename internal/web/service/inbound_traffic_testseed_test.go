@@ -27,6 +27,7 @@ type trafficFakeCore struct {
 	mu          sync.Mutex
 	events      []string
 	seeds       map[string][]uint32
+	flows       map[string]string
 	failAdd     map[string]error
 	onAlter     func(tag, op, email string)
 	inFlight    atomic.Int32
@@ -65,6 +66,9 @@ func (c *trafficFakeCore) AlterInbound(_ context.Context, req *command.AlterInbo
 		}
 		if va, ok := account.(*vless.Account); ok {
 			c.seeds[req.GetTag()+"|"+email] = va.GetTestseed()
+			if c.flows != nil {
+				c.flows[req.GetTag()+"|"+email] = va.GetFlow()
+			}
 		}
 		c.events = append(c.events, "add:"+req.GetTag()+":"+email)
 	case *command.RemoveUserOperation:
@@ -360,7 +364,7 @@ func TestApplyInboundUserOpsResolvesVLESSTestseedOnce(t *testing.T) {
 				{Tag: ib.Tag, Protocol: "vless", Email: "retry@test", User: map[string]any{"email": "retry@test", "id": "33333333-3333-4333-8333-333333333333", "flow": "xtls-rprx-vision"}},
 			},
 		}
-		if !applyInboundUserOpsDiff(local, ib, ib.GenXrayInboundConfig(), diff) {
+		if !applyInboundUserOpsDiff(local, ib, diff) {
 			t.Fatal("applyInboundUserOpsDiff failed")
 		}
 		if !retryTriggered.Load() {
@@ -422,7 +426,7 @@ func TestApplyInboundUserOpsResolvesVLESSTestseedOnce(t *testing.T) {
 				res := testing.Benchmark(func(b *testing.B) {
 					b.ReportAllocs()
 					for range b.N {
-						if !applyInboundUserOpsDiff(local, ib, ib.GenXrayInboundConfig(), diff) {
+						if !applyInboundUserOpsDiff(local, ib, diff) {
 							b.Fatal("applyInboundUserOpsDiff failed")
 						}
 					}
