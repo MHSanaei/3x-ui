@@ -646,6 +646,8 @@
         "maxUploadSize": "Tamanho máx. de upload (Byte)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "Máx. bytes cabeçalho servidor",
+        "h2MaxFrameSize": "Tamanho máx. do quadro HTTP/2",
+        "h2MaxFrameSizeHelp": "Maior quadro HTTP/2 que o servidor aceita, em bytes (16384–16777215). Muitos clientes reservam para ele até 512 KiB por fluxo de envio, por isso 16384 reduz o uso de memória deles, principalmente no iOS. Requer Xray 26.10.31 ou mais recente. Não tem efeito com HTTP/3 nem atrás de um proxy reverso ou CDN.",
         "paddingBytes": "Bytes de Padding",
         "separateDownload": "Usar canal de download separado",
         "uplinkHttpMethod": "Método HTTP Uplink",

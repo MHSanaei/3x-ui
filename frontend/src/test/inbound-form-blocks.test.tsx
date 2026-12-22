@@ -1,8 +1,8 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
 import { Form } from 'antd';
 import type { ReactNode } from 'react';
-import { FormProvider, useForm } from 'react-hook-form';
+import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import {
   GrpcForm,
@@ -67,6 +67,28 @@ describe('inbound transport forms', () => {
   it('XhttpForm field structure is stable', () => {
     renderInForm(<XhttpForm />);
     expect(fieldLabels()).toMatchSnapshot();
+  });
+
+  // #7739: the field edits one h2Params key and must not replace the whole object.
+  it('XhttpForm writes the frame size beside the other h2Params', () => {
+    function Probe() {
+      const h2Params = useWatch({ name: 'streamSettings.xhttpSettings.h2Params' });
+      return <output data-testid="h2">{JSON.stringify(h2Params)}</output>;
+    }
+    renderInForm(
+      <>
+        <XhttpForm />
+        <Probe />
+      </>,
+      { streamSettings: { xhttpSettings: { h2Params: { MaxConcurrentStreams: 512 } } } },
+    );
+    fireEvent.change(screen.getByLabelText('HTTP/2 Max Frame Size'), {
+      target: { value: '16384' },
+    });
+    expect(JSON.parse(screen.getByTestId('h2').textContent!)).toEqual({
+      MaxConcurrentStreams: 512,
+      MaxReadFrameSize: 16384,
+    });
   });
 
   it('SockoptForm field structure is stable (server-side fields only)', () => {

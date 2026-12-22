@@ -271,6 +271,40 @@ describe('formValuesToWirePayload', () => {
     expect(JSON.parse(payload.streamSettings).xhttpSettings.h2Params).toEqual(h2Params);
   });
 
+  // #7739: core reads this key case-insensitively, so a lowercase one must reach the form field.
+  it('lifts a lowercase h2Params maxReadFrameSize onto the key the form edits', () => {
+    const values = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: { path: '/x', h2Params: { maxReadFrameSize: 16384, PingTimeout: 5 } },
+      },
+    });
+    const stream = values.streamSettings as unknown as {
+      xhttpSettings: { h2Params: Record<string, unknown> };
+    };
+    expect(stream.xhttpSettings.h2Params).toEqual({ MaxReadFrameSize: 16384, PingTimeout: 5 });
+  });
+
+  it('keeps the h2Params frame size core would use when both spellings are present', () => {
+    const values = rawInboundToFormValues({
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/x',
+          h2Params: { MaxReadFrameSize: 1048576, maxReadFrameSize: 16384 },
+        },
+      },
+    });
+    const payload = formValuesToWirePayload(values);
+    expect(JSON.parse(payload.streamSettings).xhttpSettings.h2Params).toEqual({
+      MaxReadFrameSize: 16384,
+    });
+  });
+
   it('omits nodeId when null', () => {
     const values = rawInboundToFormValues({ ...vlessRow, nodeId: null });
     const payload = formValuesToWirePayload(values);

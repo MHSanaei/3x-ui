@@ -597,6 +597,8 @@
         "maxUploadSize": "Max Upload Size (Byte)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "Server Max Header Bytes",
+        "h2MaxFrameSize": "HTTP/2 Max Frame Size",
+        "h2MaxFrameSizeHelp": "Largest HTTP/2 frame the server accepts, in bytes (16384–16777215). Many clients buffer up to 512 KiB per upload stream to match it, so 16384 lowers their memory use, notably on iOS. Requires Xray 26.10.31 or newer. No effect over HTTP/3 or behind a reverse proxy or CDN.",
         "paddingBytes": "Padding Bytes",
         "separateDownload": "Use separate download",
         "uplinkHttpMethod": "Uplink HTTP Method",

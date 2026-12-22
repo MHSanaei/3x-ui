@@ -595,6 +595,8 @@
         "maxUploadSize": "最大上傳大小 (位元組)",
         "streamUpServer": "Stream-Up 伺服器",
         "serverMaxHeaderBytes": "伺服器最大標頭位元組",
+        "h2MaxFrameSize": "HTTP/2 最大訊框大小",
+        "h2MaxFrameSizeHelp": "伺服器接受的最大 HTTP/2 訊框，單位為位元組（16384–16777215）。許多客戶端會據此為每個上傳串流配置最多 512 KiB 的緩衝區，因此設為 16384 可降低客戶端記憶體用量，在 iOS 上尤其明顯。需要 Xray 26.10.31 或更新版本。對 HTTP/3 或位於反向代理、CDN 之後的情況無效。",
         "paddingBytes": "Padding 位元組",
         "separateDownload": "使用獨立下載通道",
         "uplinkHttpMethod": "Uplink HTTP 方法",

@@ -595,6 +595,8 @@
         "maxUploadSize": "Ukuran upload maks. (Byte)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "Maks. byte header server",
+        "h2MaxFrameSize": "Ukuran frame maks. HTTP/2",
+        "h2MaxFrameSizeHelp": "Frame HTTP/2 terbesar yang diterima server, dalam byte (16384–16777215). Banyak klien menyiapkan buffer hingga 512 KiB per aliran unggah sesuai nilai ini, jadi 16384 menurunkan penggunaan memori klien, terutama di iOS. Membutuhkan Xray 26.10.31 atau lebih baru. Tidak berpengaruh pada HTTP/3 atau di belakang reverse proxy atau CDN.",
         "paddingBytes": "Byte Padding",
         "separateDownload": "Gunakan jalur unduh terpisah",
         "uplinkHttpMethod": "Metode HTTP Uplink",

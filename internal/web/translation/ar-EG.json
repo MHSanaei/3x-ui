@@ -595,6 +595,8 @@
         "maxUploadSize": "حجم الرفع الأقصى (بايت)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "أقصى بايت ترويسة الخادم",
+        "h2MaxFrameSize": "الحد الأقصى لحجم إطار HTTP/2",
+        "h2MaxFrameSizeHelp": "أكبر إطار HTTP/2 يقبله الخادم، بالبايت (16384 إلى 16777215). يحجز العديد من العملاء وفقًا له ذاكرة مؤقتة تصل إلى 512 KiB لكل تدفق رفع، لذا فإن 16384 يقلل استهلاك الذاكرة لدى العملاء، خصوصًا على iOS. يتطلب Xray 26.10.31 أو أحدث. لا تأثير له مع HTTP/3 أو خلف وكيل عكسي أو CDN.",
         "paddingBytes": "بايتات Padding",
         "separateDownload": "استخدام قناة تنزيل منفصلة",
         "uplinkHttpMethod": "Uplink HTTP method",

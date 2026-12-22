@@ -82,7 +82,24 @@ export function flattenXhttpExtra(raw: Record<string, unknown>): Record<string, 
       : { ...raw };
   if (flat.xmux === null) delete flat.xmux;
   if (flat.downloadSettings === null) delete flat.downloadSettings;
+  canonicalizeMaxReadFrameSize(flat);
   return flat;
+}
+
+export const H2_FRAME_SIZE_MIN = 16384;
+export const H2_FRAME_SIZE_MAX = 16777215;
+
+// Go matches JSON keys case-insensitively and the last non-null one wins. Resolve
+// duplicates the same way and keep the spelling the form field edits (#7739).
+function canonicalizeMaxReadFrameSize(xhttp: Record<string, unknown>): void {
+  const h2 = xhttp.h2Params;
+  if (h2 === null || typeof h2 !== 'object' || Array.isArray(h2)) return;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(h2)) {
+    if (key.toLowerCase() !== 'maxreadframesize') out[key] = value;
+    else out.MaxReadFrameSize = value ?? out.MaxReadFrameSize;
+  }
+  xhttp.h2Params = out;
 }
 
 function migrateLegacyXhttp(v: unknown): unknown {

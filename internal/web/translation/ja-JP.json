@@ -646,6 +646,8 @@
         "maxUploadSize": "最大アップロードサイズ (バイト)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "サーバー最大ヘッダーバイト",
+        "h2MaxFrameSize": "HTTP/2 最大フレームサイズ",
+        "h2MaxFrameSizeHelp": "サーバーが受け入れる HTTP/2 フレームの最大サイズ（バイト、16384～16777215）。多くのクライアントはこの値に合わせてアップロードストリームごとに最大 512 KiB のバッファを確保するため、16384 にするとクライアントのメモリ使用量が減ります（特に iOS）。Xray 26.10.31 以降が必要です。HTTP/3 の場合や、リバースプロキシまたは CDN の背後では効果がありません。",
         "paddingBytes": "Padding バイト",
         "separateDownload": "ダウンロードに別の経路を使用",
         "uplinkHttpMethod": "Uplink HTTP メソッド",

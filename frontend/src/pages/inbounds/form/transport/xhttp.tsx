@@ -8,6 +8,8 @@ import { HeaderMapEditor } from '@/components/form';
 import { FormField, RegeneratableInputField, rhfZodValidate } from '@/components/form/rhf';
 import { RandomUtil } from '@/utils';
 import {
+  H2_FRAME_SIZE_MAX,
+  H2_FRAME_SIZE_MIN,
   XHttpChunkSizeSchema,
   xhttpUplinkMethods,
   XHTTP_SESSION_ID_TABLES,
@@ -152,6 +154,19 @@ export default function XhttpForm() {
         label={t('pages.inbounds.form.serverMaxHeaderBytes')}
       >
         <InputNumber min={0} placeholder="0 (default)" />
+      </FormField>
+      <FormField
+        name={['streamSettings', 'xhttpSettings', 'h2Params', 'MaxReadFrameSize']}
+        label={t('pages.inbounds.form.h2MaxFrameSize')}
+        tooltip={t('pages.inbounds.form.h2MaxFrameSizeHelp')}
+      >
+        <InputNumber
+          min={H2_FRAME_SIZE_MIN}
+          max={H2_FRAME_SIZE_MAX}
+          precision={0}
+          placeholder="1048576 (default)"
+          style={{ width: '50%' }}
+        />
       </FormField>
       <FormField
         name={['streamSettings', 'xhttpSettings', 'xPaddingBytes']}

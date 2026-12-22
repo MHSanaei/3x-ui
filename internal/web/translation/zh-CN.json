@@ -645,6 +645,8 @@
         "maxUploadSize": "最大上传大小 (字节)",
         "streamUpServer": "Stream-Up 服务器",
         "serverMaxHeaderBytes": "服务器最大头字节",
+        "h2MaxFrameSize": "HTTP/2 最大帧大小",
+        "h2MaxFrameSizeHelp": "服务器接受的最大 HTTP/2 帧，单位为字节（16384–16777215）。许多客户端会据此为每个上传流分配最多 512 KiB 的缓冲区，因此设为 16384 可降低客户端内存占用，在 iOS 上尤为明显。需要 Xray 26.10.31 或更高版本。对 HTTP/3 或位于反向代理、CDN 之后的情况无效。",
         "paddingBytes": "Padding 字节",
         "separateDownload": "使用独立下载通道",
         "uplinkHttpMethod": "Uplink HTTP 方法",

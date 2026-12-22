@@ -595,6 +595,8 @@
         "maxUploadSize": "Макс. розмір завантаження (байт)",
         "streamUpServer": "Stream-Up Server",
         "serverMaxHeaderBytes": "Server Max Header Bytes",
+        "h2MaxFrameSize": "Макс. розмір кадру HTTP/2",
+        "h2MaxFrameSizeHelp": "Найбільший кадр HTTP/2, який приймає сервер, у байтах (16384–16777215). Багато клієнтів виділяють під нього буфер до 512 КіБ на кожен потік надсилання, тому 16384 зменшує використання пам’яті клієнтами, особливо на iOS. Потрібен Xray 26.10.31 або новіший. Не діє з HTTP/3 та за зворотним проксі або CDN.",
         "paddingBytes": "Padding Bytes",
         "separateDownload": "Використовувати окремий канал завантаження",
         "uplinkHttpMethod": "HTTP-метод Uplink",
