@@ -97,8 +97,8 @@ func TestGetSubs_AmneziaWGAdvertisesHostEndpoint(t *testing.T) {
 	}
 }
 
-// A client bound to a disabled Host, alone or through its group, gets no .conf rather than
-// the unbound Host beside it.
+// A client bound to a disabled Host, alone or through its group, gets no .conf and no panel
+// link rather than the unbound Host beside it.
 func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
 	for _, tier := range []string{"client", "group"} {
 		t.Run(tier, func(t *testing.T) {
@@ -118,9 +118,15 @@ func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
 				}
 				return NewLinkProvider().TunnelConfigsForClient("panel.example.com", []*model.Inbound{ib}, &rec)
 			}
+			links := func() []string {
+				return NewLinkProvider().LinksForInbounds("panel.example.com", []*model.Inbound{ib})
+			}
 			configs, err := render()
 			if err != nil || len(configs) != 1 || configs[0].Endpoint != "open.example.com:51820" {
 				t.Fatalf("unbound configs = %+v (%v), want one on open.example.com:51820", configs, err)
+			}
+			if got := links(); len(got) != 1 || !strings.Contains(got[0], "open.example.com:51820") {
+				t.Fatalf("unbound links = %v, want one on open.example.com:51820", got)
 			}
 
 			if tier == "client" {
@@ -136,6 +142,9 @@ func TestTunnelConfigsFailClosedOnADisabledBoundHost(t *testing.T) {
 			configs, err = render()
 			if err != nil || len(configs) != 0 {
 				t.Fatalf("bound to a disabled Host = %+v (%v), want no configs", configs, err)
+			}
+			if got := links(); len(got) != 0 {
+				t.Fatalf("bound to a disabled Host = %v, want no links", got)
 			}
 		})
 	}
