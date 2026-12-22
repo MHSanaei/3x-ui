@@ -30,7 +30,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -329,12 +328,7 @@ func TestManagedXrayTuicRelayReconcileKeepsAuthorizationAndTraffic(t *testing.T)
 	next.InboundConfigs[2].Settings = mustJSON(t, map[string]any{"decryption": "none", "clients": []any{mainClient, addedClient}})
 	apply(&next, false)
 	assertIsolationRelay(t, relay, "new-relay@test")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if accepted, err := probeRelayAccount(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(relay.Port)),
-		relayAccount{User: "old-relay@test", Pass: tuic.SocksPassword()}); err != nil || accepted {
-		t.Fatalf("obsolete relay account: accepted=%t err=%v", accepted, err)
-	}
+	assertRelayRefusesClient(t, relay.Port, "old-relay@test")
 	apply(process.GetConfig(), false)
 	routed := *process.GetConfig()
 	routed.RouterConfig = (balancerTestConfig{outbounds: allBalancerTestOutbounds, extraRule: true}).build(t, process.GetAPIPort()).RouterConfig

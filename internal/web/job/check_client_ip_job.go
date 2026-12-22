@@ -900,8 +900,8 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 		}
 	}
 
-	// The core's RemoveUser clears its validator: a session already up keeps
-	// running, except a reverse vless client, which is skipped above.
+	// From xray-core 26.12.22 (#7545) on this also closes the client's live sessions;
+	// an older core only refuses new ones.
 	err = xrayAPI.RemoveUser(inbound.Tag, clientEmail)
 	if err != nil {
 		logger.Warningf("[LIMIT_IP] Failed to remove user %s: %v", clientEmail, err)

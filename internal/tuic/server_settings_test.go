@@ -137,7 +137,7 @@ func TestNewServerRefusesTimeoutsPastADay(t *testing.T) {
 		"authentication_timeout": {AuthenticationTimeout: MaxTimeoutSeconds + 1},
 	} {
 		inst.Listen, inst.Certificate, inst.PrivateKey = "127.0.0.1", string(cert), string(key)
-		if s, err := NewServer(inst, &SocksRelay{Addr: "127.0.0.1:1"}); err == nil {
+		if s, err := NewServer(inst, &Relay{Addr: "127.0.0.1:1"}); err == nil {
 			_ = s.Close()
 			t.Errorf("%s past a day was accepted", name)
 		}

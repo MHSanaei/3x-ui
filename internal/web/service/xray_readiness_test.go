@@ -602,8 +602,7 @@ func TestStartupDegradedTuicRelayRetainsVerifiedCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Inject a managed TUIC relay whose settings fail publishTuicRelayReadiness after core verification.
-	relay := isolationRelay(t, 991001, "relay-u@test")
-	relay.Settings = []byte(`{"auth":"password","accounts":[]}`)
+	relay := isolationRelay(t, 991001, strings.Repeat("x", 256))
 	cfg.InboundConfigs = append(cfg.InboundConfigs, relay)
 
 	lock.Lock()

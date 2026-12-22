@@ -1396,6 +1396,7 @@ func (x *XrayAPI) addUserWithReplace(Protocol string, inboundTag string, user ma
 		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
 	client := *x.HandlerServiceClient
+	level, _ := asUint32(user["level"])
 
 	if replace && account.Type == legacyShadowsocksAccountType {
 		_ = x.RemoveUser(inboundTag, userEmail)
@@ -1407,12 +1408,39 @@ func (x *XrayAPI) addUserWithReplace(Protocol string, inboundTag string, user ma
 		Tag: inboundTag,
 		Operation: serial.ToTypedMessage(&command.AddUserOperation{
 			User: &protocol.User{
+				Level:   level,
 				Email:   userEmail,
 				Account: account,
 			},
 		}),
 	})
 	return err
+}
+
+// TrojanUsers returns the passwords a running Trojan inbound admits, by email.
+func (x *XrayAPI) TrojanUsers(inboundTag string) (map[string]string, error) {
+	if x.HandlerServiceClient == nil {
+		return nil, common.NewError("xray HandlerServiceClient is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
+	defer cancel()
+	response, err := (*x.HandlerServiceClient).GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inboundTag})
+	if err != nil {
+		return nil, fmt.Errorf("list trojan users: %w", err)
+	}
+	users := make(map[string]string, len(response.GetUsers()))
+	for _, user := range response.GetUsers() {
+		instance, err := user.GetAccount().GetInstance()
+		if err != nil {
+			return nil, fmt.Errorf("read trojan user: %w", err)
+		}
+		account, ok := instance.(*trojan.Account)
+		if !ok {
+			return nil, fmt.Errorf("inbound %q serves %T users, not trojan", inboundTag, instance)
+		}
+		users[user.GetEmail()] = account.GetPassword()
+	}
+	return users, nil
 }
 
 // AddUsers applies a batch of user additions concurrently over HTTP/2 gRPC.
