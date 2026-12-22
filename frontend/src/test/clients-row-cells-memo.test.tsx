@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Profiler } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -147,18 +148,26 @@ describe('clients table row cells', () => {
       getSpeed: (email) => speeds[email],
     };
 
+    const onAliceRender = vi.fn();
+    const onBobRender = vi.fn();
     const badge = <span>Online</span>;
     render(
       <>
         <div data-testid="alice">
-          <ClientStatusSpeedCell email="alice@x" statusBadge={badge} speedStore={store} />
+          <Profiler id="alice" onRender={onAliceRender}>
+            <ClientStatusSpeedCell email="alice@x" statusBadge={badge} speedStore={store} />
+          </Profiler>
         </div>
         <div data-testid="bob">
-          <ClientStatusSpeedCell email="bob@x" statusBadge={badge} speedStore={store} />
+          <Profiler id="bob" onRender={onBobRender}>
+            <ClientStatusSpeedCell email="bob@x" statusBadge={badge} speedStore={store} />
+          </Profiler>
         </div>
       </>,
     );
 
+    expect(onAliceRender).toHaveBeenCalledTimes(1);
+    expect(onBobRender).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('alice').textContent).toContain('—');
     expect(screen.getByTestId('bob').textContent).toContain('—');
 
@@ -167,6 +176,8 @@ describe('clients table row cells', () => {
       for (const listener of listeners) listener();
     });
 
+    expect(onAliceRender).toHaveBeenCalledTimes(2);
+    expect(onBobRender).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('alice').textContent).toContain('↑');
     expect(screen.getByTestId('bob').textContent).toContain('—');
   });
