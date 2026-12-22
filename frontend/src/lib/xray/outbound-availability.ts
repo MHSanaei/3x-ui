@@ -1,4 +1,4 @@
-import type { XraySettingsValue } from '@/schemas/xray';
+import type { XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
 
 export const BALANCER_LOOPBACK_PREFIX = '_bl_';
 
@@ -12,14 +12,34 @@ export interface OutboundAvailability {
   balancers: ReadonlySet<string>;
 }
 
+/** What the core runs besides the template, so that a draft can be judged as the core would. */
+export interface ExternalOutbounds {
+  reverseTags?: readonly string[];
+  /** Subscription outbounds placed before and after the template's own. */
+  before?: readonly unknown[];
+  after?: readonly unknown[];
+}
+
+export function externalOutboundsOf(
+  config: Partial<XrayConfigPayload> | null | undefined,
+): ExternalOutbounds {
+  const subscribed = config?.subscriptionOutbounds ?? [];
+  const prepended = config?.subscriptionPrependCount ?? 0;
+  return {
+    reverseTags: config?.runningReverseTags ?? [],
+    before: subscribed.slice(0, prepended),
+    after: subscribed.slice(prepended),
+  };
+}
+
 export interface OutboundDisableImpact {
   rules: string[];
   /** How many rules pushed by a master panel stop with it. */
   masterRules: number;
   balancers: string[];
   outbounds: string[];
-  /** The outbound that becomes the default, when the current default is lost. */
-  nextDefault: string;
+  /** The outbound that becomes the default, when this changes which one it is. */
+  nextDefault: { tag: string; protocol: string } | null;
   /** No outbound would stay enabled. */
   last: boolean;
 }
@@ -61,7 +81,7 @@ const hasPrefix = (tags: Iterable<string>, prefix: string) =>
 
 export function resolveOutboundAvailability(
   settings: XraySettingsValue | null | undefined,
-  externalTags: readonly string[] = [],
+  external: ExternalOutbounds = {},
 ): OutboundAvailability {
   const outbounds = list(settings?.outbounds);
   const rules = list(settings?.routing?.rules).filter((rule) => rule.enabled !== false);
@@ -69,8 +89,14 @@ export function resolveOutboundAvailability(
   const lost = new Map<string, string>();
   const lostBalancers = new Set<string>();
 
-  const active = outbounds.filter((outbound) => !isOutboundDisabled(outbound));
-  const available = new Set([...externalTags, ...active.map((o) => text(o.tag))].filter(Boolean));
+  const active = [
+    ...list(external.before),
+    ...outbounds.filter((outbound) => !isOutboundDisabled(outbound)),
+    ...list(external.after),
+  ];
+  const available = new Set(
+    [...(external.reverseTags ?? []), ...active.map((o) => text(o.tag))].filter(Boolean),
+  );
   for (const outbound of outbounds) {
     const tag = text(outbound.tag);
     if (tag && isOutboundDisabled(outbound) && !available.has(tag)) lost.set(tag, '');
@@ -87,10 +113,10 @@ export function resolveOutboundAvailability(
     );
   const balancerLost = (balancer: Raw) => {
     const fallback = text(balancer.fallbackTag);
-    if (fallback && !lost.has(fallback)) return false;
+    if (available.has(fallback)) return false;
     const selectors = Array.isArray(balancer.selector) ? balancer.selector.map(text) : [];
     if (selectors.some((selector) => hasPrefix(available, selector))) return false;
-    return selectors.some((selector) => hasPrefix(lost.keys(), selector));
+    return lost.has(fallback) || selectors.some((selector) => hasPrefix(lost.keys(), selector));
   };
 
   for (let changed = true; changed;) {
@@ -123,22 +149,34 @@ export function lostRuleTarget(rule: RuleTarget, availability: OutboundAvailabil
   return availability.balancers.has(balancer) ? balancer : '';
 }
 
+/**
+ * Why the core does not run an outbound: the tag it dials through, or '' when it is itself
+ * disabled; undefined while it runs. An untagged chain is found by what it dials.
+ */
+export function outboundLostVia(
+  outbound: unknown,
+  availability: OutboundAvailability,
+): string | undefined {
+  if (isOutboundDisabled(outbound)) return '';
+  const tag = text((outbound as Raw | null)?.tag);
+  return (
+    availability.outbounds.get(tag) ??
+    (lostDialerProxy(outbound, availability.outbounds) || undefined)
+  );
+}
+
 /** The outbounds the core runs, in order: the first one is its default. */
 export function runningOutbounds<T>(
   outbounds: readonly T[],
   availability: OutboundAvailability,
 ): T[] {
-  return outbounds.filter(
-    (outbound) =>
-      !isOutboundDisabled(outbound) &&
-      !availability.outbounds.has(text((outbound as Raw | null)?.tag)),
-  );
+  return outbounds.filter((outbound) => outboundLostVia(outbound, availability) === undefined);
 }
 
 export function planOutboundDisable(
   settings: XraySettingsValue,
   index: number,
-  externalTags: readonly string[] = [],
+  external: ExternalOutbounds = {},
   masterRules: readonly RuleTarget[] = [],
 ): OutboundDisableImpact {
   const outbounds = settings.outbounds ?? [];
@@ -146,9 +184,8 @@ export function planOutboundDisable(
     ...settings,
     outbounds: outbounds.map((o, i) => (i === index ? { ...o, enabled: false } : o)),
   };
-  const before = resolveOutboundAvailability(settings, externalTags);
-  const after = resolveOutboundAvailability(next, externalTags);
-  const isNew = (tag: string) => tag !== '' && !isLoopback(tag) && tag !== outbounds[index]?.tag;
+  const before = resolveOutboundAvailability(settings, external);
+  const after = resolveOutboundAvailability(next, external);
 
   // Rules are numbered the way the routing table shows them, without the generated ones.
   const shown = list(settings.routing?.rules).filter(
@@ -159,17 +196,30 @@ export function planOutboundDisable(
   const rules = shown.flatMap((rule, i) =>
     rule.enabled !== false && stops(rule) ? [text(rule.ruleTag).trim() || `#${i + 1}`] : [],
   );
-  const running = runningOutbounds(next.outbounds ?? [], after);
-  const defaultBefore = runningOutbounds(outbounds, before)[0]?.tag ?? '';
-  const defaultAfter = running[0]?.tag ?? '';
+
+  // Compared by position in the core's order, since tags can be missing or repeated.
+  const effective = (own: readonly unknown[]) =>
+    [...(external.before ?? []), ...own, ...(external.after ?? [])] as (Raw | null)[];
+  const listBefore = effective(outbounds);
+  const listAfter = effective(next.outbounds ?? []);
+  const target = (external.before?.length ?? 0) + index;
+  const runs = (outbound: unknown, availability: OutboundAvailability) =>
+    outboundLostVia(outbound, availability) === undefined;
+  const defaultBefore = listBefore.findIndex((o) => runs(o, before));
+  const defaultAfter = listAfter.findIndex((o) => runs(o, after));
+  const nextDefault = defaultAfter === defaultBefore ? undefined : listAfter[defaultAfter];
+
   return {
     rules,
     masterRules: masterRules.filter(stops).length,
     balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
-    outbounds: [...after.outbounds.keys()].filter(
-      (tag) => isNew(tag) && !before.outbounds.has(tag),
-    ),
-    nextDefault: defaultAfter !== defaultBefore ? defaultAfter : '',
-    last: running.length === 0,
+    outbounds: listAfter
+      .filter((o, i) => i !== target && runs(o, before) && !runs(o, after))
+      .filter((o) => !isLoopback(text(o?.tag)))
+      .map((o) => text(o?.tag) || text(o?.protocol)),
+    nextDefault: nextDefault
+      ? { tag: text(nextDefault.tag), protocol: text(nextDefault.protocol) }
+      : null,
+    last: defaultAfter === -1,
   };
 }

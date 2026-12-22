@@ -26,7 +26,11 @@ import { originalRuleIndex, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
-import { lostRuleTarget, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  lostRuleTarget,
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
 import './RoutingTab.css';
 
@@ -35,7 +39,7 @@ interface RoutingTabProps {
   setTemplateSettings: SetTemplate;
   inboundTags: string[];
   clientReverseTags: string[];
-  runningReverseTags?: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -45,7 +49,7 @@ export default function RoutingTab({
   setTemplateSettings,
   inboundTags,
   clientReverseTags,
-  runningReverseTags,
+  externalOutbounds,
   subscriptionOutboundTags,
   isMobile,
 }: RoutingTabProps) {
@@ -66,12 +70,8 @@ export default function RoutingTab({
   const rowsRef = useRef<RuleRow[]>([]);
 
   const availability = useMemo(
-    () =>
-      resolveOutboundAvailability(templateSettings, [
-        ...(runningReverseTags ?? clientReverseTags),
-        ...(subscriptionOutboundTags || []),
-      ]),
-    [templateSettings, runningReverseTags, clientReverseTags, subscriptionOutboundTags],
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
   );
   const disabledTags = useMemo(
     () => new Set([...availability.outbounds.keys(), ...availability.balancers]),
@@ -331,6 +331,7 @@ export default function RoutingTab({
               <RoutingBasic
                 templateSettings={templateSettings}
                 setTemplateSettings={setTemplateSettings}
+                externalOutbounds={externalOutbounds}
               />
             ),
           },

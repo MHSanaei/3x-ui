@@ -1,14 +1,16 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
   planOutboundDisable,
   resolveOutboundAvailability,
   runningOutbounds,
+  type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import type { XraySettingsValue } from '@/schemas/xray';
 
 const template = (value: unknown) => value as XraySettingsValue;
-const lost = (settings: XraySettingsValue, external: string[] = []) => {
+const lost = (settings: XraySettingsValue, external: ExternalOutbounds = {}) => {
   const { outbounds, balancers } = resolveOutboundAvailability(settings, external);
   return { outbounds: Object.fromEntries(outbounds), balancers: [...balancers] };
 };
@@ -52,7 +54,7 @@ describe('resolveOutboundAvailability', () => {
         ],
       },
     });
-    expect(lost(settings, ['sub-1']).balancers).toEqual(['empty']);
+    expect(lost(settings, { after: [{ tag: 'sub-1' }] }).balancers).toEqual(['empty']);
   });
 
   it('loses a balancer whose fallback loopback leads to a lost balancer', () => {
@@ -74,20 +76,36 @@ describe('resolveOutboundAvailability', () => {
   });
 });
 
-describe('runningOutbounds', () => {
-  it('drops the disabled outbounds and the ones chained through them', () => {
-    const settings = template({
-      outbounds: [
-        { tag: 'hop', enabled: false },
-        { tag: 'mid', streamSettings: { sockopt: { dialerProxy: 'hop' } } },
-        { tag: 'direct', enabled: true },
-      ],
-    });
-    const running = runningOutbounds(
-      settings.outbounds ?? [],
-      resolveOutboundAvailability(settings),
+interface SharedCase {
+  name: string;
+  outbounds: unknown[];
+  balancers?: unknown[];
+  reverseTags?: string[];
+  prepend?: unknown[];
+  append?: unknown[];
+  want: { outbounds: string[]; balancers: string[]; running: string[] };
+}
+
+// The Go config builder runs the same cases, so the page cannot drift from what the core gets.
+describe('cases shared with the config builder', () => {
+  const cases = JSON.parse(
+    readFileSync('../internal/web/service/testdata/outbound_availability.json', 'utf8'),
+  ) as SharedCase[];
+
+  it.each(cases)('$name', ({ outbounds, balancers, reverseTags, prepend, append, want }) => {
+    const availability = resolveOutboundAvailability(
+      template({ outbounds, routing: { balancers } }),
+      { reverseTags, before: prepend, after: append },
     );
-    expect(running.map((o) => o.tag)).toEqual(['direct']);
+    const everything = [...(prepend ?? []), ...outbounds, ...(append ?? [])] as Array<{
+      tag?: string;
+      protocol: string;
+    }>;
+    expect({
+      outbounds: [...availability.outbounds.keys()].sort(),
+      balancers: [...availability.balancers].sort(),
+      running: runningOutbounds(everything, availability).map((o) => o.tag ?? o.protocol),
+    }).toEqual(want);
   });
 });
 
@@ -117,11 +135,11 @@ describe('planOutboundDisable', () => {
       { balancerTag: 'pool' },
       { outboundTag: 'direct' },
     ];
-    expect(planOutboundDisable(settings, 0, [], fromMaster)).toEqual({
+    expect(planOutboundDisable(settings, 0, {}, fromMaster)).toEqual({
       rules: ['#2', 'streaming', 'by chain'],
       balancers: ['pool'],
       outbounds: ['chained'],
-      nextDefault: 'direct',
+      nextDefault: { tag: 'direct', protocol: '' },
       masterRules: 2,
       last: false,
     });
@@ -132,7 +150,7 @@ describe('planOutboundDisable', () => {
       rules: [],
       balancers: [],
       outbounds: [],
-      nextDefault: '',
+      nextDefault: null,
       masterRules: 0,
       last: false,
     });
@@ -141,5 +159,62 @@ describe('planOutboundDisable', () => {
   it('flags the last outbound still enabled', () => {
     const only = template({ outbounds: [{ tag: 'a' }, { tag: 'b', enabled: false }] });
     expect(planOutboundDisable(only, 0).last).toBe(true);
+  });
+
+  describe('the default outbound', () => {
+    const nextDefault = (outbounds: unknown[], index: number, external?: ExternalOutbounds) =>
+      planOutboundDisable(template({ outbounds }), index, external).nextDefault;
+    const freedom = { protocol: 'freedom' };
+    const via = (tag: string) => ({
+      protocol: 'socks',
+      streamSettings: { sockopt: { dialerProxy: tag } },
+    });
+
+    it('names an untagged one that takes over from a tagged one', () => {
+      expect(nextDefault([{ tag: 'proxy' }, freedom], 0)).toEqual({ tag: '', protocol: 'freedom' });
+    });
+
+    it('tells two untagged ones apart', () => {
+      expect(nextDefault([{ protocol: 'socks' }, freedom], 0)).toEqual({
+        tag: '',
+        protocol: 'freedom',
+      });
+    });
+
+    it('skips an untagged one that dials through the disabled outbound', () => {
+      expect(nextDefault([{ tag: 'proxy' }, via('proxy'), freedom], 0)).toEqual({
+        tag: '',
+        protocol: 'freedom',
+      });
+    });
+
+    it('changes when an untagged default loses the outbound it dials through', () => {
+      expect(nextDefault([via('hop'), { tag: 'hop' }, freedom], 1)).toEqual({
+        tag: '',
+        protocol: 'freedom',
+      });
+    });
+
+    it('stays with a subscription placed before the template', () => {
+      const external = { before: [{ tag: 'sub-1' }] };
+      expect(nextDefault([{ tag: 'proxy' }, freedom], 0, external)).toBeNull();
+    });
+
+    it('moves past a subscription outbound that is lost too', () => {
+      const external = { before: [{ tag: 'sub-1', ...via('proxy') }] };
+      expect(nextDefault([{ tag: 'proxy' }, freedom], 0, external)).toEqual({
+        tag: '',
+        protocol: 'freedom',
+      });
+    });
+
+    it('falls to a subscription placed after the template once every own outbound is off', () => {
+      const own = [{ tag: 'proxy' }, { tag: 'spare', enabled: false }];
+      const impact = planOutboundDisable(template({ outbounds: own }), 0, {
+        after: [{ tag: 'sub-1', protocol: 'vless' }],
+      });
+      expect(impact.nextDefault).toEqual({ tag: 'sub-1', protocol: 'vless' });
+      expect(impact.last).toBe(false);
+    });
   });
 });

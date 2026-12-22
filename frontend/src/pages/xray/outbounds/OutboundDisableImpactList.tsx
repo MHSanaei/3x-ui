@@ -12,15 +12,21 @@ export default function OutboundDisableImpactList({ impact }: { impact: Outbound
     ...impact.balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
     ...impact.outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
     ...(impact.nextDefault
-      ? [t('pages.xray.outbound.disableDefault', { tag: impact.nextDefault })]
+      ? [
+          impact.nextDefault.tag
+            ? t('pages.xray.outbound.disableDefault', { tag: impact.nextDefault.tag })
+            : t('pages.xray.outbound.disableDefaultUntagged', {
+                protocol: impact.nextDefault.protocol,
+              }),
+        ]
       : []),
   ];
   return (
     <div>
       <p style={{ marginBottom: 8 }}>{t('pages.xray.outbound.disableHeader')}</p>
       <ul style={{ margin: 0, paddingInlineStart: 20 }}>
-        {lines.map((line) => (
-          <li key={line}>
+        {lines.map((line, index) => (
+          <li key={index}>
             <bdi>{line}</bdi>
           </li>
         ))}

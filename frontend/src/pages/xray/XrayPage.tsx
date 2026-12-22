@@ -69,7 +69,7 @@ export default function XrayPage() {
     setOutboundTestUrl,
     inboundTags,
     clientReverseTags,
-    runningReverseTags,
+    externalOutbounds,
     subscriptionOutbounds,
     subscriptionOutboundTags,
     outboundsTraffic,
@@ -237,7 +237,7 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             inboundTags={inboundTags}
             clientReverseTags={clientReverseTags}
-            runningReverseTags={runningReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -251,7 +251,7 @@ export default function XrayPage() {
             outboundTestStates={outboundTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
-            runningReverseTags={runningReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             openvpnEnabled={xs.openvpnEnabled}
@@ -272,7 +272,7 @@ export default function XrayPage() {
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
             clientReverseTags={clientReverseTags}
-            runningReverseTags={runningReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />

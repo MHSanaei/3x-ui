@@ -3,14 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { keys } from '@/api/queryKeys';
 import { fetchXrayConfig } from '@/hooks/useXraySetting';
 import { isOutboundProtocol } from '@/schemas/primitives';
-import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import { externalOutboundsOf, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
 
 // Traffic pinned to a disabled outbound has nowhere to go, so no picker offers one.
 function availabilityOf(data: Awaited<ReturnType<typeof fetchXrayConfig>>) {
-  return resolveOutboundAvailability(data?.xraySetting, [
-    ...(data?.runningReverseTags ?? []),
-    ...(data?.subscriptionOutboundTags ?? []),
-  ]);
+  return resolveOutboundAvailability(data?.xraySetting, externalOutboundsOf(data));
 }
 
 // Available outbound (and balancer-eligible) tags the user can route an mtproto
@@ -33,7 +30,7 @@ export function useOutboundTags(opts?: { excludeBlackhole?: boolean }) {
         tags.add(ob.tag);
       }
       for (const t of data?.subscriptionOutboundTags ?? []) {
-        if (t) tags.add(t);
+        if (t && !lost.outbounds.has(t)) tags.add(t);
       }
       // Balancers are valid routing targets too — injectMtprotoEgress emits a
       // balancerTag rule when the chosen tag names a balancer.
@@ -72,7 +69,7 @@ export function useOutboundTagGroups(opts?: { excludeBlackhole?: boolean }) {
         outbounds.add(ob.tag);
       }
       for (const t of data?.subscriptionOutboundTags ?? []) {
-        if (t) outbounds.add(t);
+        if (t && !lost.outbounds.has(t)) outbounds.add(t);
       }
       const balancers: string[] = [];
       const bal = (

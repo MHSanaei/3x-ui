@@ -1,8 +1,11 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -303,85 +307,6 @@ func TestSaveRefusesUnsafeOutboundDisable(t *testing.T) {
 	}
 }
 
-// A pin can meet a disabled outbound after the save that disabled it, for example when a node is
-// enabled later. The panel must reach a closed bridge then, never the direct connection.
-func TestPinToDisabledOutboundIsClosed(t *testing.T) {
-	const direct = `{"protocol":"freedom","tag":"direct"}`
-	const proxyOff = `{"protocol":"freedom","tag":"proxy","enabled":false}`
-	tests := []struct {
-		name     string
-		template string
-		pin      string
-	}{
-		{"disabled outbound", `{"outbounds":[` + direct + `,` + proxyOff + `],"routing":{"rules":[]}}`, "proxy"},
-		{
-			"outbound chained through it",
-			`{"outbounds":[` + direct + `,` + proxyOff + `,{"protocol":"freedom","tag":"exit","streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}],"routing":{"rules":[]}}`,
-			"exit",
-		},
-		{
-			"balancer sharing its tag with a running outbound",
-			`{"outbounds":[` + direct + `,` + proxyOff + `],"routing":{"rules":[],"balancers":[{"tag":"direct","selector":["proxy"]}]}}`,
-			"direct",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			initDisabledOutboundsDB(t)
-			settings := &SettingService{}
-			if err := settings.saveSetting("xrayTemplateConfig", tt.template); err != nil {
-				t.Fatalf("store template: %v", err)
-			}
-			if err := settings.SetPanelOutbound(tt.pin); err != nil {
-				t.Fatalf("pin panel: %v", err)
-			}
-			node := &model.Node{Name: "tokyo", Address: "node.example", Port: 2053, OutboundTag: tt.pin}
-			if err := database.GetDB().Create(node).Error; err != nil {
-				t.Fatalf("create node: %v", err)
-			}
-			if err := (&NodeService{}).SetEnable(node.Id, true); err != nil {
-				t.Fatalf("enable node: %v", err)
-			}
-			cfg, err := (&XrayService{}).GetRedactedXrayConfig()
-			if err != nil {
-				t.Fatalf("GetRedactedXrayConfig: %v", err)
-			}
-			for _, bridge := range []string{PanelEgressInboundTag, NodeEgressInboundTag(node.Id)} {
-				if !slices.ContainsFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool { return in.Tag == bridge }) {
-					t.Fatalf("no %q bridge, so the panel would dial directly", bridge)
-				}
-				if got := bridgeTarget(t, cfg, bridge); got != closedEgressTag {
-					t.Errorf("%q routes to %q, want the closed target %q", bridge, got, closedEgressTag)
-				}
-			}
-			if outboundTagExists(cfg.OutboundConfigs, closedEgressTag) {
-				t.Errorf("%q exists, so the bridges are not closed", closedEgressTag)
-			}
-		})
-	}
-}
-
-func bridgeTarget(t *testing.T, cfg *xray.Config, bridge string) string {
-	t.Helper()
-	var routing struct {
-		Rules []struct {
-			InboundTag  []string `json:"inboundTag"`
-			OutboundTag string   `json:"outboundTag"`
-			BalancerTag string   `json:"balancerTag"`
-		} `json:"rules"`
-	}
-	if err := json.Unmarshal(cfg.RouterConfig, &routing); err != nil {
-		t.Fatalf("parse routing: %v", err)
-	}
-	for _, rule := range routing.Rules {
-		if slices.Contains(rule.InboundTag, bridge) {
-			return rule.OutboundTag + rule.BalancerTag
-		}
-	}
-	t.Fatalf("no rule for bridge %q", bridge)
-	return ""
-}
-
 func TestSaveJudgesOnlyWhatItDisables(t *testing.T) {
 	const outbounds = `{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"proxy","enabled":false}`
 	stored := `{"outbounds":[` + outbounds + `,{"protocol":"freedom","tag":"geo"}],"routing":{"rules":[]}}`
@@ -460,5 +385,61 @@ func TestRunningReverseTagsSkipsWhatTheLocalCoreDoesNotServe(t *testing.T) {
 	}
 	if want := []string{"live-home"}; !slices.Equal(got, want) {
 		t.Fatalf("tags = %v, want %v", got, want)
+	}
+}
+
+// The panel's TypeScript reads the same cases, so neither side can drift from what the core gets.
+func TestSharedOutboundAvailabilityCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/outbound_availability.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name        string          `json:"name"`
+		Outbounds   json.RawMessage `json:"outbounds"`
+		Balancers   []any           `json:"balancers"`
+		ReverseTags []string        `json:"reverseTags"`
+		Prepend     []any           `json:"prepend"`
+		Append      []any           `json:"append"`
+		Want        struct {
+			Outbounds []string `json:"outbounds"`
+			Balancers []string `json:"balancers"`
+			Running   []string `json:"running"`
+		} `json:"want"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range cases {
+		t.Run(tt.Name, func(t *testing.T) {
+			router, err := json.Marshal(map[string]any{"balancers": tt.Balancers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &xray.Config{OutboundConfigs: json_util.RawMessage(tt.Outbounds), RouterConfig: router}
+			disabled := dropDisabledOutbounds(cfg)
+			mergeSubscriptionOutbounds(cfg, tt.Prepend, tt.Append)
+			gone, err := suppressUnavailableTargets(cfg, disabled, tt.ReverseTags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(gone.outbounds)); !slices.Equal(got, tt.Want.Outbounds) {
+				t.Errorf("lost outbounds = %v, want %v", got, tt.Want.Outbounds)
+			}
+			if got := slices.Sorted(maps.Keys(gone.balancers)); !slices.Equal(got, tt.Want.Balancers) {
+				t.Errorf("lost balancers = %v, want %v", got, tt.Want.Balancers)
+			}
+			var left []any
+			if err := json.Unmarshal(cfg.OutboundConfigs, &left); err != nil {
+				t.Fatal(err)
+			}
+			var running []string
+			for _, outbound := range left {
+				running = append(running, cmp.Or(stringField(outbound, "tag"), stringField(outbound, "protocol")))
+			}
+			if !slices.Equal(running, tt.Want.Running) {
+				t.Errorf("running = %v, want %v", running, tt.Want.Running)
+			}
+		})
 	}
 }

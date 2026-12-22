@@ -2428,6 +2428,7 @@
         "disableBalancer": "負載平衡器 {tag} 停用（沒有剩餘目標）",
         "disableChained": "出站 {tag} 停用（它透過此出站連線）",
         "disableDefault": "預設出站變為 {tag}",
+        "disableDefaultUntagged": "預設出站將變為一個無標籤的 {protocol} 出站",
         "disableFallThrough": "被略過規則的流量會交給下一條符合的規則，或交給預設出站。",
         "lastEnabled": "至少要保留一個啟用的出站。",
         "unavailable": "無法使用",

@@ -59,10 +59,11 @@ import DeletionImpactList from '../DeletionImpactList';
 import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
 import OutboundDisableImpactList from './OutboundDisableImpactList';
 import {
-  isOutboundDisabled,
   keepOutboundSwitch,
+  outboundLostVia,
   planOutboundDisable,
   resolveOutboundAvailability,
+  type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import { outboundTestKey } from '@/hooks/useXraySetting';
@@ -168,7 +169,7 @@ interface OutboundsTabProps {
   outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
-  runningReverseTags?: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutbounds?: unknown[];
   subscriptionOutboundTags?: string[];
   openvpnEnabled?: boolean;
@@ -190,7 +191,7 @@ export default function OutboundsTab({
   outboundTestStates,
   testingAll,
   inboundTags: _inboundTags,
-  runningReverseTags,
+  externalOutbounds,
   subscriptionOutbounds,
   subscriptionOutboundTags,
   openvpnEnabled,
@@ -258,13 +259,9 @@ export default function OutboundsTab({
   );
 
   const { data: masterRouting = [] } = useMasterRouting();
-  const externalTags = useMemo(
-    () => [...(runningReverseTags ?? []), ...(subscriptionOutboundTags ?? [])],
-    [runningReverseTags, subscriptionOutboundTags],
-  );
   const availability = useMemo(
-    () => resolveOutboundAvailability(templateSettings, externalTags),
-    [templateSettings, externalTags],
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
   );
   const disabledTags = useMemo(
     () => new Set(availability.outbounds.keys()),
@@ -276,9 +273,7 @@ export default function OutboundsTab({
       outbounds
         .map((outbound, key) => {
           const row: OutboundRow = { ...outbound, key, testKey: outboundTestKey(outbound) };
-          row.lostVia = isOutboundDisabled(outbound)
-            ? ''
-            : availability.outbounds.get(row.tag ?? '');
+          row.lostVia = outboundLostVia(outbound, availability);
           if (row.protocol?.toLowerCase() === 'openvpn') {
             row.openvpnStatus =
               !openvpnEnabled || row.settings?.disabled === true || row.lostVia !== undefined
@@ -481,7 +476,7 @@ export default function OutboundsTab({
     const impact = planOutboundDisable(
       templateSettings,
       target,
-      externalTags,
+      externalOutbounds,
       masterRulesRef.current,
     );
     if (impact.last) {
@@ -490,13 +485,15 @@ export default function OutboundsTab({
     }
     const used =
       impact.rules.length + impact.masterRules + impact.balancers.length + impact.outbounds.length >
-        0 || impact.nextDefault !== '';
+        0 || impact.nextDefault !== null;
     if (!used) {
       apply();
       return;
     }
     modal.confirm({
-      title: t('pages.xray.outbound.disableTitle', { tag: outbounds[target]?.tag ?? '' }),
+      title: t('pages.xray.outbound.disableTitle', {
+        tag: outbounds[target]?.tag || outbounds[target]?.protocol,
+      }),
       content: <OutboundDisableImpactList impact={impact} />,
       okText: t('pages.clients.disable'),
       okType: 'danger',
@@ -1030,6 +1027,7 @@ export default function OutboundsTab({
         {Array.isArray(subscriptionOutbounds) && subscriptionOutbounds.length > 0 && (
           <SubscriptionOutbounds
             subscriptionOutbounds={subscriptionOutbounds}
+            availability={availability}
             outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
             testMode={testMode}

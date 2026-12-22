@@ -423,7 +423,7 @@ func (s *OutboundSubscriptionService) RefreshAllEnabled() (refreshed, changed in
 // separately from the dial.
 func (s *OutboundSubscriptionService) subscriptionFetchClient(timeout time.Duration, allowInsecure bool) *http.Client {
 	var client *http.Client
-	if s.settingService.PanelEgressProxyURL() != "" {
+	if bridge, err := s.settingService.PanelEgressProxyURL(); bridge != "" || err != nil {
 		client = s.settingService.NewProxiedHTTPClient(timeout)
 	} else {
 		client = &http.Client{
@@ -921,45 +921,36 @@ func dedupeSubscriptionOutboundList(list []any, usedTags map[string]bool) []any 
 // for every enabled subscription. This is the set that should be merged into
 // the final Xray config.
 func (s *OutboundSubscriptionService) AllActiveOutbounds() ([]any, error) {
-	prepend, appendList, err := s.activeOutboundsSplit()
+	prepend, appendList, err := s.ActiveOutboundsSplit()
 	if err != nil {
 		return nil, err
 	}
 	return append(prepend, appendList...), nil
 }
 
-// ActiveAmneziaWGOutbounds returns the subscribed amneziawg outbounds config generation keeps,
-// without xray-core builds or drop logs: the AmneziaWG job calls it every tick.
-func (s *OutboundSubscriptionService) ActiveAmneziaWGOutbounds() ([]json.RawMessage, error) {
-	var subs []*model.OutboundSubscription
-	if err := database.GetDB().Where("enabled = ?", true).Find(&subs).Error; err != nil {
+// RunningAmneziaWGOutbounds returns the amneziawg outbounds the generated config bridges, under
+// their final tags. The AmneziaWG job calls it every tick, so it reads the kept projection.
+func (s *OutboundSubscriptionService) RunningAmneziaWGOutbounds() ([]json.RawMessage, error) {
+	reach, err := currentOutboundReach()
+	if err != nil {
 		return nil, err
 	}
-	ownPorts := xrayOwnPorts()
-	var out []json.RawMessage
-	for _, sub := range subs {
-		var stored []json.RawMessage
-		if json.Unmarshal([]byte(sub.LastFetchedOutbounds), &stored) != nil {
-			continue
-		}
-		for _, raw := range stored {
-			if !amneziawg.IsAmneziaWGOutbound(raw) || amneziawg.ValidateAmneziaWGOutbound("subscription", raw) != nil {
-				continue
-			}
-			var ob map[string]any
-			if json.Unmarshal(raw, &ob) == nil && internalDialTarget(ob, sub.AllowPrivate, ownPorts) == "" {
-				out = append(out, raw)
-			}
+	var outbounds []json.RawMessage
+	if len(reach.outbounds) > 0 {
+		if err := json.Unmarshal(reach.outbounds, &outbounds); err != nil {
+			return nil, err
 		}
 	}
-	return out, nil
+	return slices.DeleteFunc(outbounds, func(raw json.RawMessage) bool {
+		return !amneziawg.IsAmneziaWGOutbound(raw)
+	}), nil
 }
 
-// activeOutboundsSplit returns the active subscription outbounds split into those
+// ActiveOutboundsSplit returns the active subscription outbounds split into those
 // that should be placed BEFORE the manual template outbounds (Prepend) and those
 // placed AFTER. Within each group, subscriptions are ordered by Priority (then id)
 // so the admin can control the merged order.
-func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, appendList []any, err error) {
+func (s *OutboundSubscriptionService) ActiveOutboundsSplit() (prepend []any, appendList []any, err error) {
 	template, _ := s.settingService.GetXrayConfigTemplate()
 	return activeOutboundsSplitOn(database.GetDB(), template)
 }
@@ -998,6 +989,10 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 		})
 		for _, ob := range arr {
 			forceUserspaceWireguard(ob)
+			// The panel's own switch: a provider's copy of it must not read as disabled here.
+			if outbound, ok := ob.(map[string]any); ok {
+				delete(outbound, "enabled")
+			}
 		}
 		arr, _ = filterOutboundsRejectedByCore(fmt.Sprintf("outbound sub %d", sub.Id), arr)
 		if sub.Prepend {

@@ -2428,6 +2428,7 @@
         "disableBalancer": "O balanceador {tag} fica fora de uso (sem destinos restantes)",
         "disableChained": "A saída {tag} fica fora de uso (ela se conecta por esta)",
         "disableDefault": "A saída padrão passa a ser {tag}",
+        "disableDefaultUntagged": "A saída padrão passa a ser uma saída {protocol} sem tag",
         "disableFallThrough": "O tráfego de uma regra ignorada segue para a próxima regra correspondente ou para a saída padrão.",
         "lastEnabled": "Pelo menos uma saída deve permanecer ativada.",
         "unavailable": "Indisponível",

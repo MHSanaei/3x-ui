@@ -25,12 +25,12 @@ const through = (tag: string) => ({ streamSettings: { sockopt: { dialerProxy: ta
 const panel = {} as { template: XraySettingsValue | null; setTemplate: SetTemplate };
 const probes: Array<{ tested: string[]; all: string[] }> = [];
 
-function mockPanel(xraySetting: object) {
+function mockPanel(xraySetting: object, more: object = {}) {
   probes.length = 0;
   const tags = (json: string) => (JSON.parse(json) as Array<{ tag: string }>).map((o) => o.tag);
   vi.spyOn(HttpUtil, 'post').mockImplementation(async (url, data) => {
     if (url === '/panel/api/xray/') {
-      return new Msg(true, '', JSON.stringify({ xraySetting, inboundTags: [] }));
+      return new Msg(true, '', JSON.stringify({ xraySetting, inboundTags: [], ...more }));
     }
     if (url === '/panel/api/xray/testOutbounds') {
       const body = data as { outbounds: string; allOutbounds: string };
@@ -71,6 +71,9 @@ function Panel({ isMobile = false, tab = 'outbounds' }: { isMobile?: boolean; ta
       outboundTestStates={xs.outboundTestStates}
       testingAll={xs.testingAll}
       inboundTags={[]}
+      externalOutbounds={xs.externalOutbounds}
+      subscriptionOutbounds={xs.subscriptionOutbounds}
+      subscriptionOutboundTags={xs.subscriptionOutboundTags}
       isMobile={isMobile}
       onResetTraffic={vi.fn()}
       onTest={xs.testOutbound}
@@ -146,6 +149,21 @@ describe('outbound enable switch', () => {
     expect(within(chained).getByRole('button', { name: 'Check' })).toHaveProperty('disabled', true);
   });
 
+  it('asks before the default becomes an untagged outbound, and cancelling keeps the draft', async () => {
+    mockPanel({ outbounds: [socks('a'), { protocol: 'freedom' }] });
+    renderWithProviders(<Panel />);
+
+    fireEvent.click(await toggle('a'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe(
+      'The default outbound becomes an untagged freedom outbound',
+    );
+    const draft = panel.template;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(dialog.className).toMatch(/leave/));
+    expect(panel.template).toBe(draft);
+  });
+
   it('keeps the last enabled outbound on', async () => {
     mockPanel({ outbounds: [socks('a'), socks('b', { enabled: false })] });
     renderWithProviders(<Panel />);
@@ -180,6 +198,31 @@ describe('outbound enable switch', () => {
     });
     await waitFor(() => expect(probes).toHaveLength(1));
     expect(probes).toEqual([{ tested: ['a'], all: ['a'] }]);
+  });
+
+  it('neither tests a subscription outbound chained through a disabled one nor offers to', async () => {
+    const subscriptionOutbounds = [socks('sub-1', through('b')), socks('sub-2')];
+    mockPanel(
+      { outbounds: [socks('a'), socks('b', { enabled: false })] },
+      { subscriptionOutbounds, subscriptionOutboundTags: ['sub-1', 'sub-2'] },
+    );
+    renderWithProviders(<Panel />);
+    await toggle('a');
+
+    const row = (tag: string) => screen.getByText(tag).closest<HTMLElement>('tr')!;
+    expect(within(row('sub-1')).getByText('Unavailable')).toBeTruthy();
+    expect(within(row('sub-1')).getByRole('button', { name: 'Check' })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(within(row('sub-2')).getByRole('button', { name: 'Check' })).toHaveProperty(
+      'disabled',
+      false,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Test all/ }));
+    });
+    await waitFor(() => expect(probes.flatMap((probe) => probe.tested)).toEqual(['a', 'sub-2']));
   });
 });
 

@@ -2558,6 +2558,7 @@
         "disableBalancer": "Vyvažovač {tag} je mimo prevádzky (nezostali žiadne ciele)",
         "disableChained": "Odchádzajúce {tag} je mimo prevádzky (pripája sa cez toto)",
         "disableDefault": "Predvoleným odchádzajúcim sa stane {tag}",
+        "disableDefaultUntagged": "Predvoleným odchádzajúcim sa stane {protocol} bez značky",
         "disableFallThrough": "Prenos preskočeného pravidla pokračuje na ďalšie zodpovedajúce pravidlo alebo na predvolené odchádzajúce.",
         "lastEnabled": "Aspoň jedno odchádzajúce pripojenie musí zostať povolené.",
         "unavailable": "Nedostupné",

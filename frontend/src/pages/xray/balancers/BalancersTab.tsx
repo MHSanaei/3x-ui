@@ -38,7 +38,10 @@ import {
 } from './balancer-loopback';
 import { planBalancerDeletion, applyBalancerDeletion } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
-import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import ObservatorySettingsTab from './ObservatorySettingsTab';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
@@ -63,7 +66,7 @@ interface BalancersTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
   clientReverseTags: string[];
-  runningReverseTags?: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutboundTags?: string[];
   isMobile: boolean;
 }
@@ -91,7 +94,7 @@ export default function BalancersTab({
   templateSettings,
   setTemplateSettings,
   clientReverseTags,
-  runningReverseTags,
+  externalOutbounds,
   subscriptionOutboundTags,
   isMobile,
 }: BalancersTabProps) {
@@ -135,12 +138,9 @@ export default function BalancersTab({
   }, [templateSettings?.outbounds, clientReverseTags, subscriptionOutboundTags]);
 
   const disabledTags = useMemo(() => {
-    const lost = resolveOutboundAvailability(templateSettings, [
-      ...(runningReverseTags ?? clientReverseTags),
-      ...(subscriptionOutboundTags || []),
-    ]);
+    const lost = resolveOutboundAvailability(templateSettings, externalOutbounds);
     return new Set([...lost.outbounds.keys(), ...lost.balancers]);
-  }, [templateSettings, runningReverseTags, clientReverseTags, subscriptionOutboundTags]);
+  }, [templateSettings, externalOutbounds]);
 
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);

@@ -2428,6 +2428,7 @@
         "disableBalancer": "{tag} dengeleyicisi kullanım dışı kalır (hedef kalmadı)",
         "disableChained": "{tag} gideni kullanım dışı kalır (bunun üzerinden bağlanıyor)",
         "disableDefault": "Varsayılan giden {tag} olur",
+        "disableDefaultUntagged": "Varsayılan giden, etiketsiz bir {protocol} gideni olur",
         "disableFallThrough": "Atlanan kuralın trafiği eşleşen bir sonraki kurala veya varsayılan gidene geçer.",
         "lastEnabled": "En az bir giden etkin kalmalıdır.",
         "unavailable": "Kullanılamıyor",

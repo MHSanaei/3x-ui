@@ -4,7 +4,10 @@ import { Alert, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
-import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import {
@@ -27,9 +30,14 @@ import {
 interface RoutingBasicProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
+  externalOutbounds?: ExternalOutbounds;
 }
 
-export default function RoutingBasic({ templateSettings, setTemplateSettings }: RoutingBasicProps) {
+export default function RoutingBasic({
+  templateSettings,
+  setTemplateSettings,
+  externalOutbounds,
+}: RoutingBasicProps) {
   const { t } = useTranslation();
 
   const mutate = useCallback(
@@ -53,10 +61,10 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
   const torrentActive = BITTORRENT_PROTOCOLS.every((p) => blockedProtocols.includes(p));
   const lost = useMemo(
-    () => resolveOutboundAvailability(templateSettings).outbounds,
-    [templateSettings],
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds).outbounds,
+    [templateSettings, externalOutbounds],
   );
-  const defaultOutboundTag = getDefaultOutboundTag(templateSettings);
+  const defaultOutboundTag = getDefaultOutboundTag(templateSettings, externalOutbounds);
   const defaultOutboundOptions = useMemo(() => {
     const tags = new Set<string>(['direct', 'blocked']);
     for (const o of templateSettings?.outbounds ?? []) {

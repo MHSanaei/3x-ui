@@ -2428,6 +2428,7 @@
         "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
         "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
         "disableDefault": "Outbound default menjadi {tag}",
+        "disableDefaultUntagged": "Outbound default menjadi outbound {protocol} tanpa tag",
         "disableFallThrough": "Lalu lintas aturan yang dilewati diteruskan ke aturan cocok berikutnya atau ke outbound default.",
         "lastEnabled": "Setidaknya satu outbound harus tetap aktif.",
         "unavailable": "Tidak tersedia",

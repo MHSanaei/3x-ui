@@ -11,8 +11,8 @@ import {
 } from '@ant-design/icons';
 import { selectTagRender } from '@/components/form';
 import type { AllSetting } from '@/models/setting';
-import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
-import type { XraySettingsValue } from '@/schemas/xray';
+import { externalOutboundsOf, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import type { XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import type { InboundListOrder } from '@/schemas/setting';
 import { HttpUtil, LanguageManager } from '@/utils';
@@ -89,9 +89,7 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
         const template = (payload.xraySetting || {}) as Record<string, unknown>;
         const lost = resolveOutboundAvailability(
           template as XraySettingsValue,
-          [payload.runningReverseTags, payload.subscriptionOutboundTags].flatMap((tags) =>
-            Array.isArray(tags) ? (tags as string[]) : [],
-          ),
+          externalOutboundsOf(payload as Partial<XrayConfigPayload>),
         );
         const tags = new Set<string>();
         const outbounds = Array.isArray(template.outbounds) ? template.outbounds : [];
@@ -106,7 +104,7 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
           ? payload.subscriptionOutboundTags
           : [];
         for (const tag of subTags) {
-          if (typeof tag === 'string' && tag) tags.add(tag);
+          if (typeof tag === 'string' && tag && !lost.outbounds.has(tag)) tags.add(tag);
         }
         const balancerTags: string[] = [];
         const routing = (template.routing || {}) as Record<string, unknown>;

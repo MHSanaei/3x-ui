@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -656,6 +657,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	forgetOutboundReach()
 	templateConfig, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return nil, err
@@ -957,6 +959,11 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	if err != nil {
 		return nil, err
 	}
+	// An exported snapshot still shows such a config; only the core must not be given it.
+	if disabledOutbounds != nil && !redactOpenVPN && !hasOutbound(xrayConfig.OutboundConfigs) {
+		return nil, errNoOutboundLeft
+	}
+	xrayConfig.LostTargets = unavailable.tags()
 	if redactOpenVPN {
 		managed, err := panelOpenVPN.TransformRedacted(json.RawMessage(xrayConfig.OutboundConfigs))
 		if err != nil {
@@ -997,7 +1004,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if inbound.Protocol != model.MTProto || !inbound.Enable || inbound.NodeID != nil {
 			continue
 		}
-		injectMtprotoEgress(xrayConfig, inbound)
+		if !unavailable.has(mtprotoEgressTag(inbound)) {
+			injectMtprotoEgress(xrayConfig, inbound)
+		}
 	}
 
 	// Every AmneziaWG inbound is embedded (internal/amneziawgnet: amneziawg-go
@@ -1032,8 +1041,8 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 		logger.Warning("read panelOutbound setting failed:", err)
-	} else if egressTag != "" {
-		injectPanelEgress(xrayConfig, egressTag, unavailable)
+	} else if egressTag != "" && !unavailable.has(egressTag) {
+		injectPanelEgress(xrayConfig, egressTag)
 	}
 
 	nodes, err := listOperationalNodes(db)
@@ -1043,7 +1052,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		}
 		logger.Warning("read nodes for egress injection failed:", err)
 	} else {
-		injectNodeEgresses(xrayConfig, nodes, unavailable)
+		injectNodeEgresses(xrayConfig, slices.DeleteFunc(nodes, func(n *model.Node) bool {
+			return unavailable.has(n.OutboundTag)
+		}))
 	}
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
@@ -1063,9 +1074,11 @@ const PanelEgressInboundTag = "panel-egress"
 // already taken by other inbounds in the generated config are skipped.
 const panelEgressBasePort = 62790
 
-// injectPanelEgress bridges the panel's own traffic to outboundTag. A target lost to a disabled
-// outbound gets a closed bridge; one that does not exist gets none. The template is never modified.
-func injectPanelEgress(cfg *xray.Config, outboundTag string, unavailable unavailableTargets) {
+// injectPanelEgress appends a loopback SOCKS inbound and routing rule only when
+// outboundTag resolves in the final outbound or balancer set. Otherwise the
+// entire injection is skipped. Generated state is hot-appliable and never
+// modifies the stored template or restarts the core.
+func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 	for i := range cfg.InboundConfigs {
 		if cfg.InboundConfigs[i].Tag == PanelEgressInboundTag {
 			logger.Warning("panel egress: inbound tag [", PanelEgressInboundTag, "] already exists, skipping injection")
@@ -1082,8 +1095,7 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string, unavailable unavail
 			return
 		}
 	}
-	closed := unavailable.has(outboundTag)
-	if !closed && !routingTargetExists(routing, cfg.OutboundConfigs, outboundTag) {
+	if !routingTargetExists(routing, cfg.OutboundConfigs, outboundTag) {
 		logger.Warning("panel egress: target tag [", outboundTag, "] not found, skipping injection")
 		return
 	}
@@ -1096,13 +1108,9 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string, unavailable unavail
 	// outbound. A field rule can target either, so emit the matching key —
 	// balancerTag load-balances the panel's own traffic across the balancer's
 	// outbounds, while a plain outbound tag keeps the original behavior.
-	switch {
-	case closed:
-		logger.Warning("panel egress: target tag [", outboundTag, "] is disabled or unavailable, refusing the panel's connections")
-		rule["outboundTag"] = closedEgressTag
-	case routingTagIsBalancer(routing, outboundTag):
+	if routingTagIsBalancer(routing, outboundTag) {
 		rule["balancerTag"] = outboundTag
-	default:
+	} else {
 		rule["outboundTag"] = outboundTag
 	}
 	routing["rules"] = append([]any{rule}, rules...)
@@ -1164,7 +1172,7 @@ const nodeEgressBasePort = 62800
 // injectNodeEgresses appends a loopback SOCKS inbound per enabled node that has
 // an OutboundTag, and prepends a routing rule sending that inbound's traffic to
 // the selected outbound tag. These bridges are hot-appliable.
-func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node, unavailable unavailableTargets) {
+func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node) {
 	routing := map[string]any{}
 	if len(cfg.RouterConfig) > 0 {
 		if err := json.Unmarshal(cfg.RouterConfig, &routing); err != nil {
@@ -1187,8 +1195,7 @@ func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node, unavailable unava
 		if !n.Enable || n.OutboundTag == "" {
 			continue
 		}
-		closed := unavailable.has(n.OutboundTag)
-		if !closed && !routingTargetExists(routing, cfg.OutboundConfigs, n.OutboundTag) {
+		if !routingTargetExists(routing, cfg.OutboundConfigs, n.OutboundTag) {
 			logger.Warning("node egress: target tag [", n.OutboundTag, "] not found, skipping node [", n.Id, "]")
 			continue
 		}
@@ -1203,13 +1210,9 @@ func injectNodeEgresses(cfg *xray.Config, nodes []*model.Node, unavailable unava
 			"type":       "field",
 			"inboundTag": []any{tag},
 		}
-		switch {
-		case closed:
-			logger.Warning("node egress: target tag [", n.OutboundTag, "] is disabled or unavailable, refusing connections to node [", n.Id, "]")
-			rule["outboundTag"] = closedEgressTag
-		case routingTagIsBalancer(routing, n.OutboundTag):
+		if routingTagIsBalancer(routing, n.OutboundTag) {
 			rule["balancerTag"] = n.OutboundTag
-		default:
+		} else {
 			rule["outboundTag"] = n.OutboundTag
 		}
 		newRules = append(newRules, rule)
@@ -1271,6 +1274,18 @@ func routingTagIsBalancer(routing map[string]any, tag string) bool {
 // inbound exposes for its mtg sidecar to dial Telegram through. mtg makes plain
 // TCP connections, so UDP is left off (matching the panel egress bridge).
 const mtprotoEgressSocksSettings = `{"auth":"noauth","udp":false}`
+
+// mtprotoEgressTag is the target an inbound's Telegram traffic is pinned to, or "" without one.
+func mtprotoEgressTag(inbound *model.Inbound) string {
+	var settings struct {
+		RouteThroughXray bool   `json:"routeThroughXray"`
+		OutboundTag      string `json:"outboundTag"`
+	}
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !settings.RouteThroughXray {
+		return ""
+	}
+	return settings.OutboundTag
+}
 
 // injectMtprotoEgress wires one routed mtproto inbound into the generated
 // config after any selected outbound resolves in the final target set. Invalid
@@ -2495,6 +2510,10 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return ErrXrayNotRunning
 		}
 		logger.Debug("It does not need to restart Xray")
+		// Deleting an outbound that was already disabled changes only this, not the core's own config.
+		if !maps.Equal(priorConfig.LostTargets, xrayConfig.LostTargets) {
+			process.SetConfig(xrayConfig)
+		}
 		panelOpenVPN.Apply(xrayConfig.OpenVPN)
 		// Matching snapshots refute a stale-config report either way; the
 		// repair below then confirms or re-registers the TUIC cause.
@@ -3299,13 +3318,17 @@ func (s *XrayService) SetToNeedRestart() {
 
 // SetToNeedRestartFrom preserves the first trigger across coalesced requests.
 func (s *XrayService) SetToNeedRestartFrom(origin XrayOrigin) {
+	forgetOutboundReach()
 	if pendingXrayRestart.CompareAndSwap(nil, new(origin)) {
 		logger.Debug("xray_lifecycle_request origin=pending_restart trigger=" + string(origin))
 	}
 }
 
 // SetToNeedReconcile schedules config reconciliation without forcing an unchanged core to restart.
-func (s *XrayService) SetToNeedReconcile() { isNeedXrayReconcile.Store(true) }
+func (s *XrayService) SetToNeedReconcile() {
+	forgetOutboundReach()
+	isNeedXrayReconcile.Store(true)
+}
 
 // ReconcileNow applies a change at once instead of at the 30 s tick. A core that is
 // down only stays flagged: starting it is the tick's job.

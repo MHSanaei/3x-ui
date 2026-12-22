@@ -2558,6 +2558,7 @@
         "disableBalancer": "Balancer {tag} is out of use (no targets left)",
         "disableChained": "Outbound {tag} is out of use (it connects through this one)",
         "disableDefault": "The default outbound becomes {tag}",
+        "disableDefaultUntagged": "The default outbound becomes an untagged {protocol} outbound",
         "disableFallThrough": "Traffic of a skipped rule continues to the next matching rule, or to the default outbound.",
         "lastEnabled": "At least one outbound must stay enabled.",
         "unavailable": "Unavailable",

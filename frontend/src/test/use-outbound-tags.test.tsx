@@ -13,7 +13,7 @@ afterEach(() => {
 
 // The core lowercases a protocol id before it resolves the handler, so a
 // template that spells the block outbound "Blackhole" still drops traffic.
-function mockConfig(xraySetting: object = {}) {
+function mockConfig(xraySetting: object = {}, more: object = {}) {
   const payload = {
     xraySetting: {
       outbounds: [
@@ -23,6 +23,7 @@ function mockConfig(xraySetting: object = {}) {
       ],
       ...xraySetting,
     },
+    ...more,
   };
   vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', JSON.stringify(payload)));
 }
@@ -86,6 +87,32 @@ describe('outbound tag pickers', () => {
     await waitFor(() => expect(flat.result.current.data).toEqual(['direct', 'live']));
     await waitFor(() =>
       expect(grouped.result.current.data).toEqual({ outbounds: ['direct'], balancers: ['live'] }),
+    );
+  });
+
+  it('offers no subscription outbound that dials through a disabled one', async () => {
+    mockConfig(
+      {
+        outbounds: [
+          { tag: 'direct', protocol: 'freedom' },
+          { tag: 'warp', protocol: 'wireguard', enabled: false },
+        ],
+      },
+      {
+        subscriptionOutbounds: [
+          { tag: 'sub-1', streamSettings: { sockopt: { dialerProxy: 'warp' } } },
+          { tag: 'sub-2' },
+        ],
+        subscriptionOutboundTags: ['sub-1', 'sub-2'],
+      },
+    );
+    const wrapper = wrapperFor();
+    const flat = renderHook(() => useOutboundTags(), { wrapper });
+    const grouped = renderHook(() => useOutboundTagGroups(), { wrapper });
+
+    await waitFor(() => expect(flat.result.current.data).toEqual(['direct', 'sub-2']));
+    await waitFor(() =>
+      expect(grouped.result.current.data?.outbounds).toEqual(['direct', 'sub-2']),
     );
   });
 });

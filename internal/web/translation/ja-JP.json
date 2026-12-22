@@ -2428,6 +2428,7 @@
         "disableBalancer": "バランサー {tag} は使用できません（対象が残っていません）",
         "disableChained": "アウトバウンド {tag} は使用できません（このアウトバウンド経由で接続しています）",
         "disableDefault": "デフォルトのアウトバウンドは {tag} になります",
+        "disableDefaultUntagged": "デフォルトのアウトバウンドがタグなしの {protocol} アウトバウンドになります",
         "disableFallThrough": "スキップされたルールのトラフィックは、次に一致するルールまたはデフォルトのアウトバウンドに渡されます。",
         "lastEnabled": "少なくとも 1 つのアウトバウンドを有効にしておく必要があります。",
         "unavailable": "利用不可",

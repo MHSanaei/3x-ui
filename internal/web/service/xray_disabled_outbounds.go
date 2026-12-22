@@ -3,7 +3,9 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
+	"sync/atomic"
 
 	"gorm.io/gorm"
 
@@ -17,9 +19,7 @@ import (
 
 const balancerLoopbackPrefix = "_bl_"
 
-// closedEgressTag names no outbound on purpose: the core closes a connection routed to a tag it
-// does not have, so an egress pinned to an unavailable target never becomes a direct connection.
-const closedEgressTag = "_egress_closed_"
+var errNoOutboundLeft = common.NewError("xray template config invalid: at least one outbound must stay enabled")
 
 // unavailableTargets names what a disabled outbound takes out of the generated config:
 // itself, the chains dialing through it, and the balancers it leaves without a member.
@@ -32,13 +32,14 @@ func (u unavailableTargets) has(tag string) bool {
 	return u.outbounds[tag] || u.balancers[tag]
 }
 
-// IsOutboundDisabled reports the panel-only `enabled: false` switch. A generated balancer
-// loopback has no switch: its balancer's fallback depends on it.
-func IsOutboundDisabled(raw json.RawMessage) bool {
-	var outbound map[string]any
-	return json.Unmarshal(raw, &outbound) == nil && outboundDisabled(outbound)
+func (u unavailableTargets) tags() map[string]bool {
+	tags := maps.Clone(u.outbounds)
+	maps.Copy(tags, u.balancers)
+	return tags
 }
 
+// outboundDisabled reports the panel-only `enabled: false` switch. A generated balancer
+// loopback has no switch: its balancer's fallback depends on it.
 func outboundDisabled(outbound map[string]any) bool {
 	enabled, isBool := outbound["enabled"].(bool)
 	tag, _ := outbound["tag"].(string)
@@ -232,15 +233,16 @@ func feedsLostBalancer(tag string, rules []any, lost map[string]bool) bool {
 	return false
 }
 
-// balancerLost reports a balancer that a disabled outbound left with nothing to pick: the core
-// would hand its traffic to the default outbound instead of refusing it.
+// balancerLost reports a balancer that a disabled outbound left with nothing to pick. One that
+// lost neither a member nor its fallback is the operator's own config and stays as it is.
 func balancerLost(item any, available, gone map[string]bool) bool {
 	balancer, _ := item.(map[string]any)
-	if fallback := stringField(balancer, "fallbackTag"); fallback != "" && !gone[fallback] {
+	fallback := stringField(balancer, "fallbackTag")
+	if available[fallback] {
 		return false
 	}
+	lostMember := gone[fallback]
 	selectors, _ := balancer["selector"].([]any)
-	lostMember := false
 	for _, raw := range selectors {
 		selector, ok := raw.(string)
 		if !ok {
@@ -322,11 +324,12 @@ func (s *InboundService) GetRunningReverseTags() ([]string, error) {
 	return runningReverseTags(database.GetDB())
 }
 
-// templateReach is what a template's disabled outbounds leave of it.
+// templateReach is what a template's disabled outbounds leave of it, before the protocol bridges.
 type templateReach struct {
-	gone     unavailableTargets
-	geodata  string
-	noneLeft bool
+	gone      unavailableTargets
+	geodata   string
+	outbounds json_util.RawMessage
+	noneLeft  bool
 }
 
 func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
@@ -340,28 +343,84 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 	}
 	_ = json.Unmarshal(cfg.Geodata, &geodata)
 	reach.geodata = geodata.Outbound
+	cfg.RouterConfig = stripDisabledRules(cfg.RouterConfig)
 	disabled := dropDisabledOutbounds(cfg)
-	if disabled == nil {
-		return reach, nil
-	}
 	prepend, appendList, err := activeOutboundsSplitOn(db, template)
 	if err != nil {
 		return reach, err
 	}
 	mergeSubscriptionOutbounds(cfg, prepend, appendList)
-	reverseTags, err := runningReverseTags(db)
-	if err != nil {
-		return reach, err
+	if disabled != nil {
+		reverseTags, err := runningReverseTags(db)
+		if err != nil {
+			return reach, err
+		}
+		if reach.gone, err = suppressUnavailableTargets(cfg, disabled, reverseTags); err != nil {
+			return reach, err
+		}
+		reach.noneLeft = !hasOutbound(cfg.OutboundConfigs)
 	}
-	if reach.gone, err = suppressUnavailableTargets(cfg, disabled, reverseTags); err != nil {
-		return reach, err
-	}
-	var left []json.RawMessage
-	if err := json.Unmarshal(cfg.OutboundConfigs, &left); err != nil {
-		return reach, err
-	}
-	reach.noneLeft = len(left) == 0
+	reach.outbounds = cfg.OutboundConfigs
 	return reach, nil
+}
+
+func hasOutbound(outbounds json_util.RawMessage) bool {
+	var left []json.RawMessage
+	return json.Unmarshal(outbounds, &left) != nil || len(left) > 0
+}
+
+// outboundReachEpoch moves with everything that asks for a new core config, so the kept answer is
+// never older than the config the core would get.
+var (
+	outboundReachEpoch atomic.Uint64
+	outboundReach      atomic.Pointer[storedReach]
+)
+
+type storedReach struct {
+	epoch, connection uint64
+	template          string
+	reach             templateReach
+}
+
+func forgetOutboundReach() { outboundReachEpoch.Add(1) }
+
+// currentOutboundReach is reachOfTemplate for the stored template, computed once per change.
+func currentOutboundReach() (templateReach, error) {
+	epoch, connection := outboundReachEpoch.Load(), database.ConnectionGeneration()
+	template, err := (&SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		return templateReach{}, err
+	}
+	if kept := outboundReach.Load(); kept != nil && kept.epoch == epoch && kept.connection == connection && kept.template == template {
+		return kept.reach, nil
+	}
+	reach, err := reachOfTemplate(database.GetDB(), template)
+	if err != nil {
+		return templateReach{}, err
+	}
+	outboundReach.Store(&storedReach{epoch: epoch, connection: connection, template: template, reach: reach})
+	return reach, nil
+}
+
+// refuseLostEgress fails a request pinned to a target a disabled outbound takes away, in the
+// stored template or in the running core. Dialing directly would expose this server's address.
+func refuseLostEgress(tag string) error {
+	if tag == "" {
+		return nil
+	}
+	reach, err := currentOutboundReach()
+	if err != nil {
+		return fmt.Errorf("cannot tell whether outbound %q is enabled: %w", tag, err)
+	}
+	lost := reach.gone.has(tag)
+	if proc := XrayProcess(); !lost && proc != nil && proc.IsRunning() {
+		cfg := proc.GetConfig()
+		lost = cfg != nil && cfg.LostTargets[tag]
+	}
+	if lost {
+		return fmt.Errorf("outbound %q is disabled or unavailable, so the connection pinned to it is refused", tag)
+	}
+	return nil
 }
 
 // checkDisabledOutbounds refuses a save that leaves the core without an outbound or takes the
@@ -381,7 +440,7 @@ func checkDisabledOutbounds(db *gorm.DB, template string) error {
 		before = templateReach{}
 	}
 	if after.noneLeft && !before.noneLeft {
-		return common.NewError("xray template config invalid: at least one outbound must stay enabled")
+		return errNoOutboundLeft
 	}
 	return checkPinnedEgress(db, before, after)
 }
@@ -416,15 +475,8 @@ func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 		return err
 	}
 	for _, inbound := range inbounds {
-		var settings struct {
-			RouteThroughXray bool   `json:"routeThroughXray"`
-			OutboundTag      string `json:"outboundTag"`
-		}
-		if json.Unmarshal([]byte(inbound.Settings), &settings) != nil || !settings.RouteThroughXray {
-			continue
-		}
-		if newlyLost(settings.OutboundTag) {
-			return refuse(settings.OutboundTag, fmt.Sprintf("inbound %q", inbound.Tag))
+		if tag := mtprotoEgressTag(inbound); newlyLost(tag) {
+			return refuse(tag, fmt.Sprintf("inbound %q", inbound.Tag))
 		}
 	}
 	return nil
