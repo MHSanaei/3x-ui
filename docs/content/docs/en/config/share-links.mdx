@@ -98,11 +98,15 @@ reaches the name through `{{HOST}}` — include that token in the template, or
 clear the template to use the host remark as the whole name. A segment whose
 tokens all resolve to empty disappears, and a name that empties out falls back
 to the inbound remark. Usage tokens follow the same per-link policy as the
-global template: they render on the client's first body link and are stripped
-from later links, display/QR views and the info node — that suppression
-applies to template-rendered names, while the plain `inbound-host-email`
-fallback is emitted as written. `{{HOST}}` inside a host remark is a
-self-reference and resolves to an empty value.
+global template: the first body link of a request carries them, and later
+links, display/QR views and the info node strip them. That accounting is per
+request, shared across a subscription's links through the SubID/email key,
+and a plain-label link never consumes the first-link slot. A host remark whose
+tokens all get stripped (usage-only or identity-only) falls back to the plain
+name — without a global template that is `inbound-email`, so later links are
+not guaranteed to omit the email. `{{HOST}}` inside a host remark is a
+self-reference and resolves to an empty value. The panel preview shows sample
+values, not the exact per-link formatting.
 
 Single-brace aliases are accepted too: `{EMAIL}`, `{DATA_USAGE}`,
 `{DATA_LEFT}` and `{DATA_LIMIT}` map to their double-brace forms.
