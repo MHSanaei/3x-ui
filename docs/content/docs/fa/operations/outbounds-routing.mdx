@@ -39,11 +39,18 @@ icon: Route
 ```
 
 یک خروجی **proxy** (VLESS، VMess، Trojan، Shadowsocks) به سرور دیگری ارسال می‌کند —
-که برای زنجیره‌کردن یا فرستادن ترافیک منتخب به خارج مفید است. به شکل‌های سیمی که 3x-ui
-استفاده می‌کند توجه کنید: **VLESS شکل تخت است** (`address`/`port`/`id`/`flow`/
-`encryption`)، **VMess از `settings.vnext[]` استفاده می‌کند**، و **Trojan/Shadowsocks از
-`settings.servers[]` استفاده می‌کنند**. مقدار `streamSettings` باید با
+که برای زنجیره‌کردن یا فرستادن ترافیک منتخب به خارج مفید است. مشخصات سرور
+**به شکل تخت در `settings`** قرار می‌گیرد: `address` و `port` در کنار اطلاعات ورود (`id`،
+`password`، `method` یا `user`/`pass`). هستهٔ Xray نسخهٔ 26.12.22 فهرست‌های تودرتوی قدیمی
+`settings.vnext[]` و `settings.servers[]` را نمی‌پذیرد؛ پنل هنگام ارتقا و هنگام ذخیره آن‌ها را
+بازنویسی می‌کند. مقدار `streamSettings` باید با
 [انتقال و امنیت](/docs/config/transports) مقصد همخوانی داشته باشد.
+
+**Multiplex** چند اتصال را درون یک اتصال تونل حمل می‌کند. این قابلیت فقط برای VLESS و VMess
+در دسترس است و در `settings.multiplex` قرار می‌گیرد (`maxInnerConns` برای TCP و
+`xudpMaxInnerConns` برای UDP). هستهٔ Xray نسخهٔ 26.12.22 کلید قدیمی `mux` در سطح خروجی را
+نادیده می‌گیرد؛ پنل آن را به `settings.multiplex` منتقل می‌کند که هسته‌های پیش از 26.12.22
+نمی‌خوانند.
 
 هر خروجی را در زیر سرهم کنید و JSON را در **Xray Settings → Outbounds** بچسبانید:
 

@@ -1,0 +1,16 @@
+{
+  "tcp": [{ "type": "proxy-protocol", "settings": { "version": 2 } }],
+  "udp": [
+    { "type": "salamander", "settings": { "password": "obfs-password" } },
+    {
+      "type": "turn",
+      "settings": {
+        "servers": [{ "server": "turn.example.com:3478", "username": "user", "password": "pass" }],
+        "timeout": 5000,
+        "lifetime": 600,
+        "idle": 300,
+        "noChannelBind": true
+      }
+    }
+  ]
+}

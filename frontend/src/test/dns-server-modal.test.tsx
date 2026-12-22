@@ -10,6 +10,8 @@ describe('DnsServerModal', () => {
     'quic+local://dns.example',
     { address: 'https://dns.example:8443/dns-query', port: 443, timeoutMs: 4000 },
     { address: 'quic+local://dns.example', port: 853, timeoutMs: 4000 },
+    'udp+local://1.0.0.1',
+    { address: 'udp://1.0.0.1:5353', port: 53, timeoutMs: 4000 },
   ])('uses the plain DNS default after editing %j into an IP', async (server) => {
     const onConfirm = vi.fn();
     renderWithProviders(

@@ -45,7 +45,7 @@ func hasForbiddenClientChar(s string) bool {
 
 // SubIDValid reports whether subID can be one subscription URL path segment.
 func SubIDValid(subID string) bool {
-	return subID != "" && !hasForbiddenClientChar(subID)
+	return subID != "" && subID != "." && subID != ".." && !hasForbiddenClientChar(subID)
 }
 
 func validateClientEmail(email string) error {
@@ -176,7 +176,24 @@ func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCy
 	if err != nil {
 		return nil, err
 	}
-	return cycles, nil
+	return cycles, overlayCycleUsage(database.GetDB(), cycles)
+}
+
+// overlayCycleUsage raises the counters to the usage a client was cut off on, which another panel or one
+// node may have counted: by the stored ones it would look switched off by hand.
+func overlayCycleUsage(tx *gorm.DB, cycles []ClientResetCycle) error {
+	rows := make([]xray.ClientTraffic, len(cycles))
+	for i, c := range cycles {
+		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
+	}
+	overlayGlobalTrafficValues(tx, rows)
+	if err := overlayNodeUsage(tx, rows); err != nil {
+		return err
+	}
+	for i := range cycles {
+		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
+	}
+	return nil
 }
 
 // quotaDisabledEmails lists the disabled clients whose usage reached their quota,
@@ -187,25 +204,19 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 	if err := clientResetCycles(tx).Where("c.enable = ?", false).Scan(&cycles).Error; err != nil {
 		return nil, err
 	}
-	// Cross-panel usage depletes too: a client cut off on pushed usage was the quota's doing.
-	rows := make([]xray.ClientTraffic, len(cycles))
-	for i, c := range cycles {
-		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
-	}
-	overlayGlobalTrafficValues(tx, rows)
-	for i := range cycles {
-		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
-	}
-	var in map[string]bool
 	if within != nil {
-		in = make(map[string]bool, len(within))
+		in := make(map[string]bool, len(within))
 		for _, e := range within {
 			in[e] = true
 		}
+		cycles = slices.DeleteFunc(cycles, func(c ClientResetCycle) bool { return !in[c.Email] })
+	}
+	if err := overlayCycleUsage(tx, cycles); err != nil {
+		return nil, err
 	}
 	var emails []string
 	for _, c := range cycles {
-		if c.Depleted() && (in == nil || in[c.Email]) {
+		if c.Depleted() {
 			emails = append(emails, c.Email)
 		}
 	}

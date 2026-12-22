@@ -1901,12 +1901,20 @@ export const SubBalancerSchema = z.object({
   id: z.number().int(),
   inboundIds: z.array(z.number().int()),
   memberWeights: z.record(z.number().int(), z.number()).optional(),
+  observatory: z.lazy(() => SubBalancerObservatorySchema).nullable().optional(),
   remark: z.string().max(256),
   sortOrder: z.number().int().min(1),
   strategy: z.enum(['leastLoad', 'leastPing', 'random', 'roundRobin']),
   updatedAt: z.number().int(),
 });
 export type SubBalancer = z.infer<typeof SubBalancerSchema>;
+
+export const SubBalancerObservatorySchema = z.object({
+  destination: z.string().optional(),
+  interval: z.string().optional(),
+  sampling: z.number().int().min(1).max(1000).optional(),
+});
+export type SubBalancerObservatory = z.infer<typeof SubBalancerObservatorySchema>;
 
 export const SubBalancerProblemSchema = z.object({
   code: z.string(),
@@ -1921,6 +1929,7 @@ export const SubBalancerWithProblemsSchema = z.object({
   id: z.number().int(),
   inboundIds: z.array(z.number().int()),
   memberWeights: z.record(z.number().int(), z.number()).optional(),
+  observatory: z.lazy(() => SubBalancerObservatorySchema).nullable().optional(),
   problems: z.array(z.lazy(() => SubBalancerProblemSchema)),
   remark: z.string().max(256),
   sortOrder: z.number().int().min(1),
@@ -1988,7 +1997,6 @@ export type WireguardDevice = z.infer<typeof WireguardDeviceSchema>;
 
 export const subscriptionPayloadSchema = z.object({
   content: z.string(),
-  contentType: z.string(),
 });
 export type subscriptionPayload = z.infer<typeof subscriptionPayloadSchema>;
 

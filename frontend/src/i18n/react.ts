@@ -23,6 +23,28 @@ const lazyModules = import.meta.glob([
   '!../../../internal/web/translation/en-US.json',
 ]);
 
+const RTL_LETTER = /[\u0590-\u08ff]/;
+const FIRST_LETTER_OR_VALUE = /[\p{L}{]/u;
+const RIGHT_TO_LEFT_MARK = '\u200f';
+const LATIN_TOKEN = /(?<=^|[\s("'«])(?:[@/:][A-Za-z](?:[\w./-]*[\w/])?|-\d[\d:]*)/g;
+const LEFT_TO_RIGHT_ISOLATE = '\u2066$&\u2069';
+
+// A text block takes its direction from its first letter, so an RTL sentence that opens with
+// a Latin word or an interpolated value would be ordered as English. See also bidi.css.
+function markRtlSentences(messages: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(messages).map(([key, value]) => {
+      if (typeof value !== 'string') {
+        return [key, markRtlSentences(value as Record<string, unknown>)];
+      }
+      if (!RTL_LETTER.test(value)) return [key, value];
+      const opening = FIRST_LETTER_OR_VALUE.exec(value)?.[0] ?? '';
+      const text = value.replace(LATIN_TOKEN, LEFT_TO_RIGHT_ISOLATE);
+      return [key, RTL_LETTER.test(opening) ? text : RIGHT_TO_LEFT_MARK + text];
+    }),
+  );
+}
+
 function moduleKeyFor(code: string): string {
   return `../../../internal/web/translation/${code}.json`;
 }
@@ -49,7 +71,7 @@ export async function readyI18n(scope: LanguageScope = 'panel') {
       | undefined;
     if (loader) {
       const mod = await loader();
-      const messages = (mod.default ?? mod) as Record<string, unknown>;
+      const messages = markRtlSentences((mod.default ?? mod) as Record<string, unknown>);
       i18next.addResourceBundle(active, 'translation', messages, true, true);
       await i18next.changeLanguage(active);
     }

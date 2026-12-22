@@ -172,6 +172,28 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const [hovered, setHovered] = useState(() => hoveredAcrossRemounts);
   const [pinned, setPinned] = useState(readSidebarPinned);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+  const restoreDrawerFocus = useRef(false);
+
+  const dismissDrawer = () => {
+    restoreDrawerFocus.current = true;
+    setDrawerOpen(false);
+  };
+
+  const afterDrawerChange = (open: boolean) => {
+    if (open) {
+      // The drawer initially focuses its wrapper; do not steal focus if the
+      // user has already moved to another control during the animation.
+      if (document.activeElement?.contains(drawerCloseRef.current)) {
+        drawerCloseRef.current?.focus({ preventScroll: true });
+      }
+    } else if (restoreDrawerFocus.current) {
+      restoreDrawerFocus.current = false;
+      drawerTriggerRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   const railCollapsed = !hovered && !pinned;
   const railStyle = useMemo(
     () => ({ '--sider-rail': `${pinned ? SIDER_WIDTH : RAIL_WIDTH}px` }) as CSSProperties,
@@ -471,6 +493,9 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         placement="left"
         closable={false}
         open={drawerOpen}
+        aria-label={t('commandPalette.navigation')}
+        focusable={{ focusTriggerAfterClose: false }}
+        afterOpenChange={afterDrawerChange}
         rootClassName={currentTheme}
         size="min(82vw, 320px)"
         styles={{
@@ -478,7 +503,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
           body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' },
           header: { display: 'none' },
         }}
-        onClose={() => setDrawerOpen(false)}
+        onClose={dismissDrawer}
       >
         <div className="drawer-header">
           <div className="brand-block">
@@ -496,10 +521,11 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
               ariaLabel={themeLabel}
             />
             <button
+              ref={drawerCloseRef}
               className="drawer-close"
               type="button"
               aria-label={t('close')}
-              onClick={() => setDrawerOpen(false)}
+              onClick={dismissDrawer}
             >
               <CloseOutlined aria-hidden />
             </button>
@@ -555,10 +581,15 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
 
       {!drawerOpen && (
         <button
+          ref={drawerTriggerRef}
           className="drawer-handle"
           type="button"
           aria-label={t('menu.openMenu')}
-          onClick={() => setDrawerOpen(true)}
+          aria-haspopup="dialog"
+          onClick={() => {
+            restoreDrawerFocus.current = false;
+            setDrawerOpen(true);
+          }}
         >
           <MenuOutlined aria-hidden />
         </button>

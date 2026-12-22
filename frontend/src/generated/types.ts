@@ -1754,10 +1754,17 @@ export interface SubBalancer {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   remark: string;
   sortOrder: number;
   strategy: string;
   updatedAt: number;
+}
+
+export interface SubBalancerObservatory {
+  destination?: string;
+  interval?: string;
+  sampling?: number;
 }
 
 export interface SubBalancerProblem {
@@ -1772,6 +1779,7 @@ export interface SubBalancerWithProblems {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   problems: SubBalancerProblem[];
   remark: string;
   sortOrder: number;
@@ -1832,6 +1840,5 @@ export interface WireguardDevice {
 
 export interface subscriptionPayload {
   content: string;
-  contentType: string;
 }
 

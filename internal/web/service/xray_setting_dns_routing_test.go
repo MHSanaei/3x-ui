@@ -494,19 +494,27 @@ func TestEnsureDnsServerRouting_InvalidJsonReturnsAsIs(t *testing.T) {
 	}
 }
 
-// Xray dials a DoH server from its URL alone; the object's "port" (53 in entries saved by older
-// forms) never reaches it, so the allow rule must still open the URL's port.
-func TestEnsureDnsServerRouting_RemoteDohIgnoresObjectPort(t *testing.T) {
-	in := `{
-		"dns": {"servers": [{"address": "https://10.255.255.4/dns-query", "port": 53, "domains": ["lan"]}]},
-		"routing": {"rules": [{"type":"field","outboundTag":"blocked","ip":["geoip:private"]}]}
-	}`
-	out, err := EnsureDnsServerRouting(in)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	rules := rulesFromRaw(t, out)
-	if p, _ := rules[0]["port"].(string); p != "443" {
-		t.Fatalf("rules[0] port = %v, want \"443\"", rules[0]["port"])
+// Xray dials a server given as a URL from the URL alone; the object's "port" (53 in entries saved by
+// older forms) never reaches it, so the allow rule must open the URL's port.
+func TestEnsureDnsServerRouting_UrlAddressIgnoresObjectPort(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://10.255.255.4/dns-query": "443",
+		"tcp://10.255.255.4:5353":        "5353",
+		"udp://10.255.255.4:5353":        "5353",
+		"udp://10.255.255.4":             "53",
+	} {
+		t.Run(address, func(t *testing.T) {
+			out, err := EnsureDnsServerRouting(`{
+				"dns": {"servers": [{"address": "` + address + `", "port": 8053, "domains": ["lan"]}]},
+				"routing": {"rules": [{"type":"field","outboundTag":"blocked","ip":["geoip:private"]}]}
+			}`)
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			rules := rulesFromRaw(t, out)
+			if p, _ := rules[0]["port"].(string); p != want {
+				t.Fatalf("rules[0] port = %v, want %q", rules[0]["port"], want)
+			}
+		})
 	}
 }

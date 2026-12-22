@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 )
 
 // Outbound is the minimal shape we emit for each parsed link.
@@ -331,18 +332,10 @@ func parseVmess(link string) (*ParseResult, error) {
 		"protocol": "vmess",
 		"tag":      getString(j, "ps", ""),
 		"settings": map[string]any{
-			"vnext": []any{
-				map[string]any{
-					"address": getString(j, "add", ""),
-					"port":    port,
-					"users": []any{
-						map[string]any{
-							"id":       getString(j, "id", ""),
-							"security": scy,
-						},
-					},
-				},
-			},
+			"address":  getString(j, "add", ""),
+			"port":     port,
+			"id":       getString(j, "id", ""),
+			"security": scy,
 		},
 		"streamSettings": stream,
 	}
@@ -504,13 +497,9 @@ func parseTrojan(link string) (*ParseResult, error) {
 	identity := "trojan:" + u.Scheme + "://" + pw + "@" + host + ":" + strconv.Itoa(port) + "?" + canonicalQuery(params)
 
 	ob := Outbound{
-		"protocol": "trojan",
-		"tag":      remark,
-		"settings": map[string]any{
-			"servers": []any{
-				map[string]any{"address": host, "port": port, "password": pw},
-			},
-		},
+		"protocol":       "trojan",
+		"tag":            remark,
+		"settings":       map[string]any{"address": host, "port": port, "password": pw},
 		"streamSettings": stream,
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
@@ -586,13 +575,9 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 	applySecurity(stream, params)
 	applyFinalMask(stream, params)
 	ob := Outbound{
-		"protocol": "shadowsocks",
-		"tag":      remark,
-		"settings": map[string]any{
-			"servers": []any{
-				map[string]any{"address": host, "port": port, "password": pass, "method": method},
-			},
-		},
+		"protocol":       "shadowsocks",
+		"tag":            remark,
+		"settings":       map[string]any{"address": host, "port": port, "password": pass, "method": method},
 		"streamSettings": stream,
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
@@ -1118,11 +1103,12 @@ func applyFinalMask(stream map[string]any, p url.Values) {
 			sanitizeFinalMaskQuicParams(parsed)
 			maskcompat.UpgradeLegacyXdns(parsed)
 			maskcompat.UpgradeLegacyUDPHop(parsed)
-			maskcompat.NormalizeUDPHop(parsed)
+			maskcompat.NormalizeSocketMask(parsed)
 			stream["finalmask"] = parsed
 		}
 	}
 	applyMkcpLegacyFromShare(stream, p)
+	streamcompat.ReplaceRefusedValues(stream)
 }
 
 // mKCP bounds mirror xray-core's KCPConfig.Build checks (a value outside them fails

@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -25,16 +26,31 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// MaxSubscriptionDownloadBytes bounds panel-rendered subscription downloads fail-closed.
+const MaxSubscriptionDownloadBytes = 8 << 20
+
+const subscriptionDownloadTimeout = 15 * time.Second
+
+var (
+	ErrSubscriptionUnavailable   = errors.New("subscription server is unavailable")
+	ErrSubscriptionNotFound      = errors.New("subscription not found")
+	ErrSubscriptionJSONDisabled  = errors.New("json subscription is disabled")
+	ErrSubscriptionClashDisabled = errors.New("clash subscription is disabled")
+)
+
 // Server represents the subscription server that serves subscription links and JSON configurations.
 type Server struct {
+	mu         sync.RWMutex
 	httpServer *http.Server
 	listener   net.Listener
 
 	sub            *SUBController
 	settingService service.SettingService
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx      context.Context
+	cancel   context.CancelFunc
+	closed   bool
+	renderWG sync.WaitGroup
 }
 
 // NewServer creates a new subscription server instance with a cancellable context.
@@ -49,6 +65,17 @@ func NewServer() *Server {
 // initRouter configures the subscription server's Gin engine, middleware,
 // templates and static assets and returns the ready-to-use engine.
 func (s *Server) initRouter() (*gin.Engine, error) {
+	engine, ctrl, err := s.buildRouter()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.sub = ctrl
+	s.mu.Unlock()
+	return engine, nil
+}
+
+func (s *Server) buildRouter() (*gin.Engine, *SUBController, error) {
 	// Always run in release mode for the subscription server
 	gin.DefaultWriter = io.Discard
 	gin.DefaultErrorWriter = io.Discard
@@ -59,7 +86,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	subDomain, err := s.settingService.GetSubDomain()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if subDomain != "" {
@@ -72,27 +99,27 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	LinksPath, err := s.settingService.GetSubPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	JsonPath, err := s.settingService.GetSubJsonPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	ClashPath, err := s.settingService.GetSubClashPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subJsonEnable, err := s.settingService.GetSubJsonEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subClashEnable, err := s.settingService.GetSubClashEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subClashAutoDetect, err := s.settingService.GetSubClashAutoDetect()
@@ -133,7 +160,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	Encrypt, err := s.settingService.GetSubEncrypt()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	RemarkTemplate, err := s.settingService.GetRemarkTemplate()
@@ -149,7 +176,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	// Off by default; an unreadable limit falls back to the default instead of failing the start.
 	subRateLimitEnable, err := s.settingService.GetSubRateLimitEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var subRateLimiterInst *subRateLimiter
 	subRateTrustedCIDRs := service.DefaultTrustedProxyCIDRs
@@ -236,7 +263,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	SubEnableRouting, err := s.settingService.GetSubEnableRouting()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	SubRoutingRules, err := s.settingService.GetSubRoutingRules()
@@ -369,7 +396,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	g := engine.Group("/")
 
-	s.sub = NewSUBController(g,
+	ctrl := NewSUBController(g,
 		WithSUBPath(LinksPath),
 		WithSUBJsonPath(JsonPath),
 		WithSUBClashPath(ClashPath),
@@ -407,14 +434,17 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),
 	)
 
-	return engine, nil
+	return engine, ctrl, nil
 }
 
 // Start initializes and starts the subscription server with configured settings.
 func (s *Server) Start() (err error) {
-	// This is an anonymous function, no function name
+	var ctrl *SUBController
 	defer func() {
 		if err != nil {
+			if ctrl != nil {
+				ctrl.Close()
+			}
 			_ = s.Stop()
 		}
 	}()
@@ -427,7 +457,7 @@ func (s *Server) Start() (err error) {
 		return nil
 	}
 
-	engine, err := s.initRouter()
+	engine, ctrl, err := s.buildRouter()
 	if err != nil {
 		return err
 	}
@@ -471,9 +501,8 @@ func (s *Server) Start() (err error) {
 	} else {
 		logger.Info("Sub server running HTTP on", listener.Addr())
 	}
-	s.listener = listener
 
-	s.httpServer = &http.Server{
+	httpServer := &http.Server{
 		Handler: engine,
 		// The subscription server is the most exposed (public) listener; without
 		// these a few slow-header connections exhaust it (Slowloris). Mirrors the
@@ -484,7 +513,19 @@ func (s *Server) Start() (err error) {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	go network.ServeHTTP(s.httpServer, listener, "Subscription server")
+	s.mu.Lock()
+	if s.closed || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = listener.Close()
+		return context.Canceled
+	}
+	s.sub = ctrl
+	s.listener = listener
+	s.httpServer = httpServer
+	ctrl = nil
+	s.mu.Unlock()
+
+	go network.ServeHTTP(httpServer, listener, "Subscription server")
 
 	return nil
 }
@@ -499,22 +540,72 @@ func (s *Server) Stop() error {
 // StopWithContext drains subscription HTTP connections within the caller's deadline.
 func (s *Server) StopWithContext(ctx context.Context) error {
 	s.cancel()
-	if s.sub != nil {
-		s.sub.Close()
+
+	s.mu.Lock()
+	s.closed = true
+	ctrl := s.sub
+	s.sub = nil
+	httpServer := s.httpServer
+	listener := s.listener
+	s.httpServer = nil
+	s.listener = nil
+	s.mu.Unlock()
+
+	s.renderWG.Wait()
+	if ctrl != nil {
+		ctrl.Close()
 	}
 
 	var err1 error
 	var err2 error
-	if s.httpServer != nil {
-		err1 = s.httpServer.Shutdown(ctx)
+	if httpServer != nil {
+		err1 = httpServer.Shutdown(ctx)
 	}
-	if s.listener != nil {
-		err2 = s.listener.Close()
+	if listener != nil {
+		err2 = listener.Close()
 		if errors.Is(err2, net.ErrClosed) {
 			err2 = nil
 		}
 	}
 	return common.Combine(err1, err2)
+}
+
+// RenderSubscriptionDownload renders one subscription download on the active controller.
+func (s *Server) RenderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error) {
+	if s == nil {
+		return "", ErrSubscriptionUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	s.mu.RLock()
+	if s.closed || s.sub == nil || s.ctx.Err() != nil {
+		s.mu.RUnlock()
+		return "", ErrSubscriptionUnavailable
+	}
+	ctrl := s.sub
+	serverCtx := s.ctx
+	s.renderWG.Add(1)
+	s.mu.RUnlock()
+	defer s.renderWG.Done()
+
+	renderCtx, cancel := context.WithTimeout(ctx, subscriptionDownloadTimeout)
+	defer cancel()
+	stop := context.AfterFunc(serverCtx, cancel)
+	defer stop()
+
+	content, err := ctrl.renderSubscriptionDownload(renderCtx, subID, format, publicOrigin)
+	if err != nil {
+		if serverCtx.Err() != nil {
+			return "", ErrSubscriptionUnavailable
+		}
+		return "", err
+	}
+	if serverCtx.Err() != nil {
+		return "", ErrSubscriptionUnavailable
+	}
+	return content, nil
 }
 
 // GetCtx returns the server's context for cancellation and deadline management.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 
 import { FinalMaskField } from '@/lib/xray/forms/fields';
@@ -44,6 +44,131 @@ describe('FinalMaskForm filter mask', () => {
       <FinalMaskField network="tcp" protocol="vless" side="server" value={value} />,
     );
     expect(listSelectOptions('finalmask_tcp_0_type')).toContain('Filter (source IPs)');
+  });
+});
+
+describe('FinalMaskForm xmc mask', () => {
+  // The player whitelist acts on the listener, and a client must not be asked for one.
+  it('asks for allowed players on the server side only', () => {
+    const value = {
+      tcp: [{ type: 'xmc' as const, settings: { yggdrasil: { api: 'https://skin.test' } } }],
+      udp: [],
+    };
+    const client = renderWithProviders(
+      <FinalMaskField network="tcp" protocol="vless" side="client" value={value} />,
+    );
+    expect(screen.getByText('Yggdrasil API')).toBeTruthy();
+    expect(screen.queryByText('Allowed Players')).toBeNull();
+    client.unmount();
+
+    renderWithProviders(
+      <FinalMaskField network="tcp" protocol="vless" side="server" value={value} />,
+    );
+    expect(screen.getByText('Allowed Players')).toBeTruthy();
+  });
+
+  it('drops the padding schedule and says so when padding is turned off', async () => {
+    const onChange = vi.fn();
+    renderWithProviders(
+      <FinalMaskField
+        network="tcp"
+        protocol="vless"
+        value={{
+          tcp: [
+            {
+              type: 'xmc',
+              settings: {
+                yggdrasil: { api: 'https://skin.test' },
+                paddings: [{ direction: 'c2s', length: '44' }],
+              },
+            },
+          ],
+          udp: [],
+        }}
+        onChange={onChange}
+      />,
+    );
+
+    chooseSelectOption(screen.getByLabelText('Startup Padding').id, 'Off');
+
+    await waitFor(() => {
+      const settings = onChange.mock.lastCall?.[0].tcp[0].settings;
+      expect(JSON.parse(JSON.stringify(settings))).toEqual({
+        yggdrasil: { api: 'https://skin.test' },
+        noPadding: true,
+      });
+    });
+  });
+});
+
+describe('FinalMaskForm QUIC congestion', () => {
+  // xray-core 26.12.22 (#7564) refuses the whole config when XHTTP names "brutal".
+  it('offers Brutal to Hysteria and not to XHTTP', () => {
+    const value = { tcp: [], udp: [], quicParams: { congestion: 'bbr' as const } };
+    const xhttp = renderWithProviders(
+      <FinalMaskField network="xhttp" protocol="vless" value={value} />,
+    );
+    expect(listSelectOptions('finalmask_quicParams_congestion')).toEqual([
+      'Reno',
+      'BBR',
+      'Force Brutal',
+    ]);
+    xhttp.unmount();
+
+    renderWithProviders(<FinalMaskField network="hysteria" protocol="hysteria" value={value} />);
+    expect(listSelectOptions('finalmask_quicParams_congestion')).toContain('Brutal');
+  });
+});
+
+describe('FinalMaskForm xdns alphabet', () => {
+  // xray-core 26.12.22 (#7457) refuses anything but 32 different characters, ignoring case.
+  it('flags a repeated character and keeps a valid alphabet', async () => {
+    const onChange = vi.fn();
+    const alphabet = 'Zyxwvutsrqponmlkjihgfedcba765432';
+    renderWithProviders(
+      <FinalMaskField
+        network="kcp"
+        protocol="vless"
+        value={{
+          tcp: [],
+          udp: [{ type: 'xdns', settings: { domains: [{ names: ['t.test'], alphabet }] } }],
+        }}
+        onChange={onChange}
+      />,
+    );
+    const input = screen.getByLabelText('Alphabet');
+
+    fireEvent.change(input, { target: { value: `z${alphabet.slice(0, 31)}` } });
+    expect(await screen.findByText('Use 32 different letters or digits')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: alphabet } });
+    await waitFor(() =>
+      expect(screen.queryByText('Use 32 different letters or digits')).toBeNull(),
+    );
+    fireEvent.change(screen.getByLabelText('Length Limit'), { target: { value: '100' } });
+    await waitFor(() =>
+      expect(onChange.mock.lastCall?.[0].udp[0].settings.domains[0]).toMatchObject({
+        alphabet,
+        lenLimit: 100,
+      }),
+    );
+  });
+});
+
+describe('FinalMaskForm turn mask', () => {
+  // A listener refuses it ("turn: client only"), which stops Xray, so only dialers may pick it.
+  it('offers turn on the client side only', () => {
+    const value = { tcp: [], udp: [{ type: 'noise' as const, settings: {} }] };
+    const server = renderWithProviders(
+      <FinalMaskField network="kcp" protocol="vless" side="server" value={value} />,
+    );
+    expect(listSelectOptions('finalmask_udp_0_type')).not.toContain('TURN relay');
+    server.unmount();
+
+    renderWithProviders(
+      <FinalMaskField network="kcp" protocol="vless" side="client" value={value} />,
+    );
+    expect(listSelectOptions('finalmask_udp_0_type')).toContain('TURN relay');
   });
 });
 

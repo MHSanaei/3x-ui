@@ -181,6 +181,13 @@ const subBalancerBodyParams: EndpointParam[] = [
     optional: true,
   },
   {
+    name: 'observatory',
+    in: 'body (form)',
+    type: 'object',
+    desc: 'leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {"destination":"https://www.google.com/generate_204","interval":"1m","sampling":3}. Omitted or empty members keep the panel value; rejected for other strategies.',
+    optional: true,
+  },
+  {
     name: 'sortOrder',
     in: 'body (form)',
     type: 'integer',
@@ -2736,7 +2743,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/clients/subscription/download/:subId',
         summary:
-          'Render a client subscription payload through the panel origin. Proxies the configured subscription listener so browser downloads work under mixed-content and cross-origin blocking; the format selector chooses the raw subscription, JSON, or Clash payload.',
+          'Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.',
         params: [
           {
             name: 'subId',
@@ -3649,7 +3656,7 @@ export const sections: readonly Section[] = [
         body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
         responseObjectSchema: { type: 'object', additionalProperties: true },
         response:
-          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "address": "example.com", "port": 443, "password": "secret" },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',
@@ -4058,7 +4065,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/sub-balancers',
         summary: 'List all subscription balancers in sort order, with problems[] advisories.',
         description:
-          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
+          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
         responseSchema: 'SubBalancerWithProblems',
         responseSchemaArray: true,
       },
@@ -4074,7 +4081,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/sub-balancers/:id',
         summary:
-          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights clears stored weights, while omitting enabled keeps its current value.',
+          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights or observatory clears their stored values, while omitting enabled keeps its current value.',
         params: [
           { name: 'id', in: 'path', type: 'integer', desc: 'Balancer id.' },
           ...subBalancerBodyParams,
