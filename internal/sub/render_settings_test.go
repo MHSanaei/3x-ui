@@ -246,3 +246,34 @@ func TestSubscriptionRequestReadsSettingsOncePerRequest(t *testing.T) {
 		})
 	}
 }
+
+// The base service is shared; each request reads the flag afresh, so flipping the
+// stored value takes effect on the next request without a restart or a mutated base.
+func TestSubscriptionRenderSettingsUsageFlagFollowsTheDatabase(t *testing.T) {
+	seedSubDB(t)
+	logger.InitLogger(logging.ERROR)
+	base := NewSubService("")
+	if base.ForRequest("sub.example.com").showUsageOnAllLinks {
+		t.Fatal("the flag must read false with no stored value")
+	}
+
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "subShowUsageOnAllLinks", Value: "false"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		stored string
+		want   bool
+	}{{"true", true}, {"false", false}, {"true", true}} {
+		if err := db.Model(&model.Setting{}).Where("key = ?", "subShowUsageOnAllLinks").Update("value", step.stored).Error; err != nil {
+			t.Fatal(err)
+		}
+		service.InvalidateSettingsCache()
+		if got := base.ForRequest("sub.example.com").showUsageOnAllLinks; got != step.want {
+			t.Fatalf("stored %q: showUsageOnAllLinks = %t, want %t", step.stored, got, step.want)
+		}
+		if base.showUsageOnAllLinks {
+			t.Fatal("a request mutated the shared base service")
+		}
+	}
+}

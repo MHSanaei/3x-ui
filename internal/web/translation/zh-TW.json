@@ -1828,9 +1828,9 @@
       "remarkTemplate": "備註範本",
       "remarkTemplateDesc": "設定後，這將取代每個訂閱連結的備註模型——使用變數標記撰寫您自己的格式（使用按鈕來插入）。留空則使用上方的模型。",
       "subShowIdentityOnAllLinks": "在每個連結上顯示身分",
-      "subShowIdentityOnAllLinksDesc": "啟用後，{{EMAIL}} 與 {{USERNAME}} 會保留在每條訂閱正文備註中。用量相關變數仍僅出現在第一條連結。",
+      "subShowIdentityOnAllLinksDesc": "啟用後，{{EMAIL}} 與 {{USERNAME}} 會保留在每條訂閱正文備註中。",
       "subShowUsageOnAllLinks": "在每個連結上顯示用量",
-      "subShowUsageOnAllLinksDesc": "啟用後，{{TRAFFIC_LEFT}}、{{DAYS_LEFT}} 等用量變數會保留在訂閱內容中每個連結的備註裡，而不只是第一個。啟用資訊節點時無效。",
+      "subShowUsageOnAllLinksDesc": "啟用後，{{TRAFFIC_LEFT}}、{{DAYS_LEFT}} 等用量變數會保留在每條訂閱正文備註中，而不只是第一條。備註範本必須包含這些變數；實際用量統計與 Subscription-Userinfo 不變。啟用資訊節點時無效。",
       "validation": {
         "pathLeadingSlash": "路徑必須以 / 開頭"
       },

@@ -1828,9 +1828,9 @@
       "remarkTemplate": "Modelo de Observação",
       "remarkTemplateDesc": "Quando definido, isto substitui o modelo de observação de cada link de assinatura — escreva seu próprio formato com os tokens de variáveis (use o botão para inseri-los). Deixe vazio para usar o modelo acima.",
       "subShowIdentityOnAllLinks": "Mostrar identidade em todos os links",
-      "subShowIdentityOnAllLinksDesc": "Quando ativado, {{EMAIL}} e {{USERNAME}} permanecem na observação de cada link do corpo da assinatura. Tokens de uso continuam só no primeiro link.",
+      "subShowIdentityOnAllLinksDesc": "Quando ativado, {{EMAIL}} e {{USERNAME}} permanecem na observação de cada link do corpo da assinatura.",
       "subShowUsageOnAllLinks": "Mostrar o uso em todos os links",
-      "subShowUsageOnAllLinksDesc": "Quando ativado, os tokens de uso como {{TRAFFIC_LEFT}} e {{DAYS_LEFT}} permanecem na observação de todos os links da assinatura, não apenas no primeiro. Não tem efeito enquanto o nó de informações estiver ativado.",
+      "subShowUsageOnAllLinksDesc": "Quando ativado, os tokens de uso como {{TRAFFIC_LEFT}} e {{DAYS_LEFT}} permanecem na observação de cada link do corpo da assinatura, não só no primeiro. O modelo de observação precisa contê-los; a contagem real de uso e o Subscription-Userinfo não mudam. Não tem efeito enquanto o nó de informações estiver ativado.",
       "validation": {
         "pathLeadingSlash": "O caminho deve começar com /"
       },

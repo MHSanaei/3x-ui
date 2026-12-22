@@ -45,6 +45,7 @@ const (
 	DefaultSubTrafficDepletedTemplate = "🚫 {{EMAIL}} | Traffic Depleted | {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
 	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
 	maxRegexLength                    = 2048
+	subShowUsageOnAllLinksKey         = "subShowUsageOnAllLinks"
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -91,7 +92,7 @@ var defaultValueMap = map[string]string{
 	"trafficDiff":                 "0",
 	"remarkTemplate":              DefaultRemarkTemplate,
 	"subShowIdentityOnAllLinks":   "false",
-	"subShowUsageOnAllLinks":      "false",
+	subShowUsageOnAllLinksKey:     "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
 	"subHwidManualImportOnPage":   "false",
@@ -394,6 +395,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
 	if allSetting.RestartOnClientDepleted == nil {
 		allSetting.RestartOnClientDepleted = new(allSetting.RestartXrayOnClientDisable)
+	}
+	if allSetting.SubShowUsageOnAllLinks == nil {
+		allSetting.SubShowUsageOnAllLinks = new(false)
 	}
 	return allSetting, nil
 }
@@ -896,7 +900,7 @@ func (s *SettingService) GetSubShowIdentityOnAllLinks() (bool, error) {
 }
 
 func (s *SettingService) GetSubShowUsageOnAllLinks() (bool, error) {
-	return s.getBool("subShowUsageOnAllLinks")
+	return s.getBool(subShowUsageOnAllLinksKey)
 }
 
 func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {
@@ -1985,11 +1989,12 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			}
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
+				(key == subShowUsageOnAllLinksKey && allSetting.SubShowUsageOnAllLinks == nil) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey {
+			if key == restartOnDepletedKey || key == subShowUsageOnAllLinksKey {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

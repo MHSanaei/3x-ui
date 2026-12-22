@@ -781,28 +781,40 @@ func TestIdentityOnAllLinks(t *testing.T) {
 	}
 }
 
-func TestUsageOnAllLinks(t *testing.T) {
+func usageLinksFixture() (*model.Inbound, string) {
 	const template = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|{{STATUS_EMOJI}}"
-	inbound := &model.Inbound{
+	return &model.Inbound{
 		Remark: "DE",
-		ClientStats: []xray.ClientTraffic{{
-			Email:  "alice@x",
-			Enable: true,
-			Total:  100 * gb,
-			Up:     20 * gb,
-		}},
-	}
+		ClientStats: []xray.ClientTraffic{
+			{Email: "alice@x", Enable: true, Total: 100 * gb, Up: 20 * gb},
+			{Email: "bob@x", Enable: true, Total: 50 * gb, Up: 10 * gb},
+		},
+	}, template
+}
+
+// All eight combinations of the usage, identity and info-node switches, for a
+// client's first and second link.
+func TestUsageOnAllLinks(t *testing.T) {
+	inbound, template := usageLinksFixture()
+	const (
+		full    = "DE-alice@x|📊80.00GB|✅"
+		name    = "DE"
+		withID  = "DE-alice@x"
+		usageNo = "DE|📊80.00GB|✅"
+	)
 	tests := []struct {
-		name       string
-		usage      bool
-		identity   bool
-		infoNode   bool
-		wantSecond string
+		name                      string
+		usage, identity, infoNode bool
+		first, second             string
 	}{
-		{name: "default keeps the first-link-only behaviour", wantSecond: "DE"},
-		{name: "usage on every link", usage: true, wantSecond: "DE|📊80.00GB|✅"},
-		{name: "usage and identity on every link", usage: true, identity: true, wantSecond: "DE-alice@x|📊80.00GB|✅"},
-		{name: "info node keeps usage off the links", usage: true, infoNode: true, wantSecond: "DE"},
+		{"all off", false, false, false, full, name},
+		{"usage", true, false, false, full, usageNo},
+		{"identity", false, true, false, full, withID},
+		{"usage and identity", true, true, false, full, full},
+		{"info node", false, false, true, name, name},
+		{"info node and usage", true, false, true, name, name},
+		{"info node and identity", false, true, true, withID, withID},
+		{"info node, usage and identity", true, true, true, withID, withID},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -813,12 +825,75 @@ func TestUsageOnAllLinks(t *testing.T) {
 				showIdentityOnAllLinks: tt.identity,
 				subInfoNodeEnable:      tt.infoNode,
 			}
-			client := model.Client{Email: "alice@x"}
-			s.genTemplatedRemark(inbound, client, "", "ws")
-			if got := s.genTemplatedRemark(inbound, client, "", "ws"); got != tt.wantSecond {
-				t.Fatalf("second link = %q, want %q", got, tt.wantSecond)
+			alice := model.Client{Email: "alice@x"}
+			if got := s.genTemplatedRemark(inbound, alice, "", "ws"); got != tt.first {
+				t.Fatalf("first link = %q, want %q", got, tt.first)
+			}
+			if got := s.genTemplatedRemark(inbound, alice, "", "ws"); got != tt.second {
+				t.Fatalf("second link = %q, want %q", got, tt.second)
 			}
 		})
+	}
+}
+
+// Another client has its own first link, a shared SubID counts as one client, and a
+// template with no usage tokens gains none from the switch.
+func TestUsageOnAllLinksPerClient(t *testing.T) {
+	inbound, template := usageLinksFixture()
+	newService := func(tmpl string, usage bool) *SubService {
+		return &SubService{remarkTemplate: tmpl, subscriptionBody: true, showUsageOnAllLinks: usage}
+	}
+
+	s := newService(template, true)
+	alice := model.Client{Email: "alice@x"}
+	bob := model.Client{Email: "bob@x"}
+	s.genTemplatedRemark(inbound, alice, "", "ws")
+	s.genTemplatedRemark(inbound, alice, "", "ws")
+	if got := s.genTemplatedRemark(inbound, bob, "", "ws"); got != "DE-bob@x|📊40.00GB|✅" {
+		t.Fatalf("another client's first link = %q", got)
+	}
+	if got := s.genTemplatedRemark(inbound, bob, "", "ws"); got != "DE|📊40.00GB|✅" {
+		t.Fatalf("another client's second link = %q", got)
+	}
+
+	shared := newService(template, true)
+	first := model.Client{Email: "alice@x", SubID: "shared"}
+	second := model.Client{Email: "bob@x", SubID: "shared"}
+	shared.genTemplatedRemark(inbound, first, "", "ws")
+	if got := shared.genTemplatedRemark(inbound, second, "", "ws"); got != "DE|📊40.00GB|✅" {
+		t.Fatalf("shared SubID second credential = %q, want usage without identity", got)
+	}
+
+	for _, tmpl := range []string{"{{INBOUND}}-{{EMAIL}}", ""} {
+		for _, usage := range []bool{false, true} {
+			plain := newService(tmpl, usage)
+			plain.genTemplatedRemark(inbound, alice, "", "ws")
+			off := newService(tmpl, false)
+			off.genTemplatedRemark(inbound, alice, "", "ws")
+			if a, b := plain.genTemplatedRemark(inbound, alice, "", "ws"), off.genTemplatedRemark(inbound, alice, "", "ws"); a != b {
+				t.Fatalf("template %q gained text from the switch: %q vs %q", tmpl, a, b)
+			}
+		}
+	}
+}
+
+// The subscription page and QR codes name links without usage; the switch must not change that.
+func TestUsageOnAllLinksLeavesDisplayRemarksAlone(t *testing.T) {
+	inbound, template := usageLinksFixture()
+	alice := model.Client{Email: "alice@x"}
+	var want string
+	for _, usage := range []bool{false, true} {
+		s := &SubService{remarkTemplate: template, showUsageOnAllLinks: usage}
+		got := s.genTemplatedRemark(inbound, alice, "", "ws")
+		if want == "" {
+			want = got
+		}
+		if got != want {
+			t.Fatalf("display remark changed with the switch: %q vs %q", got, want)
+		}
+	}
+	if strings.Contains(want, "📊") {
+		t.Fatalf("display remark carries usage: %q", want)
 	}
 }
 

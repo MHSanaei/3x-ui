@@ -1828,9 +1828,9 @@
       "remarkTemplate": "Plantilla de notas",
       "remarkTemplateDesc": "Cuando se define, esto reemplaza el modelo de notas para cada enlace de suscripción — escribe tu propio formato con los tokens de variable (usa el botón para insertarlos). Déjalo vacío para usar el modelo anterior.",
       "subShowIdentityOnAllLinks": "Mostrar identidad en cada enlace",
-      "subShowIdentityOnAllLinksDesc": "Si está activado, {{EMAIL}} y {{USERNAME}} permanecen en la nota de cada enlace del cuerpo de la suscripción. Los tokens de uso siguen solo en el primer enlace.",
+      "subShowIdentityOnAllLinksDesc": "Si está activado, {{EMAIL}} y {{USERNAME}} permanecen en la nota de cada enlace del cuerpo de la suscripción.",
       "subShowUsageOnAllLinks": "Mostrar el uso en cada enlace",
-      "subShowUsageOnAllLinksDesc": "Si está activado, los tokens de uso como {{TRAFFIC_LEFT}} y {{DAYS_LEFT}} se mantienen en la nota de cada enlace de la suscripción, no solo en el primero. No tiene efecto mientras el nodo de información esté activado.",
+      "subShowUsageOnAllLinksDesc": "Si está activado, los tokens de uso como {{TRAFFIC_LEFT}} y {{DAYS_LEFT}} se mantienen en la nota de cada enlace del cuerpo de la suscripción, no solo en el primero. La plantilla de notas debe contenerlos; el consumo real y Subscription-Userinfo no cambian. No tiene efecto mientras el nodo de información esté activado.",
       "validation": {
         "pathLeadingSlash": "La ruta debe comenzar con /"
       },

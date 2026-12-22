@@ -239,6 +239,7 @@ export default function SubscriptionGeneralTab({
                 description={t('pages.settings.subShowUsageOnAllLinksDesc')}
               >
                 <Switch
+                  aria-label={t('pages.settings.subShowUsageOnAllLinks')}
                   checked={allSetting.subShowUsageOnAllLinks}
                   onChange={(v) => updateSetting({ subShowUsageOnAllLinks: v })}
                 />
