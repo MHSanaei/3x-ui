@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -146,7 +147,6 @@ type inboundStageRelease struct {
 }
 
 const (
-	inboundStageSpoolPrefix      = "3x-ui-inbound-stage-"
 	inboundStageLockFile         = ".lock"
 	maxInboundStageReceipts      = 16
 	stagePostCommitVerifyTimeout = 10 * time.Second
@@ -232,13 +232,10 @@ func (m *InboundStageManager) AbortAll() {
 	clear(m.receipts)
 	clear(m.byApplied)
 	m.abortGen++
+	m.closePending = true
 	releases = append(releases, m.drainPendingReleasesLocked()...)
-	idle := len(m.stages) == 0 && len(m.pendingReleases) == 0 && m.spoolUsers == 0
 	m.mu.Unlock()
 	m.releaseFiles(releases)
-	if idle {
-		m.releaseSpoolLockIfIdle()
-	}
 }
 
 // Close marks the manager for lock release once all active operations and file cleanups drain.
@@ -254,7 +251,7 @@ func (m *InboundStageManager) releaseSpoolLockIfIdle() {
 	m.spoolInitMu.Lock()
 	defer m.spoolInitMu.Unlock()
 	m.mu.Lock()
-	if len(m.stages) > 0 || len(m.pendingReleases) > 0 || m.spoolUsers > 0 || m.spoolLock == nil {
+	if !m.spoolQuiescentLocked() || m.spoolLock == nil {
 		m.mu.Unlock()
 		return
 	}
@@ -269,6 +266,10 @@ func (m *InboundStageManager) releaseSpoolLockIfIdle() {
 	m.mu.Unlock()
 	_ = unlockStageDir(lockFile)
 	_ = lockFile.Close()
+}
+
+func (m *InboundStageManager) spoolQuiescentLocked() bool {
+	return len(m.stages) == 0 && m.spoolUsers == 0 && len(m.pendingReleases) == 0 && m.reserved == 0
 }
 
 // Limits returns a copy of this manager's configured staging limits.
@@ -444,7 +445,7 @@ func (m *InboundStageManager) releaseFiles(releases []inboundStageRelease) {
 		m.mu.Unlock()
 	}
 	m.mu.Lock()
-	shouldClose := m.closePending && len(m.stages) == 0 && len(m.pendingReleases) == 0 && m.spoolUsers == 0
+	shouldClose := m.closePending && m.spoolQuiescentLocked()
 	m.mu.Unlock()
 	if shouldClose {
 		m.releaseSpoolLockIfIdle()
@@ -535,7 +536,7 @@ func (m *InboundStageManager) acquireSpoolForBegin() (string, uint64, func(), er
 	}
 	var oldLock *os.File
 	if m.spoolLock != nil {
-		if len(m.stages) > 0 || len(m.pendingReleases) > 0 || m.spoolUsers > 0 {
+		if !m.spoolQuiescentLocked() {
 			m.mu.Unlock()
 			return "", 0, nil, ErrInboundStageBusy
 		}
@@ -570,7 +571,11 @@ func (m *InboundStageManager) acquireSpoolForBegin() (string, uint64, func(), er
 		}
 		return "", 0, nil, ErrInboundStageBusy
 	}
-	sweepOwnedStageSpool(root)
+	if err := sweepOwnedStageSpool(root); err != nil {
+		_ = unlockStageDir(lockFile)
+		_ = lockFile.Close()
+		return "", 0, nil, fmt.Errorf("%w: clean staged spool: %v", ErrInboundStageBusy, err)
+	}
 
 	m.mu.Lock()
 	m.spoolRoot = root
@@ -589,32 +594,27 @@ func (m *InboundStageManager) releaseSpoolUse() {
 	if m.spoolUsers > 0 {
 		m.spoolUsers--
 	}
-	shouldClose := m.closePending && len(m.stages) == 0 && len(m.pendingReleases) == 0 && m.spoolUsers == 0
+	shouldClose := m.closePending && m.spoolQuiescentLocked()
 	m.mu.Unlock()
 	if shouldClose {
 		m.releaseSpoolLockIfIdle()
 	}
 }
 
-// sweepOwnedStageSpool removes only strictly named staged spool files and legacy boot subdirs after lock acquisition.
-func sweepOwnedStageSpool(root string) {
+func sweepOwnedStageSpool(root string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return
+		return err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == inboundStageLockFile {
-			continue
-		}
-		if !entry.IsDir() && isOwnedStageSpoolFile(name) {
-			_ = os.Remove(filepath.Join(root, name))
-			continue
-		}
-		if entry.IsDir() && strings.HasPrefix(name, inboundStageSpoolPrefix) {
-			_ = os.RemoveAll(filepath.Join(root, name))
+		if isOwnedStageSpoolFile(name) {
+			if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 func isOwnedStageSpoolFile(name string) bool {
@@ -700,7 +700,8 @@ func (m *InboundStageManager) captureBaseline(ctx context.Context, caller Inboun
 			return nil
 		case nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE:
 			var stored model.Inbound
-			if err := tx.Model(&model.Inbound{}).Where("id = ?", targetID).Take(&stored).Error; err != nil {
+			if err := tx.Select("id", "user_id", "node_id", "tag", "protocol", "snapshot_revision").
+				Where("id = ?", targetID).Take(&stored).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrInboundStageStale
 				}
@@ -757,6 +758,11 @@ func (m *InboundStageManager) Begin(ctx context.Context, caller InboundStageCall
 	if err := m.validateBeginRequest(req, limits); err != nil {
 		return nil, err
 	}
+	releaseHeavy, ok := m.tryAcquireHeavyGate()
+	if !ok {
+		return nil, ErrInboundStageBusy
+	}
+	defer releaseHeavy()
 	dbGen := database.ConnectionGeneration()
 	receiverGuid, err := (&SettingService{}).GetPanelGuid()
 	if err != nil {
@@ -806,20 +812,11 @@ func (m *InboundStageManager) Begin(ctx context.Context, caller InboundStageCall
 			rec.outcome.CommittedState == baseline.stateSum &&
 			rec.outcome.InboundID == baseline.inboundID &&
 			rec.outcome.Tag == baseline.tag {
-			recOutcome := rec.outcome
 			m.mu.Unlock()
 			m.releaseFiles(stale)
-			releaseHeavy, ok := m.tryAcquireHeavyGate()
-			if !ok {
-				return nil, ErrInboundStageBusy
-			}
-			defer releaseHeavy()
-			resolved := verifyStagedOutcomeLive(ctx, recOutcome)
-			if err := ctx.Err(); err != nil {
+			resolved := verifyStagedOutcomeLive(ctx, rec.outcome)
+			if err := m.confirmReplay(ctx, rec, startAbortGen); err != nil {
 				return nil, err
-			}
-			if database.ConnectionGeneration() != dbGen {
-				return nil, ErrInboundStageStale
 			}
 			return &nodepb.InboundStageBeginResponse{
 				MaxTotalBytes:       limits.MaxTotalBytes,
@@ -1130,7 +1127,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			m.releaseFiles(stale)
 			return nil, ErrInboundStageStale
 		}
-		recCopy := *rec
+		abortGen := m.abortGen
 		m.mu.Unlock()
 		m.releaseFiles(stale)
 		releaseHeavy, ok := m.tryAcquireHeavyGate()
@@ -1138,7 +1135,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			return nil, ErrInboundStageBusy
 		}
 		defer releaseHeavy()
-		if !m.verifyReceiptStillCurrent(ctx, &recCopy) {
+		if !m.verifyReceiptStillCurrent(ctx, rec) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -1150,17 +1147,14 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			m.mu.Unlock()
 			return nil, ErrInboundStageStale
 		}
-		resolved := verifyStagedOutcomeLive(ctx, recCopy.outcome)
-		if err := ctx.Err(); err != nil {
+		resolved := verifyStagedOutcomeLive(ctx, rec.outcome)
+		if err := m.confirmReplay(ctx, rec, abortGen); err != nil {
 			return nil, err
-		}
-		if database.ConnectionGeneration() != dbGen {
-			return nil, ErrInboundStageStale
 		}
 		return &nodepb.InboundStageCommitResponse{
 			InboundId:      int64(resolved.InboundID),
 			Tag:            resolved.Tag,
-			PayloadSha256:  recCopy.payloadSHA256,
+			PayloadSha256:  rec.payloadSHA256,
 			Committed:      true,
 			RuntimeOutcome: stageRuntimeOutcome(resolved),
 		}, nil
@@ -1329,7 +1323,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			dbGen:             entry.dbGen,
 			payloadSHA256:     entry.payloadSHA256,
 			totalBytes:        entry.totalBytes,
-			outcome:           outcome,
+			outcome:           applyOutcome,
 			createdAt:         m.now(),
 			lastAppliedTarget: stageTargetKey{op: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, targetID: outcome.InboundID},
 		}
@@ -1414,6 +1408,20 @@ func (m *InboundStageManager) verifyReceiptStillCurrent(ctx context.Context, rec
 	}
 	current, err := m.inboundApplyProofStillCurrent(ctx, rec.outcome)
 	return err == nil && current
+}
+
+func (m *InboundStageManager) confirmReplay(ctx context.Context, rec *inboundStageReceipt, abortGen uint64) error {
+	current := m.verifyReceiptStillCurrent(ctx, rec)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !current || rec.dbGen != database.ConnectionGeneration() ||
+		abortGen != m.abortGen || m.receipts[rec.handle] != rec {
+		return ErrInboundStageStale
+	}
+	return nil
 }
 
 func stageRuntimeOutcome(outcome InboundApplyOutcome) nodepb.InboundStageRuntimeOutcome {

@@ -1901,13 +1901,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		for _, client := range clients {
-			if statEmails[client.Email] {
-				continue
-			}
-			if err := s.AddClientStat(tx, inbound.Id, &client); err != nil {
-				return err
-			}
+		if err := s.addInitialClientStats(tx, inbound.Id, clients, statEmails); err != nil {
+			return err
 		}
 		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
 			return err
@@ -3084,9 +3079,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			applyOutcome = recOutcome
 			return inbound, false, wirecodec.InboundApplyFailed
 		}
-		if s.StageOutcome != nil {
-			recOutcome = verifyStagedOutcomeLive(ctx, recOutcome)
-		} else {
+		if s.StageOutcome == nil {
 			recOutcome = resolveInboundApplyOutcome(recOutcome)
 		}
 		applyOutcome = recOutcome
@@ -3454,7 +3447,7 @@ func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) I
 		return markPending(outcome)
 	}
 	rt, push, _, err := (&InboundService{}).nodePushPlan(&model.Inbound{})
-	local, isLocal := rt.(*runtime.Local)
+	_, isLocal := rt.(*runtime.Local)
 	if !outcome.Enabled {
 		if !outcome.RuntimeApplied && (!outcome.HasXrayFence || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence)) {
 			return markPending(outcome)
@@ -3480,15 +3473,8 @@ func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) I
 	if !ok || ctx.Err() != nil {
 		return markPending(outcome)
 	}
-	matched := false
-	if !outcome.RuntimeApplied {
-		proc := currentXrayProcess()
-		matched = proc != nil && proc.IsRunning() && !proc.Retired() &&
-			proc.LiveInboundMatches(expectedCfg) &&
-			(!isLocal || credentialEpochIdle(local.ClientCredentialEpoch()))
-	} else if proveLiveXrayInbound(rt, expectedCfg).matched {
-		matched = true
-	} else if !isLocal && outcome.HasXrayFence && xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
+	matched := (isLocal || outcome.RuntimeApplied) && proveLiveXrayInbound(rt, expectedCfg).matched
+	if !matched && !isLocal && outcome.HasXrayFence && xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
 		proc := currentXrayProcess()
 		matched = proc != nil && proc.IsRunning() && !proc.Retired() && proc.LiveInboundMatches(expectedCfg)
 	}

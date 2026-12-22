@@ -858,8 +858,11 @@ func xrayEffectiveInboundEqual(a, b *InboundConfig) bool {
 		return false
 	}
 	aRest, aClients, aOK := canonicalVLESSSettingsForLiveMatch(a.Settings)
+	if !aOK || bytes.Equal(a.Settings, b.Settings) {
+		return aOK
+	}
 	bRest, bClients, bOK := canonicalVLESSSettingsForLiveMatch(b.Settings)
-	if !aOK || !bOK || !bytes.Equal(aRest, bRest) || len(aClients) != len(bClients) {
+	if !bOK || !bytes.Equal(aRest, bRest) || len(aClients) != len(bClients) {
 		return false
 	}
 	for email, aKey := range aClients {

@@ -2293,6 +2293,8 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 		// Pause the first replay inside live verification while holding commitGate (outside SQLite tx).
 		entered := make(chan struct{})
 		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
 		var once sync.Once
 		f.rt.mu.Lock()
 		f.rt.liveMatchHook = func() {
@@ -2324,10 +2326,27 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 			t.Fatalf("concurrent Commit replay while heavy gate busy = %v, want ErrInboundStageBusy", err)
 		}
 		beginReq, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		var baselineReads atomic.Int32
+		query := database.GetDB().Callback().Query()
+		const hook = "test:stage_busy_begin_baseline"
+		if err := query.Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+			if tx.Statement.Table == "inbounds" {
+				baselineReads.Add(1)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := f.mgr.Begin(t.Context(), caller, beginReq); !errors.Is(err, ErrInboundStageBusy) {
+			_ = query.Remove(hook)
 			t.Fatalf("concurrent Begin fast-confirm while heavy gate busy = %v, want ErrInboundStageBusy", err)
 		}
-		close(release)
+		if err := query.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+		if got := baselineReads.Load(); got != 0 {
+			t.Fatalf("busy Begin issued %d inbound queries", got)
+		}
+		unblock()
 
 		primary := <-primaryDone
 		if primary.err != nil || primary.resp == nil || primary.resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
@@ -2535,7 +2554,232 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 	})
 }
 
+func TestStageInitialTrafficBatchPreservesImportedAndAccumulatedUsage(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duplicate=%t", duplicate), func(t *testing.T) {
+			f := newStageServiceFixture(t)
+			inbound := f.addInbound(stageTestInbound(t, "stage-traffic-batch", f.nextPort(), "v1", 1))
+			db := database.GetDB()
+			seed := []xray.ClientTraffic{
+				{InboundId: inbound.Id, Email: "imported", Up: 10, Total: 20, Enable: true},
+				{InboundId: inbound.Id, Email: "existing", Down: 30, Total: 40, Enable: true},
+			}
+			if err := db.Create(&seed).Error; err != nil {
+				t.Fatal(err)
+			}
+			clients := []model.Client{{Email: "imported", TotalGB: 100}, {Email: "existing", TotalGB: 200}}
+			for i := range 200 {
+				clients = append(clients, model.Client{Email: fmt.Sprintf("stage-batch-%d", i), Enable: true})
+			}
+			wantTotal := int64(200)
+			if duplicate {
+				wantTotal = 300
+				clients = append(clients, model.Client{Email: "existing", TotalGB: wantTotal})
+			}
+			svc := &InboundService{StageOutcome: &InboundApplyOutcome{}}
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				return svc.addInitialClientStats(tx, inbound.Id, clients, map[string]bool{"imported": true})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var imported, existing xray.ClientTraffic
+			if err := db.First(&imported, seed[0].Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&existing, seed[1].Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if imported.Up != 10 || imported.Total != 20 || !imported.Enable ||
+				existing.Down != 30 || existing.Total != wantTotal || existing.Enable {
+				t.Fatalf("unexpected traffic: imported=%+v existing=%+v", imported, existing)
+			}
+			var added int64
+			if err := db.Model(&xray.ClientTraffic{}).Where("inbound_id = ? AND email LIKE ? AND enable = ?", inbound.Id, "stage-batch-%", true).
+				Count(&added).Error; err != nil || added != 200 {
+				t.Fatalf("new enabled rows = %d, err=%v, want 200", added, err)
+			}
+		})
+	}
+}
+
+func TestStageReceiptRetainsApplyEvidenceWhileLifecycleIsUnsettled(t *testing.T) {
+	for _, source := range []string{"staged apply", "staged disable", "ordinary update receipt"} {
+		t.Run(source, func(t *testing.T) {
+			f := newStageServiceFixture(t)
+			caller := f.caller()
+			seed := f.addInbound(stageTestInbound(t, "stage-temporary-pending", f.nextPort(), "v1", 1))
+			updated := stageTestInbound(t, seed.Tag, seed.Port, "v2", 2)
+			updated.Id = seed.Id
+			if source == "staged disable" {
+				updated.Enable = false
+			}
+			op := nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE
+
+			if source == "ordinary update receipt" {
+				var ordinary model.Inbound
+				webruntime.InboundConfigPushFromProto(webruntime.InboundConfigPushToProto(updated, 0), &ordinary)
+				ordinary.Id, ordinary.UserId = seed.Id, caller.UserID
+				svc := &InboundService{FromNodeSync: true, MasterGuid: caller.MasterGuid}
+				if _, needRestart, err := svc.UpdateInboundContext(t.Context(), &ordinary); err != nil || needRestart {
+					t.Fatalf("ordinary update: needRestart=%v err=%v", needRestart, err)
+				}
+			}
+			req, _ := f.beginStageRequest(t, caller, op, seed.Id, seed.Tag, updated, nil)
+			handle, manifest := f.beginStage(t, caller, op, seed.Id, seed.Tag, updated, nil)
+			commit := &nodepb.InboundStageCommitRequest{Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw))}
+			writes := countStageInboundWrites(t)
+			if source == "ordinary update receipt" {
+				isNeedXrayReconcile.Store(true)
+			}
+			resp, err := f.mgr.Commit(t.Context(), caller, commit, func(ctx context.Context, op nodepb.InboundStageOperation, ib *model.Inbound, precond func(*gorm.DB) error) (*model.Inbound, InboundApplyOutcome, error) {
+				applied, outcome, err := f.apply(ctx, op, ib, precond)
+				isNeedXrayReconcile.Store(true)
+				return applied, outcome, err
+			})
+			if err != nil || !resp.GetCommitted() || resp.GetRuntimeOutcome() != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+				t.Fatalf("commit while lifecycle is unsettled = (%+v, %v), want committed pending", resp, err)
+			}
+			process, completedSeq, applySeq := currentXrayProcess(), xrayLastCompletedSeq.Load(), xrayApplySeq.Load()
+			if source == "ordinary update receipt" && writes.Load() != 0 {
+				t.Fatal("staged commit reapplied the ordinary update")
+			}
+			writes.Store(0)
+			isNeedXrayReconcile.Store(false)
+			replay, err := f.commitStaged(t, caller, handle, manifest)
+			if err != nil || !replay.GetCommitted() || replay.GetRuntimeOutcome() != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+				t.Fatalf("Commit replay = (%+v, %v), want APPLIED", replay, err)
+			}
+			begin, err := f.mgr.Begin(t.Context(), caller, req)
+			if err != nil || !begin.GetAlreadyApplied() || begin.GetHandle() != "" || begin.GetRuntimeOutcome() != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+				t.Fatalf("Begin replay = (%+v, %v), want APPLIED without a new stage", begin, err)
+			}
+			if writes.Load() != 0 || currentXrayProcess() != process || xrayLastCompletedSeq.Load() != completedSeq || xrayApplySeq.Load() != applySeq {
+				t.Fatal("replay changed the database or advanced the runtime lifecycle")
+			}
+		})
+	}
+}
+
+func TestStageReplayRejectsSupersededProofAfterLiveCheck(t *testing.T) {
+	for _, replay := range []string{"Begin", "Commit"} {
+		for _, invalidate := range []string{"revision", "AbortAll"} {
+			t.Run(replay+"/"+invalidate, func(t *testing.T) {
+				f := newStageServiceFixture(t)
+				caller := f.caller()
+				seed := f.addInbound(stageTestInbound(t, "stage-replay-superseded", f.nextPort(), "v1", 1))
+				updated := stageTestInbound(t, seed.Tag, seed.Port, "v2", 2)
+				updated.Id = seed.Id
+				op := nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE
+				req, _ := f.beginStageRequest(t, caller, op, seed.Id, seed.Tag, updated, nil)
+				handle, manifest := f.beginStage(t, caller, op, seed.Id, seed.Tag, updated, nil)
+				resp, err := f.commitStaged(t, caller, handle, manifest)
+				if err != nil || resp.GetRuntimeOutcome() != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+					t.Fatalf("commit = (%+v, %v), want APPLIED", resp, err)
+				}
+
+				interleaved := false
+				f.rt.mu.Lock()
+				f.rt.liveMatchHook = func() {
+					interleaved = true
+					if invalidate == "AbortAll" {
+						f.mgr.AbortAll()
+						return
+					}
+					if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", seed.Id).Update("remark", "superseded during replay").Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.rt.mu.Unlock()
+				if replay == "Begin" {
+					_, err = f.mgr.Begin(t.Context(), caller, req)
+				} else {
+					_, err = f.commitStaged(t, caller, handle, manifest)
+				}
+				if !interleaved || !errors.Is(err, ErrInboundStageStale) {
+					t.Fatalf("replay = %v, interleaved=%t, want stale after live check", err, interleaved)
+				}
+			})
+		}
+	}
+}
+
 func TestStageSpoolOwnershipLocksAndConcurrentLifecycle(t *testing.T) {
+	t.Run("unremovable orphan prevents spool admission", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		root := t.TempDir()
+		orphan := filepath.Join(root, "stage-"+strings.Repeat("f", 32)+".bin")
+		blocker := filepath.Join(orphan, "child")
+		if err := os.Mkdir(orphan, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blocker, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mgr := NewInboundStageManager(root, f.mgr.Limits())
+		t.Cleanup(mgr.Close)
+		caller := f.caller()
+		ib := stageTestInbound(t, "spool-orphan-cleanup", f.nextPort(), "v1", 1)
+		req, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, ib.Tag, ib, nil)
+		if _, err := mgr.Begin(t.Context(), caller, req); !errors.Is(err, ErrInboundStageBusy) {
+			t.Fatalf("Begin with unremovable orphan = %v, want BUSY", err)
+		}
+		if err := os.Remove(blocker); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.Begin(t.Context(), caller, req); err != nil {
+			t.Fatalf("Begin after orphan can be removed: %v", err)
+		}
+		if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("owned orphan remained: %v", err)
+		}
+	})
+
+	t.Run("detached spool still owns the root during unlink", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		mgr := NewInboundStageManager("", f.mgr.Limits())
+		t.Cleanup(mgr.Close)
+		root := defaultStageSpoolRoot()
+		caller := f.caller()
+		ib := stageTestInbound(t, "spool-inflight-unlink", f.nextPort(), "v1", 1)
+		req, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, ib.Tag, ib, nil)
+		begin, err := mgr.Begin(t.Context(), caller, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr.mu.Lock()
+		entry := mgr.stages[begin.Handle]
+		path, detached := mgr.detachEntryLocked(entry)
+		mgr.pendingReleases[path] = entry.totalBytes
+		releases := mgr.drainPendingReleasesLocked()
+		mgr.mu.Unlock()
+		finish := sync.OnceFunc(func() { mgr.releaseFiles(releases) })
+		defer finish()
+		if !detached || len(releases) != 1 {
+			t.Fatalf("detached=%t, releases=%v", detached, releases)
+		}
+		mgr.AbortAll()
+		t.Setenv("XUI_DB_FOLDER", t.TempDir())
+		if _, _, release, err := mgr.acquireSpoolForBegin(); !errors.Is(err, ErrInboundStageBusy) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("root switch while unlink is in flight = %v, want BUSY", err)
+		}
+		contender := NewInboundStageManager(root, mgr.Limits())
+		t.Cleanup(contender.Close)
+		if _, err := contender.Begin(t.Context(), caller, req); !errors.Is(err, ErrInboundStageBusy) {
+			t.Fatalf("contender while unlink is in flight = %v, want BUSY", err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("detached spool disappeared before unlink: %v", err)
+		}
+		finish()
+		if _, err := contender.Begin(t.Context(), caller, req); err != nil {
+			t.Fatalf("contender after unlink and credit: %v", err)
+		}
+	})
+
 	t.Run("active owner protects spool from contender and crash-orphan sweeps only owned files", func(t *testing.T) {
 		f := newStageServiceFixture(t)
 		root := t.TempDir()

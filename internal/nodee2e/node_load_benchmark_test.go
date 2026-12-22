@@ -25,6 +25,8 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -565,6 +567,24 @@ func assertVLESSRejected(t *testing.T, label string, port int, credential string
 }
 
 // TestNodeE2E_StagedInboundScaleBenchmark runs opt-in real paired scale tests (7,349 / 10k / 20k / 54k).
+func seedScaleInboundSettings(p *panel, id int, settings string) {
+	p.t.Helper()
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	err := db.Session(&gorm.Session{Logger: logger.Discard}).Connection(func(conn *gorm.DB) error {
+		// Match the panel's SQLite lock wait for direct fixture writes of multi-MiB settings.
+		if conn.Dialector.Name() == "sqlite" {
+			if err := conn.Exec("PRAGMA busy_timeout=10000").Error; err != nil {
+				return err
+			}
+		}
+		return conn.Exec("UPDATE inbounds SET settings = ? WHERE id = ?", settings, id).Error
+	})
+	if err != nil {
+		p.t.Fatalf("seed scale inbound settings: %v", err)
+	}
+}
+
 func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
 		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run full 7.3k/10k/20k/54k real master/node staged scale suite")
@@ -636,7 +656,7 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 					t.Fatalf("decode seed inbound: err=%v", err)
 				}
 				masterIbID = seedIb.Id
-				setFixtureInboundSettings(master, seedIb.Id, rawAddSettings)
+				seedScaleInboundSettings(master, seedIb.Id, rawAddSettings)
 				// Enable the node now so master reconciles the 54k inbound via real staged ADD.
 				db, closeDB := master.openDB(false)
 				if err := db.Exec("UPDATE nodes SET enable = true, config_dirty = true, config_dirty_at = ? WHERE id = ?", time.Now().UnixMilli(), createdNode.Id).Error; err != nil {
@@ -648,13 +668,15 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			}
 			// Wait for actual confirmed convergence (config_dirty cleared on master) before timing or PID checks.
 			eventually(t, 120*time.Second, fmt.Sprintf("node converges ADD %d memberships and clears dirty", n), func() (bool, string) {
+				if isMasterNodeDirty(master, createdNode.Id) {
+					return false, fmt.Sprintf("dirty=true begin=%d chunk=%d commit=%d", wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
+				}
 				ib, ok := node.inboundOnPort(port)
 				if !ok {
 					return false, fmt.Sprintf("inbound absent begin=%d chunk=%d commit=%d", wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
 				}
-				dirty := isMasterNodeDirty(master, createdNode.Id)
-				return len(ib.emails()) == n && !dirty, fmt.Sprintf("emails=%d dirty=%t begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
-					len(ib.emails()), dirty, wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
+				return len(ib.emails()) == n, fmt.Sprintf("emails=%d begin=%d chunk=%d commit=%d ordAdd=%d ordUpd=%d",
+					len(ib.emails()), wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load())
 			})
 			addElapsed := time.Since(addStarted).Round(time.Millisecond)
 			nodeIb, _ := node.inboundOnPort(port)
@@ -722,17 +744,19 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			}
 			commitsBeforeUpdate := wire.stageCommit.Load()
 			ordUpdBeforeUpdate := wire.ordinaryUpdate.Load()
-			setFixtureInboundSettings(master, masterIbID, marshalScaleSettings(t, updatedClients))
+			seedScaleInboundSettings(master, masterIbID, marshalScaleSettings(t, updatedClients))
 			markMasterNodeDirty(t, master, createdNode.Id)
 			updStarted := time.Now()
 			eventually(t, 120*time.Second, fmt.Sprintf("node converges UPDATE %d memberships and clears dirty", len(updatedClients)), func() (bool, string) {
+				if isMasterNodeDirty(master, createdNode.Id) {
+					return false, fmt.Sprintf("dirty=true commits=%d ordUpd=%d", wire.stageCommit.Load(), wire.ordinaryUpdate.Load())
+				}
 				ib, ok := node.inboundOnPort(port)
 				if !ok {
 					return false, "inbound missing"
 				}
-				dirty := isMasterNodeDirty(master, createdNode.Id)
-				return len(ib.emails()) == len(updatedClients) && !dirty, fmt.Sprintf("emails=%d want=%d dirty=%t commits=%d ordUpd=%d",
-					len(ib.emails()), len(updatedClients), dirty, wire.stageCommit.Load(), wire.ordinaryUpdate.Load())
+				return len(ib.emails()) == len(updatedClients), fmt.Sprintf("emails=%d want=%d commits=%d ordUpd=%d",
+					len(ib.emails()), len(updatedClients), wire.stageCommit.Load(), wire.ordinaryUpdate.Load())
 			})
 			updElapsed := time.Since(updStarted).Round(time.Millisecond)
 			nodeIbUpd, _ := node.inboundOnPort(port)
@@ -772,19 +796,24 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 					"reset":      30,
 				})
 				wire.dropNextCommitResp.Store(true)
-				setFixtureInboundSettings(master, masterIbID, marshalScaleSettings(t, recoveredClients))
+				seedScaleInboundSettings(master, masterIbID, marshalScaleSettings(t, recoveredClients))
 				markMasterNodeDirty(t, master, createdNode.Id)
 				recStarted := time.Now()
 				eventually(t, 120*time.Second, "lost-reply staged commit recovers and converges", func() (bool, string) {
-					ib, ok := node.inboundOnPort(port)
-					if !ok || wire.droppedCommitReply.Load() == 0 {
+					if wire.droppedCommitReply.Load() == 0 {
 						return false, fmt.Sprintf("dropped=%d", wire.droppedCommitReply.Load())
+					}
+					if isMasterNodeDirty(master, createdNode.Id) {
+						return false, fmt.Sprintf("dirty=true begin=%d chunk=%d commit=%d", wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
+					}
+					ib, ok := node.inboundOnPort(port)
+					if !ok {
+						return false, "inbound missing"
 					}
 					if len(ib.emails()) != len(recoveredClients) {
 						return false, fmt.Sprintf("emails=%d want=%d", len(ib.emails()), len(recoveredClients))
 					}
-					dirty := isMasterNodeDirty(master, createdNode.Id)
-					return !dirty, fmt.Sprintf("config_dirty=%t begin=%d chunk=%d commit=%d", dirty, wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load())
+					return true, ""
 				})
 				recoveryElapsed = time.Since(recStarted).Round(time.Millisecond)
 				nodeIbRec, _ := node.inboundOnPort(port)
@@ -810,9 +839,18 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 				}
 			}
 
-			// Verify zero residual stage spool files remain after convergence.
-			if residual, _ := filepath.Glob(filepath.Join(os.TempDir(), "3x-ui-inbound-stage-*", "stage-*.bin")); len(residual) != 0 {
-				t.Fatalf("residual stage spool files left after convergence: %v", residual)
+			spool := filepath.Join(node.dir, "db", ".x-ui-inbound-stage")
+			entries, err := os.ReadDir(spool)
+			if err != nil && (n >= 54000 || !os.IsNotExist(err)) {
+				t.Fatalf("read node spool: %v", err)
+			}
+			for _, entry := range entries {
+				if entry.Name() != ".lock" || entry.IsDir() {
+					t.Fatalf("unexpected residual stage spool entry: %s", entry.Name())
+				}
+			}
+			if n >= 54000 && (len(entries) == 0 || wire.stageChunk.Load() == 0) {
+				t.Fatal("54k case did not exercise the node spool")
 			}
 
 			xrayPID := findChildXrayPID(node)
