@@ -1363,6 +1363,21 @@ export default function ClientsPage() {
     [baseColumns, hiddenColumns],
   );
 
+  // Explicit numeric scroll.x prevents AntD from emitting width:auto (which
+  // disables CSS table-layout:fixed and inflates every column proportionally).
+  const tableScrollX = useMemo(() => {
+    let totalWidth = 32;
+    for (const col of columns) {
+      if (col.hidden) continue;
+      if (typeof col.width === 'number') {
+        totalWidth += col.width;
+      } else if (col.key === 'email') {
+        totalWidth += CLIENT_COLUMN_SIZING.email.minWidth;
+      }
+    }
+    return totalWidth;
+  }, [columns]);
+
   const rowClassName = useCallback(
     (record: ClientRecord) => {
       const bucket = clientBucket(record);
@@ -1846,7 +1861,7 @@ export default function ClientsPage() {
                           pagination={tablePagination}
                           size="small"
                           tableLayout="fixed"
-                          scroll={{ x: true }}
+                          scroll={{ x: tableScrollX }}
                           onChange={onTableChange}
                           locale={{
                             emptyText: (

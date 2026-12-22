@@ -6,14 +6,14 @@ const COLUMN_WIDTHS_KEY = 'clientsColumnWidths';
 export const MAX_COLUMN_WIDTH = 800;
 
 export const CLIENT_COLUMN_SIZING = {
-  actionsEnable: { defaultWidth: 138, minWidth: 118 },
-  email: { defaultWidth: 210, minWidth: 140 },
-  group: { defaultWidth: 96, minWidth: 80 },
-  inboundIds: { defaultWidth: 196, minWidth: 132 },
-  expiryTime: { defaultWidth: 118, minWidth: 96 },
-  statusSpeed: { defaultWidth: 215, minWidth: 170 },
-  traffic: { defaultWidth: 244, minWidth: 200 },
-  remaining: { defaultWidth: 90, minWidth: 76 },
+  actionsEnable: { defaultWidth: 148, minWidth: 114 },
+  email: { defaultWidth: 210, minWidth: 120 },
+  group: { defaultWidth: 96, minWidth: 72 },
+  inboundIds: { defaultWidth: 196, minWidth: 110 },
+  expiryTime: { defaultWidth: 116, minWidth: 84 },
+  statusSpeed: { defaultWidth: 210, minWidth: 148 },
+  traffic: { defaultWidth: 244, minWidth: 185 },
+  remaining: { defaultWidth: 90, minWidth: 68 },
 } as const;
 
 export type ClientColumnKey = keyof typeof CLIENT_COLUMN_SIZING;

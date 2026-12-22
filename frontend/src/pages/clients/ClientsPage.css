@@ -401,7 +401,7 @@
 .clients-page .col-resize-handle::after {
   content: '';
   position: absolute;
-  inset-inline-end: 2px;
+  inset-inline-end: 0;
   top: 6px;
   bottom: 6px;
   width: 2px;
