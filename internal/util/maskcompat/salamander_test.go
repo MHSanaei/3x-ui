@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	xnet "github.com/xtls/xray-core/common/net"
+	_ "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -29,7 +30,7 @@ func coreListensSalamander(t *testing.T, password string) bool {
 	if err != nil {
 		t.Fatalf("memory stream: %v", err)
 	}
-	conn, err := mss.FinalMask.ListenPacket(context.Background(), &xnet.UDPAddr{IP: []byte{127, 0, 0, 1}})
+	conn, err := mss.ListenUDP(context.Background(), &xnet.UDPAddr{IP: []byte{127, 0, 0, 1}})
 	if err != nil {
 		return false
 	}

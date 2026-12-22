@@ -265,7 +265,7 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 		return ErrMoveDestinationConflict
 	}
 	// KeepDisabled stages a draft. The hosting panel checks credentials on activation.
-	for _, validate := range []func(string) error{validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
+	for _, validate := range []func(string) error{validateFinalMaskRealityCombo, validateFinalMaskXmc, validateFinalMaskSalamander, validateXDriveStorage} {
 		if err := validate(row.StreamSettings); err != nil {
 			return err
 		}

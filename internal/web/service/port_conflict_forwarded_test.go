@@ -151,7 +151,7 @@ func TestAddInboundRefusesARelayPortAnAmneziaWGPeerForwards(t *testing.T) {
 				Protocol: model.AmneziaWG, Settings: awgRelayWindowSettings(t, "awg-next"),
 			}
 		}},
-		{"tuic", tuic.SOCKSPortForInbound, func(t *testing.T) *model.Inbound {
+		{"tuic", tuic.RelayPortForInbound, func(t *testing.T) *model.Inbound {
 			return &model.Inbound{
 				Tag: "tuic-next", Enable: true, Listen: "0.0.0.0", Port: 8443,
 				Protocol: model.TUIC, Settings: `{"clients":[]}`,

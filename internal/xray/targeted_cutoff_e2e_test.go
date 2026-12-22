@@ -405,15 +405,11 @@ func readUserCounter(t *testing.T, c *e2eCore, email, direction string) int64 {
 	return resp.GetStat().GetValue()
 }
 
-// TestXrayE2E_ShadowsocksTargetedCutoff pins real-core RemoveUser semantics:
-// stock asserts legacy behavior, XRAY_E2E_TARGETED_CUTOFF=1 requires cutoff.
+// TestXrayE2E_ShadowsocksTargetedCutoff pins what RemoveUser does since 26.12.22 (#7545):
+// it ends the removed user's own sessions and leaves every other user's alone.
 func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 	if os.Getenv("XRAY_E2E_BINARY") == "" {
 		t.Skip("set XRAY_E2E_BINARY to an xray binary to run this test")
-	}
-	requireTargeted := os.Getenv("XRAY_E2E_TARGETED_CUTOFF") == "1"
-	if os.Getenv("XRAY_E2E_TARGETED_CUTOFF") == "" {
-		t.Log("XRAY_E2E_TARGETED_CUTOFF unset: asserting stock legacy behavior")
 	}
 
 	const (
@@ -456,15 +452,6 @@ func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 		wantFileDigest := executableDigestFromFile(core.cmd.Path)
 		if identity == "" || identity != wantFileDigest {
 			t.Fatalf("running core executable identity = %q, want launched binary digest %q", identity, wantFileDigest)
-		}
-		if requireTargeted {
-			wantExpected := os.Getenv("XRAY_E2E_EXPECT_EXECUTABLE_SHA256")
-			if wantExpected == "" {
-				t.Fatal("XRAY_E2E_TARGETED_CUTOFF=1 requires XRAY_E2E_EXPECT_EXECUTABLE_SHA256")
-			}
-			if identity != wantExpected {
-				t.Fatalf("running core executable identity = %q, want %q", identity, wantExpected)
-			}
 		}
 		t.Logf("running core executable identity: %s", identity)
 	}
@@ -627,51 +614,38 @@ func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 	oldConns := append([]*ssTCPStream(nil), authConns...)
 	authMu.Unlock()
 
-	if requireTargeted {
-		// Existing A streams and all concurrent attempts must stop.
-		if err := idleA.waitClosedOrSilent(2*time.Second, []byte("idle-after-cutoff"), tcpEchoBytes); err != nil {
-			t.Fatalf("account A idle TCP: %v", err)
+	// Existing A streams and all concurrent attempts must stop.
+	if err := idleA.waitClosedOrSilent(2*time.Second, []byte("idle-after-cutoff"), tcpEchoBytes); err != nil {
+		t.Fatalf("account A idle TCP: %v", err)
+	}
+	if err := activeA.waitClosedOrSilent(2*time.Second, []byte("active-after-cutoff"), tcpEchoBytes); err != nil {
+		t.Fatalf("account A active TCP: %v", err)
+	}
+	for i, conn := range oldConns {
+		if err := conn.waitClosedOrSilent(2*time.Second, []byte(fmt.Sprintf("concurrent-%d", i)), tcpEchoBytes); err != nil {
+			t.Fatalf("concurrent auth stream %d after cutoff: %v", i, err)
 		}
-		if err := activeA.waitClosedOrSilent(2*time.Second, []byte("active-after-cutoff"), tcpEchoBytes); err != nil {
-			t.Fatalf("account A active TCP: %v", err)
-		}
-		for i, conn := range oldConns {
-			if err := conn.waitClosedOrSilent(2*time.Second, []byte(fmt.Sprintf("concurrent-%d", i)), tcpEchoBytes); err != nil {
-				t.Fatalf("concurrent auth stream %d after cutoff: %v", i, err)
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
-		udpBefore = udpEchoBytes.Load()
-		if err := clientA.sendUDP(t, udpA, loopback, udpEchoPort, []byte("cached-udp-after-cutoff")); err != nil {
-			t.Fatalf("send cached UDP association after cutoff: %v", err)
-		}
-		if reply, err := clientA.recvUDP(udpA, 500*time.Millisecond); err == nil {
-			t.Fatalf("cached UDP association passed payload after cutoff: %q", reply)
-		}
-		if udpEchoBytes.Load() != udpBefore {
-			t.Fatalf("cached UDP payload reached the target after cutoff")
-		}
-		// No bytes attributed to A after the cutoff and before re-adding it.
-		upAfterCutoff := readUserCounter(t, core, emailA, "uplink")
-		downAfterCutoff := readUserCounter(t, core, emailA, "downlink")
-		time.Sleep(250 * time.Millisecond)
-		if got := readUserCounter(t, core, emailA, "uplink"); got != upAfterCutoff {
-			t.Fatalf("account A uplink grew from %d to %d after cutoff", upAfterCutoff, got)
-		}
-		if got := readUserCounter(t, core, emailA, "downlink"); got != downAfterCutoff {
-			t.Fatalf("account A downlink grew from %d to %d after cutoff", downAfterCutoff, got)
-		}
-	} else {
-		// Stock core only drops the credential; established sessions remain live.
-		if err := idleA.sendAndExpect([]byte("stock-idle-still-live")); err != nil {
-			t.Fatalf("stock idle TCP did not retain legacy behavior: %v", err)
-		}
-		if err := activeA.sendAndExpect([]byte("stock-active-still-live")); err != nil {
-			t.Fatalf("stock active TCP did not retain legacy behavior: %v", err)
-		}
-		if err := clientA.udpExchange(t, udpA, loopback, udpEchoPort, []byte("stock-udp-still-live")); err != nil {
-			t.Fatalf("stock cached UDP association did not retain legacy behavior: %v", err)
-		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	udpBefore = udpEchoBytes.Load()
+	if err := clientA.sendUDP(t, udpA, loopback, udpEchoPort, []byte("cached-udp-after-cutoff")); err != nil {
+		t.Fatalf("send cached UDP association after cutoff: %v", err)
+	}
+	if reply, err := clientA.recvUDP(udpA, 500*time.Millisecond); err == nil {
+		t.Fatalf("cached UDP association passed payload after cutoff: %q", reply)
+	}
+	if udpEchoBytes.Load() != udpBefore {
+		t.Fatalf("cached UDP payload reached the target after cutoff")
+	}
+	// No bytes attributed to A after the cutoff and before re-adding it.
+	upAfterCutoff := readUserCounter(t, core, emailA, "uplink")
+	downAfterCutoff := readUserCounter(t, core, emailA, "downlink")
+	time.Sleep(250 * time.Millisecond)
+	if got := readUserCounter(t, core, emailA, "uplink"); got != upAfterCutoff {
+		t.Fatalf("account A uplink grew from %d to %d after cutoff", upAfterCutoff, got)
+	}
+	if got := readUserCounter(t, core, emailA, "downlink"); got != downAfterCutoff {
+		t.Fatalf("account A downlink grew from %d to %d after cutoff", downAfterCutoff, got)
 	}
 
 	// Removing and immediately re-adding A must not revive its old sessions.
@@ -680,28 +654,26 @@ func TestXrayE2E_ShadowsocksTargetedCutoff(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("re-add account A: %v", err)
 	}
-	if requireTargeted {
-		if err := idleA.waitClosedOrSilent(2*time.Second, []byte("old-idle-after-readd"), tcpEchoBytes); err != nil {
-			t.Fatalf("account A old idle TCP revived after re-add: %v", err)
+	if err := idleA.waitClosedOrSilent(2*time.Second, []byte("old-idle-after-readd"), tcpEchoBytes); err != nil {
+		t.Fatalf("account A old idle TCP revived after re-add: %v", err)
+	}
+	if err := activeA.waitClosedOrSilent(2*time.Second, []byte("old-active-after-readd"), tcpEchoBytes); err != nil {
+		t.Fatalf("account A old active TCP revived after re-add: %v", err)
+	}
+	for i, conn := range oldConns {
+		if err := conn.waitClosedOrSilent(2*time.Second, []byte(fmt.Sprintf("concurrent-readd-%d", i)), tcpEchoBytes); err != nil {
+			t.Fatalf("account A concurrent old stream %d revived after re-add: %v", i, err)
 		}
-		if err := activeA.waitClosedOrSilent(2*time.Second, []byte("old-active-after-readd"), tcpEchoBytes); err != nil {
-			t.Fatalf("account A old active TCP revived after re-add: %v", err)
-		}
-		for i, conn := range oldConns {
-			if err := conn.waitClosedOrSilent(2*time.Second, []byte(fmt.Sprintf("concurrent-readd-%d", i)), tcpEchoBytes); err != nil {
-				t.Fatalf("account A concurrent old stream %d revived after re-add: %v", i, err)
-			}
-		}
-		udpBefore = udpEchoBytes.Load()
-		if err := clientA.sendUDP(t, udpA, loopback, udpEchoPort, []byte("old-udp-after-readd")); err != nil {
-			t.Fatalf("send old UDP association after re-add: %v", err)
-		}
-		if reply, err := clientA.recvUDP(udpA, 500*time.Millisecond); err == nil {
-			t.Fatalf("account A old UDP association revived after re-add: %q", reply)
-		}
-		if udpEchoBytes.Load() != udpBefore {
-			t.Fatalf("old UDP payload reached the target after re-add")
-		}
+	}
+	udpBefore = udpEchoBytes.Load()
+	if err := clientA.sendUDP(t, udpA, loopback, udpEchoPort, []byte("old-udp-after-readd")); err != nil {
+		t.Fatalf("send old UDP association after re-add: %v", err)
+	}
+	if reply, err := clientA.recvUDP(udpA, 500*time.Millisecond); err == nil {
+		t.Fatalf("account A old UDP association revived after re-add: %q", reply)
+	}
+	if udpEchoBytes.Load() != udpBefore {
+		t.Fatalf("old UDP payload reached the target after re-add")
 	}
 	// A fresh login after re-add gets a new lifetime and works for both transports.
 	readdedTCP := clientA.dialSS(t, loopback, tcpEchoPort)

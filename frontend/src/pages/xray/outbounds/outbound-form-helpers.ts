@@ -1,12 +1,11 @@
 import { rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
+import { MULTIPLEX_PROTOCOLS } from '@/lib/xray/multiplex';
 import { canEnableOutboundTls, canEnableReality } from '@/lib/xray/protocol-capabilities';
 import type { OutboundFormValues } from '@/schemas/forms/outbound-form';
 import { XDriveStreamSettingsSchema } from '@/schemas/protocols/stream/xdrive';
 
-import { MUX_PROTOCOLS } from './outbound-form-constants';
-
-export function isMuxAllowed(protocol: string, flow: string, network: string): boolean {
-  if (!MUX_PROTOCOLS.has(protocol)) return false;
+export function isMultiplexAllowed(protocol: string, flow: string, network: string): boolean {
+  if (!MULTIPLEX_PROTOCOLS.has(protocol)) return false;
   if (protocol === 'vless' && flow) return false;
   if (network === 'xhttp') return false;
   return true;

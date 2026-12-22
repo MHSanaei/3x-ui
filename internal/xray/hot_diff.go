@@ -234,7 +234,7 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 			return false
 		}
 		if exists && (inboundUsesSocksAccounts(oldIb) || inboundUsesSocksAccounts(newIb)) {
-			logger.Debug("hot diff: inbound [", oldIb.Tag, "] is a password-auth SOCKS5 inbound (e.g. TUIC or AmneziaWG relay); a gRPC remove+add reports success but was observed in production to silently drop an account, forcing a full restart instead of a hot swap")
+			logger.Debug("hot diff: inbound [", oldIb.Tag, "] is a password-auth SOCKS5 inbound (e.g. the AmneziaWG relay); a gRPC remove+add reports success but was observed in production to silently drop an account, forcing a full restart instead of a hot swap")
 			return false
 		}
 		diff.RemovedInboundTags = append(diff.RemovedInboundTags, oldIb.Tag)
@@ -263,7 +263,7 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 			return false
 		}
 		if inboundUsesSocksAccounts(newIb) {
-			logger.Debug("hot diff: new inbound [", newIb.Tag, "] is a password-auth SOCKS5 inbound (e.g. TUIC or AmneziaWG relay); forcing a full restart instead of a hot add, same reasoning as the existing-inbound case above")
+			logger.Debug("hot diff: new inbound [", newIb.Tag, "] is a password-auth SOCKS5 inbound (e.g. the AmneziaWG relay); forcing a full restart instead of a hot add, same reasoning as the existing-inbound case above")
 			return false
 		}
 		raw, err := json.Marshal(newIb)
@@ -295,7 +295,8 @@ func InboundClientEmails(inbound *InboundConfig) map[string]struct{} {
 }
 
 func addInboundClientEmails(dst map[string]struct{}, inbound *InboundConfig) {
-	if inbound == nil {
+	// TUIC ends its own clients' sessions, so its relay must not count as serving them.
+	if inbound == nil || inbound.TuicRelay {
 		return
 	}
 	var settings struct {
@@ -630,8 +631,8 @@ func InboundUsesTproxy(ib *InboundConfig) bool {
 }
 
 // inboundUsesSocksAccounts reports whether an inbound is a password-auth
-// SOCKS5 inbound. TUIC and AmneziaWG generate this shape through
-// injectTuicRelay and injectAmneziawgnetSocks in internal/web/service/xray.go.
+// SOCKS5 inbound. AmneziaWG generates this shape through
+// injectAmneziawgnetSocks in internal/web/service/xray.go.
 // The panel, per-node and MTProto egress bridges use "noauth" without
 // per-account identity, so this check does not affect those bridges.
 //

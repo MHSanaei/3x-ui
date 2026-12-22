@@ -34,7 +34,7 @@ question it already answers.
   `internal/amneziawg/` derives the instance and peers from an inbound and
   generates + validates the 3.1 obfuscation parameters.
 - TUIC v5 inbounds also run in-process (`internal/tuic/`, on quic-go) and relay
-  into Xray over loopback SOCKS5. There is no `tuic-server` binary any more; the
+  into Xray over a loopback Trojan inbound. There is no `tuic-server` binary any more; the
   install scripts only clean up an old one.
 - OpenVPN is an OUTBOUND only: `internal/openvpn/` runs a userspace client on
   `github.com/hamedsanaei/openvpn-go` and hands its traffic to Xray.

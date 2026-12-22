@@ -45,11 +45,18 @@ Outbound-соединения, правила маршрутизации, бал
 
 Прокси-исходящее соединение (VLESS, VMess, Trojan, Shadowsocks) пересылает трафик
 на другой сервер — удобно для цепочек или отправки выборочного трафика за рубеж.
-Учитывайте форматы, которые использует 3x-ui: **VLESS — плоская форма**
-(`address`/`port`/`id`/`flow`/`encryption`), **VMess использует
-`settings.vnext[]`**, а **Trojan/Shadowsocks используют `settings.servers[]`**.
+Сервер указывается **плоско в `settings`**: `address` и `port` рядом с учётными
+данными (`id`, `password`, `method` или `user`/`pass`). Xray-core 26.12.22 не
+принимает прежние вложенные списки `settings.vnext[]` и `settings.servers[]`;
+панель переписывает их при обновлении и при сохранении.
 `streamSettings` должны отражать [транспорт и безопасность](/docs/config/transports)
 назначения.
+
+**Multiplex** передаёт несколько соединений внутри одного туннельного. Он доступен
+только для VLESS и VMess и задаётся в `settings.multiplex` (`maxInnerConns` для TCP,
+`xudpMaxInnerConns` для UDP). Xray-core 26.12.22 игнорирует прежний `mux` на уровне
+исходящего; панель переносит его в `settings.multiplex`, который ядра до 26.12.22 не
+читают.
 
 Соберите любое исходящее соединение ниже и вставьте JSON в **Xray Settings → Outbounds**:
 
