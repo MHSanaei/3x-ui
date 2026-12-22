@@ -46,8 +46,8 @@ func (x *XrayAPI) CheckTCPInboundSocketsClosed(ctx context.Context, pid int, tag
 	return ctx.Err()
 }
 
-// CheckInboundUnregistered confirms that the core no longer accepts new
-// sessions through this handler. Already established sessions may still exist.
+// CheckInboundUnregistered confirms that the core accepts no new sessions through this handler.
+// Established ones end with it from Xray-core 26.12.22 on (#7545); an older core keeps them.
 func (x *XrayAPI) CheckInboundUnregistered(ctx context.Context, tag string) error {
 	if tag == "" || x.HandlerServiceClient == nil {
 		return errors.New("listener verification requires an inbound tag and a running Xray API")
