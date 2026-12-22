@@ -124,7 +124,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			// of the inputs to GetXrayConfig until the child has been launched.
 			if tx.Name() == database.DialectPostgres {
 				const lockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, client_global_traffics, " +
-					"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE"
+					"inbound_fallbacks, outbound_subscriptions, nodes, master_routings IN SHARE MODE"
 				// Let an in-flight accounting tick finish before checking authorization.
 				lockCtx, cancelLock := context.WithTimeout(context.Background(), xrayRecoveryLockWait)
 				err := tx.WithContext(lockCtx).Exec(lockInputs).Error

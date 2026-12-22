@@ -104,4 +104,18 @@ describe('i18n keys', () => {
       expect(orphans, `${file} has keys absent from en-US:\n  ${orphans.join('\n  ')}`).toEqual([]);
     }
   });
+
+  it('every {placeholder} is a name i18next can fill, not text it would print raw', () => {
+    const raw = readdirSync(translationDir)
+      .filter((file) => file.endsWith('.json'))
+      .flatMap((file) =>
+        Array.from(
+          readFileSync(join(translationDir, file), 'utf8').matchAll(/(?<!\{)\{([^{}\n]*)\}(?!\})/g),
+          (m) => m[1],
+        )
+          .filter((name) => !/^\w+$/.test(name))
+          .map((name) => `${file}: {${name}}`),
+      );
+    expect(raw).toEqual([]);
+  });
 });

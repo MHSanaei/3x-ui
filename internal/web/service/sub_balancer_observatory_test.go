@@ -32,7 +32,7 @@ func TestSafeSubBalancerObservatoryTiming(t *testing.T) {
 		{"nonpositive sampling normalizes to 10", "1m", -5, true},
 		{"max boundary", maxAt1000.String(), 1000, true},
 		{"max boundary plus one ns", (maxAt1000 + 1).String(), 1000, false},
-		{"positive wrap", "2600h", 1000, false},
+		{"negative wrap", "2600h", 1000, false},
 		{"unparseable interval", "soon", 2, false},
 		{"empty interval", "", 2, false},
 	}
