@@ -1064,7 +1064,7 @@ jobs:
 
           outputs = {
               "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
-              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, protobuf_variants),
+              "postgres": cases(postgres, dict.fromkeys(postgres, "10m"), protobuf_variants),
               "required-jobs": [
                   f"node-e2e-{engine} ({shard})"
                   for engine, groups in (("sqlite", sqlite), ("postgres", postgres))
