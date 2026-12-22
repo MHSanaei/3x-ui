@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { keys } from '@/api/queryKeys';
 import { useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
-import { makeTestQueryClient } from '@/test/test-utils';
+import { makeTestQueryClient, settleQueries } from '@/test/test-utils';
 import { HttpUtil, Msg } from '@/utils';
 
 afterEach(() => {
@@ -198,7 +198,8 @@ describe('useClientTunnelConfigs', () => {
       const texts = () => result.current.wireguard.map(({ text }) => text);
       await waitFor(() => expect(texts()).toEqual(['new']));
 
-      await act(async () => first.settle(new Msg(true, '', served)));
+      first.settle(new Msg(true, '', served));
+      await settleQueries();
       expect(texts()).toEqual(['new']);
     });
   });
@@ -288,7 +289,8 @@ describe('useClientTunnelConfigs', () => {
       rerender(here);
       await waitFor(() => expect(reads).toHaveLength(0));
 
-      await act(async () => first.settle(new Msg(true, '', served)));
+      first.settle(new Msg(true, '', served));
+      await settleQueries();
       expect(result.current.wireguard).toEqual([]);
       expect(result.current.isLoading).toBe(true);
 
@@ -314,7 +316,8 @@ describe('useClientTunnelConfigs', () => {
       const texts = () => result.current.wireguard.map(({ text }) => text);
       await waitFor(() => expect(texts()).toEqual(['new']));
 
-      await act(async () => first.settle(new Msg(true, '', served)));
+      first.settle(new Msg(true, '', served));
+      await settleQueries();
       expect(texts()).toEqual(['new']);
     });
 
