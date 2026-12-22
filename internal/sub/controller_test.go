@@ -987,7 +987,7 @@ func TestSubs_SS2022UserinfoFollowsTheClient(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseLink: %v", err)
 			}
-			server := parsed.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+			server := parsed.Outbound["settings"].(map[string]any)
 			if server["password"] != srvKey+":"+cliKey {
 				t.Fatalf("password read back = %q, want %q", server["password"], srvKey+":"+cliKey)
 			}

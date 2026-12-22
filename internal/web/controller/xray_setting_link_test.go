@@ -43,7 +43,7 @@ func TestParseOutboundLinkReturnsTheTemplateOutbound(t *testing.T) {
 	if !success {
 		t.Fatalf("parse failed: %s", msg)
 	}
-	server := obj["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	server := obj["settings"].(map[string]any)
 	if obj["protocol"] != "trojan" || obj["tag"] != "edge" || server["address"] != "example.com" ||
 		server["port"] != float64(8443) || server["password"] != "p@ss" {
 		t.Fatalf("outbound = %v", obj)

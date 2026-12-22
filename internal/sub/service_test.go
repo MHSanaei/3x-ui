@@ -1286,6 +1286,24 @@ func TestMarshalFinalMask_PutsUDPHopLast(t *testing.T) {
 	}
 }
 
+// xray-core 26.12.22 (#7532) relays a client's UDP through "turn", which dials its own socket: the
+// core refuses it anywhere but last, and a hop range beside it has no socket left to rotate.
+func TestMarshalFinalMask_PutsTurnLastAndAlone(t *testing.T) {
+	turn := map[string]any{"type": "turn", "settings": map[string]any{"servers": []any{
+		map[string]any{"server": "turn.test:3478", "username": "u", "password": "p"},
+	}}}
+	fm := map[string]any{"udp": []any{
+		turn,
+		map[string]any{"type": "salamander", "settings": map[string]any{"password": "s3cr3t"}},
+		udpHopMask("20000-30000"),
+	}}
+	out, ok := marshalFinalMask(fm)
+	want := `{"udp":[{"settings":{"password":"s3cr3t"},"type":"salamander"},{"settings":{"servers":[{"password":"p","server":"turn.test:3478","username":"u"}]},"type":"turn"}]}`
+	if !ok || out != want {
+		t.Fatalf("marshalFinalMask = %s, want %s", out, want)
+	}
+}
+
 func TestHasFinalMaskContent(t *testing.T) {
 	if hasFinalMaskContent(nil) {
 		t.Fatal("nil should not count as content")

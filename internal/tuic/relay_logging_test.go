@@ -28,7 +28,7 @@ func audit3LogsStart(t *testing.T, level, marker, relayAddr string) (*Server, *c
 		Certificate: string(cert), PrivateKey: string(key), ALPN: []string{"h3"},
 		AuthenticationTimeout: 2, MaxIdleTime: 30, LogLevel: level,
 		Clients: []TuicClientSettings{{UUID: id.String(), Password: password, Email: "audit3-log@example.test"}},
-	}, &SocksRelay{Addr: relayAddr, Password: "audit3-socks-pass"})
+	}, &Relay{Addr: relayAddr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +76,7 @@ func TestAudit3RealEventsRespectThresholdAndDoNotExposeSecrets(t *testing.T) {
 	for _, level := range []string{"debug", "info", "warn", "error"} {
 		t.Run(level, func(t *testing.T) {
 			marker := fmt.Sprintf("audit3-logs-%s-%d", level, time.Now().UnixNano())
-			relayAddr, cleanup := startMockSocks5Server(t, "audit3-log@example.test", "audit3-socks-pass")
-			defer cleanup()
+			relayAddr := startFakeRelay(t, "audit3-log@example.test").addr()
 			s, c, id, password, token := audit3LogsStart(t, level, marker, relayAddr)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -194,8 +193,7 @@ func TestAudit3RealEventsRespectThresholdAndDoNotExposeSecrets(t *testing.T) {
 
 func TestAudit3TCPFailuresMustNotFloodPanelLogs(t *testing.T) {
 	marker := fmt.Sprintf("audit3-flood-%d", time.Now().UnixNano())
-	relayAddr, cleanup := startMockSocks5Server(t, "audit3-log@example.test", "audit3-socks-pass")
-	defer cleanup()
+	relayAddr := startFakeRelay(t, "audit3-log@example.test").addr()
 	_, c, _, _, _ := audit3LogsStart(t, "warn", marker, relayAddr)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -220,8 +218,7 @@ func TestAudit3TCPFailuresMustNotFloodPanelLogs(t *testing.T) {
 
 func TestAudit3BiStreamCreditKeepsTCPEchoUsable(t *testing.T) {
 	marker := fmt.Sprintf("audit3-credit-%d", time.Now().UnixNano())
-	relayAddr, cleanup := startMockSocks5Server(t, "audit3-log@example.test", "audit3-socks-pass")
-	defer cleanup()
+	relayAddr := startFakeRelay(t, "audit3-log@example.test").addr()
 	_, c, _, _, _ := audit3LogsStart(t, "error", marker, relayAddr)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

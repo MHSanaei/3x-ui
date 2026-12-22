@@ -142,7 +142,7 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	p.cli("setting", "-username", "e2e", "-password", "e2e-pass", "-port", strconv.Itoa(p.port), "-webBasePath", "/")
 	db, closeDB := p.openDB(false)
 	defer closeDB()
-	if core := os.Getenv("XUI_NODE_E2E_XRAY_BINARY"); core != "" {
+	if core := fixtureCoreFor(t, bin); core != "" {
 		installFixtureCore(t, p, core)
 		p.corePort = freePort(t)
 		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(p.corePort, 0)}).Error; err != nil {
@@ -155,6 +155,44 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	}
 	t.Cleanup(p.stop)
 	return p
+}
+
+// fixtureCoreFor returns the core a panel ships with. An older panel cannot hot-apply to a
+// newer core that renamed a message, as 26.12.22 did with raw.Config (#7582).
+func fixtureCoreFor(t *testing.T, bin string) string {
+	t.Helper()
+	current := os.Getenv("XUI_NODE_E2E_XRAY_BINARY")
+	if current == "" {
+		return ""
+	}
+	for _, older := range []struct{ panel, core string }{
+		{"XUI_NODE_E2E_OLD_BINARY", "XUI_NODE_E2E_OLD_XRAY_BINARY"},
+		{"XUI_NODE_E2E_PRE_UPGRADE_BINARY", "XUI_NODE_E2E_PRE_UPGRADE_XRAY_BINARY"},
+	} {
+		if bin != os.Getenv(older.panel) {
+			continue
+		}
+		core := os.Getenv(older.core)
+		if core == "" {
+			t.Fatalf("set %s to the core pinned by the go.mod of %s", older.core, older.panel)
+		}
+		return core
+	}
+	return current
+}
+
+// upgrade replaces a stopped panel and its core together, as a release archive does.
+func (p *panel) upgrade(bin string) {
+	p.t.Helper()
+	p.bin = bin
+	core := fixtureCoreFor(p.t, bin)
+	if core == "" {
+		return
+	}
+	if err := os.Remove(filepath.Join(p.dir, "bin", xray.GetBinaryName())); err != nil {
+		p.t.Fatalf("%s: remove the old core: %v", p.name, err)
+	}
+	installFixtureCore(p.t, p, core)
 }
 
 func installFixtureCore(t *testing.T, p *panel, source string) {

@@ -75,7 +75,7 @@ func TestGetXrayConfig_LeavesOutAStoredXDriveInboundTheCoreRefuses(t *testing.T)
 	}
 }
 
-// A template XDRIVE outbound from before 26.10.17 lacks the VLESS encryption and mux the core now
+// A template XDRIVE outbound from before 26.10.17 lacks the VLESS encryption the core now
 // requires; the build drops only that one instead of letting the core refuse the whole config.
 func TestGetXrayConfig_DropsATemplateXDriveOutboundTheCoreRefuses(t *testing.T) {
 	setupConflictDB(t)

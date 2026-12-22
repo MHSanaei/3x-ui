@@ -5,19 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -366,88 +366,21 @@ const (
 	subBalancerProbeURL = "https://www.google.com/generate_204"
 )
 
-// subBalancerObservatoryConfig is the panel-wide burstObservatory ping config
-// emitted into every client-side balancer doc (subJsonObservatory setting).
-type subBalancerObservatoryConfig struct {
-	Destination  string `json:"destination"`
-	Connectivity string `json:"connectivity"`
-	Interval     string `json:"interval"`
-	Sampling     int    `json:"sampling"`
-	Timeout      string `json:"timeout"`
-	HTTPMethod   string `json:"httpMethod"`
-}
+type subBalancerObservatoryConfig = service.SubBalancerObservatoryConfig
 
 func defaultSubBalancerObservatoryConfig() subBalancerObservatoryConfig {
-	return subBalancerObservatoryConfig{
-		Destination:  subBalancerProbeURL,
-		Connectivity: "",
-		Interval:     "1m",
-		Sampling:     2,
-		Timeout:      "5s",
-		HTTPMethod:   "HEAD",
-	}
+	return service.DefaultSubBalancerObservatoryConfig()
 }
 
-// SetObservatoryConfig overrides defaults from the panel JSON setting. An empty
-// cfg keeps all defaults; invalid values fall back with a warning, never panic.
+// SetObservatoryConfig applies the historical lax panel setting parsing.
 func (s *SubJsonService) SetObservatoryConfig(cfg string) {
-	s.observatory = defaultSubBalancerObservatoryConfig()
-	if cfg == "" {
-		return
-	}
-	var parsed subBalancerObservatoryConfig
-	if err := json.Unmarshal([]byte(cfg), &parsed); err != nil {
-		logger.Warningf("subJsonObservatory: invalid JSON %q, using defaults: %v", cfg, err)
-		return
-	}
-	if parsed.Destination != "" {
-		if validProbeURL(parsed.Destination) {
-			s.observatory.Destination = parsed.Destination
-		} else {
-			logger.Warningf("subJsonObservatory: invalid destination %q, keeping default %q", parsed.Destination, s.observatory.Destination)
-		}
-	}
-	if parsed.Connectivity != "" {
-		if validProbeURL(parsed.Connectivity) {
-			s.observatory.Connectivity = parsed.Connectivity
-		} else {
-			logger.Warningf("subJsonObservatory: invalid connectivity %q, keeping default (skip)", parsed.Connectivity)
-		}
-	}
-	if parsed.Interval != "" {
-		if _, err := time.ParseDuration(parsed.Interval); err == nil {
-			s.observatory.Interval = parsed.Interval
-		} else {
-			logger.Warningf("subJsonObservatory: invalid interval %q, keeping default %q", parsed.Interval, s.observatory.Interval)
-		}
-	}
-	if parsed.Sampling > 0 {
-		s.observatory.Sampling = parsed.Sampling
-	}
-	if parsed.Timeout != "" {
-		if _, err := time.ParseDuration(parsed.Timeout); err == nil {
-			s.observatory.Timeout = parsed.Timeout
-		} else {
-			logger.Warningf("subJsonObservatory: invalid timeout %q, keeping default %q", parsed.Timeout, s.observatory.Timeout)
-		}
-	}
-	if parsed.HTTPMethod == "HEAD" || parsed.HTTPMethod == "GET" {
-		s.observatory.HTTPMethod = parsed.HTTPMethod
-	}
+	s.observatory = service.ParseSubBalancerObservatoryConfig(cfg)
 }
 
-// validProbeURL accepts only absolute http(s) URLs so a malformed probe or
-// connectivity value can't slip into the emitted burstObservatory.
-func validProbeURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u == nil {
-		return false
-	}
-	return u.Scheme == "http" || u.Scheme == "https"
-}
-
-func (s *SubJsonService) balancerObservatory(prefix string) map[string]any {
-	o := s.observatory
+// balancerObservatory is the burst observatory of one balancer: the panel
+// config under its override, with an unsafe timing override discarded.
+func (s *SubJsonService) balancerObservatory(prefix string, balancer *model.SubBalancer) map[string]any {
+	o := service.ResolveSubBalancerObservatory(s.observatory, balancer.Observatory)
 	return map[string]any{
 		"subjectSelector": []string{prefix},
 		"pingConfig": map[string]any{
@@ -721,7 +654,7 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 	// leastPing/leastLoad require a burst observatory (Xray refuses to start
 	// them without one); fallbackTag above covers the probe-outage case.
 	if isObservatory {
-		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix)
+		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix, balancer)
 	}
 
 	config, _ := json.MarshalIndent(newConfigJson, "", "  ")
@@ -827,7 +760,8 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		}
 		// A host's legacy hop still needs the mask; the last-merged hop, the host's, wins.
 		maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-		maskcompat.NormalizeUDPHop(newStream["finalmask"])
+		maskcompat.NormalizeSocketMask(newStream["finalmask"])
+		streamcompat.ReplaceRefusedValues(newStream)
 		streamSettings, _ := json.MarshalIndent(newStream, "", "  ")
 		hostMux := hostMuxOverride(extPrxy)
 
@@ -1071,6 +1005,7 @@ func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_ut
 		"security": security,
 		"level":    8,
 	}
+	addMultiplex(outbound.Settings, outbound.Mux)
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
@@ -1097,9 +1032,22 @@ func (s *SubJsonService) genVless(subReq *SubService, inbound *model.Inbound, st
 		settings["flow"] = client.Flow
 		outbound.Mux = muxWithoutTCP(mux)
 	}
+	addMultiplex(settings, outbound.Mux)
 	outbound.Settings = settings
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
+}
+
+// addMultiplex repeats mux as the settings.multiplex clients on xray-core 26.12.22 (#7364) read;
+// they ignore the outbound-level mux, which older clients still need.
+func addMultiplex(settings map[string]any, mux json_util.RawMessage) {
+	var legacy map[string]any
+	if json.Unmarshal(mux, &legacy) != nil {
+		return
+	}
+	if multiplex := outboundcompat.Multiplex(legacy); multiplex != nil {
+		settings["multiplex"] = multiplex
+	}
 }
 
 // XTLS flows reject TCP mux.cool ("unexpected network TCP"); concurrency -1
@@ -1121,51 +1069,34 @@ func muxWithoutTCP(mux string) json_util.RawMessage {
 }
 
 func (s *SubJsonService) genServer(subReq *SubService, inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client, mux string) json_util.RawMessage {
-	outbound := Outbound{}
-
-	serverData := make([]ServerSetting, 1)
-	serverData[0] = ServerSetting{
-		Address:  inbound.Listen,
-		Port:     inbound.Port,
-		Level:    8,
-		Password: client.Password,
+	settings := map[string]any{
+		"address":  inbound.Listen,
+		"port":     inbound.Port,
+		"password": client.Password,
+		"level":    8,
 	}
-
 	if inbound.Protocol == model.Shadowsocks {
 		inboundSettings := subReq.linkSettings(inbound)
 		method, _ := inboundSettings["method"].(string)
-		serverData[0].Method = method
+		settings["method"] = method
 
 		// server password in multi-user 2022 protocols
 		if strings.HasPrefix(method, "2022") {
 			if serverPassword, ok := inboundSettings["password"].(string); ok {
-				serverData[0].Password = fmt.Sprintf("%s:%s", serverPassword, client.Password)
+				settings["password"] = fmt.Sprintf("%s:%s", serverPassword, client.Password)
 			}
 		}
 	}
 
-	outbound.Protocol = string(inbound.Protocol)
-	outbound.Tag = "proxy"
+	// Flat like genVnext and genVless: xray-core 26.12.22 (#7599) refuses the "servers" list.
+	outbound := Outbound{
+		Protocol:       string(inbound.Protocol),
+		Tag:            "proxy",
+		StreamSettings: streamSettings,
+		Settings:       settings,
+	}
 	if mux != "" {
 		outbound.Mux = json_util.RawMessage(mux)
-	}
-	outbound.StreamSettings = streamSettings
-
-	// Wrap the endpoint in a "servers" array (the standard Xray schema for
-	// Shadowsocks/Trojan outbounds). The flat top-level form only parses on very
-	// recent xray-core; older bundled cores (e.g. in v2rayN) reject it, so SS
-	// links fail to connect. See genVnext/genVless for the VMess/VLESS shape.
-	server := map[string]any{
-		"address":  serverData[0].Address,
-		"port":     serverData[0].Port,
-		"password": serverData[0].Password,
-		"level":    8,
-	}
-	if inbound.Protocol == model.Shadowsocks {
-		server["method"] = serverData[0].Method
-	}
-	outbound.Settings = map[string]any{
-		"servers": []any{server},
 	}
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
@@ -1208,7 +1139,8 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 		newStream["finalmask"] = mergeFinalMask(newStream["finalmask"], finalmask)
 	}
 	maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-	maskcompat.NormalizeUDPHop(newStream["finalmask"])
+	maskcompat.NormalizeSocketMask(newStream["finalmask"])
+	streamcompat.ReplaceRefusedValues(newStream)
 
 	newStream["network"] = "hysteria"
 	newStream["security"] = "tls"
@@ -1360,13 +1292,4 @@ type Outbound struct {
 	StreamSettings json_util.RawMessage `json:"streamSettings"`
 	Mux            json_util.RawMessage `json:"mux,omitempty"`
 	Settings       map[string]any       `json:"settings,omitempty"`
-}
-
-type ServerSetting struct {
-	Password string `json:"password"`
-	Level    int    `json:"level"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Flow     string `json:"flow,omitempty"`
-	Method   string `json:"method,omitempty"`
 }
