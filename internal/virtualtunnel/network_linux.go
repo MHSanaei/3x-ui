@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -17,7 +16,6 @@ import (
 
 const (
 	forwardingPath   = "/proc/sys/net/ipv4/ip_forward"
-	forwardingSysctl = "/etc/sysctl.d/99-x-ui-vpn.conf"
 	defaultRouteFile = "/proc/net/route"
 )
 
@@ -69,21 +67,10 @@ func runNft(transaction string) error {
 
 func enableIPv4Forwarding() error {
 	if current, err := os.ReadFile(forwardingPath); err == nil && strings.TrimSpace(string(current)) == "1" {
-		return writeForwardingSysctl()
+		return nil
 	}
 	if err := os.WriteFile(forwardingPath, []byte("1\n"), 0o644); err != nil {
 		return fmt.Errorf("enable IPv4 forwarding: %w", err)
-	}
-	return writeForwardingSysctl()
-}
-
-func writeForwardingSysctl() error {
-	dir := filepath.Dir(forwardingSysctl)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(forwardingSysctl, []byte("net.ipv4.ip_forward = 1\n"), 0o644); err != nil {
-		return fmt.Errorf("persist IPv4 forwarding: %w", err)
 	}
 	return nil
 }
