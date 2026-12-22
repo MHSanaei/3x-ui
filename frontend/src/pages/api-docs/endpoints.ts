@@ -3632,7 +3632,7 @@ export const sections: readonly Section[] = [
         body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
         responseObjectSchema: { type: 'object', additionalProperties: true },
         response:
-          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "address": "example.com", "port": 443, "password": "secret" },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',

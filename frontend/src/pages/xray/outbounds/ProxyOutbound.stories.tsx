@@ -45,13 +45,10 @@ function importProxy(scheme: 'socks5' | 'socks5h' | 'http'): StoryObj<typeof met
           ...serverReply[scheme],
           tag: 'Office',
           settings: {
-            servers: [
-              {
-                address: 'proxy.example.com',
-                port: 8080,
-                users: [{ user: 'alice', pass: 'example@pass' }],
-              },
-            ],
+            address: 'proxy.example.com',
+            port: 8080,
+            user: 'alice',
+            pass: 'example@pass',
           },
         } as T);
       };

@@ -30,6 +30,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -844,14 +845,15 @@ func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
 		return
 	}
 	inbound.StreamSettings = canonicalizeStreamNetworkKey(inbound.StreamSettings)
-	inbound.StreamSettings = canonicalizeLegacyXdnsMasks(inbound.StreamSettings)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, upgradeStreamLegacyXdns)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, streamcompat.ReplaceRefusedValues)
 	inbound.StreamSettings = canonicalizeXDriveService(inbound.StreamSettings)
 	inbound.StreamSettings = syncXhttpDownloadRequestShape(inbound.StreamSettings)
 }
 
-// canonicalizeLegacyXdnsMasks stores an xdns mask posted in a pre-26.10.10 shape in
-// the names/addrs lists the core reads, as GetXrayConfig would heal it anyway.
-func canonicalizeLegacyXdnsMasks(streamSettings string) string {
+// canonicalizeStream stores what heal makes of a posted stream, as GetXrayConfig would heal it on
+// every build anyway; the text stays as posted when nothing changed.
+func canonicalizeStream(streamSettings string, heal func(stream map[string]any) bool) string {
 	if streamSettings == "" {
 		return streamSettings
 	}
@@ -859,7 +861,7 @@ func canonicalizeLegacyXdnsMasks(streamSettings string) string {
 	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
 		return streamSettings
 	}
-	if !maskcompat.UpgradeLegacyXdns(stream["finalmask"]) {
+	if !heal(stream) {
 		return streamSettings
 	}
 	out, err := json.MarshalIndent(stream, "", "  ")

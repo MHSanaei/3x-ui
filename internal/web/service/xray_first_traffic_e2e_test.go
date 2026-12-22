@@ -483,7 +483,7 @@ func TestManagedXrayVerifiedStartupVariantsAndSamePortFence(t *testing.T) {
 	if firstProc == nil || !firstProc.IsRunning() || firstProc.PID() <= 0 {
 		t.Fatal("real pinned Xray process was not verified and published")
 	}
-	t.Logf("pinned Xray 26.11.9 verified cold start latency (TCP+UDP+API+IPv6): %s (pid=%d)", firstLatency, firstProc.PID())
+	t.Logf("pinned Xray verified cold start latency (TCP+UDP+API+IPv6): %s (pid=%d)", firstLatency, firstProc.PID())
 
 	// Allowed credential succeeds; denied credential fails against real Xray core.
 	sendManagedTrafficProbe(t, allowedID, vlessPort, originPort)
@@ -531,7 +531,7 @@ func TestManagedXrayVerifiedStartupVariantsAndSamePortFence(t *testing.T) {
 	if secondProc == nil || secondProc == firstProc || secondProc.PID() == firstProc.PID() || secondProc.GetAPIPort() != apiPort {
 		t.Fatalf("same-port replacement did not produce a distinct real Xray process on port %d", apiPort)
 	}
-	t.Logf("pinned Xray 26.11.9 verified same-port replacement latency: %s (old_pid=%d -> new_pid=%d)", secondLatency, firstProc.PID(), secondProc.PID())
+	t.Logf("pinned Xray verified same-port replacement latency: %s (old_pid=%d -> new_pid=%d)", secondLatency, firstProc.PID(), secondProc.PID())
 
 	// Old process-bound transport MUST NOT reach the replacement real Xray process on the same port.
 	if err := staleAPI.ProbeReadOnly(t.Context(), true, true, "api"); err == nil {
@@ -663,7 +663,7 @@ func TestManagedXrayVerifiedStartupXHTTP3UnixAndMultiInbound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verified startup of XHTTP/3 + Unix + 20-inbound config failed: %v", err)
 	}
-	t.Logf("pinned Xray 26.11.9 verified startup (XHTTP/3 + 3 Unix modes + 20 VLESS + API): %s (pid=%d)",
+	t.Logf("pinned Xray verified startup (XHTTP/3 + 3 Unix modes + 20 VLESS + API): %s (pid=%d)",
 		time.Since(start), currentXrayProcess().PID())
 }
 

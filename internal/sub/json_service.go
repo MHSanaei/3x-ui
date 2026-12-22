@@ -15,7 +15,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -759,6 +761,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		// A host's legacy hop still needs the mask; the last-merged hop, the host's, wins.
 		maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
 		maskcompat.NormalizeUDPHop(newStream["finalmask"])
+		streamcompat.ReplaceRefusedValues(newStream)
 		streamSettings, _ := json.MarshalIndent(newStream, "", "  ")
 		hostMux := hostMuxOverride(extPrxy)
 
@@ -1002,6 +1005,7 @@ func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_ut
 		"security": security,
 		"level":    8,
 	}
+	addMultiplex(outbound.Settings, outbound.Mux)
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
@@ -1028,9 +1032,22 @@ func (s *SubJsonService) genVless(subReq *SubService, inbound *model.Inbound, st
 		settings["flow"] = client.Flow
 		outbound.Mux = muxWithoutTCP(mux)
 	}
+	addMultiplex(settings, outbound.Mux)
 	outbound.Settings = settings
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
+}
+
+// addMultiplex repeats mux as the settings.multiplex clients on xray-core 26.12.22 (#7364) read;
+// they ignore the outbound-level mux, which older clients still need.
+func addMultiplex(settings map[string]any, mux json_util.RawMessage) {
+	var legacy map[string]any
+	if json.Unmarshal(mux, &legacy) != nil {
+		return
+	}
+	if multiplex := outboundcompat.Multiplex(legacy); multiplex != nil {
+		settings["multiplex"] = multiplex
+	}
 }
 
 // XTLS flows reject TCP mux.cool ("unexpected network TCP"); concurrency -1
@@ -1052,51 +1069,34 @@ func muxWithoutTCP(mux string) json_util.RawMessage {
 }
 
 func (s *SubJsonService) genServer(subReq *SubService, inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client, mux string) json_util.RawMessage {
-	outbound := Outbound{}
-
-	serverData := make([]ServerSetting, 1)
-	serverData[0] = ServerSetting{
-		Address:  inbound.Listen,
-		Port:     inbound.Port,
-		Level:    8,
-		Password: client.Password,
+	settings := map[string]any{
+		"address":  inbound.Listen,
+		"port":     inbound.Port,
+		"password": client.Password,
+		"level":    8,
 	}
-
 	if inbound.Protocol == model.Shadowsocks {
 		inboundSettings := subReq.linkSettings(inbound)
 		method, _ := inboundSettings["method"].(string)
-		serverData[0].Method = method
+		settings["method"] = method
 
 		// server password in multi-user 2022 protocols
 		if strings.HasPrefix(method, "2022") {
 			if serverPassword, ok := inboundSettings["password"].(string); ok {
-				serverData[0].Password = fmt.Sprintf("%s:%s", serverPassword, client.Password)
+				settings["password"] = fmt.Sprintf("%s:%s", serverPassword, client.Password)
 			}
 		}
 	}
 
-	outbound.Protocol = string(inbound.Protocol)
-	outbound.Tag = "proxy"
+	// Flat like genVnext and genVless: xray-core 26.12.22 (#7599) refuses the "servers" list.
+	outbound := Outbound{
+		Protocol:       string(inbound.Protocol),
+		Tag:            "proxy",
+		StreamSettings: streamSettings,
+		Settings:       settings,
+	}
 	if mux != "" {
 		outbound.Mux = json_util.RawMessage(mux)
-	}
-	outbound.StreamSettings = streamSettings
-
-	// Wrap the endpoint in a "servers" array (the standard Xray schema for
-	// Shadowsocks/Trojan outbounds). The flat top-level form only parses on very
-	// recent xray-core; older bundled cores (e.g. in v2rayN) reject it, so SS
-	// links fail to connect. See genVnext/genVless for the VMess/VLESS shape.
-	server := map[string]any{
-		"address":  serverData[0].Address,
-		"port":     serverData[0].Port,
-		"password": serverData[0].Password,
-		"level":    8,
-	}
-	if inbound.Protocol == model.Shadowsocks {
-		server["method"] = serverData[0].Method
-	}
-	outbound.Settings = map[string]any{
-		"servers": []any{server},
 	}
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
@@ -1140,6 +1140,7 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 	}
 	maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
 	maskcompat.NormalizeUDPHop(newStream["finalmask"])
+	streamcompat.ReplaceRefusedValues(newStream)
 
 	newStream["network"] = "hysteria"
 	newStream["security"] = "tls"
@@ -1291,13 +1292,4 @@ type Outbound struct {
 	StreamSettings json_util.RawMessage `json:"streamSettings"`
 	Mux            json_util.RawMessage `json:"mux,omitempty"`
 	Settings       map[string]any       `json:"settings,omitempty"`
-}
-
-type ServerSetting struct {
-	Password string `json:"password"`
-	Level    int    `json:"level"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Flow     string `json:"flow,omitempty"`
-	Method   string `json:"method,omitempty"`
 }

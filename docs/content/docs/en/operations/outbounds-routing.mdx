@@ -38,11 +38,18 @@ inbound's transport and security. Two outbounds are almost always present:
 ```
 
 A **proxy** outbound (VLESS, VMess, Trojan, Shadowsocks) forwards to another
-server — handy for chaining or sending select traffic abroad. Mind the wire
-shapes 3x-ui uses: **VLESS is the flat form** (`address`/`port`/`id`/`flow`/
-`encryption`), **VMess uses `settings.vnext[]`**, and **Trojan/Shadowsocks use
-`settings.servers[]`**. The `streamSettings` must mirror the destination's
-[transport and security](/docs/config/transports).
+server — handy for chaining or sending select traffic abroad. The server goes
+**flat into `settings`**: `address` and `port` beside the credentials (`id`,
+`password`, `method`, or `user`/`pass`). Xray-core 26.12.22 refuses the older
+nested `settings.vnext[]` and `settings.servers[]` lists; the panel rewrites them
+when it upgrades and when you save. The `streamSettings` must mirror the
+destination's [transport and security](/docs/config/transports).
+
+**Multiplex** carries several connections inside one tunnel connection. It is
+available for VLESS and VMess only and lives in `settings.multiplex`
+(`maxInnerConns` for TCP, `xudpMaxInnerConns` for UDP). Xray-core 26.12.22 ignores
+the older outbound-level `mux`; the panel moves it into `settings.multiplex`, which
+cores before 26.12.22 do not read.
 
 Assemble any outbound below and paste the JSON into **Xray Settings → Outbounds**:
 

@@ -47,6 +47,25 @@ describe('FinalMaskForm filter mask', () => {
   });
 });
 
+describe('FinalMaskForm QUIC congestion', () => {
+  // xray-core 26.12.22 (#7564) refuses the whole config when XHTTP names "brutal".
+  it('offers Brutal to Hysteria and not to XHTTP', () => {
+    const value = { tcp: [], udp: [], quicParams: { congestion: 'bbr' as const } };
+    const xhttp = renderWithProviders(
+      <FinalMaskField network="xhttp" protocol="vless" value={value} />,
+    );
+    expect(listSelectOptions('finalmask_quicParams_congestion')).toEqual([
+      'Reno',
+      'BBR',
+      'Force Brutal',
+    ]);
+    xhttp.unmount();
+
+    renderWithProviders(<FinalMaskField network="hysteria" protocol="hysteria" value={value} />);
+    expect(listSelectOptions('finalmask_quicParams_congestion')).toContain('Brutal');
+  });
+});
+
 describe('FinalMaskForm salamander password', () => {
   // xray-core loads a salamander password under 4 bytes and refuses it only when the socket
   // opens: on an inbound that stops Xray. It counts bytes, so "a€" (4 bytes) is long enough.

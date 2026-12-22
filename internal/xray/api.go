@@ -415,6 +415,9 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 	if err := restoreInboundTLSPaths(config, tlsPaths); err != nil {
 		return nil, err
 	}
+	if config, err = inboundWithStream(config, useCommonProtocolNames); err != nil {
+		return nil, err
+	}
 	request := &command.AddInboundRequest{Inbound: config}
 	if size := proto.Size(request); size > maxAPIRequestBytes {
 		return nil, fmt.Errorf("%w: inbound %q takes %d bytes of the %d the core reads", ErrAPIRequestTooLarge, conf.Tag, size, maxAPIRequestBytes)
@@ -436,6 +439,14 @@ func PrepareAddInbound(inbound []byte) (func(*XrayAPI) error, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
 		defer cancel()
 		_, err := (*x.HandlerServiceClient).AddInbound(ctx, request)
+		if !isUnknownTransportMessage(err) {
+			return err
+		}
+		older, editErr := inboundWithStream(request.Inbound, useTCPConfigMessage)
+		if editErr != nil {
+			return err
+		}
+		_, err = (*x.HandlerServiceClient).AddInbound(ctx, &command.AddInboundRequest{Inbound: older})
 		return err
 	}, nil
 }
@@ -697,6 +708,9 @@ func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 		logger.Debug("Failed to build outbound detour:", err)
 		return nil, err
 	}
+	if config, err = outboundWithStream(config, useCommonProtocolNames); err != nil {
+		return nil, err
+	}
 	request := &command.AddOutboundRequest{Outbound: config}
 	return func(x *XrayAPI) error {
 		if x.HandlerServiceClient == nil {
@@ -705,6 +719,14 @@ func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, err := (*x.HandlerServiceClient).AddOutbound(ctx, request)
+		if !isUnknownTransportMessage(err) {
+			return err
+		}
+		older, editErr := outboundWithStream(request.Outbound, useTCPConfigMessage)
+		if editErr != nil {
+			return err
+		}
+		_, err = (*x.HandlerServiceClient).AddOutbound(ctx, &command.AddOutboundRequest{Outbound: older})
 		return err
 	}, nil
 }
