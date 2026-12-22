@@ -7707,6 +7707,26 @@
             "description": "inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
             "type": "object"
           },
+          "observatory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubBalancerObservatory"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+            "example": {
+              "destination": "https://www.gstatic.com/generate_204",
+              "interval": "2m",
+              "sampling": 3
+            }
+          },
           "remark": {
             "example": "auto-fastest",
             "maxLength": 256,
@@ -7743,6 +7763,26 @@
           "strategy",
           "updatedAt"
         ],
+        "type": "object"
+      },
+      "SubBalancerObservatory": {
+        "description": "SubBalancerObservatory overrides the burst observatory probe of one\nleastPing/leastLoad balancer: interval >= 60s, sampling 1-1000, http(s) URL.",
+        "properties": {
+          "destination": {
+            "example": "https://www.gstatic.com/generate_204",
+            "type": "string"
+          },
+          "interval": {
+            "example": "2m",
+            "type": "string"
+          },
+          "sampling": {
+            "example": 3,
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "SubBalancerProblem": {
@@ -7805,6 +7845,26 @@
             },
             "description": "inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
             "type": "object"
+          },
+          "observatory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubBalancerObservatory"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+            "example": {
+              "destination": "https://www.gstatic.com/generate_204",
+              "interval": "2m",
+              "sampling": 3
+            }
           },
           "problems": {
             "items": {
@@ -24075,7 +24135,7 @@
         ],
         "summary": "List all subscription balancers in sort order, with problems[] advisories.",
         "operationId": "get_panel_api_sub_balancers",
-        "description": "Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.",
+        "description": "Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.",
         "responses": {
           "200": {
             "description": "Successful response",
@@ -24110,6 +24170,11 @@
                         3
                       ],
                       "memberWeights": {},
+                      "observatory": {
+                        "destination": "https://www.gstatic.com/generate_204",
+                        "interval": "2m",
+                        "sampling": 3
+                      },
                       "problems": [
                         {
                           "code": "unknown_inbound",
@@ -24165,6 +24230,10 @@
                     "type": "object",
                     "description": "leastLoad only: JSON object mapping inbound id to a static weight > 0, e.g. {\"3\":0.2}. Lower weight = picked more often; absent ids weigh 1. Rejected for other strategies; entries for unselected inbounds are dropped."
                   },
+                  "observatory": {
+                    "type": "object",
+                    "description": "leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {\"destination\":\"https://www.google.com/generate_204\",\"interval\":\"1m\",\"sampling\":3}. Omitted or empty members keep the panel value; rejected for other strategies."
+                  },
                   "sortOrder": {
                     "type": "integer",
                     "default": 1,
@@ -24186,6 +24255,9 @@
                   "explode": true
                 },
                 "memberWeights": {
+                  "contentType": "application/json"
+                },
+                "observatory": {
                   "contentType": "application/json"
                 }
               }
@@ -24222,6 +24294,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -24239,7 +24316,7 @@
         "tags": [
           "Subscription Balancers"
         ],
-        "summary": "Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights clears stored weights, while omitting enabled keeps its current value.",
+        "summary": "Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights or observatory clears their stored values, while omitting enabled keeps its current value.",
         "operationId": "post_panel_api_sub_balancers_id",
         "parameters": [
           {
@@ -24279,6 +24356,10 @@
                     "type": "object",
                     "description": "leastLoad only: JSON object mapping inbound id to a static weight > 0, e.g. {\"3\":0.2}. Lower weight = picked more often; absent ids weigh 1. Rejected for other strategies; entries for unselected inbounds are dropped."
                   },
+                  "observatory": {
+                    "type": "object",
+                    "description": "leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {\"destination\":\"https://www.google.com/generate_204\",\"interval\":\"1m\",\"sampling\":3}. Omitted or empty members keep the panel value; rejected for other strategies."
+                  },
                   "sortOrder": {
                     "type": "integer",
                     "default": 1,
@@ -24300,6 +24381,9 @@
                   "explode": true
                 },
                 "memberWeights": {
+                  "contentType": "application/json"
+                },
+                "observatory": {
                   "contentType": "application/json"
                 }
               }
@@ -24336,6 +24420,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -24394,6 +24483,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -24454,6 +24548,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
