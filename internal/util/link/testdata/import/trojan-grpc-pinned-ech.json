@@ -4,13 +4,9 @@
     "protocol": "trojan",
     "tag": "trojan-grpc",
     "settings": {
-      "servers": [
-        {
-          "address": "example.com",
-          "port": 443,
-          "password": "secret"
-        }
-      ]
+      "address": "example.com",
+      "port": 443,
+      "password": "secret"
     },
     "streamSettings": {
       "network": "grpc",

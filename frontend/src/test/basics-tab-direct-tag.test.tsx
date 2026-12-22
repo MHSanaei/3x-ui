@@ -26,7 +26,7 @@ function renderBasics(outbounds: Record<string, unknown>[]) {
 describe('BasicsTab with the direct tag held by a foreign outbound', () => {
   it('disables the freedom controls', () => {
     const { strategy, happyEyeballs } = renderBasics([
-      { protocol: 'socks', tag: 'direct', settings: { servers: [] } },
+      { protocol: 'socks', tag: 'direct', settings: { address: '127.0.0.1', port: 1080 } },
     ]);
 
     expect(strategy).toHaveProperty('disabled', true);

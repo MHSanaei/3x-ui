@@ -2,9 +2,12 @@ package maskcompat
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/udphop"
 )
 
@@ -102,5 +105,53 @@ func TestUpgradeLegacyUDPHopEdgeCases(t *testing.T) {
 	current := decodeFinalmask(t, `{"udp":[{"type":"udphop","settings":{"mode":"intervalRemote","remotePorts":"443"}}],"quicParams":{"congestion":"bbr"}}`)
 	if UpgradeLegacyUDPHop(current) {
 		t.Fatal("UpgradeLegacyUDPHop rewrote a finalmask without the legacy key")
+	}
+}
+
+// dialUDPMasks dials 127.0.0.1 through finalmask's UDP masks the way an outbound does.
+func dialUDPMasks(t *testing.T, finalmask map[string]any) error {
+	t.Helper()
+	raw, err := json.Marshal(finalmask)
+	if err != nil {
+		t.Fatalf("marshal finalmask: %v", err)
+	}
+	var fm conf.FinalMask
+	if err := json.Unmarshal(raw, &fm); err != nil {
+		t.Fatalf("decode finalmask: %v", err)
+	}
+	var masks []internet.UDPMask
+	for _, mask := range fm.Udp {
+		built, err := mask.Build(false)
+		if err != nil {
+			t.Fatalf("the core refuses UDP mask %q: %v", mask.Type, err)
+		}
+		masks = append(masks, built.(internet.UDPMask))
+	}
+	conn, err := internet.NewFinalMask(nil, masks, nil).DialUDP(t.Context(), net.UDPDestination(net.LocalHostIP, 9))
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err
+}
+
+// turn (#7532) dials its own socket like udphop, so the core refuses every dial while another
+// mask follows it; the PR text says "first entry", but the loader reads the list from its end.
+func TestNormalizeSocketMaskLetsTheCoreDialTurn(t *testing.T) {
+	const turn = `{"type":"turn","settings":{"timeout":1,"servers":[{"server":"127.0.0.1:1","username":"u","password":"p"}]}}`
+	const salamander = `{"type":"salamander","settings":{"password":"s3cr3t"}}`
+	const refused = "incorrect index: 1 *turn.Config"
+
+	fm := decodeFinalmask(t, `{"udp":[`+turn+`,`+salamander+`]}`)
+	if err := dialUDPMasks(t, fm); err == nil || err.Error() != refused {
+		t.Fatalf("dial with turn first = %v, want %q", err, refused)
+	}
+	if !NormalizeSocketMask(fm) {
+		t.Fatal("NormalizeSocketMask reported no change for turn listed first")
+	}
+	if err := dialUDPMasks(t, fm); err == nil || strings.Contains(err.Error(), "incorrect index") {
+		t.Fatalf("dial after the heal = %v, want the unreachable relay's own error", err)
+	}
+	if NormalizeSocketMask(fm) {
+		t.Fatal("NormalizeSocketMask changed a finalmask that already dials")
 	}
 }

@@ -23,7 +23,7 @@ type udpAssociation struct {
 	opening           bool
 	openCancel        context.CancelFunc
 	// stopResponses ends the response relay, which may be blocked on stream credit the
-	// client never grants; closing the SOCKS side alone does not reach it.
+	// client never grants; closing the Xray side alone does not reach it.
 	stopResponses context.CancelFunc
 	pending       []pendingUdpPacket
 }
@@ -86,7 +86,7 @@ func validPacketFragment(hdr *PacketHeader, payload []byte, maxPacketSize int) b
 		(hdr.FragID == 0 || hdr.Addr == nil || hdr.Addr.Type == AddrTypeNone)
 }
 
-func (r *udpAssociationRegistry) ensureRelay(ctx context.Context, assocID uint16, expected *udpAssociation, user *User, relay *SocksRelay) (*udpAssociation, bool, error) {
+func (r *udpAssociationRegistry) ensureRelay(ctx context.Context, assocID uint16, expected *udpAssociation, user *User, relay *Relay) (*udpAssociation, bool, error) {
 	r.mu.Lock()
 	association := r.associations[assocID]
 	if association == nil || association != expected {
@@ -104,26 +104,26 @@ func (r *udpAssociationRegistry) ensureRelay(ctx context.Context, assocID uint16
 		user.udpRelays.Add(-1)
 		return nil, false, errUserUdpRelayBudget
 	}
-	socksSession, err := relay.DialUDP(ctx, user.Email)
+	session, err := relay.DialUDP(ctx, user.Email)
 	if err != nil {
 		user.udpRelays.Add(-1)
 		return nil, false, err
 	}
-	socksSession.onClose = func() { user.udpRelays.Add(-1) }
+	session.onClose = func() { user.udpRelays.Add(-1) }
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	current := r.associations[assocID]
 	if current != association {
-		_ = socksSession.Close()
+		_ = session.Close()
 		return nil, false, errUdpAssociationClosed
 	}
 	if current.relay != nil {
-		_ = socksSession.Close()
+		_ = session.Close()
 		current.lastActive = time.Now()
 		return current, false, nil
 	}
-	current.relay = &udpRelaySession{relay: socksSession, responseTransport: current.responseTransport}
+	current.relay = &udpRelaySession{relay: session, responseTransport: current.responseTransport}
 	current.lastActive = time.Now()
 	return current, true, nil
 }

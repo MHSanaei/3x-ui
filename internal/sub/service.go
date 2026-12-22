@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -2028,6 +2029,7 @@ func unmarshalStreamSettings(streamSettings string) map[string]any {
 	var stream map[string]any
 	_ = json.Unmarshal([]byte(streamSettings), &stream)
 	model.NormalizeXhttpExtra(stream)
+	streamcompat.ReplaceRefusedValues(stream)
 	return stream
 }
 
@@ -3095,17 +3097,19 @@ var validFinalMaskUDPTypes = map[string]struct{}{
 	"realm":         {},
 	"udphop":        {},
 	"sudoku":        {},
+	"turn":          {},
 }
 
 var validFinalMaskTCPTypes = map[string]struct{}{
-	"header-custom": {},
-	"fragment":      {},
-	"sudoku":        {},
-	"xmc":           {},
+	"header-custom":  {},
+	"fragment":       {},
+	"sudoku":         {},
+	"xmc":            {},
+	"proxy-protocol": {},
 }
 
-// dropServerOnlyFinalMasks removes the inbound "filter" mask (xray-core 26.10.21, #7206): it only
-// screens the listener's source IPs, and a client core older than it refuses the unknown type.
+// dropServerOnlyFinalMasks removes an inbound's own "filter" and "proxy-protocol" masks: the first
+// screens source IPs, and the header the second demands comes from the balancer in front, not a client.
 func dropServerOnlyFinalMasks(finalmask any) {
 	fm, _ := finalmask.(map[string]any)
 	for _, layer := range []string{"tcp", "udp"} {
@@ -3116,13 +3120,25 @@ func dropServerOnlyFinalMasks(finalmask any) {
 		kept := slices.DeleteFunc(masks, func(entry any) bool {
 			mask, _ := entry.(map[string]any)
 			maskType, _ := mask["type"].(string)
-			return strings.EqualFold(maskType, "filter")
+			if strings.EqualFold(maskType, "xmc") {
+				dropXmcAllowList(mask["settings"])
+			}
+			return strings.EqualFold(maskType, "filter") || strings.EqualFold(maskType, "proxy-protocol")
 		})
 		if len(kept) == 0 {
 			delete(fm, layer)
 		} else {
 			fm[layer] = kept
 		}
+	}
+}
+
+// dropXmcAllowList keeps the listener's player whitelist (xray-core 26.12.22, #7593) from the clients:
+// it names every other player. The Yggdrasil account beside it stays, only a client logs in with it.
+func dropXmcAllowList(settings any) {
+	xmc, _ := settings.(map[string]any)
+	if yggdrasil, ok := xmc["yggdrasil"].(map[string]any); ok {
+		delete(yggdrasil, "allow")
 	}
 }
 
@@ -3258,15 +3274,17 @@ func setIntField(obj map[string]any, key string, value int) {
 	obj[key] = value
 }
 
-// applyFinalMaskParams exports the finalmask payload as the compact
+// applyFinalMaskParams exports an inbound's own finalmask as the compact
 // `fm=<json>` share-link field used by v2rayN-compatible clients.
 func applyFinalMaskParams(finalmask map[string]any, params map[string]string) {
+	dropServerOnlyFinalMasks(finalmask)
 	if fm, ok := marshalFinalMask(finalmask); ok {
 		params["fm"] = fm
 	}
 }
 
 func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
+	dropServerOnlyFinalMasks(finalmask)
 	if fm, ok := marshalFinalMask(finalmask); ok {
 		obj["fm"] = fm
 	}
@@ -3274,7 +3292,7 @@ func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
 
 func marshalFinalMask(finalmask map[string]any) (string, bool) {
 	normalized := withLegacyFragmentRanges(normalizeFinalMask(finalmask))
-	maskcompat.NormalizeUDPHop(normalized)
+	maskcompat.NormalizeSocketMask(normalized)
 	if !hasFinalMaskContent(normalized) {
 		return "", false
 	}

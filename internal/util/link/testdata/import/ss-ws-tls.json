@@ -4,14 +4,10 @@
     "protocol": "shadowsocks",
     "tag": "ss-ws",
     "settings": {
-      "servers": [
-        {
-          "address": "example.com",
-          "port": 443,
-          "password": "pw",
-          "method": "aes-256-gcm"
-        }
-      ]
+      "address": "example.com",
+      "port": 443,
+      "password": "pw",
+      "method": "aes-256-gcm"
     },
     "streamSettings": {
       "network": "ws",
