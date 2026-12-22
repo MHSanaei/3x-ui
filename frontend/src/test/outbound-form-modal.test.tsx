@@ -62,11 +62,44 @@ function toggleSwitch(label: string) {
 }
 
 describe('OutboundFormModal', () => {
-  it('leaves OpenVPN out of generic creation', () => {
+  it('offers OpenVPN in generic creation when managed OpenVPN is enabled', () => {
     renderModal(null, true);
     const protocols = listSelectOptions('protocol');
     expect(protocols).toContain('vless');
+    expect(protocols).toContain('openvpn');
+  }, 15_000);
+
+  it('leaves OpenVPN out of generic creation when managed OpenVPN is disabled', () => {
+    renderModal(null, false);
+    const protocols = listSelectOptions('protocol');
+    expect(protocols).toContain('vless');
     expect(protocols).not.toContain('openvpn');
+  }, 15_000);
+  it('creates an OpenVPN outbound after selecting it from the protocol list', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    chooseSelectOption('protocol', 'openvpn');
+    fireEvent.change(await screen.findByLabelText('OpenVPN profile'), {
+      target: { value: 'client\\ndev tun\\n' },
+    });
+    fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'vpn' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\\ndev tun\\n', username: '', password: '', disabled: false },
+    });
   }, 15_000);
 
   it('imports OpenVPN files into the paste field and saves the exact profile', async () => {
