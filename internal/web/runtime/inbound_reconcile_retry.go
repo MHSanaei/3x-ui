@@ -52,7 +52,7 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 		return false, nil
 	}
 	// A changed opt-in/capability can resume a blocked revision immediately.
-	if now().Before(retry.next) && !(retry.stageBlocked && r.nodeSupportsStagedConfig()) {
+	if now().Before(retry.next) && (!retry.stageBlocked || !r.nodeSupportsStagedConfig()) {
 		return false, ErrInboundReconcileCoolingDown
 	}
 	var attempted bool
