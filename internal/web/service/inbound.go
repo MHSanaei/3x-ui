@@ -2617,7 +2617,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			storedFields, storedOK := settingsObject(stored.Settings)
 			if storedOK && fieldsOK && fields != nil && keepStoredClients(fields, storedFields) {
 				kept = true
-				newClients = storedClients
+				newClients = slices.Clone(storedClients)
 			}
 		}
 		if !kept {
@@ -2625,6 +2625,13 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				return incomingClientsErr
 			}
 			newClients = incomingClients
+		}
+		periodsMoved := false
+		if !s.FromNodeSync {
+			entries, _ := fields["clients"].([]any)
+			if periodsMoved, err = keepRunningPeriods(tx, entries, newClients); err != nil {
+				return err
+			}
 		}
 		// On the clients actually saved: a protocol switch keeps the stored ones.
 		var sameProtocolClients []model.Client
@@ -2687,7 +2694,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				changed = true
 			}
 
-			if changed || kept {
+			if changed || kept || periodsMoved {
 				if inbound.Settings, err = encodeSettings(fields); err != nil {
 					return err
 				}
