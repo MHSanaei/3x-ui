@@ -154,6 +154,9 @@ func remoteIOError(err error) error {
 type Remote struct {
 	node        *model.Node
 	configLimit int // protected by mu
+	// Decoded size caps, fixed after construction; tests lower them to reach a boundary cheaply.
+	maxResponseBytes          int64
+	maxSnapshotAggregateBytes int64
 
 	mu             sync.RWMutex
 	remoteIDByTag  map[string]int
@@ -212,13 +215,15 @@ type RemoteInboundOption struct {
 
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 	return &Remote{
-		node:                   n,
-		inboundRetryGeneration: database.ConnectionGeneration(),
-		snapshotGate:           make(chan struct{}, 1),
-		remoteIDByTag:          make(map[string]int),
-		adoptedAliases:         make(map[string]string),
-		pushedFP:               make(map[string]pushedInboundState),
-		egressResolver:         r,
+		node:                      n,
+		maxResponseBytes:          maxRemoteResponseBytes,
+		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
+		inboundRetryGeneration:    database.ConnectionGeneration(),
+		snapshotGate:              make(chan struct{}, 1),
+		remoteIDByTag:             make(map[string]int),
+		adoptedAliases:            make(map[string]string),
+		pushedFP:                  make(map[string]pushedInboundState),
+		egressResolver:            r,
 	}
 }
 
@@ -432,18 +437,18 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 }
 
 func (r *Remote) doWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) (*envelope, error) {
-	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, maxRemoteResponseBytes)
+	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, r.maxResponseBytes)
 }
 
 func (r *Remote) doWithTimeoutAndLimit(ctx context.Context, method, path string, body any, timeout time.Duration, maxResponseBytes int64) (*envelope, error) {
 	if maxResponseBytes <= 0 {
 		return nil, fmt.Errorf("%s %s: %w (remaining budget 0 bytes)", method, path, errSnapshotSplitSizeLimit)
 	}
-	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, min(maxResponseBytes, int64(maxRemoteResponseBytes)))
+	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, min(maxResponseBytes, r.maxResponseBytes))
 }
 
 func (r *Remote) doRequest(ctx context.Context, method, path string, body any, refuseRedirects bool) (*envelope, error) {
-	return r.doScopedRequestWithLimit(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects, maxRemoteResponseBytes)
+	return r.doScopedRequestWithLimit(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects, r.maxResponseBytes)
 }
 
 // compressConfigIfSmaller keeps the wire body within the same cap as the

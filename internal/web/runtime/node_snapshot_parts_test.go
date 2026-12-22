@@ -70,7 +70,7 @@ func writeTestSnapshotEnvelope(t *testing.T, w http.ResponseWriter, req *http.Re
 	_, _ = w.Write(payload)
 }
 
-// Verify exact-limit and limit+1 enforcement for per-RPC 64 MiB, aggregate 128 MiB,
+// Verify exact-limit and limit+1 enforcement for the per-RPC and aggregate byte caps,
 // ref count 256/257, declared Content-Length, and decompressed gzip in JSON and Protobuf (#7646).
 func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 	splitCaps := wirecodec.CapTrafficSnapshot + "," + wirecodec.CapTrafficSnapshotStructureParts + "," + wirecodec.CapProtobuf
@@ -158,7 +158,14 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 		}
 	})
 
-	t.Run("exact 64 MiB and 128 MiB boundaries with gzip and content-length", func(t *testing.T) {
+	t.Run("exact per-RPC and aggregate boundaries with gzip and content-length", func(t *testing.T) {
+		// The real 64/128 MiB caps outran the 30s fetch window under -race on a slow runner.
+		const responseCap, aggregateCap = 64 << 10, 128 << 10
+		newCappedRemote := func(t *testing.T, srv *httptest.Server) *Remote {
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
+			r.maxResponseBytes, r.maxSnapshotAggregateBytes = responseCap, aggregateCap
+			return r
+		}
 		buildSizedJSONPart := func(id int, targetLen int) []byte {
 			base := fmt.Sprintf(`{"success":true,"obj":{"id":%d,"tag":"in-%d","protocol":"vless","settings":"{\"clients\":[]}"}}`, id, id)
 			if targetLen < len(base) {
@@ -186,14 +193,14 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 			return out.Bytes()
 		}
 
-		// Manifest + 3 parts whose total decoded size hits exact 128 MiB vs 128 MiB + 1 (and 64 MiB single part).
+		// Manifest + 3 parts whose total decoded size hits the aggregate cap vs cap + 1 (and a single part at its cap).
 		for _, tc := range []struct {
 			name      string
 			singleCap bool
 			overBy    int
 		}{
-			{name: "json_single_exact_64mib", singleCap: true, overBy: 0},
-			{name: "json_single_over_64mib", singleCap: true, overBy: 1},
+			{name: "json_single_over_by_0", singleCap: true, overBy: 0},
+			{name: "json_single_over_by_1", singleCap: true, overBy: 1},
 			{name: "aggregate_over_by_0", singleCap: false, overBy: 0},
 			{name: "aggregate_over_by_1", singleCap: false, overBy: 1},
 		} {
@@ -218,18 +225,18 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 				rawParts := make(map[int][]byte, len(refs))
 				gzParts := make(map[int][]byte, len(refs))
 				if tc.singleCap {
-					p1 := buildSizedJSONPart(1, maxRemoteResponseBytes+tc.overBy)
-					if len(p1) != maxRemoteResponseBytes+tc.overBy {
-						t.Fatalf("part1 len = %d, want %d", len(p1), maxRemoteResponseBytes+tc.overBy)
+					p1 := buildSizedJSONPart(1, responseCap+tc.overBy)
+					if len(p1) != responseCap+tc.overBy {
+						t.Fatalf("part1 len = %d, want %d", len(p1), responseCap+tc.overBy)
 					}
 					gzParts[1] = precompressGzip(p1)
 				} else {
-					p1 := buildSizedJSONPart(1, maxRemoteResponseBytes)
-					p2 := buildSizedJSONPart(2, 32<<20)
-					rem := maxSnapshotAggregateBytes - len(manifestRaw) - len(p1) - len(p2) + tc.overBy
+					p1 := buildSizedJSONPart(1, responseCap)
+					p2 := buildSizedJSONPart(2, responseCap/2)
+					rem := aggregateCap - len(manifestRaw) - len(p1) - len(p2) + tc.overBy
 					p3 := buildSizedJSONPart(3, rem)
-					if total := len(manifestRaw) + len(p1) + len(p2) + len(p3); total != maxSnapshotAggregateBytes+tc.overBy {
-						t.Fatalf("aggregate raw len = %d, want %d", total, maxSnapshotAggregateBytes+tc.overBy)
+					if total := len(manifestRaw) + len(p1) + len(p2) + len(p3); total != aggregateCap+tc.overBy {
+						t.Fatalf("aggregate raw len = %d, want %d", total, aggregateCap+tc.overBy)
 					}
 					// Precompress gzip fixtures outside FetchTrafficSnapshot; keep part 2 plain exact bytes.
 					gzParts[1] = precompressGzip(p1)
@@ -264,7 +271,7 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 				}))
 				defer srv.Close()
 
-				r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
+				r := newCappedRemote(t, srv)
 				seedSplitRemoteForTest(r, wirecodec.CapTrafficSnapshot+","+wirecodec.CapTrafficSnapshotStructureParts, false, true)
 				snap, err := r.FetchTrafficSnapshot(context.Background())
 				if legacyHits.Load() != 0 {
@@ -285,7 +292,7 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 			})
 		}
 
-		// Exact 64 MiB single-RPC and 128 MiB aggregate (+1) Protobuf envelope boundaries.
+		// Exact single-RPC and aggregate (+1) Protobuf envelope boundaries.
 		buildSizedProtoPart := func(t *testing.T, id int, targetLen int) []byte {
 			t.Helper()
 			padLen := max(targetLen-64, 0)
@@ -309,10 +316,10 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 			singleCap bool
 			overBy    int
 		}{
-			{name: "pb_single_exact_64mib", singleCap: true, overBy: 0},
-			{name: "pb_single_over_64mib", singleCap: true, overBy: 1},
-			{name: "pb_aggregate_exact_128mib", singleCap: false, overBy: 0},
-			{name: "pb_aggregate_over_128mib", singleCap: false, overBy: 1},
+			{name: "pb_single_over_by_0", singleCap: true, overBy: 0},
+			{name: "pb_single_over_by_1", singleCap: true, overBy: 1},
+			{name: "pb_aggregate_over_by_0", singleCap: false, overBy: 0},
+			{name: "pb_aggregate_over_by_1", singleCap: false, overBy: 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				refs := []NodeSnapshotInboundRef{{ID: 1, Token: testPartToken(1)}}
@@ -336,11 +343,11 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 				}
 				bodies := make(map[int][]byte, len(refs))
 				if tc.singleCap {
-					bodies[1] = buildSizedProtoPart(t, 1, maxRemoteResponseBytes+tc.overBy)
+					bodies[1] = buildSizedProtoPart(t, 1, responseCap+tc.overBy)
 				} else {
-					bodies[1] = buildSizedProtoPart(t, 1, maxRemoteResponseBytes)
-					bodies[2] = buildSizedProtoPart(t, 2, 32<<20)
-					rem := maxSnapshotAggregateBytes - len(manifestRaw) - len(bodies[1]) - len(bodies[2]) + tc.overBy
+					bodies[1] = buildSizedProtoPart(t, 1, responseCap)
+					bodies[2] = buildSizedProtoPart(t, 2, responseCap/2)
+					rem := aggregateCap - len(manifestRaw) - len(bodies[1]) - len(bodies[2]) + tc.overBy
 					bodies[3] = buildSizedProtoPart(t, 3, rem)
 				}
 
@@ -363,7 +370,7 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 				}))
 				defer srv.Close()
 
-				r := NewRemote(nodeForPlainServer(t, srv, "verify", "token"), nil)
+				r := newCappedRemote(t, srv)
 				seedSplitRemoteForTest(r, splitCaps, true, true)
 				snap, err := r.FetchTrafficSnapshot(context.Background())
 				if legacyHits.Load() != 0 {
