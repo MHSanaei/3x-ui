@@ -7,89 +7,181 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // GetInboundSummaries returns one compact row per owned inbound.
 func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([]inboundsummary.Row, error) {
-	db := database.GetDB()
-	settings, err := readInboundSummarySettings(db.WithContext(ctx))
+	var rows []inboundsummary.Row
+	err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
+		var err error
+		rows, err = s.readInboundSummaries(db, userID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	inbounds, err := loadSlimInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
+	return rows, nil
+}
+
+func (s *InboundService) readInboundSummaries(db *gorm.DB, userID int) ([]inboundsummary.Row, error) {
+	settings, err := readInboundSummarySettings(db)
 	if err != nil {
+		return nil, err
+	}
+	var inbounds []*model.Inbound
+	if err := db.Omit("Settings").Where("user_id = ?", userID).
+		Order(inboundListOrderSQL(settings.order, "")).Find(&inbounds).Error; err != nil {
 		return nil, err
 	}
 	rows := make([]inboundsummary.Row, 0, len(inbounds))
 	if len(inbounds) == 0 {
 		return rows, nil
 	}
-	db = db.WithContext(ctx)
-	tracked := make([]int, 0, len(inbounds))
-	for _, ib := range inbounds {
-		if ib.Enable && inboundSummaryTracksClients(ib.Protocol) {
-			tracked = append(tracked, ib.Id)
-		}
-	}
-	now := db.NowFunc()
-	trafficByInbound, err := indexInboundDisplayTraffic(db, tracked, globalTrafficFreshSince(now))
-	if err != nil {
+	if err := s.annotateFallbackParents(db, inbounds); err != nil {
 		return nil, err
 	}
-	s.annotateFallbackParents(db, inbounds)
-
+	now := db.NowFunc()
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
-	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
+	onlineGroups := make(map[string]int)
+	presence := make(map[int]int)
+	online := make([][]string, 0)
+	var groupGUIDs []string
+	ids := make([]int, 0, len(inbounds))
 	for _, ib := range inbounds {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		row := inboundSummaryMetadata(ib)
 		row.ObservedAt = now.UnixMilli()
-		effectiveGUID := row.OriginNodeGUID
-		if effectiveGUID == "" {
+		guid := row.OriginNodeGUID
+		if guid == "" {
 			if ib.NodeID != nil {
-				effectiveGUID = synthNodeGuid(*ib.NodeID)
+				guid = synthNodeGuid(*ib.NodeID)
 			} else {
-				effectiveGUID = settings.guid
-				row.OriginNodeGUID = effectiveGUID
+				guid = settings.guid
+				row.OriginNodeGUID = guid
 			}
 		}
-		if inboundSummaryTracksClients(ib.Protocol) {
-			active, observed := activeByGUID[effectiveGUID]
-			emails, hasEmails := onlineByGUID[effectiveGUID]
+		tracked := inboundSummaryTracksClients(ib.Protocol)
+		if tracked || ib.Protocol == model.Tunnel || ib.Protocol == model.Mixed {
+			ids = append(ids, ib.Id)
+		}
+		if tracked {
+			active, observed := activeByGUID[guid]
+			emails, hasEmails := onlineByGUID[guid]
 			includeOnline, attribution := inboundSummaryOnline(ib, observed, active, hasEmails)
-			var online map[string]struct{}
-			if includeOnline && (active == nil || slices.Contains(active, ib.Tag)) {
-				online = onlineSets[effectiveGUID]
-				if online == nil {
-					online = make(map[string]struct{}, len(emails))
-					for _, email := range emails {
-						online[email] = struct{}{}
-					}
-					onlineSets[effectiveGUID] = online
-				}
-			}
-			counts, onlineCount, next := inboundsummary.ObserveIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
-			row.Counts, row.OnlineAttribution, row.NextRefreshAt = counts, attribution, next
+			row.OnlineAttribution = attribution
 			if includeOnline {
-				row.Online = new(onlineCount)
+				row.Online = new(int)
+				if ib.Enable && len(emails) > 0 && (active == nil || slices.Contains(active, ib.Tag)) {
+					group, ok := onlineGroups[guid]
+					if !ok {
+						group = len(online)
+						onlineGroups[guid] = group
+						groupGUIDs = append(groupGUIDs, guid)
+						uniq := make([]string, 0, len(emails))
+						for _, email := range emails {
+							if !strings.ContainsRune(email, 0) {
+								uniq = append(uniq, email)
+							}
+						}
+						slices.Sort(uniq)
+						online = append(online, slices.Compact(uniq))
+					}
+					presence[ib.Id] = group
+				}
 			}
 		}
 		rows = append(rows, row)
 	}
-	if err := ctx.Err(); err != nil {
+
+	started := time.Now()
+	aggregates, err := readInboundSummaryAggregates(db, userID, ids, presence, online, now, settings)
+	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	normalizedTime := time.Since(started)
+	started = time.Now()
+	var fallbackCount int
+	fallbacks := make(map[string]int)
+	for i, ib := range inbounds {
+		if err := db.Statement.Context.Err(); err != nil {
+			return nil, err
+		}
+		agg, ok := aggregates[ib.Id]
+		if !ok {
+			continue
+		}
+		row := &rows[i]
+		if agg.Fallback != "" {
+			fallbackCount++
+			fallbacks[agg.Fallback]++
+			var emails []string
+			if group, seen := presence[ib.Id]; seen {
+				emails = onlineByGUID[groupGUIDs[group]]
+			}
+			if err := fillLegacySummary(db, ib, row, emails, now, settings); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		switch ib.Protocol {
+		case model.Shadowsocks:
+			row.Network = agg.Network
+		case model.Tunnel:
+			row.Network = agg.AllowedNetwork
+		case model.Mixed:
+			row.UDPSupported = agg.UDP
+		}
+		if inboundSummaryTracksClients(ib.Protocol) {
+			row.Counts, row.NextRefreshAt = agg.Counts, agg.NextRefreshAt
+			if row.Online != nil {
+				*row.Online = agg.Online
+			}
+		}
+	}
+	logger.Debugf("inbound summary aggregation_ms=%d fallback_ms=%d fallback_count=%d fallbacks_by_reason=%v", normalizedTime.Milliseconds(), time.Since(started).Milliseconds(), fallbackCount, fallbacks)
+	return rows, db.Statement.Context.Err()
+}
+
+// Scope compatibility materialization to one inbound and one read view.
+func fillLegacySummary(db *gorm.DB, ib *model.Inbound, row *inboundsummary.Row, emails []string, now time.Time, settings inboundSummarySettings) error {
+	var projection struct{ Settings string }
+	if err := db.Model(&model.Inbound{}).Select("settings").Where("id = ? AND user_id = ?", ib.Id, ib.UserId).Take(&projection).Error; err != nil {
+		return err
+	}
+	copyInbound := *ib
+	copyInbound.Settings = slimSettingsClients(projection.Settings)
+	hints := inboundSummaryMetadata(&copyInbound)
+	row.Network, row.Security, row.UDPSupported = hints.Network, hints.Security, hints.UDPSupported
+	if !inboundSummaryTracksClients(ib.Protocol) {
+		return nil
+	}
+	var byInbound map[int]map[string]inboundsummary.Traffic
+	if ib.Enable {
+		var err error
+		byInbound, err = indexInboundDisplayTraffic(db, []int{ib.Id}, globalTrafficFreshSince(now))
+		if err != nil {
+			return err
+		}
+	}
+	set := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		set[email] = struct{}{}
+	}
+	counts, online, next := inboundsummary.ObserveIndexed(ib.Enable, inboundSummaryMemberships(copyInbound.Settings), byInbound[ib.Id], set, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+	row.Counts, row.NextRefreshAt = counts, next
+	if row.Online != nil {
+		*row.Online = online
+	}
+	return nil
 }
 
 type inboundSummarySettings struct {
