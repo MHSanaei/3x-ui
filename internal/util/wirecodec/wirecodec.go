@@ -93,6 +93,8 @@ const (
 	StageMaxActiveGlobal    = 2         // active stages globally per receiver
 	StageMaxSpoolBytes      = 128 << 20 // total reserved spool bytes across active stages
 	StageTTLSeconds         = 120       // absolute stage TTL in seconds (2 minutes)
+	StageMaxMetadataBytes   = 1 << 20   // 1 MiB combined non-roster staged JSON bytes
+	StageMaxNonRosterTokens = 16384     // max combined JSON tokens in non-roster settings, streamSettings, and sniffing
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64

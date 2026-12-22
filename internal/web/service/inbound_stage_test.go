@@ -66,6 +66,10 @@ func (f *stageFakeRuntime) LiveInboundMatches(expected *xray.InboundConfig) bool
 	return ok && diff.Empty()
 }
 
+func (f *stageFakeRuntime) LiveInboundAbsent(tag string) bool {
+	return !xrayLifecycleUnsettled() && !f.hasServed(tag)
+}
+
 func (f *stageFakeRuntime) servedClientEmails(tag string) map[string]struct{} {
 	f.mu.Lock()
 	cur := f.served[tag]
@@ -1202,19 +1206,66 @@ func TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision(t *testin
 	caller := f.caller()
 	port := f.nextPort()
 	seed := f.addInbound(stageTestInbound(t, "stage-members", port, "previous", 2))
+
+	// Understated canonical clients manifest fails integrity without mutating SQL or leaking spool.
 	updated := stageTestInbound(t, seed.Tag, port, "understated", 3)
 	updated.Id = seed.Id
-	// Client keys are matched case-insensitively downstream; use an uppercase key
-	// whose membership count must still be covered by the manifest bound.
-	updated.Settings = strings.Replace(updated.Settings, `"clients"`, `"CLIENTS"`, 1)
 	zero := int32(0)
 	handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, &zero)
 	if _, err := f.commitStaged(t, caller, handle, manifest); !errors.Is(err, ErrInboundStageIntegrity) {
 		t.Fatalf("understated membership commit = %v, want integrity error", err)
 	}
+
+	// Non-canonical roster variants (CLIENTS, users, null/missing clients) fail validation cleanly.
+	for _, tc := range []struct {
+		name     string
+		settings string
+	}{
+		{name: "uppercase CLIENTS", settings: strings.Replace(updated.Settings, `"clients"`, `"CLIENTS"`, 1)},
+		{name: "users alias", settings: strings.Replace(updated.Settings, `"clients"`, `"users"`, 1)},
+		{name: "null clients", settings: `{"clients":null,"decryption":"none"}`},
+		{name: "missing clients", settings: `{"decryption":"none"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := *updated
+			bad.Settings = tc.settings
+			raw, err := proto.Marshal(webruntime.InboundConfigPushToProto(&bad, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := wirecodec.Sha256Hex(raw)
+			chunkSize := min(256, len(raw))
+			chunkCount := (len(raw) + chunkSize - 1) / chunkSize
+			resp, err := f.mgr.Begin(t.Context(), caller, &nodepb.InboundStageBeginRequest{
+				Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, TargetId: int64(seed.Id), TargetTag: seed.Tag,
+				RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
+				TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
+				PayloadSha256: sum, MembershipCount: 0,
+			})
+			if err != nil {
+				t.Fatalf("Begin %s: %v", tc.name, err)
+			}
+			for idx := range chunkCount {
+				off := idx * chunkSize
+				part := raw[off:min(off+chunkSize, len(raw))]
+				if _, err := f.mgr.Chunk(t.Context(), caller, &nodepb.InboundStageChunkRequest{
+					Handle: resp.Handle, Index: int32(idx), Offset: int64(off),
+					ChunkSha256: wirecodec.Sha256Hex(part), Data: part,
+				}); err != nil {
+					t.Fatalf("Chunk %s[%d]: %v", tc.name, idx, err)
+				}
+			}
+			if _, err := f.mgr.Commit(t.Context(), caller, &nodepb.InboundStageCommitRequest{
+				Handle: resp.Handle, PayloadSha256: sum, TotalBytes: int64(len(raw)),
+			}, f.apply); !errors.Is(err, ErrInboundStageInvalid) {
+				t.Fatalf("Commit %s = %v, want ErrInboundStageInvalid", tc.name, err)
+			}
+		})
+	}
+
 	var stored model.Inbound
 	if err := database.GetDB().First(&stored, seed.Id).Error; err != nil || stored.Remark != "previous" {
-		t.Fatalf("understated commit mutated previous revision: remark=%q err=%v", stored.Remark, err)
+		t.Fatalf("rejected commit mutated previous revision: remark=%q err=%v", stored.Remark, err)
 	}
 	if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
 		t.Fatalf("failed commit left stage active: active=%d reserved=%d", active, reserved)
@@ -1255,7 +1306,8 @@ func TestStageFailedDisableAndSidecarFailureStayPending(t *testing.T) {
 		if err := f.mgr.Abort(caller, again.Handle); err != nil {
 			t.Fatalf("abort failed disable retry: %v", err)
 		}
-		// Once removal succeeds, the retry reaches APPLIED.
+		// Once pending restart and transient fault clear, the retry reaches APPLIED.
+		pendingXrayRestart.Store(nil)
 		f.rt.setHooks(nil, nil, nil, nil, nil)
 		handle2, manifest2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &disabled, nil)
 		resp2, err := f.commitStaged(t, caller, handle2, manifest2)
@@ -1922,7 +1974,11 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		proc.PutInbound(seed.GenXrayInboundConfig())
+		rtSeed, err := buildRuntimeInboundFromSnapshot(seed, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.PutInbound(rtSeed.GenXrayInboundConfig())
 		return f, core, local, proc, seed
 	}
 
@@ -1964,7 +2020,11 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 
 		// After lifecycle converges with the updated config, unchanged replay confirms APPLIED cleanly.
 		core.onAlter = nil
-		proc.PutInbound(updated.GenXrayInboundConfig())
+		rtUpdated, err := buildRuntimeInboundFromSnapshot(updated, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.PutInbound(rtUpdated.GenXrayInboundConfig())
 		h2, m2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
 		resp2, err := f.commitStaged(t, caller, h2, m2)
 		if err != nil || resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
@@ -2089,4 +2149,229 @@ func TestStageSnapshotOwnershipCASAndHotStateUnconfirmed(t *testing.T) {
 			t.Fatalf("DisableFlow runtime flow = %+v, want empty", disabledClients)
 		}
 	})
+
+	t.Run("non-TLS running Vision handler cannot claim APPLIED or publish corrected snapshot before repair", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, proc, seed := setupLocalStage(t, "stage-nontls-drift", port)
+		// Seed running core with an UNCORRECTED non-TLS handler still carrying xtls-rprx-vision.
+		proc.PutInbound(seed.GenXrayInboundConfig())
+		cfgBefore := proc.GetConfig()
+		caller := f.caller()
+
+		// Membership-only update must NOT pass live proof against the uncorrected Vision handler;
+		// fallback Del+Add fails on UnimplementedHandlerServiceServer -> stays RESTART_PENDING.
+		updated := stageTestInbound(t, seed.Tag, port, "v2", 2)
+		updated.Id = seed.Id
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil {
+			t.Fatalf("drift commit: %v", err)
+		}
+		if resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("uncorrected non-TLS Vision handler outcome = %v, want RESTART_PENDING", resp.RuntimeOutcome)
+		}
+		if proc.GetConfig() != cfgBefore {
+			t.Fatal("uncorrected non-TLS Vision handler falsely published corrected snapshot")
+		}
+		core.mu.Lock()
+		alters := len(core.flows)
+		core.mu.Unlock()
+		if alters != 0 {
+			t.Fatalf("uncorrected handler unexpectedly ran user-only ops: %d", alters)
+		}
+
+		// Once core actually runs the repaired flow-stripped config, replay confirms APPLIED.
+		pendingXrayRestart.Store(nil)
+		rtRepaired, err := buildRuntimeInboundFromSnapshot(updated, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.PutInbound(rtRepaired.GenXrayInboundConfig())
+		h2, m2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp2, err := f.commitStaged(t, caller, h2, m2)
+		if err != nil || resp2.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("repaired handler replay = (%+v, %v), want APPLIED", resp2, err)
+		}
+	})
+
+	t.Run("root settings.flow hot-apply parity on TLS and refusal when ineligible", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, core, _, proc, seed := setupLocalStage(t, "stage-root-flow", port)
+		core.flows = make(map[string]string)
+		caller := f.caller()
+
+		// Seed REALITY inbound with root settings.flow and client omitting per-client flow.
+		seed.StreamSettings = `{"network":"tcp","security":"reality","realitySettings":{"privateKey":"k","serverNames":["example.com"],"shortIds":[""]}}`
+		seed.Settings = `{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000001","email":"stage-root-flow-c1@stage.test","enable":true}]}`
+		if err := database.GetDB().Save(seed).Error; err != nil {
+			t.Fatal(err)
+		}
+		rtSeed, err := buildRuntimeInboundFromSnapshot(seed, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.PutInbound(rtSeed.GenXrayInboundConfig())
+
+		// Add client omitting flow -> hot AddUser must materialize inherited xtls-rprx-vision.
+		updated := *seed
+		updated.Remark = "root-flow-v2"
+		updated.Settings = `{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000001","email":"stage-root-flow-c1@stage.test","enable":true},{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000002","email":"stage-root-flow-c2@stage.test","enable":true}]}`
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil || resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("root-flow TLS hot add = (%+v, %v), want APPLIED", resp, err)
+		}
+		core.mu.Lock()
+		gotFlow := core.flows[seed.Tag+"|stage-root-flow-c2@stage.test"]
+		core.mu.Unlock()
+		if gotFlow != "xtls-rprx-vision" {
+			t.Fatalf("hot AddUser inherited root flow = %q, want xtls-rprx-vision", gotFlow)
+		}
+
+		// With DisableFlow=true and root settings.flow set, user-only hot shortcut must be refused.
+		updated.DisableFlow = true
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", seed.Id).Update("disable_flow", true).Error; err != nil {
+			t.Fatal(err)
+		}
+		rtDisabled, _ := buildRuntimeInboundFromSnapshot(&updated, nil)
+		proc.PutInbound(rtDisabled.GenXrayInboundConfig())
+		v3 := updated
+		v3.Remark = "root-flow-v3"
+		v3.Settings = `{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000001","email":"stage-root-flow-c1@stage.test","enable":true},{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000002","email":"stage-root-flow-c2@stage.test","enable":true},{"id":"0b6d5c2e-7c1a-4f4e-9d3b-000000000003","email":"stage-root-flow-c3@stage.test","enable":true}]}`
+		h3, m3 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, &v3, nil)
+		resp3, err := f.commitStaged(t, caller, h3, m3)
+		if err != nil {
+			t.Fatalf("DisableFlow root-flow commit: %v", err)
+		}
+		if resp3.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("DisableFlow with root settings.flow outcome = %v, want RESTART_PENDING", resp3.RuntimeOutcome)
+		}
+		core.mu.Lock()
+		_, addedC3 := core.flows[seed.Tag+"|stage-root-flow-c3@stage.test"]
+		core.mu.Unlock()
+		if addedC3 {
+			t.Fatal("DisableFlow with root settings.flow unexpectedly ran user-only hot AddUser")
+		}
+	})
+
+	t.Run("live replay separates historical receipts from manual stop, unconfirmed, owner swap, and ordinary receipts", func(t *testing.T) {
+		port := freeLoopbackPort(t)
+		f, _, _, proc, seed := setupLocalStage(t, "stage-live-replay", port)
+		caller := f.caller()
+		updated := stageTestInbound(t, seed.Tag, port, "v2", 2)
+		updated.Id = seed.Id
+		h, m := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+		resp, err := f.commitStaged(t, caller, h, m)
+		if err != nil || resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("initial staged commit = (%+v, %v), want APPLIED", resp, err)
+		}
+		beginReq, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+
+		assertPendingReplay := func(label string) {
+			t.Helper()
+			armBefore := f.arm.Load()
+			bResp, err := f.mgr.Begin(t.Context(), caller, beginReq)
+			if err != nil || !bResp.AlreadyApplied || bResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+				t.Fatalf("%s Begin replay = (%+v, %v), want AlreadyApplied RESTART_PENDING", label, bResp, err)
+			}
+			cResp, err := f.commitStaged(t, caller, h, m)
+			if err != nil || !cResp.Committed || cResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+				t.Fatalf("%s Commit replay = (%+v, %v), want Committed RESTART_PENDING", label, cResp, err)
+			}
+			if f.arm.Load() != armBefore {
+				t.Fatalf("%s replay re-armed restart: %d -> %d", label, armBefore, f.arm.Load())
+			}
+		}
+
+		// Manual stop after APPLIED must report RESTART_PENDING without re-arming restart.
+		isManuallyStopped.Store(true)
+		assertPendingReplay("manual-stop")
+		isManuallyStopped.Store(false)
+
+		// Hot-state-unconfirmed after APPLIED must report RESTART_PENDING.
+		xrayState.markHotStateUnconfirmed()
+		assertPendingReplay("hot-unconfirmed")
+		xrayState.replace(proc)
+
+		// Dynamic rogue grant on the same process must invalidate O(1) fast-path and report RESTART_PENDING.
+		proc.RecordServedUser(seed.Tag, "vless", map[string]any{"email": "rogue@stage.test", "id": "0b6d5c2e-7c1a-4f4e-9d3b-000000009999"})
+		assertPendingReplay("rogue-grant")
+		proc.ConfirmUserRemoval(seed.Tag, "rogue@stage.test")()
+
+		// Healthy state on the same live process returns to APPLIED.
+		okResp, err := f.mgr.Begin(t.Context(), caller, beginReq)
+		if err != nil || !okResp.AlreadyApplied || okResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("recovered same-process Begin replay = (%+v, %v), want AlreadyApplied APPLIED", okResp, err)
+		}
+
+		// Owner process swap with empty config (unchanged SQL) must report RESTART_PENDING.
+		emptyProc := xray.NewProcess(&xray.Config{})
+		xrayState.replace(emptyProc)
+		assertPendingReplay("owner-swap")
+
+		// Stopping the old process and replacing it with a running process serving the committed config restores APPLIED.
+		_ = proc.Stop()
+		f.startFakeXray()
+		okResp, err = f.mgr.Begin(t.Context(), caller, beginReq)
+		if err != nil || !okResp.AlreadyApplied || okResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("recovered new-owner Begin replay = (%+v, %v), want AlreadyApplied APPLIED", okResp, err)
+		}
+
+		// Ordinary non-staged nodePushReceipt must not upgrade to staged APPLIED when live process drifted.
+		ordInbound := stageTestInbound(t, seed.Tag, port, "v3-ordinary", 2)
+		ordInbound.Id = seed.Id
+		ordSvc := &InboundService{FromNodeSync: true, MasterGuid: caller.MasterGuid}
+		if _, _, err := ordSvc.UpdateInboundContext(t.Context(), ordInbound); err != nil {
+			t.Fatalf("ordinary update: %v", err)
+		}
+		xrayState.replace(emptyProc)
+		hOrd, mOrd := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, ordInbound, nil)
+		ordStageResp, err := f.commitStaged(t, caller, hOrd, mOrd)
+		if err != nil || !ordStageResp.Committed || ordStageResp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("staged replay hitting ordinary receipt with drifted core = (%+v, %v), want Committed RESTART_PENDING", ordStageResp, err)
+		}
+	})
+}
+
+func TestStageSpoolOrphanCleanupRespectsOSLocks(t *testing.T) {
+	root := t.TempDir()
+	deadDir := filepath.Join(root, inboundStageSpoolPrefix+"dead00000001")
+	liveDir := filepath.Join(root, inboundStageSpoolPrefix+"live00000002")
+	selfDir := filepath.Join(root, inboundStageSpoolPrefix+"self00000003")
+	otherDir := filepath.Join(root, "keep-unrelated")
+	for _, dir := range []string{deadDir, liveDir, selfDir, otherDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(deadDir, "stage-orphan.bin"), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(liveDir, "stage-active.bin"), []byte("live"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveLock, err := os.OpenFile(filepath.Join(liveDir, inboundStageLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := tryStageDirLock(liveLock)
+	if err != nil || !locked {
+		_ = liveLock.Close()
+		t.Fatalf("lock live sibling dir = (%t, %v)", locked, err)
+	}
+	defer func() {
+		_ = unlockStageDir(liveLock)
+		_ = liveLock.Close()
+	}()
+
+	cleanupOrphanStageDirs(root, filepath.Base(selfDir))
+
+	if _, err := os.Stat(deadDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unlocked orphan boot dir survived cleanup: %v", err)
+	}
+	for _, kept := range []string{filepath.Join(liveDir, "stage-active.bin"), selfDir, otherDir} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("active or unrelated path removed by cleanup: %s (%v)", kept, err)
+		}
+	}
 }

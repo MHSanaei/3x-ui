@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -58,6 +58,8 @@ type InboundStageLimits struct {
 	MaxChunkBytes      int
 	MaxChunks          int
 	MaxMemberships     int
+	MaxMetadataBytes   int
+	MaxNonRosterTokens int
 	MaxActivePerSender int
 	MaxActiveGlobal    int
 	MaxSpoolBytes      int64
@@ -71,6 +73,8 @@ func DefaultInboundStageLimits() InboundStageLimits {
 		MaxChunkBytes:      wirecodec.StageMaxChunkBytes,
 		MaxChunks:          wirecodec.StageMaxChunks,
 		MaxMemberships:     wirecodec.StageMaxMemberships,
+		MaxMetadataBytes:   wirecodec.StageMaxMetadataBytes,
+		MaxNonRosterTokens: wirecodec.StageMaxNonRosterTokens,
 		MaxActivePerSender: wirecodec.StageMaxActivePerSender,
 		MaxActiveGlobal:    wirecodec.StageMaxActiveGlobal,
 		MaxSpoolBytes:      wirecodec.StageMaxSpoolBytes,
@@ -142,6 +146,7 @@ type inboundStageRelease struct {
 
 const (
 	inboundStageSpoolPrefix = "3x-ui-inbound-stage-"
+	inboundStageLockFile    = ".lock"
 	maxInboundStageReceipts = 16
 )
 
@@ -151,7 +156,10 @@ type InboundStageManager struct {
 	spoolInitMu     sync.Mutex
 	limits          InboundStageLimits
 	bootID          string
+	customSpoolDir  string
+	spoolRoot       string
 	spoolDir        string
+	spoolLock       *os.File
 	spoolReady      bool
 	now             func() time.Time
 	stages          map[string]*inboundStageEntry
@@ -179,6 +187,7 @@ func NewInboundStageManager(spoolDir string, limits InboundStageLimits) *Inbound
 	return &InboundStageManager{
 		limits:          limits,
 		bootID:          randomStageHex(16),
+		customSpoolDir:  spoolDir,
 		spoolDir:        spoolDir,
 		now:             time.Now,
 		stages:          make(map[string]*inboundStageEntry),
@@ -217,8 +226,37 @@ func (m *InboundStageManager) AbortAll() {
 	clear(m.receipts)
 	clear(m.byApplied)
 	releases = append(releases, m.drainPendingReleasesLocked()...)
+	idle := len(m.stages) == 0 && len(m.pendingReleases) == 0
 	m.mu.Unlock()
 	m.releaseFiles(releases)
+	if idle {
+		m.releaseSpoolLockIfIdle()
+	}
+}
+
+// Close releases the manager's spool directory lock when no stages are active.
+func (m *InboundStageManager) Close() {
+	m.releaseSpoolLockIfIdle()
+}
+
+func (m *InboundStageManager) releaseSpoolLockIfIdle() {
+	m.spoolInitMu.Lock()
+	defer m.spoolInitMu.Unlock()
+	m.mu.Lock()
+	if len(m.stages) > 0 || len(m.pendingReleases) > 0 || m.spoolLock == nil {
+		m.mu.Unlock()
+		return
+	}
+	lockFile := m.spoolLock
+	m.spoolLock = nil
+	if m.customSpoolDir == "" {
+		m.spoolReady = false
+		m.spoolDir = ""
+		m.spoolRoot = ""
+	}
+	m.mu.Unlock()
+	_ = unlockStageDir(lockFile)
+	_ = lockFile.Close()
 }
 
 // Limits returns a copy of this manager's configured staging limits.
@@ -452,58 +490,126 @@ func (m *InboundStageManager) sweepLocked(now time.Time, currentDBGen uint64) []
 	return append(releases, m.drainPendingReleasesLocked()...)
 }
 
+func defaultStageSpoolRoot() string {
+	if dbFolder := strings.TrimSpace(config.GetDBFolderPath()); dbFolder != "" {
+		return filepath.Join(dbFolder, ".x-ui-inbound-stage")
+	}
+	return filepath.Join(os.TempDir(), ".x-ui-inbound-stage")
+}
+
 func (m *InboundStageManager) ensureSpoolDir() (string, error) {
 	m.spoolInitMu.Lock()
 	defer m.spoolInitMu.Unlock()
 	m.mu.Lock()
-	if m.spoolReady && m.spoolDir != "" {
+	custom := m.customSpoolDir
+	if custom != "" {
+		if m.spoolReady {
+			m.mu.Unlock()
+			return custom, nil
+		}
+		m.mu.Unlock()
+		if err := os.MkdirAll(custom, 0o700); err != nil {
+			return "", err
+		}
+		_ = os.Chmod(custom, 0o700)
+		m.mu.Lock()
+		m.spoolDir = custom
+		m.spoolReady = true
+		m.mu.Unlock()
+		return custom, nil
+	}
+	root := defaultStageSpoolRoot()
+	if m.spoolReady && m.spoolDir != "" && m.spoolRoot == root && m.spoolLock != nil {
 		dir := m.spoolDir
 		m.mu.Unlock()
 		return dir, nil
 	}
-	dir := m.spoolDir
-	m.mu.Unlock()
-	if dir == "" {
-		cleanupOrphanStageDirs(os.TempDir())
-		dir = filepath.Join(os.TempDir(), fmt.Sprintf("%s%d-%s", inboundStageSpoolPrefix, os.Getpid(), m.bootID[:12]))
+	oldLock := m.spoolLock
+	if oldLock != nil && len(m.stages) == 0 && len(m.pendingReleases) == 0 {
+		m.spoolLock = nil
+		m.spoolReady = false
+	} else {
+		oldLock = nil
 	}
+	m.mu.Unlock()
+	if oldLock != nil {
+		_ = unlockStageDir(oldLock)
+		_ = oldLock.Close()
+	}
+
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(root, 0o700)
+	dirName := inboundStageSpoolPrefix + m.bootID[:12]
+	dir := filepath.Join(root, dirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	_ = os.Chmod(dir, 0o700)
-	m.mu.Lock()
-	if m.spoolDir == "" {
-		m.spoolDir = dir
+	lockPath := filepath.Join(dir, inboundStageLockFile)
+	lockFile, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return "", err
 	}
-	dir = m.spoolDir
+	locked, lockErr := tryStageDirLock(lockFile)
+	if lockErr != nil || !locked {
+		_ = lockFile.Close()
+		if lockErr != nil {
+			return "", lockErr
+		}
+		return "", ErrInboundStageBusy
+	}
+	cleanupOrphanStageDirs(root, dirName)
+
+	m.mu.Lock()
+	m.spoolRoot = root
+	m.spoolDir = dir
+	m.spoolLock = lockFile
 	m.spoolReady = true
 	m.mu.Unlock()
 	return dir, nil
 }
 
-func cleanupOrphanStageDirs(root string) {
+// cleanupOrphanStageDirs removes sibling boot spool directories whose advisory OS lock is unclaimed.
+func cleanupOrphanStageDirs(root, currentDirName string) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), inboundStageSpoolPrefix) {
+		if !entry.IsDir() || entry.Name() == currentDirName || !strings.HasPrefix(entry.Name(), inboundStageSpoolPrefix) {
 			continue
 		}
-		rest := strings.TrimPrefix(entry.Name(), inboundStageSpoolPrefix)
-		pidStr, _, ok := strings.Cut(rest, "-")
-		if !ok {
+		candidate := filepath.Join(root, entry.Name())
+		lockPath := filepath.Join(candidate, inboundStageLockFile)
+		lockFile, openErr := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+		if openErr != nil {
 			continue
 		}
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil || pid <= 0 || pid == os.Getpid() {
+		locked, lockErr := tryStageDirLock(lockFile)
+		if lockErr != nil || !locked {
+			_ = lockFile.Close()
 			continue
 		}
-		if runtime.GOOS == "linux" {
-			if _, statErr := os.Stat("/proc/" + strconv.Itoa(pid)); errors.Is(statErr, os.ErrNotExist) {
-				_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+		if items, readErr := os.ReadDir(candidate); readErr == nil {
+			for _, item := range items {
+				if item.Name() == inboundStageLockFile {
+					continue
+				}
+				_ = os.RemoveAll(filepath.Join(candidate, item.Name()))
 			}
 		}
+		if runtime.GOOS == "windows" {
+			_ = unlockStageDir(lockFile)
+			_ = lockFile.Close()
+			_ = os.RemoveAll(candidate)
+			continue
+		}
+		_ = os.Remove(lockPath)
+		_ = os.RemoveAll(candidate)
+		_ = unlockStageDir(lockFile)
+		_ = lockFile.Close()
 	}
 }
 
@@ -672,8 +778,11 @@ func (m *InboundStageManager) Begin(ctx context.Context, caller InboundStageCall
 			rec.outcome.CommittedState == baseline.stateSum &&
 			rec.outcome.InboundID == baseline.inboundID &&
 			rec.outcome.Tag == baseline.tag {
-			resolved := resolveInboundApplyOutcome(rec.outcome)
-			resp := &nodepb.InboundStageBeginResponse{
+			recOutcome := rec.outcome
+			m.mu.Unlock()
+			m.releaseFiles(stale)
+			resolved := verifyStagedOutcomeLive(ctx, recOutcome)
+			return &nodepb.InboundStageBeginResponse{
 				MaxTotalBytes:       limits.MaxTotalBytes,
 				MaxChunkBytes:       int32(limits.MaxChunkBytes),
 				MaxChunks:           int32(limits.MaxChunks),
@@ -685,10 +794,7 @@ func (m *InboundStageManager) Begin(ctx context.Context, caller InboundStageCall
 				AppliedInboundId:    int64(resolved.InboundID),
 				AppliedTag:          resolved.Tag,
 				RuntimeOutcome:      stageRuntimeOutcome(resolved),
-			}
-			m.mu.Unlock()
-			m.releaseFiles(stale)
-			return resp, nil
+			}, nil
 		}
 	}
 	if existingHandle, exists := m.byTarget[key]; exists {
@@ -997,7 +1103,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			m.mu.Unlock()
 			return nil, ErrInboundStageStale
 		}
-		resolved := resolveInboundApplyOutcome(recCopy.outcome)
+		resolved := verifyStagedOutcomeLive(ctx, recCopy.outcome)
 		return &nodepb.InboundStageCommitResponse{
 			InboundId:      int64(resolved.InboundID),
 			Tag:            resolved.Tag,
@@ -1071,7 +1177,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 		}
 	}
 
-	memberships, err := countInboundMembershipsBounded(inbound.Settings, limits.MaxMemberships)
+	memberships, err := validateStagedVLESSPayloadBounded(inbound, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -1166,7 +1272,7 @@ func (m *InboundStageManager) Commit(ctx context.Context, caller InboundStageCal
 			m.storeReceipt(rec)
 		}
 		if !outcome.ApplyFailed {
-			outcome = resolveInboundApplyOutcome(outcome)
+			outcome = verifyStagedOutcomeLive(ctx, outcome)
 		}
 	}
 	return &nodepb.InboundStageCommitResponse{
@@ -1248,8 +1354,7 @@ func (m *InboundStageManager) verifyReceiptStillCurrent(ctx context.Context, rec
 }
 
 func stageRuntimeOutcome(outcome InboundApplyOutcome) nodepb.InboundStageRuntimeOutcome {
-	resolved := resolveInboundApplyOutcome(outcome)
-	if resolved.RuntimeApplied && !resolved.ApplyFailed {
+	if outcome.RuntimeApplied && !outcome.ApplyFailed {
 		return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED
 	}
 	return nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING
@@ -1262,9 +1367,24 @@ func (r *inboundStageReceipt) matchesCaller(caller InboundStageCaller) bool {
 		subtle.ConstantTimeCompare([]byte(r.caller.CredentialHash), []byte(caller.CredentialHash)) == 1
 }
 
-func countInboundMembershipsBounded(settings string, maxMemberships int) (int, error) {
-	count, err := wirecodec.CountInboundSettingsMemberships(settings, maxMemberships)
-	if errors.Is(err, wirecodec.ErrStageMembershipLimit) {
+func validateStagedVLESSPayloadBounded(inbound *model.Inbound, limits InboundStageLimits) (int, error) {
+	maxMeta := limits.MaxMetadataBytes
+	if maxMeta <= 0 {
+		maxMeta = wirecodec.StageMaxMetadataBytes
+	}
+	maxTokens := limits.MaxNonRosterTokens
+	if maxTokens <= 0 {
+		maxTokens = wirecodec.StageMaxNonRosterTokens
+	}
+	count, err := wirecodec.ValidateStagedVLESSPayload(
+		inbound.Settings,
+		inbound.StreamSettings,
+		inbound.Sniffing,
+		limits.MaxMemberships,
+		maxMeta,
+		maxTokens,
+	)
+	if errors.Is(err, wirecodec.ErrStageMembershipLimit) || errors.Is(err, wirecodec.ErrStageMetadataLimit) {
 		return 0, ErrInboundStageTooLarge
 	}
 	if err != nil {

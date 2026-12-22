@@ -590,58 +590,111 @@ func stageManifest(t *testing.T, ib *model.Inbound) ([]byte, string, int, int) {
 	return raw, sum, chunkSize, count
 }
 
-func postStageManifest(t *testing.T, fx *stageTestFixture, token, master, path string, op nodepb.InboundStageOperation, targetID int, targetTag string, ib *model.Inbound, membershipOverride *int32) (string, []byte, string) {
-	t.Helper()
-	raw, sum, chunkSize, memberships := stageManifest(t, ib)
-	memberCount := int32(memberships)
-	if membershipOverride != nil {
-		memberCount = *membershipOverride
-	}
-	chunkCount := (len(raw) + chunkSize - 1) / chunkSize
-	beginReq := &nodepb.InboundStageBeginRequest{
-		Operation: op, TargetId: int64(targetID), TargetTag: targetTag,
-		RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
-		TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
-		PayloadSha256: sum, MembershipCount: memberCount,
-	}
-	w, env := fx.postStage(t, path, token, master, beginReq)
-	if w.Code != http.StatusOK || env == nil || !env.GetSuccess() {
-		t.Fatalf("begin %s failed: %d %+v", path, w.Code, env)
-	}
-	handle := env.GetInboundStageBegin().GetHandle()
-	for idx := 0; idx < chunkCount; idx++ {
-		off := idx * chunkSize
-		end := min(off+chunkSize, len(raw))
-		part := raw[off:end]
-		wc, ec := fx.postStage(t, "/chunk", token, master, &nodepb.InboundStageChunkRequest{
-			Handle: handle, Index: int32(idx), Offset: int64(off),
-			ChunkSha256: wirecodec.Sha256Hex(part), Data: part,
-		})
-		if wc.Code != http.StatusOK || ec == nil || !ec.GetSuccess() {
-			t.Fatalf("chunk %d failed: %d %+v", idx, wc.Code, ec)
-		}
-	}
-	return handle, raw, sum
-}
-
 func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
 	cases := []struct {
 		name       string
 		maxMembers int
+		maxMeta    int
+		maxTokens  int
 		manifest   int32
-		duplicate  bool
+		mutate     func(seed, updated *model.Inbound)
 		wantStatus int
 		wantCode   string
 	}{
-		{name: "case variant key", maxMembers: 10, manifest: 0, wantStatus: http.StatusBadRequest, wantCode: wirecodec.StageIntegrityFailedCode},
-		{name: "case variant key over receiver bound", maxMembers: 2, manifest: 0, wantStatus: http.StatusRequestEntityTooLarge, wantCode: wirecodec.StageTooLargeCode},
-		{name: "duplicate case variants sum", maxMembers: 10, manifest: 2, duplicate: true, wantStatus: http.StatusBadRequest, wantCode: wirecodec.StageIntegrityFailedCode},
+		{
+			name:       "canonical clients understated manifest",
+			maxMembers: 10,
+			manifest:   1,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageIntegrityFailedCode,
+		},
+		{
+			name:       "canonical clients over receiver bound",
+			maxMembers: 2,
+			manifest:   2,
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   wirecodec.StageTooLargeCode,
+		},
+		{
+			name:       "case variant CLIENTS rejected",
+			maxMembers: 10,
+			manifest:   0,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = strings.Replace(updated.Settings, `"clients"`, `"CLIENTS"`, 1)
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:       "users alias rejected",
+			maxMembers: 10,
+			manifest:   0,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = strings.Replace(updated.Settings, `"clients"`, `"users"`, 1)
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:       "null clients rejected",
+			maxMembers: 10,
+			manifest:   0,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = `{"clients":null,"decryption":"none"}`
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:       "duplicate case variants rejected",
+			maxMembers: 10,
+			manifest:   2,
+			mutate: func(seed, updated *model.Inbound) {
+				var seedObj, updatedObj map[string]any
+				_ = json.Unmarshal([]byte(seed.Settings), &seedObj)
+				_ = json.Unmarshal([]byte(updated.Settings), &updatedObj)
+				three, _ := updatedObj["clients"].([]any)
+				seedObj["CLIENTS"] = three[len(three)-1:]
+				raw, _ := json.Marshal(seedObj)
+				updated.Settings = string(raw)
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:       "non-roster metadata bytes over receiver bound",
+			maxMembers: 10,
+			maxMeta:    128,
+			manifest:   3,
+			mutate: func(_, updated *model.Inbound) {
+				updated.StreamSettings = `{"network":"tcp","security":"none","pad":"` + strings.Repeat("p", 256) + `"}`
+			},
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   wirecodec.StageTooLargeCode,
+		},
+		{
+			name:       "non-roster metadata tokens over receiver bound",
+			maxMembers: 10,
+			maxTokens:  24,
+			manifest:   3,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Sniffing = `{"enabled":false,"destOverride":[` + strings.Repeat(`"a",`, 30) + `"b"]}`
+			},
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   wirecodec.StageTooLargeCode,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newStageTestFixture(t)
 			limits := fx.manager.Limits()
 			limits.MaxMemberships = tc.maxMembers
+			if tc.maxMeta > 0 {
+				limits.MaxMetadataBytes = tc.maxMeta
+			}
+			if tc.maxTokens > 0 {
+				limits.MaxNonRosterTokens = tc.maxTokens
+			}
 			fx.manager.SetLimitsForTest(limits)
 
 			seed := sampleStageInbound("member-bound", 21030, 2)
@@ -651,26 +704,33 @@ func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
 			}
 			updated := sampleStageInbound(seed.Tag, seed.Port, 3)
 			updated.Id = seed.Id
-			if tc.duplicate {
-				var seedObj, updatedObj map[string]any
-				if err := json.Unmarshal([]byte(seed.Settings), &seedObj); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal([]byte(updated.Settings), &updatedObj); err != nil {
-					t.Fatal(err)
-				}
-				three, _ := updatedObj["clients"].([]any)
-				seedObj["CLIENTS"] = three[len(three)-1:]
-				raw, err := json.Marshal(seedObj)
-				if err != nil {
-					t.Fatal(err)
-				}
-				updated.Settings = string(raw)
-			} else {
-				updated.Settings = strings.Replace(updated.Settings, `"clients"`, `"CLIENTS"`, 1)
+			if tc.mutate != nil {
+				tc.mutate(seed, updated)
 			}
-			manifest := tc.manifest
-			handle, raw, sum := postStageManifest(t, fx, "sync-a", "m1", "/begin", nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, &manifest)
+			raw, sum := marshalStagePush(t, updated)
+			chunkSize := min(256, len(raw))
+			chunkCount := (len(raw) + chunkSize - 1) / chunkSize
+			wb, envb := fx.postStage(t, "/begin", "sync-a", "m1", &nodepb.InboundStageBeginRequest{
+				Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, TargetId: int64(seed.Id), TargetTag: seed.Tag,
+				RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
+				TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
+				PayloadSha256: sum, MembershipCount: tc.manifest,
+			})
+			if wb.Code != http.StatusOK || envb == nil || !envb.GetSuccess() {
+				t.Fatalf("begin failed: %d %+v", wb.Code, envb)
+			}
+			handle := envb.GetInboundStageBegin().GetHandle()
+			for idx := range chunkCount {
+				off := idx * chunkSize
+				part := raw[off:min(off+chunkSize, len(raw))]
+				wc, ec := fx.postStage(t, "/chunk", "sync-a", "m1", &nodepb.InboundStageChunkRequest{
+					Handle: handle, Index: int32(idx), Offset: int64(off),
+					ChunkSha256: wirecodec.Sha256Hex(part), Data: part,
+				})
+				if wc.Code != http.StatusOK || ec == nil || !ec.GetSuccess() {
+					t.Fatalf("chunk %d failed: %d %+v", idx, wc.Code, ec)
+				}
+			}
 			w, env := fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{
 				Handle: handle, PayloadSha256: sum, TotalBytes: int64(len(raw)),
 			})

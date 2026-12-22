@@ -600,3 +600,40 @@ func TestInboundUserOps_ShadowsocksAddedUserBuildsTheInboundAccount(t *testing.T
 		})
 	}
 }
+
+func TestInboundUserOps_VLESSRootFlowMaterialization(t *testing.T) {
+	mk := func(settings string) *InboundConfig {
+		return &InboundConfig{
+			Port: 443, Protocol: "vless", Tag: "vless-root-flow",
+			Listen:         json_util.RawMessage(`"127.0.0.1"`),
+			StreamSettings: json_util.RawMessage(`{"network":"tcp","security":"tls"}`),
+			Settings:       json_util.RawMessage(settings),
+		}
+	}
+	oldCfg := mk(`{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"}]}`)
+	newCfg := mk(`{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222"},{"email":"c","id":"33333333-3333-4333-8333-333333333333","flow":"custom-override"}]}`)
+	diff, ok := InboundUserOps(oldCfg, newCfg)
+	if !ok || len(diff.AddedUsers) != 2 {
+		t.Fatalf("root-flow InboundUserOps = (ok=%t added=%d), want (true, 2)", ok, len(diff.AddedUsers))
+	}
+	flows := make(map[string]any, len(diff.AddedUsers))
+	for _, add := range diff.AddedUsers {
+		flows[add.Email] = add.User["flow"]
+	}
+	if flows["b"] != "xtls-rprx-vision" {
+		t.Fatalf("omitted client flow = %v, want inherited xtls-rprx-vision", flows["b"])
+	}
+	if flows["c"] != "custom-override" {
+		t.Fatalf("explicit client flow override = %v, want custom-override", flows["c"])
+	}
+	// Changing root settings.flow or passing a non-string root flow must refuse user-only ops.
+	changedRoot := mk(`{"decryption":"none","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"}]}`)
+	if _, ok := InboundUserOps(oldCfg, changedRoot); ok {
+		t.Fatal("changing root settings.flow must not use user-only ops")
+	}
+	badRootOld := mk(`{"decryption":"none","flow":123,"clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"}]}`)
+	badRootNew := mk(`{"decryption":"none","flow":123,"clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222"}]}`)
+	if _, ok := InboundUserOps(badRootOld, badRootNew); ok {
+		t.Fatal("malformed non-string root settings.flow must not use user-only ops")
+	}
+}

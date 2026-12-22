@@ -311,7 +311,10 @@ func (p *Process) ConfirmUserRemoval(tag, email string) func() {
 		users := p.authorizationLocked()[tag]
 		if users[email].revision == revision {
 			p.authorizationGrants -= len(users[email].keys)
-			delete(users, email)
+			if _, exists := users[email]; exists {
+				p.authorizationRevision++
+				delete(users, email)
+			}
 			if len(users) == 0 {
 				delete(p.liveAuthorization, tag)
 			}
@@ -339,6 +342,9 @@ func (p *Process) ConfirmPeerRemoval(tag, public string) func() {
 			}
 			before := len(user.keys)
 			user.keys = slices.DeleteFunc(user.keys, func(key authorizationKey) bool { return key.peer == selector })
+			if before != len(user.keys) {
+				p.authorizationRevision++
+			}
 			p.authorizationGrants -= before - len(user.keys)
 			if len(user.keys) == 0 {
 				delete(users, email)
@@ -363,6 +369,9 @@ func (p *Process) ForgetInboundAuthorization(tag string) {
 }
 
 func (p *Process) forgetInboundAuthorizationLocked(tag string) {
+	if _, exists := p.liveAuthorization[tag]; exists {
+		p.authorizationRevision++
+	}
 	p.authorizationGrants -= grantCount(p.liveAuthorization[tag])
 	delete(p.liveAuthorization, tag)
 }

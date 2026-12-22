@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -794,4 +795,103 @@ func TestRemoteStagedRejectsUnsupportedProtocolsAndTransitions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRemoteStagedCapsControlResponsesAndFencesIdentityEpoch(t *testing.T) {
+	const limit = 12 << 10
+
+	t.Run("oversized control response rejected without cache pollution", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+			w.Header().Set(wirecodec.ConfigLimitHeader, strconv.Itoa(limit))
+			if strings.HasSuffix(r.URL.Path, "/stage/begin") {
+				w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(bytes.Repeat([]byte("A"), maxStageControlResponseBytes+1))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true}`))
+		}))
+		defer srv.Close()
+
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		ctx := t.Context()
+		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+			t.Fatal(err)
+		}
+		ib := &model.Inbound{
+			Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+			Settings: `{"clients":[],"note":"` + strings.Repeat("r", 25<<10) + `"}`,
+		}
+		err := r.AddInbound(ctx, ib)
+		if !errors.Is(err, errRemoteResponseTooLarge) {
+			t.Fatalf("oversized stage response err = %v, want errRemoteResponseTooLarge", err)
+		}
+		if len(r.remoteIDByTag) != 0 || len(r.pushedFP) != 0 {
+			t.Fatalf("oversized response mutated cache: ids=%v fp=%v", r.remoteIDByTag, r.pushedFP)
+		}
+	})
+
+	t.Run("delayed commit ack after identity invalidation does not publish cache or pushedFP", func(t *testing.T) {
+		var r *Remote
+		fs := &fakeStageServer{
+			caps:        wirecodec.NodeCaps,
+			configLimit: limit,
+			commitRespMod: func(*nodepb.InboundStageCommitResponse) {
+				// Simulate concurrent node reset/rebind before Commit response is finalized.
+				r.invalidateSnapshotIdentity()
+			},
+		}
+		srv := httptest.NewServer(fs.handler())
+		defer srv.Close()
+
+		r = NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		ctx := t.Context()
+		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+			t.Fatal(err)
+		}
+		ib := &model.Inbound{
+			Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true,
+			Settings: `{"clients":[],"note":"` + strings.Repeat("r", 25<<10) + `"}`,
+		}
+		err := r.AddInbound(ctx, ib)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("commit racing identity invalidation err = %v, want context.Canceled", err)
+		}
+		if len(r.remoteIDByTag) != 0 || len(r.pushedFP) != 0 {
+			t.Fatalf("stale commit ack polluted cache after identity invalidation: ids=%v fp=%v", r.remoteIDByTag, r.pushedFP)
+		}
+	})
+
+	t.Run("sender preflight rejects non-canonical roster and oversized non-roster metadata", func(t *testing.T) {
+		fs := &fakeStageServer{caps: wirecodec.NodeCaps, configLimit: limit}
+		srv := httptest.NewServer(fs.handler())
+		defer srv.Close()
+
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		ctx := t.Context()
+		if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+			t.Fatal(err)
+		}
+		badRoster := &model.Inbound{
+			Id: 1, Tag: "edge-bad-roster", Protocol: model.VLESS, Port: 443, Enable: true,
+			Settings: `{"users":[{"id":"11111111-1111-4111-8111-111111111111"}],"pad":"` + strings.Repeat("x", limit+4096) + `"}`,
+		}
+		if err := r.AddInbound(ctx, badRoster); !errors.Is(err, wirecodec.InboundValidationFailed) {
+			t.Fatalf("users alias preflight err = %v, want InboundValidationFailed", err)
+		}
+		overMeta := &model.Inbound{
+			Id: 2, Tag: "edge-over-meta", Protocol: model.VLESS, Port: 443, Enable: true,
+			Settings:       `{"clients":[]}`,
+			StreamSettings: `{"network":"tcp","pad":"` + strings.Repeat("m", wirecodec.StageMaxMetadataBytes+64) + `"}`,
+		}
+		var tooLarge *InboundConfigTooLargeError
+		if err := r.AddInbound(ctx, overMeta); !errors.As(err, &tooLarge) {
+			t.Fatalf("oversized non-roster metadata preflight err = %v, want InboundConfigTooLargeError", err)
+		}
+		if fs.beginCalls != 0 {
+			t.Fatalf("preflight-rejected payloads called /stage/begin %d times", fs.beginCalls)
+		}
+	})
 }

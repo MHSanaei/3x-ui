@@ -11,19 +11,21 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 const (
-	inboundStageBeginPath  = "panel/api/inbounds/stage/begin"
-	inboundStageChunkPath  = "panel/api/inbounds/stage/chunk"
-	inboundStageCommitPath = "panel/api/inbounds/stage/commit"
-	inboundStageAbortPath  = "panel/api/inbounds/stage/abort"
-	stageChunkMetaHeadroom = 4096
-	stageAbortTimeout      = 2 * time.Second
-	maxGlobalSenderStages  = wirecodec.StageMaxActiveGlobal
+	inboundStageBeginPath        = "panel/api/inbounds/stage/begin"
+	inboundStageChunkPath        = "panel/api/inbounds/stage/chunk"
+	inboundStageCommitPath       = "panel/api/inbounds/stage/commit"
+	inboundStageAbortPath        = "panel/api/inbounds/stage/abort"
+	stageChunkMetaHeadroom       = 4096
+	stageAbortTimeout            = 2 * time.Second
+	maxStageControlResponseBytes = 64 << 10
+	maxGlobalSenderStages        = wirecodec.StageMaxActiveGlobal
 )
 
 // ErrInboundStageRuntimePending indicates the node committed SQL durably while runtime convergence is pending.
@@ -169,8 +171,31 @@ func (r *Remote) remoteTargetTagForUpdate(remoteID int, oldTag string) string {
 	return ""
 }
 
+func (r *Remote) doStageRequest(ctx context.Context, path string, body any, timeout time.Duration) (*envelope, error) {
+	return r.doWithTimeoutAndLimit(ctx, http.MethodPost, path, body, timeout, maxStageControlResponseBytes)
+}
+
 func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOperation, remoteID int, oldTag string, ib *model.Inbound, pbReq *nodepb.InboundConfigPushRequest) error {
-	if err := runInboundReconcileRecheck(ctx); err != nil {
+	dbGen := database.ConnectionGeneration()
+	r.mu.RLock()
+	identityEpoch := r.snapshotEpochs.identity
+	r.mu.RUnlock()
+	checkTransferEpoch := func() error {
+		if err := runInboundReconcileRecheck(ctx); err != nil {
+			return err
+		}
+		if database.ConnectionGeneration() != dbGen {
+			return context.Canceled
+		}
+		r.mu.RLock()
+		same := r.snapshotEpochs.identity == identityEpoch
+		r.mu.RUnlock()
+		if !same {
+			return context.Canceled
+		}
+		return nil
+	}
+	if err := checkTransferEpoch(); err != nil {
 		return err
 	}
 	encodedSize := proto.Size(pbReq)
@@ -188,9 +213,16 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 			Origin:       inboundConfigLimitPreflight,
 		}
 	}
-	memberships, err := wirecodec.CountInboundSettingsMemberships(pbReq.Settings, wirecodec.StageMaxMemberships)
+	memberships, err := wirecodec.ValidateStagedVLESSPayload(
+		pbReq.Settings,
+		pbReq.StreamSettings,
+		pbReq.Sniffing,
+		wirecodec.StageMaxMemberships,
+		wirecodec.StageMaxMetadataBytes,
+		wirecodec.StageMaxNonRosterTokens,
+	)
 	if err != nil {
-		if errors.Is(err, wirecodec.ErrStageMembershipLimit) {
+		if errors.Is(err, wirecodec.ErrStageMembershipLimit) || errors.Is(err, wirecodec.ErrStageMetadataLimit) {
 			return &InboundConfigTooLargeError{
 				EncodedBytes: encodedSize,
 				LimitBytes:   wirecodec.StageMaxTotalBytes,
@@ -238,6 +270,9 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		}
 	}
 
+	if err := checkTransferEpoch(); err != nil {
+		return err
+	}
 	timeout := inboundPushTimeout(ctx)
 	beginReq := &nodepb.InboundStageBeginRequest{
 		Operation:           op,
@@ -251,7 +286,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		PayloadSha256:       payloadSHA256,
 		MembershipCount:     int32(memberships),
 	}
-	beginEnv, err := r.doWithTimeout(ctx, http.MethodPost, inboundStageBeginPath, beginReq, timeout)
+	beginEnv, err := r.doStageRequest(ctx, inboundStageBeginPath, beginReq, timeout)
 	if err != nil {
 		return err
 	}
@@ -266,7 +301,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		if beginResp.Handle != "" {
 			return errors.New("staged inbound begin returned inconsistent already-applied acknowledgment")
 		}
-		return r.finalizeStagedOutcome(ctx, op, oldTag, ib, remoteID, pbReq.Tag, int(beginResp.AppliedInboundId), beginResp.AppliedTag, beginResp.RuntimeOutcome)
+		return r.finalizeStagedOutcome(ctx, dbGen, identityEpoch, op, oldTag, ib, remoteID, pbReq.Tag, int(beginResp.AppliedInboundId), beginResp.AppliedTag, beginResp.RuntimeOutcome)
 	}
 	if beginResp.Handle == "" {
 		return errors.New("staged inbound begin returned empty handle")
@@ -277,7 +312,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		if !committed {
 			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stageAbortTimeout)
 			defer cancel()
-			_, _ = r.doWithTimeout(abortCtx, http.MethodPost, inboundStageAbortPath, &nodepb.InboundStageAbortRequest{Handle: handle}, stageAbortTimeout)
+			_, _ = r.doStageRequest(abortCtx, inboundStageAbortPath, &nodepb.InboundStageAbortRequest{Handle: handle}, stageAbortTimeout)
 		}
 	}()
 
@@ -300,7 +335,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		return errors.New("staged inbound begin returned invalid chunk index")
 	}
 	for idx := startIdx; idx < chunkCount; idx++ {
-		if err := runInboundReconcileRecheck(ctx); err != nil {
+		if err := checkTransferEpoch(); err != nil {
 			return err
 		}
 		offset := int64(idx) * int64(chunkSize)
@@ -313,7 +348,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 			ChunkSha256: wirecodec.Sha256Hex(chunkData),
 			Data:        chunkData,
 		}
-		chunkEnv, err := r.doWithTimeout(ctx, http.MethodPost, inboundStageChunkPath, chunkReq, timeout)
+		chunkEnv, err := r.doStageRequest(ctx, inboundStageChunkPath, chunkReq, timeout)
 		if err != nil {
 			return err
 		}
@@ -323,10 +358,10 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		}
 	}
 
-	if err := runInboundReconcileRecheck(ctx); err != nil {
+	if err := checkTransferEpoch(); err != nil {
 		return err
 	}
-	commitEnv, err := r.doWithTimeout(ctx, http.MethodPost, inboundStageCommitPath, &nodepb.InboundStageCommitRequest{
+	commitEnv, err := r.doStageRequest(ctx, inboundStageCommitPath, &nodepb.InboundStageCommitRequest{
 		Handle:        handle,
 		PayloadSha256: payloadSHA256,
 		TotalBytes:    totalBytes,
@@ -339,31 +374,54 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		return errors.New("staged inbound commit returned incomplete acknowledgment")
 	}
 	committed = true
-	return r.finalizeStagedOutcome(ctx, op, oldTag, ib, remoteID, pbReq.Tag, int(commitResp.InboundId), commitResp.Tag, commitResp.RuntimeOutcome)
+	return r.finalizeStagedOutcome(ctx, dbGen, identityEpoch, op, oldTag, ib, remoteID, pbReq.Tag, int(commitResp.InboundId), commitResp.Tag, commitResp.RuntimeOutcome)
 }
 
-func (r *Remote) finalizeStagedOutcome(ctx context.Context, op nodepb.InboundStageOperation, oldTag string, ib *model.Inbound, targetID int, expectedTag string, remoteID int, remoteTag string, outcome nodepb.InboundStageRuntimeOutcome) error {
+func (r *Remote) finalizeStagedOutcome(ctx context.Context, dbGen, identityEpoch uint64, op nodepb.InboundStageOperation, oldTag string, ib *model.Inbound, targetID int, expectedTag string, remoteID int, remoteTag string, outcome nodepb.InboundStageRuntimeOutcome) error {
 	if err := runInboundReconcileRecheck(ctx); err != nil {
 		return err
 	}
 	if err := validateStagedOutcomeAck(op, targetID, expectedTag, remoteID, remoteTag, outcome); err != nil {
 		return err
 	}
+	var pushedState pushedInboundState
+	if outcome == nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		pushedState = stampPushedInbound(ib, r.node.Id)
+	}
+	// Atomically gate cache and pushedFP publication on Remote identity and DB generation.
+	r.mu.Lock()
+	if database.ConnectionGeneration() != dbGen || r.snapshotEpochs.identity != identityEpoch {
+		r.mu.Unlock()
+		return context.Canceled
+	}
 	if op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE && oldTag != "" && oldTag != ib.Tag {
-		r.cacheDel(oldTag)
+		delete(r.remoteIDByTag, oldTag)
+		delete(r.pushedFP, oldTag)
+		delete(r.inboundRetries, oldTag)
+		r.catalogVersion++
 	}
 	if remoteID > 0 {
+		setCached := func(tag string) {
+			previous, known := r.cachedTagID(tag)
+			r.remoteIDByTag[tag] = remoteID
+			if !known || previous != remoteID {
+				r.catalogVersion++
+			}
+		}
 		if remoteTag != "" {
-			r.cacheSet(remoteTag, remoteID)
+			setCached(remoteTag)
 		}
 		if ib.Tag != "" && ib.Tag != remoteTag {
-			r.cacheSet(ib.Tag, remoteID)
+			setCached(ib.Tag)
 		}
 	}
 	if outcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+		r.mu.Unlock()
 		return ErrInboundStageRuntimePending
 	}
-	r.recordPushedInbound(ib)
+	r.pushedFP[ib.Tag] = pushedState
+	delete(r.inboundRetries, ib.Tag)
+	r.mu.Unlock()
 	return nil
 }
 

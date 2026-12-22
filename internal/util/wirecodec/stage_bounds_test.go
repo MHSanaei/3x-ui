@@ -14,29 +14,27 @@ func TestCountInboundSettingsMemberships(t *testing.T) {
 		want     int
 		wantErr  error
 	}{
-		{name: "empty", settings: "", max: 10, want: 0},
-		{name: "null clients", settings: `{"clients":null,"decryption":"none"}`, max: 10, want: 0},
+		{name: "empty clients array", settings: `{"clients":[],"decryption":"none"}`, max: 10, want: 0},
 		{name: "vless clients", settings: `{"clients":[{"id":"1"},{"id":"2"}],"decryption":"none"}`, max: 2, want: 2},
 		{name: "exact limit", settings: `{"clients":[{"id":"1"},{"id":"2"}],"unknown":{"nested":[[1,2,3]]}}`, max: 2, want: 2},
 		{name: "vless over cap", settings: `{"clients":[{"id":"1"},{"id":"2"},{"id":"3"}]}`, max: 2, wantErr: ErrStageMembershipLimit},
-		{name: "wireguard peers", settings: `{"peers":[{"publicKey":"a"},{"publicKey":"b"}]}`, max: 2, want: 2},
-		{name: "http accounts", settings: `{"accounts":[{"user":"a","pass":"b"}]}`, max: 2, want: 1},
-		{name: "uppercase clients", settings: `{"CLIENTS":[{"id":"1"},{"id":"2"}]}`, max: 2, want: 2},
-		{name: "mixed case clients", settings: `{"ClIeNtS":[{"id":"1"}]}`, max: 2, want: 1},
-		{name: "uppercase peers", settings: `{"PEERS":[{"publicKey":"a"}]}`, max: 2, want: 1},
-		{name: "uppercase accounts", settings: `{"ACCOUNTS":[{"user":"a"},{"user":"b"}]}`, max: 2, want: 2},
-		{name: "uppercase over cap", settings: `{"CLIENTS":[{"id":"1"},{"id":"2"},{"id":"3"}]}`, max: 2, wantErr: ErrStageMembershipLimit},
-		{name: "mixed recognized keys", settings: `{"clients":[{"id":"1"}],"PEERS":[{"publicKey":"a"}],"Accounts":[{"user":"u"}]}`, max: 3, want: 3},
-		{name: "mixed recognized keys over cap", settings: `{"clients":[{"id":"1"}],"PEERS":[{"publicKey":"a"}]}`, max: 1, wantErr: ErrStageMembershipLimit},
-		{name: "duplicate case variants sum", settings: `{"clients":[{"id":"1"}],"CLIENTS":[{"id":"2"},{"id":"3"}]}`, max: 3, want: 3},
-		{name: "duplicate case variants over cap", settings: `{"clients":[{"id":"1"}],"CLIENTS":[{"id":"2"}]}`, max: 1, wantErr: ErrStageMembershipLimit},
-		{name: "duplicate exact keys sum", settings: `{"peers":[{"publicKey":"a"}],"peers":[{"publicKey":"b"}]}`, max: 2, want: 2},
-		{name: "nested membership names are not top level", settings: `{"decryption":"none","nested":{"clients":[{"id":"1"},{"id":"2"}],"accounts":[{"user":"a"}]}}`, max: 1, want: 0},
+		{name: "empty settings rejected", settings: "", max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "missing clients rejected", settings: `{"decryption":"none"}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "null clients rejected", settings: `{"clients":null,"decryption":"none"}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "uppercase clients rejected", settings: `{"CLIENTS":[{"id":"1"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "mixed case clients rejected", settings: `{"ClIeNtS":[{"id":"1"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "duplicate clients rejected", settings: `{"clients":[{"id":"1"}],"clients":[{"id":"2"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "duplicate case variant clients rejected", settings: `{"clients":[{"id":"1"}],"CLIENTS":[{"id":"2"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "users alias rejected", settings: `{"users":[{"id":"1"}],"decryption":"none"}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "clients plus users rejected", settings: `{"clients":[{"id":"1"}],"users":[{"id":"2"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "peers key rejected", settings: `{"clients":[],"peers":[{"publicKey":"a"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "accounts key rejected", settings: `{"clients":[],"accounts":[{"user":"a"}]}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "nested membership names ignored when root clients exists", settings: `{"clients":[{"id":"1"}],"nested":{"users":[{"id":"2"}],"clients":[{"id":"3"}]}}`, max: 1, want: 1},
 		{name: "malformed json", settings: `{"clients":[`, max: 10, wantErr: ErrStageSettingsInvalid},
-		{name: "non-array membership", settings: `{"clients":{"id":"1"}}`, max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "non-array clients", settings: `{"clients":{"id":"1"}}`, max: 10, wantErr: ErrStageSettingsInvalid},
 		{name: "trailing tokens", settings: `{"clients":[]} {}`, max: 10, wantErr: ErrStageSettingsInvalid},
 		{name: "non-object root", settings: `[]`, max: 10, wantErr: ErrStageSettingsInvalid},
-		{name: "excessive nesting", settings: strings.Repeat(`{"a":`, 40) + `1` + strings.Repeat(`}`, 40), max: 10, wantErr: ErrStageSettingsInvalid},
+		{name: "excessive nesting", settings: `{"clients":[],` + `"a":` + strings.Repeat(`{"b":`, 40) + `1` + strings.Repeat(`}`, 40) + `}`, max: 10, wantErr: ErrStageSettingsInvalid},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,6 +49,41 @@ func TestCountInboundSettingsMemberships(t *testing.T) {
 				t.Fatalf("got (%d, %v), want (%d, nil)", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateStagedVLESSPayloadMetadataBounds(t *testing.T) {
+	baseSettings := `{"clients":[{"id":"1"},{"id":"2"}],"decryption":"none"}`
+	if got, err := ValidateStagedVLESSPayload(baseSettings, `{"network":"tcp","security":"none"}`, `{"enabled":false}`, 10, 512, 64); err != nil || got != 2 {
+		t.Fatalf("valid payload = (%d, %v), want (2, nil)", got, err)
+	}
+	// Large roster is permitted while non-roster metadata stays below byte and token caps.
+	largeRoster := `{"clients":[` + strings.Repeat(`{"id":"11111111-1111-4111-8111-111111111111","email":"u@test"},`, 50) + `{"id":"22222222-2222-4222-8222-222222222222","email":"z@test"}],"decryption":"none"}`
+	if got, err := ValidateStagedVLESSPayload(largeRoster, `{"network":"tcp"}`, `{"enabled":false}`, 100, 128, 32); err != nil || got != 51 {
+		t.Fatalf("large roster with small metadata = (%d, %v), want (51, nil)", got, err)
+	}
+	// Oversized streamSettings, sniffing, or non-roster settings field must fail with ErrStageMetadataLimit.
+	if _, err := ValidateStagedVLESSPayload(baseSettings, `{"pad":"`+strings.Repeat("x", 200)+`"}`, `{}`, 10, 128, 64); !errors.Is(err, ErrStageMetadataLimit) {
+		t.Fatalf("oversized streamSettings err = %v, want ErrStageMetadataLimit", err)
+	}
+	if _, err := ValidateStagedVLESSPayload(baseSettings, `{}`, `{"pad":"`+strings.Repeat("y", 200)+`"}`, 10, 128, 64); !errors.Is(err, ErrStageMetadataLimit) {
+		t.Fatalf("oversized sniffing err = %v, want ErrStageMetadataLimit", err)
+	}
+	if _, err := ValidateStagedVLESSPayload(`{"clients":[],"pad":"`+strings.Repeat("z", 200)+`"}`, `{}`, `{}`, 10, 128, 64); !errors.Is(err, ErrStageMetadataLimit) {
+		t.Fatalf("oversized non-roster settings err = %v, want ErrStageMetadataLimit", err)
+	}
+	// High non-roster token fan-out must fail with ErrStageMetadataLimit.
+	manyTokens := `{"arr":[` + strings.Repeat(`1,`, 40) + `1]}`
+	if _, err := ValidateStagedVLESSPayload(baseSettings, manyTokens, `{}`, 10, 4096, 30); !errors.Is(err, ErrStageMetadataLimit) {
+		t.Fatalf("excessive non-roster tokens err = %v, want ErrStageMetadataLimit", err)
+	}
+	// Excessive nesting in streamSettings or sniffing must fail with ErrStageSettingsInvalid.
+	deep := strings.Repeat(`{"a":`, 35) + `1` + strings.Repeat(`}`, 35)
+	if _, err := ValidateStagedVLESSPayload(baseSettings, deep, `{}`, 10, 4096, 256); !errors.Is(err, ErrStageSettingsInvalid) {
+		t.Fatalf("deep streamSettings err = %v, want ErrStageSettingsInvalid", err)
+	}
+	if _, err := ValidateStagedVLESSPayload(baseSettings, `{}`, deep, 10, 4096, 256); !errors.Is(err, ErrStageSettingsInvalid) {
+		t.Fatalf("deep sniffing err = %v, want ErrStageSettingsInvalid", err)
 	}
 }
 

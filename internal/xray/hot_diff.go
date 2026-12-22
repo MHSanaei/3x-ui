@@ -381,8 +381,14 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		cipher = shadowsocksSettingsMethod(newRest)
 	}
 	var vlessTestseed []uint32
+	var vlessFlow string
 	if newIb.Protocol == "vless" {
 		vlessTestseed = vlessSettingsTestseed(newRest)
+		var flowOK bool
+		vlessFlow, flowOK = vlessSettingsFlow(newRest)
+		if !flowOK {
+			return false
+		}
 	}
 	for email, oldC := range oldClients {
 		newC, exists := newClients[email]
@@ -391,12 +397,12 @@ func diffInboundUsers(oldIb, newIb *InboundConfig, diff *HotDiff) bool {
 		}
 		diff.RemovedUsers = append(diff.RemovedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email})
 		if exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed, vlessFlow)})
 		}
 	}
 	for email, newC := range newClients {
 		if _, exists := oldClients[email]; !exists {
-			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed)})
+			diff.AddedUsers = append(diff.AddedUsers, UserOp{Tag: oldIb.Tag, Protocol: oldIb.Protocol, Email: email, User: userWithInboundDefaults(newC.user, cipher, vlessTestseed, vlessFlow)})
 		}
 	}
 	return true
@@ -437,10 +443,62 @@ func vlessSettingsTestseed(rest []byte) []uint32 {
 	return seed
 }
 
-func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32) map[string]any {
+// VLESSSettingsFlow reads the top-level settings.flow inherited by empty client flows.
+func VLESSSettingsFlow(raw json_util.RawMessage) (string, bool) {
+	return vlessSettingsFlow(raw)
+}
+
+func vlessSettingsFlow(raw []byte) (string, bool) {
+	members, ok := decodeJSONObject(raw)
+	if !ok {
+		return "", false
+	}
+	var (
+		found bool
+		flow  string
+	)
+	for _, m := range members {
+		if !strings.EqualFold(m.key, "flow") {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		trimmed := bytes.TrimSpace(m.val)
+		if bytes.Equal(trimmed, []byte("null")) {
+			found = true
+			continue
+		}
+		var val string
+		if json.Unmarshal(trimmed, &val) != nil {
+			return "", false
+		}
+		flow = val
+		found = true
+	}
+	return flow, true
+}
+
+func lookupVLESSFlowValue(user map[string]any) (string, bool) {
+	for k, v := range user {
+		if !strings.EqualFold(k, "flow") {
+			continue
+		}
+		if v == nil {
+			return "", true
+		}
+		s, ok := v.(string)
+		return s, ok
+	}
+	return "", true
+}
+
+func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed []uint32, vlessFlow string) map[string]any {
 	needsCipher := cipher != ""
 	needsTestseed := len(vlessTestseed) >= 4 && len(parseVLESSTestseed(lookupVLESSTestseedValue(user))) < 4
-	if !needsCipher && !needsTestseed {
+	explicitFlow, flowOK := lookupVLESSFlowValue(user)
+	needsFlow := vlessFlow != "" && flowOK && explicitFlow == ""
+	if !needsCipher && !needsTestseed && !needsFlow {
 		return user
 	}
 	cloned := maps.Clone(user)
@@ -454,6 +512,14 @@ func userWithInboundDefaults(user map[string]any, cipher string, vlessTestseed [
 			}
 		}
 		cloned["testseed"] = vlessTestseed
+	}
+	if needsFlow {
+		for k := range cloned {
+			if strings.EqualFold(k, "flow") {
+				delete(cloned, k)
+			}
+		}
+		cloned["flow"] = vlessFlow
 	}
 	return cloned
 }
@@ -764,8 +830,8 @@ func xrayEffectiveInboundEqual(a, b *InboundConfig) bool {
 	if !rawEqualNormalized(stripPanelStreamMetadata(a.StreamSettings), stripPanelStreamMetadata(b.StreamSettings)) {
 		return false
 	}
-	aRest, aClients, aOK := canonicalVLESSSettingsForLiveMatch(a.Settings, a.StreamSettings)
-	bRest, bClients, bOK := canonicalVLESSSettingsForLiveMatch(b.Settings, b.StreamSettings)
+	aRest, aClients, aOK := canonicalVLESSSettingsForLiveMatch(a.Settings)
+	bRest, bClients, bOK := canonicalVLESSSettingsForLiveMatch(b.Settings)
 	if !aOK || !bOK || !bytes.Equal(aRest, bRest) || len(aClients) != len(bClients) {
 		return false
 	}
@@ -801,40 +867,57 @@ func stripPanelStreamMetadata(raw json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
-func vlessStreamAllowsFlow(streamRaw json_util.RawMessage, settings map[string]any) bool {
-	var stream struct {
-		Network  string `json:"network"`
-		Security string `json:"security"`
-	}
-	_ = json.Unmarshal(streamRaw, &stream)
-	if stream.Network == "xdrive" {
-		return false
-	}
-	if (strings.EqualFold(stream.Network, "tcp") || strings.EqualFold(stream.Network, "raw")) &&
-		(stream.Security == "tls" || stream.Security == "reality") {
-		return true
-	}
-	for _, key := range []string{"encryption", "decryption"} {
-		if v, ok := settings[key].(string); ok {
-			v = strings.TrimSpace(v)
-			if v != "" && !strings.EqualFold(v, "none") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func canonicalVLESSSettingsForLiveMatch(raw, streamRaw json_util.RawMessage) ([]byte, map[string]vlessLiveClientKey, bool) {
+func canonicalVLESSSettingsForLiveMatch(raw json_util.RawMessage) ([]byte, map[string]vlessLiveClientKey, bool) {
 	if len(raw) == 0 {
 		return nil, nil, false
 	}
-	var settings map[string]json.RawMessage
-	if json.Unmarshal(raw, &settings) != nil || settings == nil {
+	members, ok := decodeJSONObject(raw)
+	if !ok {
 		return nil, nil, false
 	}
-	rawClients, hasClients := settings["clients"]
-	if !hasClients {
+	var (
+		rawClients json.RawMessage
+		hasClients bool
+		hasFlow    bool
+		rootFlow   string
+	)
+	restMap := make(map[string]any, len(members))
+	for _, m := range members {
+		if strings.EqualFold(m.key, "users") {
+			return nil, nil, false
+		}
+		if strings.EqualFold(m.key, "clients") {
+			if hasClients || m.key != "clients" {
+				return nil, nil, false
+			}
+			rawClients = m.val
+			hasClients = true
+			continue
+		}
+		if strings.EqualFold(m.key, "flow") {
+			if hasFlow {
+				return nil, nil, false
+			}
+			trimmed := bytes.TrimSpace(m.val)
+			if !bytes.Equal(trimmed, []byte("null")) {
+				if json.Unmarshal(trimmed, &rootFlow) != nil {
+					return nil, nil, false
+				}
+			}
+			hasFlow = true
+		}
+		var decoded any
+		dec := json.NewDecoder(bytes.NewReader(m.val))
+		dec.UseNumber()
+		if dec.Decode(&decoded) != nil {
+			return nil, nil, false
+		}
+		if _, dup := restMap[m.key]; dup {
+			return nil, nil, false
+		}
+		restMap[m.key] = decoded
+	}
+	if !hasClients || bytes.Equal(bytes.TrimSpace(rawClients), []byte("null")) {
 		return nil, nil, false
 	}
 	var clientItems []struct {
@@ -852,18 +935,6 @@ func canonicalVLESSSettingsForLiveMatch(raw, streamRaw json_util.RawMessage) ([]
 	if mayContainTestseedKey(raw) {
 		inboundSeed = vlessSettingsTestseed(raw)
 	}
-	delete(settings, "clients")
-	restMap := make(map[string]any, len(settings))
-	for k, v := range settings {
-		var decoded any
-		dec := json.NewDecoder(bytes.NewReader(v))
-		dec.UseNumber()
-		if dec.Decode(&decoded) != nil {
-			return nil, nil, false
-		}
-		restMap[k] = decoded
-	}
-	allowFlow := vlessStreamAllowsFlow(streamRaw, restMap)
 	delete(restMap, "encryption")
 	rest, err := json.Marshal(restMap)
 	if err != nil {
@@ -878,14 +949,11 @@ func canonicalVLESSSettingsForLiveMatch(raw, streamRaw json_util.RawMessage) ([]
 		if _, dup := clients[item.Email]; dup {
 			return nil, nil, false
 		}
-		key := vlessLiveClientKey{id: item.ID, level: item.Level}
-		if allowFlow && item.Flow != "" {
-			if item.Flow == "xtls-rprx-vision-udp443" {
-				key.flow = "xtls-rprx-vision"
-			} else {
-				key.flow = item.Flow
-			}
+		effFlow := item.Flow
+		if effFlow == "" {
+			effFlow = rootFlow
 		}
+		key := vlessLiveClientKey{id: item.ID, flow: effFlow, level: item.Level}
 		if len(item.Reverse) > 0 && !bytes.Equal(bytes.TrimSpace(item.Reverse), []byte("null")) {
 			if normRev, ok := canonicalJSON(json_util.RawMessage(item.Reverse)); ok {
 				key.reverseJSON = string(normRev)
@@ -1015,7 +1083,7 @@ func InboundTestseed(protocol, settings string) []uint32 {
 // WithTestseed gives a VLESS user without its own testseed the inbound one, as
 // Xray-core's config loader does on a restart. The input map is not changed.
 func WithTestseed(user map[string]any, testseed []uint32) map[string]any {
-	return userWithInboundDefaults(user, "", testseed)
+	return userWithInboundDefaults(user, "", testseed, "")
 }
 
 // WithInboundTestseed is WithTestseed for callers that hold only the settings;
