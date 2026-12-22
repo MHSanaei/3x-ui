@@ -193,7 +193,6 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 			return out.Bytes()
 		}
 
-		// Manifest + 3 parts whose total decoded size hits the aggregate cap vs cap + 1 (and a single part at its cap).
 		for _, tc := range []struct {
 			name      string
 			singleCap bool
@@ -292,7 +291,6 @@ func TestRemoteSnapshotSplitBoundsAndCodecs(t *testing.T) {
 			})
 		}
 
-		// Exact single-RPC and aggregate (+1) Protobuf envelope boundaries.
 		buildSizedProtoPart := func(t *testing.T, id int, targetLen int) []byte {
 			t.Helper()
 			padLen := max(targetLen-64, 0)
