@@ -50,6 +50,7 @@ func seedDepletedNodeClient(t *testing.T, nodeID, port int) {
 // A depletion wave used to push every node inbound on the serial writer, one by
 // one with no deadline, so a hanging node froze traffic accounting and client edits.
 func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupConflictDB(t)
 	StartTrafficWriter()
 	t.Cleanup(StopTrafficWriter)
@@ -88,7 +89,7 @@ func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddTraffic: %v", err)
 		}
-	case <-time.After(nodeClientPushTimeout + 2*time.Second):
+	case <-time.After(nodeClientPushTimeout * 3 / 2):
 		t.Fatal("AddTraffic kept waiting on hanging node pushes past one push timeout")
 	}
 }
