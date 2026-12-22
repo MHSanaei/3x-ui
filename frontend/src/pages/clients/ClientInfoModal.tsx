@@ -244,16 +244,16 @@ export default function ClientInfoModal({
     setDownloadingFormat(format);
     try {
       const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        // The URL embeds the subscription id, so only the status is surfaced.
+        messageApi.error(`${t('somethingWentWrong')} (HTTP ${response.status})`);
+        return;
+      }
       const content = await response.text();
       FileManager.downloadTextFile(content, SUBSCRIPTION_DOWNLOAD_NAMES[format]);
-    } catch (error) {
-      // The URL embeds the subscription id, so only the reason is surfaced.
-      console.error('subscription download failed', error);
-      // Browser network errors differ per browser and name no cause; keep only HTTP statuses.
-      const reason =
-        error instanceof Error && /^HTTP \d{3}$/.test(error.message) ? ` (${error.message})` : '';
-      messageApi.error(`${t('somethingWentWrong')}${reason}`);
+    } catch {
+      // Browser network errors differ per browser and name no cause.
+      messageApi.error(t('somethingWentWrong'));
     } finally {
       setDownloadingFormat(null);
     }
