@@ -309,6 +309,15 @@ func prepareAnyConnect(t *model.VirtualTunnel, dir string) (*Spec, error) {
 			return nil, err
 		}
 	}
+	lines := ocservConfigLines(cfg, dir, passwdPath, p)
+	conf := filepath.Join(dir, "ocserv.conf")
+	if err := writeFile(conf, strings.Join(lines, "\n")+"\n", 0o600); err != nil {
+		return nil, err
+	}
+	return &Spec{Command: "ocserv", Args: []string{"-f", "-c", conf}, WorkDir: dir}, nil
+}
+
+func ocservConfigLines(cfg anyConnectConfig, dir, passwdPath string, p pool) []string {
 	lines := []string{
 		"socket-file = " + filepath.Join(dir, "ocserv.sock"),
 		"auth = \"plain[" + passwdPath + "]\"",
@@ -319,6 +328,8 @@ func prepareAnyConnect(t *model.VirtualTunnel, dir string) (*Spec, error) {
 		"server-cert = " + filepath.Join(dir, "server.crt"),
 		"server-key = " + filepath.Join(dir, "server.key"),
 		"ca-cert = " + filepath.Join(dir, "ca.crt"),
+		// Clients authenticate with the password file; no client certificate is issued.
+		"verify-client-cert = false",
 		"isolate-workers = true",
 		"device = vpns",
 		"max-clients = 64",
@@ -331,12 +342,7 @@ func prepareAnyConnect(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	for _, dns := range dnsList(cfg.DNSServers) {
 		lines = append(lines, "dns = "+dns)
 	}
-	lines = append(lines, "route = default")
-	conf := filepath.Join(dir, "ocserv.conf")
-	if err := writeFile(conf, strings.Join(lines, "\n")+"\n", 0o600); err != nil {
-		return nil, err
-	}
-	return &Spec{Command: "ocserv", Args: []string{"-f", "-c", conf}, WorkDir: dir}, nil
+	return append(lines, "route = default")
 }
 
 func preparePPTP(t *model.VirtualTunnel, dir string) (*Spec, error) {

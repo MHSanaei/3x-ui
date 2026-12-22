@@ -194,6 +194,25 @@ func TestPrepareWritesClientCredentials(t *testing.T) {
 	}
 }
 
+func TestAnyConnectConfigAllowsPasswordOnlyClients(t *testing.T) {
+	p, err := parsePool("10.71.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := anyConnectConfig{baseConfig: baseConfig{Port: 44430, DNSServers: "1.1.1.1"}}
+	lines := ocservConfigLines(cfg, "/tmp/x", "/tmp/x/ocpasswd", p)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"verify-client-cert = false",
+		"ipv4-network = 10.71.0.0",
+		"route = default",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("ocserv config missing %q:\n%s", want, joined)
+		}
+	}
+}
+
 func TestPrepareAnyConnectRequiresOcserv(t *testing.T) {
 	if _, err := exec.LookPath("ocpasswd"); err != nil {
 		t.Skip("ocpasswd is not installed")
