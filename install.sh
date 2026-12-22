@@ -2300,6 +2300,8 @@ EOF
 # @system-service needs systemd >= 239; on older versions the unknown group
 # would leave the panel with a filter it cannot start under (x-ui.service.*).
 SystemCallFilter=@system-service
+# ocserv workers drop privileges with setgroups/setgid/setuid.
+SystemCallFilter=setgroups setgid setuid
 SystemCallErrorNumber=EPERM
 EOF
     fi
