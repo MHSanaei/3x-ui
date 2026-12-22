@@ -503,6 +503,118 @@ export const DesktopColumnResizeAndReflow: Story = {
   },
 };
 
+async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boolean) {
+  const dragToMin = (colKey: string, pointerId: number) => {
+    const th = canvasElement.querySelector<HTMLElement>(`thead th[data-col-key="${colKey}"]`);
+    expect(th).not.toBeNull();
+    const handle = th!.querySelector<HTMLElement>('.col-resize-handle')!;
+    const rect = handle.getBoundingClientRect();
+    const startX = rect.left + rect.width / 2;
+    const shrinkDelta = rtl ? 500 : -500;
+    handle.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId, clientX: startX }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', { bubbles: true, pointerId, clientX: startX + shrinkDelta }),
+    );
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId }));
+  };
+
+  dragToMin('actionsEnable', 1);
+  dragToMin('traffic', 2);
+
+  await waitFor(() => {
+    const saved = JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}');
+    expect(saved).toEqual({ actionsEnable: 120, traffic: 244 });
+  });
+
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
+    document.documentElement.clientWidth + 1,
+  );
+
+  const firstRow = canvasElement.querySelector<HTMLElement>('tbody tr.ant-table-row');
+  expect(firstRow).not.toBeNull();
+
+  const actionsCell = firstRow!.querySelector<HTMLElement>('td.client-actions-cell');
+  expect(actionsCell).not.toBeNull();
+  const actionsRect = actionsCell!.getBoundingClientRect();
+  const actionButtons = Array.from(
+    actionsCell!.querySelectorAll<HTMLElement>('.client-actions-grid button'),
+  );
+  expect(actionButtons).toHaveLength(6);
+  for (const btn of actionButtons) {
+    const r = btn.getBoundingClientRect();
+    expect(r.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
+    expect(r.right).toBeLessThanOrEqual(actionsRect.right + 1);
+  }
+  const enableSwitch = actionsCell!.querySelector<HTMLElement>('button[role="switch"]');
+  expect(enableSwitch).not.toBeNull();
+  const switchRect = enableSwitch!.getBoundingClientRect();
+  expect(switchRect.left).toBeGreaterThanOrEqual(actionsRect.left - 1);
+  expect(switchRect.right).toBeLessThanOrEqual(actionsRect.right + 1);
+
+  const trafficInner = firstRow!.querySelector<HTMLElement>('.client-traffic-cell');
+  const trafficCell = trafficInner?.closest<HTMLElement>('td') ?? null;
+  expect(trafficInner && trafficCell).toBeTruthy();
+  const trafficRect = trafficCell!.getBoundingClientRect();
+  const used = trafficInner!.querySelector<HTMLElement>('.client-traffic-cell-used')!;
+  const bar = trafficInner!.querySelector<HTMLElement>('.client-traffic-cell-bar')!;
+  const limit = trafficInner!.querySelector<HTMLElement>('.client-traffic-cell-limit')!;
+  for (const el of [used, bar, limit]) {
+    const r = el.getBoundingClientRect();
+    expect(r.left).toBeGreaterThanOrEqual(trafficRect.left - 1);
+    expect(r.right).toBeLessThanOrEqual(trafficRect.right + 1);
+  }
+  if (rtl) {
+    expect(bar.getBoundingClientRect().right).toBeLessThanOrEqual(
+      used.getBoundingClientRect().left + 1,
+    );
+    expect(limit.getBoundingClientRect().right).toBeLessThanOrEqual(
+      bar.getBoundingClientRect().left + 1,
+    );
+  } else {
+    expect(used.getBoundingClientRect().right).toBeLessThanOrEqual(
+      bar.getBoundingClientRect().left + 1,
+    );
+    expect(bar.getBoundingClientRect().right).toBeLessThanOrEqual(
+      limit.getBoundingClientRect().left + 1,
+    );
+  }
+}
+
+export const DesktopColumnResizeMinimumContainment: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await assertMinResizeContainment(canvasElement, false);
+  },
+};
+
+export const DesktopColumnResizeMinimumContainmentRTL: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} rtl />,
+  beforeEach: async () => {
+    const cleanupApi = mockWorstCaseClientsApi(true);
+    const originalLng = i18next.language;
+    if (!i18next.hasResourceBundle('fa-IR', 'translation')) {
+      i18next.addResourceBundle('fa-IR', 'translation', faIR, true, true);
+    }
+    await i18next.changeLanguage('fa-IR');
+    return async () => {
+      await i18next.changeLanguage(originalLng);
+      cleanupApi();
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await assertMinResizeContainment(canvasElement, true);
+  },
+};
+
 export const MobileCloneMenu: Story = {
   parameters: {
     a11y: { context: '.ant-dropdown-menu' },

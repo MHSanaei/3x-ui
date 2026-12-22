@@ -6,13 +6,13 @@ const COLUMN_WIDTHS_KEY = 'clientsColumnWidths';
 export const MAX_COLUMN_WIDTH = 800;
 
 export const CLIENT_COLUMN_SIZING = {
-  actionsEnable: { defaultWidth: 148, minWidth: 114 },
+  actionsEnable: { defaultWidth: 148, minWidth: 120 },
   email: { defaultWidth: 210, minWidth: 120 },
   group: { defaultWidth: 96, minWidth: 72 },
   inboundIds: { defaultWidth: 196, minWidth: 110 },
   expiryTime: { defaultWidth: 116, minWidth: 84 },
   statusSpeed: { defaultWidth: 210, minWidth: 148 },
-  traffic: { defaultWidth: 244, minWidth: 185 },
+  traffic: { defaultWidth: 244, minWidth: 244 },
   remaining: { defaultWidth: 90, minWidth: 68 },
 } as const;
 
