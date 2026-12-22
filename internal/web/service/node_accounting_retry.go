@@ -21,6 +21,7 @@ type nodeAccountingReplay struct {
 	dirty             bool
 	dirtyAt           int64
 	owedResets        map[string]struct{}
+	renewedEmails     []string
 }
 
 type nodeAccountingConflict struct{ cause error }

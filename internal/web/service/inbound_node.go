@@ -569,6 +569,22 @@ func inboundsOfClients(db *gorm.DB, clients *gorm.DB) *gorm.DB {
 		Where("client_inbounds.client_id IN (?)", clients.Select("clients.id")))
 }
 
+// runningPeriods returns the deadline and enable of the emails whose client_traffics row holds an
+// absolute deadline.
+func runningPeriods(db *gorm.DB, emails []string) (map[string]xray.ClientTraffic, error) {
+	periods := make(map[string]xray.ClientTraffic)
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []xray.ClientTraffic
+		if err := db.Select("email", "expiry_time", "enable").Where("email IN ? AND expiry_time > 0", batch).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			periods[rows[i].Email] = rows[i]
+		}
+	}
+	return periods, nil
+}
+
 // inboundsMissingDeadline returns the scoped inbounds that still store the duration of a client whose
 // deadline is running, with that deadline already put into Settings.
 func inboundsMissingDeadline(db *gorm.DB, scope *gorm.DB) ([]*model.Inbound, error) {
@@ -588,22 +604,16 @@ func inboundsMissingDeadline(db *gorm.DB, scope *gorm.DB) ([]*model.Inbound, err
 			}
 		}
 	}
-	deadlines := make(map[string]int64)
-	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(delayed)), sqlInChunk) {
-		var rows []xray.ClientTraffic
-		if err := db.Select("email", "expiry_time").Where("email IN ? AND expiry_time > 0", emails).Find(&rows).Error; err != nil {
-			return nil, err
-		}
-		for i := range rows {
-			deadlines[rows[i].Email] = rows[i].ExpiryTime
-		}
+	periods, err := runningPeriods(db, slices.Sorted(maps.Keys(delayed)))
+	if err != nil {
+		return nil, err
 	}
 	return slices.DeleteFunc(inbounds, func(ib *model.Inbound) bool {
 		activated := make(map[string]*xray.ClientTraffic)
 		for _, m := range cache.rawMeta(ib.Settings).meta {
-			if deadline, ok := deadlines[m.email]; ok && m.expiryTime < 0 {
+			if period, ok := periods[m.email]; ok && m.expiryTime < 0 {
 				// The entry keeps its own enable: only the deadline is stale here.
-				activated[m.email] = &xray.ClientTraffic{ExpiryTime: deadline, Enable: m.enable}
+				activated[m.email] = &xray.ClientTraffic{ExpiryTime: period.ExpiryTime, Enable: m.enable}
 			}
 		}
 		settings, changed := liftClientLifecycleInSettingsCached(ib.Settings, activated, cache)
@@ -633,6 +643,77 @@ func liftActivatedInboundExpiries(tx *gorm.DB, scope *gorm.DB) (bool, error) {
 		lifted = true
 	}
 	return lifted, nil
+}
+
+// cutOffClients returns the switched-off clients their quota or deadline cut off, not an operator. The
+// node's own counters are judged as well: a master that adopted it undercounts them (#4917).
+func cutOffClients(tx *gorm.DB, stats map[string]*xray.ClientTraffic, node map[string]nodeTrafficCounter) (map[string]struct{}, error) {
+	var switchedOff []xray.ClientTraffic
+	for email, row := range stats {
+		if row.Enable {
+			continue
+		}
+		off := *row
+		if used := node[email]; used.Up+used.Down > off.Up+off.Down {
+			off.Up, off.Down = used.Up, used.Down
+		}
+		switchedOff = append(switchedOff, off)
+	}
+	return lifecycleDisabledEmails(tx, switchedOff)
+}
+
+type nodeRenewal struct {
+	deadline int64
+	// restore is set for a client that its quota or deadline had cut off everywhere.
+	restore bool
+}
+
+// carryNodeRenewals gives the other inbounds of clients a node renewed what autoRenewClients gives
+// them: the new deadline, and the client itself if it had been cut off.
+func carryNodeRenewals(tx *gorm.DB, renewals map[string]nodeRenewal, batch *trafficMutationBatch) (bool, error) {
+	carried := false
+	cache := &nodeSettingsCache{}
+	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(renewals)), sqlInChunk) {
+		var inbounds []*model.Inbound
+		if err := inboundsOfClients(tx, tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)).
+			Order("id").Find(&inbounds).Error; err != nil {
+			return false, err
+		}
+		for _, ib := range inbounds {
+			rows := make(map[string]*xray.ClientTraffic)
+			restored := make(map[string]struct{})
+			for _, m := range cache.rawMeta(ib.Settings).meta {
+				renewal, ok := renewals[m.email]
+				if !ok || !m.ok {
+					continue
+				}
+				rows[m.email] = &xray.ClientTraffic{ExpiryTime: renewal.deadline, Enable: m.enable || renewal.restore}
+				if renewal.restore {
+					restored[m.email] = struct{}{}
+				}
+			}
+			settings, changed := liftClientLifecycleInSettingsCached(ib.Settings, rows, cache)
+			if !changed {
+				continue
+			}
+			// A move digests the settings it reserved; the next save of the inbound catches up.
+			if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
+				continue
+			} else if err != nil {
+				return false, err
+			}
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", settings).Error; err != nil {
+				return false, err
+			}
+			carried = true
+			// Nodes renew on their own clock, so only the local core needs the client back.
+			if ib.NodeID == nil && ib.Enable && len(restored) > 0 {
+				ib.Settings = settings
+				batch.addLocalUsers(ib, restored)
+			}
+		}
+	}
+	return carried, nil
 }
 
 // RepairClientActivationExpiries visits a bounded primary-key window for legacy drift.
@@ -807,6 +888,8 @@ func (s *InboundService) mergeNodeTrafficWithAuthority(ctx context.Context, node
 		diagnostic.WriterWait = snapshotdiag.Measure(writerWait)
 		diagnostic.Merge = snapshotdiag.Measure(mergeTime)
 	}
+	// Off the writer, as an unresponsive sidecar holds each call for seconds.
+	s.resetMtprotoClientQuotas(replay.renewedEmails)
 	if err != nil && poll == nil {
 		// As on a failed fetch: a node whose snapshot did not merge keeps no online set.
 		s.ClearNodeOnlineClients(nodeID)
@@ -1367,6 +1450,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	structuralChange := false
 	activatedEmails := make(map[string]struct{})
 	storedSettingsChanged := false
+	renewals := make(map[string]nodeRenewal)
+	var cutOff map[string]struct{}
+	coreAdds := newTrafficMutationBatch()
 	lifecycleLifted := false
 	var sweptTags []string
 
@@ -1852,6 +1938,17 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				}
 			}
 			if renewed {
+				renewal := nodeRenewal{deadline: cs.ExpiryTime}
+				if cs.Enable && !existing.Enable {
+					// Nodes before v3.12 also switch on a client the operator disabled by hand.
+					if cutOff == nil {
+						if cutOff, err = cutOffClients(tx, statByEmail, nodeBaselines); err != nil {
+							return false, err
+						}
+					}
+					_, renewal.restore = cutOff[cs.Email]
+				}
+				renewals[cs.Email] = renewal
 				// A renewal starts a fresh quota window: adopt the node's counters
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
 				trafficWrites = append(trafficWrites, nodeClientTrafficWrite{stats: cs, canon: canon, renewed: true})
@@ -2105,6 +2202,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		storedSettingsChanged = storedSettingsChanged || lifted
 	}
+	carried, err := carryNodeRenewals(tx, renewals, coreAdds)
+	if err != nil {
+		return false, err
+	}
+	storedSettingsChanged = storedSettingsChanged || carried
 
 	var legacyDomains map[string]legacyCounterDomain
 	if authority != nil {
@@ -2148,6 +2250,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=true", nodeID, time.Since(txStarted).Milliseconds())
 	if storedSettingsChanged {
 		InvalidateSubData()
+	}
+	if s.applyTrafficMutationBatch(coreAdds) {
+		(&XrayService{}).SetToNeedRestart()
+	}
+	if replay != nil {
+		replay.renewedEmails = slices.Sorted(maps.Keys(renewals))
 	}
 
 	delete(s.snapshotMerges, nodeID)
