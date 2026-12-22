@@ -203,13 +203,17 @@ func TestAnyConnectConfigAllowsPasswordOnlyClients(t *testing.T) {
 	lines := ocservConfigLines(cfg, "/tmp/x", "/tmp/x/ocpasswd", p)
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
-		"verify-client-cert = false",
+		"run-as-user = root",
+		"run-as-group = root",
 		"ipv4-network = 10.71.0.0",
 		"route = default",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("ocserv config missing %q:\n%s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "verify-client-cert") {
+		t.Fatalf("ocserv 1.2.4 rejects verify-client-cert:\n%s", joined)
 	}
 }
 

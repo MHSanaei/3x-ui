@@ -323,13 +323,12 @@ func ocservConfigLines(cfg anyConnectConfig, dir, passwdPath string, p pool) []s
 		"auth = \"plain[" + passwdPath + "]\"",
 		"tcp-port = " + strconv.Itoa(cfg.Port),
 		"udp-port = " + strconv.Itoa(cfg.Port),
-		"run-as-user = nobody",
-		"run-as-group = nogroup",
+		// Sandboxed hosts deny the worker setgid, so ocserv cannot drop to nobody here.
+		"run-as-user = root",
+		"run-as-group = root",
 		"server-cert = " + filepath.Join(dir, "server.crt"),
 		"server-key = " + filepath.Join(dir, "server.key"),
 		"ca-cert = " + filepath.Join(dir, "ca.crt"),
-		// Clients authenticate with the password file; no client certificate is issued.
-		"verify-client-cert = false",
 		"isolate-workers = true",
 		"device = vpns",
 		"max-clients = 64",
