@@ -82,7 +82,32 @@ export function flattenXhttpExtra(raw: Record<string, unknown>): Record<string, 
       : { ...raw };
   if (flat.xmux === null) delete flat.xmux;
   if (flat.downloadSettings === null) delete flat.downloadSettings;
+  canonicalizeMaxReadFrameSize(flat);
   return flat;
+}
+
+export const H2_FRAME_SIZE_MIN = 16384;
+export const H2_FRAME_SIZE_MAX = 16777215;
+const h2FrameSizeMessage = 'pages.inbounds.form.h2MaxFrameSizeInvalid';
+export const H2MaxFrameSizeSchema = z
+  .number(h2FrameSizeMessage)
+  .int(h2FrameSizeMessage)
+  .min(H2_FRAME_SIZE_MIN, h2FrameSizeMessage)
+  .max(H2_FRAME_SIZE_MAX, h2FrameSizeMessage)
+  .nullish();
+
+// Go matches keys case-insensitively, the last non-null one wins, and the panel sorts
+// keys before core reads them. Mirror that, keeping the form field's spelling (#7739).
+function canonicalizeMaxReadFrameSize(xhttp: Record<string, unknown>): void {
+  const h2 = xhttp.h2Params;
+  if (h2 === null || typeof h2 !== 'object' || Array.isArray(h2)) return;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(h2).sort()) {
+    const value = (h2 as Record<string, unknown>)[key];
+    if (key.toLowerCase() !== 'maxreadframesize') out[key] = value;
+    else out.MaxReadFrameSize = value ?? out.MaxReadFrameSize;
+  }
+  xhttp.h2Params = out;
 }
 
 function migrateLegacyXhttp(v: unknown): unknown {

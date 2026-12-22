@@ -116,6 +116,7 @@ exports[`inbound transport forms > XhttpForm field structure is stable 1`] = `
   "Path",
   "Mode",
   "Server Max Header Bytes",
+  "HTTP/2 Max Frame Size",
   "Padding Bytes",
   "Headers",
   "Uplink HTTP Method",

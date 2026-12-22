@@ -148,6 +148,28 @@ describe('normalizeXhttpForWire stream-one', () => {
     expect(out).not.toHaveProperty('scMinPostsIntervalMs');
   });
 
+  it('drops h2Params once its only value is cleared in the form', () => {
+    const out = normalizeXhttpForWire(
+      { path: '/app', mode: 'stream-one', h2Params: { MaxReadFrameSize: null } },
+      'inbound',
+    );
+
+    expect(out).not.toHaveProperty('h2Params');
+  });
+
+  it('keeps the other h2Params when the frame size is cleared', () => {
+    const out = normalizeXhttpForWire(
+      {
+        path: '/app',
+        mode: 'stream-one',
+        h2Params: { MaxReadFrameSize: null, MaxConcurrentStreams: 512 },
+      },
+      'inbound',
+    );
+
+    expect(out.h2Params).toEqual({ MaxConcurrentStreams: 512 });
+  });
+
   it('keeps xmux on outbound stream-one', () => {
     const out = normalizeXhttpForWire(
       {
