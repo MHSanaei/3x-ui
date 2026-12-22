@@ -74,6 +74,13 @@ export default function TunFields() {
       >
         <Input id="tun-desc" placeholder="Wintun" />
       </FormField>
+      <FormField
+        name={['settings', 'guid']}
+        label={t('pages.inbounds.form.tunGuid')}
+        tooltip={t('pages.inbounds.form.tunGuidTooltip')}
+      >
+        <Input id="tun-guid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+      </FormField>
       <FormField name={['settings', 'mtu']} label="MTU">
         <InputNumber min={0} />
       </FormField>

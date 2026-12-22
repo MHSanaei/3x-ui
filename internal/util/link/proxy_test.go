@@ -24,11 +24,12 @@ func TestParseProxyLinkSchemes(t *testing.T) {
 			want := Outbound{
 				"protocol": tc.protocol,
 				"tag":      "My proxy",
-				"settings": map[string]any{"servers": []any{map[string]any{
+				"settings": map[string]any{
 					"address": "2001:db8::1",
 					"port":    8080,
-					"users":   []any{map[string]any{"user": "a@b", "pass": "p:#/%20+✓"}},
-				}}},
+					"user":    "a@b",
+					"pass":    "p:#/%20+✓",
+				},
 			}
 			if tc.targetStrategy != "" {
 				want["targetStrategy"] = tc.targetStrategy
@@ -41,9 +42,8 @@ func TestParseProxyLinkSchemes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse anonymous: %v", err)
 			}
-			servers := anonymous.Outbound["settings"].(map[string]any)["servers"]
-			wantServers := []any{map[string]any{"address": "localhost", "port": tc.defaultPort, "users": []any{}}}
-			if !reflect.DeepEqual(servers, wantServers) || anonymous.Outbound["tag"] != "" {
+			wantSettings := map[string]any{"address": "localhost", "port": tc.defaultPort}
+			if !reflect.DeepEqual(anonymous.Outbound["settings"], wantSettings) || anonymous.Outbound["tag"] != "" {
 				t.Fatalf("anonymous = %#v", anonymous.Outbound)
 			}
 			if got, _ := anonymous.Outbound["targetStrategy"].(string); got != tc.targetStrategy {
@@ -58,7 +58,7 @@ func TestParseProxyLinkKeepsExplicitDefaultPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	want := map[string]any{"servers": []any{map[string]any{"address": "proxy.example.com", "port": 80, "users": []any{}}}}
+	want := map[string]any{"address": "proxy.example.com", "port": 80}
 	if !reflect.DeepEqual(res.Outbound["settings"], want) {
 		t.Fatalf("settings = %#v", res.Outbound["settings"])
 	}
@@ -70,10 +70,9 @@ func TestParseProxyLinkReadsRawCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	servers := res.Outbound["settings"].(map[string]any)["servers"].([]any)
-	want := []any{map[string]any{"user": "a|b", "pass": "p{✓}\""}}
-	if got := servers[0].(map[string]any)["users"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("users = %#v, want %#v", got, want)
+	want := map[string]any{"address": "host", "port": 1080, "user": "a|b", "pass": "p{✓}\""}
+	if got := res.Outbound["settings"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("settings = %#v, want %#v", got, want)
 	}
 }
 

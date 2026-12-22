@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 )
 
 // hostBinding is how a client's host binding applies to one inbound.
@@ -514,7 +515,7 @@ func applyEndpointAllowInsecure(e ShareEndpoint, params map[string]string, secur
 // applyEndpointFinalMask merges a host's Final Mask into the raw link's fm
 // param, mirroring the applyHostStreamOverrides merge on the JSON/Clash path.
 func applyEndpointFinalMask(e ShareEndpoint, params map[string]string) {
-	if merged, ok := endpointFinalMask(e, params["fm"]); ok {
+	if merged, ok := endpointFinalMask(e, params["fm"], params["type"]); ok {
 		params["fm"] = merged
 	}
 }
@@ -522,12 +523,13 @@ func applyEndpointFinalMask(e ShareEndpoint, params map[string]string) {
 // applyEndpointFinalMaskObj is applyEndpointFinalMask for the VMess object form.
 func applyEndpointFinalMaskObj(e ShareEndpoint, obj map[string]any) {
 	baseFm, _ := obj["fm"].(string)
-	if merged, ok := endpointFinalMask(e, baseFm); ok {
+	network, _ := obj["net"].(string)
+	if merged, ok := endpointFinalMask(e, baseFm, network); ok {
 		obj["fm"] = merged
 	}
 }
 
-func endpointFinalMask(e ShareEndpoint, baseFm string) (string, bool) {
+func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 	if e.ep == nil {
 		return "", false
 	}
@@ -546,7 +548,9 @@ func endpointFinalMask(e ShareEndpoint, baseFm string) (string, bool) {
 			base = baseMap
 		}
 	}
-	return marshalFinalMask(mergeFinalMask(base, masks))
+	merged := mergeFinalMask(base, masks)
+	streamcompat.ReplaceRefusedValues(map[string]any{"network": network, "finalmask": merged})
+	return marshalFinalMask(merged)
 }
 
 // applyEndpointHostPathObj is applyEndpointHostPath for the VMess object form.

@@ -25,16 +25,10 @@ func TestAudit3CloseMustInterruptIdleTCPRelay(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		var greeting [4]byte
-		if _, err := io.ReadFull(c, greeting[:]); err != nil {
+		request, _ := relayRequest(RelayPassword("close-idle@audit3"), relayCommandTCP, relayTargets()[0])
+		if _, err := io.ReadFull(c, make([]byte, len(request))); err != nil {
 			return
 		}
-		c.Write([]byte{5, 0})
-		var req [10]byte
-		if _, err := io.ReadFull(c, req[:]); err != nil {
-			return
-		}
-		c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0})
 		var payload [1]byte
 		if _, err := io.ReadFull(c, payload[:]); err != nil {
 			return

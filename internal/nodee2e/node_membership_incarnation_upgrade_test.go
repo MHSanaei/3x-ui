@@ -67,7 +67,7 @@ func TestNodeUpgradeBackfillsMembershipIncarnations(t *testing.T) {
 	seed(master, firstIP)
 	seed(peer, secondIP)
 
-	master.bin = current
+	master.upgrade(current)
 	master.start()
 	peer.start()
 	masterDB, closeMaster := master.openDB(true)

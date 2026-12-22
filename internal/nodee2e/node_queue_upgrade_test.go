@@ -140,7 +140,8 @@ func TestPersistedMasterDeleteQueueAcrossUpgrade(t *testing.T) {
 	}
 	closeDB()
 
-	node.bin, master.bin = current, current
+	node.upgrade(current)
+	master.upgrade(current)
 	node.start()
 	master.start()
 	eventually(t, 3*settleTimeout, "upgraded master settles safe generations and preserves the replacement", func() (bool, string) {

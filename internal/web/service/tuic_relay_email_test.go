@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,6 +8,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 )
 
 func TestTuicClientAddRejectsOversizeEmailBeforeWriting(t *testing.T) {
@@ -41,21 +41,17 @@ func TestTuicLegacyOversizeEmailDoesNotDisableItsHealthySibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var accounts []relayAccount
+	var served []tuic.RelayClient
 	for _, relay := range cfg.InboundConfigs {
 		if relay.TuicInboundID != inbound.Id {
 			continue
 		}
-		var settings struct {
-			Accounts []relayAccount `json:"accounts"`
-		}
-		if err := json.Unmarshal(relay.Settings, &settings); err != nil {
+		if served, err = tuicRelayClients(&relay); err != nil {
 			t.Fatal(err)
 		}
-		accounts = settings.Accounts
 	}
-	if len(accounts) != 1 || accounts[0].User != "healthy@test" {
-		t.Fatalf("legacy invalid account contaminated the relay: got %d accounts", len(accounts))
+	if len(served) != 1 || served[0].Email != "healthy@test" {
+		t.Fatalf("legacy invalid account contaminated the relay: got %d clients", len(served))
 	}
 	instances, err := (&InboundService{}).DesiredTuicInstances()
 	if err != nil || len(instances) != 1 || len(instances[0].Clients) != 1 || instances[0].Clients[0].Email != "healthy@test" {
