@@ -250,7 +250,9 @@ export default function ClientInfoModal({
     } catch (error) {
       // The URL embeds the subscription id, so only the reason is surfaced.
       console.error('subscription download failed', error);
-      const reason = error instanceof Error && error.message ? ` (${error.message})` : '';
+      // Browser network errors differ per browser and name no cause; keep only HTTP statuses.
+      const reason =
+        error instanceof Error && /^HTTP \d{3}$/.test(error.message) ? ` (${error.message})` : '';
       messageApi.error(`${t('somethingWentWrong')}${reason}`);
     } finally {
       setDownloadingFormat(null);

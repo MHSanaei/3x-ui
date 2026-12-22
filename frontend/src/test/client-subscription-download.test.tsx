@@ -55,4 +55,30 @@ describe('ClientInfoModal subscription download', () => {
 
     expect(await screen.findByText(/HTTP 503/)).toBeTruthy();
   });
+
+  it('does not show the browser network error when the request gets no answer', async () => {
+    server.use(
+      http.get('*/panel/api/clients/subLinks/*', () =>
+        HttpResponse.json({ success: true, obj: [] }),
+      ),
+    );
+
+    renderWithProviders(
+      <ClientInfoModal
+        open
+        client={client}
+        inboundsById={{}}
+        isOnline={false}
+        subSettings={subSettings}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const download = await screen.findByRole('button', { name: /download/i });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    fireEvent.click(download);
+
+    expect(await screen.findByText(/something went wrong/i)).toBeTruthy();
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+  });
 });
