@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -132,6 +133,48 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		depletedEmails = append(depletedEmails, depletedRows[i].Email)
 	}
 
+	nodeEmails, err := s.switchOffOnInbounds(tx, depletedEmails, mutationBatch)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	// Flip the rows already collected above by primary key instead of
+	// re-evaluating the depleted predicate, which was a second full scan of
+	// client_traffics on every poll. Sorted ids keep the lock order stable.
+	ids := make([]int, 0, len(depletedRows))
+	for i := range depletedRows {
+		ids = append(ids, depletedRows[i].Id)
+	}
+	slices.Sort(ids)
+	var count int64
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		result := tx.Model(xray.ClientTraffic{}).
+			Where("id IN ? AND enable = ?", batch, true).
+			Update("enable", false)
+		if result.Error != nil {
+			return false, count, nil, result.Error
+		}
+		count += result.RowsAffected
+	}
+	if err := switchOffClientRecords(tx, depletedEmails, now); err != nil {
+		return false, count, nil, err
+	}
+	return false, count, nodeEmails, nil
+}
+
+func switchOffClientRecords(tx *gorm.DB, emails []string, now int64) error {
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("email IN ?", batch).
+			Updates(map[string]any{"enable": false, "updated_at": now}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// switchOffOnInbounds disables cut-off clients in every inbound they are attached to and plans the same
+// for the local core and the nodes. It returns, per node, the clients whose live sessions remain.
+func (s *InboundService) switchOffOnInbounds(tx *gorm.DB, emails []string, mutationBatch *trafficMutationBatch) (map[int][]string, error) {
 	type target struct {
 		InboundID int  `gorm:"column:inbound_id"`
 		NodeID    *int `gorm:"column:node_id"`
@@ -141,9 +184,9 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 	var targets []target
 	// Chunked like every other statement here: a node alone can report more depleted
 	// clients than SQLite binds variables, which would stop the whole tick.
-	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var found []target
-		err = tx.Raw(`
+		err := tx.Raw(`
 			SELECT inbounds.id AS inbound_id, inbounds.node_id AS node_id,
 			       inbounds.tag AS tag, clients.email AS email
 			FROM clients
@@ -152,7 +195,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			WHERE clients.email IN ?
 		`, batch).Scan(&found).Error
 		if err != nil {
-			return false, 0, nil, err
+			return nil, err
 		}
 		targets = append(targets, found...)
 	}
@@ -170,7 +213,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		}
 		oldInbound, inbound, mErr := s.markClientsDisabledInSettings(tx, inboundID, emails)
 		if mErr != nil {
-			return false, 0, nil, mErr
+			return nil, mErr
 		}
 		if inbound.NodeID != nil {
 			mutationBatch.remotePlans = append(mutationBatch.remotePlans, trafficInboundUpdatePlan{
@@ -195,32 +238,6 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			})
 		}
 	}
-	// Flip the rows already collected above by primary key instead of
-	// re-evaluating the depleted predicate, which was a second full scan of
-	// client_traffics on every poll. Sorted ids keep the lock order stable.
-	ids := make([]int, 0, len(depletedRows))
-	for i := range depletedRows {
-		ids = append(ids, depletedRows[i].Id)
-	}
-	slices.Sort(ids)
-	var count int64
-	for _, batch := range chunkInts(ids, sqlInChunk) {
-		result := tx.Model(xray.ClientTraffic{}).
-			Where("id IN ? AND enable = ?", batch, true).
-			Update("enable", false)
-		if result.Error != nil {
-			return false, count, nil, result.Error
-		}
-		count += result.RowsAffected
-	}
-
-	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {
-		if err := tx.Model(&model.ClientRecord{}).
-			Where("email IN ?", batch).
-			Updates(map[string]any{"enable": false, "updated_at": now}).Error; err != nil {
-			return false, count, nil, err
-		}
-	}
 
 	nodeEmails := make(map[int][]string, len(disabledNodeEmails))
 	for nodeID, set := range disabledNodeEmails {
@@ -231,8 +248,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		slices.Sort(list)
 		nodeEmails[nodeID] = list
 	}
-
-	return false, count, nodeEmails, nil
+	return nodeEmails, nil
 }
 
 // markClientsDisabledInSettings flips client.enable=false in the inbound's
@@ -377,6 +393,36 @@ func (s *InboundService) DepletedClientEmails(emails []string) (map[string]struc
 	return depleted, nil
 }
 
+// overlayNodeUsage raises rows, in place, to what one node hosting the client counted. That node cuts the
+// client off on it, while a master that adopted the node undercounts it (#4917).
+func overlayNodeUsage(tx *gorm.DB, rows []xray.ClientTraffic) error {
+	within := make(map[string]*xray.ClientTraffic, len(rows))
+	for i := range rows {
+		if r := &rows[i]; r.Total > 0 && r.Up+r.Down < r.Total {
+			within[r.Email] = r
+		}
+	}
+	for _, batch := range chunkStrings(slices.Sorted(maps.Keys(within)), sqlInChunk) {
+		var used []model.NodeClientTraffic
+		if err := tx.Table("clients").Select("used.email, used.up, used.down").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Joins("JOIN node_client_traffics used ON used.node_id = inbounds.node_id AND used.email = clients.email").
+			Where("clients.email IN ?", batch).
+			// Until a node applies a reset, its counters are those of the time before it.
+			Where("NOT EXISTS (SELECT 1 FROM node_pending_resets owed WHERE owed.node_id = used.node_id AND owed.email = used.email)").
+			Scan(&used).Error; err != nil {
+			return err
+		}
+		for _, u := range used {
+			if r := within[u.Email]; u.Up+u.Down > r.Up+r.Down {
+				r.Up, r.Down = u.Up, u.Down
+			}
+		}
+	}
+	return nil
+}
+
 // lifecycleDisabledEmails picks, out of switched-off stats rows, the ones that
 // disableInvalidClients cleared; an operator's disable clears the flag as well.
 func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string]struct{}, error) {
@@ -388,9 +434,12 @@ func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string
 	if err != nil {
 		return nil, err
 	}
-	// Cross-panel usage depletes too (depletedClientsCond); the overlay raises
+	// Cross-panel usage depletes too (depletedClientsCond); the overlays raise
 	// the counters in place, so callers hand it copies.
 	overlayGlobalTrafficValues(tx, rows)
+	if err := overlayNodeUsage(tx, rows); err != nil {
+		return nil, err
+	}
 	disabled := make(map[string]struct{}, len(rows))
 	for i := range rows {
 		r := &rows[i]
