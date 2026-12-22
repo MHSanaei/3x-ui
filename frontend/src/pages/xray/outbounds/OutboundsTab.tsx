@@ -892,7 +892,6 @@ export default function OutboundsTab({
                   value={testMode}
                   onChange={(e) => setTestMode(e.target.value)}
                   buttonStyle="solid"
-                  size="small"
                 >
                   <Radio.Button value="tcp">TCP</Radio.Button>
                   <Radio.Button value="http">HTTP</Radio.Button>
