@@ -235,6 +235,37 @@ func keepStoredClients(payload, stored map[string]any) bool {
 	return true
 }
 
+// keepRunningPeriods gives the clients an inbound save writes back the deadline and enable of a period
+// that a first use or a renewal has since begun: the stored entry would undo it (#7714).
+func keepRunningPeriods(tx *gorm.DB, entries []any, clients []model.Client) (bool, error) {
+	var emails []string
+	for i := range clients {
+		c := &clients[i]
+		renews := c.Reset > 0 || c.ResetDay > 0 || c.ResetWeekday > 0
+		if c.ExpiryTime < 0 || (c.ExpiryTime > 0 && renews) {
+			emails = append(emails, c.Email)
+		}
+	}
+	periods, err := runningPeriods(tx, emails)
+	if err != nil {
+		return false, err
+	}
+	for i := range clients {
+		if period, ok := periods[clients[i].Email]; ok && period.ExpiryTime > clients[i].ExpiryTime {
+			clients[i].ExpiryTime, clients[i].Enable = period.ExpiryTime, period.Enable
+		} else {
+			delete(periods, clients[i].Email)
+		}
+	}
+	for _, entry := range entries {
+		client, email := clientEntryEmail(entry)
+		if period, ok := periods[email]; ok {
+			client["expiryTime"], client["enable"] = period.ExpiryTime, period.Enable
+		}
+	}
+	return len(periods) > 0, nil
+}
+
 // stampClientTimestamps preserves stored client timestamps without decoding
 // stored.Settings into a generic map[string]any on node sync (#7652).
 func stampClientTimestamps(clients []any, stored []model.Client, now int64) bool {
