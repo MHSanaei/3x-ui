@@ -2281,7 +2281,8 @@
         "dest": "Destino",
         "inbound": "Entrante",
         "balancer": "Equilibrador",
-        "useComma": "Elementos separados por comas"
+        "useComma": "Elementos separados por comas",
+        "targetUnavailable": "Se omite mientras {tag} esté desactivado o no disponible."
       },
       "routing": {
         "dragToReorder": "Arrastra para reordenar"
@@ -2419,7 +2420,17 @@
         "server": "Servidor",
         "city": "Ciudad",
         "allCities": "Todas las ciudades",
-        "moveToTop": "Mover al principio"
+        "moveToTop": "Mover al principio",
+        "disableTitle": "¿Desactivar {tag}?",
+        "disableHeader": "Hasta que lo vuelvas a activar:",
+        "disableRule": "Se omite la regla {label}",
+        "disableBalancer": "El balanceador {tag} queda fuera de uso (sin destinos)",
+        "disableChained": "La salida {tag} queda fuera de uso (se conecta a través de esta)",
+        "disableDefault": "La salida predeterminada pasa a ser {tag}",
+        "disableFallThrough": "El tráfico de una regla omitida pasa a la siguiente regla coincidente o a la salida predeterminada.",
+        "lastEnabled": "Al menos una salida debe permanecer activada.",
+        "unavailable": "No disponible",
+        "unavailableVia": "Se conecta a través de {tag}, que está desactivada o no disponible."
       },
       "outboundSub": {
         "manage": "Suscripciones",

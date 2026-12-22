@@ -38,6 +38,8 @@ import {
 } from './balancer-loopback';
 import { planBalancerDeletion, applyBalancerDeletion } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
+import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import ObservatorySettingsTab from './ObservatorySettingsTab';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import { HttpUtil } from '@/utils';
@@ -130,6 +132,14 @@ export default function BalancersTab({
     return [...tags];
   }, [templateSettings?.outbounds, clientReverseTags, subscriptionOutboundTags]);
 
+  const disabledTags = useMemo(() => {
+    const lost = resolveOutboundAvailability(templateSettings, [
+      ...(clientReverseTags || []),
+      ...(subscriptionOutboundTags || []),
+    ]);
+    return new Set([...lost.outbounds.keys(), ...lost.balancers]);
+  }, [templateSettings, clientReverseTags, subscriptionOutboundTags]);
+
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);
     return rows
@@ -143,8 +153,8 @@ export default function BalancersTab({
   }, [otherTags]);
 
   const overrideOptions: Array<{ value: string; label: React.ReactNode }> = useMemo(() => {
-    return outboundTags.map((tag) => ({ value: tag, label: tag }));
-  }, [outboundTags]);
+    return outboundTagOptions(outboundTags, disabledTags, t('disabled'));
+  }, [outboundTags, disabledTags, t]);
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -547,6 +557,7 @@ export default function BalancersTab({
         open={modalOpen}
         balancer={editingBalancer}
         outboundTags={outboundTags}
+        disabledTags={disabledTags}
         balancerTags={balancerTags}
         balancers={balancerObjects}
         templateSettings={templateSettings}

@@ -5,6 +5,11 @@ import { z } from 'zod';
 import { HttpUtil, Msg } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
 import { keys } from '@/api/queryKeys';
+import {
+  isOutboundDisabled,
+  resolveOutboundAvailability,
+  runningOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
   OutboundTrafficListSchema,
@@ -30,7 +35,7 @@ function normalizeOutboundTestUrl(url: string) {
 function hasActiveOpenVPNOutbound(outbounds: unknown): boolean {
   if (!Array.isArray(outbounds)) return false;
   return outbounds.some((outbound) => {
-    if (!isOutboundProtocol(outbound, 'openvpn')) return false;
+    if (!isOutboundProtocol(outbound, 'openvpn') || isOutboundDisabled(outbound)) return false;
     const settings = (outbound as { settings?: unknown }).settings;
     return !(
       settings != null &&
@@ -67,6 +72,11 @@ export type OutboundTestMode = 'tcp' | 'http' | 'real';
 export type { OutboundTrafficRow, OutboundTestResult };
 
 export type XraySettingsValue = z.infer<typeof XraySettingsValueSchema>;
+
+// A probe through a disabled outbound would report a server the core does not run.
+function testableTemplateOutbounds(settings: XraySettingsValue | null) {
+  return runningOutbounds(settings?.outbounds ?? [], resolveOutboundAvailability(settings));
+}
 
 export interface OutboundTestState {
   testing?: boolean;
@@ -348,7 +358,7 @@ export function useXraySetting(): UseXraySettingResult {
       try {
         const raw = await HttpUtil.post('/panel/api/xray/testOutbounds', {
           outbounds: JSON.stringify(outbounds),
-          allOutbounds: JSON.stringify(templateSettingsRef.current?.outbounds || []),
+          allOutbounds: JSON.stringify(testableTemplateOutbounds(templateSettingsRef.current)),
           mode: effMode,
         });
         const msg = parseMsg(raw, OutboundTestResultListSchema, 'xray/testOutbounds');
@@ -382,7 +392,7 @@ export function useXraySetting(): UseXraySettingResult {
 
   const testAllOutbounds = useCallback(
     async (mode = 'tcp') => {
-      const templateList = templateSettingsRef.current?.outbounds || [];
+      const templateList = testableTemplateOutbounds(templateSettingsRef.current);
       const subList = (subscriptionOutboundsRef.current || []) as Array<{
         tag?: unknown;
         protocol?: unknown;

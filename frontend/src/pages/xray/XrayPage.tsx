@@ -245,6 +245,7 @@ export default function XrayPage() {
             outboundTestStates={outboundTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
+            clientReverseTags={clientReverseTags}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             openvpnEnabled={xs.openvpnEnabled}

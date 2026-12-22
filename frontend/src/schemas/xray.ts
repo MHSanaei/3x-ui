@@ -15,6 +15,7 @@ export const XraySettingsValueSchema = z
         z
           .object({
             tag: z.string().optional(),
+            enabled: z.boolean().optional(),
             protocol: z.string().optional(),
             settings: z.unknown().optional(),
             streamSettings: z.unknown().optional(),

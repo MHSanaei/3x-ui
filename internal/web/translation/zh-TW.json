@@ -2281,7 +2281,8 @@
         "dest": "目的地址",
         "inbound": "入站",
         "balancer": "負載均衡",
-        "useComma": "逗號分隔的項目"
+        "useComma": "逗號分隔的項目",
+        "targetUnavailable": "{tag} 已停用或無法使用，此規則被略過。"
       },
       "routing": {
         "dragToReorder": "拖曳以重新排序"
@@ -2419,7 +2420,17 @@
         "server": "伺服器",
         "city": "城市",
         "allCities": "所有城市",
-        "moveToTop": "移到頂部"
+        "moveToTop": "移到頂部",
+        "disableTitle": "停用 {tag}？",
+        "disableHeader": "在重新啟用之前：",
+        "disableRule": "規則 {label} 將被略過",
+        "disableBalancer": "負載平衡器 {tag} 停用（沒有剩餘目標）",
+        "disableChained": "出站 {tag} 停用（它透過此出站連線）",
+        "disableDefault": "預設出站變為 {tag}",
+        "disableFallThrough": "被略過規則的流量會交給下一條符合的規則，或交給預設出站。",
+        "lastEnabled": "至少要保留一個啟用的出站。",
+        "unavailable": "無法使用",
+        "unavailableVia": "它透過 {tag} 連線，而該出站已停用或無法使用。"
       },
       "outboundSub": {
         "manage": "訂閱",

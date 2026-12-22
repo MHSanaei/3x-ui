@@ -4,6 +4,8 @@ import { Alert, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
+import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import {
   BITTORRENT_PROTOCOLS,
@@ -56,8 +58,9 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
     for (const o of templateSettings?.outbounds ?? []) {
       if (o?.tag) tags.add(o.tag);
     }
-    return [...tags].map((value) => ({ label: value, value }));
-  }, [templateSettings?.outbounds]);
+    const lost = resolveOutboundAvailability(templateSettings).outbounds;
+    return outboundTagOptions([...tags], new Set(lost.keys()), t('disabled'));
+  }, [templateSettings, t]);
 
   return (
     <>

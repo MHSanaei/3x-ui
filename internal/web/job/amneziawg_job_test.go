@@ -9,6 +9,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 // A subscribed amneziawg outbound is bridged to the egress listener by tag, so it needs its
@@ -52,5 +53,41 @@ func TestDesiredOutboundInstancesForSubscribedAmneziaWG(t *testing.T) {
 				t.Fatalf("desired outbound tags = %v, want %v", tags, c.want)
 			}
 		})
+	}
+}
+
+// Config generation drops a disabled outbound, so a device for it would keep a tunnel up that nothing dials.
+func TestDesiredOutboundInstancesSkipsDisabledTemplateOutbound(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	priv, pub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbound := func(tag string, enabled bool) map[string]any {
+		return map[string]any{
+			"tag": tag, "protocol": "amneziawg", "enabled": enabled,
+			"settings": map[string]any{
+				"secretKey": priv, "address": []string{"10.8.1.2/32"},
+				"jc": 4, "jmin": 10, "jmax": 50, "s1": 30, "s2": 40, "h1": "1", "h2": "2", "h3": "3", "h4": "4",
+				"peers": []any{map[string]any{"publicKey": pub, "allowedIPs": []string{"0.0.0.0/0"}, "endpoint": "8.8.8.8:51820"}},
+			},
+		}
+	}
+	template, _ := json.Marshal(map[string]any{"outbounds": []any{outbound("on", true), outbound("off", false)}})
+	db := database.GetDB()
+	if err := db.Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("reset template: %v", err)
+	}
+	if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: string(template)}).Error; err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+	service.InvalidateSettingsCache()
+	t.Cleanup(service.InvalidateSettingsCache)
+	got, err := NewAmneziaWGJob().desiredOutboundInstances()
+	if err != nil {
+		t.Fatalf("desiredOutboundInstances: %v", err)
+	}
+	if len(got) != 1 || got[0].Instance.Tag != "on" {
+		t.Fatalf("desired outbound instances = %+v, want only \"on\"", got)
 	}
 }

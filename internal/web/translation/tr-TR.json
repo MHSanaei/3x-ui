@@ -2281,7 +2281,8 @@
         "dest": "Hedef",
         "inbound": "Gelen Bağlantı",
         "balancer": "Dengeleyici",
-        "useComma": "Virgülle ayrılmış öğeler"
+        "useComma": "Virgülle ayrılmış öğeler",
+        "targetUnavailable": "{tag} devre dışı veya kullanılamaz durumdayken atlanır."
       },
       "routing": {
         "dragToReorder": "Yeniden sıralamak için sürükleyin"
@@ -2419,7 +2420,17 @@
         "server": "Sunucu",
         "city": "Şehir",
         "allCities": "Tüm Şehirler",
-        "moveToTop": "En üste taşı"
+        "moveToTop": "En üste taşı",
+        "disableTitle": "{tag} devre dışı bırakılsın mı?",
+        "disableHeader": "Yeniden etkinleştirene kadar:",
+        "disableRule": "{label} kuralı atlanır",
+        "disableBalancer": "{tag} dengeleyicisi kullanım dışı kalır (hedef kalmadı)",
+        "disableChained": "{tag} gideni kullanım dışı kalır (bunun üzerinden bağlanıyor)",
+        "disableDefault": "Varsayılan giden {tag} olur",
+        "disableFallThrough": "Atlanan kuralın trafiği eşleşen bir sonraki kurala veya varsayılan gidene geçer.",
+        "lastEnabled": "En az bir giden etkin kalmalıdır.",
+        "unavailable": "Kullanılamıyor",
+        "unavailableVia": "Devre dışı veya kullanılamayan {tag} üzerinden bağlanıyor."
       },
       "outboundSub": {
         "manage": "Abonelikler",

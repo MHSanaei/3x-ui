@@ -670,6 +670,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
+	disabledOutbounds := dropDisabledOutbounds(xrayConfig)
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
@@ -951,6 +952,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := suppressUnavailableTargets(xrayConfig, disabledOutbounds, generatedReverseTags(xrayConfig.InboundConfigs)); err != nil {
+		return nil, err
 	}
 	if redactOpenVPN {
 		managed, err := panelOpenVPN.TransformRedacted(json.RawMessage(xrayConfig.OutboundConfigs))

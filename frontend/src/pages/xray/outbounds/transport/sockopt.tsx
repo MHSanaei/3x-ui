@@ -11,10 +11,12 @@ import {
   SockoptStreamSettingsSchema,
 } from '@/schemas/protocols/stream/sockopt';
 
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import { ADDRESS_PORT_STRATEGY_OPTIONS } from '../outbound-form-constants';
 
 interface SockoptFormProps {
   outboundTags?: string[];
+  disabledTags?: ReadonlySet<string>;
   dialerProxyMode?: 'select' | 'text';
   dialerProxyPlaceholder?: string;
   dialerProxyHint?: string;
@@ -27,6 +29,7 @@ interface SockoptFormProps {
 // this field rather than letting two controls fight over one value.
 export default function SockoptForm({
   outboundTags,
+  disabledTags,
   dialerProxyMode = 'select',
   dialerProxyPlaceholder,
   dialerProxyHint,
@@ -49,9 +52,11 @@ export default function SockoptForm({
     !!dialerProxy &&
     !!outboundTags &&
     !outboundTags.includes(dialerProxy);
-  const dialerProxyOptions = Array.from(
-    new Set([...(outboundTags ?? []), dialerProxy].filter(Boolean)),
-  ).map((tg) => ({ value: tg, label: tg }));
+  const dialerProxyOptions = outboundTagOptions(
+    Array.from(new Set([...(outboundTags ?? []), dialerProxy].filter(Boolean))),
+    disabledTags,
+    t('disabled'),
+  );
   return (
     <>
       <Form.Item label={t('pages.xray.outboundForm.sockopts')} htmlFor={`${uid}-sockopt`}>

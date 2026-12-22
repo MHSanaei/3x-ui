@@ -3,6 +3,15 @@ import { useQuery } from '@tanstack/react-query';
 import { keys } from '@/api/queryKeys';
 import { fetchXrayConfig } from '@/hooks/useXraySetting';
 import { isOutboundProtocol } from '@/schemas/primitives';
+import { resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+
+// Traffic pinned to a disabled outbound has nowhere to go, so no picker offers one.
+function availabilityOf(data: Awaited<ReturnType<typeof fetchXrayConfig>>) {
+  return resolveOutboundAvailability(data?.xraySetting, [
+    ...(data?.clientReverseTags ?? []),
+    ...(data?.subscriptionOutboundTags ?? []),
+  ]);
+}
 
 // Available outbound (and balancer-eligible) tags the user can route an mtproto
 // inbound's Telegram traffic to. Shares the cached xray config query so opening
@@ -15,10 +24,11 @@ export function useOutboundTags(opts?: { excludeBlackhole?: boolean }) {
     queryFn: fetchXrayConfig,
     staleTime: Infinity,
     select: (data): string[] => {
+      const lost = availabilityOf(data);
       const tags = new Set<string>();
       for (const o of data?.xraySetting?.outbounds ?? []) {
         const ob = o as { tag?: string; protocol?: string } | null;
-        if (!ob?.tag) continue;
+        if (!ob?.tag || lost.outbounds.has(ob.tag)) continue;
         if (excludeBlackhole && isOutboundProtocol(ob, 'blackhole')) continue;
         tags.add(ob.tag);
       }
@@ -31,7 +41,7 @@ export function useOutboundTags(opts?: { excludeBlackhole?: boolean }) {
         data?.xraySetting?.routing as { balancers?: Array<{ tag?: string }> } | undefined
       )?.balancers;
       for (const b of balancers ?? []) {
-        if (b?.tag) tags.add(b.tag);
+        if (b?.tag && !lost.balancers.has(b.tag)) tags.add(b.tag);
       }
       return [...tags];
     },
@@ -53,10 +63,11 @@ export function useOutboundTagGroups(opts?: { excludeBlackhole?: boolean }) {
     queryFn: fetchXrayConfig,
     staleTime: Infinity,
     select: (data): OutboundTagGroups => {
+      const lost = availabilityOf(data);
       const outbounds = new Set<string>();
       for (const o of data?.xraySetting?.outbounds ?? []) {
         const ob = o as { tag?: string; protocol?: string } | null;
-        if (!ob?.tag) continue;
+        if (!ob?.tag || lost.outbounds.has(ob.tag)) continue;
         if (excludeBlackhole && isOutboundProtocol(ob, 'blackhole')) continue;
         outbounds.add(ob.tag);
       }
@@ -68,7 +79,7 @@ export function useOutboundTagGroups(opts?: { excludeBlackhole?: boolean }) {
         data?.xraySetting?.routing as { balancers?: Array<{ tag?: string }> } | undefined
       )?.balancers;
       for (const b of bal ?? []) {
-        if (b?.tag && !outbounds.has(b.tag)) balancers.push(b.tag);
+        if (b?.tag && !outbounds.has(b.tag) && !lost.balancers.has(b.tag)) balancers.push(b.tag);
       }
       return { outbounds: [...outbounds], balancers };
     },

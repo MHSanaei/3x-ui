@@ -1,0 +1,32 @@
+import { useTranslation } from 'react-i18next';
+
+import type { OutboundDisableImpact } from '@/lib/xray/outbound-availability';
+
+export default function OutboundDisableImpactList({ impact }: { impact: OutboundDisableImpact }) {
+  const { t } = useTranslation();
+  const lines = [
+    ...impact.rules.map((label) => t('pages.xray.outbound.disableRule', { label })),
+    ...impact.balancers.map((tag) => t('pages.xray.outbound.disableBalancer', { tag })),
+    ...impact.outbounds.map((tag) => t('pages.xray.outbound.disableChained', { tag })),
+    ...(impact.nextDefault
+      ? [t('pages.xray.outbound.disableDefault', { tag: impact.nextDefault })]
+      : []),
+  ];
+  return (
+    <div>
+      <p style={{ marginBottom: 8 }}>{t('pages.xray.outbound.disableHeader')}</p>
+      <ul style={{ margin: 0, paddingInlineStart: 20 }}>
+        {lines.map((line) => (
+          <li key={line}>
+            <bdi>{line}</bdi>
+          </li>
+        ))}
+      </ul>
+      {impact.rules.length > 0 && (
+        <p style={{ marginTop: 8, marginBottom: 0 }}>
+          {t('pages.xray.outbound.disableFallThrough')}
+        </p>
+      )}
+    </div>
+  );
+}

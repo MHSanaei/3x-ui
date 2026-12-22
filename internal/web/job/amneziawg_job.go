@@ -2,6 +2,7 @@ package job
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -142,6 +143,7 @@ func (j *AmneziaWGJob) desiredOutboundInstances() ([]amneziawgnet.OutboundDesire
 			if err := json.Unmarshal(cfg.OutboundConfigs, &raws); err != nil {
 				return nil, err
 			}
+			raws = slices.DeleteFunc(raws, service.IsOutboundDisabled)
 		}
 	}
 	subscribed, err := (&service.OutboundSubscriptionService{}).ActiveAmneziaWGOutbounds()

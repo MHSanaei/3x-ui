@@ -2411,7 +2411,8 @@
         "dest": "Destination",
         "inbound": "Inbound",
         "balancer": "Balancer",
-        "useComma": "Comma-separated list"
+        "useComma": "Comma-separated list",
+        "targetUnavailable": "Skipped while {tag} is disabled or unavailable."
       },
       "routing": {
         "dragToReorder": "Drag to reorder"
@@ -2549,7 +2550,17 @@
         "server": "Server",
         "city": "City",
         "allCities": "All Cities",
-        "moveToTop": "Move to top"
+        "moveToTop": "Move to top",
+        "disableTitle": "Disable {tag}?",
+        "disableHeader": "Until you enable it again:",
+        "disableRule": "Rule {label} is skipped",
+        "disableBalancer": "Balancer {tag} is out of use (no targets left)",
+        "disableChained": "Outbound {tag} is out of use (it connects through this one)",
+        "disableDefault": "The default outbound becomes {tag}",
+        "disableFallThrough": "Traffic of a skipped rule continues to the next matching rule, or to the default outbound.",
+        "lastEnabled": "At least one outbound must stay enabled.",
+        "unavailable": "Unavailable",
+        "unavailableVia": "It connects through {tag}, which is disabled or unavailable."
       },
       "outboundSub": {
         "manage": "Subscriptions",

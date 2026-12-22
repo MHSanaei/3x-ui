@@ -23,6 +23,11 @@ describe('routing default outbound', () => {
     expect(getDefaultOutboundTag(tpl([]))).toBe('direct');
   });
 
+  it('skips disabled outbounds, as the core does', () => {
+    const tt = { outbounds: [{ tag: 'warp', enabled: false }, { tag: 'direct' }] };
+    expect(getDefaultOutboundTag(tt as XraySettingsValue)).toBe('direct');
+  });
+
   it('moves existing outbound to first position', () => {
     const tt = tpl([
       { tag: 'direct', protocol: 'freedom' },

@@ -26,6 +26,7 @@ import { originalRuleIndex, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
+import { lostRuleTarget, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
 import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
 import './RoutingTab.css';
 
@@ -62,13 +63,31 @@ export default function RoutingTab({
   const rulesRef = useRef(rules);
   const rowsRef = useRef<RuleRow[]>([]);
 
+  const availability = useMemo(
+    () =>
+      resolveOutboundAvailability(templateSettings, [
+        ...(clientReverseTags || []),
+        ...(subscriptionOutboundTags || []),
+      ]),
+    [templateSettings, clientReverseTags, subscriptionOutboundTags],
+  );
+  const disabledTags = useMemo(
+    () => new Set([...availability.outbounds.keys(), ...availability.balancers]),
+    [availability],
+  );
+
   const rows: RuleRow[] = useMemo(
     () =>
-      rules.map(toRuleRow).filter((r) => {
-        const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
-        return !inboundTags.some(isBalancerLoopbackTag);
-      }),
-    [rules],
+      rules
+        .map((rule, index) => ({
+          ...toRuleRow(rule, index),
+          lostTarget: lostRuleTarget(rule, availability) || undefined,
+        }))
+        .filter((r) => {
+          const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
+          return !inboundTags.some(isBalancerLoopbackTag);
+        }),
+    [rules, availability],
   );
 
   useEffect(() => {
@@ -403,6 +422,7 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
+        disabledTags={disabledTags}
         onClose={() => setRuleModalOpen(false)}
         onConfirm={onRuleConfirm}
       />

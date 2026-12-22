@@ -15,4 +15,6 @@ export interface RuleRow {
   attrs?: string;
   outboundTag?: string;
   balancerTag?: string;
+  /** The disabled outbound or emptied balancer that keeps this rule out of the running config. */
+  lostTarget?: string;
 }

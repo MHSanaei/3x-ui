@@ -21,6 +21,7 @@ import {
   inboundTagsDisplayTitle,
   isApiRule,
 } from './helpers';
+import LostTargetTag from './LostTargetTag';
 import type { RuleRow } from './types';
 
 interface RoutingColumnsParams {
@@ -309,6 +310,7 @@ export function useRoutingColumns({
             <div className="target-row">
               <ExportOutlined className="target-icon" aria-hidden="true" />
               <Tag color="green">{record.outboundTag}</Tag>
+              <LostTargetTag target={record.lostTarget} />
             </div>
           ) : (
             <span className="criterion-empty">—</span>
@@ -325,6 +327,7 @@ export function useRoutingColumns({
             <div className="target-row">
               <ClusterOutlined className="target-icon" aria-hidden="true" />
               <Tag color="purple">{record.balancerTag}</Tag>
+              {!record.outboundTag && <LostTargetTag target={record.lostTarget} />}
             </div>
           ) : (
             <span className="criterion-empty">—</span>

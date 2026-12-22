@@ -2281,7 +2281,8 @@
         "dest": "Tujuan",
         "inbound": "Masuk",
         "balancer": "Pengimbang",
-        "useComma": "Item yang dipisahkan koma"
+        "useComma": "Item yang dipisahkan koma",
+        "targetUnavailable": "Dilewati selama {tag} nonaktif atau tidak tersedia."
       },
       "routing": {
         "dragToReorder": "Seret untuk mengurutkan ulang"
@@ -2419,7 +2420,17 @@
         "server": "Server",
         "city": "Kota",
         "allCities": "Semua Kota",
-        "moveToTop": "Pindahkan ke atas"
+        "moveToTop": "Pindahkan ke atas",
+        "disableTitle": "Nonaktifkan {tag}?",
+        "disableHeader": "Sampai Anda mengaktifkannya lagi:",
+        "disableRule": "Aturan {label} dilewati",
+        "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
+        "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
+        "disableDefault": "Outbound default menjadi {tag}",
+        "disableFallThrough": "Lalu lintas aturan yang dilewati diteruskan ke aturan cocok berikutnya atau ke outbound default.",
+        "lastEnabled": "Setidaknya satu outbound harus tetap aktif.",
+        "unavailable": "Tidak tersedia",
+        "unavailableVia": "Terhubung melalui {tag}, yang nonaktif atau tidak tersedia."
       },
       "outboundSub": {
         "manage": "Langganan",
