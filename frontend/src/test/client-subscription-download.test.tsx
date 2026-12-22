@@ -1,12 +1,10 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
 
 import ClientInfoModal from '@/pages/clients/ClientInfoModal';
 import type { ClientRecord } from '@/hooks/useClients';
 import { FileManager } from '@/utils';
 
-import { server } from './msw/server';
 import { renderWithProviders } from './test-utils';
 
 const SUB_URI = 'http://127.0.0.1:2096/sub/';
@@ -42,25 +40,24 @@ function renderModal(subSettings = baseSubSettings) {
   );
 }
 
-function mockSubLinks() {
-  server.use(
-    http.get('*/panel/api/clients/subLinks/*', () => HttpResponse.json({ success: true, obj: [] })),
-  );
-}
-
 async function findDownloadButton() {
   return screen.findByRole('button', { name: /download/i });
 }
 
+let downloadTextFile: MockInstance<typeof FileManager.downloadTextFile>;
+
+beforeEach(() => {
+  downloadTextFile = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
+});
+
+// restoreAllMocks would also drop the HttpUtil mocks setup.components.ts installs once per file.
 afterEach(() => {
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+  downloadTextFile.mockRestore();
 });
 
 describe('ClientInfoModal subscription download', () => {
   it('shows the HTTP status when the subscription server rejects the download', async () => {
-    mockSubLinks();
-    const downloadTextFile = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
     renderModal();
     const download = await findDownloadButton();
     const fetchMock = vi
@@ -78,8 +75,6 @@ describe('ClientInfoModal subscription download', () => {
   });
 
   it('keeps the generic message when the request fails without a response', async () => {
-    mockSubLinks();
-    const downloadTextFile = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
     renderModal();
     const download = await findDownloadButton();
     vi.stubGlobal(
@@ -115,10 +110,6 @@ describe('ClientInfoModal subscription download', () => {
 
   for (const [name, subSettings, index, url, filename] of formats) {
     it(`downloads the ${name} subscription with its content and filename`, async () => {
-      mockSubLinks();
-      const downloadTextFile = vi
-        .spyOn(FileManager, 'downloadTextFile')
-        .mockImplementation(() => {});
       renderModal(subSettings);
       const download = (await screen.findAllByRole('button', { name: /download/i }))[index];
       const fetchMock = vi
