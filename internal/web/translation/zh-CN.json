@@ -1865,7 +1865,11 @@
           "json_incapable_protocol": "协议没有 JSON 出站，因此不能作为成员",
           "no_members": "没有可用的成员：负载均衡器已从 JSON 订阅中省略",
           "inbound_without_clients": "入站没有客户端，因此不会出现在任何订阅中",
-          "hosts_excluded_from_json": "此入站的所有已启用主机都已从 JSON 格式中排除"
+          "hosts_excluded_from_json": "此入站的所有已启用主机都已从 JSON 格式中排除",
+          "invalid_observatory_destination": "已保存的探测 URL 覆盖值无效，已忽略并使用面板值",
+          "invalid_observatory_interval": "已保存的探活间隔覆盖值无效，已忽略并使用面板值",
+          "invalid_observatory_sampling": "已保存的采样次数覆盖值无效，已忽略并使用面板值",
+          "invalid_observatory_timing": "保存的探测间隔和采样次数合计超出客户端计时器范围，因此计时覆盖值将被忽略，并改用面板值或内置值"
         },
         "weights": "成员权重",
         "weightsHelp": "仅适用于 LeastLoad：权重越小越常被选中；未设置的成员权重为 1。",
@@ -1876,6 +1880,11 @@
         "errInboundsRequired": "请至少选择一个入站",
         "errSortOrder": "顺序必须为不小于 1 的整数",
         "errWeightPositive": "权重必须大于 0",
+        "observatoryOverride": "覆盖探测设置",
+        "observatoryOverrideHelp": "仅用于最低延迟 / 最小负载:为此均衡器替换面板级的探测参数(“观测器”选项卡)。留空表示沿用面板值,占位符显示当前生效值。",
+        "errObservatoryDestination": "探测 URL 必须是绝对的 http(s) URL",
+        "errObservatoryInterval": "探活间隔必须是不少于 60s 的时长,例如 1m",
+        "errObservatorySampling": "采样次数必须是 1 到 1000 的整数",
         "toasts": {
           "list": "列出订阅均衡器失败",
           "create": "创建订阅均衡器失败",
