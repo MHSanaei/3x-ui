@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           posted=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-            --jq '[.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("Reviewed head:"))] | length' \
+            --jq '[.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("Reviewed head"))] | length' \
             | awk '{n += $1} END {print n + 0}')
           if [ "$posted" != "0" ]; then
             echo "done=true" >> "$GITHUB_OUTPUT"
@@ -329,13 +329,15 @@ jobs:
             when your turn ends is what the workflow posts; a run that ends
             without the finished review in it has failed. The comment follows
             the opening order in `REVIEW.md` - verdict paragraph, then the
-            status line with the full tally - carries the line
-            `Reviewed head: ${{ needs.prepare.outputs.sha }}`, gives each
-            finding in full with its `file:line`, and ends with the coverage list
-            `REVIEW.md` asks for, whether or not you found anything. When there is
-            a blocking finding - CRITICAL or HIGH that this pull request
-            introduced or made worse - or a pre-existing live security hole on an
-            exposed surface, the comment's first line tags
+            status line with the full tally - then carries this line on its own,
+            as plain text with no backticks, bold or link, because the workflow
+            looks for it before it posts:
+            Reviewed head: ${{ needs.prepare.outputs.sha }}
+            It gives each finding in full with its `file:line`, and ends with the
+            coverage list `REVIEW.md` asks for, whether or not you found anything.
+            When there is a blocking finding - CRITICAL or HIGH that this pull
+            request introduced or made worse - or a pre-existing live security
+            hole on an exposed surface, the comment's first line tags
             @${{ github.repository_owner }} and names it in one sentence, so a
             maintainer sees it before anyone merges. Tag nobody else. Any fenced
             block in it - three backticks or tildes, for code, quotes or logs
@@ -433,7 +435,8 @@ jobs:
             echo "::error::The review run ended without writing a review of ${HEAD_SHA} for #${PR}. Read the uploaded transcript before re-running."
             exit 1
           fi
-          if ! grep -qF "Reviewed head: ${HEAD_SHA}" "$BODY"; then
+          # Markdown around the SHA is fine: run 50941030878 lost a finished review to it.
+          if ! grep -qE "Reviewed head.*${HEAD_SHA}" "$BODY"; then
             echo "::error::The review of ${HEAD_SHA} for #${PR} is unfinished: its body lacks the Reviewed head line, so nothing was posted. Read the uploaded transcript before re-running."
             exit 1
           fi
