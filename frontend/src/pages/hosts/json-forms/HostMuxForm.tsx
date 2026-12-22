@@ -4,8 +4,7 @@ import OutboundSubtreeJsonForm from './OutboundSubtreeJsonForm';
 import { serializeOverride } from './helpers';
 
 /*
- * Mux override editor — reuses the outbound MuxForm (same fields as the sub-JSON
- * settings editor). Stored in the host's muxParams JSON string. Defaults match
+ * Mux override editor — the same fields as the sub-JSON settings editor. Stored in the host's muxParams JSON string. Defaults match
  * the sub-JSON editor; the host stores '' (= inherit the inbound/global mux)
  * when the toggle is off, an explicit mux object when on.
  */
@@ -32,9 +31,7 @@ export default function HostMuxForm({
       serialize={(mux) =>
         (mux as { enabled?: boolean } | undefined)?.enabled ? serializeOverride(mux) : ''
       }
-      /* protocol/network are fixed only to satisfy MuxForm's isMuxAllowed gate;
-         a host's mux override is protocol-agnostic and should always be editable. */
-      render={() => <MuxForm protocol="vmess" network="tcp" />}
+      render={() => <MuxForm />}
     />
   );
 }

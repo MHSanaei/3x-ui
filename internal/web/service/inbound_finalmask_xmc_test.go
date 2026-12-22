@@ -2,9 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
-
-	"github.com/xtls/xray-core/infra/conf"
 )
 
 const completeXmcProfile = `{"username":"Notch","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`
@@ -69,71 +68,50 @@ func TestValidateFinalMaskXmcProfiles(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateFinalMaskXmcProfiles(tt.streamSettings)
+			err := validateFinalMaskXmc(tt.streamSettings)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("validateFinalMaskXmcProfiles(%q) error = %v, wantErr %v", tt.streamSettings, err, tt.wantErr)
+				t.Errorf("validateFinalMaskXmc(%q) error = %v, wantErr %v", tt.streamSettings, err, tt.wantErr)
 			}
 		})
 	}
 }
 
-// TestXmcMaskProfilesCompleteMatchesCoreValidation pins the panel's predicate
-// to xray-core's own loader instead of a restatement of it: every profile the
-// panel accepts must build, and every one it rejects must fail to build. A
-// future core release that tightens or relaxes the rules fails here rather
-// than silently producing configs the core refuses to start on.
-func TestXmcMaskProfilesCompleteMatchesCoreValidation(t *testing.T) {
-	profiles := []struct {
-		name string
-		raw  string
-	}{
-		{name: "complete", raw: completeXmcProfile},
-		{name: "undashed uuid", raw: `{"username":"Notch","uuid":"069a79f444e94726a5befca90e38aaf5","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`},
-		{name: "username at the 16 char limit", raw: `{"username":"Abcdefghijklmnop","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`},
-		{name: "username over the limit", raw: `{"username":"Abcdefghijklmnopq","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`},
-		{name: "username with a hyphen", raw: `{"username":"No-tch","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`},
-		{name: "empty uuid", raw: `{"username":"Notch","uuid":"","texturesValue":"dmFsdWU=","texturesSignature":"c2ln"}`},
-		{name: "missing textures value", raw: `{"username":"Notch","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","texturesValue":"","texturesSignature":"c2ln"}`},
+// xray-core 26.12.22 lets a Yggdrasil API replace the profiles and the password, and refuses
+// malformed new keys; the save reports the loader's own reason.
+func TestValidateFinalMaskXmcFollowsTheCore(t *testing.T) {
+	const refused = "XMC finalmask refused by Xray-core: "
+	signed := `"password":"pw","profiles":[` + completeXmcProfile + `]`
+	tests := []struct{ name, settings, want string }{
+		{"yggdrasil needs neither profiles nor password", `{"yggdrasil":{"api":"https://skin.test/api/yggdrasil"}}`, ""},
+		{
+			"every new key", `{` + signed + `,"paddings":[{"length":"44","direction":"c2s","delay":"50-150"}],"dataChannel":"acme:a","paddingChannel":"acme:b","protocolVersion":775}`,
+			"",
+		},
+		{"empty password", `{"password":"","profiles":[` + completeXmcProfile + `]}`, refused + "empty password"},
+		{
+			"password over one RSA block", `{"password":"` + strings.Repeat("p", 114) + `","profiles":[` + completeXmcProfile + `]}`,
+			refused + "minecraft password is longer than 113 bytes",
+		},
+		{
+			"vanilla channel", `{` + signed + `,"dataChannel":"minecraft:brand"}`,
+			refused + `minecraft channels: data channel: channel id "minecraft:brand" uses the vanilla "minecraft" namespace; vanilla custom payload ids belong to the game`,
+		},
+		{"half an account", `{"yggdrasil":{"api":"https://skin.test","username":"u"}}`, refused + "minecraft yggdrasil username and password must be set together"},
 	}
-
-	for _, tt := range profiles {
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var coreProfile conf.XMCProfile
-			if err := json.Unmarshal([]byte(tt.raw), &coreProfile); err != nil {
-				t.Fatalf("unmarshal into conf.XMCProfile: %v", err)
+			got := ""
+			if err := validateFinalMaskXmc(`{"finalmask":{"tcp":[{"type":"xmc","settings":` + tt.settings + `}]}}`); err != nil {
+				got = strings.TrimSpace(err.Error())
 			}
-			_, coreErr := coreProfile.Build()
-
-			mask := map[string]any{"type": "xmc"}
-			var settings map[string]any
-			if err := json.Unmarshal([]byte(`{"profiles":[`+tt.raw+`]}`), &settings); err != nil {
-				t.Fatalf("unmarshal settings: %v", err)
-			}
-			mask["settings"] = settings
-
-			panelAccepts := xmcMaskProfilesComplete(mask)
-			coreAccepts := coreErr == nil
-			if panelAccepts != coreAccepts {
-				t.Errorf("xmcMaskProfilesComplete = %v, but conf.XMCProfile.Build() accepts = %v (err %v)", panelAccepts, coreAccepts, coreErr)
+			if got != tt.want {
+				t.Fatalf("validateFinalMaskXmc = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-// TestXmcEmptyProfilesRejectedByCore covers the rule that lives on XMC rather
-// than XMCProfile: v26.7.28 dropped the "default to Dream" fallback, so a mask
-// with no profiles at all is now a build failure.
-func TestXmcEmptyProfilesRejectedByCore(t *testing.T) {
-	var core conf.XMC
-	if err := json.Unmarshal([]byte(`{"hostname":"mc.example.com","password":"pw","profiles":[]}`), &core); err != nil {
-		t.Fatalf("unmarshal into conf.XMC: %v", err)
-	}
-	if _, err := core.Build(); err == nil {
-		t.Fatal("conf.XMC.Build() accepted an empty profiles list; the panel's strip/validate pair is no longer needed")
-	}
-}
-
-func TestStripIncompleteXmcMasks(t *testing.T) {
+func TestStripRefusedXmcMasks(t *testing.T) {
 	tests := []struct {
 		name        string
 		stream      string
@@ -151,6 +129,12 @@ func TestStripIncompleteXmcMasks(t *testing.T) {
 			stream:      `{"finalmask":{"tcp":[{"type":"xmc","settings":{"password":"pw","profiles":[` + completeXmcProfile + `]}}]}}`,
 			wantDropped: 0,
 			wantStream:  `{"finalmask":{"tcp":[{"type":"xmc","settings":{"password":"pw","profiles":[` + completeXmcProfile + `]}}]}}`,
+		},
+		{
+			name:        "a yggdrasil mask without profiles is kept",
+			stream:      `{"finalmask":{"tcp":[{"type":"xmc","settings":{"yggdrasil":{"api":"https://skin.test"}}}]}}`,
+			wantDropped: 0,
+			wantStream:  `{"finalmask":{"tcp":[{"type":"xmc","settings":{"yggdrasil":{"api":"https://skin.test"}}}]}}`,
 		},
 		{
 			name:        "sibling masks survive the drop",
@@ -179,9 +163,9 @@ func TestStripIncompleteXmcMasks(t *testing.T) {
 				t.Fatalf("unmarshal stream: %v", err)
 			}
 
-			dropped := stripIncompleteXmcMasks(stream)
+			dropped, _ := stripRefusedXmcMasks(stream)
 			if dropped != tt.wantDropped {
-				t.Errorf("stripIncompleteXmcMasks dropped = %d, want %d", dropped, tt.wantDropped)
+				t.Errorf("stripRefusedXmcMasks dropped = %d, want %d", dropped, tt.wantDropped)
 			}
 
 			var want map[string]any

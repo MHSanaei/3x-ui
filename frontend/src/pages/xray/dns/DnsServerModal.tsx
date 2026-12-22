@@ -157,7 +157,7 @@ export default function DnsServerModal({
     defaultValues: defaultFormValues(),
   });
   const address = useWatch({ control: methods.control, name: 'address' }) ?? '';
-  // Xray ignores port for DoH/DoHL/DoQL and localhost/fakedns, so valuesToWire
+  // Xray ignores port for a URL address and localhost/fakedns, so valuesToWire
   // omits it; hiding the field prevents users from typing a discarded port.
   const portApplies = defaultDnsPortForAddress(address) !== undefined;
   const domains = useWatch({ control: methods.control, name: 'domains' }) ?? [];

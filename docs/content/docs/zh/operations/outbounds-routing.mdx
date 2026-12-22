@@ -35,11 +35,15 @@ JSON，面板随后会重载 Xray。面板同时还提供**出站连通性测试
 ```
 
 **代理**出站（VLESS、VMess、Trojan、Shadowsocks）会转发到另一台
-服务器——便于进行链式代理或将部分流量发往境外。注意 3x-ui 所使用的各种线路
-结构：**VLESS 采用扁平形式**（`address`/`port`/`id`/`flow`/
-`encryption`），**VMess 使用 `settings.vnext[]`**，而 **Trojan/Shadowsocks 使用
-`settings.servers[]`**。`streamSettings` 必须与目标的
+服务器——便于进行链式代理或将部分流量发往境外。服务器信息**直接写在 `settings` 中**：
+`address`、`port` 与凭据（`id`、`password`、`method` 或 `user`/`pass`）并列。
+Xray-core 26.12.22 不再接受旧的嵌套列表 `settings.vnext[]` 和 `settings.servers[]`；
+面板会在升级和保存时自动改写。`streamSettings` 必须与目标的
 [传输方式和安全设置](/docs/config/transports)保持一致。
+
+**Multiplex** 在一条隧道连接中承载多个连接，仅适用于 VLESS 和 VMess，写在 `settings.multiplex`
+中（`maxInnerConns` 用于 TCP，`xudpMaxInnerConns` 用于 UDP）。Xray-core 26.12.22 会忽略旧的出站级
+`mux`；面板会把它移到 `settings.multiplex`，而 26.12.22 之前的核心不读取该字段。
 
 在下方组装任意出站，并将生成的 JSON 粘贴到 **Xray 设置 → Outbounds** 中：
 

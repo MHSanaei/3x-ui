@@ -41,7 +41,7 @@ file locations when it can answer in one hop.
 - `internal/xray/geodata/` — streaming geosite/geoip `.dat` reader (cached
   category index + paged entries) and `geosite:`/`geoip:`/`ext:` token parsing.
 - `internal/mtproto/` — MTProto inbounds via the bundled `mtg-multi` binary.
-- `internal/tuic/` — TUIC v5 inbounds: in-process server on quic-go, relayed into Xray over loopback SOCKS5.
+- `internal/tuic/` — TUIC v5 inbounds: in-process server on quic-go, relayed into Xray over a loopback Trojan inbound.
 - `internal/amneziawg/` — AmneziaWG protocol shape: instance/peer derivation
   from an inbound, 3.1 obfuscation param generation + validation, port-forward
   spec parsing.
