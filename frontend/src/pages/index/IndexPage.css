@@ -227,6 +227,17 @@
   position: relative;
 }
 
+/* The row stretches both cards to the taller one; the chart keeps to the bottom edge. */
+.ov-wide-card > .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ov-conn-legend + .ov-wide-chart {
+  margin-top: auto;
+}
+
 .ov-tile-head {
   display: flex;
   align-items: center;
@@ -301,6 +312,13 @@
 
 .ov-range-select {
   width: 82px;
+}
+
+/* The label is decorative, and dropping it keeps the icon toolbar on one line. */
+@media (max-width: 768px) {
+  .ov-range-control > span[aria-hidden] {
+    display: none;
+  }
 }
 
 /* — throughput + connections — */

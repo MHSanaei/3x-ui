@@ -894,11 +894,13 @@ legacy_version() {
         echo "Panel version cannot be empty. Exiting."
         exit 1
     fi
-    # Use the entered panel version in the download link
-    install_command="bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/v$tag_version/install.sh") v$tag_version"
+    if [[ ! "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+        echo -e "${red}Invalid panel version format: ${tag_version}${plain}"
+        exit 1
+    fi
 
-    echo "Downloading and installing panel version $tag_version..."
-    eval $install_command
+    echo "Downloading and installing panel version ${tag_version}..."
+    bash <(curl -Ls "https://raw.githubusercontent.com/mhsanaei/3x-ui/v${tag_version}/install.sh") "v${tag_version}"
 }
 
 # Function to handle the deletion of the script file
@@ -2211,7 +2213,7 @@ ssl_cert_issue_main() {
                 echo "Existing domains:"
                 echo "$domains"
                 read -rp "Please enter a domain from the list to revoke and remove the certificate: " domain
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     # The IP-cert flow (option 6) stores files under /root/cert/ip, but acme.sh
                     # tracks the cert under the actual IP address(es). Resolve those so renewal
                     # state is torn down too; otherwise the acme.sh cron re-creates the deleted cert.
@@ -2226,15 +2228,16 @@ ssl_cert_issue_main() {
                         acme_ids=$(~/.acme.sh/acme.sh --list 2> /dev/null | awk 'NR>1 {print $1}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$|:')
                     fi
                     for id in ${acme_ids}; do
+                        [[ -n "${id}" ]] || continue
                         # Best-effort revoke at the CA, then drop acme.sh renewal tracking.
                         ~/.acme.sh/acme.sh --revoke -d "${id}" 2> /dev/null
                         ~/.acme.sh/acme.sh --remove -d "${id}" 2> /dev/null
                         # --remove leaves the cert files on disk, so delete the state dirs (RSA + ECC).
-                        rm -rf ~/.acme.sh/"${id}" ~/.acme.sh/"${id}_ecc"
+                        rm -rf -- ~/.acme.sh/"${id}" ~/.acme.sh/"${id}_ecc"
                     done
                     # Delete the local certificate files for this domain.
                     if [[ "${domain}" != "ip" || ! -d /root/cert/ip/.xui-ip-ssl ]]; then
-                        rm -rf "/root/cert/${domain}"
+                        rm -rf -- "/root/cert/${domain}"
                     fi
                     LOGI "Certificate revoked and removed for domain: ${domain}"
 
@@ -2260,7 +2263,7 @@ ssl_cert_issue_main() {
                 echo "Existing domains:"
                 echo "$domains"
                 read -rp "Please enter a domain from the list to renew the SSL certificate: " domain
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     if [[ "$domain" == ip && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
                         if ip_ssl_scheduled /root/cert/ip renew-force; then
                             LOGI "IP certificate renewed."
@@ -2268,7 +2271,7 @@ ssl_cert_issue_main() {
                             LOGE "IP certificate renewal failed."
                         fi
                     else
-                        ~/.acme.sh/acme.sh --renew -d ${domain} --force
+                        ~/.acme.sh/acme.sh --renew -d "${domain}" --force
                         LOGI "Certificate forcefully renewed for domain: $domain"
                     fi
                 else
@@ -2335,7 +2338,7 @@ ssl_cert_issue_main() {
                 echo "$domains"
                 read -rp "Please choose a domain to set the panel paths: " domain
 
-                if echo "$domains" | grep -qw "$domain"; then
+                if [[ -n "$domain" ]] && printf '%s\n' "$domains" | grep -Fxq -- "$domain"; then
                     local webCertFile="/root/cert/${domain}/fullchain.pem"
                     local webKeyFile="/root/cert/${domain}/privkey.pem"
 
@@ -3708,7 +3711,14 @@ SSH_port_forwarding() {
                 config_listenIP="127.0.0.1"
                 [[ "$listen_choice" == "2" ]] && read -rp "Enter custom IP to listen on: " config_listenIP
 
-                ${xui_folder}/x-ui setting -listenIP "${config_listenIP}" > /dev/null 2>&1
+                local set_output set_status=0
+                set_output=$(${xui_folder}/x-ui setting -listenIP "${config_listenIP}" 2>&1) || set_status=$?
+                # The CLI refuses an address this server does not have, or one an inbound holds.
+                if [[ "$set_status" != 0 ]] || ! grep -Fxq "listen ${config_listenIP} set successfully" <<< "${set_output}"; then
+                    echo "${set_output}"
+                    LOGE "The listen IP was not set."
+                    return 1
+                fi
                 echo -e "${green}listen IP has been set to ${config_listenIP}.${plain}"
                 echo -e "\n${green}SSH Port Forwarding Configuration:${plain}"
                 echo -e "Standard SSH command:"
@@ -3724,15 +3734,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            local cleared
-            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            local cleared clear_status=0
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1) || clear_status=$?
             # Listening on every address is refused when an inbound holds the panel's port on one.
-            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+            if [[ "$clear_status" == 0 ]] && grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
                 echo -e "${green}Listen IP has been cleared.${plain}"
                 restart
             else
                 echo "${cleared}"
                 LOGE "The listen IP was not cleared."
+                return 1
             fi
             ;;
         0)
