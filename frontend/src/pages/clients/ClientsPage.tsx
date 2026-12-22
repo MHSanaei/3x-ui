@@ -66,6 +66,7 @@ import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
+import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import type {
   ClientRecord,
@@ -387,18 +388,22 @@ export default function ClientsPage() {
     client_stats: applyClientStatsEvent,
   });
 
+  const { can } = useCurrentAdmin();
+  const mayViewHosts = can('hosts.view');
+  const mayViewNodes = can('nodes.view');
   // Node list for the Nodes filter; the section only renders when the panel
   // actually manages nodes (#4997).
-  const { nodes } = useNodesQuery();
+  const { nodes } = useNodesQuery({ enabled: mayViewNodes });
   // Tunnel configs advertise these Hosts, so an empty list must mean "no hosts"
   // and not "not loaded yet" — the page gate waits for it.
   const {
     hosts,
-    fetched: hostsFetched,
-    fetchError: hostsFetchError,
+    fetched: hostsLoaded,
+    fetchError: hostsLoadError,
     refetch: refetchHosts,
-  } = useHostsQuery();
-  const hostsError = hosts.length > 0 ? '' : hostsFetchError;
+  } = useHostsQuery({ enabled: mayViewHosts });
+  const hostsFetched = mayViewHosts ? hostsLoaded : true;
+  const hostsError = mayViewHosts && hosts.length === 0 ? hostsLoadError : '';
 
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);

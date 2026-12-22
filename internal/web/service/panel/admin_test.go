@@ -38,7 +38,7 @@ func TestAdminServiceLifecycle(t *testing.T) {
 	if len(op.Permissions) != 2 {
 		t.Fatalf("operator permissions = %v, want 2 keys", op.Permissions)
 	}
-	if err := svc.Update(op.Id, "reseller2", "", permission.RoleOperator, []string{"clients.view"}); err != nil {
+	if err := svc.Update(op.Id, "reseller2", "", permission.RoleOperator, []string{"clients.view"}, owner.Id); err != nil {
 		t.Fatalf("update operator: %v", err)
 	}
 	got, err := svc.GetView(op.Id)
@@ -82,6 +82,25 @@ func TestAdminServiceRefusesDeleteWithOwnedInbounds(t *testing.T) {
 	}
 }
 
+func TestAdminServiceRefusesSelfUpdate(t *testing.T) {
+	freshAdminDB(t)
+	svc := &AdminService{}
+	owner, err := svc.Create("owner", "s3cret-Pass", permission.RoleAdmin, nil)
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	second, err := svc.Create("second", "s3cret-Pass", permission.RoleStandard, []string{"clients.view"})
+	if err != nil {
+		t.Fatalf("create second: %v", err)
+	}
+	if err := svc.Update(owner.Id, owner.Username, "", permission.RoleFullAccess, []string{"admins.edit"}, owner.Id); err == nil {
+		t.Fatal("an admin changed its own permissions")
+	}
+	if err := svc.Update(second.Id, "second", "", permission.RoleStandard, []string{"clients.view"}, owner.Id); err != nil {
+		t.Fatalf("owner could not edit another admin: %v", err)
+	}
+}
+
 func TestAdminServiceKeepsLastAdminOnDemotion(t *testing.T) {
 	freshAdminDB(t)
 	svc := &AdminService{}
@@ -89,13 +108,17 @@ func TestAdminServiceKeepsLastAdminOnDemotion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create owner: %v", err)
 	}
-	if err := svc.Update(owner.Id, "owner", "", permission.RoleOperator, nil); err == nil {
+	operator, err := svc.Create("operator", "s3cret-Pass", permission.RoleStandard, []string{"admins.edit"})
+	if err != nil {
+		t.Fatalf("create operator: %v", err)
+	}
+	if err := svc.Update(owner.Id, "owner", "", permission.RoleOperator, nil, operator.Id); err == nil {
 		t.Fatal("demoted the last admin")
 	}
 	if _, err := svc.Create("second", "s3cret-Pass", permission.RoleAdmin, nil); err != nil {
 		t.Fatalf("create second admin: %v", err)
 	}
-	if err := svc.Update(owner.Id, "owner", "", permission.RoleOperator, nil); err != nil {
+	if err := svc.Update(owner.Id, "owner", "", permission.RoleOperator, nil, operator.Id); err != nil {
 		t.Fatalf("demote with another admin present: %v", err)
 	}
 }

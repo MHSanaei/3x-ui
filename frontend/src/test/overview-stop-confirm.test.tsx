@@ -21,6 +21,8 @@ function renderBar(
     <OverviewActionBar
       status={status}
       isMobile={false}
+      mayControlCore
+      mayUpdatePanel
       accessLogEnable={false}
       panelVersion="v3.10.1"
       latestVersion="v3.10.1"
@@ -61,6 +63,43 @@ describe('OverviewActionBar stop confirmation', () => {
     );
     fireEvent.click(screen.getAllByRole('button', { name: 'Stop Xray' }).at(-1)!);
     await waitFor(() => expect(onStopXray).toHaveBeenCalledOnce());
+  });
+});
+
+describe('OverviewActionBar restricted admin', () => {
+  it('shows core controls disabled when the admin may not manage the core', () => {
+    const status = new Status();
+    status.xray.state = 'running';
+    renderWithProviders(
+      <OverviewActionBar
+        status={status}
+        isMobile={false}
+        mayControlCore={false}
+        mayUpdatePanel={false}
+        accessLogEnable={false}
+        panelVersion="v3.10.1"
+        latestVersion="v3.10.2"
+        updateAvailable
+        historyRange={2}
+        onHistoryRangeChange={() => undefined}
+        onStopXray={noop}
+        onRestartXray={noop}
+        onOpenLogs={noop}
+        onOpenXrayLogs={noop}
+        onOpenAmneziaWGLogs={noop}
+        onOpenConfig={noop}
+        onOpenBackup={noop}
+        onOpenSystemHistory={noop}
+        onOpenXrayMetrics={noop}
+        onOpenPanelUpdate={noop}
+        onOpenVersionSwitch={noop}
+      />,
+    );
+    const restart = screen.getByRole('button', { name: 'Restart' }) as HTMLButtonElement;
+    const stop = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement;
+    expect(restart.disabled).toBe(true);
+    expect(stop.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /3\.10\.2/ })).toBeNull();
   });
 });
 

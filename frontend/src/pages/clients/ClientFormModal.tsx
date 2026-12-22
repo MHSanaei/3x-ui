@@ -35,6 +35,7 @@ import ClientExternalLinksFields from './ClientExternalLinksFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
+import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import { parseOutboundLink } from '@/api/outboundLink';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
@@ -596,7 +597,8 @@ export default function ClientFormModal({
 
   // Host options cover selected inbounds only; bound disabled hosts stay
   // visible with a suffix so open+save never silently drops them.
-  const { hosts: rawHostRules } = useRawHostsQuery();
+  const { can } = useCurrentAdmin();
+  const { hosts: rawHostRules } = useRawHostsQuery({ enabled: can('hosts.view') });
   const clientHostRuleIds = useWatch({ control: methods.control, name: 'clientHostRuleIds' });
   const hostRuleOptions = useMemo(() => {
     const selected = new Set(inboundIds || []);

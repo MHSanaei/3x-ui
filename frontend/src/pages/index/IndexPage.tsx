@@ -19,6 +19,7 @@ import {
 } from '@/models/status';
 import { useTheme } from '@/hooks/useTheme';
 import { useStatusQuery } from '@/api/queries/useStatusQuery';
+import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import AppSidebar from '@/layouts/AppSidebar';
 import { LazyMount } from '@/components/utility';
@@ -66,6 +67,9 @@ export default function IndexPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { status, fetched, fetchError, refresh } = useStatusQuery();
+  const { can, isFullAccess } = useCurrentAdmin();
+  const mayControlCore = can('settings.edit');
+  const mayUpdatePanel = isFullAccess;
   const { isMobile } = useMediaQuery();
   const [messageApi, messageContextHolder] = message.useMessage();
   useEffect(() => {
@@ -228,6 +232,8 @@ export default function IndexPage() {
                   <OverviewActionBar
                     status={status}
                     isMobile={isMobile}
+                    mayControlCore={mayControlCore}
+                    mayUpdatePanel={mayUpdatePanel}
                     accessLogEnable={accessLogEnable}
                     panelVersion={displayVersion}
                     latestVersion={panelUpdateInfo.latestVersion}

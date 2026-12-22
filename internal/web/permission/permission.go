@@ -177,6 +177,20 @@ func AlwaysAllowed(rel, method string) bool {
 	return false
 }
 
+// readPostOverrides are read-only POST routes: a viewer may call them even
+// though the method-based family mapping would demand the edit capability.
+var readPostOverrides = map[string]string{
+	"/clients/onlines":         ClientsView,
+	"/clients/onlinesByGuid":   ClientsView,
+	"/clients/clientIpsByGuid": ClientsView,
+	"/clients/activeInbounds":  ClientsView,
+	"/clients/lastOnline":      ClientsView,
+	"/clients/ips/:email":      ClientsView,
+	"/clients/hwids/:email":    ClientsView,
+	"/clients/subLinks/lookup": ClientsView,
+	"/clients/renewalPreview":  ClientsView,
+}
+
 // readOverrides are GET routes whose payload is too sensitive for a viewer.
 var readOverrides = map[string]string{
 	"/server/getDb":         SettingsEdit,
@@ -203,6 +217,9 @@ func RequiredFor(rel, method string) (string, bool) {
 		return APIDocsView, true
 	}
 	if key, exists := readOverrides[rel]; exists && (method == "GET" || method == "HEAD") {
+		return key, true
+	}
+	if key, exists := readPostOverrides[rel]; exists && method == "POST" {
 		return key, true
 	}
 	if rel == "/backuptotgbot" || rel == "/mcp" {

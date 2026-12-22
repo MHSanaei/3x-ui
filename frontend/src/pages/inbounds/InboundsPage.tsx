@@ -43,6 +43,7 @@ import { fetchInboundDetail } from '@/api/inboundInfo';
 import { fetchInboundLinks } from '@/api/shareLinks';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
+import { useCurrentAdmin } from '@/api/queries/useCurrentAdmin';
 import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
 import AppSidebar from '@/layouts/AppSidebar';
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
@@ -125,21 +126,28 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
     setMessageInstance(messageApi);
   }, [messageApi]);
 
+  const { can } = useCurrentAdmin();
+  const mayViewHosts = can('hosts.view');
+  const mayViewNodes = can('nodes.view');
   const {
     nodes: nodesList,
-    fetched: nodesFetched,
+    fetched: nodesLoaded,
     loading: nodesLoading,
-    fetchError: nodesError,
+    fetchError: nodesLoadError,
     refetch: refetchNodes,
-  } = useNodesQuery();
+  } = useNodesQuery({ enabled: mayViewNodes });
   const [moveTarget, setMoveTarget] = useState<DBInbound | null>(null);
   const {
     hosts,
-    fetched: hostsFetched,
+    fetched: hostsLoaded,
     loading: hostsLoading,
-    fetchError: hostsError,
+    fetchError: hostsLoadError,
     refetch: refetchHosts,
-  } = useHostsQuery();
+  } = useHostsQuery({ enabled: mayViewHosts });
+  const nodesFetched = mayViewNodes ? nodesLoaded : true;
+  const hostsFetched = mayViewHosts ? hostsLoaded : true;
+  const nodesError = mayViewNodes ? nodesLoadError : '';
+  const hostsError = mayViewHosts ? hostsLoadError : '';
   const hostsReady = hostsFetched && !hostsLoading && !hostsError;
   const nodesReady = nodesFetched && !nodesLoading && !nodesError;
   const tableState = summaryTableState(fetched && !fetchError, !fetched, !!fetchError);
@@ -673,6 +681,10 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
         messageApi.warning(defaultsError || t('loading'));
         return;
       }
+      if (((needsHosts || key === 'subs') && !mayViewHosts) || (needsNodes && !mayViewNodes)) {
+        messageApi.warning(t('pages.admins.noAccess'));
+        return;
+      }
       if ((needsHosts && !hostsReady) || (needsNodes && !nodesReady)) {
         messageApi.warning(
           (needsHosts && hostsError) || (needsNodes && nodesError) || t('loading'),
@@ -770,8 +782,10 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
       defaultsError,
       hostsReady,
       hostsError,
+      mayViewHosts,
       nodesReady,
       nodesError,
+      mayViewNodes,
       summaryMode,
       t,
       openEdit,

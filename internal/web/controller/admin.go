@@ -149,7 +149,11 @@ func (a *AdminController) update(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if err := a.adminService.Update(id, form.Username, form.Password, form.Role, form.Permissions); err != nil {
+	actorID := 0
+	if me != nil {
+		actorID = me.Id
+	}
+	if err := a.adminService.Update(id, form.Username, form.Password, form.Role, form.Permissions, actorID); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

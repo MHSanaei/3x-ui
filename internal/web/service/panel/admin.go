@@ -125,8 +125,12 @@ func (s *AdminService) Create(username, password, role string, perms []string) (
 	return &view, nil
 }
 
-// Update changes an account. An empty password keeps the stored one.
-func (s *AdminService) Update(id int, username, password, role string, perms []string) error {
+// Update changes an account. An empty password keeps the stored one; an
+// operator can never rewrite its own role or capabilities.
+func (s *AdminService) Update(id int, username, password, role string, perms []string, actorID int) error {
+	if id == actorID {
+		return errors.New("you can not edit your own account")
+	}
 	username = strings.TrimSpace(username)
 	if err := validateName(username); err != nil {
 		return err

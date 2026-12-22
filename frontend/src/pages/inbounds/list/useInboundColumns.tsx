@@ -29,6 +29,7 @@ import {
   shadowsocksNetworkLabel,
   tunnelNetworkLabel,
   mixedNetworkLabel,
+  virtualProtocolHints,
   formatHostRemarksLabel,
 } from './helpers';
 import type {
@@ -422,6 +423,13 @@ export function useInboundColumns({
               tags.push(
                 <Tag key="reality" color="blue">
                   Reality
+                </Tag>,
+              );
+          } else {
+            for (const hint of virtualProtocolHints(record.protocol, record.settings))
+              tags.push(
+                <Tag key={hint.text} color={hint.color}>
+                  {hint.text}
                 </Tag>,
               );
           }

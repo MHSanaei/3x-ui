@@ -543,15 +543,19 @@ export default function CommandPalette() {
       });
 
     const actions: PaletteItem[] = [
-      {
-        id: 'act-restart-xray',
-        category: 'actions',
-        title: t('commandPalette.restartXray'),
-        subtitle: t('pages.index.restartXray'),
-        keywords: ['restart', 'xray restart', 'reboot xray'],
-        icon: <ReloadOutlined aria-hidden style={{ color: '#faad14' }} />,
-        action: restartXray,
-      },
+      ...(can('settings.edit')
+        ? [
+            {
+              id: 'act-restart-xray',
+              category: 'actions' as const,
+              title: t('commandPalette.restartXray'),
+              subtitle: t('pages.index.restartXray'),
+              keywords: ['restart', 'xray restart', 'reboot xray'],
+              icon: <ReloadOutlined aria-hidden style={{ color: '#faad14' }} />,
+              action: restartXray,
+            },
+          ]
+        : []),
       {
         id: 'act-cycle-theme',
         category: 'actions',

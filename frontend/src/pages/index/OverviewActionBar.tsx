@@ -24,6 +24,8 @@ import OverviewRangeSelect, { type OverviewRange } from './OverviewRangeSelect';
 interface OverviewActionBarProps {
   status: Status;
   isMobile: boolean;
+  mayControlCore: boolean;
+  mayUpdatePanel: boolean;
   accessLogEnable: boolean;
   panelVersion: string;
   latestVersion: string;
@@ -63,6 +65,8 @@ const XRAY_STATE_KEYS: Record<string, string> = {
 export default function OverviewActionBar({
   status,
   isMobile,
+  mayControlCore,
+  mayUpdatePanel,
   accessLogEnable,
   panelVersion,
   latestVersion,
@@ -96,14 +100,20 @@ export default function OverviewActionBar({
         text: t(isStopped ? 'pages.index.startXray' : 'pages.index.restartXray'),
         onClick: onRestartXray,
         primary: true,
+        disabled: !mayControlCore,
+        hint: mayControlCore ? undefined : t('pages.admins.noAccess'),
       },
       {
         key: 'stop',
         icon: <PoweroffOutlined aria-hidden />,
         text: t('pages.index.stopXray'),
         danger: true,
-        disabled: isStopped,
-        hint: isStopped ? t('pages.index.stopXrayDisabledHint') : undefined,
+        disabled: isStopped || !mayControlCore,
+        hint: !mayControlCore
+          ? t('pages.admins.noAccess')
+          : isStopped
+            ? t('pages.index.stopXrayDisabledHint')
+            : undefined,
         onClick: () =>
           modal.confirm({
             title: t('pages.index.stopXrayConfirmTitle'),
@@ -198,20 +208,28 @@ export default function OverviewActionBar({
       ) : null}
 
       {updateAvailable ? (
-        <Tag
-          className="ov-update-tag"
-          color="warning"
-          icon={<CloudDownloadOutlined aria-hidden />}
-          role="button"
-          tabIndex={0}
-          onClick={onOpenPanelUpdate}
-          onKeyDown={activateOnKey(onOpenPanelUpdate)}
-        >
-          {`${t('update')} ${formatPanelVersion(latestVersion)}`}
-        </Tag>
+        <Tooltip title={mayUpdatePanel ? undefined : t('pages.admins.noAccess')}>
+          <Tag
+            className="ov-update-tag"
+            color="warning"
+            icon={<CloudDownloadOutlined aria-hidden />}
+            role={mayUpdatePanel ? 'button' : undefined}
+            tabIndex={mayUpdatePanel ? 0 : undefined}
+            onClick={mayUpdatePanel ? onOpenPanelUpdate : undefined}
+            onKeyDown={mayUpdatePanel ? activateOnKey(onOpenPanelUpdate) : undefined}
+            aria-disabled={!mayUpdatePanel}
+          >
+            {`${t('update')} ${formatPanelVersion(latestVersion)}`}
+          </Tag>
+        </Tooltip>
       ) : (
-        <Tooltip title={t('pages.index.updatePanel')}>
-          <button type="button" className="ov-panel-version ov-mono" onClick={onOpenPanelUpdate}>
+        <Tooltip title={mayUpdatePanel ? t('pages.index.updatePanel') : t('pages.admins.noAccess')}>
+          <button
+            type="button"
+            className="ov-panel-version ov-mono"
+            disabled={!mayUpdatePanel}
+            onClick={onOpenPanelUpdate}
+          >
             {formatPanelVersion(panelVersion)}
           </button>
         </Tooltip>

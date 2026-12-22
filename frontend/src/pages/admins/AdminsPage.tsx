@@ -128,7 +128,7 @@ export default function AdminsPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { isMobile } = useMediaQuery();
-  const { can, isFullAccess } = useCurrentAdmin();
+  const { admin: currentAdmin, can, isFullAccess } = useCurrentAdmin();
   const mayView = can('admins.view');
   const mayEdit = can('admins.edit');
   const { admins, loading, fetched, fetchError, refetch } = useAdminsQuery(mayView);
@@ -157,7 +157,7 @@ export default function AdminsPage() {
   }, [admins, search]);
 
   const canManage = (row: AdminView) => {
-    if (!mayEdit) return false;
+    if (!mayEdit || row.id === currentAdmin?.id) return false;
     if (isFullAccess) return true;
     return row.role !== 'full_access' && row.role !== 'sudo';
   };
