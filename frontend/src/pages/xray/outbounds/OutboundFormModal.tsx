@@ -6,8 +6,13 @@ import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
-import { Wireguard } from '@/utils';
-import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
+import { deriveWireguardPublicKey } from '@/utils';
+import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import {
+  formValuesToWirePayload,
+  isSupportedOutboundProtocol,
+  rawOutboundToFormValues,
+} from '@/lib/xray/outbound-form-adapter';
 import { parseJsonObject } from '@/lib/xray/json-error';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
@@ -62,7 +67,7 @@ import {
   HysteriaForm,
   KcpForm,
   MasqueForm,
-  MuxForm,
+  MultiplexForm,
   RawForm,
   SockoptForm,
   WsForm,
@@ -167,6 +172,10 @@ export default function OutboundFormModal({
 
   // The current tag is preserved when the parsed link doesn't carry one.
   function applyImportedOutbound(parsed: Record<string, unknown>) {
+    if (!isSupportedOutboundProtocol(parsed.protocol)) {
+      messageApi.error(t('pages.xray.outboundForm.linkInvalid'));
+      return;
+    }
     const currentTag = methods.getValues('tag');
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
@@ -236,17 +245,7 @@ export default function OutboundFormModal({
 
   useEffect(() => {
     if (protocol !== 'wireguard') return;
-    const sk = (wgSecretKey ?? '').trim();
-    if (!sk) {
-      methods.setValue('settings.pubKey', '');
-      return;
-    }
-    try {
-      const { publicKey } = Wireguard.generateKeypair(sk);
-      methods.setValue('settings.pubKey', publicKey);
-    } catch {
-      methods.setValue('settings.pubKey', '');
-    }
+    methods.setValue('settings.pubKey', deriveWireguardPublicKey(wgSecretKey?.trim()));
   }, [protocol, wgSecretKey, methods]);
 
   useEffect(() => {
@@ -304,11 +303,13 @@ export default function OutboundFormModal({
    * wsSettings, etc.) so the DU branch matches. Preserve security if
    * the new network supports it, otherwise force back to 'none'.
    */
-  // xray-core 26.10.17 (#7182) dials XDRIVE only through Mux, so picking XDRIVE turns Mux on.
+  // XDRIVE multiplexes even when nothing asks for it and refuses "skip" (validateXDrive).
   function onNetworkChange(next: string) {
     const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
     methods.setValue('streamSettings', applyNetworkChange(protocol, stream, next) as StreamValue);
-    if (next === 'xdrive') methods.setValue('mux.enabled', true);
+    if (next === 'xdrive' && methods.getValues('multiplex.xudpProxyUDP443') === 'skip') {
+      methods.setValue('multiplex.xudpProxyUDP443', 'reject');
+    }
   }
 
   function onXmuxToggle(checked: boolean) {
@@ -344,6 +345,15 @@ export default function OutboundFormModal({
       return null;
     }
     const obj: Record<string, unknown> = { ...result.value };
+    if (Object.hasOwn(obj, 'protocol') && !isSupportedOutboundProtocol(obj.protocol)) {
+      messageApi.error(
+        t('pages.inbounds.toasts.invalidField', {
+          field: t('protocol'),
+          reason: t('pages.login.toasts.invalidFormData'),
+        }),
+      );
+      return null;
+    }
     // Keep the form's current tag when pasted JSON omits the "tag" key (mirrors importLink).
     const currentTag = methods.getValues('tag') ?? '';
     if (!Object.hasOwn(obj, 'tag') && currentTag.trim()) obj.tag = currentTag;
@@ -398,6 +408,25 @@ export default function OutboundFormModal({
     } else {
       if (!(await methods.trigger()) || pending !== action.current) return;
       values = methods.getValues();
+    }
+    if (values.protocol === 'amneziawg') {
+      // InputNumber returns null when cleared. Both optional fields use zero for automatic selection.
+      const result = AmneziaWGOutboundSettingsSchema.safeParse({
+        ...values.settings,
+        mtu: values.settings.mtu ?? 0,
+        listenPort: values.settings.listenPort ?? 0,
+      });
+      if (!result.success) {
+        const issue = result.error.issues[0];
+        messageApi.error(
+          t('pages.inbounds.toasts.invalidField', {
+            field: issue.path.join('.'),
+            reason: issue.message,
+          }),
+        );
+        return;
+      }
+      values = { ...values, settings: result.data };
     }
     if (values.protocol === 'openvpn') {
       const profile = values.settings.profile;
@@ -734,7 +763,7 @@ export default function OutboundFormModal({
                         />
                       )}
 
-                      <MuxForm protocol={protocol} network={network} flow={flow} />
+                      <MultiplexForm protocol={protocol} network={network} flow={flow} />
                     </>
                   ),
                 },

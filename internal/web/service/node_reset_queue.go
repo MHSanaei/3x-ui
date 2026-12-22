@@ -29,12 +29,45 @@ type nodeEmail struct {
 // queueNodeResets records a reset for every node hosting one of emails (all
 // node-hosted clients when emails is nil) and returns the nodes involved.
 func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
+	return queueNodeResetsOn(tx, emails, 0, false)
+}
+
+// closeNodePeriods has the nodes hosting a renewed client drop the counters of the period that just ended,
+// unless they renew it themselves. renewedOn is the node that began the new one, 0 for this panel.
+func closeNodePeriods(tx *gorm.DB, emails []string, renewedOn int) error {
+	if len(emails) == 0 {
+		return nil
+	}
+	_, err := queueNodeResetsOn(tx, emails, renewedOn, true)
+	return err
+}
+
+// settleNodePeriods records what a snapshot showed about resets owed after a renewal: renewed clients owe
+// nothing any more, pushed ones have the new deadline with the old counters.
+func settleNodePeriods(tx *gorm.DB, nodeID int, renewed, pushed []string) error {
+	open := func(batch []string) *gorm.DB {
+		return tx.Model(&model.NodePendingReset{}).Where("node_id = ? AND after_renewal = ? AND email IN ?", nodeID, true, batch)
+	}
+	for _, batch := range chunkStrings(renewed, sqlInChunk) {
+		if err := open(batch).Delete(&model.NodePendingReset{}).Error; err != nil {
+			return err
+		}
+	}
+	for _, batch := range chunkStrings(pushed, sqlInChunk) {
+		if err := open(batch).Update("after_renewal", false).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func queueNodeResetsOn(tx *gorm.DB, emails []string, except int, afterRenewal bool) ([]int, error) {
 	base := func() *gorm.DB {
 		return tx.Table("clients").
 			Select("DISTINCT inbounds.node_id AS node_id, clients.email AS email").
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-			Where("inbounds.node_id IS NOT NULL")
+			Where("inbounds.node_id IS NOT NULL AND inbounds.node_id <> ?", except)
 	}
 	var pairs []nodeEmail
 	if emails == nil {
@@ -57,12 +90,12 @@ func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
 	rows := make([]model.NodePendingReset, 0, len(pairs))
 	nodes := make(map[int]struct{})
 	for _, p := range pairs {
-		rows = append(rows, model.NodePendingReset{NodeId: p.NodeId, Email: p.Email, QueuedAt: now})
+		rows = append(rows, model.NodePendingReset{NodeId: p.NodeId, Email: p.Email, QueuedAt: now, AfterRenewal: afterRenewal})
 		nodes[p.NodeId] = struct{}{}
 	}
 	if err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"queued_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"queued_at", "after_renewal"}),
 	}).CreateInBatches(rows, 200).Error; err != nil {
 		return nil, err
 	}
@@ -73,15 +106,16 @@ func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
 	return ids, nil
 }
 
-// pendingNodeResetEmails lists the clients whose reset the node still owes.
-func pendingNodeResetEmails(tx *gorm.DB, nodeID int) (map[string]struct{}, error) {
-	var emails []string
-	if err := tx.Model(&model.NodePendingReset{}).Where("node_id = ?", nodeID).Pluck("email", &emails).Error; err != nil {
+// pendingNodeResetEmails lists the clients whose reset the node still owes, true for the ones it owes
+// only if it did not renew the client by itself.
+func pendingNodeResetEmails(tx *gorm.DB, nodeID int) (map[string]bool, error) {
+	var rows []model.NodePendingReset
+	if err := tx.Select("email", "after_renewal").Where("node_id = ?", nodeID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make(map[string]struct{}, len(emails))
-	for _, e := range emails {
-		out[e] = struct{}{}
+	out := make(map[string]bool, len(rows))
+	for i := range rows {
+		out[rows[i].Email] = rows[i].AfterRenewal
 	}
 	return out, nil
 }
@@ -118,7 +152,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	defer func() { <-delivery.gate }()
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingReset
-	if err := db.Where("node_id = ?", nodeID).Order("queued_at, id").Find(&rows).Error; err != nil {
+	if err := db.Where("node_id = ? AND after_renewal = ?", nodeID, false).Order("queued_at, id").Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 {

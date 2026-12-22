@@ -21,6 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -227,4 +228,68 @@ func TestInboundMovePeerRequiresVerifiedMTLSIdentity(t *testing.T) {
 			t.Fatalf("verified=%t: status=%d, want %d", verified, w.Code, want)
 		}
 	}
+}
+
+func TestInboundMovePeerRoutesAllowEnvelopedPayloadsUpTo16MiB(t *testing.T) {
+	engine, api := newAPIAuthTestEngine(t)
+	api.registerInboundMovePeerRoutes(engine.Group(""))
+	leaf := &x509.Certificate{RawSubjectPublicKeyInfo: []byte("test peer public key")}
+	tlsState := &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{leaf},
+		VerifiedChains:   [][]*x509.Certificate{{leaf}},
+	}
+
+	// 11 MiB JSON exceeds the default 8 MiB ConfigEnvelopeMiddleware ceiling.
+	pad := strings.Repeat("x", (11<<20)-64)
+	body := []byte(`{"operationId":"` + pad + `"}`)
+	compressed := wirecodec.Compress(body)
+	hash := wirecodec.Sha256Hex(body)
+
+	for _, suffix := range []string{"/apply", "/preflight"} {
+		t.Run("zstd 11MiB "+suffix, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, runtime.InboundMovePeerPath+suffix, bytes.NewReader(compressed))
+			req.TLS = tlsState
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+			req.Header.Set(wirecodec.HashHeader, hash)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("POST %s with 11 MiB enveloped body got status=%d body=%s, want 409 from handler", suffix, w.Code, w.Body.String())
+			}
+			if got := w.Header().Get(wirecodec.ConfigLimitHeader); got != strconv.Itoa(MaxMovePeerBodyBytes) {
+				t.Fatalf("%s = %q, want %d", wirecodec.ConfigLimitHeader, got, MaxMovePeerBodyBytes)
+			}
+		})
+	}
+
+	t.Run("apply rejects zstd body over 16 MiB", func(t *testing.T) {
+		tooBig := bytes.Repeat([]byte("z"), MaxMovePeerBodyBytes+1)
+		req := httptest.NewRequest(http.MethodPost, runtime.InboundMovePeerPath+"/apply", bytes.NewReader(wirecodec.Compress(tooBig)))
+		req.TLS = tlsState
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+		req.Header.Set(wirecodec.HashHeader, wirecodec.Sha256Hex(tooBig))
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("POST /apply > 16 MiB got status=%d, want 413", w.Code)
+		}
+	})
+
+	t.Run("reserve keeps 8 MiB envelope ceiling", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, runtime.InboundMovePeerPath+"/reserve", bytes.NewReader(compressed))
+		req.TLS = tlsState
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+		req.Header.Set(wirecodec.HashHeader, hash)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("POST /reserve got status=%d, want 413", w.Code)
+		}
+		if got := w.Header().Get(wirecodec.ConfigLimitHeader); got != strconv.Itoa(wirecodec.MaxDecodedConfigBytes) {
+			t.Fatalf("%s = %q, want %d", wirecodec.ConfigLimitHeader, got, wirecodec.MaxDecodedConfigBytes)
+		}
+	})
 }

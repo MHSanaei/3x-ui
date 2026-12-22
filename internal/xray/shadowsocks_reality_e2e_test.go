@@ -176,9 +176,9 @@ func probeClientConfig(socksPort, ssPort int, method, password, publicKey, serve
 		}},
 		"outbounds": []any{map[string]any{
 			"protocol": "shadowsocks", "tag": "ss-out",
-			"settings": map[string]any{"servers": []any{map[string]any{
+			"settings": map[string]any{
 				"address": "127.0.0.1", "port": ssPort, "method": method, "password": password,
-			}}},
+			},
 			"streamSettings": map[string]any{
 				"network": "tcp", "security": "reality",
 				"realitySettings": map[string]any{

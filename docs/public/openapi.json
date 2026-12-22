@@ -6182,6 +6182,23 @@
         ],
         "type": "object"
       },
+      "NodeSnapshotInboundRef": {
+        "properties": {
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "token": {
+            "example": "0000000000000000000000000000000000000000000000000000000000000001",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token"
+        ],
+        "type": "object"
+      },
       "NodeSnapshotStructure": {
         "properties": {
           "attachments": {
@@ -6190,21 +6207,17 @@
             },
             "type": "array"
           },
+          "inboundRefs": {
+            "items": {
+              "$ref": "#/components/schemas/NodeSnapshotInboundRef"
+            },
+            "type": "array"
+          },
           "inbounds": {
             "items": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/Inbound"
-                },
-                {
-                  "enum": [
-                    null
-                  ],
-                  "nullable": true,
-                  "type": "object"
-                }
-              ]
+              "$ref": "#/components/schemas/Inbound"
             },
+            "nullable": true,
             "type": "array"
           }
         },
@@ -7692,6 +7705,26 @@
             "description": "inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
             "type": "object"
           },
+          "observatory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubBalancerObservatory"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+            "example": {
+              "destination": "https://www.gstatic.com/generate_204",
+              "interval": "2m",
+              "sampling": 3
+            }
+          },
           "remark": {
             "example": "auto-fastest",
             "maxLength": 256,
@@ -7728,6 +7761,26 @@
           "strategy",
           "updatedAt"
         ],
+        "type": "object"
+      },
+      "SubBalancerObservatory": {
+        "description": "SubBalancerObservatory overrides the burst observatory probe of one\nleastPing/leastLoad balancer: interval >= 60s, sampling 1-1000, http(s) URL.",
+        "properties": {
+          "destination": {
+            "example": "https://www.gstatic.com/generate_204",
+            "type": "string"
+          },
+          "interval": {
+            "example": "2m",
+            "type": "string"
+          },
+          "sampling": {
+            "example": 3,
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "SubBalancerProblem": {
@@ -7790,6 +7843,26 @@
             },
             "description": "inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
             "type": "object"
+          },
+          "observatory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubBalancerObservatory"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+            "example": {
+              "destination": "https://www.gstatic.com/generate_204",
+              "interval": "2m",
+              "sampling": 3
+            }
           },
           "problems": {
             "items": {
@@ -8027,6 +8100,194 @@
           "name",
           "privateKey",
           "publicKey"
+        ],
+        "type": "object"
+      },
+      "NodeSnapshotInboundPart": {
+        "description": "Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).",
+        "properties": {
+          "clientStats": {
+            "type": "array",
+            "nullable": true,
+            "maxItems": 0,
+            "description": "Always null (or empty) on structurePart responses; never carries client stats.",
+            "items": {
+              "$ref": "#/components/schemas/ClientTraffic"
+            }
+          },
+          "disableFlow": {
+            "example": false,
+            "type": "boolean"
+          },
+          "down": {
+            "description": "Download traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "description": "Whether the inbound is enabled",
+            "example": true,
+            "type": "boolean"
+          },
+          "excludeFromSub": {
+            "description": "Whether to omit this inbound from subscription output while keeping it operational",
+            "example": false,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "description": "Expiration timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fallbackParent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FallbackParentInfo"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ],
+            "description": "FallbackParent is populated by the API layer when this inbound is\nattached as a fallback child of a VLESS/Trojan TCP-TLS master.\nThe frontend uses it to rewrite client-share links so they advertise\nthe master's externally reachable endpoint instead of the child's\nloopback listen. Not persisted."
+          },
+          "id": {
+            "description": "Unique identifier",
+            "example": 1,
+            "type": "integer"
+          },
+          "lastTrafficResetTime": {
+            "description": "Last traffic reset timestamp",
+            "format": "int64",
+            "type": "integer"
+          },
+          "listen": {
+            "description": "Xray configuration fields",
+            "type": "string"
+          },
+          "nodeId": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "originNodeGuid": {
+            "description": "OriginNodeGuid is the panelGuid of the node that physically hosts this\ninbound, propagated up across hops (#4983). Empty for an inbound that\nlives on this panel's own xray; set to the originating node's GUID when\nthe inbound was synced from a node (kept as-is across further hops). Lets\nthe master attribute a deeply nested inbound to the real node instead of\nthe intermediate one it was fetched through.",
+            "type": "string"
+          },
+          "port": {
+            "example": 443,
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preserveClientTraffic": {
+            "description": "Older snapshots omit this field.\nKeep client usage during scheduled inbound resets",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "protocol": {
+            "enum": [
+              "vmess",
+              "vless",
+              "trojan",
+              "shadowsocks",
+              "wireguard",
+              "hysteria",
+              "http",
+              "mixed",
+              "tunnel",
+              "tun",
+              "mtproto",
+              "amneziawg",
+              "tuic",
+              "masque"
+            ],
+            "example": "vless",
+            "type": "string"
+          },
+          "remark": {
+            "description": "Human-readable remark",
+            "example": "VLESS-443",
+            "type": "string"
+          },
+          "settings": {},
+          "shareAddr": {
+            "type": "string"
+          },
+          "shareAddrStrategy": {
+            "enum": [
+              "node",
+              "listen",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "sniffing": {},
+          "streamSettings": {},
+          "subSortIndex": {
+            "description": "Sort order of this inbound's links in subscription output only (lower first; negatives allowed; 0/omitted → 1; ties by id)",
+            "example": 1,
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443-tcp",
+            "type": "string"
+          },
+          "total": {
+            "description": "Total traffic limit in bytes",
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "description": "Traffic reset schedule",
+            "enum": [
+              "never",
+              "hourly",
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "description": "Day of month for monthly traffic resets",
+            "example": 1,
+            "maximum": 31,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "up": {
+            "description": "Upload traffic in bytes",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientStats",
+          "disableFlow",
+          "down",
+          "enable",
+          "excludeFromSub",
+          "expiryTime",
+          "id",
+          "lastTrafficResetTime",
+          "listen",
+          "port",
+          "protocol",
+          "remark",
+          "settings",
+          "shareAddr",
+          "shareAddrStrategy",
+          "sniffing",
+          "streamSettings",
+          "subSortIndex",
+          "tag",
+          "total",
+          "trafficReset",
+          "trafficResetDay",
+          "up"
         ],
         "type": "object"
       },
@@ -9058,14 +9319,15 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Internal node sync v1: complete raw local counters and online state on every poll. Send the last validated revision to omit unchanged structure. Omitted structure requires a matching cached catalog; a present structure with empty arrays is authoritative. Uses admin, node-admin or node-sync authorization.",
+        "summary": "Internal node sync v1: complete raw local counters and online state on every poll, or one revision-bound inbound structure part.",
         "operationId": "get_panel_api_inbounds_trafficSnapshot",
+        "description": "Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`, never carrying nonempty stats), sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: \"SNAPSHOT_PART_STALE\"` when the inbound changed, was deleted, or the peer restarted.",
         "parameters": [
           {
             "name": "revision",
             "in": "query",
             "required": false,
-            "description": "Opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
+            "description": "Snapshot mode: opaque revision of the last validated complete catalog. Omit when no catalog is cached.",
             "schema": {
               "type": "string"
             }
@@ -9074,15 +9336,72 @@
             "name": "structureRevision",
             "in": "query",
             "required": false,
-            "description": "Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.",
+            "description": "Snapshot mode: structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "omitLastOnline",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to 1 to omit the duplicate top-level lastOnlineMap.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          },
+          {
+            "name": "structureMode",
+            "in": "query",
+            "required": false,
+            "description": "Snapshot mode: set to parts-v1 on capable peers to receive inboundRefs instead of inline inbound settings.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "parts-v1"
+              ]
+            }
+          },
+          {
+            "name": "structurePart",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): positive inbound ID from structure.inboundRefs. Requires partToken.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "partToken",
+            "in": "query",
+            "required": false,
+            "description": "Part mode (mutually exclusive with snapshot params): 64-char lowercase hex token issued in structure.inboundRefs for structurePart.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`NodeSnapshotInboundPart`, `clientStats: null`, no nonempty stats) in part mode.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Set to `no-store` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-3x-Snapshot-Part-Token": {
+                "description": "Echoes the validated `partToken` on structure part responses.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9095,48 +9414,75 @@
                       "type": "string"
                     },
                     "obj": {
-                      "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/NodeTrafficSnapshotV1"
+                        },
+                        {
+                          "$ref": "#/components/schemas/NodeSnapshotInboundPart"
+                        }
+                      ]
                     }
                   }
                 },
                 "example": {
                   "success": true,
+                  "msg": "",
                   "obj": {
-                    "activeInboundTree": {},
-                    "clients": [
-                      {
-                        "down": 2097152,
-                        "email": "user1",
-                        "enable": true,
-                        "expiryTime": 1735689600000,
-                        "id": 14825,
-                        "inboundId": 1,
-                        "lastOnline": 1735680000000,
-                        "reset": 0,
-                        "resetCount": 0,
-                        "resetDay": 0,
-                        "resetMax": 0,
-                        "resetWeekday": 0,
-                        "total": 10737418240,
-                        "up": 1048576
-                      }
-                    ],
-                    "inboundTraffic": [
-                      {
-                        "down": 0,
-                        "id": 1,
-                        "up": 0
-                      }
-                    ],
-                    "lastOnlineMap": {},
-                    "onlineEmails": [
-                      ""
-                    ],
-                    "onlineTree": {},
+                    "version": 1,
                     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
-                    "structure": null,
-                    "structureRevision": "",
-                    "version": 1
+                    "structure": {
+                      "inbounds": [],
+                      "attachments": []
+                    },
+                    "inboundTraffic": [],
+                    "clients": [],
+                    "onlineEmails": [],
+                    "onlineTree": {},
+                    "activeInboundTree": {},
+                    "lastOnlineMap": {}
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid structureMode, malformed structurePart/partToken, or mixed snapshot and part parameters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Requested structurePart token is stale (`code: \"SNAPSHOT_PART_STALE\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "code": {
+                      "type": "string",
+                      "example": "SNAPSHOT_PART_STALE"
+                    },
+                    "msg": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -22126,13 +22472,9 @@
                     "protocol": "trojan",
                     "tag": "edge",
                     "settings": {
-                      "servers": [
-                        {
-                          "address": "example.com",
-                          "port": 443,
-                          "password": "secret"
-                        }
-                      ]
+                      "address": "example.com",
+                      "port": 443,
+                      "password": "secret"
                     },
                     "streamSettings": {
                       "network": "tcp",
@@ -23347,7 +23689,7 @@
         ],
         "summary": "List all subscription balancers in sort order, with problems[] advisories.",
         "operationId": "get_panel_api_sub_balancers",
-        "description": "Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.",
+        "description": "Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.",
         "responses": {
           "200": {
             "description": "Successful response",
@@ -23382,6 +23724,11 @@
                         3
                       ],
                       "memberWeights": {},
+                      "observatory": {
+                        "destination": "https://www.gstatic.com/generate_204",
+                        "interval": "2m",
+                        "sampling": 3
+                      },
                       "problems": [
                         {
                           "code": "unknown_inbound",
@@ -23437,6 +23784,10 @@
                     "type": "object",
                     "description": "leastLoad only: JSON object mapping inbound id to a static weight > 0, e.g. {\"3\":0.2}. Lower weight = picked more often; absent ids weigh 1. Rejected for other strategies; entries for unselected inbounds are dropped."
                   },
+                  "observatory": {
+                    "type": "object",
+                    "description": "leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {\"destination\":\"https://www.google.com/generate_204\",\"interval\":\"1m\",\"sampling\":3}. Omitted or empty members keep the panel value; rejected for other strategies."
+                  },
                   "sortOrder": {
                     "type": "integer",
                     "default": 1,
@@ -23458,6 +23809,9 @@
                   "explode": true
                 },
                 "memberWeights": {
+                  "contentType": "application/json"
+                },
+                "observatory": {
                   "contentType": "application/json"
                 }
               }
@@ -23494,6 +23848,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -23511,7 +23870,7 @@
         "tags": [
           "Subscription Balancers"
         ],
-        "summary": "Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights clears stored weights, while omitting enabled keeps its current value.",
+        "summary": "Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights or observatory clears their stored values, while omitting enabled keeps its current value.",
         "operationId": "post_panel_api_sub_balancers_id",
         "parameters": [
           {
@@ -23551,6 +23910,10 @@
                     "type": "object",
                     "description": "leastLoad only: JSON object mapping inbound id to a static weight > 0, e.g. {\"3\":0.2}. Lower weight = picked more often; absent ids weigh 1. Rejected for other strategies; entries for unselected inbounds are dropped."
                   },
+                  "observatory": {
+                    "type": "object",
+                    "description": "leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {\"destination\":\"https://www.google.com/generate_204\",\"interval\":\"1m\",\"sampling\":3}. Omitted or empty members keep the panel value; rejected for other strategies."
+                  },
                   "sortOrder": {
                     "type": "integer",
                     "default": 1,
@@ -23572,6 +23935,9 @@
                   "explode": true
                 },
                 "memberWeights": {
+                  "contentType": "application/json"
+                },
+                "observatory": {
                   "contentType": "application/json"
                 }
               }
@@ -23608,6 +23974,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -23666,6 +24037,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",
@@ -23726,6 +24102,11 @@
                       3
                     ],
                     "memberWeights": {},
+                    "observatory": {
+                      "destination": "https://www.gstatic.com/generate_204",
+                      "interval": "2m",
+                      "sampling": 3
+                    },
                     "remark": "auto-fastest",
                     "sortOrder": 1,
                     "strategy": "random",

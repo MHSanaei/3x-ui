@@ -6156,6 +6156,23 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeSnapshotInboundRef": {
+    "properties": {
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "token": {
+        "example": "0000000000000000000000000000000000000000000000000000000000000001",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "token"
+    ],
+    "type": "object"
+  },
   "NodeSnapshotStructure": {
     "properties": {
       "attachments": {
@@ -6164,21 +6181,17 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "inboundRefs": {
+        "items": {
+          "$ref": "#/components/schemas/NodeSnapshotInboundRef"
+        },
+        "type": "array"
+      },
       "inbounds": {
         "items": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/Inbound"
-            },
-            {
-              "enum": [
-                null
-              ],
-              "nullable": true,
-              "type": "object"
-            }
-          ]
+          "$ref": "#/components/schemas/Inbound"
         },
+        "nullable": true,
         "type": "array"
       }
     },
@@ -7666,6 +7679,26 @@ export const SCHEMAS: Record<string, unknown> = {
         "description": "inboundId -\u003e leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
         "type": "object"
       },
+      "observatory": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SubBalancerObservatory"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ],
+        "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+        "example": {
+          "destination": "https://www.gstatic.com/generate_204",
+          "interval": "2m",
+          "sampling": 3
+        }
+      },
       "remark": {
         "example": "auto-fastest",
         "maxLength": 256,
@@ -7702,6 +7735,26 @@ export const SCHEMAS: Record<string, unknown> = {
       "strategy",
       "updatedAt"
     ],
+    "type": "object"
+  },
+  "SubBalancerObservatory": {
+    "description": "SubBalancerObservatory overrides the burst observatory probe of one\nleastPing/leastLoad balancer: interval \u003e= 60s, sampling 1-1000, http(s) URL.",
+    "properties": {
+      "destination": {
+        "example": "https://www.gstatic.com/generate_204",
+        "type": "string"
+      },
+      "interval": {
+        "example": "2m",
+        "type": "string"
+      },
+      "sampling": {
+        "example": 3,
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
     "type": "object"
   },
   "SubBalancerProblem": {
@@ -7764,6 +7817,26 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "description": "inboundId -\u003e leastLoad weight; absent entries mean 1.0. Only meaningful\nwith Strategy \"leastLoad\" — xray ignores costs on every other strategy.",
         "type": "object"
+      },
+      "observatory": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SubBalancerObservatory"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ],
+        "description": "Per-balancer probe override for leastPing/leastLoad; nil uses the panel\nsubJsonObservatory setting, and an empty member keeps the panel value.",
+        "example": {
+          "destination": "https://www.gstatic.com/generate_204",
+          "interval": "2m",
+          "sampling": 3
+        }
       },
       "problems": {
         "items": {

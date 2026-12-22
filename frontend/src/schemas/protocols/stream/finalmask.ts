@@ -10,9 +10,16 @@ import { z } from 'zod';
 // here would dwarf the rest of the stream module without buying anything
 // the safety net doesn't already cover.
 
-// 'filter' (xray-core 26.10.21) screens a listener's source IPs, so only the server-side
-// editors offer it and the share-link generators drop it.
-export const TcpMaskTypeSchema = z.enum(['fragment', 'sudoku', 'header-custom', 'xmc', 'filter']);
+// The share-link generators drop an inbound's own 'filter' (xray-core 26.10.21) and
+// 'proxy-protocol' (26.12.22, #7281): they face whatever connects to the listener.
+export const TcpMaskTypeSchema = z.enum([
+  'fragment',
+  'sudoku',
+  'header-custom',
+  'xmc',
+  'filter',
+  'proxy-protocol',
+]);
 export type TcpMaskType = z.infer<typeof TcpMaskTypeSchema>;
 
 export const TcpMaskSchema = z.object({
@@ -21,8 +28,8 @@ export const TcpMaskSchema = z.object({
 });
 export type TcpMask = z.infer<typeof TcpMaskSchema>;
 
-// 'udphop' is client-only in xray-core (it refuses to wrap a server socket),
-// so only the client-side mask editors offer it.
+// 'udphop' and 'turn' (26.12.22, #7532) are client-only in xray-core (they refuse to wrap
+// a server socket), so only the client-side mask editors offer them.
 export const UdpMaskTypeSchema = z.enum([
   'salamander',
   'mkcp-legacy',
@@ -34,6 +41,7 @@ export const UdpMaskTypeSchema = z.enum([
   'realm',
   'udphop',
   'filter',
+  'turn',
 ]);
 export type UdpMaskType = z.infer<typeof UdpMaskTypeSchema>;
 

@@ -12,7 +12,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -26,7 +25,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/mattn/go-sqlite3"
@@ -150,6 +151,19 @@ func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
 }
 
+func migrateNodeRenewalColumns(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if migrator.HasTable(&model.NodeClientTraffic{}) && !migrator.HasColumn(&model.NodeClientTraffic{}, "reset_count") {
+		if err := migrator.AddColumn(&model.NodeClientTraffic{}, "ResetCount"); err != nil {
+			return err
+		}
+	}
+	if migrator.HasTable(&model.NodePendingReset{}) && !migrator.HasColumn(&model.NodePendingReset{}, "after_renewal") {
+		return migrator.AddColumn(&model.NodePendingReset{}, "AfterRenewal")
+	}
+	return nil
+}
+
 // Existing nodes start with NULL telemetry until their next successful heartbeat.
 func migrateNodeTelemetryColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
@@ -199,6 +213,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeRenewalColumns(db); err != nil {
 		return err
 	}
 	if err := migrateNodeTelemetryColumn(db); err != nil {
@@ -1684,7 +1701,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1845,6 +1862,24 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if !slices.Contains(seedersHistory, "UDPHopClientMaskFix") {
 		if err := migrateUDPHopClientMasks(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "OutboundFlatServerFix") {
+		if err := upgradeStoredOutbounds("OutboundFlatServerFix", outboundcompat.FlattenServer); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "OutboundMultiplexFix") {
+		if err := upgradeStoredOutbounds("OutboundMultiplexFix", outboundcompat.LiftMux); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "RefusedStreamValuesFix") {
+		if err := migrateRefusedStreamValues(); err != nil {
 			return err
 		}
 	}
@@ -2493,7 +2528,7 @@ func migrateXdnsFinalmaskShape() error {
 			return err
 		}
 		for _, inbound := range inbounds {
-			if updated, changed := upgradeFinalmasksJSON(inbound.StreamSettings, streamFinalmask, false, maskcompat.UpgradeLegacyXdns); changed {
+			if updated, changed := upgradeJSONParts(inbound.StreamSettings, streamFinalmask, false, maskcompat.UpgradeLegacyXdns); changed {
 				if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
 					Update("stream_settings", updated).Error; err != nil {
 					return err
@@ -2505,7 +2540,7 @@ func migrateXdnsFinalmaskShape() error {
 			return err
 		}
 		for _, host := range hosts {
-			if updated, changed := upgradeFinalmasksJSON(host.FinalMask, wholeFinalmask, false, maskcompat.UpgradeLegacyXdns); changed {
+			if updated, changed := upgradeJSONParts(host.FinalMask, wholeDocument, false, maskcompat.UpgradeLegacyXdns); changed {
 				if err := tx.Model(&model.Host{}).Where("id = ?", host.Id).
 					Update("final_mask", updated).Error; err != nil {
 					return err
@@ -2517,7 +2552,7 @@ func migrateXdnsFinalmaskShape() error {
 			return err
 		}
 		for _, sub := range subs {
-			if updated, changed := upgradeFinalmasksJSON(sub.LastFetchedOutbounds, outboundListFinalmasks, false, maskcompat.UpgradeLegacyXdns); changed {
+			if updated, changed := upgradeJSONParts(sub.LastFetchedOutbounds, outboundListFinalmasks, false, maskcompat.UpgradeLegacyXdns); changed {
 				if err := tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).
 					Update("last_fetched_outbounds", updated).Error; err != nil {
 					return err
@@ -2530,7 +2565,7 @@ func migrateXdnsFinalmaskShape() error {
 			indent bool
 		}{
 			{"xrayTemplateConfig", templateFinalmasks, true},
-			{"subJsonFinalMask", wholeFinalmask, false},
+			{"subJsonFinalMask", wholeDocument, false},
 		} {
 			var setting model.Setting
 			err := tx.Where("key = ?", stored.key).First(&setting).Error
@@ -2540,7 +2575,7 @@ func migrateXdnsFinalmaskShape() error {
 			if err != nil {
 				return err
 			}
-			if updated, changed := upgradeFinalmasksJSON(setting.Value, stored.locate, stored.indent, maskcompat.UpgradeLegacyXdns); changed {
+			if updated, changed := upgradeJSONParts(setting.Value, stored.locate, stored.indent, maskcompat.UpgradeLegacyXdns); changed {
 				if err := tx.Model(&model.Setting{}).Where("key = ?", stored.key).
 					Update("value", updated).Error; err != nil {
 					return err
@@ -2548,6 +2583,76 @@ func migrateXdnsFinalmaskShape() error {
 			}
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "XdnsFinalmaskNamesAddrsFix"}).Error
+	})
+}
+
+// upgradeStoredOutbounds runs upgrade on the two places the panel keeps whole outbounds, the
+// template and each outbound subscription's cache, and records seederName.
+func upgradeStoredOutbounds(seederName string, upgrade func(map[string]any) bool) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		return upgradeStoredOutboundsTx(tx, seederName, upgrade)
+	})
+}
+
+func upgradeStoredOutboundsTx(tx *gorm.DB, seederName string, upgrade func(map[string]any) bool) error {
+	var setting model.Setting
+	err := tx.Where("key = ?", "xrayTemplateConfig").First(&setting).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if updated, changed := outboundcompat.UpgradeTemplate(setting.Value, upgrade); changed {
+		if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").
+			Update("value", updated).Error; err != nil {
+			return err
+		}
+	}
+	var subs []model.OutboundSubscription
+	if err := tx.Select("id", "last_fetched_outbounds").Find(&subs).Error; err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if updated, changed := outboundcompat.UpgradeList([]byte(sub.LastFetchedOutbounds), upgrade); changed {
+			if err := tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).
+				Update("last_fetched_outbounds", string(updated)).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Create(&model.HistoryOfSeeders{SeederName: seederName}).Error
+}
+
+// migrateRefusedStreamValues rewrites the stored streams whose values xray-core 26.12.22 (#7564)
+// began to refuse; one of them in any inbound or outbound stops the whole core.
+func migrateRefusedStreamValues() error {
+	upgrade := func(stream any) bool {
+		decoded, _ := stream.(map[string]any)
+		return streamcompat.ReplaceRefusedValues(decoded)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var inbounds []model.Inbound
+		if err := tx.Select("id", "stream_settings").Find(&inbounds).Error; err != nil {
+			return err
+		}
+		for _, inbound := range inbounds {
+			if updated, changed := upgradeJSONParts(inbound.StreamSettings, wholeDocument, false, upgrade); changed {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
+					Update("stream_settings", updated).Error; err != nil {
+					return err
+				}
+			}
+		}
+		var setting model.Setting
+		err := tx.Where("key = ?", "xrayTemplateConfig").First(&setting).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if updated, changed := upgradeJSONParts(setting.Value, templateInboundStreams, true, upgrade); changed {
+			if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").
+				Update("value", updated).Error; err != nil {
+				return err
+			}
+		}
+		return upgradeStoredOutboundsTx(tx, "RefusedStreamValuesFix", outboundcompat.ReplaceRefusedStreamValues)
 	})
 }
 
@@ -2560,7 +2665,7 @@ func migrateUDPHopClientMasks() error {
 			return err
 		}
 		for _, host := range hosts {
-			if updated, changed := upgradeFinalmasksJSON(host.FinalMask, wholeFinalmask, false, maskcompat.UpgradeLegacyUDPHop); changed {
+			if updated, changed := upgradeJSONParts(host.FinalMask, wholeDocument, false, maskcompat.UpgradeLegacyUDPHop); changed {
 				if err := tx.Model(&model.Host{}).Where("id = ?", host.Id).
 					Update("final_mask", updated).Error; err != nil {
 					return err
@@ -2572,7 +2677,7 @@ func migrateUDPHopClientMasks() error {
 			return err
 		}
 		for _, sub := range subs {
-			if updated, changed := upgradeFinalmasksJSON(sub.LastFetchedOutbounds, outboundListFinalmasks, false, maskcompat.UpgradeLegacyUDPHop); changed {
+			if updated, changed := upgradeJSONParts(sub.LastFetchedOutbounds, outboundListFinalmasks, false, maskcompat.UpgradeLegacyUDPHop); changed {
 				if err := tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).
 					Update("last_fetched_outbounds", updated).Error; err != nil {
 					return err
@@ -2585,7 +2690,7 @@ func migrateUDPHopClientMasks() error {
 			indent bool
 		}{
 			{"xrayTemplateConfig", templateOutboundFinalmasks, true},
-			{"subJsonFinalMask", wholeFinalmask, false},
+			{"subJsonFinalMask", wholeDocument, false},
 		} {
 			var setting model.Setting
 			err := tx.Where("key = ?", stored.key).First(&setting).Error
@@ -2595,7 +2700,7 @@ func migrateUDPHopClientMasks() error {
 			if err != nil {
 				return err
 			}
-			if updated, changed := upgradeFinalmasksJSON(setting.Value, stored.locate, stored.indent, maskcompat.UpgradeLegacyUDPHop); changed {
+			if updated, changed := upgradeJSONParts(setting.Value, stored.locate, stored.indent, maskcompat.UpgradeLegacyUDPHop); changed {
 				if err := tx.Model(&model.Setting{}).Where("key = ?", stored.key).
 					Update("value", updated).Error; err != nil {
 					return err
@@ -2606,9 +2711,9 @@ func migrateUDPHopClientMasks() error {
 	})
 }
 
-// upgradeFinalmasksJSON runs upgrade on the finalmasks locate finds in one stored JSON
+// upgradeJSONParts runs upgrade on the parts locate finds in one stored JSON
 // document, leaving the document byte-for-byte alone when nothing in it changed.
-func upgradeFinalmasksJSON(raw string, locate func(any) []any, indent bool, upgrade func(any) bool) (string, bool) {
+func upgradeJSONParts(raw string, locate func(any) []any, indent bool, upgrade func(any) bool) (string, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return raw, false
 	}
@@ -2638,7 +2743,7 @@ func upgradeFinalmasksJSON(raw string, locate func(any) []any, indent bool, upgr
 	return string(out), true
 }
 
-func wholeFinalmask(doc any) []any { return []any{doc} }
+func wholeDocument(doc any) []any { return []any{doc} }
 
 func streamFinalmask(doc any) []any {
 	stream, _ := doc.(map[string]any)
@@ -2653,6 +2758,17 @@ func outboundListFinalmasks(doc any) []any {
 		finalmasks = append(finalmasks, streamFinalmask(obj["streamSettings"])...)
 	}
 	return finalmasks
+}
+
+func templateInboundStreams(doc any) []any {
+	cfg, _ := doc.(map[string]any)
+	list, _ := cfg["inbounds"].([]any)
+	streams := make([]any, 0, len(list))
+	for _, entry := range list {
+		obj, _ := entry.(map[string]any)
+		streams = append(streams, obj["streamSettings"])
+	}
+	return streams
 }
 
 func templateOutboundFinalmasks(doc any) []any {
@@ -3656,11 +3772,11 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			return err
 		}
 	default:
-		dir := path.Dir(dbPath)
+		dir := filepath.Dir(dbPath)
 		if err = os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		if err = cleanupSQLiteBackupDirs(filepath.Dir(dbPath)); err != nil {
+		if err = cleanupSQLiteBackupDirs(dir); err != nil {
 			log.Printf("clean SQLite backup directories: %v", err)
 		}
 

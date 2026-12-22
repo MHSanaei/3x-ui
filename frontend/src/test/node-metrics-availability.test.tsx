@@ -38,13 +38,20 @@ describe('node metric availability', () => {
     expect(screen.queryByText('0.0%')).toBeNull();
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
   });
-  it('keeps a measured zero CPU and an unprobed uptime apart', () => {
+  it.each([
+    [undefined, '—'],
+    [0, '0s'],
+    [59, '59s'],
+    [60, '1m'],
+    [3600, '1h 0m'],
+    [90000, '1d 1h'],
+  ] as const)('shows zero CPU and renders uptime %s as %s', (uptimeSecs, expected) => {
     const node = NodeRecordSchema.parse({
       id: 1,
       name: 'edge',
       status: 'online',
       enable: true,
-      telemetry: { sampledAt: Date.now(), cpuPct: 0 },
+      telemetry: { sampledAt: Date.now(), cpuPct: 0, uptimeSecs },
     });
     renderWithProviders(
       <NodeList
@@ -64,7 +71,7 @@ describe('node metric availability', () => {
     );
     expect(screen.getByText('0.0%')).not.toBeNull();
     const uptime = screen.getAllByRole('row')[1].querySelector('[data-label="Uptime"]');
-    expect(uptime?.textContent).toBe('—');
+    expect(uptime?.textContent).toBe(expected);
   });
 });
 

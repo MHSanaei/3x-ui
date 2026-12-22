@@ -59,7 +59,8 @@ export default function ThroughputCard({
         <div>
           <div className="ov-kicker">{t('pages.index.overallSpeed')}</div>
           <div className="ov-sub">
-            {`${t('pages.index.throughputSub')} · ${t('pages.index.peak')} ${formatSpeed(peak(down))}`}
+            {`${t('pages.index.throughputSub')} · ${t('pages.index.peak')} `}
+            <bdi>{formatSpeed(peak(down))}</bdi>
           </div>
         </div>
         <div className="ov-wide-legend">

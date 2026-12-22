@@ -224,9 +224,13 @@ func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 		}
 	}
 	scanner := NewCheckClientIpJob()
-	inbound, err := scanner.getInboundByEmail(email)
+	inbounds, err := scanner.loadInboundsByEmails([]string{email})
 	if err != nil {
 		t.Fatal(err)
+	}
+	inbound := inbounds[email]
+	if inbound == nil {
+		t.Fatalf("no linked inbound for %s", email)
 	}
 	single := []model.ClientIpEntry{{IP: common, Timestamp: now}}
 	bans, kept := scanner.updateInboundClientIps(db, &flat, inbound, email, size, single, true, true)

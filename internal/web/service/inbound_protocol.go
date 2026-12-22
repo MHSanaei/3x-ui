@@ -50,7 +50,7 @@ func inboundCanEnableTlsFlowIdx(protocol, streamSettings, settings string, idx *
 	if stream.Network == "xdrive" {
 		return false
 	}
-	if stream.Network == "tcp" && (stream.Security == "tls" || stream.Security == "reality") {
+	if common.IsTCPTransport(stream.Network) && (stream.Security == "tls" || stream.Security == "reality") {
 		return true
 	}
 	if idx != nil {
@@ -147,17 +147,21 @@ func vlessEncValueSet(v string) bool {
 // TCP transport with TLS or Reality security. This is intentionally stricter
 // than inboundCanEnableTlsFlow (which also accepts any vlessenc stream): fallbacks
 // are a raw-TCP-only feature.
+func inboundCanHostFallbacksWithDecryption(protocol model.Protocol, streamSettings string, vlessDecryption bool) bool {
+	if protocol != model.VLESS && protocol != model.Trojan {
+		return false
+	}
+	if protocol == model.VLESS && vlessDecryption {
+		return false
+	}
+	return streamSupportsFallbacks(streamSettings)
+}
+
 func inboundCanHostFallbacks(ib *model.Inbound) bool {
 	if ib == nil {
 		return false
 	}
-	if ib.Protocol != model.VLESS && ib.Protocol != model.Trojan {
-		return false
-	}
-	if ib.Protocol == model.VLESS && vlessDecryptionEnabled(ib.Settings) {
-		return false
-	}
-	return streamSupportsFallbacks(ib.StreamSettings)
+	return inboundCanHostFallbacksWithDecryption(ib.Protocol, ib.StreamSettings, ib.Protocol == model.VLESS && vlessDecryptionEnabled(ib.Settings))
 }
 
 // streamSupportsFallbacks reports whether the stream is raw TCP carried over
@@ -180,13 +184,23 @@ func streamSupportsFallbacks(streamSettings string) bool {
 	return stream.Security == "tls" || stream.Security == "reality"
 }
 
-// validateTunWfpBlockLeak refuses at save the autoSystemWfpBlockLeak values xray-core 26.10.31
-// (#7288) refuses when the core starts, which stops every inbound with it.
-func validateTunWfpBlockLeak(protocol, settings string) error {
+// validateVlessTestseed rejects invalid VLESS Vision testseed values at save
+// before they can reach Xray-core's XtlsPadding (#7693).
+func validateVlessTestseed(protocol, settings string) error {
+	if !strings.EqualFold(protocol, string(model.VLESS)) || settings == "" {
+		return nil
+	}
+	return xray.ValidateVLESSInboundTestseed([]byte(settings))
+}
+
+// validateTunSettings refuses at save the autoSystemWfpBlockLeak (#7288) and guid (#7460) values
+// xray-core refuses when it starts, which stops every inbound with it.
+func validateTunSettings(protocol, settings string) error {
 	if protocol != "tun" {
 		return nil
 	}
 	var tunSettings struct {
+		GUID                   string   `json:"guid"`
 		AutoSystemWfpBlockLeak []string `json:"autoSystemWfpBlockLeak"`
 	}
 	if json.Unmarshal([]byte(settings), &tunSettings) != nil {
@@ -194,6 +208,9 @@ func validateTunWfpBlockLeak(protocol, settings string) error {
 	}
 	if err := xray.ValidateTunWfpBlockLeak(tunSettings.AutoSystemWfpBlockLeak); err != nil {
 		return common.NewError("TUN autoSystemWfpBlockLeak: ", err)
+	}
+	if err := xray.ValidateTunGUID(tunSettings.GUID); err != nil {
+		return common.NewError("TUN guid: ", err)
 	}
 	return nil
 }

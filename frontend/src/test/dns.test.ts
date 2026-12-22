@@ -53,10 +53,13 @@ describe('DnsServerObjectSchema port defaulting', () => {
     expect(parsed.port).toBe(53);
   });
 
-  it('defaults port 53 for a tcp address', () => {
-    const parsed = DnsServerObjectSchema.parse({ address: 'tcp://1.1.1.1' });
-    expect(parsed.port).toBe(53);
-  });
+  // Xray reads the port of a tcp:// or udp:// (26.12.22, #7420) server from the URL alone.
+  it.each(['tcp://1.1.1.1:5353', 'tcp+local://1.1.1.1', 'udp://1.1.1.1', 'udp+local://1.1.1.1'])(
+    'omits port for %s',
+    (address) => {
+      expect(DnsServerObjectSchema.parse({ address }).port).toBeUndefined();
+    },
+  );
 
   it('omits port for a DoH (https://) address', () => {
     const parsed = DnsServerObjectSchema.parse({ address: 'https://cloudflare-dns.com/dns-query' });

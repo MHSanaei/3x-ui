@@ -128,7 +128,7 @@ func TestPendingUdpRemovalCancelsDialAndReleasesQueuedAndInFlightPackets(t *test
 				registry.failPending(association)
 			}
 			if !errors.Is(opening.Err(), context.Canceled) {
-				t.Fatal("association removal left its SOCKS dial alive")
+				t.Fatal("association removal left its relay dial alive")
 			}
 			registry.releasePendingPacket(inFlight)
 			if used := registry.pendingBudget.bytes.Load(); used != 0 || registry.pendingBytes != 0 {

@@ -1,15 +1,5 @@
-.sponsors-page .ant-layout,
-.sponsors-page .ant-layout-content,
-.sponsors-page .content-shell {
-  background: transparent;
-}
-
 .sponsors-page .content-area {
   padding: 24px;
-}
-
-.sponsors-inner {
-  max-width: 1200px;
 }
 
 .sponsors-header {
@@ -36,7 +26,7 @@
   gap: 8px;
   padding: 40px 24px;
   border: 1.5px dashed var(--ant-color-border);
-  border-radius: var(--ant-border-radius-lg, 8px);
+  border-radius: 12px;
   text-align: center;
   background: var(--bg-card, transparent);
 }

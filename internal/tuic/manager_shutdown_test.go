@@ -29,11 +29,16 @@ func TestAudit3ManagerStopMustInterruptIdleTCPRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	update, err := ManagedRelayGate(SOCKSPortForInbound(inboundID)).BeginUpdate(context.Background())
+	update, err := ManagedRelayGate(RelayPortForInbound(inboundID)).BeginUpdate(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	update.Finish(inboundID, []string{"close-idle@audit3"}, true)
+	target := &Address{Type: AddrTypeIPv4, IP: net.ParseIP("1.1.1.1"), Port: 443}
+	request, err := relayRequest(RelayPassword("close-idle@audit3"), relayCommandTCP, target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	release := make(chan struct{})
 	defer close(release)
 	peerFIN := make(chan struct{})
@@ -44,16 +49,9 @@ func TestAudit3ManagerStopMustInterruptIdleTCPRelay(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		var greeting [4]byte
-		if _, err := io.ReadFull(c, greeting[:]); err != nil {
+		if _, err := io.ReadFull(c, make([]byte, len(request))); err != nil {
 			return
 		}
-		c.Write([]byte{5, 0})
-		var req [10]byte
-		if _, err := io.ReadFull(c, req[:]); err != nil {
-			return
-		}
-		c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0})
 		var payload [1]byte
 		if _, err := io.ReadFull(c, payload[:]); err != nil {
 			return
@@ -103,7 +101,7 @@ func TestAudit3ManagerStopMustInterruptIdleTCPRelay(t *testing.T) {
 	}
 	var cmd bytes.Buffer
 	cmd.Write([]byte{ProtocolVersion, CmdConnect})
-	WriteAddress(&cmd, &Address{Type: AddrTypeIPv4, IP: net.ParseIP("1.1.1.1"), Port: 443})
+	WriteAddress(&cmd, target)
 	cmd.WriteByte('x')
 	if _, err := stream.Write(cmd.Bytes()); err != nil {
 		t.Fatal(err)

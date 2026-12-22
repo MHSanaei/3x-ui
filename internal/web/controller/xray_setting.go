@@ -767,7 +767,7 @@ func (a *XraySettingController) acceptMasterRouting(c *gin.Context) {
 		pureJsonMsg(c, http.StatusOK, false, "invalid routing request: "+err.Error())
 		return
 	}
-	hash, err := a.MasterRoutingService.Accept(req.MasterGuid, req.Rules)
+	hash, err := a.MasterRoutingService.AcceptContext(c.Request.Context(), req.MasterGuid, req.Rules)
 	if err != nil {
 		logger.Warningf("routing rules from master %q refused: %v", req.MasterGuid, err)
 		pureJsonMsg(c, http.StatusOK, false, err.Error())

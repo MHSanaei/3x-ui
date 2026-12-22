@@ -16,6 +16,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
   push:
     branches:
       - main
@@ -33,6 +37,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
 
 permissions:
   contents: read
@@ -244,10 +252,10 @@ jobs:
       - name: PostgreSQL Xray traffic retry and recovery
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsFor(Traffic|MasterRouting)Commit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
           passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
-          if [ "$passed" -ne 7 ]; then
-            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
             exit 1
           fi
 
@@ -342,6 +350,27 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node-reported client deadlines
+        run: |
+          set -o pipefail
+          tests=(
+            TestActivationRepairIsScopedPostgres
+            TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
+            TestNodeFirstUseReachesLinkedInboundsPostgres
+            TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestNodeRenewalReachesLinkedInboundsPostgres
+            TestNodeCutOffReachesLinkedInboundsPostgres
+            TestClientCutOffByNodeUsageComesBackPostgres
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-deadlines.log
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-deadlines.log; then
+              echo "expected PostgreSQL regression to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL client usage history
         run: |
           set -o pipefail
@@ -383,8 +412,8 @@ jobs:
           set -o pipefail
           go test -p=1 ./internal/web/service ./internal/web/job -run '^Test(MasterRouting|SaveSharedRouting|DeliverSharedRouting|RoutingSync)' -count=1 -v | tee /tmp/postgres-shared-routing.log
           passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-shared-routing.log || true)
-          if [ "$passed" -ne 14 ]; then
-            echo "expected 14 passing PostgreSQL shared routing tests, got $passed" >&2
+          if [ "$passed" -ne 15 ]; then
+            echo "expected 15 passing PostgreSQL shared routing tests, got $passed" >&2
             exit 1
           fi
 
@@ -936,7 +965,8 @@ jobs:
             baseline_src=$(mktemp -d)
             mapfile -t go_files < <(git ls-tree --name-only "$baseline_ref" | grep '\.go$')
             git archive "$baseline_ref" Makefile go.mod go.sum "${go_files[@]}" internal scripts/install-amneziawg-kernel.sh | tar -x -C "$baseline_src"
-            (cd "$baseline_src" && make dist-stub && go build -o "$binary" .)
+            # Each baseline runs the core it shipped with, not the one pinned in this tree.
+            (cd "$baseline_src" && make dist-stub && go build -o "$binary" . && go build -o "$binary-xray" github.com/xtls/xray-core/main)
           }
           build_fixture c621ba9014a6aa21fd7c9ecf45655e44e24ebf13 "$bin_dir/x-ui-node-baseline"
           build_fixture d8e2613d679da347b69653f4571481d87e1942d2 "$bin_dir/x-ui-pre-upgrade"
@@ -1034,7 +1064,7 @@ jobs:
 
           outputs = {
               "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
-              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, protobuf_variants),
+              "postgres": cases(postgres, dict.fromkeys(postgres, "10m"), protobuf_variants),
               "required-jobs": [
                   f"node-e2e-{engine} ({shard})"
                   for engine, groups in (("sqlite", sqlite), ("postgres", postgres))
@@ -1051,7 +1081,8 @@ jobs:
         run: |
           bin_dir="$RUNNER_TEMP/node-e2e-bin"
           printf '%s\n' "$GITHUB_SHA" > "$bin_dir/commit"
-          tar -C "$bin_dir" -cf - commit x-ui xray node-e2e.test x-ui-node-baseline x-ui-pre-upgrade |
+          tar -C "$bin_dir" -cf - commit x-ui xray node-e2e.test \
+            x-ui-node-baseline x-ui-node-baseline-xray x-ui-pre-upgrade x-ui-pre-upgrade-xray |
             gzip -1 > "$RUNNER_TEMP/node-e2e-binaries.tar.gz"
       - uses: actions/upload-artifact@v7
         with:
@@ -1089,13 +1120,15 @@ jobs:
           mkdir -p "$bin_dir"
           tar -xzf "$RUNNER_TEMP/node-e2e-binaries.tar.gz" -C "$bin_dir"
           test "$(cat "$bin_dir/commit")" = "$GITHUB_SHA"
-          for executable in x-ui xray node-e2e.test x-ui-node-baseline x-ui-pre-upgrade; do
+          for executable in x-ui xray node-e2e.test x-ui-node-baseline x-ui-node-baseline-xray x-ui-pre-upgrade x-ui-pre-upgrade-xray; do
             test -x "$bin_dir/$executable"
           done
           export XUI_NODE_E2E_BINARY="$bin_dir/x-ui"
           export XUI_NODE_E2E_XRAY_BINARY="$bin_dir/xray"
           export XUI_NODE_E2E_OLD_BINARY="$bin_dir/x-ui-node-baseline"
+          export XUI_NODE_E2E_OLD_XRAY_BINARY="$bin_dir/x-ui-node-baseline-xray"
           export XUI_NODE_E2E_PRE_UPGRADE_BINARY="$bin_dir/x-ui-pre-upgrade"
+          export XUI_NODE_E2E_PRE_UPGRADE_XRAY_BINARY="$bin_dir/x-ui-pre-upgrade-xray"
 
           log="$RUNNER_TEMP/node-e2e.log"
           "$bin_dir/node-e2e.test" -test.run "$TEST_PATTERN" -test.count=1 -test.timeout "$TEST_TIMEOUT" -test.v 2>&1 | tee "$log"
@@ -1210,6 +1243,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - *setup-go
+      - name: Mutation helper unit tests
+        run: |
+          python3 -m py_compile scripts/mutation_buckets.py scripts/report_guard.py
+          python3 -m unittest scripts/test/mutation_test.py
       - name: actionlint
         # The shellcheck integration is off: it reports the stylistic rules
         # (SC2086, SC2046) that main's own workflows trip. The shell scripts
