@@ -55,6 +55,25 @@ func (b *trafficMutationBatch) addNode(nodeID int) {
 	}
 }
 
+// addLocalUsers plans putting the named clients of a local inbound back into the running core.
+func (b *trafficMutationBatch) addLocalUsers(ib *model.Inbound, emails map[string]struct{}) {
+	fields, _ := settingsObject(ib.Settings)
+	clients, _ := fields["clients"].([]any)
+	cipher := ""
+	if ib.Protocol == model.Shadowsocks {
+		cipher, _ = fields["method"].(string)
+	}
+	for _, entry := range clients {
+		client, email := clientEntryEmail(entry)
+		if _, ok := emails[email]; !ok {
+			continue
+		}
+		b.localPlans = append(b.localPlans, trafficLocalApplyPlan{
+			action: trafficAddUser, inbound: *ib, client: apiUserFromClient(client, cipher),
+		})
+	}
+}
+
 func (b *trafficMutationBatch) markNodesTx(tx *gorm.DB) error {
 	if b == nil {
 		return nil
