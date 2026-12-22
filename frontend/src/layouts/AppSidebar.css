@@ -363,6 +363,7 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
   background-color: transparent;
 }
 
+.sider-nav.ant-menu-inline-collapsed > .ant-menu-submenu-selected > .ant-menu-submenu-title,
 .sider-nav .ant-menu-item-selected,
 .sider-utility .ant-menu-item-selected,
 .drawer-menu .ant-menu-item-selected {

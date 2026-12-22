@@ -441,3 +441,26 @@
 .api-docs-page.is-dark .swagger-ui .errors-wrapper .errors small {
   color: var(--sw-text);
 }
+
+/* Swagger keeps a tag's name and description on one line, which leaves the description
+   a few characters wide on a phone. */
+@media (max-width: 768px) {
+  .api-docs-page .swagger-ui .opblock-tag {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .api-docs-page .swagger-ui .opblock-tag > small {
+    order: 1;
+    flex: 1 0 100%;
+    padding: 0;
+  }
+
+  .api-docs-page .swagger-ui .opblock-tag > .expand-operation {
+    margin-inline-start: auto;
+  }
+
+  .api-docs-page .swagger-ui .info {
+    margin: 24px 0;
+  }
+}
