@@ -16,10 +16,15 @@ import (
 
 func (p *linkPanel) tunnelConfigs(email string) []service.ClientTunnelConfig {
 	p.t.Helper()
-	res := p.request(http.MethodGet, "/clients/tunnelConfigs/"+email, p.token, nil, directHost)
+	return p.tunnelConfigsAt("/clients/tunnelConfigs/" + email)
+}
+
+func (p *linkPanel) tunnelConfigsAt(path string) []service.ClientTunnelConfig {
+	p.t.Helper()
+	res := p.request(http.MethodGet, path, p.token, nil, directHost)
 	var configs []service.ClientTunnelConfig
 	if err := json.Unmarshal(res.Obj, &configs); res.status != http.StatusOK || !res.Success || err != nil {
-		p.t.Fatalf("GET tunnelConfigs/%s = %d %+v (%v)", email, res.status, res, err)
+		p.t.Fatalf("GET %s = %d %+v (%v)", path, res.status, res, err)
 	}
 	if cache := res.header.Get("Cache-Control"); cache != "no-store" {
 		p.t.Errorf("Cache-Control = %q, want no-store for private keys", cache)
@@ -215,6 +220,36 @@ func TestClientTunnelConfigsRefuseMalformedPeerSettings(t *testing.T) {
 	}
 	if cache := res.header.Get("Cache-Control"); cache != "no-store" {
 		t.Errorf("refusal Cache-Control = %q, want no-store", cache)
+	}
+}
+
+// A URL path cannot carry "." or "..", so these legacy names are read through the query alias.
+func TestClientTunnelConfigsQueryAliasReadsLegacyDotNames(t *testing.T) {
+	for _, email := range []string{".", ".."} {
+		t.Run(email, func(t *testing.T) {
+			p := newLinkPanel(t)
+			id := addWireguardInbound(p, "wg", 39509)
+			p.addClient(map[string]any{"email": "legacy", "enable": true}, id)
+			var inbound model.Inbound
+			if err := database.GetDB().First(&inbound, id).Error; err != nil {
+				t.Fatal(err)
+			}
+			peers, err := service.ParseInboundSettingsClients(inbound.Settings)
+			if err != nil || len(peers) != 1 {
+				t.Fatalf("peers = %+v (%v)", peers, err)
+			}
+			// New clients cannot take these names, so rename a stored one.
+			dbUpdate(t, &model.Inbound{}, id, "settings", strings.Replace(inbound.Settings, `"legacy"`, `"`+email+`"`, 1))
+			if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", "legacy").Update("email", email).Error; err != nil {
+				t.Fatal(err)
+			}
+			service.InvalidateAllInboundMeta()
+
+			configs := p.tunnelConfigsAt("/clients/tunnelConfigs?email=" + email)
+			if len(configs) != 1 || !strings.Contains(configs[0].Text, "PrivateKey = "+peers[0].PrivateKey+"\n") {
+				t.Errorf("configs = %+v, want one with the client's own key", configs)
+			}
+		})
 	}
 }
 

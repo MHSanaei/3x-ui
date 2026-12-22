@@ -2769,6 +2769,19 @@ export const sections: readonly Section[] = [
         responseSchema: 'ClientTunnelConfig',
         responseSchemaArray: true,
       },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/tunnelConfigs',
+        summary:
+          'Return the client .conf files of every WireGuard and AmneziaWG inbound the client is attached to.',
+        description:
+          'Query-parameter alias for the path endpoint. Use email=. or email=.. to read the configs of legacy reserved names without URL dot-segment normalization.',
+        params: [
+          { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+        ],
+        responseSchema: 'ClientTunnelConfig',
+        responseSchemaArray: true,
+      },
     ],
   },
 

@@ -18326,6 +18326,66 @@
         }
       }
     },
+    "/panel/api/clients/tunnelConfigs": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Return the client .conf files of every WireGuard and AmneziaWG inbound the client is attached to.",
+        "operationId": "get_panel_api_clients_tunnelConfigs",
+        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to read the configs of legacy reserved names without URL dot-segment normalization.",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Client email (unique identifier).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ClientTunnelConfig"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "deviceId": "primary",
+                      "deviceName": "Phone",
+                      "enabled": true,
+                      "endpoint": "edge.example.com:51820",
+                      "inboundId": 7,
+                      "text": ""
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/nodes/list": {
       "get": {
         "tags": [

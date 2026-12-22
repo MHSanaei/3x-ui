@@ -105,6 +105,19 @@ describe('useClientTunnelConfigs', () => {
     ]);
   });
 
+  // A browser drops "." and ".." from a URL path, so these legacy names go in the query.
+  it.each(['.', '..'])('asks for a legacy %j client through the query alias', async (email) => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+    renderHook(() => useClientTunnelConfigs(client([1], email), inboundsById, true), { wrapper });
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        `/panel/api/clients/tunnelConfigs?email=${email}`,
+        undefined,
+        { silent: true },
+      ),
+    );
+  });
+
   it('asks again each time the window opens', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
     const { result, rerender } = renderHook(
