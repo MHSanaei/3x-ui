@@ -236,21 +236,19 @@ func TestProcessLiveInboundMatchesCanonicalVLESS(t *testing.T) {
 		t.Fatal("removed root settings.flow falsely matched inherited Vision flow")
 	}
 
-	// LiveStateToken and HasInboundTag track config and grant mutations.
-	cfgTok, revBefore, ok := process.LiveStateToken()
-	if !ok || cfgTok == nil || !process.HasInboundTag("vless-live") || process.HasInboundTag("missing") {
-		t.Fatalf("LiveStateToken/HasInboundTag initial state invalid: ok=%t rev=%d", ok, revBefore)
+	// Ambiguous case-variant client Flow must not match canonical live proof.
+	foldedClientFlow := applied
+	foldedClientFlow.Settings = []byte(`{"decryption":"none","clients":[{"email":"a@test","id":"11111111-1111-4111-8111-111111111111","Flow":"xtls-rprx-vision"}]}`)
+	if NewProcess(&Config{InboundConfigs: []InboundConfig{foldedClientFlow}}).LiveInboundMatches(&foldedClientFlow) {
+		t.Fatal("ambiguous folded client Flow falsely matched live proof")
+	}
+
+	// HasInboundTag tracks live config and dynamic authorization presence.
+	if !process.HasInboundTag("vless-live") || process.HasInboundTag("missing") {
+		t.Fatal("HasInboundTag initial state invalid")
 	}
 	process.RecordServedUser("vless-live", "vless", map[string]any{"email": "c@test", "id": "33333333-3333-4333-8333-333333333333"})
-	_, revAfterAdd, ok := process.LiveStateToken()
-	if !ok || revAfterAdd <= revBefore {
-		t.Fatalf("RecordServedUser did not advance authorization revision: %d -> %d", revBefore, revAfterAdd)
-	}
 	process.ConfirmUserRemoval("vless-live", "c@test")()
-	_, revAfterDel, ok := process.LiveStateToken()
-	if !ok || revAfterDel <= revAfterAdd {
-		t.Fatalf("ConfirmUserRemoval did not advance authorization revision: %d -> %d", revAfterAdd, revAfterDel)
-	}
 	process.DropInbound("vless-live")
 	if process.HasInboundTag("vless-live") {
 		t.Fatal("DropInbound left tag reported by HasInboundTag")

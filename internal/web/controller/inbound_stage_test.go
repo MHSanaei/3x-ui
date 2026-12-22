@@ -48,6 +48,11 @@ func newStageTestFixture(t *testing.T) *stageTestFixture {
 	}
 	t.Cleanup(cleanupPG)
 
+	t.Cleanup(service.IsolateXrayLifecycleForTest())
+	prevRT := runtime.GetManager()
+	runtime.SetManager(nil)
+	t.Cleanup(func() { runtime.SetManager(prevRT) })
+
 	gin.SetMode(gin.TestMode)
 	dbDir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dbDir)
@@ -592,14 +597,15 @@ func stageManifest(t *testing.T, ib *model.Inbound) ([]byte, string, int, int) {
 
 func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
 	cases := []struct {
-		name       string
-		maxMembers int
-		maxMeta    int
-		maxTokens  int
-		manifest   int32
-		mutate     func(seed, updated *model.Inbound)
-		wantStatus int
-		wantCode   string
+		name            string
+		maxMembers      int
+		maxMeta         int
+		maxTokens       int
+		maxClientTokens int
+		manifest        int32
+		mutate          func(seed, updated *model.Inbound)
+		wantStatus      int
+		wantCode        string
 	}{
 		{
 			name:       "canonical clients understated manifest",
@@ -683,6 +689,37 @@ func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
 			wantStatus: http.StatusRequestEntityTooLarge,
 			wantCode:   wirecodec.StageTooLargeCode,
 		},
+		{
+			name:       "case variant client Flow rejected",
+			maxMembers: 10,
+			manifest:   1,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = `{"clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"a@stage.test","Flow":"xtls-rprx-vision","enable":true}],"decryption":"none"}`
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:       "non-object client entry rejected",
+			maxMembers: 10,
+			manifest:   1,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = `{"clients":[123],"decryption":"none"}`
+			},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   wirecodec.StageInvalidRequestCode,
+		},
+		{
+			name:            "client token budget exceeded",
+			maxMembers:      10,
+			maxClientTokens: 16,
+			manifest:        1,
+			mutate: func(_, updated *model.Inbound) {
+				updated.Settings = `{"clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"a@stage.test","enable":true,"extra":[1,2,3,4,5,6,7,8,9,10,11,12]}],"decryption":"none"}`
+			},
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   wirecodec.StageTooLargeCode,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -694,6 +731,9 @@ func TestInboundStageCommitRejectsUnderstatedMembershipManifest(t *testing.T) {
 			}
 			if tc.maxTokens > 0 {
 				limits.MaxNonRosterTokens = tc.maxTokens
+			}
+			if tc.maxClientTokens > 0 {
+				limits.MaxClientTokens = tc.maxClientTokens
 			}
 			fx.manager.SetLimitsForTest(limits)
 
@@ -846,4 +886,57 @@ func TestInboundStageHTTPStatusAndErrorClassification(t *testing.T) {
 	}); wUCom.Code != http.StatusBadRequest || envUCom == nil || envUCom.GetCode() != wirecodec.StageInvalidRequestCode {
 		t.Fatalf("unsupported protocol commit = HTTP %d env=%+v, want 400 STAGE_INVALID_REQUEST", wUCom.Code, envUCom)
 	}
+}
+
+func TestInboundStageDisabledInboundLifecycleAndExistingHandler(t *testing.T) {
+	stageDisabledAdd := func(t *testing.T, fx *stageTestFixture, tag string, port int) *nodepb.InboundStageCommitResponse {
+		t.Helper()
+		ib := sampleStageInbound(tag, port, 1)
+		raw, sum, chunkSize, memberships := stageManifest(t, ib)
+		chunkCount := (len(raw) + chunkSize - 1) / chunkSize
+		wb, envb := fx.postStage(t, "/begin", "sync-a", "m1", &nodepb.InboundStageBeginRequest{
+			Operation: nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, TargetTag: ib.Tag,
+			RevisionFingerprint: "fp-" + sum[:56], CodecVersion: wirecodec.StageCodecVersion,
+			TotalBytes: int64(len(raw)), ChunkSize: int32(chunkSize), ChunkCount: int32(chunkCount),
+			PayloadSha256: sum, MembershipCount: int32(memberships),
+		})
+		if wb.Code != http.StatusOK || envb == nil || !envb.GetSuccess() {
+			t.Fatalf("begin %s failed: %d %+v", tag, wb.Code, envb)
+		}
+		handle := envb.GetInboundStageBegin().GetHandle()
+		for idx := range chunkCount {
+			off := idx * chunkSize
+			part := raw[off:min(off+chunkSize, len(raw))]
+			if wc, ec := fx.postStage(t, "/chunk", "sync-a", "m1", &nodepb.InboundStageChunkRequest{
+				Handle: handle, Index: int32(idx), Offset: int64(off),
+				ChunkSha256: wirecodec.Sha256Hex(part), Data: part,
+			}); wc.Code != http.StatusOK || ec == nil || !ec.GetSuccess() {
+				t.Fatalf("chunk %s[%d] failed: %d %+v", tag, idx, wc.Code, ec)
+			}
+		}
+		w, env := fx.postStage(t, "/commit", "sync-a", "m1", &nodepb.InboundStageCommitRequest{
+			Handle: handle, PayloadSha256: sum, TotalBytes: int64(len(raw)),
+		})
+		if w.Code != http.StatusOK || env == nil || !env.GetSuccess() {
+			t.Fatalf("commit %s failed: %d %+v", tag, w.Code, env)
+		}
+		return env.GetInboundStageCommit()
+	}
+
+	t.Run("healthy isolated disabled add reports APPLIED", func(t *testing.T) {
+		fx := newStageTestFixture(t)
+		resp := stageDisabledAdd(t, fx, "disabled-clean", 21051)
+		if !resp.Committed || resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED {
+			t.Fatalf("clean disabled add = %+v, want Committed APPLIED", resp)
+		}
+	})
+
+	t.Run("disabled add during unsettled pending restart stays RESTART_PENDING", func(t *testing.T) {
+		fx := newStageTestFixture(t)
+		(&service.XrayService{}).SetToNeedRestart()
+		resp := stageDisabledAdd(t, fx, "disabled-unsettled", 21052)
+		if !resp.Committed || resp.RuntimeOutcome != nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_RESTART_PENDING {
+			t.Fatalf("unsettled disabled add = %+v, want Committed RESTART_PENDING", resp)
+		}
+	})
 }

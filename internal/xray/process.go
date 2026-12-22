@@ -618,19 +618,6 @@ func (p *Process) DropInbound(tag string) {
 	})
 }
 
-// LiveStateToken returns the process's config snapshot and authorization revision when valid.
-func (p *Process) LiveStateToken() (*Config, uint64, bool) {
-	if p == nil {
-		return nil, 0, false
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.retired.Load() || p.config == nil || p.authorizationUnknown {
-		return nil, 0, false
-	}
-	return p.config, p.authorizationRevision, true
-}
-
 // HasInboundTag reports whether the process's config snapshot or live authorization includes tag.
 func (p *Process) HasInboundTag(tag string) bool {
 	if p == nil || tag == "" {

@@ -539,7 +539,7 @@ func TestLiveUserMapAmbiguousVLESSTestseedFallback(t *testing.T) {
 			"Testseed": []uint32{900, 500, 900, 256},
 			"TESTSEED": []uint32{100, 50, 100, 30},
 		}
-		withDefault := userWithInboundDefaults(ambiguous, "", inherited, "")
+		withDefault := userWithInboundDefaults(ambiguous, "", inherited)
 		if got := decodeSeed(t, withDefault); !slices.Equal(got, inherited) {
 			t.Fatalf("ambiguous user with inbound default got %v, want %v", got, inherited)
 		}
@@ -558,7 +558,7 @@ func TestLiveUserMapAmbiguousVLESSTestseedFallback(t *testing.T) {
 			"email":    "short@test",
 			"Testseed": []uint32{1, 2},
 		}
-		withShortDefault := userWithInboundDefaults(shortAlias, "", inherited, "")
+		withShortDefault := userWithInboundDefaults(shortAlias, "", inherited)
 		if got := decodeSeed(t, withShortDefault); !slices.Equal(got, inherited) {
 			t.Fatalf("short noncanonical alias with inbound default got %v, want %v", got, inherited)
 		}
@@ -571,7 +571,7 @@ func TestLiveUserMapAmbiguousVLESSTestseedFallback(t *testing.T) {
 			"email":    "custom@test",
 			"Testseed": []uint32{900, 500, 900, 256},
 		}
-		kept := userWithInboundDefaults(uniqueValid, "", inherited, "")
+		kept := userWithInboundDefaults(uniqueValid, "", inherited)
 		if got := decodeSeed(t, kept); !slices.Equal(got, []uint32{900, 500, 900, 256}) {
 			t.Fatalf("unique valid alias override got %v, want [900 500 900 256]", got)
 		}

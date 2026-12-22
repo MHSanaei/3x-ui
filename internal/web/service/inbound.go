@@ -71,15 +71,11 @@ type InboundApplyOutcome struct {
 	DBGeneration   uint64
 	CommittedState [32]byte
 	HasCommitProof bool
-	StageVerified  bool
 	RuntimeApplied bool
 	NeedRestart    bool
 	ApplyFailed    bool
 	XrayApplyFence uint64
 	HasXrayFence   bool
-	AppliedProcess *xray.Process
-	AppliedConfig  *xray.Config
-	AppliedAuthRev uint64
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
@@ -1821,6 +1817,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 
 	needRestart := false
 	applyFailed := false
+	runtimeUnverified := false
 	var postCommitApply func()
 	clientEmails := clientEmailsFromClients(clients)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
@@ -1960,6 +1957,9 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 							}
 							if err1 := rt.AddInbound(context.Background(), payload); err1 == nil {
 								logger.Debug("New inbound added on", rt.Name(), ":", committedInbound.Tag)
+								if s.StageOutcome != nil && !proveLiveXrayInbound(rt, payload.GenXrayInboundConfig()).matched {
+									runtimeUnverified = true
+								}
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
 								if !isLocalXrayStoppedErr(err1) {
@@ -2008,10 +2008,12 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 	applyOutcome.NeedRestart = needRestart
 	applyOutcome.ApplyFailed = applyFailed
-	applyOutcome.StageVerified = s.StageOutcome != nil
-	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed
-	if s.StageOutcome != nil {
-		captureStagedLiveApply(&applyOutcome)
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed && !runtimeUnverified
+	if s.StageOutcome != nil && applyOutcome.RuntimeApplied && !inbound.Enable {
+		if rt, push, _, rErr := s.nodePushPlan(&model.Inbound{}); !liveInboundAbsent(rt, rErr == nil && push, inbound.Tag) {
+			applyOutcome.RuntimeApplied = false
+			applyOutcome.NeedRestart = true
+		}
 	}
 
 	return inbound, needRestart, err
@@ -2966,10 +2968,16 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 						}
 					}
 					if runtimeInbound == nil {
+						if s.StageOutcome != nil && !needRestart && !applyFailed && !liveInboundAbsent(rt, true, tag) {
+							runtimeUnverified = true
+						}
 						return
 					}
 					if err2 := add(); err2 == nil {
 						logger.Debug("Updated inbound added on", rt.Name(), ":", committedInbound.Tag)
+						if s.StageOutcome != nil && !proveLiveXrayInbound(rt, runtimeInbound.GenXrayInboundConfig()).matched {
+							runtimeUnverified = true
+						}
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
 						needRestart = true
@@ -3130,11 +3138,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	receiptOK = !applyFailed && !runtimeUnverified
 	applyOutcome.NeedRestart = needRestart
 	applyOutcome.ApplyFailed = applyFailed
-	applyOutcome.StageVerified = s.StageOutcome != nil
 	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed && !runtimeUnverified
-	if s.StageOutcome != nil {
-		captureStagedLiveApply(&applyOutcome)
-	}
 	return inbound, needRestart, nil
 }
 
@@ -3390,22 +3394,23 @@ type liveInboundAbsenceVerifier interface {
 	LiveInboundAbsent(tag string) bool
 }
 
-func captureStagedLiveApply(outcome *InboundApplyOutcome) {
-	if outcome == nil || !outcome.HasCommitProof || !outcome.RuntimeApplied || outcome.ApplyFailed {
-		return
-	}
+func liveInboundAbsent(rt runtime.Runtime, hasRuntime bool, tag string) bool {
 	if xrayLifecycleUnsettled() {
-		outcome.RuntimeApplied = false
-		outcome.NeedRestart = true
-		return
+		return false
 	}
-	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() && !proc.Retired() {
-		if cfg, authRev, ok := proc.LiveStateToken(); ok {
-			outcome.AppliedProcess = proc
-			outcome.AppliedConfig = cfg
-			outcome.AppliedAuthRev = authRev
-		}
+	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() && !proc.Retired() && proc.HasInboundTag(tag) {
+		return false
 	}
+	if !hasRuntime || rt == nil {
+		return true
+	}
+	if local, ok := rt.(*runtime.Local); ok {
+		return credentialEpochIdle(local.ClientCredentialEpoch())
+	}
+	if verifier, ok := rt.(liveInboundAbsenceVerifier); ok {
+		return verifier.LiveInboundAbsent(tag)
+	}
+	return false
 }
 
 // stageVLESSHotFlowAllowed gates staged user-only hot ops on unambiguous root settings.flow.
@@ -3435,14 +3440,14 @@ func stageVLESSHotFlowAllowed(runtimeInbound *model.Inbound, nextCfg *xray.Inbou
 	})
 }
 
-// verifyStagedOutcomeLive checks live runtime state for a committed staged revision outside stage locks.
+// verifyStagedOutcomeLive proves current live runtime state against the committed DB target outside stage locks.
 func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) InboundApplyOutcome {
 	markPending := func(o InboundApplyOutcome) InboundApplyOutcome {
 		o.RuntimeApplied = false
 		o.NeedRestart = true
 		return o
 	}
-	if !outcome.HasCommitProof || outcome.ApplyFailed ||
+	if ctx.Err() != nil || !outcome.HasCommitProof || outcome.ApplyFailed ||
 		!wirecodec.IsStagedInboundProtocol(string(outcome.Protocol)) ||
 		outcome.DBGeneration != database.ConnectionGeneration() ||
 		xrayLifecycleUnsettled() {
@@ -3454,22 +3459,11 @@ func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) I
 		if !outcome.RuntimeApplied && (!outcome.HasXrayFence || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence)) {
 			return markPending(outcome)
 		}
-		if proc := currentXrayProcess(); proc != nil && proc.IsRunning() && !proc.Retired() && proc.HasInboundTag(outcome.Tag) {
+		if !verifyCommittedDisabledInbound(ctx, outcome) {
 			return markPending(outcome)
 		}
-		if err == nil && push && rt != nil {
-			if isLocal {
-				if !credentialEpochIdle(local.ClientCredentialEpoch()) {
-					return markPending(outcome)
-				}
-			} else if verifier, ok := rt.(liveInboundAbsenceVerifier); ok {
-				if !verifier.LiveInboundAbsent(outcome.Tag) {
-					return markPending(outcome)
-				}
-			} else if !outcome.StageVerified {
-				return markPending(outcome)
-			}
-		} else if !outcome.StageVerified {
+		if !liveInboundAbsent(rt, err == nil && push, outcome.Tag) ||
+			ctx.Err() != nil || database.ConnectionGeneration() != outcome.DBGeneration {
 			return markPending(outcome)
 		}
 		outcome.RuntimeApplied = true
@@ -3479,54 +3473,72 @@ func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) I
 	if err != nil || !push || rt == nil {
 		return markPending(outcome)
 	}
-
-	// Fast path when the staged-verified local process, config pointer, and grant revision are unchanged.
-	if isLocal && outcome.StageVerified && outcome.RuntimeApplied && outcome.AppliedProcess != nil && outcome.AppliedConfig != nil {
-		proc := currentXrayProcess()
-		if proc != nil && proc == outcome.AppliedProcess && proc.IsRunning() && !proc.Retired() &&
-			credentialEpochIdle(local.ClientCredentialEpoch()) {
-			if cfg, authRev, ok := proc.LiveStateToken(); ok && cfg == outcome.AppliedConfig && authRev == outcome.AppliedAuthRev {
-				outcome.NeedRestart = false
-				return outcome
-			}
-		}
-	}
-
 	if !outcome.RuntimeApplied && (!outcome.HasXrayFence || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence)) {
 		return markPending(outcome)
 	}
 	expectedCfg, ok := loadCommittedRuntimeInboundConfig(ctx, outcome)
-	if !ok {
+	if !ok || ctx.Err() != nil {
 		return markPending(outcome)
 	}
+	matched := false
 	if !outcome.RuntimeApplied {
 		proc := currentXrayProcess()
-		if proc == nil || !proc.IsRunning() || proc.Retired() || !proc.LiveInboundMatches(expectedCfg) {
-			return markPending(outcome)
-		}
-		if isLocal && !credentialEpochIdle(local.ClientCredentialEpoch()) {
-			return markPending(outcome)
-		}
-		outcome.RuntimeApplied = true
-		outcome.NeedRestart = false
-		return outcome
+		matched = proc != nil && proc.IsRunning() && !proc.Retired() &&
+			proc.LiveInboundMatches(expectedCfg) &&
+			(!isLocal || credentialEpochIdle(local.ClientCredentialEpoch()))
+	} else if proveLiveXrayInbound(rt, expectedCfg).matched {
+		matched = true
+	} else if !isLocal && outcome.HasXrayFence && xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
+		proc := currentXrayProcess()
+		matched = proc != nil && proc.IsRunning() && !proc.Retired() && proc.LiveInboundMatches(expectedCfg)
 	}
-	if proveLiveXrayInbound(rt, expectedCfg).matched {
-		outcome.RuntimeApplied = true
-		outcome.NeedRestart = false
-		return outcome
+	if !matched || ctx.Err() != nil || database.ConnectionGeneration() != outcome.DBGeneration || xrayLifecycleUnsettled() {
+		return markPending(outcome)
 	}
-	if !isLocal && outcome.HasXrayFence && xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
-		if proc := currentXrayProcess(); proc != nil && proc.IsRunning() && !proc.Retired() && proc.LiveInboundMatches(expectedCfg) {
-			outcome.RuntimeApplied = true
-			outcome.NeedRestart = false
-			return outcome
+	outcome.RuntimeApplied = true
+	outcome.NeedRestart = false
+	return outcome
+}
+
+func verifyCommittedDisabledInbound(ctx context.Context, outcome InboundApplyOutcome) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return false
+	}
+	defer end()
+	if database.ConnectionGeneration() != outcome.DBGeneration {
+		return false
+	}
+	var stored model.Inbound
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != outcome.DBGeneration {
+			return ErrInboundStageStale
 		}
-	}
-	return markPending(outcome)
+		if err := tx.Select("id", "node_id", "tag", "protocol", "enable").Where("id = ?", outcome.InboundID).Take(&stored).Error; err != nil {
+			return err
+		}
+		if stored.NodeID != nil || stored.Tag != outcome.Tag || stored.Protocol != outcome.Protocol || stored.Enable {
+			return ErrInboundStageStale
+		}
+		sum, found, err := inboundPushStateSumStrict(tx, stored.Id)
+		if err != nil {
+			return err
+		}
+		if !found || sum != outcome.CommittedState {
+			return ErrInboundStageStale
+		}
+		return nil
+	})
+	return err == nil
 }
 
 func loadCommittedRuntimeInboundConfig(ctx context.Context, outcome InboundApplyOutcome) (*xray.InboundConfig, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	end, ok := BeginDatabaseWork()
 	if !ok {
 		return nil, false
@@ -3537,7 +3549,7 @@ func loadCommittedRuntimeInboundConfig(ctx context.Context, outcome InboundApply
 	}
 	var stored model.Inbound
 	var snap *runtimeInboundSnapshot
-	err := database.GetDB().WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if database.ConnectionGeneration() != outcome.DBGeneration {
 			return ErrInboundStageStale
 		}
@@ -3561,7 +3573,7 @@ func loadCommittedRuntimeInboundConfig(ctx context.Context, outcome InboundApply
 		snap, err = (&InboundService{}).loadRuntimeInboundSnapshot(tx, &stored, clientEmailsFromClients(clients), true)
 		return err
 	})
-	if err != nil || snap == nil {
+	if err != nil || snap == nil || ctx.Err() != nil {
 		return nil, false
 	}
 	runtimeInbound, err := buildRuntimeInboundFromSnapshot(&stored, snap)

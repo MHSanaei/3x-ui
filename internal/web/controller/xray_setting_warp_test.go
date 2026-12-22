@@ -128,6 +128,7 @@ func TestUpdateXraySettingReportsAGeofileStillDownloadingAsSaved(t *testing.T) {
 		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
 		c.Next()
 	})
+	t.Cleanup(service.IsolateXrayLifecycleForTest())
 	a := NewXraySettingController(engine.Group("/panel/api"))
 	t.Cleanup(func() {
 		_ = a.XrayService.StopXray()
@@ -192,6 +193,7 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
 		c.Next()
 	})
+	t.Cleanup(service.IsolateXrayLifecycleForTest())
 	a := NewXraySettingController(engine.Group("/panel/api"))
 	t.Cleanup(func() {
 		_ = a.XrayService.StopXray()

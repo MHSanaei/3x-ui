@@ -220,6 +220,7 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 		wirecodec.StageMaxMemberships,
 		wirecodec.StageMaxMetadataBytes,
 		wirecodec.StageMaxNonRosterTokens,
+		wirecodec.StageMaxClientTokens,
 	)
 	if err != nil {
 		if errors.Is(err, wirecodec.ErrStageMembershipLimit) || errors.Is(err, wirecodec.ErrStageMetadataLimit) {

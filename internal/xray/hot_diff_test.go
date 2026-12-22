@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -635,5 +636,36 @@ func TestInboundUserOps_VLESSRootFlowMaterialization(t *testing.T) {
 	badRootNew := mk(`{"decryption":"none","flow":123,"clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222"}]}`)
 	if _, ok := InboundUserOps(badRootOld, badRootNew); ok {
 		t.Fatal("malformed non-string root settings.flow must not use user-only ops")
+	}
+	// Case-variant top-level or per-client Flow must refuse user-only hot ops rather than diverge from cold build.
+	foldedRootOld := mk(`{"decryption":"none","Flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"}]}`)
+	foldedRootNew := mk(`{"decryption":"none","Flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222"}]}`)
+	if _, ok := InboundUserOps(foldedRootOld, foldedRootNew); ok {
+		t.Fatal("case-variant top-level Flow must not use user-only ops")
+	}
+	foldedClientNew := mk(`{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222","Flow":"xtls-rprx-vision"}]}`)
+	if _, ok := InboundUserOps(oldCfg, foldedClientNew); ok {
+		t.Fatal("case-variant per-client Flow must refuse user-only ops")
+	}
+	nonStrClientFlow := mk(`{"decryption":"none","flow":"xtls-rprx-vision","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111"},{"email":"b","id":"22222222-2222-4222-8222-222222222222","flow":99}]}`)
+	if _, ok := InboundUserOps(oldCfg, nonStrClientFlow); ok {
+		t.Fatal("non-string per-client flow must refuse user-only ops")
+	}
+	// Verify hot-built VLESS account matches inherited flow when passed to buildUserAccount.
+	for _, add := range diff.AddedUsers {
+		if add.Email != "b" {
+			continue
+		}
+		account, err := buildUserAccount("vless", add.User)
+		if err != nil {
+			t.Fatalf("buildUserAccount(b): %v", err)
+		}
+		msg, err := account.GetInstance()
+		if err != nil {
+			t.Fatalf("account.GetInstance: %v", err)
+		}
+		if !strings.Contains(fmt.Sprint(msg), "xtls-rprx-vision") {
+			t.Fatalf("built VLESS account omitted inherited root flow: %v", msg)
+		}
 	}
 }
