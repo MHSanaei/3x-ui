@@ -104,7 +104,7 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := validateVlessTestseed(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
-		if err := validateTunWfpBlockLeak(inbound.Protocol, string(inbound.Settings)); err != nil {
+		if err := validateTunSettings(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
 	}

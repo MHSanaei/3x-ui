@@ -158,11 +158,11 @@ disguise transports that don't carry TLS (like mKCP) or add a second skin on top
 TLS. Masks are configured per direction:
 
 - **TCP masks** — `fragment`, `sudoku`, `header-custom`, `xmc` (disguises the
-  stream as Minecraft protocol traffic; requires a password, with optional
-  hostname and player usernames), plus the inbound-only `filter`.
+  stream as a Minecraft login; see below), `proxy-protocol`, plus the inbound-only
+  `filter`.
 - **UDP masks** — `salamander`, `mkcp-legacy`, `header-custom`, `xdns`, `xicmp`,
-  `noise`, `sudoku`, `realm`, plus the client-only `udphop` and the inbound-only
-  `filter`. (`mkcp-legacy`
+  `noise`, `sudoku`, `realm`, plus the client-only `udphop` and `turn` and the
+  inbound-only `filter`. (`mkcp-legacy`
   reproduces the old mKCP header obfuscation; `udphop` rotates the remote port —
   and optionally the remote IP — on an interval or per connection to dodge port
   blocking.)
@@ -178,6 +178,27 @@ TLS. Masks are configured per direction:
 `allowedSourceIPs` admits only the listed sources, `blockedSourceIPs` drops its
 sources, and a blocked match wins. Both take CIDRs or `geoip:` entries. Share links
 and JSON subscriptions leave it out, since it only acts on the listener.
+
+`xmc` needs a password and at least one signed player profile, the same on both ends.
+Since Xray 26.12.22 a **Yggdrasil** API can replace both: players log in to that API,
+and an inbound can limit them to an allowed list, which links leave out. The same
+version adds a custom startup padding schedule, custom channel names and a pinned
+Minecraft protocol version. It also changed the wire format, so an older client cannot
+connect to an `xmc` inbound on this version, or the other way round.
+
+An `xdns` domain can set its own `alphabet` (Xray 26.12.22): 32 different letters or
+digits that carry the data in the queried names. Both ends must use the same one.
+
+`turn` (Xray 26.12.22) sends an outbound's UDP through a TURN relay. List one or more
+`servers` with a username and password each; they are tried in order. It opens the
+socket itself, so the panel keeps it last in the list and drops a `udphop` beside it.
+A **Freedom** outbound takes it too: open its FinalMask section in the outbound form.
+
+`proxy-protocol` (Xray 26.12.22) writes a PROXY protocol header (`version` 1 or 2) on
+an outbound, and requires one on an inbound. Keep it last in the TCP list so that the
+header goes out first. An inbound's own mask expects the header from the balancer in
+front of it, so share links and JSON subscriptions leave it out; set the mask on a
+host when clients must send the header themselves.
 
 FinalMask replaces the per-transport `header`/`seed` obfuscation that older Xray
 builds exposed.

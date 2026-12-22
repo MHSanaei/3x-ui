@@ -523,10 +523,31 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 	return validateHandlerSettings(built.ProxySettings)
 }
 
+// ValidateXMCMask builds an "xmc" finalmask's settings through the vendored loader, which owns the
+// profile, password, padding, channel and Yggdrasil rules (#6487, #7402, #7416, #7456).
+func ValidateXMCMask(settings []byte) error {
+	mask := new(conf.XMC)
+	if err := json.Unmarshal(settings, mask); err != nil {
+		return err
+	}
+	_, err := mask.Build()
+	return err
+}
+
 // ValidateTunWfpBlockLeak runs the core's own check of a TUN inbound's autoSystemWfpBlockLeak,
 // which xray-core 26.10.31 (#7288) widened to "windnsclient" and "tcp/<port>" / "udp/<port>".
 func ValidateTunWfpBlockLeak(values []string) error {
 	_, err := tun.ExpandWfpBlockLeak(values)
+	return err
+}
+
+// ValidateTunGUID runs the core's own check of the GUID a TUN inbound gives its Wintun adapter,
+// which xray-core 26.12.22 (#7460) applies on every platform, not only on Windows.
+func ValidateTunGUID(guid string) error {
+	if guid == "" {
+		return nil
+	}
+	_, err := tun.ParseGUID(guid)
 	return err
 }
 

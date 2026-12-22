@@ -1107,7 +1107,7 @@ func applyFinalMask(stream map[string]any, p url.Values) {
 			sanitizeFinalMaskQuicParams(parsed)
 			maskcompat.UpgradeLegacyXdns(parsed)
 			maskcompat.UpgradeLegacyUDPHop(parsed)
-			maskcompat.NormalizeUDPHop(parsed)
+			maskcompat.NormalizeSocketMask(parsed)
 			stream["finalmask"] = parsed
 		}
 	}

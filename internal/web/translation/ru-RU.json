@@ -843,6 +843,8 @@
         },
         "tunDesc": "Тип адаптера",
         "tunDescTooltip": "Только Windows: тип туннеля, с которым создаётся новый адаптер Wintun. Пусто — Wintun.",
+        "tunGuid": "GUID адаптера",
+        "tunGuidTooltip": "Только Windows: GUID, с которым создаётся новый адаптер Wintun. Уже существующий адаптер с этим именем используется со своим GUID. Пусто — GUID вычисляется из имени.",
         "autoSystemDnsToGateway": "Системный DNS на шлюз",
         "autoSystemDnsToGatewayTooltip": "Только Linux: направляет systemd-resolved на шлюз TUN, чтобы системные запросы шли через Xray. Нужен шлюз; при ошибке TUN не запустится.",
         "autoSystemWfpBlockLeak": "Блокировка утечек (WFP)",
