@@ -7,7 +7,7 @@ export const MAX_COLUMN_WIDTH = 800;
 
 export const CLIENT_COLUMN_SIZING = {
   actionsEnable: { defaultWidth: 148, minWidth: 120 },
-  email: { defaultWidth: 210, minWidth: 120 },
+  email: { defaultWidth: 210, minWidth: 156 },
   group: { defaultWidth: 96, minWidth: 72 },
   inboundIds: { defaultWidth: 196, minWidth: 110 },
   expiryTime: { defaultWidth: 116, minWidth: 84 },
