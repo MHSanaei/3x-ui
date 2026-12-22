@@ -760,7 +760,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		}
 		// A host's legacy hop still needs the mask; the last-merged hop, the host's, wins.
 		maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-		maskcompat.NormalizeUDPHop(newStream["finalmask"])
+		maskcompat.NormalizeSocketMask(newStream["finalmask"])
 		streamcompat.ReplaceRefusedValues(newStream)
 		streamSettings, _ := json.MarshalIndent(newStream, "", "  ")
 		hostMux := hostMuxOverride(extPrxy)
@@ -1139,7 +1139,7 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 		newStream["finalmask"] = mergeFinalMask(newStream["finalmask"], finalmask)
 	}
 	maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-	maskcompat.NormalizeUDPHop(newStream["finalmask"])
+	maskcompat.NormalizeSocketMask(newStream["finalmask"])
 	streamcompat.ReplaceRefusedValues(newStream)
 
 	newStream["network"] = "hysteria"

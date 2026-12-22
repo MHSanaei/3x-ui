@@ -825,6 +825,8 @@
         },
         "tunDesc": "适配器类型",
         "tunDescTooltip": "仅限 Windows：新建 Wintun 适配器时使用的隧道类型，留空即为 Wintun。",
+        "tunGuid": "适配器 GUID",
+        "tunGuidTooltip": "仅限 Windows：新建 Wintun 适配器时使用的 GUID。已有同名适配器时会沿用其自身的 GUID。留空则根据名称生成。",
         "autoSystemDnsToGateway": "系统 DNS 指向网关",
         "autoSystemDnsToGatewayTooltip": "仅限 Linux：将 systemd-resolved 指向 TUN 网关，使系统解析经过 Xray。需要设置网关，失败时 TUN 不会启动。",
         "autoSystemWfpBlockLeak": "阻止泄漏 (WFP)",

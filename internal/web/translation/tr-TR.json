@@ -825,6 +825,8 @@
         },
         "tunDesc": "Bağdaştırıcı türü",
         "tunDescTooltip": "Yalnızca Windows: yeni bir Wintun bağdaştırıcısının oluşturulduğu tünel türü. Boş bırakılırsa Wintun.",
+        "tunGuid": "Bağdaştırıcı GUID'si",
+        "tunGuidTooltip": "Yalnızca Windows: yeni bir Wintun bağdaştırıcısının oluşturulduğu GUID. Bu ada sahip mevcut bir bağdaştırıcı kendi GUID'siyle yeniden kullanılır. Boş bırakılırsa GUID addan türetilir.",
         "autoSystemDnsToGateway": "Sistem DNS'ini ağ geçidine yönlendir",
         "autoSystemDnsToGatewayTooltip": "Yalnızca Linux: sistem sorguları Xray üzerinden gitsin diye systemd-resolved'ı TUN ağ geçidine yönlendirir. Ağ geçidi gerekir ve bu başarısız olursa TUN başlamaz.",
         "autoSystemWfpBlockLeak": "Sızıntıları engelle (WFP)",

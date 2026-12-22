@@ -825,6 +825,8 @@
         },
         "tunDesc": "نوع آداپتور",
         "tunDescTooltip": "فقط ویندوز: نوع تونلی که آداپتور Wintun جدید با آن ساخته می‌شود. خالی یعنی Wintun.",
+        "tunGuid": "GUID آداپتور",
+        "tunGuidTooltip": "فقط ویندوز: GUIDای که آداپتور Wintun جدید با آن ساخته می‌شود. اگر آداپتوری با همین نام وجود داشته باشد، با GUID خودش دوباره استفاده می‌شود. خالی یعنی GUID از روی نام ساخته شود.",
         "autoSystemDnsToGateway": "DNS سیستم به گیت‌وی",
         "autoSystemDnsToGatewayTooltip": "فقط لینوکس: systemd-resolved را به گیت‌وی TUN می‌برد تا کوئری‌های سیستم از Xray عبور کنند. به گیت‌وی نیاز دارد و اگر این کار شکست بخورد TUN اجرا نمی‌شود.",
         "autoSystemWfpBlockLeak": "جلوگیری از نشت (WFP)",

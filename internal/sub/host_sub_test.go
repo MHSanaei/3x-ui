@@ -405,6 +405,43 @@ func TestSub_HostFinalMask_RawLink(t *testing.T) {
 	}
 }
 
+// An inbound's own proxy-protocol mask expects its balancer's header, so clients never get it; a
+// host's is the admin asking that endpoint's clients to send one, so both formats keep it.
+func TestSub_ProxyProtocolMaskReachesClientsOnlyFromTheHost(t *testing.T) {
+	const pp = `{"tcp":[{"type":"proxy-protocol","settings":{"version":%d}}]}`
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "ppm", 4457, 1,
+		`{"network":"tcp","security":"none","finalmask":`+fmt.Sprintf(pp, 1)+`}`)
+	seedHost(t, &model.Host{InboundId: ib.Id, Remark: "PP", Address: "pp.cdn.com", Port: 8445, FinalMask: fmt.Sprintf(pp, 2)})
+	const want = `{"tcp":[{"settings":{"version":2},"type":"proxy-protocol"}]}`
+
+	links, _, _, _, err := NewSubService("").GetSubs("s1", "req.example.com")
+	if err != nil || len(links) == 0 {
+		t.Fatalf("GetSubs = %v, %v", links, err)
+	}
+	if got := linkQuery(t, strings.Split(links[0], "\n")[0]).Get("fm"); got != want {
+		t.Errorf("raw link fm = %s, want %s", got, want)
+	}
+
+	out, _, err := NewSubJsonService("", "", "", "", NewSubService("")).GetJson("s1", "req.example.com", false)
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	var config struct {
+		Outbounds []struct {
+			StreamSettings struct {
+				Finalmask map[string]any `json:"finalmask"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(out), &config); err != nil {
+		t.Fatalf("unmarshal JSON subscription: %v", err)
+	}
+	if got, _ := json.Marshal(config.Outbounds[0].StreamSettings.Finalmask); string(got) != want {
+		t.Errorf("JSON finalmask = %s, want %s", got, want)
+	}
+}
+
 func TestSub_HostFinalMaskJSONAddsLegacyFragmentRanges(t *testing.T) {
 	seedSubDB(t)
 	baseStream := `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"base.sni"},"finalmask":{"tcp":[{"type":"sudoku","settings":{"password":"p"}}]}}`

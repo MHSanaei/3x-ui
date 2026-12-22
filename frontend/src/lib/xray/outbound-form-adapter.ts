@@ -989,8 +989,8 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     result.targetStrategy = values.targetStrategy;
   }
 
-  // Non-stream protocols emit only `sockopt`; wireguard also keeps `finalmask`, which the
-  // core dials its peer through (the one non-stream protocol the mask editor renders for).
+  // Non-stream protocols emit only `sockopt`; wireguard and freedom also keep `finalmask`,
+  // which the core dials their sockets through (the mask editor renders for both).
   if (values.streamSettings) {
     if (STREAM_PROTOCOLS.has(values.protocol)) {
       result.streamSettings = stripUiOnlyStreamFields(values.streamSettings);
@@ -1001,7 +1001,11 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
       };
       const stream: Raw = {};
       if (sockopt) stream.sockopt = sockopt;
-      if (values.protocol === 'wireguard' && finalmask && typeof finalmask === 'object') {
+      if (
+        (values.protocol === 'wireguard' || values.protocol === 'freedom') &&
+        finalmask &&
+        typeof finalmask === 'object'
+      ) {
         stream.finalmask = { ...(finalmask as Raw) };
         dropEmptyFinalMask(stream);
       }

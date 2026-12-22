@@ -146,9 +146,9 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
 传输（如 mKCP），也能在 TLS 之上再加一层外壳。掩码按方向分别配置：
 
 - **TCP 掩码** — `fragment`、`sudoku`、`header-custom`、`xmc`（把流量伪装成
-  Minecraft 协议；密码必填，主机名和玩家用户名可选），以及仅限入站的 `filter`。
+  Minecraft 登录，见下文）、`proxy-protocol`，以及仅限入站的 `filter`。
 - **UDP 掩码** — `salamander`、`mkcp-legacy`、`header-custom`、`xdns`、`xicmp`、
-  `noise`、`sudoku`、`realm`，以及仅限客户端的 `udphop` 和仅限入站的 `filter`。（`mkcp-legacy` 重现旧版
+  `noise`、`sudoku`、`realm`，以及仅限客户端的 `udphop`、`turn` 和仅限入站的 `filter`。（`mkcp-legacy` 重现旧版
   mKCP 的头部混淆；`udphop` 按时间间隔或按连接轮换远端端口——也可轮换远端 IP——以规避
   端口封锁。）
 - **QUIC 参数** — 拥塞控制（`reno`、`bbr`、`brutal`、`force-brutal`）、Brutal 上/下行
@@ -161,6 +161,23 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
 `filter`（Xray 26.10.21）按源 IP 丢弃入站连接：`allowedSourceIPs` 只放行所列来源，
 `blockedSourceIPs` 丢弃所列来源，命中封锁列表优先。两者都接受 CIDR 或 `geoip:` 条目。
 分享链接和 JSON 订阅会去掉它，因为它只作用于监听端。
+
+`xmc` 需要密码和至少一个已签名的玩家档案，两端必须相同。自 Xray 26.12.22 起，可以用
+**Yggdrasil** API 取代这两项：玩家通过该 API 登录，入站还可以用允许列表限制玩家，该列表
+不会写入链接。同一版本还新增了自定义启动填充计划、自定义通道名和固定的 Minecraft 协议
+版本。线上格式也随之改变，因此旧版客户端无法连接此版本上的 `xmc` 入站，反之亦然。
+
+`xdns` 域名可以设置自己的 `alphabet`（Xray 26.12.22）：32 个互不相同的字母或数字，用于在
+查询的名称中承载数据。两端必须一致。
+
+`turn`（Xray 26.12.22）让出站的 UDP 经由 TURN 中继转发。在 `servers` 中填写一个或多个
+服务器，每个都要有用户名和密码；按顺序尝试。它自己打开套接字，因此面板会把它保持在列表
+末尾，并去掉同列的 `udphop`。**Freedom** 出站也支持它：在出站表单中打开 FinalMask 部分。
+
+`proxy-protocol`（Xray 26.12.22）在出站上写入 PROXY protocol 头（`version` 为 1 或 2），
+在入站上则要求必须带有该头。请把它放在 TCP 列表末尾，这样头部才会最先发出。入站自身的
+掩码等待的是前方负载均衡器发来的头部，所以分享链接和 JSON 订阅会去掉它；如果需要客户端
+自己发送头部，请在主机（host）上设置该掩码。
 
 FinalMask 取代了旧版 Xray 构建中暴露的、按每种传输各自实现的 `header`/`seed` 混淆。
 

@@ -825,6 +825,8 @@
         },
         "tunDesc": "介面卡類型",
         "tunDescTooltip": "僅限 Windows：新建 Wintun 介面卡時使用的通道類型，留空即為 Wintun。",
+        "tunGuid": "介面卡 GUID",
+        "tunGuidTooltip": "僅限 Windows：新建 Wintun 介面卡時使用的 GUID。已有同名介面卡時會沿用其自身的 GUID。留空則依名稱產生。",
         "autoSystemDnsToGateway": "系統 DNS 指向閘道",
         "autoSystemDnsToGatewayTooltip": "僅限 Linux：將 systemd-resolved 指向 TUN 閘道，使系統解析經過 Xray。需要設定閘道，失敗時 TUN 不會啟動。",
         "autoSystemWfpBlockLeak": "阻止洩漏 (WFP)",

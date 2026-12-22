@@ -54,6 +54,14 @@ describe('migrateXmcSettings', () => {
     expect(next.profiles).toEqual([]);
   });
 
+  // xray-core 26.12.22: an empty list turns padding off, an absent one plays the preset.
+  it('keeps an explicit empty padding list meaning "no padding"', () => {
+    const yggdrasil = { api: 'https://skin.test' };
+    const { next } = migrateXmcSettings({ yggdrasil, paddings: [] });
+
+    expect(next).toEqual({ yggdrasil, noPadding: true });
+  });
+
   it('leaves an already migrated mask untouched', () => {
     const profiles = [
       {

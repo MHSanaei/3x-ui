@@ -950,6 +950,83 @@ describe('OutboundFormModal freedom firewall', () => {
   });
 });
 
+// xray-core 26.12.22 (#7532, #7281) runs a direct outbound's sockets through finalmask: "turn"
+// relays its UDP and "proxy-protocol" replaces settings.proxyProtocol on its TCP.
+describe('OutboundFormModal freedom finalmask', () => {
+  it('keeps every turn and proxy-protocol key across an edit', async () => {
+    const onConfirm = vi.fn();
+    const turn = {
+      servers: [
+        { server: 'turn-a.test:3478', username: 'u1', password: 'p1' },
+        { server: 'turn-b.test:3478', username: 'u2', password: 'p2' },
+      ],
+      timeout: 5000,
+      lifetime: 600,
+      idle: 300,
+      noChannelBind: true,
+    };
+    const outbound = {
+      protocol: 'freedom',
+      tag: 'direct',
+      settings: {},
+      streamSettings: {
+        finalmask: {
+          tcp: [{ type: 'proxy-protocol', settings: { version: 1 } }],
+          udp: [{ type: 'turn', settings: turn }],
+        },
+      },
+    };
+    const queryClient = makeTestQueryClient();
+    const tree = (open: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <OutboundFormModal
+            open={open}
+            outbound={outbound}
+            existingTags={[]}
+            onClose={() => {}}
+            onConfirm={onConfirm}
+          />
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(false));
+    rerender(tree(true));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    fireEvent.change(document.getElementById('finalmask_udp_0_settings_servers_1_username')!, {
+      target: { value: 'u3' },
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await act(async () => {
+      fireEvent.click(document.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].streamSettings).toEqual({
+      finalmask: {
+        tcp: [{ type: 'proxy-protocol', settings: { version: 1 } }],
+        udp: [
+          {
+            type: 'turn',
+            settings: {
+              ...turn,
+              servers: [turn.servers[0], { ...turn.servers[1], username: 'u3' }],
+            },
+          },
+        ],
+      },
+    });
+  });
+});
+
 // xray-core 26.10.17 (#7182) renamed the service "google-drive"; an outbound saved before still
 // says "Google Drive", which the editor lifts so its secrets stay editable.
 describe('OutboundFormModal XDRIVE service name', () => {

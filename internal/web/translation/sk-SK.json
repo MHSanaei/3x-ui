@@ -826,6 +826,8 @@
         },
         "tunDesc": "Typ adaptéra",
         "tunDescTooltip": "Iba pre Windows: typ tunela nového adaptéra Wintun. Prázdne pole znamená Wintun.",
+        "tunGuid": "GUID adaptéra",
+        "tunGuidTooltip": "Iba pre Windows: GUID, s ktorým sa vytvorí nový adaptér Wintun. Existujúci adaptér s týmto názvom sa použije znova so svojím GUID. Prázdne pole znamená GUID odvodený z názvu.",
         "autoSystemDnsToGateway": "Systémové DNS cez bránu",
         "autoSystemDnsToGatewayTooltip": "Iba pre Linux: nasmerovať systemd-resolved na bránu TUN, aby systémové DNS dotazy prechádzali cez Xray. Vyžaduje bránu. Ak nastavenie zlyhá, TUN sa nespustí.",
         "autoSystemWfpBlockLeak": "Blokovať úniky (WFP)",

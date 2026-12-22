@@ -825,6 +825,8 @@
         },
         "tunDesc": "Loại adapter",
         "tunDescTooltip": "Chỉ Windows: loại tunnel dùng khi tạo adapter Wintun mới. Để trống nghĩa là Wintun.",
+        "tunGuid": "GUID của adapter",
+        "tunGuidTooltip": "Chỉ Windows: GUID dùng khi tạo adapter Wintun mới. Adapter đã có tên này sẽ được dùng lại với GUID của chính nó. Để trống thì GUID được suy ra từ tên.",
         "autoSystemDnsToGateway": "DNS hệ thống tới gateway",
         "autoSystemDnsToGatewayTooltip": "Chỉ Linux: trỏ systemd-resolved tới gateway của TUN để truy vấn của hệ thống đi qua Xray. Cần có gateway, và TUN sẽ không khởi động nếu việc này thất bại.",
         "autoSystemWfpBlockLeak": "Chặn rò rỉ (WFP)",

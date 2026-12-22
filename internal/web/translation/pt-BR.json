@@ -825,6 +825,8 @@
         },
         "tunDesc": "Tipo de adaptador",
         "tunDescTooltip": "Somente Windows: o tipo de túnel com que um novo adaptador Wintun é criado. Vazio significa Wintun.",
+        "tunGuid": "GUID do adaptador",
+        "tunGuidTooltip": "Somente Windows: o GUID com que um novo adaptador Wintun é criado. Um adaptador que já tenha este nome é reutilizado com o próprio GUID. Vazio: o GUID é derivado do nome.",
         "autoSystemDnsToGateway": "DNS do sistema para o gateway",
         "autoSystemDnsToGatewayTooltip": "Somente Linux: aponta o systemd-resolved para o gateway do TUN para que as consultas do sistema passem pelo Xray. Precisa de um gateway, e o TUN não inicia se isso falhar.",
         "autoSystemWfpBlockLeak": "Bloquear vazamentos (WFP)",

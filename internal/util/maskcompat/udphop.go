@@ -37,28 +37,38 @@ func UpgradeLegacyUDPHop(finalmask any) bool {
 	return true
 }
 
-// NormalizeUDPHop keeps the last udphop mask alone at the end of udp: the core reverses the list
-// and refuses ("incorrect index") a mask that dials its own socket anywhere but the socket end.
-func NormalizeUDPHop(finalmask any) bool {
+// NormalizeSocketMask keeps one socket-dialing mask (turn, else udphop) alone at the end of udp: the
+// core reverses the list and refuses ("incorrect index") such a mask anywhere but the socket end.
+func NormalizeSocketMask(finalmask any) bool {
 	fm, _ := finalmask.(map[string]any)
 	masks, _ := fm["udp"].([]any)
-	last, hops := -1, 0
-	for i, mask := range masks {
-		if isUDPHopMask(mask) {
-			last, hops = i, hops+1
-		}
+	keep := lastMaskIndex(masks, isTurnMask) // a relay outranks a hop range, which would bypass it
+	if keep < 0 {
+		keep = lastMaskIndex(masks, isUDPHopMask)
 	}
-	if last < 0 || (hops == 1 && last == len(masks)-1) {
+	if keep < 0 {
 		return false
 	}
-	kept := make([]any, 0, len(masks)) // hops >= 1, so the re-appended hop still fits
+	rest := make([]any, 0, len(masks)) // masks[keep] is left out, so it still fits
 	for _, mask := range masks {
-		if !isUDPHopMask(mask) {
-			kept = append(kept, mask)
+		if !isUDPHopMask(mask) && !isTurnMask(mask) {
+			rest = append(rest, mask)
 		}
 	}
-	fm["udp"] = append(kept, masks[last])
+	if keep == len(masks)-1 && len(rest) == len(masks)-1 {
+		return false
+	}
+	fm["udp"] = append(rest, masks[keep])
 	return true
+}
+
+func lastMaskIndex(masks []any, match func(any) bool) int {
+	for i, mask := range slices.Backward(masks) {
+		if match(mask) {
+			return i
+		}
+	}
+	return -1
 }
 
 // WithoutUDPHop returns finalmask minus its udphop masks, for a default that yields to a hop
@@ -84,10 +94,14 @@ func hasUDPHopMask(fm map[string]any) bool {
 	return slices.ContainsFunc(masks, isUDPHopMask)
 }
 
-func isUDPHopMask(entry any) bool {
+func isUDPHopMask(entry any) bool { return isMaskType(entry, "udphop") }
+
+func isTurnMask(entry any) bool { return isMaskType(entry, "turn") }
+
+func isMaskType(entry any, want string) bool {
 	mask, _ := entry.(map[string]any)
 	maskType, _ := mask["type"].(string)
-	return strings.EqualFold(maskType, "udphop")
+	return strings.EqualFold(maskType, want)
 }
 
 func isEmptyHopValue(value any) bool {
