@@ -1998,7 +1998,11 @@
           "json_incapable_protocol": "Protokol nemá JSON outbound, preto nemôže byť členom",
           "no_members": "Žiadny použiteľný člen: balancer je vynechaný z JSON odberu",
           "inbound_without_clients": "Inbound nemá žiadnych klientov, preto sa nedostane do žiadneho odberu",
-          "hosts_excluded_from_json": "Všetky povolené hosty tohto inboundu sú vylúčené z formátu JSON"
+          "hosts_excluded_from_json": "Všetky povolené hosty tohto inboundu sú vylúčené z formátu JSON",
+          "invalid_observatory_destination": "Uložená URL sondy je neplatná, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_interval": "Uložený interval kontroly je neplatný, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_sampling": "Uložené vzorkovanie je neplatné, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_timing": "Uložený interval a vzorkovanie sondy spolu prekračujú rozsah časovača klienta, preto sa obe prepísania časovania ignorujú a použijú sa hodnoty panela alebo vstavané"
         },
         "weights": "Váhy členov",
         "weightsHelp": "Iba pre LeastLoad: nižšia váha znamená častejší výber. Bez zadanej hodnoty má člen váhu 1.",
@@ -2009,6 +2013,11 @@
         "errInboundsRequired": "Vyberte aspoň jeden vstup",
         "errSortOrder": "Poradie musí byť celé číslo ≥ 1",
         "errWeightPositive": "Váhy musia byť väčšie ako 0",
+        "observatoryOverride": "Prepísať nastavenia sondy",
+        "observatoryOverrideHelp": "Iba pre Najnižšiu odozvu / Najnižšiu záťaž: nahradí pre tento balancer celopanelové parametre sondy (karta Kontrola dostupnosti). Pole nechajte prázdne, ak chcete ponechať hodnotu panela. Zástupný text zobrazuje aktuálne používanú hodnotu.",
+        "errObservatoryDestination": "URL sondy musí byť absolútna http(s) adresa",
+        "errObservatoryInterval": "Interval kontrol musí byť trvanie aspoň 60s, napr. 1m",
+        "errObservatorySampling": "Vzorkovanie musí byť celé číslo od 1 do 1000",
         "toasts": {
           "list": "Nepodarilo sa načítať vyvažovanie odberov",
           "create": "Nepodarilo sa vytvoriť vyvažovanie odberu",

@@ -24,6 +24,7 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
     widthFor,
     previewColumnWidth,
     commitColumnWidth,
+    discardColumnPreview,
     resetColumnWidth,
     resetAllWidths,
   } = useClientColumnWidths();
@@ -35,6 +36,7 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
       minWidth: CLIENT_COLUMN_SIZING[key].minWidth,
       onResize: (width: number) => previewColumnWidth(key, width),
       onResizeEnd: (width: number) => commitColumnWidth(key, width),
+      onResizeCancel: discardColumnPreview,
       onResetWidth: () => resetColumnWidth(key),
     }) as React.HTMLAttributes<HTMLElement>;
 
@@ -219,16 +221,27 @@ describe('clients resizable column widths', () => {
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
     expect(screen.getByTestId('email-width').textContent).toBe('360');
 
-    // Window blur cleans up cursor class and commits/stops active gesture.
+    // Window blur rolls back the uncommitted preview and clears cursor class without persisting.
     fireEvent(window, new Event('blur'));
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
+    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
 
-    // Unmounting mid-drag removes listeners and clears body cursor class.
+    // pointercancel also rolls back an uncommitted preview without persisting.
+    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 4, clientX: 500 });
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 550 });
+    expect(screen.getByTestId('email-width').textContent).toBe('370');
+    fireEvent.pointerCancel(window, { pointerId: 4 });
+    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
+
+    // Unmounting mid-drag removes listeners, clears cursor class, and never commits the preview.
     fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 3, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 3, clientX: 530 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
     view.unmount();
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
+    expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
   });
 
   it('supports keyboard resizing (including RTL) and retains in-memory widths when storage is blocked', () => {

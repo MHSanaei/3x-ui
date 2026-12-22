@@ -267,6 +267,27 @@
   min-width: 100%;
 }
 
+.email-cell .email-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 0;
+  min-width: 100%;
+}
+
+/* Inside the line the email shrinks beside the info button instead of claiming the cell. */
+.email-cell .email-line .email {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.email-cell .email-cell-info {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
 .email-cell .sub {
   font-size: 11px;
   opacity: 0.55;
@@ -450,6 +471,12 @@ body.is-col-resizing * {
   border-radius: 10px;
   padding: 10px 12px;
   background: var(--ant-color-fill-quaternary);
+  cursor: pointer;
+}
+
+/* A row click opens the client info, the same as its info button. */
+.clients-page .ant-table-wrapper .ant-table-tbody > tr.ant-table-row {
+  cursor: pointer;
 }
 
 .client-card.is-selected {

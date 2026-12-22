@@ -1868,7 +1868,11 @@
           "json_incapable_protocol": "Protokolün JSON outbound’u yok, bu yüzden üye olamaz",
           "no_members": "Kullanılabilir üye yok: dengeleyici JSON aboneliğinden çıkarıldı",
           "inbound_without_clients": "Inbound’un istemcisi yok, bu yüzden hiçbir aboneliğe ulaşmıyor",
-          "hosts_excluded_from_json": "Bu inbound’un tüm etkin host’ları JSON biçiminden hariç tutuldu"
+          "hosts_excluded_from_json": "Bu inbound’un tüm etkin host’ları JSON biçiminden hariç tutuldu",
+          "invalid_observatory_destination": "Kayıtlı prob URL'si geçersiz; yok sayılır ve panel değeri kullanılır",
+          "invalid_observatory_interval": "Kayıtlı prob aralığı geçersiz; yok sayılır ve panel değeri kullanılır",
+          "invalid_observatory_sampling": "Kayıtlı örnekleme değeri geçersiz; yok sayılır ve panel değeri kullanılır",
+          "invalid_observatory_timing": "Kayıtlı prob aralığı ve örnekleme birlikte istemci zamanlayıcı aralığını aştığından zamanlama geçersiz kılmaları yok sayılır ve panel veya yerleşik değerler kullanılır"
         },
         "weights": "Üye ağırlıkları",
         "weightsHelp": "Yalnızca LeastLoad için: daha düşük ağırlık daha sık seçilir; değeri olmayan üyelerin ağırlığı 1’dir.",
@@ -1879,6 +1883,11 @@
         "errInboundsRequired": "En az bir inbound seçin",
         "errSortOrder": "Sıra 1 veya daha büyük bir tam sayı olmalı",
         "errWeightPositive": "Ağırlıklar 0’dan büyük olmalıdır",
+        "observatoryOverride": "Probe ayarlarını geçersiz kıl",
+        "observatoryOverrideHelp": "Yalnızca En düşük ping / En düşük yük içindir: bu yük dengeleyici için panel genelindeki probe parametrelerini (Gözlemci sekmesi) değiştirir. Panel değerini korumak için alanı boş bırakın. Yer tutucu, kullanılan değeri gösterir.",
+        "errObservatoryDestination": "Probe URL'si mutlak bir http(s) URL'si olmalıdır",
+        "errObservatoryInterval": "Probe aralığı en az 60s olmalıdır, örn. 1m",
+        "errObservatorySampling": "Örnekleme 1 ile 1000 arasında bir tam sayı olmalıdır",
         "toasts": {
           "list": "Abonelik dengeleyicileri listelenemedi",
           "create": "Abonelik dengeleyicisi oluşturulamadı",

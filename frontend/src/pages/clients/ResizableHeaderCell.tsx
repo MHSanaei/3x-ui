@@ -18,6 +18,7 @@ export interface ResizableHeaderCellProps extends ThHTMLAttributes<HTMLTableCell
   maxWidth?: number;
   onResize?: (width: number) => void;
   onResizeEnd?: (width: number) => void;
+  onResizeCancel?: () => void;
   onResetWidth?: () => void;
 }
 
@@ -33,6 +34,7 @@ export default function ResizableHeaderCell({
   maxWidth = MAX_COLUMN_WIDTH,
   onResize,
   onResizeEnd,
+  onResizeCancel,
   onResetWidth,
   className,
   children,
@@ -100,6 +102,8 @@ export default function ResizableHeaderCell({
         document.body.classList.remove('is-col-resizing');
         if (commit) {
           onResizeEnd?.(lastWidth);
+        } else {
+          onResizeCancel?.();
         }
       }
     };
@@ -126,7 +130,7 @@ export default function ResizableHeaderCell({
       if (event && 'pointerId' in event && (event as PointerEvent).pointerId !== pointerId) {
         return;
       }
-      finish(hasMoved);
+      finish(false);
     };
 
     activeGestureRef.current = { pointerId, cleanup: () => finish(false) };

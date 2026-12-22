@@ -74,6 +74,10 @@ export function useClientColumnWidths() {
     persistCustomColumnWidths(next);
   }, []);
 
+  const discardColumnPreview = useCallback(() => {
+    setCustomWidths(committedRef.current);
+  }, []);
+
   const resetColumnWidth = useCallback((key: ClientColumnKey) => {
     if (!(key in committedRef.current)) {
       setCustomWidths((prev) => {
@@ -115,6 +119,7 @@ export function useClientColumnWidths() {
     widthFor,
     previewColumnWidth,
     commitColumnWidth,
+    discardColumnPreview,
     resetColumnWidth,
     resetAllWidths,
   };
