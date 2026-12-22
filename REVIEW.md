@@ -14,7 +14,7 @@ Mark every finding with exactly one of these, at the start of the finding:
 | CRITICAL | Security, data loss, corruption, or a severe production failure. |
 | HIGH | A significant functional or production issue. Everything under "What HIGH means here" is at least this. |
 | MEDIUM | A real bug, or a meaningful reliability or performance problem. |
-| LOW | A minor but legitimate issue, including an ordinary `CLAUDE.md` violation the change introduces — a source comment block over two lines, a fix larger than the bug it removes, a test `CLAUDE.md` rejects outright. Never formatting or personal style. |
+| LOW | A minor but legitimate issue, including an ordinary `CLAUDE.md` violation the change introduces — a source comment block over two lines, an addition the correct fix does not need (never its size alone), a test `CLAUDE.md` rejects outright. Never formatting or personal style. |
 
 A CRITICAL or HIGH finding this pull request introduced or made worse is
 blocking: worth fixing before it merges. So is a check this change turned red,

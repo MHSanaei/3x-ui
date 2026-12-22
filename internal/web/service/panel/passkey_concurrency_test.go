@@ -3,19 +3,18 @@ package panel
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 func TestPasskeyCredentialTransactions(t *testing.T) {
@@ -27,8 +26,10 @@ func TestPasskeyCredentialTransactions(t *testing.T) {
 				usePasskeyTestSchema(t)
 			}
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
-			t.Run("enroll_before_reset", testEnrollBeforeReset)
-			t.Run("reset_before_enroll", testResetBeforeEnroll)
+			t.Run("enroll_before_reset", func(t *testing.T) { testEnrollmentAndReset(t, false, false) })
+			t.Run("reset_before_enroll", func(t *testing.T) { testEnrollmentAndReset(t, false, true) })
+			t.Run("enroll_before_ui_reset", func(t *testing.T) { testEnrollmentAndReset(t, true, false) })
+			t.Run("ui_reset_before_enroll", func(t *testing.T) { testEnrollmentAndReset(t, true, true) })
 			t.Run("concurrent_limit", testPasskeyLimit)
 			t.Run("reset_rollback", testPasskeyRollback)
 		})
@@ -41,59 +42,26 @@ func usePasskeyTestSchema(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set XUI_TEST_PG_DSN for Postgres passkey transactions")
 	}
-	db, err := gorm.Open(postgres.Open(dsn))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
-	schema := fmt.Sprintf("passkey_test_%d", time.Now().UnixNano())
-	if err := db.Exec("CREATE SCHEMA " + schema).Error; err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := db.Exec("DROP SCHEMA " + schema + " CASCADE").Error; err != nil {
-			t.Error(err)
-		}
-	})
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		u, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := u.Query()
-		q.Set("search_path", schema)
-		u.RawQuery = q.Encode()
-		dsn = u.String()
-	} else {
-		dsn += " search_path=" + schema
-	}
 	t.Setenv("XUI_DB_DSN", dsn)
+	cleanup, err := testpg.IsolatePackage("passkey_transactions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 }
 
-// Hold the first write uncommitted until the other connection is waiting on it.
-// SQLite waits at BEGIN IMMEDIATE; Postgres waits on the user's row.
-func overlappingWrites(t *testing.T, first func(*gorm.DB) error, second func() error) error {
+// Start the second write inside the first transaction's callback, before commit.
+// SQLite waits at BEGIN IMMEDIATE and Postgres waits on the user's row.
+func waitForPasskeyWrite(t *testing.T, tx *gorm.DB, second func() error) <-chan error {
 	t.Helper()
 	db := database.GetDB()
 	pool, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := db.Begin()
-	if tx.Error != nil {
-		t.Fatal(tx.Error)
-	}
-	defer tx.Rollback()
-	if err := first(tx); err != nil {
-		t.Fatal(err)
-	}
 	var blocker int
 	if database.IsPostgres() {
-		if err := tx.Raw("SELECT pg_backend_pid()").Scan(&blocker).Error; err != nil {
+		if err := tx.Session(&gorm.Session{NewDB: true}).Raw("SELECT pg_backend_pid()").Scan(&blocker).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,47 +86,66 @@ func overlappingWrites(t *testing.T, first func(*gorm.DB) error, second func() e
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	if err := tx.Commit().Error; err != nil {
+	return done
+}
+
+func overlappingWrites(t *testing.T, resetFirst bool, first, second func() error) error {
+	t.Helper()
+	db := database.GetDB()
+	cb, step := db.Callback().Create(), "gorm:create"
+	if resetFirst {
+		cb, step = db.Callback().Delete(), "gorm:delete"
+	}
+	var done <-chan error
+	started := false
+	const hook = "test:passkey_overlap"
+	if err := cb.After(step).Register(hook, func(tx *gorm.DB) {
+		if tx.Error == nil && tx.Statement.Table == "passkeys" && !started {
+			started = true
+			done = waitForPasskeyWrite(t, tx, second)
+		}
+	}); err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cb.Remove(hook) })
+	if err := first(); err != nil {
+		t.Fatal(err)
+	}
+	if done == nil {
+		t.Fatal("first write did not touch passkeys")
 	}
 	return <-done
 }
 
-func testEnrollBeforeReset(t *testing.T) {
+func testEnrollmentAndReset(t *testing.T, ui, resetFirst bool) {
+	t.Helper()
 	var s UserService
 	u, err := s.GetFirstUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = overlappingWrites(t, func(db *gorm.DB) error {
-		return savePasskey(db, &model.Passkey{UserID: u.Id, CredentialID: "old"}, u.LoginEpoch)
-	}, func() error {
+	enroll := func() error {
+		return savePasskey(database.GetDB(), &model.Passkey{UserID: u.Id, CredentialID: "pending"}, u.LoginEpoch)
+	}
+	reset := func() error {
+		if ui {
+			_, err := s.UpdateUserWithEpoch(u.Id, u.LoginEpoch, "reset", "new password")
+			return err
+		}
 		return s.UpdateFirstUser("reset", "new password")
-	})
-	if err != nil {
+	}
+	if resetFirst {
+		if err := overlappingWrites(t, true, reset, enroll); !errors.Is(err, errPasskey) {
+			t.Fatalf("stale enrollment: got %v, want errPasskey", err)
+		}
+	} else if err := overlappingWrites(t, false, enroll, reset); err != nil {
 		t.Fatal(err)
 	}
 	if keys, err := s.Passkeys(u.Id); err != nil || len(keys) != 0 {
 		t.Fatalf("after reset: %d keys, %v", len(keys), err)
 	}
-}
-
-func testResetBeforeEnroll(t *testing.T) {
-	var s UserService
-	u, err := s.GetFirstUser()
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = overlappingWrites(t, func(tx *gorm.DB) error {
-		return updateCredentials(tx, u.Id, "changed", "different hash")
-	}, func() error {
-		return savePasskey(database.GetDB(), &model.Passkey{UserID: u.Id, CredentialID: "stale"}, u.LoginEpoch)
-	})
-	if !errors.Is(err, errPasskey) {
-		t.Fatalf("stale enrollment: got %v, want errPasskey", err)
-	}
-	if keys, err := s.Passkeys(u.Id); err != nil || len(keys) != 0 {
-		t.Fatalf("after stale enrollment: %d keys, %v", len(keys), err)
+	if after, err := s.GetFirstUser(); err != nil || after.LoginEpoch != u.LoginEpoch+1 {
+		t.Fatalf("reset did not advance epoch once: %v", err)
 	}
 }
 
@@ -181,8 +168,8 @@ func testPasskeyLimit(t *testing.T) {
 	if err := db.Create(&keys).Error; err != nil {
 		t.Fatal(err)
 	}
-	err = overlappingWrites(t, func(tx *gorm.DB) error {
-		return savePasskey(tx, &model.Passkey{UserID: u.Id, CredentialID: "last"}, u.LoginEpoch)
+	err = overlappingWrites(t, false, func() error {
+		return savePasskey(db, &model.Passkey{UserID: u.Id, CredentialID: "last"}, u.LoginEpoch)
 	}, func() error {
 		return savePasskey(db, &model.Passkey{UserID: u.Id, CredentialID: "over"}, u.LoginEpoch)
 	})
@@ -226,7 +213,7 @@ func testPasskeyRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = cb.Remove("test:fail_reset") })
-			if err := s.UpdateUser(u.Id, "changed", "different password"); !errors.Is(err, fail) {
+			if _, err := s.UpdateUserWithEpoch(u.Id, u.LoginEpoch, "changed", "different password"); !errors.Is(err, fail) {
 				t.Fatalf("reset returned %v, want %v", err, fail)
 			}
 			if got, err := s.GetFirstUser(); err != nil || *got != *u {

@@ -74,9 +74,10 @@ const (
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64
 
-	// maxDecodeBytes bounds in-memory decompression to defuse a zstd bomb from
+	// MaxMovePeerDecodedBytes bounds in-memory decompression to defuse a zstd bomb from
 	// an (authenticated) node-API caller.
-	maxDecodeBytes = 16 << 20
+	MaxMovePeerDecodedBytes = 16 << 20
+	maxDecodeBytes          = MaxMovePeerDecodedBytes
 
 	// Node requests reuse a small history and keep a fixed upper bound on
 	// retained encoder workspaces, even on a master with many CPUs.

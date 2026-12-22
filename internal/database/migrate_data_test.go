@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -247,14 +248,18 @@ func openCopyTestDB(t *testing.T, path string) *gorm.DB {
 	return db
 }
 
-func TestCopyPasskeysPreservesCredentialsAndReportsErrors(t *testing.T) {
-	src := openCopyTestDB(t, t.TempDir()+"/source.db")
-	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
-	want := model.Passkey{
+func migrationPasskey() model.Passkey {
+	return model.Passkey{
 		ID: 23, UserID: 7, Origin: "https://panel.example:8443", Name: "phone",
 		Handle: "user-handle", CredentialID: "credential-id", Credential: `{"id":"AQID"}`,
 		CreatedAt: 123, LastUsed: 456,
 	}
+}
+
+func TestCopyPasskeysPreservesCredentialsAndReportsErrors(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
+	want := migrationPasskey()
 	for _, db := range []*gorm.DB{src, dst} {
 		if err := db.AutoMigrate(&model.Passkey{}); err != nil {
 			t.Fatal(err)
@@ -743,19 +748,81 @@ func TestCopyInboundMoveTablesAcceptLegacySourceAndPreserveReservations(t *testi
 	}
 }
 
-func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
+func migrationRoundTripDSN(t *testing.T, name string) string {
+	t.Helper()
 	dsn := os.Getenv("XUI_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("set XUI_TEST_PG_DSN for PostgreSQL migration tests")
 	}
 	t.Setenv("XUI_DB_TYPE", DialectPostgres)
 	t.Setenv("XUI_DB_DSN", dsn)
-	cleanup, err := testpg.IsolatePackage("inbound_move_round_trip")
+	cleanup, err := testpg.IsolatePackage(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	dsn = os.Getenv("XUI_DB_DSN")
+	return os.Getenv("XUI_DB_DSN")
+}
+
+func TestMigrateData_PasskeysRoundTrip(t *testing.T) {
+	dsn := migrationRoundTripDSN(t, "passkey_round_trip")
+	pg, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeGorm(pg) })
+
+	// Reuse the populated destination to detect stale keys surviving a legacy restore.
+	for _, tc := range []struct {
+		name string
+		keys []model.Passkey
+	}{
+		{"populated", []model.Passkey{migrationPasskey()}},
+		{"legacy", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcPath := t.TempDir() + "/source.db"
+			src := openCopyTestDB(t, srcPath)
+			for _, m := range migrationModels() {
+				if _, ok := m.(*model.Passkey); ok && tc.keys == nil {
+					continue
+				}
+				if err := src.AutoMigrate(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			user := model.User{Id: 7, Username: tc.name, Password: "pw", LoginEpoch: 5}
+			if err := src.Create(&user).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range tc.keys {
+				if err := src.Create(&key).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := MigrateData(srcPath, dsn); err != nil {
+				t.Fatal(err)
+			}
+			dstPath := t.TempDir() + "/restored.db"
+			if err := ExportPostgresToSQLite(dsn, dstPath); err != nil {
+				t.Fatal(err)
+			}
+			for _, db := range []*gorm.DB{pg, openCopyTestDB(t, dstPath)} {
+				var users []model.User
+				if err := db.Find(&users).Error; err != nil || len(users) != 1 || users[0] != user {
+					t.Fatalf("%s failed to preserve the user and epoch: %v", db.Name(), err)
+				}
+				var keys []model.Passkey
+				if err := db.Find(&keys).Error; err != nil || !slices.Equal(keys, tc.keys) {
+					t.Fatalf("%s passkey mismatch: got %d rows, want %d (%v)", db.Name(), len(keys), len(tc.keys), err)
+				}
+			}
+		})
+	}
+}
+
+func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
+	dsn := migrationRoundTripDSN(t, "inbound_move_round_trip")
 	require := func(err error) {
 		t.Helper()
 		if err != nil {

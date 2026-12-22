@@ -170,16 +170,13 @@
   .nodes-table colgroup {
     display: none;
   }
-  .nodes-table .ant-table-thead > tr > th:not(:first-child) {
+  .nodes-table .ant-table-thead > tr > th {
     position: absolute;
     width: 1px;
     height: 1px;
     padding: 0;
     overflow: hidden;
     clip-path: inset(50%);
-  }
-  .nodes-table .ant-table-thead > tr > th:first-child {
-    border-radius: 8px;
   }
   .nodes-table .ant-table-tbody > tr.ant-table-row {
     display: grid;

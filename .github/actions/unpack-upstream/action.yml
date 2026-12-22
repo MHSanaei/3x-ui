@@ -1,0 +1,26 @@
+name: Unpack upstream sources
+description: >-
+  Unpacks every Go module go.mod pins, xray-core and Go's standard library under
+  .upstream/, for a Claude job to read.
+
+# The caller checks out a trusted go.mod at the workspace root first. The dot
+# directory keeps all of it out of a repository-wide rg.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: false
+    - shell: bash
+      env:
+        GOMODCACHE: ${{ github.workspace }}/.upstream/gomod
+      run: |
+        set -euo pipefail
+        mkdir -p .upstream/go/src
+        tar -C "$(go env GOROOT)/src" --exclude=./cmd --exclude=testdata -cf - . | tar -x -C .upstream/go/src
+        # All of them: #7607 was judged on fragments of a module left out here.
+        go mod download
+        # Its pinned pseudo-version is long enough that the model put the path in
+        # a shell variable, and a command with a variable is refused.
+        ln -s "$(go list -m -f '{{.Dir}}' github.com/xtls/xray-core)" .upstream/xray-core

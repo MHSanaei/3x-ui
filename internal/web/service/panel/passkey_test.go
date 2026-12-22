@@ -42,22 +42,47 @@ func TestPasskeyChallengeIsBoundAndSingleUse(t *testing.T) {
 }
 
 func TestPasskeyChallengeStoreEvictsOldestWhenFull(t *testing.T) {
-	var store PasskeyChallenges
-	now := time.Now()
-	for i := 0; i < 1024; i++ {
-		flow := PasskeyFlow{Origin: "https://panel.test", UserID: 1, Deadline: now.Add(time.Duration(i+1) * time.Second)}
-		if !store.Put(fmt.Sprintf("k%d", i), flow) {
-			t.Fatalf("fill %d rejected", i)
-		}
-	}
-	if !store.Put("new", PasskeyFlow{Origin: "https://panel.test", UserID: 1, Deadline: now.Add(time.Hour)}) {
-		t.Fatal("full store rejected a new ceremony")
-	}
-	if _, ok := store.Take("k0", "https://panel.test", 1); ok {
-		t.Fatal("oldest ceremony was not evicted")
-	}
-	if _, ok := store.Take("new", "https://panel.test", 1); !ok {
-		t.Fatal("new ceremony missing")
+	const origin = "https://panel.test"
+	for _, tc := range []struct {
+		name             string
+		userID, capacity int
+	}{
+		{"login", 0, 1024},
+		{"enrollment", 1, 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var store PasskeyChallenges
+			start := time.Now().Add(time.Minute)
+			put := func(key string, n int) {
+				t.Helper()
+				if !store.Put(key, PasskeyFlow{Origin: origin, UserID: tc.userID, Deadline: start.Add(time.Duration(n) * time.Second)}) {
+					t.Fatalf("rejected %s", key)
+				}
+			}
+			for i := range tc.capacity {
+				put(fmt.Sprint(i), i)
+			}
+			pool, _ := store.pool(tc.userID)
+			if got := len(pool); got != tc.capacity {
+				t.Fatalf("filled pool has %d entries, want %d", got, tc.capacity)
+			}
+			put("0", tc.capacity)
+			if got := len(pool); got != tc.capacity {
+				t.Fatalf("retry left %d entries, want %d", got, tc.capacity)
+			}
+			put("new", tc.capacity+1)
+			if got := len(pool); got != tc.capacity {
+				t.Fatalf("overflow left %d entries, want %d", got, tc.capacity)
+			}
+			if _, ok := store.Take("1", origin, tc.userID); ok {
+				t.Fatal("oldest entry survived eviction")
+			}
+			for _, key := range []string{"new", "0", fmt.Sprint(tc.capacity - 1)} {
+				if _, ok := store.Take(key, origin, tc.userID); !ok {
+					t.Fatalf("lost entry %s", key)
+				}
+			}
+		})
 	}
 }
 
@@ -86,11 +111,11 @@ func TestCredentialChangeRemovesPasskeys(t *testing.T) {
 		return n
 	}
 	seed()
-	if err := s.UpdateUser(user.Id, "renamed", "new password value"); err != nil {
+	if _, err := s.UpdateUserWithEpoch(user.Id, user.LoginEpoch, "renamed", "new password value"); err != nil {
 		t.Fatal(err)
 	}
 	if got := count(); got != 0 {
-		t.Fatalf("UpdateUser left %d passkeys", got)
+		t.Fatalf("UpdateUserWithEpoch left %d passkeys", got)
 	}
 	seed()
 	if err := s.UpdateFirstUser("renamed-again", "another password"); err != nil {

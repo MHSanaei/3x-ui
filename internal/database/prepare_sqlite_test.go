@@ -58,7 +58,11 @@ func TestPrepareSQLiteForMigration(t *testing.T) {
 			t.Fatalf("sql db: %v", err)
 		}
 		for _, table := range []string{"client_groups", "client_global_traffics", "outbound_subscriptions"} {
-			if !sqliteTableExists(sqlDB, table) {
+			exists, err := sqliteTableExists(t.Context(), sqlDB, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !exists {
 				t.Errorf("table %s was not created by the schema upgrade", table)
 			}
 		}

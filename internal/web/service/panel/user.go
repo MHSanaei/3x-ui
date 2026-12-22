@@ -128,53 +128,49 @@ func (s *UserService) BumpLoginEpoch() error {
 		Error
 }
 
-func (s *UserService) UpdateUser(id int, username string, password string) error {
+var ErrUserEpochConflict = errors.New("user session epoch changed; please sign in again")
+
+// UpdateUserWithEpoch commits credentials and their 2FA reset only at the
+// authenticated epoch, returning the epoch created by this write.
+func (s *UserService) UpdateUserWithEpoch(id int, expectedEpoch int64, username, password string) (int64, error) {
 	if len(username) > MaxUsernameLength {
-		return fmt.Errorf("username can not be longer than %d bytes", MaxUsernameLength)
+		return 0, fmt.Errorf("username can not be longer than %d bytes", MaxUsernameLength)
+	}
+	if username == "" || password == "" {
+		return 0, errors.New("username and password must not be empty")
 	}
 	db := database.GetDB()
 	hashedPassword, err := crypto.HashPasswordAsBcrypt(password)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	twoFactorEnable, err := s.settingService.GetTwoFactorEnable()
-	if err != nil {
-		return err
-	}
-
+	nextEpoch := expectedEpoch + 1
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := updateCredentials(tx, id, username, hashedPassword); err != nil {
+		result := tx.Model(model.User{}).
+			Where("id = ? AND login_epoch = ?", id, expectedEpoch).
+			Updates(map[string]any{
+				"username":    username,
+				"password":    hashedPassword,
+				"login_epoch": nextEpoch,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrUserEpochConflict
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error; err != nil {
 			return err
 		}
-		if twoFactorEnable {
-			return s.settingService.ResetTwoFactorInTx(tx)
-		}
-		return nil
+		return s.settingService.ResetTwoFactorOnCredentialUpdate(tx)
 	})
-	if err == nil && twoFactorEnable {
-		service.InvalidateSettingKey("twoFactorEnable")
-		service.InvalidateSettingKey("twoFactorToken")
+	if err != nil {
+		return 0, err
 	}
-	return err
-}
-
-// Lock the user before deleting keys so a pending enrollment either commits
-// before revocation or observes the new epoch and fails.
-func updateCredentials(tx *gorm.DB, id int, username, hashedPassword string) error {
-	result := tx.Model(model.User{}).Where("id = ?", id).
-		Updates(map[string]any{
-			"username":    username,
-			"password":    hashedPassword,
-			"login_epoch": gorm.Expr("login_epoch + 1"),
-		})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return tx.Where("user_id = ?", id).Delete(&model.Passkey{}).Error
+	service.InvalidateSettingKey("twoFactorEnable")
+	service.InvalidateSettingKey("twoFactorToken")
+	return nextEpoch, nil
 }
 
 func (s *UserService) UpdateFirstUser(username string, password string) error {
@@ -202,7 +198,20 @@ func (s *UserService) UpdateFirstUser(username string, password string) error {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		return updateCredentials(tx, user.Id, username, hashedPassword)
+		// Serialize against pending enrollment on the user row before revoking keys.
+		result := tx.Model(model.User{}).Where("id = ?", user.Id).
+			Updates(map[string]any{
+				"username":    username,
+				"password":    hashedPassword,
+				"login_epoch": gorm.Expr("login_epoch + 1"),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("user_id = ?", user.Id).Delete(&model.Passkey{}).Error
 	})
 }
 

@@ -11,6 +11,12 @@
     background 0.2s;
 }
 
+/* Beside the panel's own cards these take the same corners. */
+.sponsor-card-banner,
+.sponsor-card-card {
+  border-radius: 12px;
+}
+
 .sponsor-card:hover {
   border-color: var(--ant-color-primary);
 }
