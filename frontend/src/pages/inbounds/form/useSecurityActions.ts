@@ -167,7 +167,7 @@ export function useSecurityActions({
         messageApi.success(t('pages.inbounds.toasts.scanRealityTargetFeasible'));
       }
     } finally {
-      setScanning(false);
+      if (sessionRef.current === sessionKey) setScanning(false);
     }
   };
 

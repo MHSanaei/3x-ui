@@ -132,9 +132,13 @@ describe('a REALITY reply that arrives after its dialog was closed', () => {
 
   it('does not put a scanned target into another inbound', async () => {
     const reopen = await openForm();
-    fireEvent.click(screen.getByRole('button', { name: /^(radar-chart |scan )?Scan$/i }));
+    const scanButton = () => screen.getByRole('button', { name: /Scan$/ });
+    fireEvent.click(scanButton());
+    await settle();
+    expect(scanButton().className).toContain('ant-btn-loading');
     await reopen(second);
     expect(target()).toBe('second.test:443');
+    expect(scanButton().className).not.toContain('ant-btn-loading');
 
     await act(async () =>
       reply(

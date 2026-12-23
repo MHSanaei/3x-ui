@@ -485,6 +485,7 @@ export default function InboundFormModal({
     realityWatchDraft.current = null;
     editedInboundId.current = mode === 'edit' && dbInbound ? dbInbound.id : null;
     savedInboundId.current = null;
+    setScanning(false);
     setScanResult(null);
     setActiveTab('basic');
     const initialTag = (initial.tag ?? '') as string;
