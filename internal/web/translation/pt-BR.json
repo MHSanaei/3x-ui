@@ -1550,6 +1550,8 @@
       "subSettings": "Assinatura",
       "subEnable": "Ativar Serviço de Assinatura",
       "subEnableDesc": "Ativa o serviço de assinatura.",
+      "subPageEnable": "Ativar a página de assinatura",
+      "subPageEnableDesc": "Quando desativado, a página HTML da assinatura (e seus dados ?format=info) retorna 404, enquanto as respostas normais de assinatura (Base64, JSON, Clash) continuam funcionando. O link da página de perfil integrada deixa de ser anunciado.",
       "subJsonEnable": "Ativar/Desativar o endpoint de assinatura JSON de forma independente.",
       "subJsonEnableTitle": "Assinatura JSON",
       "subClashEnableTitle": "Assinatura Clash / Mihomo",

@@ -529,6 +529,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "subListen": {
         "type": "string"
       },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "subPath": {
         "type": "string"
       },
@@ -1458,6 +1462,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "subListen": {
         "type": "string"
+      },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
       },
       "subPath": {
         "type": "string"

@@ -1550,6 +1550,8 @@
       "subSettings": "Abonelik",
       "subEnable": "Abonelik Hizmeti",
       "subEnableDesc": "Abonelik hizmetini etkinleştirir/devre dışı bırakır.",
+      "subPageEnable": "Abonelik sayfasını etkinleştir",
+      "subPageEnableDesc": "Kapalıyken HTML abonelik sayfası (ve ?format=info verisi) 404 döndürür; normal abonelik yanıtları (Base64, JSON, Clash) çalışmaya devam eder. Yerleşik profil sayfası bağlantısı artık duyurulmaz.",
       "subJsonEnable": "JSON abonelik uç noktasını bağımsız olarak etkinleştirir/devre dışı bırakır.",
       "subJsonEnableTitle": "JSON Aboneliği",
       "subClashEnableTitle": "Clash / Mihomo Aboneliği",

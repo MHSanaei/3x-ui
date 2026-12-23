@@ -1684,6 +1684,8 @@
       "subSettings": "Odber konfigurácií",
       "subEnable": "Služba odberu konfigurácií",
       "subEnableDesc": "Zapnúť alebo vypnúť službu odberu konfigurácií.",
+      "subPageEnable": "Povoliť stránku predplatného",
+      "subPageEnableDesc": "Keď je vypnuté, HTML stránka predplatného (a jej údaje ?format=info) vráti 404, zatiaľ čo bežné odpovede predplatného (Base64, JSON, Clash) naďalej fungujú. Odkaz na vstavanú stránku profilu sa už neoznamuje.",
       "subJsonEnable": "Samostatne zapnúť alebo vypnúť koncový bod odberu JSON.",
       "subJsonEnableTitle": "Odber JSON",
       "subClashEnableTitle": "Odber Clash / Mihomo",

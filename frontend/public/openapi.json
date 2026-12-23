@@ -555,6 +555,10 @@
           "subListen": {
             "type": "string"
           },
+          "subPageEnable": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "subPath": {
             "type": "string"
           },
@@ -1484,6 +1488,10 @@
           },
           "subListen": {
             "type": "string"
+          },
+          "subPageEnable": {
+            "nullable": true,
+            "type": "boolean"
           },
           "subPath": {
             "type": "string"
