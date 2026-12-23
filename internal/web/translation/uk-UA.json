@@ -1550,6 +1550,8 @@
       "subSettings": "Підписка",
       "subEnable": "Увімкнути службу підписки",
       "subEnableDesc": "Вмикає службу підписки.",
+      "subPageEnable": "Увімкнути сторінку підписки",
+      "subPageEnableDesc": "Якщо вимкнено, HTML-сторінка підписки (і її дані ?format=info) повертає 404, а звичайні відповіді підписки (Base64, JSON, Clash) продовжують працювати. Посилання на вбудовану сторінку профілю більше не передається.",
       "subJsonEnable": "Увімкнути/вимкнути JSON-кінець підписки незалежно.",
       "subJsonEnableTitle": "JSON-підписка",
       "subClashEnableTitle": "Підписка Clash / Mihomo",

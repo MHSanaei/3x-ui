@@ -90,6 +90,7 @@ export const AllSettingFieldsSchema = z
     subPath: absolutePath.optional(),
     subJsonPath: absolutePath.optional(),
     subClashEnable: z.boolean().optional(),
+    subPageEnable: z.boolean().optional(),
     subClashPath: absolutePath.optional(),
     subDomain: z.string().optional(),
     externalTrafficInformEnable: z.boolean().optional(),

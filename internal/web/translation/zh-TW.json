@@ -1550,6 +1550,8 @@
       "subSettings": "訂閱設定",
       "subEnable": "啟用訂閱服務",
       "subEnableDesc": "啟用訂閱服務功能",
+      "subPageEnable": "啟用訂閱頁面",
+      "subPageEnableDesc": "關閉後，HTML 訂閱頁面（及其 ?format=info 資料）會回傳 404，一般訂閱回應（Base64、JSON、Clash）不受影響。內建設定檔頁面連結也不再下發。",
       "subJsonEnable": "獨立啟用/停用 JSON 訂閱端點。",
       "subJsonEnableTitle": "JSON 訂閱",
       "subClashEnableTitle": "Clash / Mihomo 訂閱",

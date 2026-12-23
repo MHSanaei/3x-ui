@@ -466,7 +466,7 @@ export const UnlimitedDelayedAndLeftoverFlow: Story = {
     );
     await expect(within(traffic!).getByText(/\/ ∞$/)).toBeTruthy();
     await expect(within(traffic!).queryByText(/Remaining/)).toBeNull();
-    const start = within(duration!).getByText(/^Start After First Use: 7d$/);
+    const start = within(duration!).getByText('Start After First Use: \u20667d\u2069');
     await expect(start.closest('.ant-tag')!.className).toMatch(/ant-tag-blue/);
     const tags = body.querySelector<HTMLElement>('.client-info-tags')!;
     await waitFor(() => expect(within(tags).getByText('Flow: xtls-rprx-vision')).toBeVisible());

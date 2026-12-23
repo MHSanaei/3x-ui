@@ -46,6 +46,7 @@ const (
 	DefaultSubTrafficDepletedTemplate = "🚫 {{EMAIL}} | Traffic Depleted | {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
 	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
 	maxRegexLength                    = 2048
+	subPageEnableKey                  = "subPageEnable"
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -209,6 +210,7 @@ var defaultValueMap = map[string]string{
 	"subJsonPath":                 "/json/",
 	"subJsonURI":                  "",
 	"subClashEnable":              "false",
+	subPageEnableKey:              "true",
 	"subClashPath":                "/clash/",
 	"subClashURI":                 "",
 	"subClashEnableRouting":       "false",
@@ -394,6 +396,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
 	if allSetting.RestartOnClientDepleted == nil {
 		allSetting.RestartOnClientDepleted = new(allSetting.RestartXrayOnClientDisable)
+	}
+	if allSetting.SubPageEnable == nil {
+		allSetting.SubPageEnable = new(true)
 	}
 	return allSetting, nil
 }
@@ -1471,6 +1476,10 @@ func (s *SettingService) GetSubClashEnable() (bool, error) {
 	return s.getBool("subClashEnable")
 }
 
+func (s *SettingService) GetSubPageEnable() (bool, error) {
+	return s.getBool(subPageEnableKey)
+}
+
 func (s *SettingService) GetSubClashPath() (string, error) {
 	return s.getString("subClashPath")
 }
@@ -2012,11 +2021,12 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			}
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
+				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey {
+			if key == restartOnDepletedKey || key == subPageEnableKey {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

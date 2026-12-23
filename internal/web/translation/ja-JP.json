@@ -1550,6 +1550,8 @@
       "subSettings": "サブスクリプション設定",
       "subEnable": "サブスクリプションサービスを有効にする",
       "subEnableDesc": "サブスクリプションサービス機能を有効にする",
+      "subPageEnable": "サブスクリプションページを有効にする",
+      "subPageEnableDesc": "オフにすると、HTML のサブスクリプションページ（およびその ?format=info データ）は 404 を返し、通常のサブスクリプション応答（Base64、JSON、Clash）は引き続き動作します。組み込みプロフィールページのリンクも通知されなくなります。",
       "subJsonEnable": "JSON サブスクリプションのエンドポイントを個別に有効/無効にする。",
       "subJsonEnableTitle": "JSON サブスクリプション",
       "subClashEnableTitle": "Clash / Mihomo サブスクリプション",

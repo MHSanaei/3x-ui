@@ -13,6 +13,7 @@ import {
 
 import { ClipboardManager, FileManager, HttpUtil, IntlUtil, SizeFormatter } from '@/utils';
 import { formatInboundLabel, formatTunnelConfigMeta } from '@/lib/inbounds/label';
+import { delayedStartText } from '@/lib/clients/delayed-start';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
@@ -111,10 +112,7 @@ export default function ClientInfoModal({
   const { t } = useTranslation();
   const expiryLabel = (ts?: number) => {
     if (!ts) return '∞';
-    if (ts < 0) {
-      const days = Math.round(ts / -86400000);
-      return `${t('pages.clients.delayedStart')}: ${days}d`;
-    }
+    if (ts < 0) return delayedStartText(t('pages.clients.delayedStart'), ts);
     return IntlUtil.formatDate(ts, datepicker);
   };
   const dateLabel = (ts?: number) => (!ts || ts <= 0 ? '-' : IntlUtil.formatDate(ts, datepicker));
