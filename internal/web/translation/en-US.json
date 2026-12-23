@@ -2309,7 +2309,14 @@
       "wechatReportTime": "Report schedule",
       "wechatReportTimeDesc": "Use a cron expression or a preset such as @daily.",
       "wechatEvents": "Event alerts",
-      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
+      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
+      "subLeakAlertEnable": "Suspected subscription sharing",
+      "subLeakAlertEnableDesc": "Alerts are best effort. External notification providers receive sampled client emails and IP addresses or IPv6 /64 prefixes. Distinct addresses can be legitimate.",
+      "subLeakAlertMaxIPs": "Max distinct addresses",
+      "subLeakAlertMaxIPsDesc": "Counts may be lower bounds when the detector reaches capacity.",
+      "subLeakAlertWindowHours": "Detection window (hours)",
+      "subLeakAlertWindowHoursDesc": "History is in memory and is lost on reload, restart or eviction. IPv6 is grouped by /64.",
+      "eventSubLeakDetected": "Suspected subscription sharing"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Install <b>v2rayNG</b> or <b>Hiddify</b> from Google Play.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, tap <b>+</b> → <b>Import from clipboard</b>.\n4. Refresh the subscription, pick a server and connect.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Install <b>Hiddify</b> or <b>v2rayN</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
       "guideMacos": "💻 <b>macOS</b>\n1. Install <b>Hiddify</b> or <b>V2Box</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Install <b>Hiddify</b> (AppImage) or <b>Nekoray</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Install <b>Hiddify</b> (AppImage) or <b>Nekoray</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
+      "subLeakDetected": "Suspected subscription sharing: {{ .Count }} distinct addresses (limit {{ .Limit }}) within {{ .Hours }} hours"
     },
     "buttons": {
       "closeKeyboard": "❌ Close Keyboard",

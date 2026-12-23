@@ -2309,7 +2309,14 @@
       "wechatReportTime": "Plán prehľadov",
       "wechatReportTimeDesc": "Použite výraz cron alebo predvoľbu ako @daily.",
       "wechatEvents": "Upozornenia na udalosti",
-      "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení."
+      "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení.",
+      "subLeakAlertEnable": "Podozrenie na zdieľanie odberu",
+      "subLeakAlertEnableDesc": "Doručenie upozornení nie je zaručené. Externí poskytovatelia dostanú vzorky e-mailov a IP adries klientov alebo prefixov IPv6 /64. Viacero adries môže byť bežné.",
+      "subLeakAlertMaxIPs": "Maximum rôznych adries",
+      "subLeakAlertMaxIPsDesc": "Po dosiahnutí kapacity môže počet predstavovať dolnú hranicu.",
+      "subLeakAlertWindowHours": "Okno zisťovania (hodiny)",
+      "subLeakAlertWindowHoursDesc": "História v pamäti sa stráca pri opätovnom načítaní, reštarte alebo vyradení záznamov. IPv6 sa zoskupuje podľa /64.",
+      "eventSubLeakDetected": "Podozrenie na zdieľanie odberu"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Z Google Play si nainštalujte <b>v2rayNG</b> alebo <b>Hiddify</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii ťuknite na <b>+</b> → <b>Import from clipboard</b>.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Nainštalujte si <b>Hiddify</b> alebo <b>v2rayN</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
       "guideMacos": "💻 <b>macOS</b>\n1. Nainštalujte si <b>Hiddify</b> alebo <b>V2Box</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Nainštalujte si <b>Hiddify</b> (AppImage) alebo <b>Nekoray</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Nainštalujte si <b>Hiddify</b> (AppImage) alebo <b>Nekoray</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
+      "subLeakDetected": "Podozrenie na zdieľanie odberu: {{ .Count }} rôznych adries (limit {{ .Limit }}) za {{ .Hours }} hod."
     },
     "buttons": {
       "closeKeyboard": "❌ Zavrieť klávesnicu",

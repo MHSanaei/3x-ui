@@ -2179,7 +2179,14 @@
       "wechatReportTime": "Jadwal laporan",
       "wechatReportTimeDesc": "Gunakan ekspresi cron atau preset seperti @daily.",
       "wechatEvents": "Peringatan peristiwa",
-      "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan."
+      "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan.",
+      "subLeakAlertEnable": "Dugaan berbagi langganan",
+      "subLeakAlertEnableDesc": "Pengiriman peringatan tidak dijamin. Penyedia notifikasi eksternal menerima sampel email dan alamat IP klien atau prefiks IPv6 /64. Beberapa alamat bisa sah.",
+      "subLeakAlertMaxIPs": "Maksimum alamat berbeda",
+      "subLeakAlertMaxIPsDesc": "Hitungan dapat berupa batas bawah saat kapasitas tercapai.",
+      "subLeakAlertWindowHours": "Jendela deteksi (jam)",
+      "subLeakAlertWindowHoursDesc": "Riwayat dalam memori hilang saat pemuatan ulang, mulai ulang, atau entri dikeluarkan. IPv6 dikelompokkan per /64.",
+      "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Pasang <b>v2rayNG</b> atau <b>Hiddify</b> dari Google Play.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, ketuk <b>+</b> → <b>Import from clipboard</b>.\n4. Segarkan langganan, pilih server, lalu sambungkan.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Pasang <b>Hiddify</b> atau <b>v2rayN</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
       "guideMacos": "💻 <b>macOS</b>\n1. Pasang <b>Hiddify</b> atau <b>V2Box</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
+      "subLeakDetected": "Dugaan berbagi langganan: {{ .Count }} alamat berbeda (batas {{ .Limit }}) dalam {{ .Hours }} jam"
     },
     "buttons": {
       "closeKeyboard": "❌ Tutup Papan Ketik",

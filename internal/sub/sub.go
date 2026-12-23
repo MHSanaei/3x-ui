@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
@@ -165,6 +166,23 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		}
 		subRateLimit = min(subRateLimit, subRateLimitMaxPerMinute)
 		subRateLimiterInst = newSubRateLimiter(subRateLimit, subRateLimitWindow)
+		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+			subRateTrustedCIDRs = value
+		}
+	}
+
+	var subLeakDetectorInst *subLeakDetector
+	if subLeakAlertEnable, err := s.settingService.GetSubLeakAlertEnable(); err == nil && subLeakAlertEnable {
+		maxIPs, err := s.settingService.GetSubLeakAlertMaxIPs()
+		if err != nil || maxIPs < subLeakMinMaxIPs {
+			maxIPs = subLeakDefaultMaxIPs
+		}
+		windowHours, err := s.settingService.GetSubLeakAlertWindowHours()
+		if err != nil || windowHours < subLeakMinWindowHours {
+			windowHours = subLeakDefaultWindowHours
+		}
+		windowHours = min(windowHours, subLeakMaxWindowHours)
+		subLeakDetectorInst = newSubLeakDetector(maxIPs, time.Duration(windowHours)*time.Hour)
 		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
 			subRateTrustedCIDRs = value
 		}
@@ -417,6 +435,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBIncyEnableRouting(SubIncyEnableRouting),
 		WithSUBIncyRoutingRules(SubIncyRoutingRules),
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),
+		WithSUBLeakDetector(subLeakDetectorInst, subRateTrustedCIDRs, func(e eventbus.Event) {
+			if bus := service.GetEventBus(); bus != nil {
+				bus.Publish(e)
+			}
+		}),
 	)
 
 	return engine, nil

@@ -2179,7 +2179,14 @@
       "wechatReportTime": "报告时间",
       "wechatReportTimeDesc": "使用 Cron 表达式或 @daily 等预设。",
       "wechatEvents": "事件告警",
-      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。"
+      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。",
+      "subLeakAlertEnable": "疑似共享订阅",
+      "subLeakAlertEnableDesc": "提醒不保证送达。外部通知服务会收到客户端邮箱及 IP 地址或 IPv6 /64 前缀的样本。使用多个地址可能是正常行为。",
+      "subLeakAlertMaxIPs": "不同地址数上限",
+      "subLeakAlertMaxIPsDesc": "达到容量上限时，计数可能仅为下限。",
+      "subLeakAlertWindowHours": "检测窗口（小时）",
+      "subLeakAlertWindowHoursDesc": "历史记录仅存于内存，重新加载、重启或淘汰条目时会丢失。IPv6 按 /64 分组。",
+      "eventSubLeakDetected": "疑似共享订阅"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>安卓</b>\n1. 从 Google Play 安装 <b>v2rayNG</b> 或 <b>Hiddify</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中点击 <b>+</b> → <b>Import from clipboard</b>。\n4. 更新订阅，选择服务器并连接。",
       "guideWindows": "🪟 <b>Windows</b>\n1. 安装 <b>Hiddify</b> 或 <b>v2rayN</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
       "guideMacos": "💻 <b>macOS</b>\n1. 安装 <b>Hiddify</b> 或 <b>V2Box</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. 安装 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. 安装 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
+      "subLeakDetected": "疑似共享订阅：{{ .Hours }} 小时内有 {{ .Count }} 个不同地址（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ 关闭键盘",
