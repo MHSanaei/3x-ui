@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/goccy/go-json"
 	yaml "github.com/goccy/go-yaml"
@@ -366,46 +368,186 @@ func ensureUniqueProxyNames(proxies []map[string]any) {
 }
 
 // dropUnusableDialerProxies runs on the merged document: mihomo refuses a whole profile when
-// a dialer-proxy names nothing in it or loops, and cannot dial one whose group leads back.
+// a dialer-proxy names nothing in it or loops, and crashes dialling one whose group leads back.
 func dropUnusableDialerProxies(config map[string]any, proxies []map[string]any) {
-	next := make(map[string][]any)
-	var everyProxy []any
-	entries, _ := asAnySlice(config["proxies"])
-	for _, value := range entries {
-		entry, _ := value.(map[string]any)
-		name, _ := entry["name"].(string)
-		next[name] = []any{entry["dialer-proxy"]}
-		everyProxy = append(everyProxy, name)
+	if !slices.ContainsFunc(proxies, func(proxy map[string]any) bool { return proxy["dialer-proxy"] != nil }) {
+		return
 	}
-	entries, _ = asAnySlice(config["proxy-groups"])
-	for _, value := range entries {
-		entry, _ := value.(map[string]any)
-		name, _ := entry["name"].(string)
-		next[name], _ = asAnySlice(entry["proxies"])
-		if clashGroupHoldsEveryProxy(entry) {
-			next[name] = slices.Concat(next[name], everyProxy)
+	next := make(map[string][]string)
+	adapterTypes := make(map[string]string)
+	var everyProxy []string
+	var groups []map[string]any
+	readable := true
+	for _, section := range []string{"proxies", "proxy-groups"} {
+		entries, _ := asAnySlice(config[section])
+		for _, value := range entries {
+			entry, _ := value.(map[string]any)
+			readable = readable && clashEntryReadable(entry)
+			name, _ := entry["name"].(string)
+			adapterTypes[name] = clashAdapterType(entry)
+			if section == "proxies" {
+				dialer, _ := entry["dialer-proxy"].(string)
+				next[name] = []string{dialer}
+				everyProxy = append(everyProxy, name)
+			} else {
+				groups = append(groups, entry)
+			}
 		}
+	}
+	next["GLOBAL"] = everyProxy // Mihomo adds this group unless the profile defines it.
+	for _, group := range groups {
+		name, _ := group["name"].(string)
+		next[name] = clashGroupMembers(group, everyProxy, adapterTypes)
 	}
 	for _, proxy := range proxies {
 		via, _ := proxy["dialer-proxy"].(string)
 		name, _ := proxy["name"].(string)
-		if _, defined := next[via]; !defined || clashNameReaches(next, via, name, map[string]bool{}) {
+		if _, defined := next[via]; !readable || !defined || clashNameReaches(next, via, name, map[string]bool{}) {
 			delete(proxy, "dialer-proxy")
 			next[name] = nil
 		}
 	}
 }
 
-func clashGroupHoldsEveryProxy(group map[string]any) bool {
-	for _, key := range []string{"filter", "exclude-filter", "exclude-type"} {
-		if narrowed, _ := group[key].(string); narrowed != "" {
-			return false
+// clashEntryReadable refuses what only mihomo's weak decoding accepts, such as "Filter" or
+// "include-all: 1": guessing its meaning wrong would let a loop through.
+func clashEntryReadable(entry map[string]any) bool {
+	for key, value := range entry {
+		for _, field := range []string{
+			"name", "type", "dialer-proxy", "proxies", "include-all", "include-all-proxies",
+			"filter", "exclude-filter", "exclude-type", "empty-fallback",
+		} {
+			if strings.EqualFold(key, field) && (key != field || !clashFieldTyped(field, value)) {
+				return false
+			}
 		}
 	}
-	return group["include-all"] == true || group["include-all-proxies"] == true
+	return true
 }
 
-func clashNameReaches(next map[string][]any, from, target string, seen map[string]bool) bool {
+func clashFieldTyped(field string, value any) bool {
+	if value == nil {
+		return true
+	}
+	isString := func(value any) bool { _, ok := value.(string); return ok }
+	switch field {
+	case "include-all", "include-all-proxies":
+		_, ok := value.(bool)
+		return ok
+	case "proxies":
+		names, ok := asAnySlice(value)
+		return ok && !slices.ContainsFunc(names, func(name any) bool { return !isString(name) })
+	default:
+		return isString(value)
+	}
+}
+
+// clashAdapterType is the name exclude-type compares with, without regard to case.
+func clashAdapterType(entry map[string]any) string {
+	switch configType, _ := entry["type"].(string); configType {
+	case "ss":
+		return "Shadowsocks"
+	case "ssr":
+		return "ShadowsocksR"
+	case "select":
+		return "Selector"
+	default:
+		return strings.ReplaceAll(configType, "-", "")
+	}
+}
+
+// clashGroupMembers keeps a member the filters may or may not take in: a missed loop crashes
+// the client, a wrongly assumed one only makes the host dial directly.
+func clashGroupMembers(group map[string]any, everyProxy []string, adapterTypes map[string]string) []string {
+	text := func(field string) string { value, _ := group[field].(string); return value }
+	var members []string
+	listed, _ := asAnySlice(group["proxies"])
+	for _, value := range listed {
+		name, _ := value.(string)
+		members = append(members, name)
+	}
+	if group["include-all"] == true || group["include-all-proxies"] == true {
+		filter := newClashNameFilter(text("filter"))
+		for _, name := range everyProxy {
+			if matched, known := filter.match(name); filter.empty || matched || !known {
+				members = append(members, name)
+			}
+		}
+	}
+	exclude := newClashNameFilter(text("exclude-filter"))
+	excludedTypes := strings.Split(text("exclude-type"), "|")
+	members = slices.DeleteFunc(members, func(name string) bool {
+		if matched, _ := exclude.match(name); matched {
+			return true
+		}
+		adapterType := adapterTypes[name]
+		return adapterType != "" && slices.ContainsFunc(excludedTypes, func(excluded string) bool {
+			return strings.EqualFold(excluded, adapterType)
+		})
+	})
+	// Used once the filters leave nothing, which cannot be told for certain here.
+	return append(members, text("empty-fallback"))
+}
+
+// clashNameFilter answers for mihomo's regexp2 only where Go's engine reads a pattern the
+// same way; everything else is undecided.
+type clashNameFilter struct {
+	empty     bool
+	undecided bool
+	patterns  []*regexp.Regexp
+	folded    []*regexp.Regexp
+}
+
+// The engines agree on a class of plain characters and on a repeat count without leading
+// zeros. Other forms and letter escapes may parse in both and still match different names.
+var (
+	regexpSharedSyntax = regexp.MustCompile(`\[\^?(?:[0-9A-Za-z](?:-[0-9A-Za-z])?|[^\x00-\x7f])+\]` +
+		`|\{[1-9][0-9]?(?:,(?:[1-9][0-9]?)?)?\}`)
+	regexpDialectSyntax = regexp.MustCompile(`[\[{]|\\[A-Za-z0-9]|\(\?(?:[^:]|$)`)
+)
+
+func newClashNameFilter(text string) clashNameFilter {
+	if text == "" {
+		return clashNameFilter{empty: true}
+	}
+	var filter clashNameFilter
+	for pattern := range strings.SplitSeq(text, "`") {
+		re, err := regexp.Compile(pattern)
+		plain, fold := strings.CutPrefix(pattern, "(?i)")
+		switch {
+		case err != nil || regexpDialectSyntax.MatchString(regexpSharedSyntax.ReplaceAllString(plain, "")) || fold && hasNonASCIICase(plain):
+			filter.undecided = true
+		case fold:
+			filter.folded = append(filter.folded, re)
+		default:
+			filter.patterns = append(filter.patterns, re)
+		}
+	}
+	return filter
+}
+
+func (f clashNameFilter) match(name string) (matched, known bool) {
+	if strings.HasSuffix(name, "\n") {
+		return false, false // regexp2's "$" also matches before a final line break.
+	}
+	matches := func(re *regexp.Regexp) bool { return re.MatchString(name) }
+	if slices.ContainsFunc(f.patterns, matches) {
+		return true, true
+	}
+	if len(f.folded) > 0 && hasNonASCIICase(name) {
+		return false, false
+	}
+	return slices.ContainsFunc(f.folded, matches), !f.undecided
+}
+
+// hasNonASCIICase finds letters such as "İ", which the two engines fold differently.
+func hasNonASCIICase(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool {
+		return r > unicode.MaxASCII && (unicode.SimpleFold(r) != r || unicode.ToLower(r) != r)
+	})
+}
+
+func clashNameReaches(next map[string][]string, from, target string, seen map[string]bool) bool {
 	if from == target {
 		return true
 	}
@@ -413,9 +555,8 @@ func clashNameReaches(next map[string][]any, from, target string, seen map[strin
 		return false
 	}
 	seen[from] = true
-	return slices.ContainsFunc(next[from], func(value any) bool {
-		name, ok := value.(string)
-		return ok && clashNameReaches(next, name, target, seen)
+	return slices.ContainsFunc(next[from], func(name string) bool {
+		return clashNameReaches(next, name, target, seen)
 	})
 }
 

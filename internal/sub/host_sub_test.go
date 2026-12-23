@@ -590,7 +590,7 @@ func TestSub_HostDialerProxyKeepsLiteralTag(t *testing.T) {
 }
 
 // A dialer-proxy that names nothing in the profile costs the client all of it; one whose
-// group leads back to the proxy loads but cannot be dialled.
+// group leads back to the proxy loads, then crashes the client when it is dialled.
 func TestSub_HostDialerProxyInClash(t *testing.T) {
 	const proxyName = "dialer-Via-dialer@e"
 	const relayRules = `proxy-groups:
@@ -646,6 +646,94 @@ func TestSub_HostDialerProxyInClash(t *testing.T) {
 				t.Fatalf("dialer-proxy = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A group that can select the proxy it is meant to carry makes that proxy dial itself.
+func TestSub_HostDialerProxyThroughNarrowedGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remark string
+		group  string
+		loops  bool
+	}{
+		{"filter matches the proxy", "Via", `include-all: true, filter: "relay|Via"`, true},
+		{"filter misses the proxy", "Via", `include-all: true, filter: relay`, false},
+		{"second filter of a list matches", "Via", "include-all: true, filter: \"relay`Via\"", true},
+		{"filter leaves listed proxies alone", "Via", `proxies: ["dialer-Via-dialer@e"], filter: relay`, true},
+		{"filter Go cannot compile", "Via", `include-all: true, filter: "^(?!.*Expire).*$"`, true},
+		{"filter whose \\w matches letters only in Mihomo", "香港", `include-all: true, filter: '-\w+-'`, true},
+		{"exclude-filter keeps the proxy", "Via", `include-all: true, exclude-filter: "Expire|Traffic"`, true},
+		{"exclude-filter drops the proxy", "Via", `include-all: true, exclude-filter: Via`, false},
+		{"exclude-filter drops a listed proxy", "Via", `proxies: [DIRECT, "dialer-Via-dialer@e"], exclude-filter: Via`, false},
+		{"exclude-type keeps the proxy", "Via", `include-all: true, exclude-type: "Trojan|Shadowsocks"`, true},
+		{"exclude-type drops the proxy", "Via", `include-all: true, exclude-type: "trojan|vless"`, false},
+		{"exclude-type drops a listed group", "Via", `proxies: [inner, REJECT], exclude-type: Selector`, false},
+		{"empty-fallback is the excluded proxy", "Via", `proxies: ["dialer-Via-dialer@e"], exclude-type: vless, empty-fallback: "dialer-Via-dialer@e"`, true},
+		{"class syntax the engines read differently", "Via", `proxies: ["dialer-Via-dialer@e"], exclude-filter: "[[:alpha:]]"`, true},
+		{"case folding the engines do differently", "Via", `include-all: true, filter: "(?i)İ"`, true},
+		{"case folding they share", "Via", `include-all: true, filter: "(?i)RELAY|HK"`, false},
+		{"include-all given as a number", "Via", `include-all: 1`, true},
+		{"include-all-proxies in capitals", "Via", `Include-All-Proxies: true`, true},
+		{"a listed name given as a number", "Via", `proxies: [123]`, true},
+		{"an exclude-filter given as a number", "1.5", `include-all: true, exclude-filter: 1.5`, true},
+		{"one key in two spellings", "Via", `include-all: true, EXCLUDE-FILTER: Via, Exclude-Filter: ZZZ`, true},
+		{"a repeat count only Mihomo accepts", "Via", `include-all: true, filter: "Vi{01}a"`, true},
+		{"simple character classes", "Via", `include-all: true, filter: "^HK[0-9]+|[港台]"`, false},
+		{"a plain group and repeat count", "Via", `include-all: true, filter: "^(?:HK|JP)[0-9]{2}$"`, false},
+		{"a field left blank", "Via", `proxies: [REJECT], filter: null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedSubDB(t)
+			ib := seedSubInbound(t, "s1", "dialer", 4463, 1, wsTLSStream)
+			seedHost(t, &model.Host{
+				InboundId: ib.Id, Remark: tc.remark, Address: "via.cdn.com", Port: 8443,
+				SockoptParams: `{"dialerProxy":"relay"}`,
+			})
+			proxyName := "dialer-" + tc.remark + "-dialer@e"
+			rules := `rules: ["MATCH,relay"]
+proxy-groups:
+  - {name: inner, type: select, proxies: ["` + proxyName + `"]}
+  - {name: "123", type: select, proxies: ["` + proxyName + `"]}
+  - {name: relay, type: select, ` + tc.group + "}\n"
+			out, _, err := NewSubClashService(true, rules, false, NewSubService("")).GetClash("s1", "req.example.com")
+			if err != nil {
+				t.Fatalf("GetClash: %v", err)
+			}
+			proxy := clashProxyByServer(t, out, "via.cdn.com")
+			if proxy["name"] != proxyName {
+				t.Fatalf("proxy name = %v, want %s", proxy["name"], proxyName)
+			}
+			var want any = "relay"
+			if tc.loops {
+				want = nil
+			}
+			if got := proxy["dialer-proxy"]; got != want {
+				t.Fatalf("dialer-proxy = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Mihomo adds a GLOBAL group of every proxy, which hides a proxy of that name.
+func TestSub_HostDialerProxyNamingGlobalInClash(t *testing.T) {
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "global", 4464, 1, wsTLSStream)
+	for i, remark := range []string{"Via", "GLOBAL"} {
+		seedHost(t, &model.Host{
+			InboundId: ib.Id, SortOrder: i, Remark: remark, Address: remark + ".cdn.com", Port: 8443,
+			SockoptParams: `{"dialerProxy":"` + map[string]string{"Via": "GLOBAL"}[remark] + `"}`,
+		})
+	}
+	out, _, err := NewSubClashService(false, "", false, NewSubService("{{HOST}}")).GetClash("s1", "req.example.com")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	if got := clashProxyByServer(t, out, "GLOBAL.cdn.com")["name"]; got != "GLOBAL" {
+		t.Fatalf("proxy name = %v, want GLOBAL", got)
+	}
+	if got := clashProxyByServer(t, out, "Via.cdn.com")["dialer-proxy"]; got != nil {
+		t.Errorf("dialer-proxy = %v, want none", got)
 	}
 }
 
