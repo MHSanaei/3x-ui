@@ -152,8 +152,9 @@ func remoteIOError(err error) error {
 }
 
 type Remote struct {
-	node        *model.Node
-	configLimit int // protected by mu
+	node         *model.Node
+	dbGeneration uint64
+	configLimit  int // protected by mu
 
 	maxResponseBytes          int64
 	maxSnapshotAggregateBytes int64
@@ -214,17 +215,25 @@ type RemoteInboundOption struct {
 }
 
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
+	generation := database.ConnectionGeneration()
 	return &Remote{
-		node:                      n,
+		node:                      cloneRemoteNode(n),
+		dbGeneration:              generation,
 		maxResponseBytes:          maxRemoteResponseBytes,
 		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
-		inboundRetryGeneration:    database.ConnectionGeneration(),
+		inboundRetryGeneration:    generation,
 		snapshotGate:              make(chan struct{}, 1),
 		remoteIDByTag:             make(map[string]int),
 		adoptedAliases:            make(map[string]string),
 		pushedFP:                  make(map[string]pushedInboundState),
 		egressResolver:            r,
 	}
+}
+
+// MatchesDeliveryEnrollment checks the immutable peer selected for dispatch.
+func (r *Remote) MatchesDeliveryEnrollment(node *model.Node) bool {
+	return r.dbGeneration == database.ConnectionGeneration() &&
+		SameNodeEnrollment(r.node, node) && r.node.Guid == node.Guid
 }
 
 func (r *Remote) Name() string { return "node:" + r.node.Name }

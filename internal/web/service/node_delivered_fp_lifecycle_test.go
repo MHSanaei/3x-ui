@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -22,12 +23,14 @@ import (
 )
 
 type aliasNodeRecord struct {
-	mu           sync.Mutex
-	inbound      model.Inbound
-	adds         int
-	updates      []int
-	deletes      int
-	failClientOp bool
+	mu              sync.Mutex
+	inbound         model.Inbound
+	adds            int
+	updates         []int
+	deletes         int
+	failClientOp    bool
+	clientAdds      int
+	beforeClientAck func()
 }
 
 func startAliasBaselineNode(t *testing.T, initial model.Inbound) (*httptest.Server, *aliasNodeRecord) {
@@ -85,16 +88,22 @@ func startAliasBaselineNode(t *testing.T, initial model.Inbound) (*httptest.Serv
 		rec.mu.Unlock()
 		writeOK(w, nil)
 	})
-	mux.HandleFunc("/panel/api/inbounds/addClient", func(w http.ResponseWriter, _ *http.Request) {
+	addClient := func(w http.ResponseWriter, _ *http.Request) {
 		rec.mu.Lock()
-		fail := rec.failClientOp
+		fail, beforeAck := rec.failClientOp, rec.beforeClientAck
+		rec.clientAdds++
 		rec.mu.Unlock()
+		if beforeAck != nil {
+			beforeAck()
+		}
 		if fail {
 			http.Error(w, `{"success":false,"msg":"not found"}`, http.StatusNotFound)
 			return
 		}
 		writeOK(w, nil)
-	})
+	}
+	mux.HandleFunc("/panel/api/inbounds/addClient", addClient)
+	mux.HandleFunc("/panel/api/clients/add", addClient)
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/delClientByEmail/") {
 			rec.mu.Lock()
@@ -605,7 +614,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		inboundID:  ibN1.Id,
 		nodeID:     n1.Id,
 		generation: dbGen,
-		nodeGuid:   n1.Guid,
+		remote:     rem1,
 	}, strings.Repeat("9", 64))
 	if !errors.Is(staleErr, errDeliveredFingerprintStale) {
 		t.Fatalf("stale owner write err = %v, want errDeliveredFingerprintStale", staleErr)
@@ -619,7 +628,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		inboundID:  ibN2.Id,
 		nodeID:     n2.Id,
 		generation: dbGen + 99,
-		nodeGuid:   n2.Guid,
+		remote:     runtime.NewRemote(n2, nil),
 	}, strings.Repeat("8", 64))
 	if !errors.Is(genErr, context.Canceled) {
 		t.Fatalf("stale generation err = %v, want context.Canceled", genErr)
@@ -643,7 +652,7 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		inboundID:  ibN2.Id,
 		nodeID:     n2.Id,
 		generation: dbGen,
-		nodeGuid:   n2.Guid,
+		remote:     runtime.NewRemote(n2, nil),
 	}, strings.Repeat("7", 64))
 	if !errors.Is(fenceErr, inboundmove.ErrReserved) {
 		t.Fatalf("move-fenced persist err = %v, want ErrReserved", fenceErr)
@@ -719,14 +728,203 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	if err := svc.ReconcileNode(t.Context(), rtFail, nodeFail); err == nil {
 		t.Fatal("ReconcileNode with stale peer GUID succeeded, want observable persistence error")
 	}
-	// Volatile skip must have been cleared so a retry with the current GUID still pushes.
-	nodeFail.Guid = "guid-after-swap"
-	if err := svc.ReconcileNode(t.Context(), rtFail, nodeFail); err != nil {
+	// Retry with the actual current enrollment; the stale Remote must not push.
+	currentNode, err := (&NodeService{}).GetById(nodeFail.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileNode(t.Context(), runtime.NewRemote(currentNode, nil), currentNode); err != nil {
 		t.Fatalf("retry ReconcileNode with current GUID: %v", err)
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if !slices.Equal(rec.updates, []int{77, 77}) {
-		t.Fatalf("expected failed persist to drop volatile skip and re-push on retry, updates=%v", rec.updates)
+	if !slices.Equal(rec.updates, []int{77}) {
+		t.Fatalf("expected one push on the current enrollment, updates=%v", rec.updates)
+	}
+}
+
+func TestAliasDeliveredBaselineRejectsSupersededClientDelivery(t *testing.T) {
+	const emptySettings = "{\"clients\":[]}"
+	for _, mode := range []string{"queued binding change", "in-flight guid change", "failed identity read", "stale generation", "same enrollment with empty guid"} {
+		t.Run(mode, func(t *testing.T) {
+			setupDeliveredBaselineDB(t)
+			db := database.GetDB()
+			initial := model.Inbound{
+				Id: 77, Tag: "delivery", Port: 14439, Protocol: model.VLESS, Enable: true,
+				Settings: emptySettings, StreamSettings: "{}",
+			}
+			oldServer, oldPeer := startAliasBaselineNode(t, initial)
+			newServer, newPeer := startAliasBaselineNode(t, initial)
+			node := reconcileTestNode(t, oldServer, "delivery", "all", nil)
+			other := reconcileTestNode(t, newServer, "replacement-fixture", "all", nil)
+			if mode != "same enrollment with empty guid" {
+				if err := db.Model(node).Update("guid", "old-guid").Error; err != nil {
+					t.Fatal(err)
+				}
+				node.Guid = "old-guid"
+			}
+			seedInboundConflictNode(t, initial.Tag, "", initial.Port, model.VLESS, "{}", emptySettings, &node.Id)
+			var row model.Inbound
+			if err := db.Where("node_id = ? AND tag = ?", node.Id, initial.Tag).Take(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			originalFP := runtime.InboundWireFingerprint(&row, node.Id)
+			if err := setInboundDeliveredFingerprintTx(db, row.Id, node.Id, originalFP); err != nil {
+				t.Fatal(err)
+			}
+			mgr := runtime.NewManager(runtime.LocalDeps{})
+			previousMgr := runtime.GetManager()
+			runtime.SetManager(mgr)
+			t.Cleanup(func() { runtime.SetManager(previousMgr) })
+			remote := runtime.NewRemote(node, nil)
+			mgr.SetRuntimeOverride(node.Id, remote)
+			remote.RecordAdoptedInbound(&row)
+
+			// A lane-local turn allows the desired edit to commit before delivery.
+			hold := reserveNodeConfigTurn(node.Id, row.Id, nodeClientDelta)
+			started := make(chan struct{})
+			releaseAck := make(chan struct{})
+			unblockAck := sync.OnceFunc(func() { close(releaseAck) })
+			if mode == "in-flight guid change" {
+				oldPeer.beforeClientAck = func() { close(started); <-releaseAck }
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			exited := make(chan struct{})
+			defer func() {
+				hold.release()
+				unblockAck()
+				<-exited
+			}()
+			clientSvc, svc := (&ClientService{}).TrackNodeApplies(), &InboundService{}
+			client := groupedRecoveryClient("queued-alias@x")
+			readErr := errors.New("injected delivery identity read failure")
+			const readHook = "test:delivery_identity_read"
+			removeReadHook := sync.OnceFunc(func() { _ = db.Callback().Query().Remove(readHook) })
+			if mode == "failed identity read" {
+				if err := db.Callback().Query().Before("gorm:query").Register(readHook, func(tx *gorm.DB) {
+					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "pinned_cert_sha256") {
+						_ = tx.AddError(readErr)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(removeReadHook)
+			}
+			go func() {
+				defer close(exited)
+				_, err := clientSvc.CreateWithContext(ctx, svc, &ClientCreatePayload{Client: client, InboundIds: []int{row.Id}})
+				done <- err
+			}()
+			waitInboundDeliveryQueue(t, ctx, hold, 2)
+			if mode == "stale generation" {
+				// Simulate the queued payload's pre-restore generation.
+				nodeConfigDispatchMu.Lock()
+				queued := hold.group.inbounds[row.Id].Back().Value.(*nodeConfigTurn)
+				queued.generation--
+				nodeConfigDispatchMu.Unlock()
+			}
+			if mode == "in-flight guid change" {
+				hold.release()
+				select {
+				case <-started:
+				case <-ctx.Done():
+					t.Fatal("old peer did not receive the request")
+				}
+			}
+			if mode == "in-flight guid change" || mode == "queued binding change" {
+				if mode == "in-flight guid change" {
+					sampled, err := (&NodeService{}).GetById(node.Id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(ctx, sampled, HeartbeatPatch{
+						Status: "online", Guid: "replacement-guid", LastHeartbeat: time.Now().Unix(),
+					}); err != nil || !updated {
+						t.Fatalf("peer swap: updated=%t err=%v", updated, err)
+					}
+				}
+				if err := db.Model(node).Update("port", other.Port).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			hold.release()
+			unblockAck()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("client commit did not finish")
+			}
+			if mode == "failed identity read" {
+				removeReadHook()
+			}
+			var after model.Inbound
+			if err := db.Take(&after, row.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			oldPeer.mu.Lock()
+			requests := oldPeer.clientAdds
+			oldPeer.mu.Unlock()
+			if mode == "same enrollment with empty guid" {
+				if requests != 1 || after.NodeDeliveredFp != runtime.InboundWireFingerprint(&after, node.Id) || after.NodeDeliveredFp == originalFP {
+					t.Fatalf("legacy enrollment did not advance the acknowledged delta: requests=%d", requests)
+				}
+				return
+			}
+			wantFP, wantRequests := originalFP, 0
+			if mode == "in-flight guid change" {
+				wantFP, wantRequests = "", 1
+			}
+			if requests != wantRequests || after.NodeDeliveredFp != wantFP || !strings.Contains(after.Settings, client.Email) {
+				t.Fatalf("superseded delivery recorded: requests=%d, preserved baseline=%t", requests, after.NodeDeliveredFp == wantFP)
+			}
+			if status := clientSvc.NodeApplyResponse(); status == nil || !status.NodePending {
+				t.Fatal("committed client edit did not remain pending")
+			}
+			current, err := (&NodeService{}).GetById(node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			currentRemote := runtime.NewRemote(current, nil)
+			if err := svc.ReconcileNode(ctx, currentRemote, current); err != nil {
+				t.Fatal(err)
+			}
+			peer := newPeer
+			if mode == "failed identity read" || mode == "stale generation" {
+				peer = oldPeer
+			}
+			peer.mu.Lock()
+			got := peer.inbound.Settings
+			peer.mu.Unlock()
+			if !strings.Contains(got, client.Email) {
+				t.Fatal("current peer did not receive the pending edit")
+			}
+			if err := db.Take(&after, row.Id).Error; err != nil || after.NodeDeliveredFp != runtime.InboundWireFingerprint(&after, node.Id) {
+				t.Fatalf("current peer's acknowledgement did not establish baseline: %v", err)
+			}
+		})
+	}
+}
+
+func waitInboundDeliveryQueue(t *testing.T, ctx context.Context, hold *nodeConfigTurn, size int) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		nodeConfigDispatchMu.Lock()
+		queued := hold.group.inbounds[hold.inboundID].Len()
+		nodeConfigDispatchMu.Unlock()
+		if queued == size {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("node delivery queue length = %d, want %d", queued, size)
+		case <-ticker.C:
+		}
 	}
 }

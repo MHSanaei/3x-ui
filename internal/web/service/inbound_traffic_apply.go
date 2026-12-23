@@ -129,14 +129,16 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 				return false
 			}
 			plan := &plans[index]
-			dbGen := database.ConnectionGeneration()
-			nodeGuid := ""
-			if plan.newInbound.NodeID != nil {
-				nodeGuid = loadNodeGuid(*plan.newInbound.NodeID)
+			dbGen := turn.generation
+			if dbGen != database.ConnectionGeneration() {
+				return false
 			}
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
-				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				err = checkNodeDeliveryPeer(ctx, database.GetDB(), rt, turn.nodeID, dbGen)
+				if err == nil {
+					err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				}
 				if err == nil && plan.newInbound.NodeID != nil {
 					if rem, ok := rt.(*runtime.Remote); ok {
 						fp := runtime.InboundWireFingerprint(&plan.newInbound, *plan.newInbound.NodeID)
@@ -144,7 +146,7 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 							inboundID:  plan.newInbound.Id,
 							nodeID:     *plan.newInbound.NodeID,
 							generation: dbGen,
-							nodeGuid:   nodeGuid,
+							remote:     rem,
 						}, fp); pErr != nil {
 							rem.ForgetPushedInbound(plan.newInbound.Tag)
 							err = pErr

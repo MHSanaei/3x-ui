@@ -256,13 +256,7 @@ func advancePushedInbound(ctx context.Context, rt runtime.Runtime, prevSettings,
 		return true
 	}
 	nodeID := *ib.NodeID
-	var guard deliveredFingerprintGuard
-	guard.inboundID = ib.Id
-	guard.nodeID = nodeID
-	if batch != nil {
-		guard.generation = batch.generation
-		guard.nodeGuid = batch.nodeGuid
-	}
+	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: nodeID, generation: batch.generation, remote: rem}
 	prevFP := runtime.InboundWireFingerprint(&prev, nodeID)
 	nextFP := runtime.InboundWireFingerprint(&pushed, nodeID)
 	if err := advanceInboundDeliveredFingerprint(ctx, guard, prevFP, nextFP); err != nil {

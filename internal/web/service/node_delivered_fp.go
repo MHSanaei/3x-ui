@@ -5,10 +5,12 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 var errDeliveredFingerprintStale = errors.New("inbound delivered baseline no longer matches owner or pre-state")
@@ -17,22 +19,30 @@ type deliveredFingerprintGuard struct {
 	inboundID  int
 	nodeID     int
 	generation uint64
-	nodeGuid   string
+
+	remote *runtime.Remote
 }
 
-func loadNodeGuid(nodeID int) string {
-	if nodeID <= 0 {
-		return ""
+// checkNodeDeliveryPeer verifies the selected Remote without replacing it.
+func checkNodeDeliveryPeer(ctx context.Context, db *gorm.DB, rt runtime.Runtime, nodeID int, generation uint64) error {
+	if database.ConnectionGeneration() != generation {
+		return context.Canceled
 	}
-	db := database.GetDB()
-	if db == nil {
-		return ""
+	remote, ok := rt.(*runtime.Remote)
+	if !ok {
+		return nil
 	}
-	var guid string
-	if err := db.Table("nodes").Select("guid").Where("id = ?", nodeID).Scan(&guid).Error; err != nil {
-		return ""
+	var node model.Node
+	if err := db.WithContext(ctx).Select("id", "created_at", "enable", "guid", "scheme", "address", "port",
+		"base_path", "api_token", "allow_private_address", "tls_verify_mode", "pinned_cert_sha256", "outbound_tag").
+		Take(&node, nodeID).Error; err != nil {
+		return err
 	}
-	return guid
+	decryptToken(&node)
+	if !remote.MatchesDeliveryEnrollment(&node) || database.ConnectionGeneration() != generation {
+		return errDeliveredFingerprintStale
+	}
+	return nil
 }
 
 // Explicit scoped SQL is required because model.Inbound.NodeDeliveredFp is GORM read-only.
@@ -58,20 +68,19 @@ func clearNodeDeliveredFingerprintsTx(tx *gorm.DB, nodeID int) error {
 }
 
 func checkDeliveredFingerprintOwnerTx(ctx context.Context, tx *gorm.DB, guard deliveredFingerprintGuard) error {
-	if guard.generation != 0 && database.ConnectionGeneration() != guard.generation {
+	if database.ConnectionGeneration() != guard.generation {
 		return context.Canceled
 	}
 	if err := inboundmove.CheckInboundFence(ctx, tx, guard.inboundID); err != nil {
 		return err
 	}
-	var node model.Node
-	if err := tx.Select("id", "guid").Where("id = ?", guard.nodeID).Take(&node).Error; err != nil {
-		return err
-	}
-	if guard.nodeGuid != "" && node.Guid != guard.nodeGuid {
+	if guard.remote == nil {
 		return errDeliveredFingerprintStale
 	}
-	return nil
+	if tx.Name() == database.DialectPostgres {
+		tx = tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"})
+	}
+	return checkNodeDeliveryPeer(ctx, tx, guard.remote, guard.nodeID, guard.generation)
 }
 
 // persistInboundDeliveredFingerprint records a confirmed full-push wire baseline
@@ -80,7 +89,7 @@ func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFing
 	if guard.inboundID <= 0 || guard.nodeID <= 0 || fp == "" {
 		return nil
 	}
-	if guard.generation != 0 && database.ConnectionGeneration() != guard.generation {
+	if database.ConnectionGeneration() != guard.generation {
 		return context.Canceled
 	}
 	if ctx == nil {
@@ -95,12 +104,12 @@ func persistInboundDeliveredFingerprint(ctx context.Context, guard deliveredFing
 }
 
 // advanceInboundDeliveredFingerprint advances a durable baseline only from a proven
-// matching pre-state; genuinely unknown (”) upgraded rows stay empty until clean adoption.
+// matching pre-state; genuinely unknown upgraded rows stay empty until clean adoption.
 func advanceInboundDeliveredFingerprint(ctx context.Context, guard deliveredFingerprintGuard, prevFP, nextFP string) error {
 	if guard.inboundID <= 0 || guard.nodeID <= 0 || prevFP == "" || nextFP == "" {
 		return nil
 	}
-	if guard.generation != 0 && database.ConnectionGeneration() != guard.generation {
+	if database.ConnectionGeneration() != guard.generation {
 		return context.Canceled
 	}
 	if ctx == nil {

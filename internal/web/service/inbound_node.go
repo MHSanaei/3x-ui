@@ -126,18 +126,23 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if !turn.wait(ctx) {
 		return ctx.Err()
 	}
-	dbGen := database.ConnectionGeneration()
-	err := s.reconcileNode(ctx, rt, n, nil)
+	dbGen := turn.generation
+	err := s.reconcileNode(ctx, rt, n, dbGen, nil)
 	if err == nil {
 		rearmDeferredNodeDepletion(ctx, nodeID, dbGen)
 	}
 	return err
 }
 
-func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, n *model.Node, recheck func() error) error {
+func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, n *model.Node, dbGen uint64, recheck func() error) error {
 	nodeID := n.Id
-	dbGen := database.ConnectionGeneration()
 	db := database.GetDB()
+	if dbGen != database.ConnectionGeneration() || !rt.MatchesDeliveryEnrollment(n) {
+		return ErrNodeReconcileSuperseded
+	}
+	if recheck == nil {
+		recheck = func() error { return checkNodeDeliveryPeer(ctx, db, rt, nodeID, dbGen) }
+	}
 	fences, err := readNodeMoveFences(db.WithContext(ctx), nodeID)
 	if err != nil {
 		return err
@@ -284,7 +289,7 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 				inboundID:  ib.Id,
 				nodeID:     nodeID,
 				generation: dbGen,
-				nodeGuid:   n.Guid,
+				remote:     rt,
 			}, fp); pErr != nil {
 				rt.ForgetPushedInbound(runtimeIb.Tag)
 				errs = append(errs, fmt.Errorf("persist delivered baseline for inbound %d: %w", ib.Id, pErr))
