@@ -2310,6 +2310,23 @@
       "wechatReportTimeDesc": "Use a cron expression or a preset such as @daily.",
       "wechatEvents": "Event alerts",
       "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
+      "postgresMaintenance": {
+        "title": "PostgreSQL Maintenance",
+        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "time": "Maintenance time",
+        "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
+        "status": {
+          "disabled": "Disabled",
+          "ready": "Ready",
+          "not_configured": "Not configured",
+          "unsupported": "Unsupported",
+          "running": "Running",
+          "skipped": "Skipped",
+          "last_run_successful": "Last run successful",
+          "recovery_required": "Recovery required"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
       "subLeakAlertEnable": "Suspected subscription sharing",
       "subLeakAlertEnableDesc": "Alerts are best effort. External notification providers receive sampled client emails and IP addresses or IPv6 /64 prefixes. Distinct addresses can be legitimate.",
       "subLeakAlertMaxIPs": "Max distinct addresses",

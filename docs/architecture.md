@@ -481,6 +481,12 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 
 To change _when_ something runs, edit `startTask()`. To change _what_ it does, edit the job file.
 
+The optional automatic `public.clients` compaction runner is not an in-panel cron
+job. It ships as the one-shot `x-ui pg-maint` CLI mode plus a fixed one-minute
+systemd timer (`deploy/postgres-maintenance/`), explicitly installed by
+`scripts/install-postgres-maintenance.sh`; see the PostgreSQL reference for its
+protected state directory, advisory locks and recovery protocol.
+
 ### 5.5 Type generation (Go → TypeScript) ⚠️ don't hand-edit generated files
 
 The Go backend is the schema source of truth. `tools/openapigen` (a Go program, with a

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Input, InputNumber, Select, Switch, Tabs } from 'antd';
+import { Input, InputNumber, Select, Switch, Tabs, Tag } from 'antd';
 import {
   ApartmentOutlined,
   BellOutlined,
@@ -32,6 +32,17 @@ interface ApiMsg<T = unknown> {
   success?: boolean;
   obj?: T;
 }
+
+const maintenanceStatusColors: Record<string, string> = {
+  ready: 'green',
+  last_run_successful: 'green',
+  running: 'blue',
+  skipped: 'orange',
+  recovery_required: 'red',
+  not_configured: 'orange',
+  unsupported: 'default',
+  disabled: 'default',
+};
 
 interface GeneralTabProps {
   allSetting: AllSetting;
@@ -433,6 +444,45 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                   aria-label={t('pages.settings.nodeTrafficFetchTimeout')}
                   value={allSetting.nodeTrafficFetchTimeout}
                   onChange={onNumber((v) => updateSetting({ nodeTrafficFetchTimeout: v }))}
+                />
+              </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.postgresMaintenance.title')}
+                description={t('pages.settings.postgresMaintenance.descriptionText')}
+                badge={
+                  <Tag
+                    color={
+                      maintenanceStatusColors[allSetting.postgresAutoMaintenanceStatus] || 'default'
+                    }
+                  >
+                    {t(
+                      `pages.settings.postgresMaintenance.status.${allSetting.postgresAutoMaintenanceStatus}`,
+                      {
+                        defaultValue: allSetting.postgresAutoMaintenanceStatus,
+                      },
+                    )}
+                  </Tag>
+                }
+              >
+                <Switch
+                  checked={allSetting.postgresAutoMaintenanceEnabled}
+                  aria-label={t('pages.settings.postgresMaintenance.title')}
+                  onChange={(v) => updateSetting({ postgresAutoMaintenanceEnabled: v })}
+                />
+              </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.postgresMaintenance.time')}
+                description={t('pages.settings.postgresMaintenance.timeDesc')}
+              >
+                <Input
+                  type="time"
+                  step={60}
+                  value={allSetting.postgresAutoMaintenanceTime}
+                  disabled={!allSetting.postgresAutoMaintenanceEnabled}
+                  aria-label={t('pages.settings.postgresMaintenance.time')}
+                  onChange={(e) => updateSetting({ postgresAutoMaintenanceTime: e.target.value })}
                 />
               </SettingListItem>
 
