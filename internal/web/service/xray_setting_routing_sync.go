@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -281,17 +282,36 @@ func inboundTagRefCounts(raw string, tag string) (routingRefs int, loopbackRefs 
 	return routingRefs, loopbackRefs, nil
 }
 
+const inboundTagSyncAttempts = 3
+
+// editStoredRouting reapplies mutate to a fresh template when another save wins: the inbound
+// change is already committed, so a lost edit would leave rules naming a tag that is gone.
+func (s *XraySettingService) editStoredRouting(mutate func(cfg map[string]any) bool) (bool, error) {
+	var err error
+	for range inboundTagSyncAttempts {
+		var template, updated string
+		var changed bool
+		if template, err = s.GetXrayConfigTemplate(); err != nil {
+			return false, err
+		}
+		if updated, changed, err = mutateXrayTemplateRouting(template, mutate); err != nil || !changed {
+			return false, err
+		}
+		err = s.saveEditedTemplate(context.Background(), template, updated)
+		if !errors.Is(err, errXrayTemplateConflict) {
+			return err == nil, err
+		}
+	}
+	return false, err
+}
+
 // PropagateInboundTagRename rewrites routing rules and loopback outbound
 // references when a panel inbound tag changes.
 func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (bool, error) {
 	if oldTag == "" || newTag == "" || oldTag == newTag {
 		return false, nil
 	}
-	template, err := s.GetXrayConfigTemplate()
-	if err != nil {
-		return false, err
-	}
-	updated, changed, err := mutateXrayTemplateRouting(template, func(cfg map[string]any) bool {
+	return s.editStoredRouting(func(cfg map[string]any) bool {
 		mutated := false
 		rules := routingRulesFromCfg(cfg)
 		if len(rules) > 0 {
@@ -307,13 +327,6 @@ func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (b
 		}
 		return mutated
 	})
-	if err != nil || !changed {
-		return false, err
-	}
-	if err := s.saveEditedTemplate(context.Background(), template, updated); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // RemoveInboundTagReferences drops a deleted inbound tag from routing rules.
@@ -323,11 +336,7 @@ func (s *XraySettingService) RemoveInboundTagReferences(deletedTag string) (bool
 	if deletedTag == "" {
 		return false, nil
 	}
-	template, err := s.GetXrayConfigTemplate()
-	if err != nil {
-		return false, err
-	}
-	updated, changed, err := mutateXrayTemplateRouting(template, func(cfg map[string]any) bool {
+	return s.editStoredRouting(func(cfg map[string]any) bool {
 		mutated := false
 		rules := routingRulesFromCfg(cfg)
 		if len(rules) > 0 {
@@ -344,11 +353,4 @@ func (s *XraySettingService) RemoveInboundTagReferences(deletedTag string) (bool
 		}
 		return mutated
 	})
-	if err != nil || !changed {
-		return false, err
-	}
-	if err := s.saveEditedTemplate(context.Background(), template, updated); err != nil {
-		return false, err
-	}
-	return true, nil
 }

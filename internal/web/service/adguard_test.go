@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray/geodata"
 )
@@ -725,5 +726,113 @@ func TestAdGuardCachedSaveBypassesSlowRefresh(t *testing.T) {
 	stop()
 	if _, err := updateAdGuardList(saveCtx, source+"/missing", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("queued import did not respect cancellation: %v", err)
+	}
+}
+
+func TestSharedRoutingRefusesManagedAdGuardSelectors(t *testing.T) {
+	initRoutingDB(t)
+	tested := coreAccepts(t)
+	nodes, masters := &NodeService{}, &MasterRoutingService{}
+	file := adGuardFile("https://lists.example/ads")
+	want := file + " is reserved for AdGuard; remove the manual reference or use a separate geodata file"
+	for name, domain := range map[string]string{
+		"list":            fmt.Sprintf(`["a.example","ext:%s:block-1"]`, file),
+		"escaped":         fmt.Sprintf(`["ext-site:\u0067%s:block-1"]`, file[1:]),
+		"comma-separated": fmt.Sprintf(`"a.example,ext:%s:block-1"`, file),
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := fmt.Appendf(nil, `[{"domain":%s,"outboundTag":"blocked"}]`, domain)
+			if _, err := nodes.SaveSharedRouting(raw, nil); err == nil || err.Error() != want {
+				t.Errorf("SaveSharedRouting = %v, want %q", err, want)
+			}
+			if _, err := masters.Accept(masterA, raw); err == nil || err.Error() != want {
+				t.Errorf("Accept = %v, want %q", err, want)
+			}
+		})
+	}
+	if rows, err := masters.List(); err != nil || len(rows) != 0 || len(*tested) != 0 {
+		t.Fatalf("refused rules reached storage or the core: %v %v %v", rows, *tested, err)
+	}
+
+	reserved := fmt.Sprintf(`{"enabled":%%t,"domain":["ext:%s:block-1"],"outboundTag":"blocked"}`, file)
+	allowed := "[" + fmt.Sprintf(reserved, false) + `,{"domain":["ext:geosite_3xui_adguard_personal.dat:ads","geosite:cn"],"outboundTag":"blocked"}]`
+	if _, err := nodes.SaveSharedRouting([]byte(allowed), nil); err != nil {
+		t.Fatalf("ordinary geodata or a disabled rule was refused: %v", err)
+	}
+	// Restored data can predate the check; the admin must still be able to open and fix it.
+	legacy := "[" + fmt.Sprintf(reserved, true) + "]"
+	if err := (&SettingService{}).saveSetting(sharedRoutingSettingKey, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if shared, err := nodes.GetSharedRouting(); err != nil || string(shared.Rules) != legacy {
+		t.Fatalf("stored rules cannot be opened: %+v %v", shared, err)
+	}
+}
+
+func TestAdGuardStoredMasterRulesKeepTheirCategory(t *testing.T) {
+	initRoutingDB(t)
+	previous := isNeedXrayReconcile.Load()
+	t.Cleanup(func() { isNeedXrayReconcile.Store(previous) })
+	var body atomic.Value
+	body.Store("||first.example^")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	s := &XraySettingService{}
+	const bare = `{"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[]}}`
+	if err := s.SaveXraySetting(fmt.Sprintf(`{"adGuardLists":[%q],`, source) + bare[1:]); err != nil {
+		t.Fatal(err)
+	}
+	template, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := adGuardToken(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats := AdGuardImportStats(template)[source]
+	rowFor := func(guid, selector string) model.MasterRouting {
+		return model.MasterRouting{MasterGuid: guid, Hash: guid, Rules: fmt.Sprintf(`[{"domain":[%q],"outboundTag":"blocked"}]`, selector)}
+	}
+	pinning, ordinary := rowFor(masterA, token), rowFor(masterB, "ext:"+adGuardFile("https://other.example/list")+":block-1")
+	for _, row := range []*model.MasterRouting{&pinning, &ordinary} {
+		if err := database.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	body.Store("||second.example^")
+	want := "routing rules from master " + masterA + ": " + adGuardFile(source) + " is reserved for AdGuard"
+	for name, change := range map[string]func() error{
+		"refresh": func() error { return (&XrayService{}).RefreshAdGuardLists(t.Context(), true) },
+		"removal": func() error { return s.SaveXraySetting(bare) },
+	} {
+		if err := change(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s = %v, want %q", name, err, want)
+		}
+		if got, err := adGuardToken(source); err != nil || got != token {
+			t.Fatalf("%s changed the category in use: %s %v", name, got, err)
+		}
+		if got, err := s.GetXrayConfigTemplate(); err != nil || got != template || AdGuardImportStats(got)[source] != stats {
+			t.Fatalf("%s changed the template or statistics: %s %v", name, got, err)
+		}
+		rows, err := masterRoutingRows(database.GetDB())
+		if err != nil || len(rows) != 2 || rows[0].Rules != pinning.Rules || rows[1].Rules != ordinary.Rules {
+			t.Fatalf("%s rewrote the master rules: %v %v", name, rows, err)
+		}
+	}
+
+	if err := (&MasterRoutingService{}).Remove(masterA); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&XrayService{}).RefreshAdGuardLists(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := adGuardToken(source); err != nil || got == token {
+		t.Fatalf("refresh kept the old category: %s %v", got, err)
+	}
+	if err := s.SaveXraySetting(bare); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(assetDir()); err != nil || len(files) != 0 {
+		t.Fatalf("removal left files: %v %v", files, err)
 	}
 }

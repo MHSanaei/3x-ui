@@ -81,6 +81,8 @@ removed. Changes apply to the running Xray without a restart.
 Limits:
 
 - A shared rule cannot use `inboundTag`, because inbound tags differ on every node.
+- A shared rule cannot name a `geosite_3xui_adguard_<32hex>.dat` file. Each panel
+  manages those for its own [AdGuard lists](/docs/operations/outbounds-routing#import-adguard-home-blocklists).
 - The rule's `outboundTag` or `balancerTag` must exist on each selected node
   (`direct` and `blocked` exist in the default template). A node without it
   refuses the whole list. If the node's admin later deletes that outbound or

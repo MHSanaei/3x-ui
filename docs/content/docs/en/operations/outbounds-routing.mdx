@@ -189,13 +189,16 @@ the addresses and the tags to that URL, so use only a server you trust.
 
 The panel compiles each list into a geosite file in Xray's asset directory.
 The generated rule runs after the internal API rule and before your own rules.
+On a node, [shared rules from a master](/docs/operations/multi-node#shared-routing-rules)
+run before it, so a shared rule can let a listed host through.
 Keep the `blocked` outbound in your configuration. To stop using a list, remove
 its URL and save again.
 
 The panel reserves `geosite_3xui_adguard_<32hex>.dat` files for these lists.
 You can't select them manually. If a manual rule already references one, the
 panel reports a conflict and leaves the rule intact. Remove or replace the
-reference and save again.
+reference and save again. The same applies to shared rules: the panel refuses new
+ones that name these files, and keeps a list unchanged while a stored one does.
 
 After a successful import, **Basic Routing** shows counts in URL order.
 **Accepted** counts distinct, enabled blocking and exception rules.
@@ -235,8 +238,9 @@ Each list is limited to 16 MiB and 400,000 distinct rules. The panel also
 limits regex complexity and allows up to 2,048 expressions per list, including
 those generated for wildcards and exceptions. The first import must succeed
 before the panel saves the settings. Daily refreshes keep the last successful
-copy and counts on failure. After a restore, missing files are downloaded in
-the background at startup. Those lists take effect once their downloads succeed.
+copy and counts on failure. After a database restore, or when a container is
+recreated without its Xray asset directory, missing files are downloaded in the
+background at startup. Those lists block nothing until their downloads succeed.
 
 ### Regional geo databases
 

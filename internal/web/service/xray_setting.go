@@ -125,7 +125,7 @@ func (t *xrayTemplate) check(raw string) error {
 	if err := t.validateAdGuardLists(); err != nil {
 		return err
 	}
-	if err := t.checkAdGuardReferences(""); err != nil {
+	if err := t.checkAdGuardReferences(); err != nil {
 		return err
 	}
 	xrayConfig := &t.Config

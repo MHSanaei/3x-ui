@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
@@ -103,6 +104,8 @@ func removeAdGuardAssets(sources, keep []string) {
 	}
 }
 
+var errXrayTemplateConflict = errors.New("Xray settings changed concurrently; reload and retry")
+
 func (s *SettingService) saveAdGuardTemplate(ctx context.Context, base, raw string, sources []string) error {
 	ctx, cancel := context.WithTimeout(ctx, adGuardTimeout)
 	defer cancel()
@@ -144,7 +147,23 @@ func (s *SettingService) saveAdGuardTemplate(ctx context.Context, base, raw stri
 		return err
 	}
 	if current != base {
-		return errors.New("Xray settings changed concurrently; reload and retry")
+		return errXrayTemplateConflict
+	}
+	var affected []string
+	for _, list := range staged {
+		if list.changed {
+			affected = append(affected, list.file)
+		}
+	}
+	for _, source := range previous {
+		if !slices.Contains(sources, source) {
+			affected = append(affected, geodata.AdGuardFile(source))
+		}
+	}
+	if len(affected) > 0 {
+		if err := checkMasterAdGuardReferences(ctx, affected...); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -275,6 +294,9 @@ func updateAdGuardList(ctx context.Context, source string, refresh bool) (bool, 
 	if err := template.checkAdGuardReferences(list.file); err != nil {
 		return false, err
 	}
+	if err := checkMasterAdGuardReferences(ctx, list.file); err != nil {
+		return false, err
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -319,39 +341,65 @@ func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
 	return result
 }
 
-// Inspect decoded strings so escaped names, DNS selectors and disabled manual rules
-// cannot accidentally pin a generated category. A refresh checks just its own file.
-func (t *xrayTemplate) checkAdGuardReferences(target string) error {
-	reserved := func(name string) bool {
-		file := filepath.Base(name)
-		return geodata.IsAdGuardFile(file) && (target == "" || strings.EqualFold(target, file))
+// reservedAdGuardFile reports a panel-owned database, limited to files when any are given.
+func reservedAdGuardFile(name string, files []string) bool {
+	file := filepath.Base(name)
+	return geodata.IsAdGuardFile(file) && (len(files) == 0 ||
+		slices.ContainsFunc(files, func(target string) bool { return strings.EqualFold(target, file) }))
+}
+
+// rejectAdGuardSelectors inspects decoded strings, so neither an escaped name nor the
+// comma form the core splits can pin a generated category.
+func rejectAdGuardSelectors(raw []byte, files ...string) error {
+	if !bytes.Contains(raw, []byte("ext")) && !bytes.Contains(raw, []byte(`\u`)) {
+		return nil
 	}
-	for _, raw := range [][]byte{t.RouterConfig, t.DNSConfig} {
-		if !bytes.Contains(raw, []byte("ext")) && !bytes.Contains(raw, []byte(`\u`)) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		value, ok := token.(string)
+		if !ok {
 			continue
 		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		for {
-			token, err := decoder.Token()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			value, ok := token.(string)
-			if !ok {
-				continue
-			}
-			if ref, _ := geodata.ParseReference(value, geodata.KindSite); ref.File != "" && reserved(ref.File) {
+		for selector := range strings.SplitSeq(value, ",") {
+			if ref, _ := geodata.ParseReference(selector, geodata.KindSite); ref.File != "" && reservedAdGuardFile(ref.File, files) {
 				return fmt.Errorf("%s is reserved for AdGuard; remove the manual reference or use a separate geodata file", ref.File)
 			}
+		}
+	}
+}
+
+// checkMasterAdGuardReferences protects rules a master pushed before admission refused these
+// selectors: they live outside the template and would lose their category with the file.
+func checkMasterAdGuardReferences(ctx context.Context, files ...string) error {
+	rows, err := masterRoutingRows(database.GetDB().WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := rejectAdGuardSelectors([]byte(row.Rules), files...); err != nil {
+			return fmt.Errorf("routing rules from master %s: %w", row.MasterGuid, err)
+		}
+	}
+	return nil
+}
+
+func (t *xrayTemplate) checkAdGuardReferences(files ...string) error {
+	for _, raw := range [][]byte{t.RouterConfig, t.DNSConfig} {
+		if err := rejectAdGuardSelectors(raw, files...); err != nil {
+			return err
 		}
 	}
 	var config struct{ Assets []struct{ File string } }
 	if len(t.Geodata) != 0 && json.Unmarshal(t.Geodata, &config) == nil {
 		for _, asset := range config.Assets {
-			if reserved(asset.File) {
+			if reservedAdGuardFile(asset.File, files) {
 				return fmt.Errorf("%s is reserved for AdGuard; use a different geodata filename", asset.File)
 			}
 		}
