@@ -56,6 +56,7 @@ import {
 import { activateOnKey } from '@/utils/a11y';
 
 import { useTheme } from '@/hooks/useTheme';
+import { delayedDaysLabel, delayedStartText } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -671,8 +672,7 @@ export default function ClientsPage() {
     (row: ClientRecord) => {
       if (!row.expiryTime) return '∞';
       if (row.expiryTime < 0) {
-        const days = Math.round(row.expiryTime / -86400000);
-        return `${t('pages.clients.delayedStart')}: ${days}d`;
+        return delayedStartText(t('pages.clients.delayedStart'), row.expiryTime);
       }
       return IntlUtil.formatDate(row.expiryTime, datepicker);
     },
@@ -681,10 +681,7 @@ export default function ClientsPage() {
 
   function expiryRelative(row: ClientRecord) {
     if (!row.expiryTime) return '';
-    if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
-      return `${days}d`;
-    }
+    if (row.expiryTime < 0) return delayedDaysLabel(row.expiryTime);
     return IntlUtil.formatRelativeTime(row.expiryTime);
   }
 

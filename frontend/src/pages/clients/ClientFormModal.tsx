@@ -25,6 +25,7 @@ import type { Dayjs } from 'dayjs';
 import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form';
 
 import { deriveWireguardPublicKey, HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
+import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
@@ -237,18 +238,6 @@ export function resolveTotalBytes(
     return originalBytes;
   }
   return gbToBytes(displayedGB);
-}
-
-const DAY_MS = 86_400_000;
-
-// Eight decimals are off by less than half a millisecond, which delayedExpiry rounds away.
-function delayedDaysFromExpiry(expiryTime: number): number {
-  return Number((expiryTime / -DAY_MS).toFixed(8));
-}
-
-// 0 means never expires, so a period that rounds to nothing becomes one millisecond.
-function delayedExpiry(days: number): number {
-  return days > 0 ? Math.min(-1, Math.round(-DAY_MS * days)) : 0;
 }
 
 const MTPROTO_AD_TAG = /^[0-9a-fA-F]{32}$/;
