@@ -2179,7 +2179,14 @@
       "wechatReportTime": "報告時間",
       "wechatReportTimeDesc": "使用 Cron 運算式或 @daily 等預設。",
       "wechatEvents": "事件警報",
-      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。"
+      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。",
+      "subLeakAlertEnable": "疑似共用訂閱",
+      "subLeakAlertEnableDesc": "提醒不保證送達。外部通知服務會收到用戶端電郵及 IP 位址或 IPv6 /64 前綴的樣本。使用多個位址可能是正常行為。",
+      "subLeakAlertMaxIPs": "不同位址數上限",
+      "subLeakAlertMaxIPsDesc": "達到容量上限時，計數可能僅為下限。",
+      "subLeakAlertWindowHours": "偵測時段（小時）",
+      "subLeakAlertWindowHoursDesc": "紀錄僅存在記憶體，重新載入、重啟或淘汰項目時會遺失。IPv6 依 /64 分組。",
+      "eventSubLeakDetected": "疑似共用訂閱"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. 從 Google Play 安裝 <b>v2rayNG</b> 或 <b>Hiddify</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中點擊 <b>+</b> → <b>Import from clipboard</b>。\n4. 更新訂閱，選擇伺服器並連線。",
       "guideWindows": "🪟 <b>Windows</b>\n1. 安裝 <b>Hiddify</b> 或 <b>v2rayN</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
       "guideMacos": "💻 <b>macOS</b>\n1. 安裝 <b>Hiddify</b> 或 <b>V2Box</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. 安裝 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. 安裝 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
+      "subLeakDetected": "疑似共用訂閱：{{ .Hours }} 小時內有 {{ .Count }} 個不同位址（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ 關閉鍵盤",

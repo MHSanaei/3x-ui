@@ -2179,7 +2179,14 @@
       "wechatReportTime": "Rapor zamanlaması",
       "wechatReportTimeDesc": "Cron ifadesi veya @daily gibi bir ön ayar kullanın.",
       "wechatEvents": "Olay uyarıları",
-      "wechatEventsDesc": "Bildirim gönderecek olayları seçin ve uyarı eşiklerini ayarlayın."
+      "wechatEventsDesc": "Bildirim gönderecek olayları seçin ve uyarı eşiklerini ayarlayın.",
+      "subLeakAlertEnable": "Şüpheli abonelik paylaşımı",
+      "subLeakAlertEnableDesc": "Uyarıların teslimi garanti edilmez. Harici bildirim sağlayıcıları örnek istemci e-postaları ve IP adresleri veya IPv6 /64 önekleri alır. Birden fazla adres olağan olabilir.",
+      "subLeakAlertMaxIPs": "En fazla farklı adres",
+      "subLeakAlertMaxIPsDesc": "Kapasite dolduğunda sayılar alt sınır olabilir.",
+      "subLeakAlertWindowHours": "Algılama aralığı (saat)",
+      "subLeakAlertWindowHoursDesc": "Bellekteki geçmiş yeniden yükleme, yeniden başlatma veya kayıtların atılmasıyla silinir. IPv6, /64 önekine göre gruplanır.",
+      "eventSubLeakDetected": "Şüpheli abonelik paylaşımı"
     },
     "xray": {
       "openvpnImport": {
@@ -3082,7 +3089,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Google Play'den <b>v2rayNG</b> veya <b>Hiddify</b> kurun.\n2. Bu botta Abonelik bağlantıları sayfasını açıp abonelik adresinizi kopyalayın.\n3. Uygulamada <b>+</b> → <b>Import from clipboard</b> dokunun.\n4. Aboneliği yenileyin, bir sunucu seçip bağlanın.",
       "guideWindows": "🪟 <b>Windows</b>\n1. <b>Hiddify</b> veya <b>v2rayN</b> kurun.\n2. Bu botta Abonelik bağlantıları sayfasını açıp abonelik adresinizi kopyalayın.\n3. Uygulamada bir abonelik ekleyip adresi yapıştırın.\n4. Aboneliği güncelleyin, bir sunucu seçip bağlanın.",
       "guideMacos": "💻 <b>macOS</b>\n1. <b>Hiddify</b> veya <b>V2Box</b> kurun.\n2. Bu botta Abonelik bağlantıları sayfasını açıp abonelik adresinizi kopyalayın.\n3. Uygulamada bir abonelik ekleyip adresi yapıştırın.\n4. Aboneliği güncelleyin, bir sunucu seçip bağlanın.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) veya <b>Nekoray</b> kurun.\n2. Bu botta Abonelik bağlantıları sayfasını açıp abonelik adresinizi kopyalayın.\n3. Uygulamada bir abonelik ekleyip adresi yapıştırın.\n4. Aboneliği güncelleyin, bir sunucu seçip bağlanın."
+      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) veya <b>Nekoray</b> kurun.\n2. Bu botta Abonelik bağlantıları sayfasını açıp abonelik adresinizi kopyalayın.\n3. Uygulamada bir abonelik ekleyip adresi yapıştırın.\n4. Aboneliği güncelleyin, bir sunucu seçip bağlanın.",
+      "subLeakDetected": "Şüpheli abonelik paylaşımı: {{ .Hours }} saatte {{ .Count }} farklı adres (sınır {{ .Limit }})"
     },
     "buttons": {
       "closeKeyboard": "❌ Klavyeyi Kapat",

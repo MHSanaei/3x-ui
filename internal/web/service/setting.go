@@ -206,6 +206,9 @@ var defaultValueMap = map[string]string{
 	"subUpdates":                  "12",
 	"subRateLimitEnable":          "false",
 	"subRateLimit":                "60",
+	"subLeakAlertEnable":          "false",
+	"subLeakAlertMaxIPs":          "5",
+	"subLeakAlertWindowHours":     "24",
 	"subEncrypt":                  "true",
 	"subURI":                      "",
 	"subJsonPath":                 "/json/",
@@ -1447,6 +1450,18 @@ func (s *SettingService) GetSubRateLimit() (int, error) {
 	return s.getInt("subRateLimit")
 }
 
+func (s *SettingService) GetSubLeakAlertEnable() (bool, error) {
+	return s.getBool("subLeakAlertEnable")
+}
+
+func (s *SettingService) GetSubLeakAlertMaxIPs() (int, error) {
+	return s.getInt("subLeakAlertMaxIPs")
+}
+
+func (s *SettingService) GetSubLeakAlertWindowHours() (int, error) {
+	return s.getInt("subLeakAlertWindowHours")
+}
+
 func (s *SettingService) GetExternalSubUserAgent() (string, error) {
 	value, err := s.getString("externalSubUserAgent")
 	if err != nil {
@@ -2028,12 +2043,15 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
+				(key == "subLeakAlertEnable" && allSetting.SubLeakAlertEnable == nil) ||
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
+				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
+				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey || key == subPageEnableKey {
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())
