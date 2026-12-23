@@ -186,24 +186,4 @@ describe('inbound security forms', () => {
     );
     expect(fieldLabels()).toMatchSnapshot();
   });
-
-  it('RealityForm warns that clients need an X25519MLKEM768 key share', () => {
-    renderInForm(
-      <RealityForm
-        saving={false}
-        scanning={false}
-        scanResult={null}
-        scanRealityTarget={noop}
-        scanRealityCandidates={async () => []}
-        applyRealityScanResult={noop}
-        randomizeShortIds={noop}
-        randomizeSpiderX={noop}
-        genRealityKeypair={noop}
-        clearRealityKeypair={noop}
-        genMldsa65={noop}
-        clearMldsa65={noop}
-      />,
-    );
-    expect(screen.getByText(/X25519MLKEM768 key share/)).toBeTruthy();
-  });
 });

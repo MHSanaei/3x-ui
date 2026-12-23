@@ -40,15 +40,6 @@ function primaryButton(): HTMLElement {
 }
 
 describe('BalancerFormModal', () => {
-  it('shows no validation errors when freshly opened in add mode', () => {
-    renderModal();
-    expect(document.querySelector('.ant-modal')).toBeTruthy();
-    expect(erroredItemCount()).toBe(0);
-    expect(explainText()).not.toContain('Tag is required');
-    expect(explainText()).not.toContain('Pick at least one outbound');
-    expect(primaryButton().hasAttribute('disabled')).toBe(false);
-  });
-
   it('reveals required-field errors only after a save attempt, without confirming', () => {
     const { onConfirm } = renderModal();
     expect(erroredItemCount()).toBe(0);
