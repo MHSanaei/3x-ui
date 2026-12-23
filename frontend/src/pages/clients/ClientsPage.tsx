@@ -60,6 +60,7 @@ import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { useClients } from '@/hooks/useClients';
+import { useLiveCounterStore } from '@/hooks/useLiveCounters';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { useDatepicker } from '@/hooks/useDatepicker';
@@ -89,7 +90,6 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions, ClientStatusSpeedCell } from './RowCells';
-import type { ClientSpeedStore } from './RowCells';
 import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
@@ -1177,26 +1177,7 @@ export default function ClientsPage() {
   const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
   const actionsHidden = hiddenColumns.includes('actionsEnable');
 
-  // Push live speed updates through a tiny subscription store so WebSocket
-  // ticks only re-render affected status cells instead of rebuilding table columns.
-  const speedSnapshotRef = useRef(clientSpeed);
-  const speedListenersRef = useRef(new Set<() => void>());
-  useEffect(() => {
-    speedSnapshotRef.current = clientSpeed;
-    for (const listener of speedListenersRef.current) listener();
-  }, [clientSpeed]);
-  const speedStore = useMemo<ClientSpeedStore>(
-    () => ({
-      subscribe: (listener) => {
-        speedListenersRef.current.add(listener);
-        return () => {
-          speedListenersRef.current.delete(listener);
-        };
-      },
-      getSpeed: (email) => speedSnapshotRef.current[email],
-    }),
-    [],
-  );
+  const speedStore = useLiveCounterStore(clientSpeed);
 
   const {
     hasCustomWidths,

@@ -35,6 +35,7 @@ import {
   type BulkDetachResult,
 } from '@/schemas/client';
 import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
+import { sameCounters, type UpDown } from '@/hooks/useLiveCounters';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
 import { ExternalLinksAppendSchema, type ExternalLinkInput } from '@/schemas/external-link';
 
@@ -90,28 +91,11 @@ const DEFAULT_SUMMARY: ClientsSummary = {
   deactive: [],
 };
 
-export interface ClientSpeedEntry {
-  up: number;
-  down: number;
-}
+export type ClientSpeedEntry = UpDown;
 
 type ClientSpeedSource = 'xray' | 'tuic' | 'node';
 
 type ClientStatRow = ClientTraffic & { email?: string };
-
-export function sameSpeedMap(
-  a: Record<string, ClientSpeedEntry>,
-  b: Record<string, ClientSpeedEntry>,
-): boolean {
-  const aKeys = Object.keys(a);
-  if (aKeys.length !== Object.keys(b).length) return false;
-  for (const key of aKeys) {
-    const left = a[key];
-    const right = b[key];
-    if (!right || left.up !== right.up || left.down !== right.down) return false;
-  }
-  return true;
-}
 
 function buildQS(p: ClientQueryParams): string {
   const sp = new URLSearchParams();
@@ -801,7 +785,7 @@ export function useClients(options: UseClientsOptions = {}) {
           };
         }
         setClientSpeedBySource((prev) =>
-          sameSpeedMap(prev[source] ?? {}, next) ? prev : { ...prev, [source]: next },
+          sameCounters(prev[source] ?? {}, next) ? prev : { ...prev, [source]: next },
         );
 
         const version = ++clientSpeedSourceVersions.current[source];
