@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -1742,17 +1743,8 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, "", streamNetwork))
 }
 
-func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) string {
-	if inbound.Protocol != model.Hysteria {
-		return ""
-	}
-	var stream map[string]any
-	_ = json.Unmarshal([]byte(inbound.StreamSettings), &stream)
-	client, ok := s.clientForLink(inbound, email)
-	if !ok {
-		return ""
-	}
-	auth := encodeUserinfo(client.Auth)
+// hysteriaLinkParams renders one endpoint's stream as the query of a Hysteria link.
+func hysteriaLinkParams(inboundID int, stream map[string]any) map[string]string {
 	params := make(map[string]string)
 
 	params["security"] = "tls"
@@ -1785,9 +1777,6 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			params["vcn"] = vcn
 		}
 		if pins, ok := pinnedSha256List(tlsSettings); ok {
-			for i, p := range pins {
-				pins[i] = hysteriaPinHex(p)
-			}
 			params["pinSHA256"] = strings.Join(pins, ",")
 		}
 	}
@@ -1814,8 +1803,8 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 					if extra := extraSalamanderKeys(settings, gecko != ""); len(extra) > 0 {
 						// Warn again when the set changes; log a bounded sample of the names.
 						digest := sha256.Sum256([]byte(strings.Join(extra, "\x00")))
-						if prev, _ := salamanderWarningSeen.Swap(inbound.Id, digest); prev != digest {
-							logger.Warningf("SubService - inbound %d: salamander settings %.32q cannot be expressed in a hysteria2 URI; standard clients will fail the handshake", inbound.Id, extra[:min(len(extra), 8)])
+						if prev, _ := salamanderWarningSeen.Swap(inboundID, digest); prev != digest {
+							logger.Warningf("SubService - inbound %d: salamander settings %.32q cannot be expressed in a hysteria2 URI; standard clients will fail the handshake", inboundID, extra[:min(len(extra), 8)])
 						}
 					}
 					if params["obfs"] == "" {
@@ -1828,17 +1817,27 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 		}
 	}
 
-	settings := s.linkSettings(inbound)
-	version, _ := settings["version"].(float64)
+	if hopPorts := hysteriaHopPorts(stream); hopPorts != "" {
+		params["mport"] = hopPorts
+	}
+	return params
+}
+
+func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) string {
+	if inbound.Protocol != model.Hysteria {
+		return ""
+	}
+	var stream map[string]any
+	_ = json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+	client, ok := s.clientForLink(inbound, email)
+	if !ok {
+		return ""
+	}
+	auth := encodeUserinfo(client.Auth)
+	version, _ := s.linkSettings(inbound)["version"].(float64)
 	protocol := "hysteria2"
 	if int(version) == 1 {
 		protocol = "hysteria"
-	}
-
-	// Set before the externalProxy fan-out: a Host overrides only the
-	// address, so every endpoint inherits the inbound's UDP hop range.
-	if hopPorts := hysteriaHopPorts(stream); hopPorts != "" {
-		params["mport"] = hopPorts
 	}
 
 	// Fan out one link per External Proxy entry if any. Previously this
@@ -1847,6 +1846,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 	// endpoint (e.g. a CDN hostname + port that forwards to the node).
 	// Matches the behaviour of genVlessLink / genTrojanLink / ….
 	externalProxies, _ := stream["externalProxy"].([]any)
+	delete(stream, "externalProxy")
 	if len(externalProxies) > 0 {
 		links := make([]string, 0, len(externalProxies))
 		for _, externalProxy := range externalProxies {
@@ -1859,8 +1859,10 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			if dest == "" || !okPort {
 				continue
 			}
-			epParams := cloneStringMap(params)
-			applyExternalProxyHysteriaParams(ep, epParams)
+			params := hysteriaLinkParams(inbound.Id, hysteriaEndpointStream(stream, ep))
+			if insecure, _ := ep["allowInsecure"].(bool); insecure {
+				params["insecure"] = "1"
+			}
 
 			link := fmt.Sprintf("%s://%s@%s", protocol, auth, joinHostPort(dest, int(portF)))
 			// VLESS/Trojan/SS get the host's description through buildEndpointLinks;
@@ -1869,7 +1871,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			if !s.omitServerDescription {
 				remark = appendHappServerDescription(remark, externalProxyToEndpoint(ep).ServerDescription)
 			}
-			links = append(links, buildLinkWithParams(link, epParams, remark))
+			links = append(links, buildLinkWithParams(link, params, remark))
 		}
 		return strings.Join(links, "\n")
 	}
@@ -1877,7 +1879,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 	// No external proxy configured — use the inbound's resolved address so
 	// node-managed inbounds get the node's host instead of the central panel's.
 	link := fmt.Sprintf("%s://%s@%s", protocol, auth, joinHostPort(s.resolveInboundAddress(inbound), inbound.Port))
-	return buildLinkWithParams(link, params, s.genRemark(inbound, email, "", "quic"))
+	return buildLinkWithParams(link, hysteriaLinkParams(inbound.Id, stream), s.genRemark(inbound, email, "", "quic"))
 }
 
 // hysteriaHopPorts returns the configured Hysteria2 UDP port-hopping range, or
@@ -2103,7 +2105,7 @@ func applyShareNetworkParams(stream map[string]any, streamNetwork string, params
 // VMess base64 JSON link object. VMess supports arbitrary keys, so we
 // flatten the SplitHTTPConfig "extra" fields directly onto obj.
 func applyXhttpExtraObj(xhttp map[string]any, obj map[string]any) {
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
+	if xpb := xhttpRange(xhttp["xPaddingBytes"]); xpb != "" {
 		obj["x_padding_bytes"] = xpb
 	}
 	maps.Copy(obj, buildXhttpExtra(xhttp))
@@ -2283,7 +2285,7 @@ func pinnedSha256List(tlsClientSettings any) ([]string, bool) {
 		if !ok || s == "" {
 			continue
 		}
-		out = append(out, s)
+		out = append(out, certPinHex(s))
 	}
 	if len(out) == 0 {
 		return nil, false
@@ -2291,17 +2293,9 @@ func pinnedSha256List(tlsClientSettings any) ([]string, bool) {
 	return out, true
 }
 
-// hysteriaPinHex normalises a pinnedPeerCertSha256 entry into the 64-character
-// lowercase hex form that Xray-core's Hysteria2 pinSHA256 parser requires.
-//
-// The panel stores pins in several shapes: base64 (xray-core's native TLS
-// format, used by the generate button and the JSON subscription) and hex —
-// either bare or colon-separated as `openssl x509 -fingerprint -sha256` emits
-// it. Hysteria2 clients hex-decode pinSHA256 and crash on a base64 value, so
-// each entry is coerced to bare hex here. Anything that is neither a 32-byte
-// hex nor a 32-byte base64 SHA-256 is returned unchanged so unexpected data is
-// not silently dropped. Mirrors decodeCertPin in internal/web/service/node.go.
-func hysteriaPinHex(pin string) string {
+// certPinHex normalises a certificate pin to bare lowercase hex, the only form xray-core and the
+// Hysteria2 clients take. Older panels stored base64; an unknown value stays as it is.
+func certPinHex(pin string) string {
 	pin = strings.TrimSpace(pin)
 	if h := strings.ReplaceAll(pin, ":", ""); len(h) == hex.EncodedLen(sha256.Size) {
 		if _, err := hex.DecodeString(h); err == nil {
@@ -2470,27 +2464,6 @@ func applyExternalProxyTLSParams(ep map[string]any, params map[string]string, se
 	}
 	if cs, ok := externalProxyCipherSuites(ep); ok {
 		params["cs"] = cs
-	}
-}
-
-// applyExternalProxyHysteriaParams overrides the cert pin for a single
-// external-proxy entry on a Hysteria link. Hysteria carries the pin as a hex
-// `pinSHA256` (not the `pcs` the URL-param protocols use), so each entry is
-// coerced through hysteriaPinHex like the main pin. sni/fp/alpn are left as
-// the inbound's own — Hysteria external proxies are typically alternate
-// endpoints (port-hop / CDN) fronting the same certificate.
-func applyExternalProxyHysteriaParams(ep map[string]any, params map[string]string) {
-	if pins, ok := externalProxyPins(ep["pinnedPeerCertSha256"]); ok {
-		hexPins := make([]string, 0, len(pins))
-		for _, p := range pins {
-			if s, ok := p.(string); ok {
-				hexPins = append(hexPins, hysteriaPinHex(s))
-			}
-		}
-		params["pinSHA256"] = strings.Join(hexPins, ",")
-	}
-	if ai, ok := ep["allowInsecure"].(bool); ok && ai {
-		params["insecure"] = "1"
 	}
 }
 
@@ -2665,7 +2638,7 @@ func externalProxyPins(value any) ([]any, bool) {
 		out := make([]any, 0, len(v))
 		for _, item := range v {
 			if item != "" {
-				out = append(out, item)
+				out = append(out, certPinHex(item))
 			}
 		}
 		return out, len(out) > 0
@@ -2673,7 +2646,7 @@ func externalProxyPins(value any) ([]any, bool) {
 		out := make([]any, 0, len(v))
 		for _, item := range v {
 			if s, ok := item.(string); ok && s != "" {
-				out = append(out, s)
+				out = append(out, certPinHex(s))
 			}
 		}
 		return out, len(out) > 0
@@ -2910,8 +2883,18 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 		extra["mode"] = mode
 	}
 
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
-		extra["xPaddingBytes"] = xpb
+	// Values matching xray-core's own defaults are redundant on the wire and
+	// the literal scMinPostsIntervalMs=30 is a known DPI fingerprint (#5141).
+	// Old panels seeded these defaults into every xhttp inbound, so filter
+	// them here instead of requiring every stored config to be re-saved.
+	coreDefaults := map[string]string{
+		"scMaxEachPostBytes":   "1000000",
+		"scMinPostsIntervalMs": "30",
+	}
+	for _, field := range []string{"xPaddingBytes", "sessionIDLength", "scMaxEachPostBytes", "scMinPostsIntervalMs"} {
+		if v := xhttpRange(xhttp[field]); v != "" && v != coreDefaults[field] {
+			extra[field] = v
+		}
 	}
 	if obfs, ok := xhttp["xPaddingObfsMode"].(bool); ok && obfs {
 		extra["xPaddingObfsMode"] = true
@@ -2924,21 +2907,12 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 
 	stringFields := []string{
 		"uplinkHTTPMethod",
-		"sessionIDPlacement", "sessionIDKey", "sessionIDTable", "sessionIDLength",
+		"sessionIDPlacement", "sessionIDKey", "sessionIDTable",
 		"seqPlacement", "seqKey",
 		"uplinkDataPlacement", "uplinkDataKey",
-		"scMaxEachPostBytes", "scMinPostsIntervalMs",
-	}
-	// Values matching xray-core's own defaults are redundant on the wire and
-	// the literal scMinPostsIntervalMs=30 is a known DPI fingerprint (#5141).
-	// Old panels seeded these defaults into every xhttp inbound, so filter
-	// them here instead of requiring every stored config to be re-saved.
-	coreDefaults := map[string]string{
-		"scMaxEachPostBytes":   "1000000",
-		"scMinPostsIntervalMs": "30",
 	}
 	for _, field := range stringFields {
-		if v, ok := xhttp[field].(string); ok && len(v) > 0 && v != coreDefaults[field] {
+		if v, ok := xhttp[field].(string); ok && len(v) > 0 {
 			extra[field] = v
 		}
 	}
@@ -3007,6 +2981,20 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 	return extra
 }
 
+// xhttpRange renders an XHTTP range as text. The core takes "500-600" or the bare number 500,
+// which reads as 500-500; a zero or anything else is no range.
+func xhttpRange(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case float64:
+		if value > 0 && value == math.Trunc(value) {
+			return strconv.FormatFloat(value, 'f', -1, 64)
+		}
+	}
+	return ""
+}
+
 func nonZeroShareValue(v any) (any, bool) {
 	switch value := v.(type) {
 	case string:
@@ -3066,7 +3054,7 @@ func applyXhttpExtraParams(xhttp map[string]any, params map[string]string) {
 		params["mode"] = mode
 	}
 
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
+	if xpb := xhttpRange(xhttp["xPaddingBytes"]); xpb != "" {
 		params["x_padding_bytes"] = xpb
 	}
 
@@ -3292,6 +3280,7 @@ func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
 
 func marshalFinalMask(finalmask map[string]any) (string, bool) {
 	normalized := withLegacyFragmentRanges(normalizeFinalMask(finalmask))
+	maskcompat.UpgradeLegacyUDPHop(normalized)
 	maskcompat.NormalizeSocketMask(normalized)
 	if !hasFinalMaskContent(normalized) {
 		return "", false
