@@ -42,9 +42,14 @@ func yamlScalarIsAmbiguous(s string) bool {
 	if s == "" {
 		return false
 	}
-	// A leading "? " opens a complex key, which makes the whole profile unreadable.
-	return s == "?" || strings.HasPrefix(s, "? ") ||
-		yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
+	return yamlOpensComplexKey(s) || yamlNonStringWords[s] ||
+		yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
+}
+
+// yamlOpensComplexKey finds the "? " indicator: a bare value makes the profile unreadable,
+// and a bare key loses it.
+func yamlOpensComplexKey(s string) bool {
+	return s == "?" || strings.HasPrefix(s, "? ")
 }
 
 // yamlReadsAsGoNumber covers mihomo's decoder, which drops underscores and then accepts any
@@ -61,7 +66,7 @@ func yamlReadsAsGoNumber(s string) bool {
 }
 
 func yamlKeyNeedsQuoting(key string) bool {
-	return key == "<<" || yamlNeedsEscaping(key)
+	return key == "<<" || yamlOpensComplexKey(key) || yamlNeedsEscaping(key)
 }
 
 // yamlEscapedString is written double-quoted on one line: the encoder's block scalars

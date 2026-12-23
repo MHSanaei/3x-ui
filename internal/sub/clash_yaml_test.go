@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -127,6 +128,38 @@ func TestLiteralMergeKeyStaysAKey(t *testing.T) {
 	}
 	if want := "group:\n  \"<<\":\n    include-all: true\n"; string(out) != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// Proxy names, passwords and header names reach the profile as given, so each has to read
+// back as the same string, while real numbers and booleans keep their type.
+func TestClashScalarsRoundTripWithTheirType(t *testing.T) {
+	for _, text := range []string{
+		"0B11", "0b11", "0O17", "1e_1", "1_000", "0x_1f", "+0x1F", "<<", "?", "? node", "?node",
+		"tab\tand \x1b escape", "back\\slash \"quoted\" 'single'", "line\nbreak", "\u2028? node",
+	} {
+		t.Run(text, func(t *testing.T) {
+			out, err := marshalClashYAML(map[string]any{"proxies": []any{map[string]any{
+				"name": text, "password": text, "port": 443, "udp": true, "tfo": false,
+				"headers": map[string]any{text: text},
+			}}})
+			if err != nil {
+				t.Fatalf("marshalClashYAML: %v", err)
+			}
+			var back struct {
+				Proxies []map[string]any `yaml:"proxies"`
+			}
+			if err := yaml.Unmarshal(out, &back); err != nil {
+				t.Fatalf("read back: %v\n%s", err, out)
+			}
+			want := []map[string]any{{
+				"name": text, "password": text, "port": uint64(443), "udp": true, "tfo": false,
+				"headers": map[string]any{text: text},
+			}}
+			if !reflect.DeepEqual(back.Proxies, want) {
+				t.Errorf("got  %#v\nwant %#v\n%s", back.Proxies, want, out)
+			}
+		})
 	}
 }
 
