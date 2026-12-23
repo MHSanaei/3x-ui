@@ -816,6 +816,13 @@ func TestUnbindableSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tcp.Close() })
+	// Held on the address itself: a BSD kernel binds a concrete address beside another socket's wildcard.
+	loopback, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = loopback.Close() })
+	loopbackPort := loopback.Addr().(*net.TCPAddr).Port
 	udpPort := heldBeside(t, "udp", "tcp", "0.0.0.0")
 	tcp4Port := heldBeside(t, "tcp4", "tcp6", "::")
 	udp4Holder, err := net.ListenPacket("udp4", "0.0.0.0:0")
@@ -878,8 +885,8 @@ func TestUnbindableSockets(t *testing.T) {
 			want: `inbound "v6-held" cannot bind *:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`,
 		},
 		{
-			name: "v6only on an IPv4 address another process holds", wanted: inbound("v4-held", "127.0.0.1", tcpPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
-			want: `inbound "v4-held" cannot bind 127.0.0.1:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`, unixOnly: true,
+			name: "v6only on an IPv4 address another process holds", wanted: inbound("v4-held", "127.0.0.1", loopbackPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
+			want: `inbound "v4-held" cannot bind 127.0.0.1:` + strconv.Itoa(loopbackPort) + ` (tcp): another process holds it`, unixOnly: true,
 		},
 		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
 		{
