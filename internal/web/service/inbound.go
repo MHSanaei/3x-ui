@@ -489,6 +489,41 @@ type inboundOptionRow struct {
 
 const inboundOptionColumns = "inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision"
 
+// resolveInboundOptionRows fills hints for rows and rereads cache misses whole so
+// each row's metadata and hints share one revision.
+func resolveInboundOptionRows(db *gorm.DB, rows []inboundOptionRow, loadFull func([]int) ([]inboundOptionRow, error)) (map[int]inboundOptionRow, map[int]inboundOptionHints, error) {
+	fresh := make(map[int]inboundOptionRow, len(rows))
+	hints := make(map[int]inboundOptionHints, len(rows))
+	var missing []int
+	for _, r := range rows {
+		fresh[r.Id] = r
+		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
+			hints[r.Id] = cached
+		} else {
+			missing = append(missing, r.Id)
+		}
+	}
+	sort.Ints(missing)
+	for _, ids := range chunkInts(missing, sqlInChunk) {
+		full, err := loadFull(ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range full {
+			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
+			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
+			hints[r.Id] = derived
+			r.StreamSettings, r.Settings = "", ""
+			fresh[r.Id] = r
+		}
+	}
+	return fresh, hints, nil
+}
+
+func inboundOptionRowFlowCapable(r inboundOptionRow, h inboundOptionHints) bool {
+	return !r.DisableFlow && h.tlsFlowCapable
+}
+
 // GetInboundOptions reads the settings blobs only for inbounds whose structural
 // revision it has not derived hints for yet; row metadata is read on every call.
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
@@ -506,33 +541,15 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-
-	hints := make(map[int]inboundOptionHints, len(rows))
-	var missing []int
-	for _, r := range rows {
-		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
-			hints[r.Id] = cached
-		} else {
-			missing = append(missing, r.Id)
-		}
-	}
-	// A miss takes the whole row from the later read, so its metadata and hints
-	// share a revision; a row removed between the reads drops out of the list.
-	reread := make(map[int]inboundOptionRow, len(missing))
-	for _, ids := range chunkInts(missing, sqlInChunk) {
+	fresh, hints, err := resolveInboundOptionRows(db, rows, func(ids []int) ([]inboundOptionRow, error) {
 		var full []inboundOptionRow
-		if err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
+		err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
 			Where("inbounds.id IN ?", ids).
-			Scan(&full).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range full {
-			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
-			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
-			hints[r.Id] = derived
-			r.StreamSettings, r.Settings = "", ""
-			reread[r.Id] = r
-		}
+			Scan(&full).Error
+		return full, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]InboundOption, 0, len(rows))
@@ -541,8 +558,8 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		if !ok {
 			continue
 		}
-		if fresh, missed := reread[r.Id]; missed {
-			r = fresh
+		if updated, missed := fresh[r.Id]; missed {
+			r = updated
 		}
 		shareAddrStrategy := r.ShareAddrStrategy
 		if shareAddrStrategy == "node" {
@@ -559,7 +576,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Network:            h.network,
 			Security:           h.security,
 			TlsServerName:      h.tlsServerName,
-			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
+			TlsFlowCapable:     inboundOptionRowFlowCapable(r, h),
 			SsMethod:           h.ssMethod,
 			WgPublicKey:        h.wireguard.PublicKey,
 			WgMtu:              h.wireguard.MTU,

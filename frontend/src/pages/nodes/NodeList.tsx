@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Checkbox,
+  ConfigProvider,
   Descriptions,
   Dropdown,
   Input,
@@ -14,7 +15,7 @@ import {
   Tag,
   Tooltip,
 } from 'antd';
-import type { BadgeProps } from 'antd';
+import type { BadgeProps, ThemeConfig } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ApartmentOutlined,
@@ -653,6 +654,10 @@ function RowAction({
 
 const canSelect = (row: NodeRow) => !row.node.transitive && isUpdateEligible(row.node);
 
+// Fifteen content-sized columns have to fit beside the pinned sidebar at 1920px in every platform
+// font, so each cell gives up 2px a side: the one-line configuration badge (#7717) took the slack.
+const NODE_TABLE_THEME: ThemeConfig = { components: { Table: { cellPaddingInlineSM: 6 } } };
+
 const managedNode = (row: NodeRow) => (row.node.transitive ? undefined : row.node);
 
 // The stacked narrow layout prints each cell's column title from this attribute.
@@ -1018,22 +1023,24 @@ export default function NodeList({
     ];
 
     return (
-      <Table<NodeRow>
-        className="nodes-table"
-        rowKey="key"
-        size="small"
-        pagination={false}
-        columns={columns}
-        dataSource={rows}
-        locale={{
-          emptyText: (
-            <div className="card-empty">
-              <ClusterOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
-              <div>{t('noData')}</div>
-            </div>
-          ),
-        }}
-      />
+      <ConfigProvider theme={NODE_TABLE_THEME}>
+        <Table<NodeRow>
+          className="nodes-table"
+          rowKey="key"
+          size="small"
+          pagination={false}
+          columns={columns}
+          dataSource={rows}
+          locale={{
+            emptyText: (
+              <div className="card-empty">
+                <ClusterOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
+                <div>{t('noData')}</div>
+              </div>
+            ),
+          }}
+        />
+      </ConfigProvider>
     );
   }, [
     formatUptime,

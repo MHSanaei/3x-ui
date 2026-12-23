@@ -286,6 +286,9 @@ func (t *Tgbot) inboundResults(search, action string) []telego.InlineQueryResult
 	needle := strings.ToLower(strings.TrimSpace(search))
 	results := make([]telego.InlineQueryResult, 0, len(inbounds))
 	for _, ib := range inbounds {
+		if action == "add" && addClientExcludedProtocols[ib.Protocol] {
+			continue
+		}
 		remark := ib.Remark
 		if remark == "" {
 			remark = "#" + strconv.Itoa(ib.Id)
@@ -571,21 +574,23 @@ func (t *Tgbot) inboundSummaryText(inbound *model.Inbound) string {
 
 // startAddClientForInbound opens the add-client wizard on a chosen inbound.
 func (t *Tgbot) startAddClientForInbound(chatID, userID int64, inboundID int) {
-	if _, err := t.inboundService.GetInbound(inboundID); err != nil {
-		t.sendNotice(chatID, t.I18nBot("tgbot.answers.getInboundsFailed"))
+	snap := t.resolveDraftFlow([]int{inboundID})
+	if err := t.validateDraftInboundIDs([]int{inboundID}, snap); err != nil {
+		t.sendNotice(chatID, err.Error())
 		return
 	}
 	draft := addClientDrafts.forActor(chatUser{chatID: chatID, userID: userID})
 	draft.Lock()
 	defer draft.Unlock()
 	t.resetDraft(draft)
-	draft.receiverInboundID = inboundID
 	draft.receiverInboundIDs = []int{inboundID}
-	t.addClient(chatID, draft, t.BuildClientDraftMessage(draft))
+	t.addClientWithSnapshot(chatID, draft, "", snap)
 }
 
 // resetDraft clears the wizard back to its defaults for a fresh client.
 func (t *Tgbot) resetDraft(draft *clientDraft) {
+	draft.receiverInboundIDs = nil
+	draft.flow = draftFlowNone
 	draft.email = t.randomLowerAndNum(8)
 	draft.limitIP = 0
 	draft.totalGB = 0
