@@ -172,6 +172,24 @@ describe('inbounds page live speed', () => {
   });
 });
 
+describe('inbound stats dialog', () => {
+  it('colours the expiry by the time it was opened, not the time the page was', async () => {
+    live.isMobile = true;
+    const rows = [inbound(1, { expiryTime: Date.now() + DAY_MS + 30_000 }), inbound(3)];
+    vi.mocked(HttpUtil.post).mockImplementation(
+      async (url) => new Msg(true, '', url.endsWith('/defaultSettings') ? { expireDiff: 1 } : {}),
+    );
+    await renderPage(rows);
+    const opened = Date.now() + 40_000;
+    vi.spyOn(Date, 'now').mockReturnValue(opened);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Inbound Information' })[0]);
+
+    const tag = (await screen.findByText('tomorrow')).closest('.ant-tag');
+    expect(tag?.className).toContain('orange');
+  });
+});
+
 describe('inbound live state identity', () => {
   function mountHook() {
     const queryClient = seededClient([inbound(1), inbound(2, { nodeId: 4 })]);
