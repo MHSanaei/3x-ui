@@ -364,7 +364,7 @@ func InspectMarker(path string) MarkerStatus {
 	return MarkerStatus{State: MarkerStale, Info: decoded}
 }
 
-// CheckNoActiveMarkers refuses backup, restore and migration while any marker exists.
+// CheckNoActiveMarkers refuses runner observations or enrollment while any marker exists.
 func CheckNoActiveMarkers() error {
 	path := CompactionMarkerPath()
 	if status := InspectMarker(path); status.State != MarkerAbsent {

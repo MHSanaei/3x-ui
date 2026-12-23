@@ -230,7 +230,7 @@ func TestPanelStatusAndSettingsMap(t *testing.T) {
 	if err := WriteEnrollment(EnrollmentPath(), enrollment); err != nil {
 		t.Fatal(err)
 	}
-	if got := PanelStatus(true, true, dsn); got != StatusRecoveryRequired {
+	if got := enrolledPanelStatus(true, TargetKey(enrollment), MarkerStatus{}); got != StatusRecoveryRequired {
 		t.Fatalf("missing state = %q, want recovery required", got)
 	}
 	for outcome, want := range map[string]string{
@@ -245,12 +245,13 @@ func TestPanelStatusAndSettingsMap(t *testing.T) {
 		state := newState()
 		state.Outcome = outcome
 		state.Reason = "verified_poll"
+		state.LastObservedUTC = time.Now()
 		state.EnrolledTarget = TargetKey(enrollment)
 		state.RecoveryRequired = outcome == OutcomeRecoveryRequired
 		if err := WriteState(StatePath(), state); err != nil {
 			t.Fatal(err)
 		}
-		if got := PanelStatus(true, true, dsn); got != want {
+		if got := enrolledPanelStatus(true, TargetKey(enrollment), MarkerStatus{}); got != want {
 			t.Fatalf("outcome %q status = %q, want %q", outcome, got, want)
 		}
 	}
@@ -263,8 +264,17 @@ func TestPanelStatusAndSettingsMap(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := PanelStatus(false, true, dsn); got != StatusRecoveryRequired {
+	if got := enrolledPanelStatus(false, TargetKey(enrollment), MarkerStatus{}); got != StatusRecoveryRequired {
 		t.Fatalf("disabled switch hid recovery: %q", got)
+	}
+	if err := WriteState(StatePath(), State{
+		Version: StateVersion, EnrolledTarget: TargetKey(enrollment), Outcome: OutcomeCompletedVerified,
+		LastObservedUTC: time.Now().Add(-4 * time.Minute), LastSuccessUTC: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := enrolledPanelStatus(true, TargetKey(enrollment), MarkerStatus{}); got != StatusNotConfigured {
+		t.Fatalf("stopped timer with historical success = %q", got)
 	}
 	if strings.TrimSpace(DefaultTime) != "03:00" {
 		t.Fatalf("default time changed to %q", DefaultTime)

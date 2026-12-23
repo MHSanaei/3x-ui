@@ -193,10 +193,5 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 		})
 		return releaseErr
 	}
-	if hostLock != nil {
-		if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
-			return nil, nil, errors.Join(ErrDatabaseRestoring, err, release())
-		}
-	}
 	return lease, release, nil
 }

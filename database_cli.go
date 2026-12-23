@@ -184,11 +184,6 @@ func migrateDatabaseFile(src, dsn string) error {
 			return fmt.Errorf("lock migration target: %w", err)
 		}
 		defer lease.Close()
-		if hostLock != nil {
-			if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
-				return fmt.Errorf("PostgreSQL maintenance is active or requires recovery: %w", err)
-			}
-		}
 		return lease.MigrateData(src, dsn)
 	})
 }

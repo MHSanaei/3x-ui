@@ -96,6 +96,7 @@ func writeRunnerState(path string, state State, outcome, reason string, now time
 	state.Reason = reason
 	state.RecoveryRequired = outcome == OutcomeRecoveryRequired
 	state.UpdatedUTC = now.UTC()
+	state.LastObservedUTC = state.UpdatedUTC
 	if err := WriteState(path, state); err != nil {
 		return state, err
 	}
@@ -183,10 +184,6 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	}
 	decision := EvaluateSchedule(now, settings, state)
 	if !decision.Due {
-		if decision.Outcome == OutcomeCooldownActive {
-			state.Outcome, state.Reason = decision.Outcome, decision.Reason
-			return state, nil
-		}
 		// Don't overwrite an active run or explicit recovery. A short-lived
 		// shared lock lets backups coexist with an idle timer observation.
 		idleCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -196,10 +193,11 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 			return state, nil
 		}
 		defer lock.Close()
-		if current, err := ReadState(statePath); err == nil && current.UpdatedUTC.Equal(state.UpdatedUTC) {
-			if err := CheckNoActiveMarkers(); err == nil {
-				return writeRunnerState(statePath, state, decision.Outcome, decision.Reason, now)
-			}
+		if current, err := ReadState(statePath); err == nil && current.UpdatedUTC.Equal(state.UpdatedUTC) && CheckNoActiveMarkers() == nil {
+			current.LastObservedUTC = now.UTC()
+			err := WriteState(statePath, current)
+			current.Outcome, current.Reason = decision.Outcome, decision.Reason
+			return current, err
 		}
 		return state, nil
 	}
@@ -365,15 +363,17 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 			}
 		}
 	}
-	if execRes.Ok {
-		state.LastSuccessUTC = now.UTC()
-	} else {
+	if !execRes.Ok {
 		outcome, reason = OutcomeFailedCleanupVerified, execRes.Reason
 	}
 	if err := marker.Complete(); err != nil {
 		return r.markRecovery(statePath, state, "marker_cleanup_failed", now, err)
 	}
-	state, err = writeRunnerState(statePath, state, outcome, reason, now)
+	completedAt := r.now()
+	if execRes.Ok {
+		state.LastSuccessUTC = completedAt
+	}
+	state, err = writeRunnerState(statePath, state, outcome, reason, completedAt)
 	log.Printf("postgres maintenance: outcome=%s reason=%s exec_reason=%s relation_bytes_before=%d relation_bytes_after=%d duration_ms=%d",
 		state.Outcome, state.Reason, execRes.Reason, pre.stats.RelationBytes, afterStats.RelationBytes, time.Since(startedWall).Milliseconds())
 	if execRes.Output != "" && !execRes.Ok {
@@ -573,6 +573,10 @@ func inspectPreflight(ctx context.Context, cfg *RunnerConfig, enrollment Enrollm
 			return result, nil
 		}
 		result.outcome, result.reason = OutcomePreflightFailed, "external_session_check_failed"
+		return result, err
+	}
+	if reason, err := verifyDataDirectory(ctx, q, enrollment.DataDir); err != nil {
+		result.outcome, result.reason = OutcomePreflightFailed, reason
 		return result, err
 	}
 	if reason, err := checkToolAndExtensions(ctx, q, cfg, enrollment); err != nil || reason != "" {

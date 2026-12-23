@@ -134,10 +134,27 @@ Grant only the extension schema access, views and functions needed for table-own
 operation. Do not grant access to all extension routines or to server file and
 settings roles. The runner also needs `EXECUTE` on
 `pg_catalog.pg_control_system()` and `pgstattuple_approx(regclass)`.
-The host administrator supplies the actual data directory. Allow the service account
-to traverse the relevant paths to check free space without giving it access to
-database files. Enrollment checks that the directory and the connection identify
-the same cluster.
+As PostgreSQL administrator, install this read-only function in the enrolled database
+and replace `panel_owner` with the restricted panel role. The function returns only
+the active data directory and stays outside ordinary application backups.
+
+```sql
+BEGIN;
+CREATE FUNCTION pg_catalog.xui_maintenance_data_directory() RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+  RETURN pg_catalog.current_setting('data_directory');
+REVOKE ALL ON FUNCTION pg_catalog.xui_maintenance_data_directory() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.xui_maintenance_data_directory() TO panel_owner;
+COMMIT;
+```
+
+The host administrator supplies the data directory. Allow the service account to
+inspect filesystem metadata for that directory, the actual WAL location and all
+applicable tablespaces without giving it access to database files. Enrollment and
+compaction compare the supplied path with the running server's data directory.
+Before relocating PostgreSQL, stop the timer and wait for any compaction child to
+exit. Verify paths and re-enroll before enabling compaction.
+Missing privileges, ambiguous tablespaces or an unverifiable path prevent a rewrite.
 
 ```bash
 sudo XUI_PG_MAINTENANCE_DATA_DIR=/var/lib/postgresql/16/main \
@@ -150,14 +167,21 @@ Enrollment reads the local panel DSN or an explicitly supplied
 the enrolled database endpoint. Keep host credentials and the PostgreSQL version
 matched to enrollment. The installer does not create database roles, grant
 permissions or install extensions. Without `--enable-timer`, enable the timer
-explicitly after verifying the configuration.
+explicitly after verifying the configuration. Before first enrollment or changing
+the enrolled endpoint, stop the timer and quiesce backups, restores, startup and
+migration. Wait for all existing operations and their child processes to exit before
+creating or changing enrollment. An operation that started before enrollment could
+not have inherited the new host lock.
 
 Then open **Panel Settings → General → PostgreSQL Maintenance**, choose the daily
 time in server-local `HH:mm` format (default **03:00**), and enable the switch. The
 one-minute timer only performs cheap settings/schedule checks outside the five-minute
 daily window. At most one substantive attempt runs per local calendar day, skipped
 DST gap times are not caught up, ambiguous repeated times run at most once, and a
-verified successful compaction starts a seven-day UTC cooldown. Changes to the
+verified successful compaction starts a seven-day UTC cooldown at completion.
+Idle ticks refresh the last-observed timestamp without replacing the last substantive
+result. The panel shows Not configured once the timer observation expires, even when
+the state file retains a previous success. Changes to the
 switch or time apply without restarting the panel; disabling before launch prevents
 execution and disabling during a run lets it finish safely. The status badge shows
 Disabled, Ready, Not configured, Unsupported, Running, Skipped, Last run successful,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -321,7 +322,13 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	}
 
 	runNow := baseNow.Add(72 * time.Hour)
-	runner = &Runner{Now: func() time.Time { return runNow }, LoadConfig: LoadRunnerConfig}
+	completedAt := runNow.Add(4 * time.Minute)
+	clock := runNow
+	runner = &Runner{Now: func() time.Time {
+		now := clock
+		clock = completedAt
+		return now
+	}, LoadConfig: LoadRunnerConfig}
 	var seqBefore int64
 	if err := db.conn.QueryRow(ctx, `SELECT last_value FROM public.clients_id_seq`).Scan(&seqBefore); err != nil {
 		t.Fatal(err)
@@ -340,8 +347,8 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	if state.ApproxFreeBytesBefore < AutoMinFreeBytes || state.ApproxFreePercentBefore < AutoMinFreePercent {
 		t.Fatalf("before approx free bytes=%d percent=%.2f below thresholds", state.ApproxFreeBytesBefore, state.ApproxFreePercentBefore)
 	}
-	if state.LastSuccessUTC.IsZero() || !state.LastSuccessUTC.Equal(runNow.UTC()) {
-		t.Fatalf("last success = %v, want %v", state.LastSuccessUTC, runNow.UTC())
+	if !state.LastAttemptUTC.Equal(runNow) || !state.LastSuccessUTC.Equal(completedAt) {
+		t.Fatalf("attempt=%v completion=%v, want %v and %v", state.LastAttemptUTC, state.LastSuccessUTC, runNow, completedAt)
 	}
 	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
 		t.Fatalf("compaction marker after verified success = %+v", status)
@@ -369,12 +376,22 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	if err != nil || again.LastAttemptUTC != state.LastAttemptUTC || again.LastSuccessUTC != state.LastSuccessUTC {
 		t.Fatalf("same-day rerun changed state: %+v err=%v", again, err)
 	}
-	// Inside the seven-day cooldown.
-	cooldownRunner := &Runner{Now: func() time.Time { return runNow.Add(24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	// This tick would be eligible if cooldown started when the attempt began.
+	cooldownTick := runNow.Add(SuccessCooldownDuration + time.Minute)
+	cooldownRunner := &Runner{Now: func() time.Time { return cooldownTick }, LoadConfig: LoadRunnerConfig}
 	afterCooldown, err := cooldownRunner.Run(ctx)
-	if err != nil || afterCooldown.LastSuccessUTC != state.LastSuccessUTC || afterCooldown.UpdatedUTC != state.UpdatedUTC {
+	if err != nil || afterCooldown.Outcome != OutcomeCooldownActive || afterCooldown.LastSuccessUTC != state.LastSuccessUTC || afterCooldown.UpdatedUTC != state.UpdatedUTC {
 		t.Fatalf("cooldown rerun changed state: %+v err=%v", afterCooldown, err)
 	}
+	setMaintenanceSettings(t, db.conn, false, baseNow.Format("15:04"))
+	if idle, err := cooldownRunner.Run(ctx); err != nil || idle.Outcome != OutcomeDisabled {
+		t.Fatalf("disabled timer run = %+v, err=%v", idle, err)
+	}
+	if persisted, err := ReadState(StatePath()); err != nil || persisted.Outcome != OutcomeCompletedVerified ||
+		persisted.UpdatedUTC != state.UpdatedUTC || !persisted.LastObservedUTC.Equal(cooldownTick) {
+		t.Fatalf("idle observation overwrote the last result: %+v, err=%v", persisted, err)
+	}
+	setMaintenanceSettings(t, db.conn, true, baseNow.Format("15:04"))
 	// Past cooldown, now healthy: substantive check records healthy without rewriting.
 	healthyRunner := &Runner{Now: func() time.Time { return runNow.Add(8 * 24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
 	healthy, err := healthyRunner.Run(ctx)
@@ -1216,7 +1233,12 @@ func TestHostGuardSurvivesBackupChildAndScopesTarget(t *testing.T) {
 	}
 	e := Enrollment{
 		Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, DatabaseOID: 1, RelationOID: 2,
-		SystemIdentifier: "fixture", PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+		PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+	}
+	if err := db.conn.QueryRow(ctx, `SELECT system_identifier::text,
+		(SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+		FROM pg_catalog.pg_control_system()`).Scan(&e.SystemIdentifier, &e.DatabaseOID); err != nil {
+		t.Fatal(err)
 	}
 	if err := WriteEnrollment(EnrollmentPath(), e); err != nil {
 		t.Fatal(err)
@@ -1306,5 +1328,175 @@ func TestHostGuardSurvivesBackupChildAndScopesTarget(t *testing.T) {
 	other.Path = "/another_database"
 	if file, err := AcquirePanelHostGuard(ctx, other.String()); file != nil || err != nil {
 		t.Fatalf("an unrelated database was fenced: %v", err)
+	}
+	alias, err := url.Parse(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alias.Hostname() == "127.0.0.1" {
+		alias.Host = net.JoinHostPort("localhost", alias.Port())
+	}
+	aliasDSN := alias.String()
+	if !ActivePanelCompaction(aliasDSN) || PanelStatus(true, true, aliasDSN) != StatusRunning {
+		t.Fatal("panel aliases did not observe the active compaction")
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := marker.Abandon(); err != nil {
+		t.Fatal(err)
+	}
+	if ActivePanelCompaction(aliasDSN) || PanelStatus(false, true, aliasDSN) != StatusRecoveryRequired {
+		t.Fatal("stale compaction was not reported as recovery")
+	}
+	for _, corrupt := range []bool{false, true} {
+		if corrupt {
+			if err := os.WriteFile(EnrollmentPath(), []byte("corrupt"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(EnrollmentPath()); err != nil {
+			t.Fatal(err)
+		}
+		if lock, err := AcquirePanelHostGuard(ctx, aliasDSN); lock != nil || !errors.Is(err, ErrRecoveryRequired) {
+			t.Fatalf("unresolved marker bypassed with corrupt=%t: %v", corrupt, err)
+		}
+		if PanelStatus(false, true, aliasDSN) != StatusRecoveryRequired {
+			t.Fatalf("status lost recovery with corrupt=%t", corrupt)
+		}
+		if lock, err := AcquirePanelHostGuard(ctx, other.String()); lock != nil || err != nil {
+			t.Fatalf("unrelated database blocked with corrupt=%t: %v", corrupt, err)
+		}
+	}
+}
+
+func TestRunnerRejectsRelocatedPostgresUntilReenrollment(t *testing.T) {
+	if os.Getenv("XUI_TEST_PG_DSN") == "" {
+		t.Skip("requires the PostgreSQL maintenance integration environment")
+	}
+	for _, name := range []string{"initdb", "pg_ctl"} {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Fatalf("find %s for disposable PostgreSQL: %v", name, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	root, err := os.MkdirTemp("", "xui-pg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	run := func(ctx context.Context, name string, args ...string) {
+		t.Helper()
+		if output, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, output)
+		}
+	}
+	started := ""
+	stop := func() {
+		t.Helper()
+		if started == "" {
+			return
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		run(stopCtx, "pg_ctl", "-D", started, "-w", "-m", "fast", "stop")
+		started = ""
+	}
+	t.Cleanup(stop)
+	start := func(data string) {
+		t.Helper()
+		run(ctx, "pg_ctl", "-D", data, "-l", filepath.Join(root, "postgres.log"), "-w", "-o", "-h '' -k "+root, "start")
+		started = data
+	}
+	oldData, movedData := filepath.Join(root, "old"), filepath.Join(root, "moved")
+	walDir := filepath.Join(root, "wal")
+	run(ctx, "initdb", "-D", oldData, "--waldir", walDir, "-U", "fixture_admin", "-A", "trust", "--no-locale", "-E", "UTF8")
+	start(oldData)
+	query := url.Values{"host": {root}, "sslmode": {"disable"}, "port": {"5432"}}
+	u := url.URL{Scheme: "postgres", User: url.User("fixture_admin"), Path: "/postgres", RawQuery: query.Encode()}
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	admin := connect()
+	defer func() { _ = admin.Close(context.Background()) }()
+	seedMaintenanceFixture(t, admin, 0)
+	due := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, cfg := prepareMaintenanceRunner(t, &maintenanceTestDB{dsn: u.String(), conn: admin}, due)
+	before, err := ReadEnrollment(EnrollmentPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := os.Rename(oldData, movedData); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(oldData, "pg_wal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start(movedData)
+	if actualWAL, err := filepath.EvalSymlinks(filepath.Join(movedData, "pg_wal")); err != nil || actualWAL != walDir {
+		t.Fatalf("relocated cluster WAL = %q, %v", actualWAL, err)
+	}
+	probe := filepath.Join(root, "pg_repack_probe")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf invoked > '"+filepath.Join(root, "launched")+"'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PGRepackEnv, probe)
+	state, err := runner.Run(ctx)
+	if err != nil || state.Outcome != OutcomePreflightFailed || state.Reason != "disk_cluster_reenrollment_required" {
+		t.Fatalf("old directory admitted relocated cluster: %+v, %v", state, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "launched")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pg_repack invoked before relocation rejected: %v", err)
+	}
+	t.Setenv(PGRepackEnv, cfg.PGRepackPath)
+	t.Setenv(DataDirEnv, movedData)
+	cfg, err = LoadRunnerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := Enroll(ctx, cfg)
+	if err != nil || after.DataDir != movedData || TargetKey(after) != TargetKey(before) || after.RelationOID != before.RelationOID {
+		t.Fatalf("enrollment did not preserve the relocated identity: before=%+v after=%+v err=%v", before, after, err)
+	}
+	nextRun := &Runner{Now: func() time.Time { return due.AddDate(0, 0, 1) }, LoadConfig: LoadRunnerConfig}
+	next, err := nextRun.Run(ctx)
+	if err != nil || next.Outcome != OutcomeCompletedVerified {
+		t.Fatalf("re-enrolled cluster did not compact: %+v, %v", next, err)
+	}
+
+	// Reuse the exact enrolled socket and port for a distinct cluster. The
+	// database name and OID are the same, but the old marker is unrelated.
+	stop()
+	otherData := filepath.Join(root, "other")
+	run(ctx, "initdb", "-D", otherData, "-U", "fixture_admin", "-A", "trust", "--no-locale", "-E", "UTF8")
+	start(otherData)
+	t.Cleanup(func() {
+		// The fixture role belongs to the relocated cluster. Bring that
+		// cluster back on the same socket for the role cleanup.
+		stop()
+		cleanup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		run(cleanup, "pg_ctl", "-D", movedData, "-l", filepath.Join(root, "postgres.log"), "-w", "-o", "-h '' -k "+root, "start")
+		started = movedData
+	})
+	marker, err := BeginMarker(CompactionMarkerPath(), "compaction", "old-cluster", TargetKey(after))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Complete()
+	if ActivePanelCompaction(u.String()) || PanelStatus(true, true, u.String()) != StatusNotConfigured {
+		t.Fatal("same socket on a new cluster inherited maintenance state")
+	}
+	if lock, err := AcquirePanelHostGuard(ctx, u.String()); lock != nil || err != nil {
+		t.Fatalf("same socket on a new cluster was fenced: %v", err)
 	}
 }

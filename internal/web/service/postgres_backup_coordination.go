@@ -36,10 +36,5 @@ func (s *ServerService) withPostgresBackupProtection(work func(*os.File) error) 
 		return common.NewErrorf("PostgreSQL backup coordination failed: %v", err)
 	}
 	defer coordination.Close()
-	if hostLock != nil {
-		if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
-			return common.NewErrorf("PostgreSQL maintenance is active or requires recovery: %v", err)
-		}
-	}
 	return work(hostLock)
 }

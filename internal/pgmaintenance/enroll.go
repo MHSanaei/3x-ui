@@ -52,6 +52,9 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	if expected := os.Getenv("XUI_PG_MAINTENANCE_SYSTEM_IDENTIFIER"); expected != "" && expected != identity.SystemIdentifier {
 		return Enrollment{}, State{}, errors.New("configured data directory is not the enrolled PostgreSQL cluster")
 	}
+	if reason, err := verifyDataDirectory(ctx, conn, cfg.DataDir); err != nil {
+		return Enrollment{}, State{}, fmt.Errorf("verify active PostgreSQL data directory (%s): %w", reason, err)
+	}
 	if reason, err := verifyTargetExecutionSafety(ctx, conn, identity.RelationOID); err != nil || reason != "" {
 		if reason == "" {
 			reason = "target_safety_query_failed"

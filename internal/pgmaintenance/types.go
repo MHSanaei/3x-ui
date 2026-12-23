@@ -1,6 +1,7 @@
 package pgmaintenance
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -151,6 +152,7 @@ type State struct {
 	EnrolledTarget          string    `json:"enrolled_target,omitempty"`
 	LastAttemptLocalDate    string    `json:"last_attempt_local_date,omitempty"`
 	LastAttemptUTC          time.Time `json:"last_attempt_utc,omitempty"`
+	LastObservedUTC         time.Time `json:"last_observed_utc,omitempty"`
 	LastSuccessUTC          time.Time `json:"last_success_utc,omitempty"`
 	Outcome                 string    `json:"outcome,omitempty"`
 	Reason                  string    `json:"reason,omitempty"`
@@ -247,33 +249,40 @@ func PanelStatus(enabled, postgres bool, dsn string) string {
 		}
 		return StatusUnsupported
 	}
-	e, err := ReadEnrollment(EnrollmentPath())
-	if err != nil || !matchesPanelEndpoint(dsn, e) {
+	e, marker, err := resolvePanelTarget(context.Background(), dsn)
+	if err != nil {
+		return StatusRecoveryRequired
+	}
+	if e.Database == "" {
 		if !enabled {
 			return StatusDisabled
 		}
 		return StatusNotConfigured
 	}
+	return enrolledPanelStatus(enabled, TargetKey(e), marker)
+}
+
+func enrolledPanelStatus(enabled bool, target string, marker MarkerStatus) string {
 	state, err := ReadState(StatePath())
-	marker := InspectMarker(CompactionMarkerPath())
-	if marker.State == MarkerActive && marker.Info.Target == TargetKey(e) {
+	if marker.State == MarkerActive {
 		return StatusRunning
 	}
-	if marker.State != MarkerAbsent || err != nil || state.EnrolledTarget != TargetKey(e) ||
+	if marker.State != MarkerAbsent || err != nil || state.EnrolledTarget != target ||
 		state.RecoveryRequired || state.Outcome == OutcomeRecoveryRequired || state.Outcome == OutcomeRunning {
 		return StatusRecoveryRequired
 	}
 	if !enabled {
 		return StatusDisabled
 	}
+	age := time.Since(state.LastObservedUTC)
+	if state.LastObservedUTC.IsZero() || age < 0 || age > 3*time.Minute {
+		return StatusNotConfigured
+	}
 	switch state.Outcome {
 	case OutcomeCompletedVerified, OutcomeCooldownActive:
 		return StatusLastRunSuccess
 	case OutcomeHealthy, OutcomeNotDue, OutcomeReady:
-		if state.Reason != "" && time.Since(state.UpdatedUTC) <= 3*time.Minute {
-			return StatusReady
-		}
-		return StatusNotConfigured
+		return StatusReady
 	default:
 		return StatusSkipped
 	}

@@ -46,7 +46,12 @@ runuser -u postgres -- createdb -O "$ROLE" "$DB"
 runuser -u postgres -- psql -qAt -d "$DB" -v ON_ERROR_STOP=1 <<SQL
 CREATE EXTENSION pgstattuple;
 CREATE EXTENSION pg_repack;
-GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system(), public.pgstattuple_approx(regclass) TO "$ROLE";
+CREATE FUNCTION pg_catalog.xui_maintenance_data_directory() RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+  RETURN pg_catalog.current_setting('data_directory');
+REVOKE ALL ON FUNCTION pg_catalog.xui_maintenance_data_directory() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system(), pg_catalog.xui_maintenance_data_directory(),
+  public.pgstattuple_approx(regclass) TO "$ROLE";
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA repack FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA repack TO "$ROLE";
 GRANT SELECT ON repack.tables, repack.primary_keys TO "$ROLE";
@@ -116,7 +121,8 @@ systemctl is-active 3x-ui-pg-maintenance.timer >/dev/null
 systemctl start 3x-ui-pg-maintenance.service
 size_disabled=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_disabled" == "$size_before" ]] || { echo "disabled run changed relation size" >&2; exit 1; }
-grep -q '"outcome": "disabled"' "$STATE_DIR/state.json" || { echo "disabled run changed state" >&2; exit 1; }
+grep -q '"outcome": "ready"' "$STATE_DIR/state.json" || { echo "disabled run overwrote enrollment state" >&2; exit 1; }
+grep -Eq '"last_observed_utc": "[1-9][0-9]{3}-' "$STATE_DIR/state.json" || { echo "disabled timer observation missing" >&2; exit 1; }
 
 if [[ "$(date +%H%M)" -ge 2355 ]]; then
   echo "waiting for local date rollover before scheduling the timer..."

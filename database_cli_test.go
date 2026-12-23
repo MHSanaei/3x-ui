@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +107,7 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 	}
 }
 
-func testCompactionMarker(t *testing.T, dsn string) *pgmaintenance.Marker {
+func testCompactionMarker(t *testing.T, dsn string, verify bool) *pgmaintenance.Marker {
 	t.Helper()
 	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
 	cfg, err := pgx.ParseConfig(dsn)
@@ -111,8 +115,25 @@ func testCompactionMarker(t *testing.T, dsn string) *pgmaintenance.Marker {
 		t.Fatal(err)
 	}
 	enrolled := pgmaintenance.Enrollment{
-		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, SystemIdentifier: "fixture",
+		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, SystemIdentifier: "1",
 		DatabaseOID: 1, RelationOID: 2, PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+	}
+	if verify {
+		conn, err := pgx.Connect(t.Context(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		if err := conn.QueryRow(t.Context(), `SELECT system_identifier::text,
+			(SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+			FROM pg_catalog.pg_control_system()`).Scan(&enrolled.SystemIdentifier, &enrolled.DatabaseOID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockKey := sha256.Sum256([]byte(enrolled.Host + "\x00" + strconv.Itoa(enrolled.Port) + "\x00" + enrolled.Database))
+	lockPath := filepath.Join(pgmaintenance.StateDir(), fmt.Sprintf("operations-%x.lock", lockKey))
+	if err := os.WriteFile(lockPath, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := pgmaintenance.WriteEnrollment(pgmaintenance.EnrollmentPath(), enrolled); err != nil {
 		t.Fatal(err)
@@ -130,7 +151,7 @@ func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
 		t.Skip("host file locks require Unix")
 	}
 	const dsn = "postgres://postgres@127.0.0.1:5432/unused"
-	marker := testCompactionMarker(t, dsn)
+	marker := testCompactionMarker(t, dsn, false)
 	if err := marker.Abandon(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +178,15 @@ func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
 	}
 	t.Cleanup(cleanup)
 	logger.InitLogger(logging.ERROR)
-	marker := testCompactionMarker(t, config.GetDBDSN())
+	marker := testCompactionMarker(t, config.GetDBDSN(), true)
+	dsn, err := url.Parse(config.GetDBDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dsn.Hostname() == "127.0.0.1" {
+		dsn.Host = net.JoinHostPort("localhost", dsn.Port())
+		t.Setenv("XUI_DB_DSN", dsn.String())
+	}
 	oldWait, oldRetry := startupMaintenanceWait, startupMaintenanceRetry
 	startupMaintenanceWait, startupMaintenanceRetry = 20*time.Second, time.Second
 	t.Cleanup(func() {

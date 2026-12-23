@@ -83,7 +83,7 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 		u.Path = "/" + dbname
 		return u.String()
 	}
-	installHostExtensions := func(dbname string) {
+	execAsAdmin := func(dbname string, statements ...string) {
 		t.Helper()
 		u := *parsed
 		u.Path = "/" + dbname
@@ -92,17 +92,15 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 			t.Fatalf("admin connect %s: %v", dbname, err)
 		}
 		defer conn.Close(context.Background())
-		for _, statement := range []string{
-			"CREATE EXTENSION pg_repack",
-			"CREATE EXTENSION pgstattuple",
-		} {
+		for _, statement := range statements {
 			if _, err := conn.Exec(ctx, statement); err != nil {
 				t.Fatalf("admin provision %s in %s: %v", statement, dbname, err)
 			}
 		}
 	}
-	installHostExtensions(sourceDB)
-	installHostExtensions(destDB)
+	for _, name := range []string{sourceDB, destDB} {
+		execAsAdmin(name, "CREATE EXTENSION pg_repack", "CREATE EXTENSION pgstattuple")
+	}
 
 	openPgPanelDatabase(t, roleDSN(sourceDB))
 	sqliteImportTestCore(t)
@@ -138,6 +136,13 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 	if len(dump) == 0 {
 		t.Fatal("panel role backup is empty")
 	}
+	// Only a DBA can create pg_prewarm. The archive must fail atomically when
+	// the destination lacks it and the importing database owner cannot create it.
+	execAsAdmin(sourceDB, "CREATE EXTENSION pg_prewarm")
+	restrictedDump, err := (&ServerService{}).exportPostgresDB()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	openPgPanelDatabase(t, roleDSN(destDB))
 	sqliteImportTestCore(t)
@@ -156,15 +161,39 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer upload.Close()
-	if err := (&ServerService{}).ImportDB(upload, false); err == nil || !strings.Contains(err.Error(), "hstore") {
-		t.Fatalf("restore with missing unrelated extension = %v", err)
+	if err := database.GetDB().Create(&model.User{Username: "destination-only", Password: "test-password"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	restrictedPath := filepath.Join(t.TempDir(), "restricted.dump")
+	if err := os.WriteFile(restrictedPath, restrictedDump, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restricted, err := os.Open(restrictedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restricted.Close()
+	if err := (&ServerService{}).ImportDB(restricted, false); err == nil ||
+		!strings.Contains(err.Error(), "pg_prewarm") || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("restore with unauthorized extension = %v", err)
 	}
 	if settings, err := (&SettingService{}).GetAllSetting(); err != nil ||
 		settings.RemarkTemplate != "destination before restore" || settings.PostgresAutoMaintenanceEnabled == nil || !*settings.PostgresAutoMaintenanceEnabled {
-		t.Fatalf("failed preflight changed destination settings: %v", err)
+		t.Fatalf("failed restore changed destination settings: %v", err)
 	}
-	if err := database.GetDB().Exec("CREATE EXTENSION hstore").Error; err != nil {
-		t.Fatal(err)
+	var users int64
+	if err := database.GetDB().Model(&model.User{}).Where("username = ?", "destination-only").Count(&users).Error; err != nil || users != 1 {
+		t.Fatalf("failed restore changed destination users: %d, %v", users, err)
+	}
+	if pending, err := database.PostgresRestorePending(database.GetDB()); err != nil || pending {
+		t.Fatalf("failed restore changed pending state: %t, %v", pending, err)
+	}
+	if err := (&ServerService{}).ImportDB(upload, false); err != nil {
+		t.Fatalf("restore without a preinstalled trusted hstore: %v", err)
+	}
+	var newlyInstalled string
+	if err := database.GetDB().Raw("SELECT val -> 'source' FROM public.extension_dependency").Scan(&newlyInstalled).Error; err != nil || newlyInstalled != "preserved" {
+		t.Fatalf("new extension dependency was lost: %q, %v", newlyInstalled, err)
 	}
 	if _, err := upload.Seek(0, 0); err != nil {
 		t.Fatal(err)

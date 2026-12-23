@@ -3,6 +3,7 @@ package pgmaintenance
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,10 +22,34 @@ type diskGroup struct {
 	walBytes       int64
 }
 
-func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relationOID uint32, relationBytes int64) (string, error) {
-	if !filepath.IsAbs(dataDir) {
-		return "disk_location_unverified", nil
+// The DBA-owned function exposes only the running server's data directory to
+// the restricted owner role. The filesystem check is local to the runner.
+func verifyDataDirectory(ctx context.Context, q *sql.Conn, configured string) (string, error) {
+	var active string
+	if err := q.QueryRowContext(ctx, "SELECT pg_catalog.xui_maintenance_data_directory()").Scan(&active); err != nil {
+		return "disk_location_unverified", err
 	}
+	if !filepath.IsAbs(active) || !filepath.IsAbs(configured) {
+		return "disk_location_unverified", errors.New("PostgreSQL data directory must be absolute")
+	}
+	actual, err := os.Stat(active)
+	if err != nil {
+		return "disk_location_unverified", err
+	}
+	expected, err := os.Stat(configured)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "disk_cluster_reenrollment_required", err
+		}
+		return "disk_location_unverified", err
+	}
+	if !actual.IsDir() || !expected.IsDir() || !os.SameFile(actual, expected) {
+		return "disk_cluster_reenrollment_required", errors.New("active PostgreSQL data directory differs from configuration")
+	}
+	return "", nil
+}
+
+func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relationOID uint32, relationBytes int64) (string, error) {
 	tablespacePaths := []string{dataDir}
 	rows, err := q.QueryContext(ctx, `SELECT DISTINCT COALESCE(NULLIF(pg_tablespace_location(ts.oid), ''), $2)
 		FROM (
@@ -33,6 +58,9 @@ func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relatio
 			SELECT c.reltablespace FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE i.indrelid = $1::oid
 			UNION
 			SELECT c.reltablespace FROM pg_class c JOIN pg_class t ON t.reltoastrelid = c.oid WHERE t.oid = $1::oid
+			UNION
+			SELECT c.reltablespace FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+			JOIN pg_class t ON t.reltoastrelid = i.indrelid WHERE t.oid = $1::oid
 		) rel
 		CROSS JOIN LATERAL (
 			SELECT CASE WHEN rel.spc = 0 THEN (SELECT dattablespace FROM pg_database WHERE datname = current_database()) ELSE rel.spc END AS oid
@@ -42,7 +70,6 @@ func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relatio
 		return "disk_location_unverified", err
 	}
 	defer rows.Close()
-	tablespacePaths = tablespacePaths[:0]
 	for rows.Next() {
 		var path string
 		if err := rows.Scan(&path); err != nil {
@@ -64,12 +91,19 @@ func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relatio
 	if err := q.QueryRowContext(ctx, "SELECT current_setting('temp_tablespaces')").Scan(&tempTablespaces); err != nil {
 		return "disk_location_unverified", err
 	}
-	if strings.TrimSpace(tempTablespaces) == "" {
-		tablespacePaths = append(tablespacePaths, dataDir)
-	} else {
+	if strings.TrimSpace(tempTablespaces) != "" {
+		// Reject ambiguous or partially resolvable lists before checking space.
+		names := strings.Split(tempTablespaces, ",")
+		for i, name := range names {
+			names[i] = strings.TrimSpace(name)
+			if names[i] == "" || strings.ContainsAny(names[i], "\"\\") {
+				return "disk_location_unverified", nil
+			}
+		}
+		names = sortedUnique(names)
 		tempRows, err := q.QueryContext(ctx, `SELECT COALESCE(NULLIF(pg_tablespace_location(oid), ''), $2)
 			FROM pg_tablespace
-			WHERE spcname = ANY(string_to_array($1, ','))`, strings.ReplaceAll(tempTablespaces, " ", ""), dataDir)
+			WHERE spcname = ANY($1::text[])`, names, dataDir)
 		if err != nil {
 			return "disk_location_unverified", err
 		}
@@ -86,7 +120,7 @@ func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relatio
 		if err := tempRows.Err(); err != nil {
 			return "disk_location_unverified", err
 		}
-		if count == 0 {
+		if count != len(names) {
 			return "disk_location_unverified", nil
 		}
 	}

@@ -21,12 +21,12 @@ func TestFilterPgRestoreListRemovesHostExtensions(t *testing.T) {
 3533; 0 505340 TABLE DATA public clients xui
 3376; 2606 505351 CONSTRAINT public clients clients_email_key xui
 `
-	filtered, err := filterPgRestoreList([]byte(input), map[string]restoreExtension{"pg_repack": {Compatible: true}, "pgstattuple": {Compatible: true}, "hstore": {Owned: true}})
+	filtered, err := filterPgRestoreList([]byte(input), map[string]restoreExtension{"pg_repack": {Compatible: true}, "pgstattuple": {Compatible: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := filterPgRestoreList([]byte(input), map[string]restoreExtension{"pg_repack": {Compatible: true}, "pgstattuple": {Compatible: true}}); err == nil {
-		t.Fatal("accepted a restore with missing hstore")
+	if _, err := filterPgRestoreList([]byte(input), map[string]restoreExtension{"pgstattuple": {Compatible: true}}); err == nil {
+		t.Fatal("accepted a restore with missing host-managed pg_repack")
 	}
 	if _, err := filterPgRestoreList([]byte(input), map[string]restoreExtension{
 		"pg_repack": {}, "pgstattuple": {Compatible: true}, "hstore": {Owned: true},

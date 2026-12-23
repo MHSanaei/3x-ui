@@ -49,6 +49,11 @@ func MaintenanceOwner(t *testing.T, admin *pgx.Conn, adminDSN string) (dsn, data
 		"ALTER DATABASE " + quotedDB + " OWNER TO " + quoted,
 		"ALTER TABLE public.clients OWNER TO " + quoted,
 		"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO " + quoted,
+		`CREATE FUNCTION pg_catalog.xui_maintenance_data_directory() RETURNS text
+			LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+			RETURN pg_catalog.current_setting('data_directory')`,
+		"REVOKE ALL ON FUNCTION pg_catalog.xui_maintenance_data_directory() FROM PUBLIC",
+		"GRANT EXECUTE ON FUNCTION pg_catalog.xui_maintenance_data_directory() TO " + quoted,
 	} {
 		if _, err := admin.Exec(ctx, query); err != nil {
 			t.Fatal(err)

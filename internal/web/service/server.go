@@ -2415,14 +2415,14 @@ func filterPgRestoreList(list []byte, destination map[string]restoreExtension) (
 	preserve := make(map[string]bool, 2)
 	for _, line := range lines {
 		name, definition := extensionRestoreEntry(line)
-		if !definition {
+		if !definition || (name != "pg_repack" && name != "pgstattuple") {
 			continue
 		}
 		extension, installed := destination[name]
 		if !installed {
 			return nil, fmt.Errorf("restore requires PostgreSQL extension %q on the destination", name)
 		}
-		if !extension.Owned && (name == "pg_repack" || name == "pgstattuple") {
+		if !extension.Owned {
 			if !extension.Compatible {
 				return nil, fmt.Errorf("restore requires a compatible host-managed PostgreSQL extension %q", name)
 			}

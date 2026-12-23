@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func hostLockPath(host string, port int, database string) string {
@@ -70,48 +71,87 @@ func acquireHostLock(ctx context.Context, path string, exclusive bool) (*os.File
 	}
 }
 
-// AcquirePanelHostGuard participates only for the configured local endpoint.
-// Close the descriptor without an explicit unlock so inherited copies protect
-// a child that outlives the panel.
+// AcquirePanelHostGuard participates only for the verified local target.
+// Close without unlocking so inherited descriptors protect a surviving child.
 func AcquirePanelHostGuard(ctx context.Context, dsn string) (*os.File, error) {
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil || (!IsSocketHost(cfg.Host) && !isLocalPostgresHost(cfg.Host)) {
-		return nil, nil
-	}
-	e, enrolled := ReadEnrollment(EnrollmentPath())
-	if enrolled != nil {
-		if _, err := os.Lstat(hostLockPath(cfg.Host, int(cfg.Port), cfg.Database)); errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, ErrRecoveryRequired
-	}
-	if e.Database != cfg.Database || int(cfg.Port) != e.Port {
-		return nil, nil
-	}
-	if !sameHost(cfg.Host, e.Host) {
-		matching, err := matchesHostAlias(ctx, cfg, e)
-		if err != nil || !matching {
-			return nil, err
-		}
+	e, _, err := resolvePanelTarget(ctx, dsn)
+	if err != nil || e.Database == "" {
+		return nil, err
 	}
 	f, err := acquireHostLock(ctx, hostLockPath(e.Host, e.Port, e.Database), false)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckNoActiveMarkers(); err != nil {
+	// Re-read under the stable lock. A runner can complete while we wait.
+	marker := InspectMarker(CompactionMarkerPath())
+	if marker.State != MarkerAbsent && (marker.State == MarkerCorrupt || !validPanelTargetKey(marker.Info.Target) || marker.Info.Target == TargetKey(e)) {
 		_ = f.Close()
-		return nil, err
+		return nil, ErrMaintenanceActive
 	}
 	return f, nil
 }
 
-// ActivePanelCompaction restricts startup's longer wait to a matching live run.
-// A different socket or loopback spelling can still address the same cluster.
-func matchesHostAlias(ctx context.Context, cfg *pgx.ConnConfig, e Enrollment) (bool, error) {
+// resolvePanelTarget verifies identity even when the DSN spelling matches.
+// Missing enrollment does not invalidate an unresolved operation marker.
+func resolvePanelTarget(ctx context.Context, dsn string) (Enrollment, MarkerStatus, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || (!IsSocketHost(cfg.Host) && !isLocalPostgresHost(cfg.Host)) {
+		return Enrollment{}, MarkerStatus{}, nil
+	}
+	e, enrollmentErr := ReadEnrollment(EnrollmentPath())
+	marker := InspectMarker(CompactionMarkerPath())
+	if enrollmentErr != nil && marker.State == MarkerAbsent {
+		if _, err := os.Lstat(hostLockPath(cfg.Host, int(cfg.Port), cfg.Database)); errors.Is(err, os.ErrNotExist) {
+			return Enrollment{}, MarkerStatus{}, nil
+		}
+		return Enrollment{}, marker, ErrRecoveryRequired
+	}
+	enrolledKey := ""
+	if enrollmentErr == nil {
+		enrolledKey = TargetKey(e)
+		if marker.State == MarkerAbsent && (e.Database != cfg.Database || int(cfg.Port) != e.Port) {
+			return Enrollment{}, MarkerStatus{}, nil
+		}
+	}
+
+	unknownMarker := marker.State == MarkerCorrupt || (marker.State != MarkerAbsent && !validPanelTargetKey(marker.Info.Target))
+	if unknownMarker && enrollmentErr != nil {
+		return Enrollment{}, marker, ErrRecoveryRequired
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	matchesEnrollment, matchesMarker, err := verifyPanelIdentity(ctx, cfg, enrolledKey, marker.Info.Target)
+	if err != nil {
+		return Enrollment{}, marker, fmt.Errorf("verify local PostgreSQL maintenance target: %w", errors.Join(ErrRecoveryRequired, ErrMaintenanceActive, ctx.Err()))
+	}
+	if matchesMarker && !matchesEnrollment {
+		return Enrollment{}, marker, ErrRecoveryRequired
+	}
+	if !matchesEnrollment {
+		return Enrollment{}, MarkerStatus{}, nil
+	}
+	if !matchesMarker && !unknownMarker {
+		marker = MarkerStatus{}
+	}
+	return e, marker, nil
+}
+
+func validPanelTargetKey(key string) bool {
+	system, database, ok := strings.Cut(key, ":")
+	systemID, systemErr := strconv.ParseUint(system, 10, 64)
+	databaseOID, oidErr := strconv.ParseUint(database, 10, 32)
+	return ok && systemErr == nil && oidErr == nil && systemID != 0 && databaseOID != 0
+}
+
+func verifyPanelIdentity(ctx context.Context, cfg *pgx.ConnConfig, enrolledKey, markerKey string) (bool, bool, error) {
 	cfg.RuntimeParams["search_path"] = "pg_catalog, pg_temp"
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return false, err
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "3D000" {
+			return false, false, nil // The named database does not exist.
+		}
+		return false, false, err
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -119,30 +159,26 @@ func matchesHostAlias(ctx context.Context, cfg *pgx.ConnConfig, e Enrollment) (b
 		_ = conn.Close(closeCtx)
 	}()
 	var oid uint32
-	if err := conn.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()").Scan(&oid); err != nil || oid != e.DatabaseOID {
-		return false, err
+	if err := conn.QueryRow(ctx, "SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()").Scan(&oid); err != nil {
+		return false, false, err
+	}
+	suffix := ":" + strconv.FormatUint(uint64(oid), 10)
+	if !strings.HasSuffix(enrolledKey, suffix) && !strings.HasSuffix(markerKey, suffix) {
+		return false, false, nil
 	}
 	var systemID string
 	if err := conn.QueryRow(ctx, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&systemID); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return systemID == e.SystemIdentifier, nil
+	key := systemID + suffix
+	return key == enrolledKey, key == markerKey, nil
 }
 
-func matchesPanelEndpoint(dsn string, e Enrollment) bool {
-	cfg, err := pgx.ParseConfig(dsn)
-	return err == nil && e.Database == cfg.Database && sameHost(cfg.Host, e.Host) && e.Port == int(cfg.Port)
-}
-
+// ActivePanelCompaction extends startup's wait only for a verified live run.
 func ActivePanelCompaction(dsn string) bool {
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
+	if InspectMarker(CompactionMarkerPath()).State != MarkerActive {
 		return false
 	}
-	e, err := ReadEnrollment(EnrollmentPath())
-	if err != nil || e.Database != cfg.Database || !sameHost(cfg.Host, e.Host) || e.Port != int(cfg.Port) {
-		return false
-	}
-	status := InspectMarker(CompactionMarkerPath())
-	return status.State == MarkerActive && status.Info.Target == TargetKey(e)
+	e, marker, err := resolvePanelTarget(context.Background(), dsn)
+	return err == nil && e.Database != "" && marker.State == MarkerActive
 }
