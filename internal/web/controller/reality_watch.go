@@ -28,7 +28,12 @@ type realityWatchTargetRequest struct {
 }
 
 func (a *RealityWatchController) list(c *gin.Context) {
-	jsonObj(c, a.realityWatchService.List(), nil)
+	list, err := a.realityWatchService.List()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonObj(c, list, nil)
 }
 
 func (a *RealityWatchController) status(c *gin.Context) {
@@ -37,7 +42,16 @@ func (a *RealityWatchController) status(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.failed"), err)
 		return
 	}
-	jsonObj(c, a.realityWatchService.Status(id), nil)
+	a.writeStatus(c, id)
+}
+
+func (a *RealityWatchController) writeStatus(c *gin.Context, id int) {
+	status, err := a.realityWatchService.Status(id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonObj(c, status, nil)
 }
 
 func (a *RealityWatchController) save(c *gin.Context) {
@@ -55,7 +69,7 @@ func (a *RealityWatchController) save(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.failed"), err)
 		return
 	}
-	jsonObj(c, a.realityWatchService.Status(id), nil)
+	a.writeStatus(c, id)
 }
 
 // switchTarget answers with the status so the editor gets the saved target and SNIs in one step;
@@ -75,7 +89,7 @@ func (a *RealityWatchController) switchTarget(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.switchFailed"), err)
 		return
 	}
-	jsonObj(c, a.realityWatchService.Status(id), nil)
+	a.writeStatus(c, id)
 }
 
 func (a *RealityWatchController) test(c *gin.Context) {
