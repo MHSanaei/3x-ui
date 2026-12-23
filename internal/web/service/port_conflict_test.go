@@ -1019,6 +1019,7 @@ func TestCheckPortConflict_V6OnlyWildcardLeavesIPv4AddressFree(t *testing.T) {
 	}{
 		{"dual-stack", `{"network":"tcp"}`, true},
 		{"v6only", `{"network":"tcp","sockopt":{"v6only":true}}`, false},
+		{"V6Only as the inbound form saves it", `{"network":"tcp","sockopt":{"V6Only":true}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupConflictDB(t)
