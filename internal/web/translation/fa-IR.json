@@ -2180,7 +2180,7 @@
       "wechatEventsDesc": "رویدادهای ارسال اعلان و آستانه هشدار را انتخاب کنید.",
       "postgresMaintenance": {
         "title": "PostgreSQL Maintenance",
-        "description": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
         "time": "Maintenance time",
         "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
         "status": {

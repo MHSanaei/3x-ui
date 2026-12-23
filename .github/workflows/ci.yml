@@ -829,8 +829,6 @@ jobs:
           cat "${RUNNER_TEMP}/postgres-${pg_major}.log" >&2
           exit 1
       - name: PostgreSQL maintenance runner and representative workload tests
-        env:
-          XUI_SCALE_TEST: "1"
         run: |
           set -euo pipefail
           export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"

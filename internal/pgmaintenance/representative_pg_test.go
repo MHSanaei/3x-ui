@@ -56,9 +56,6 @@ func percentileDuration(values []time.Duration, fraction float64) time.Duration 
 }
 
 func TestMaintenanceRepresentativeWorkload(t *testing.T) {
-	if os.Getenv("XUI_SCALE_TEST") != "1" {
-		t.Skip("set XUI_SCALE_TEST=1 to run the representative compaction workload")
-	}
 	if _, err := exec.LookPath("pg_repack"); err != nil {
 		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
 			t.Skip("requires pg_repack executable")

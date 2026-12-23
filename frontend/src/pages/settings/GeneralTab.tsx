@@ -438,7 +438,7 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
               <SettingListItem
                 paddings="small"
                 title={t('pages.settings.postgresMaintenance.title')}
-                description={t('pages.settings.postgresMaintenance.description')}
+                description={t('pages.settings.postgresMaintenance.descriptionText')}
                 badge={
                   <Tag
                     color={
