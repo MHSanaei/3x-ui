@@ -364,40 +364,37 @@ func inspectPostgresClientsBloatStats(ctx context.Context, tx *sql.Tx) (postgres
 
 func inspectPostgresClientsApprox(ctx context.Context, tx *sql.Tx) (postgresClientsBloatApprox, string, error) {
 	var schema string
-	err := tx.QueryRowContext(ctx, `SELECT n.nspname
-		FROM pg_extension e
-		JOIN pg_namespace n ON n.oid = e.extnamespace
-		WHERE e.extname = 'pgstattuple'`).Scan(&schema)
+	var hasFunction, canUseSchema, canExecute bool
+	err := tx.QueryRowContext(ctx, `SELECT
+		n.nspname, d.objid IS NOT NULL,
+		pg_catalog.has_schema_privilege(n.oid, 'USAGE'),
+		COALESCE(pg_catalog.has_function_privilege(d.objid, 'EXECUTE'), false)
+	FROM pg_catalog.pg_extension e
+	JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+	LEFT JOIN pg_catalog.pg_proc p ON p.pronamespace = n.oid
+		AND p.proname = 'pgstattuple_approx' AND p.prokind = 'f'
+		AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.regclass'::pg_catalog.regtype
+	LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+		AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+		AND d.refobjid = e.oid AND d.deptype = 'e'
+	WHERE e.extname = 'pgstattuple'`).Scan(&schema, &hasFunction, &canUseSchema, &canExecute)
 	if errors.Is(err, sql.ErrNoRows) {
 		return postgresClientsBloatApprox{}, "pgstattuple_not_installed", nil
 	}
 	if err != nil {
 		return postgresClientsBloatApprox{}, "", err
 	}
-
-	quotedSchema := pgx.Identifier{schema}.Sanitize()
-	procSig := quotedSchema + ".pgstattuple_approx(regclass)"
-	var hasFunction, canUseSchema, canExecute, canScan bool
-	if err := tx.QueryRowContext(ctx, `SELECT
-		to_regprocedure($1) IS NOT NULL,
-		has_schema_privilege(current_user, $2, 'USAGE'),
-		COALESCE(has_function_privilege(current_user, to_regprocedure($1), 'EXECUTE'), false),
-		COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)
-			OR pg_has_role(current_user, 'pg_stat_scan_tables', 'USAGE')`,
-		procSig, schema).Scan(&hasFunction, &canUseSchema, &canExecute, &canScan); err != nil {
-		return postgresClientsBloatApprox{}, "", err
-	}
 	if !hasFunction {
 		return postgresClientsBloatApprox{}, "pgstattuple_approx_unavailable", nil
 	}
-	if !canUseSchema || !canExecute || !canScan {
+	if !canUseSchema || !canExecute {
 		return postgresClientsBloatApprox{}, "pgstattuple_permission_denied", nil
 	}
 
 	// Uses pgstattuple_approx only (VM/FSM-assisted); never runs exact pgstattuple().
 	var out postgresClientsBloatApprox
-	query := fmt.Sprintf("SELECT table_len, approx_tuple_percent, approx_free_space, approx_free_percent FROM %s.pgstattuple_approx(to_regclass($1))",
-		quotedSchema)
+	query := fmt.Sprintf("SELECT table_len, approx_tuple_percent, approx_free_space, approx_free_percent FROM %s.pgstattuple_approx(pg_catalog.to_regclass($1))",
+		pgx.Identifier{schema}.Sanitize())
 	if err := tx.QueryRowContext(ctx, query, postgresClientsBloatTable).Scan(
 		&out.tableBytes, &out.tuplePercent, &out.freeBytes, &out.freePercent,
 	); err != nil {

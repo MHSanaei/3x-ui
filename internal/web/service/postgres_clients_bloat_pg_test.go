@@ -246,10 +246,14 @@ func TestPostgresClientsBloatMissingExtensionAndPermissionDenied(t *testing.T) {
 		if _, err := adminDB.Exec(t.Context(), "ALTER EXTENSION pgstattuple DROP FUNCTION pgstattuple_approx(regclass)"); err != nil {
 			t.Fatalf("detach pgstattuple_approx: %v", err)
 		}
+		d := newTestBloatDetector(db, 128<<10, 64<<10)
+		if res := d.run(t.Context()); res.Outcome != PostgresClientsBloatUnverified || res.Reason != "pgstattuple_approx_unavailable" || res.ApproxVerified {
+			t.Fatalf("detached function = %+v, want unverified/pgstattuple_approx_unavailable", res)
+		}
 		if _, err := adminDB.Exec(t.Context(), "DROP FUNCTION pgstattuple_approx(regclass)"); err != nil {
 			t.Fatalf("drop pgstattuple_approx: %v", err)
 		}
-		res := newTestBloatDetector(db, 128<<10, 64<<10).run(t.Context())
+		res := d.run(t.Context())
 		if res.Outcome != PostgresClientsBloatUnverified || res.Reason != "pgstattuple_approx_unavailable" {
 			t.Fatalf("missing function = %+v, want unverified/pgstattuple_approx_unavailable", res)
 		}
@@ -260,21 +264,41 @@ func TestPostgresClientsBloatMissingExtensionAndPermissionDenied(t *testing.T) {
 
 	t.Run("plain non-superuser role without pg_stat_scan_tables", func(t *testing.T) {
 		db, adminDB, roleName := openDisposablePostgresBloatDB(t, adminCfg, true)
-		if _, err := adminDB.Exec(t.Context(), "CREATE EXTENSION pgstattuple"); err != nil {
-			t.Fatalf("create pgstattuple: %v", err)
+		if _, err := adminDB.Exec(t.Context(), `CREATE SCHEMA "bloat stats"; CREATE EXTENSION pgstattuple WITH SCHEMA "bloat stats"`); err != nil {
+			t.Fatalf("install pgstattuple in relocated schema: %v", err)
+		}
+		role := pgx.Identifier{roleName}.Sanitize()
+		if _, err := adminDB.Exec(t.Context(), `GRANT USAGE ON SCHEMA "bloat stats" TO `+role); err != nil {
+			t.Fatalf("grant fixture schema usage: %v", err)
 		}
 		seedBloatedPublicClients(t, db, adminDB, 1500)
 
-		res := newTestBloatDetector(db, 128<<10, 64<<10).run(t.Context())
-		if res.Outcome != PostgresClientsBloatUnverified || res.Reason != "pgstattuple_permission_denied" {
-			t.Fatalf("plain role = %+v, want unverified/pgstattuple_permission_denied", res)
+		d := newTestBloatDetector(db, 128<<10, 64<<10)
+		assertDenied := func() {
+			t.Helper()
+			res := d.run(t.Context())
+			if res.Outcome != PostgresClientsBloatUnverified || res.Reason != "pgstattuple_permission_denied" {
+				t.Fatalf("plain role = %+v, want unverified/pgstattuple_permission_denied", res)
+			}
+			if res.ApproxVerified || res.RelationBytes < 128<<10 {
+				t.Fatalf("unexpected plain-role fields: %+v", res)
+			}
+			if strings.Contains(res.Diagnostic(), "approx_free_percent") || strings.Contains(res.Diagnostic(), "approx_free_bytes") {
+				t.Fatalf("plain-role diagnostic fabricated approx metrics: %s", res.Diagnostic())
+			}
 		}
-		if res.ApproxVerified || res.RelationBytes < 128<<10 {
-			t.Fatalf("unexpected plain-role fields: %+v", res)
+		assertDenied()
+		if _, err := adminDB.Exec(t.Context(), `GRANT EXECUTE ON FUNCTION "bloat stats".pgstattuple_approx(regclass) TO `+role); err != nil {
+			t.Fatalf("grant fixture function execute: %v", err)
 		}
-		if strings.Contains(res.Diagnostic(), "approx_free_percent") || strings.Contains(res.Diagnostic(), "approx_free_bytes") {
-			t.Fatalf("plain-role diagnostic fabricated approx metrics: %s", res.Diagnostic())
+		res := d.run(t.Context())
+		if res.Outcome != PostgresClientsBloatDetected || !res.ApproxVerified || res.ApproxFreePercent < 70 || res.ApproxFreeBytes < 64<<10 {
+			t.Errorf("narrow function grant = %+v, want verified retained bloat", res)
 		}
+		if _, err := adminDB.Exec(t.Context(), `REVOKE EXECUTE ON FUNCTION "bloat stats".pgstattuple_approx(regclass) FROM `+role); err != nil {
+			t.Fatalf("revoke fixture function execute: %v", err)
+		}
+		assertDenied()
 		// Prove zero role grants were added by the detector.
 		var memberships int64
 		if err := adminDB.QueryRow(t.Context(), `SELECT count(*) FROM pg_auth_members m
