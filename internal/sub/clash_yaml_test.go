@@ -165,6 +165,32 @@ func TestClashScalarsRoundTripWithTheirType(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("simultaneous ambiguous header keys stay distinct", func(t *testing.T) {
+		headers := map[string]any{
+			"0B11":   "binary-11",
+			"0B011":  "binary-011",
+			"<<":     "literal-merge-key",
+			"? node": "question-key",
+			"node":   "plain-key",
+		}
+		out, err := marshalClashYAML(map[string]any{"proxies": []any{map[string]any{
+			"name": "node", "port": 443, "headers": headers,
+		}}})
+		if err != nil {
+			t.Fatalf("marshalClashYAML: %v", err)
+		}
+		var back struct {
+			Proxies []map[string]any `yaml:"proxies"`
+		}
+		if err := yaml.Unmarshal(out, &back); err != nil {
+			t.Fatalf("read back: %v\n%s", err, out)
+		}
+		got, ok := back.Proxies[0]["headers"].(map[string]any)
+		if !ok || len(got) != len(headers) || !reflect.DeepEqual(got, headers) {
+			t.Fatalf("headers = %#v (len %d), want %#v\n%s", got, len(got), headers, out)
+		}
+	})
 }
 
 func TestQuotedScalarEscapesQuotes(t *testing.T) {
