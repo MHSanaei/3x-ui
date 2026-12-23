@@ -26,6 +26,9 @@ func TestAmbiguousScalarsAreQuoted(t *testing.T) {
 		{"tilde", "~", true},
 		{"date", "2026-07-27", true},
 		{"sexagesimal", "12:30", true},
+		{"binary form", "0B11", true},
+		{"underscore inside an exponent form", "1e_1", true},
+		{"merge key", "<<", true},
 		{"plain hex with letters", "6ba7b8", false},
 		{"letters only", "abcdef", false},
 		{"hostname", "example.com", false},
@@ -111,6 +114,17 @@ func TestUnambiguousScalarsAreUnchanged(t *testing.T) {
 	}
 	if string(quoted) != string(plain) {
 		t.Errorf("unambiguous document changed:\n--- got ---\n%s\n--- want ---\n%s", quoted, plain)
+	}
+}
+
+// Bare, a "<<" key merges its value into the mapping that holds it.
+func TestLiteralMergeKeyStaysAKey(t *testing.T) {
+	out, err := marshalClashYAML(map[string]any{"group": map[string]any{"<<": map[string]any{"include-all": true}}})
+	if err != nil {
+		t.Fatalf("marshalClashYAML: %v", err)
+	}
+	if want := "group:\n  \"<<\":\n    include-all: true\n"; string(out) != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
 

@@ -26,6 +26,7 @@ var yamlNonStringWords = map[string]bool{
 	"on": true, "On": true, "ON": true,
 	"off": true, "Off": true, "OFF": true,
 	"y": true, "Y": true, "n": true, "N": true,
+	"<<": true,
 }
 
 var yamlNonStringNumber = regexp.MustCompile(`^(?:` +
@@ -41,7 +42,24 @@ func yamlScalarIsAmbiguous(s string) bool {
 	if s == "" {
 		return false
 	}
-	return yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s)
+	return yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
+}
+
+// yamlReadsAsGoNumber covers mihomo's decoder, which drops underscores and then accepts any
+// Go number: "0B11" and "1e_1" are not strings to it.
+func yamlReadsAsGoNumber(s string) bool {
+	if !strings.ContainsRune("+-.0123456789", rune(s[0])) {
+		return false
+	}
+	plain := strings.ReplaceAll(s, "_", "")
+	_, intErr := strconv.ParseInt(plain, 0, 64)
+	_, uintErr := strconv.ParseUint(plain, 0, 64)
+	_, floatErr := strconv.ParseFloat(plain, 64)
+	return intErr == nil || uintErr == nil || floatErr == nil
+}
+
+func yamlKeyNeedsQuoting(key string) bool {
+	return key == "<<" || yamlNeedsEscaping(key)
 }
 
 // yamlEscapedString is written double-quoted on one line: the encoder's block scalars
@@ -88,7 +106,7 @@ func quoteAmbiguousYAMLScalars(v any) any {
 			if !ok {
 				return v
 			}
-			escapedKeys = escapedKeys || yamlNeedsEscaping(key)
+			escapedKeys = escapedKeys || yamlKeyNeedsQuoting(key)
 			out[key] = quoteAmbiguousYAMLScalars(iter.Value().Interface())
 		}
 		if !escapedKeys {
@@ -97,7 +115,7 @@ func quoteAmbiguousYAMLScalars(v any) any {
 		// Only marshaler-typed keys escape, and only a map[any]any key keeps its type.
 		keyed := make(map[any]any, len(out))
 		for key, value := range out {
-			if yamlNeedsEscaping(key) {
+			if yamlKeyNeedsQuoting(key) {
 				keyed[yamlEscapedString(key)] = value
 			} else {
 				keyed[key] = value
