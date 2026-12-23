@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -58,6 +59,12 @@ var legacyPrivateIPPrefixes = []netip.Prefix{
 }
 
 func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
+	return s.SaveXraySettingWithSwitches(newXraySettings, nil)
+}
+
+// SaveXraySettingWithSwitches stores the template and the switches of imported outbounds together,
+// or neither of them.
+func (s *XraySettingService) SaveXraySettingWithSwitches(newXraySettings string, switches []SubscriptionSwitch) error {
 	// The frontend round-trips the whole getXraySetting response back
 	// through the textarea, so if it has ever received a wrapped
 	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
@@ -72,19 +79,21 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 			return common.NewError("xray template", err)
 		}
 	}
-	return s.saveEditedTemplate(newXraySettings)
+	return s.storeTemplate(newXraySettings, switches)
 }
 
 // saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
 // routing rule through: that rule is not part of the edit, and refusing would lose the edit.
 func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
+	return s.storeTemplate(newXraySettings, nil)
+}
+
+func (s *XraySettingService) storeTemplate(newXraySettings string, switches []SubscriptionSwitch) error {
 	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
 		return err
 	}
-	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
-		return err
-	}
+	checked := newXraySettings
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
 		newXraySettings = hoisted
 	}
@@ -94,7 +103,15 @@ func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
 	if spelled, changed, err := database.RewriteDNSOutboundQTypeZero(newXraySettings); err == nil && changed {
 		newXraySettings = spelled
 	}
-	return s.saveSetting("xrayTemplateConfig", newXraySettings)
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := checkOutboundChange(tx, checked, switches); err != nil {
+			return err
+		}
+		return saveSettingOn(tx, "xrayTemplateConfig", newXraySettings)
+	})
+	// A reader may have cached the old row again before the commit.
+	InvalidateSettingKey("xrayTemplateConfig")
+	return err
 }
 
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {

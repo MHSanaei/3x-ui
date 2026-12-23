@@ -2539,6 +2539,8 @@
         "restartHint": "新增或重新整理後，請重新啟動 Xray（或等待下次自動重新載入），讓出站生效。",
         "fromSubsTitle": "來自出站訂閱（唯讀）",
         "fromSubsDesc": "從您啟用中的訂閱匯入。請於上方的「訂閱」面板中管理。",
+        "switchRepeated": "供應商多次列出了此伺服器，因此無法單獨停用它。",
+        "switchUnknown": "此出站尚未儲存識別資訊。請先重新整理其訂閱。",
         "toastLoadFailed": "載入訂閱失敗",
         "toastUrlRequired": "訂閱 URL 為必填",
         "toastAdded": "訂閱已新增",

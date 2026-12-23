@@ -552,7 +552,9 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 		ReverseTags []string        `json:"reverseTags"`
 		Prepend     []any           `json:"prepend"`
 		Append      []any           `json:"append"`
-		Want        struct {
+		// Tags of disabled subscription outbounds that the provider does not list now.
+		DisabledTags []string `json:"disabledTags"`
+		Want         struct {
 			Outbounds []string `json:"outbounds"`
 			Balancers []string `json:"balancers"`
 			Running   []string `json:"running"`
@@ -568,8 +570,8 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &xray.Config{OutboundConfigs: json_util.RawMessage(tt.Outbounds), RouterConfig: router}
-			disabled := dropDisabledOutbounds(cfg)
-			mergeSubscriptionOutbounds(cfg, tt.Prepend, tt.Append)
+			subscribed := subscribedOutbounds{prepend: tt.Prepend, appended: tt.Append, disabled: tt.DisabledTags}
+			disabled := subscribed.mergeInto(cfg, dropDisabledOutbounds(cfg))
 			gone, err := suppressUnavailableTargets(cfg, disabled, tt.ReverseTags)
 			if err != nil {
 				t.Fatal(err)

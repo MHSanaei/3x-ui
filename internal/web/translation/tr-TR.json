@@ -2539,6 +2539,8 @@
         "restartHint": "Ekledikten veya yeniledikten sonra giden bağlantılarnı aktif hale getirmek için Xray'i yeniden başlatın (veya bir sonraki otomatik yeniden yüklemeyi bekleyin).",
         "fromSubsTitle": "Giden bağlantı aboneliklerinden (salt okunur)",
         "fromSubsDesc": "Aktif aboneliklerinizden içe aktarıldı. Bunları yukarıdaki Abonelikler panelinden yönetin.",
+        "switchRepeated": "Sağlayıcı bu sunucuyu birden fazla kez listeliyor, bu yüzden tek başına devre dışı bırakılamaz.",
+        "switchUnknown": "Bu gidenin henüz kayıtlı bir kimliği yok. Önce aboneliğini yenileyin.",
         "toastLoadFailed": "Abonelikler yüklenemedi",
         "toastUrlRequired": "Abonelik URL'si gereklidir",
         "toastAdded": "Abonelik eklendi",

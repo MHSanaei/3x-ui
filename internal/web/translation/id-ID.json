@@ -2539,6 +2539,8 @@
         "restartHint": "Setelah menambahkan atau menyegarkan, mulai ulang Xray (atau tunggu muat ulang otomatis berikutnya) agar outbound menjadi aktif.",
         "fromSubsTitle": "Dari langganan outbound (hanya-baca)",
         "fromSubsDesc": "Diimpor dari langganan aktif Anda. Kelola di panel Langganan di atas.",
+        "switchRepeated": "Penyedia mencantumkan server ini lebih dari sekali, sehingga tidak dapat dinonaktifkan sendiri.",
+        "switchUnknown": "Outbound ini belum memiliki identitas tersimpan. Segarkan langganannya terlebih dahulu.",
         "toastLoadFailed": "Gagal memuat langganan",
         "toastUrlRequired": "URL langganan wajib diisi",
         "toastAdded": "Langganan ditambahkan",

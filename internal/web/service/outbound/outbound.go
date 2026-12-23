@@ -160,7 +160,7 @@ func (s *OutboundService) testOutboundTCP(outboundJSON string) (*TestOutboundRes
 		return &TestOutboundResult{Tag: tag, Mode: "tcp", Success: false, Error: "Outbound has no testable endpoint"}, nil
 	}
 
-	endpoints := extractOutboundEndpoints(ob)
+	endpoints := Endpoints(ob)
 	if len(endpoints) == 0 {
 		return &TestOutboundResult{Tag: tag, Mode: "tcp", Success: false, Error: "No testable endpoint"}, nil
 	}
@@ -256,7 +256,8 @@ func equalsAnyFold(value string, want ...string) bool {
 	return false
 }
 
-func extractOutboundEndpoints(ob map[string]any) []string {
+// Endpoints lists the host:port of every server an outbound dials.
+func Endpoints(ob map[string]any) []string {
 	protocol, _ := ob["protocol"].(string)
 	protocol = strings.ToLower(protocol)
 	settings, _ := ob["settings"].(map[string]any)

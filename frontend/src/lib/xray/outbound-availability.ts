@@ -1,4 +1,4 @@
-import type { XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
+import type { SubscriptionItem, XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
 
 export const BALANCER_LOOPBACK_PREFIX = '_bl_';
 
@@ -18,6 +18,8 @@ export interface ExternalOutbounds {
   /** Subscription outbounds placed before and after the template's own. */
   before?: readonly unknown[];
   after?: readonly unknown[];
+  /** Tags of disabled subscription outbounds that the provider does not list now. */
+  disabledTags?: readonly string[];
 }
 
 export function externalOutboundsOf(
@@ -29,7 +31,45 @@ export function externalOutboundsOf(
     reverseTags: config?.runningReverseTags ?? [],
     before: subscribed.slice(0, prepended),
     after: subscribed.slice(prepended),
+    disabledTags: config?.subscriptionDisabledTags ?? [],
   };
+}
+
+/** Unsaved switches of subscription outbounds, by subscriptionItemId. */
+export type SubscriptionSwitches = ReadonlyMap<string, boolean>;
+
+/** Names an item for as long as its subscription lists it; '' when it cannot be told apart. */
+export function subscriptionItemId(item: SubscriptionItem | undefined): string {
+  return item?.key ? `${item.subscriptionId}/${item.key}` : '';
+}
+
+/** The payload as it would read once the switches are saved. */
+export function withSubscriptionSwitches<T extends Partial<XrayConfigPayload>>(
+  config: T,
+  switches: SubscriptionSwitches,
+): T {
+  if (switches.size === 0) return config;
+  const subscriptionOutbounds = (config.subscriptionOutbounds ?? []).map((outbound, i) => {
+    const enabled = switches.get(subscriptionItemId(config.subscriptionOutboundItems?.[i]));
+    if (enabled === undefined || enabled === !isOutboundDisabled(outbound)) return outbound;
+    const { enabled: _stored, ...rest } = outbound as Raw;
+    return enabled ? rest : { ...rest, enabled: false };
+  });
+  return { ...config, subscriptionOutbounds };
+}
+
+/** The switches that still differ from what the panel has stored for a listed item. */
+export function pendingSubscriptionSwitches(
+  config: Partial<XrayConfigPayload>,
+  switches: SubscriptionSwitches,
+): Map<string, boolean> {
+  const pending = new Map<string, boolean>();
+  config.subscriptionOutbounds?.forEach((outbound, i) => {
+    const id = subscriptionItemId(config.subscriptionOutboundItems?.[i]);
+    const enabled = switches.get(id);
+    if (enabled !== undefined && enabled === isOutboundDisabled(outbound)) pending.set(id, enabled);
+  });
+  return pending;
 }
 
 export interface OutboundDisableImpact {
@@ -92,17 +132,14 @@ export function resolveOutboundAvailability(
   const lost = new Map<string, string>();
   const lostBalancers = new Set<string>();
 
-  const active = [
-    ...list(external.before),
-    ...outbounds.filter((outbound) => !isOutboundDisabled(outbound)),
-    ...list(external.after),
-  ];
+  const everything = [...list(external.before), ...outbounds, ...list(external.after)];
+  const active = everything.filter((outbound) => !isOutboundDisabled(outbound));
   const available = new Set(
     [...(external.reverseTags ?? []), ...active.map((o) => text(o.tag))].filter(Boolean),
   );
-  for (const outbound of outbounds) {
-    const tag = text(outbound.tag);
-    if (tag && isOutboundDisabled(outbound) && !available.has(tag)) lost.set(tag, '');
+  const disabled = everything.filter(isOutboundDisabled).map((o) => text(o.tag));
+  for (const tag of [...disabled, ...(external.disabledTags ?? [])]) {
+    if (tag && !available.has(tag)) lost.set(tag, '');
   }
   if (lost.size === 0) return { outbounds: lost, balancers: lostBalancers };
 
@@ -218,16 +255,50 @@ export function planOutboundDisable(
   external: ExternalOutbounds = {},
   masterRules: readonly RuleTarget[] = [],
 ): OutboundDisableImpact {
-  const outbounds = settings.outbounds ?? [];
-  const next: XraySettingsValue = {
-    ...settings,
-    outbounds: outbounds.map((o, i) => (i === index ? { ...o, enabled: false } : o)),
-  };
-  const before = resolveOutboundAvailability(settings, external);
-  const after = resolveOutboundAvailability(next, external);
+  const outbounds = (settings.outbounds ?? []).map((o, i) =>
+    i === index ? { ...o, enabled: false } : o,
+  );
+  const target = (external.before?.length ?? 0) + index;
+  return disableImpact(
+    { settings, external },
+    { settings: { ...settings, outbounds }, external },
+    new Set([target]),
+    masterRules,
+  );
+}
+
+/** What switching a subscription outbound off takes with it; next has the switch applied. */
+export function planSubscriptionDisable(
+  settings: XraySettingsValue,
+  external: ExternalOutbounds,
+  next: ExternalOutbounds,
+  masterRules: readonly RuleTarget[] = [],
+): OutboundDisableImpact {
+  const listed = inCoreOrder(settings.outbounds ?? [], external);
+  const targets = new Set<number>();
+  inCoreOrder(settings.outbounds ?? [], next).forEach((outbound, i) => {
+    if (isOutboundDisabled(outbound) && !isOutboundDisabled(listed[i])) targets.add(i);
+  });
+  return disableImpact({ settings, external }, { settings, external: next }, targets, masterRules);
+}
+
+interface Draft {
+  settings: XraySettingsValue;
+  external: ExternalOutbounds;
+}
+
+// Both drafts hold the same outbounds in the same places; targets are the places switched off.
+function disableImpact(
+  from: Draft,
+  to: Draft,
+  targets: ReadonlySet<number>,
+  masterRules: readonly RuleTarget[],
+): OutboundDisableImpact {
+  const before = resolveOutboundAvailability(from.settings, from.external);
+  const after = resolveOutboundAvailability(to.settings, to.external);
 
   // Rules are numbered the way the routing table shows them, without the generated ones.
-  const shown = list(settings.routing?.rules).filter(
+  const shown = list(from.settings.routing?.rules).filter(
     (rule) => !(Array.isArray(rule.inboundTag) && rule.inboundTag.map(text).some(isLoopback)),
   );
   const stops = (rule: RuleTarget) =>
@@ -237,11 +308,13 @@ export function planOutboundDisable(
   );
 
   // Compared by position in the core's order, since tags can be missing or repeated.
-  const listAfter = inCoreOrder(next.outbounds ?? [], external);
-  const target = (external.before?.length ?? 0) + index;
+  const listAfter = inCoreOrder(to.settings.outbounds ?? [], to.external);
   const runs = (outbound: unknown, availability: OutboundAvailability) =>
     outboundLostVia(outbound, availability) === undefined;
-  const defaultBefore = defaultIndex(inCoreOrder(outbounds, external), before);
+  const defaultBefore = defaultIndex(
+    inCoreOrder(from.settings.outbounds ?? [], from.external),
+    before,
+  );
   const defaultAfter = defaultIndex(listAfter, after);
   const nextDefault = defaultAfter === defaultBefore ? undefined : listAfter[defaultAfter];
 
@@ -250,7 +323,7 @@ export function planOutboundDisable(
     masterRules: masterRules.filter(stops).length,
     balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
     outbounds: listAfter
-      .filter((o, i) => i !== target && runs(o, before) && !runs(o, after))
+      .filter((o, i) => !targets.has(i) && runs(o, before) && !runs(o, after))
       .filter((o) => !isLoopback(text(o?.tag)))
       .map((o) => text(o?.tag) || text(o?.protocol)),
     nextDefault: nextDefault

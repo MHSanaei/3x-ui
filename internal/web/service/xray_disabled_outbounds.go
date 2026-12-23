@@ -321,6 +321,22 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	return gone, nil
 }
 
+// suppressForPins returns what a pin loses, missing tags included. Those keep their rules in cfg:
+// the core closes a connection to an unknown tag, while the panel's own bridge would go direct.
+func suppressForPins(cfg *xray.Config, disabled map[string]bool, missing, reverseTags []string) (unavailableTargets, error) {
+	pinned := &xray.Config{OutboundConfigs: cfg.OutboundConfigs, RouterConfig: cfg.RouterConfig}
+	gone, err := suppressUnavailableTargets(cfg, disabled, reverseTags)
+	if err != nil || len(missing) == 0 {
+		return gone, err
+	}
+	all := map[string]bool{}
+	maps.Copy(all, disabled)
+	for _, tag := range missing {
+		all[tag] = true
+	}
+	return suppressUnavailableTargets(pinned, all, reverseTags)
+}
+
 func stringField(item any, key string) string {
 	object, _ := item.(map[string]any)
 	value, _ := object[key].(string)
@@ -481,6 +497,8 @@ type templateReach struct {
 	// owners says what each tag a pin can name stands for, switched off or not.
 	owners    map[string]string
 	balancers map[string]bool
+	// imported holds every tag the subscriptions account for, the held items' included.
+	imported map[string]bool
 }
 
 const (
@@ -488,17 +506,11 @@ const (
 	ownedByBalancer = "balancer"
 )
 
-// tagOwners distinguishes a subscription outbound by content because its
+// tagOwners distinguishes a subscription outbound by its item because its
 // tag can move when the template claims the same name.
-func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
+func tagOwners(cfg *xray.Config, subscribed map[string]string) map[string]string {
 	owners := map[string]string{}
-	for _, item := range subscribed {
-		outbound, _ := item.(map[string]any)
-		content := maps.Clone(outbound)
-		delete(content, "tag")
-		encoded, _ := json.Marshal(content)
-		owners[stringField(item, "tag")] = "subscription " + string(encoded)
-	}
+	maps.Copy(owners, subscribed)
 	for _, item := range readOutboundTargets(cfg.OutboundConfigs) {
 		owners[item.Tag] = ownedByTemplate
 	}
@@ -506,7 +518,8 @@ func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
 	return owners
 }
 
-func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
+// reachOfTemplate judges what is pinned as if the tags in missing were gone too.
+func reachOfTemplate(db *gorm.DB, template string, missing ...string) (templateReach, error) {
 	var reach templateReach
 	cfg := &xray.Config{}
 	if err := json.Unmarshal([]byte(template), cfg); err != nil {
@@ -517,24 +530,28 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 	}
 	_ = json.Unmarshal(cfg.Geodata, &geodata)
 	reach.geodata = geodata.Outbound
-	prepend, appendList, err := activeOutboundsSplitOn(db, template)
+	subscribed, err := subscribedOutboundsOn(db, template)
 	if err != nil {
 		return reach, err
 	}
-	reach.owners = tagOwners(cfg, slices.Concat(prepend, appendList))
+	reach.imported = make(map[string]bool, len(subscribed.owners))
+	for tag := range subscribed.owners {
+		reach.imported[tag] = true
+	}
+	missing = append(missing, subscribed.missing...)
+	reach.owners = tagOwners(cfg, subscribed.owners)
 	reach.balancers = balancerTargetTags(cfg.RouterConfig)
 	cfg.RouterConfig = stripDisabledRules(normalizeRoutingTargets(cfg.RouterConfig))
-	disabled := dropDisabledOutbounds(cfg)
-	mergeSubscriptionOutbounds(cfg, prepend, appendList)
-	if disabled != nil {
+	disabled := subscribed.mergeInto(cfg, dropDisabledOutbounds(cfg))
+	if disabled != nil || len(missing) > 0 {
 		reverseTags, err := runningReverseTags(db)
 		if err != nil {
 			return reach, err
 		}
-		if reach.gone, err = suppressUnavailableTargets(cfg, disabled, reverseTags); err != nil {
+		if reach.gone, err = suppressForPins(cfg, disabled, missing, reverseTags); err != nil {
 			return reach, err
 		}
-		reach.noneLeft = !hasOutbound(cfg.OutboundConfigs)
+		reach.noneLeft = disabled != nil && !hasOutbound(cfg.OutboundConfigs)
 	}
 	reach.outbounds = cfg.OutboundConfigs
 	return reach, nil
@@ -599,13 +616,9 @@ func refuseLostEgress(tag string) error {
 	return nil
 }
 
-// checkOutboundChange refuses a save that leaves the core without an outbound or takes the target
-// of a pinned egress away. What the stored template already lost does not block other edits.
-func checkOutboundChange(db *gorm.DB, template string) error {
-	after, err := reachOfTemplate(db, template)
-	if err != nil {
-		return err
-	}
+// checkOutboundChange stores switches and refuses a save that leaves the core without an outbound
+// or takes the target of a pinned egress away. What was already lost does not block other edits.
+func checkOutboundChange(db *gorm.DB, template string, switches []SubscriptionSwitch) error {
 	stored, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return err
@@ -614,6 +627,13 @@ func checkOutboundChange(db *gorm.DB, template string) error {
 	if err != nil {
 		logger.Warning("the stored xray template is unreadable, checking the new one in full:", err)
 		before = templateReach{}
+	}
+	if err := applySubscriptionSwitches(db, switches); err != nil {
+		return err
+	}
+	after, err := reachOfTemplate(db, template)
+	if err != nil {
+		return err
 	}
 	if after.noneLeft && !before.noneLeft {
 		return errNoOutboundLeft
@@ -647,11 +667,11 @@ func pinLoss(before, after templateReach, tag string) string {
 		before.gone.pinLost(tag, before.balancers), after.gone.pinLost(tag, after.balancers))
 }
 
-func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
-	refuse := func(loss, consumer string) error {
-		return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
-	}
+func pinnedEgressError(loss, consumer string) error {
+	return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
+}
 
+func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 	previous := before
 	if after.geodata != before.geodata {
 		// A pin this save makes must not start on a target that is already lost.
@@ -659,40 +679,20 @@ func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 	}
 	geo := after.geodata
 	if loss := lossOf(geo, previous.owners[geo], after.owners[geo], previous.gone.outbounds[geo], after.gone.outbounds[geo]); loss != "" {
-		return refuse(loss, "geodata updates")
+		return pinnedEgressError(loss, "geodata updates")
 	}
-	panelTag, err := getStringSetting(db, "panelOutbound")
+	pins, err := egressPins(db)
 	if err != nil {
 		return err
 	}
-	if loss := pinLoss(before, after, panelTag); loss != "" {
-		return refuse(loss, "the panel's own traffic")
-	}
-
-	// Switched off, a node or inbound uses nothing now, but its pin must still name the same
-	// target when it is switched on again. A disabled outbound refuses it by itself then.
-	pinned := func(tag string, enabled bool) string {
-		if !enabled && after.pinOwner(tag) == before.pinOwner(tag) {
-			return ""
+	for _, pin := range pins {
+		// Switched off, a node or inbound uses nothing now, but its pin must still name the same
+		// target when it is switched on again. A disabled outbound refuses it by itself then.
+		if !pin.enabled && after.pinOwner(pin.tag) == before.pinOwner(pin.tag) {
+			continue
 		}
-		return pinLoss(before, after, tag)
-	}
-	var nodes []*model.Node
-	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {
-		return err
-	}
-	for _, node := range nodes {
-		if loss := pinned(node.OutboundTag, node.Enable); loss != "" {
-			return refuse(loss, fmt.Sprintf("node %q", node.Name))
-		}
-	}
-	var inbounds []*model.Inbound
-	if err := db.Where("node_id IS NULL AND protocol = ?", model.MTProto).Order("id asc").Find(&inbounds).Error; err != nil {
-		return err
-	}
-	for _, inbound := range inbounds {
-		if loss := pinned(mtprotoEgressTag(inbound), inbound.Enable); loss != "" {
-			return refuse(loss, fmt.Sprintf("inbound %q", inbound.Tag))
+		if loss := pinLoss(before, after, pin.tag); loss != "" {
+			return pinnedEgressError(loss, pin.consumer)
 		}
 	}
 	return nil

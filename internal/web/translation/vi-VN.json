@@ -2539,6 +2539,8 @@
         "restartHint": "Sau khi thêm hoặc cập nhật, hãy khởi động lại Xray (hoặc chờ lần tự động tải lại tiếp theo) để kích hoạt các outbound.",
         "fromSubsTitle": "Từ đăng ký outbound (chỉ đọc)",
         "fromSubsDesc": "Được nhập từ các đăng ký đang hoạt động của bạn. Hãy quản lý chúng trong bảng Đăng ký ở trên.",
+        "switchRepeated": "Nhà cung cấp liệt kê máy chủ này nhiều lần nên không thể tắt riêng nó.",
+        "switchUnknown": "Outbound này chưa có định danh được lưu. Hãy làm mới đăng ký của nó trước.",
         "toastLoadFailed": "Không thể tải danh sách đăng ký",
         "toastUrlRequired": "URL đăng ký là bắt buộc",
         "toastAdded": "Đã thêm đăng ký",

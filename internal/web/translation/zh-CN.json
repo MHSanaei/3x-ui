@@ -2539,6 +2539,8 @@
         "restartHint": "添加或刷新后，请重启 Xray（或等待下一次自动重载）以使出站生效。",
         "fromSubsTitle": "来自出站订阅（只读）",
         "fromSubsDesc": "从已启用的订阅中导入。请在上方的订阅面板中管理它们。",
+        "switchRepeated": "提供商多次列出了此服务器，因此无法单独禁用它。",
+        "switchUnknown": "此出站尚未保存标识。请先刷新其订阅。",
         "toastLoadFailed": "加载订阅失败",
         "toastUrlRequired": "订阅 URL 为必填项",
         "toastAdded": "订阅已添加",

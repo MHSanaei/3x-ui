@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Table, Tag, Tooltip } from 'antd';
+import { Button, Space, Switch, Table, Tag, Tooltip } from 'antd';
 import { ThunderboltOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
 import { outboundLostVia, type OutboundAvailability } from '@/lib/xray/outbound-availability';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
+import type { SubscriptionItem } from '@/schemas/xray';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   OutboundTestMode,
@@ -30,6 +31,8 @@ import {
 
 interface SubscriptionOutboundsProps {
   subscriptionOutbounds: unknown[];
+  items?: SubscriptionItem[];
+  onToggle: (position: number, enabled: boolean) => void;
   availability: OutboundAvailability;
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
@@ -38,11 +41,12 @@ interface SubscriptionOutboundsProps {
   onTest: (outbound: unknown, mode: string) => void;
 }
 
-// Read-only view of outbounds imported from active subscriptions. They are not
-// part of the editable template (so no edit/delete/move), but traffic is matched
-// by tag and they can be latency-tested via the same backend endpoint.
+// Outbounds imported from active subscriptions. The provider owns their content,
+// so they can only be tested and switched off, not edited, deleted or moved.
 export default function SubscriptionOutbounds({
   subscriptionOutbounds,
+  items,
+  onToggle,
   availability,
   outboundsTraffic,
   outboundTestStates,
@@ -68,14 +72,42 @@ export default function SubscriptionOutbounds({
 
   if (rows.length === 0) return null;
 
+  // Without an identity of its own an outbound cannot be disabled, but a held one can be enabled.
+  const enableSwitch = (record: OutboundRow) => {
+    const item = items?.[record.key];
+    if (!item) return null;
+    const enabled = record.enabled !== false;
+    const locked = !item.key || (!!item.issue && enabled);
+    const reason =
+      item.issue === 'repeated'
+        ? t('pages.xray.outboundSub.switchRepeated')
+        : t('pages.xray.outboundSub.switchUnknown');
+    return (
+      <Tooltip title={locked ? reason : undefined}>
+        <span>
+          <Switch
+            size="small"
+            aria-label={`${t('enable')} ${record.tag ?? ''}`.trim()}
+            checked={enabled}
+            disabled={locked}
+            onChange={(checked) => onToggle(record.key, checked)}
+          />
+        </span>
+      </Tooltip>
+    );
+  };
+
   const identityCell = (record: OutboundRow) => (
     <div className="identity-cell">
-      <Tooltip title={record.tag}>
-        <span className="tag-name">{record.tag || '—'}</span>
-      </Tooltip>
+      <span className="tag-line">
+        {!isMobile && enableSwitch(record)}
+        <Tooltip title={record.tag}>
+          <span className="tag-name">{record.tag || '—'}</span>
+        </Tooltip>
+        <OutboundAvailabilityTag row={record} />
+      </span>
       <div className="protocol-line">
         <Tag color="green">{record.protocol}</Tag>
-        <OutboundAvailabilityTag row={record} />
         {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
           record.protocol as never,
         ) && (
@@ -168,7 +200,10 @@ export default function SubscriptionOutbounds({
                 <span className="card-num">{index + 1}</span>
                 {identityCell(record)}
               </div>
-              {testButton(record)}
+              <Space size={8}>
+                {enableSwitch(record)}
+                {testButton(record)}
+              </Space>
             </div>
             {outboundAddresses(record).length > 0 && addressCell(record)}
             <div className="card-foot">

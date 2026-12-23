@@ -127,6 +127,14 @@ func migrateOutboundSubscriptionUserAgentColumn() error {
 	return migrator.AddColumn(&model.OutboundSubscription{}, "UserAgent")
 }
 
+func migrateOutboundSubscriptionHeldItemsColumn() error {
+	migrator := db.Migrator()
+	if !migrator.HasTable(&model.OutboundSubscription{}) || migrator.HasColumn(&model.OutboundSubscription{}, "held_items") {
+		return nil
+	}
+	return migrator.AddColumn(&model.OutboundSubscription{}, "HeldItems")
+}
+
 func migrateInboundExcludeFromSubColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.Inbound{}) || migrator.HasColumn(&model.Inbound{}, "exclude_from_sub") {
@@ -218,6 +226,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateOutboundSubscriptionUserAgentColumn(); err != nil {
+		return err
+	}
+	if err := migrateOutboundSubscriptionHeldItemsColumn(); err != nil {
 		return err
 	}
 	if err := migrateInboundExcludeFromSubColumn(); err != nil {

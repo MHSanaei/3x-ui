@@ -2539,6 +2539,8 @@
         "restartHint": "Após adicionar ou atualizar, reinicie o Xray (ou aguarde o próximo recarregamento automático) para ativar as saídas.",
         "fromSubsTitle": "De assinaturas de saída (somente leitura)",
         "fromSubsDesc": "Importadas das suas assinaturas ativas. Gerencie-as no painel de Assinaturas acima.",
+        "switchRepeated": "O provedor lista este servidor mais de uma vez, por isso ele não pode ser desativado separadamente.",
+        "switchUnknown": "Esta saída ainda não tem uma identidade salva. Atualize primeiro a assinatura dela.",
         "toastLoadFailed": "Falha ao carregar as assinaturas",
         "toastUrlRequired": "A URL da assinatura é obrigatória",
         "toastAdded": "Assinatura adicionada",

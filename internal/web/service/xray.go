@@ -955,18 +955,18 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	// outbounds based on its Prepend flag, ordered by Priority. Tags assigned by the
 	// subscription service are kept stable across refreshes so that balancers and
 	// routing rules continue to work.
-	prepend, appendList, err := activeOutboundsSplitOn(db, templateConfig)
+	subscribed, err := subscribedOutboundsOn(db, templateConfig)
 	if err != nil && requireComplete {
 		return nil, err
 	}
-	if err == nil && (len(prepend) > 0 || len(appendList) > 0) {
-		mergeSubscriptionOutbounds(xrayConfig, prepend, appendList)
+	disabledOutbounds = subscribed.mergeInto(xrayConfig, disabledOutbounds)
+	if len(subscribed.items) > 0 {
 		xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
 		if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
 			return nil, err
 		}
 	}
-	unavailable, err := suppressUnavailableTargets(xrayConfig, disabledOutbounds, generatedReverseTags(xrayConfig.InboundConfigs))
+	unavailable, err := suppressForPins(xrayConfig, disabledOutbounds, subscribed.missing, generatedReverseTags(xrayConfig.InboundConfigs))
 	if err != nil {
 		return nil, err
 	}

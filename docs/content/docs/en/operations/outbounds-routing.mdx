@@ -153,6 +153,18 @@ pool changes. Supported link schemes: `vmess`, `vless`, `trojan`, `ss`,
 panel or an AmneziaVPN app key). The panel refreshes enabled
 subscriptions on a timer and reloads Xray when something changes.
 
+Each imported outbound has its own **switch**. The panel remembers a disabled
+server by its identity, not by its tag or position, so it stays off when the
+provider reorders or renames the list. Rules, balancers, and chains that use it
+are skipped, and work again once it is enabled. A server whose credentials the
+provider rotated is a new one and starts enabled, and a server that is listed
+twice cannot be disabled by itself.
+
+When the panel, a node, an MTProto inbound, or geodata updates send their traffic
+through an imported outbound, the panel refuses to disable that outbound or
+delete its subscription. If the provider drops it, those connections are refused
+until you select another outbound; they never fall back to a direct connection.
+
 ## Routing rules
 
 **Routing rules** decide which outbound (or balancer) each connection uses. Each

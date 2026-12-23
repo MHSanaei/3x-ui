@@ -84,6 +84,7 @@ interface SharedCase {
   reverseTags?: string[];
   prepend?: unknown[];
   append?: unknown[];
+  disabledTags?: string[];
   want: { outbounds: string[]; balancers: string[]; running: string[] };
 }
 
@@ -93,9 +94,10 @@ describe('cases shared with the config builder', () => {
     readFileSync('../internal/web/service/testdata/outbound_availability.json', 'utf8'),
   ) as SharedCase[];
 
-  it.each(cases)('$name', ({ outbounds, balancers, reverseTags, prepend, append, want }) => {
+  it.each(cases)('$name', ({ outbounds, balancers, want, ...rest }) => {
     const settings = template({ outbounds, routing: { balancers } });
-    const external = { reverseTags, before: prepend, after: append };
+    const { reverseTags, prepend, append, disabledTags } = rest;
+    const external = { reverseTags, before: prepend, after: append, disabledTags };
     const availability = resolveOutboundAvailability(settings, external);
     const everything = [...(prepend ?? []), ...outbounds, ...(append ?? [])] as Array<{
       tag?: string;
