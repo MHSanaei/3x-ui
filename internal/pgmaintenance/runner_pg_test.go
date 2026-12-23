@@ -1083,11 +1083,14 @@ func TestRunnerRefusesUntrustedSettingsShape(t *testing.T) {
 		}
 	}
 	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
-	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	runner, cfg := prepareMaintenanceRunner(t, db, fixedNow)
 	if _, err := db.conn.Exec(ctx, `DROP TABLE public.settings;
 		CREATE FUNCTION public.evil_settings() RETURNS text LANGUAGE plpgsql AS $$
 		BEGIN RAISE EXCEPTION 'settings view executed'; END $$;
 		CREATE VIEW public.settings AS SELECT 'true'::text AS key, public.evil_settings() AS value`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.Exec(ctx, "ALTER VIEW public.settings OWNER TO "+pgx.Identifier{cfg.User}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
 	var filenodeBefore int64
@@ -1095,7 +1098,7 @@ func TestRunnerRefusesUntrustedSettingsShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := runner.Run(ctx)
-	if err == nil || !(strings.Contains(err.Error(), "not a plain table") || IsPostgresSQLState(err, "42501")) {
+	if err == nil || !strings.Contains(err.Error(), "not a plain table") {
 		t.Fatalf("view settings run = %+v, err=%v; want plain table refusal", state, err)
 	}
 	var filenodeAfter int64
