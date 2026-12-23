@@ -78,6 +78,11 @@ func TestSubJsonDomainStrategy(t *testing.T) {
 			"", profile, "IPIfNonMatch", "IPOnDemand",
 			[]string{"domain->block", "network->proxy"},
 		},
+		{
+			"whitespace-only profile keeps default AsIs and catch-all",
+			"", " \n\t", "IPIfNonMatch", "AsIs",
+			[]string{"network->proxy"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := strategyDoc(t, tc.rules, tc.profile, tc.strategy)

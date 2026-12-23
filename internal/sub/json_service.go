@@ -45,7 +45,6 @@ type SubJsonService struct {
 
 	simpleDomainStrategy string
 	simpleTemplate       map[string]any
-	baseRoutingRules     []any
 
 	SubService *SubService
 }
@@ -78,16 +77,12 @@ func NewSubJsonService(mux string, rules string, finalMask string, routingRules 
 		routing["rules"] = defaultRules
 		configJson["routing"] = routing
 	}
-	routing, _ := configJson["routing"].(map[string]any)
-	baseRoutingRules, _ := routing["rules"].([]any)
-
 	return &SubJsonService{
 		configJson:       configJson,
 		defaultOutbounds: defaultOutbounds,
 		finalMask:        finalMask,
 		mux:              mux,
 		routingRules:     routingRules,
-		baseRoutingRules: slices.Clone(baseRoutingRules),
 		observatory:      defaultSubBalancerObservatoryConfig(),
 		SubService:       subService,
 	}
@@ -108,7 +103,8 @@ func (s *SubJsonService) SetDomainStrategy(strategy string) {
 	if !ok {
 		return
 	}
-	rules := slices.Clone(s.baseRoutingRules)
+	baseRules, _ := routing["rules"].([]any)
+	rules := slices.Clone(baseRules)
 	if strategy == "IPIfNonMatch" && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
 		rules = rules[:len(rules)-1]
 	}
