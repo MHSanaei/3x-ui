@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Card, Tag, Tooltip, Typography } from 'antd';
-import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Tag, Typography } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
 
 import { FileManager } from '@/utils';
 import type { VirtualConnection } from '@/schemas/virtualConnection';
@@ -8,7 +8,6 @@ import './VirtualConnectionList.css';
 
 interface VirtualConnectionListProps {
   connections: VirtualConnection[];
-  onCopy: (value: string, toast?: string) => void;
 }
 
 const PROTOCOL_LABEL: Record<VirtualConnection['protocol'], string> = {
@@ -19,40 +18,13 @@ const PROTOCOL_HINT: Record<VirtualConnection['protocol'], string> = {
   openvpn: 'subscription.vpn.openvpnHint',
 };
 
-interface DetailFieldProps {
-  label: string;
-  value: string;
-  onCopy: (value: string, toast?: string) => void;
-}
-
-function DetailField({ label, value, onCopy }: DetailFieldProps) {
-  const { t } = useTranslation();
-  return (
-    <div className="vpn-connection-field">
-      <span className="vpn-connection-label">{label}</span>
-      <span className="vpn-connection-value" dir="ltr">
-        {value}
-      </span>
-      <Tooltip title={t('copy')}>
-        <Button
-          size="small"
-          type="text"
-          icon={<CopyOutlined aria-hidden />}
-          aria-label={`${t('copy')} ${label}`}
-          onClick={() => onCopy(value)}
-        />
-      </Tooltip>
-    </div>
-  );
-}
-
 function download(connection: VirtualConnection) {
   if (connection.config && connection.configFilename) {
     FileManager.downloadTextFile(connection.config, connection.configFilename);
   }
 }
 
-export default function VirtualConnectionList({ connections, onCopy }: VirtualConnectionListProps) {
+export default function VirtualConnectionList({ connections }: VirtualConnectionListProps) {
   const { t } = useTranslation();
 
   if (connections.length === 0) return null;
@@ -76,27 +48,6 @@ export default function VirtualConnectionList({ connections, onCopy }: VirtualCo
               title={t(PROTOCOL_HINT[connection.protocol])}
               className="vpn-connection-hint"
             />
-            <div className="vpn-connection-details">
-              <DetailField
-                label={t('subscription.vpn.server')}
-                value={connection.server}
-                onCopy={onCopy}
-              />
-              <DetailField
-                label={t('subscription.vpn.port')}
-                value={String(connection.port)}
-                onCopy={onCopy}
-              />
-              {connection.transport && (
-                <DetailField
-                  label={t('subscription.vpn.transport')}
-                  value={connection.transport.toUpperCase()}
-                  onCopy={onCopy}
-                />
-              )}
-              <DetailField label={t('username')} value={connection.username} onCopy={onCopy} />
-              <DetailField label={t('password')} value={connection.password} onCopy={onCopy} />
-            </div>
             <div className="vpn-connection-actions">
               {connection.config && connection.configFilename && (
                 <Button

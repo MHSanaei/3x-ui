@@ -805,7 +805,7 @@ export default function ClientInfoModal({
             {virtualConnections.length > 0 && (
               <>
                 <Divider>{t('subscription.vpn.title')}</Divider>
-                <VirtualConnectionList connections={virtualConnections} onCopy={copyValue} />
+                <VirtualConnectionList connections={virtualConnections} />
               </>
             )}
 

@@ -145,7 +145,7 @@ export default function SubPage() {
             <span className="sub-tab-count">{virtualConnections.length}</span>
           </>
         ),
-        children: <VirtualConnectionList connections={virtualConnections} onCopy={copy} />,
+        children: <VirtualConnectionList connections={virtualConnections} />,
       });
     }
     return items;

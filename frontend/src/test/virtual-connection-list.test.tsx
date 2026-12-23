@@ -22,15 +22,14 @@ const base: VirtualConnection = {
 };
 
 describe('VirtualConnectionList', () => {
-  it('shows the OpenVPN credentials and downloads the server-built profile', () => {
+  it('downloads the server-built profile without exposing connection details', () => {
     const download = vi.spyOn(FileManager, 'downloadTextFile').mockImplementation(() => {});
-    const copy = vi.fn();
-    renderWithProviders(<VirtualConnectionList connections={[base]} onCopy={copy} />);
+    renderWithProviders(<VirtualConnectionList connections={[base]} />);
 
-    expect(screen.getByText('vpn.example.com')).toBeTruthy();
-    expect(screen.getByText('1194')).toBeTruthy();
-    expect(screen.getByText('alice@example.test')).toBeTruthy();
-    expect(screen.getByText('s3cret-Pass')).toBeTruthy();
+    expect(screen.queryByText('vpn.example.com')).toBeNull();
+    expect(screen.queryByText('1194')).toBeNull();
+    expect(screen.queryByText('alice@example.test')).toBeNull();
+    expect(screen.queryByText('s3cret-Pass')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Download OpenVPN profile/i }));
     expect(download).toHaveBeenCalledWith(base.config, 'openvpn-29.ovpn');
@@ -50,7 +49,6 @@ describe('VirtualConnectionList', () => {
             configFilename: undefined,
           },
         ]}
-        onCopy={vi.fn()}
       />,
     );
 
