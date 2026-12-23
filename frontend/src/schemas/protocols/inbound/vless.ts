@@ -42,6 +42,11 @@ export const VlessInboundSettingsSchema = z.object({
   decryption: z.string().min(1).default('none'),
   encryption: z.string().min(1).default('none'),
   fallbacks: z.array(VlessFallbackSchema).default([]),
-  testseed: z.array(z.number().int().positive()).length(4).optional(),
+  // Four numbers or more; the core draws a random number below the second and the fourth.
+  testseed: z
+    .array(z.number().int().min(0))
+    .min(4)
+    .refine((seed) => seed[1] > 0 && seed[3] > 0)
+    .optional(),
 });
 export type VlessInboundSettings = z.infer<typeof VlessInboundSettingsSchema>;

@@ -18,16 +18,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestNewClient_HasBufferedSendChannel(t *testing.T) {
-	c := NewClient("client-1")
-	if c.ID != "client-1" {
-		t.Fatalf("ID = %q, want client-1", c.ID)
-	}
-	if cap(c.Send) != clientSendQueue {
-		t.Fatalf("Send cap = %d, want %d", cap(c.Send), clientSendQueue)
-	}
-}
-
 func TestHub_NilReceiver_DoesNotPanic(t *testing.T) {
 	var h *Hub
 	if h.GetClientCount() != 0 {

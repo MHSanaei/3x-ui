@@ -324,8 +324,11 @@ func checkIPOrCIDRList(list, message string) error {
 // normalizeDomain stores the domain in the form the Host header is compared in;
 // a scheme, port, path or inner space could never match, so it is refused.
 func normalizeDomain(name, value string) (string, error) {
-	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
-	if domain == "" || net.ParseIP(domain) != nil {
+	domain := common.NormalizeHostForCompare(value)
+	if domain == "" {
+		return domain, nil
+	}
+	if addr, err := netip.ParseAddr(domain); err == nil && addr.Zone() == "" {
 		return domain, nil
 	}
 	if strings.ContainsAny(domain, ":/@[]?#\\") || strings.IndexFunc(domain, unicode.IsSpace) >= 0 {

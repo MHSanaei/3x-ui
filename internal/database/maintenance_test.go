@@ -2,12 +2,15 @@ package database
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -109,6 +112,39 @@ func TestMaintenanceAcrossProcesses(t *testing.T) {
 			}
 			defer peer.Close()
 		})
+	}
+}
+
+// Only a single probe may stay quiet about a busy lock: a wait that ran out
+// is a real failure and must still be logged as one.
+func TestExclusiveMaintenanceWaitThatRunsOutIsLogged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x-ui.db")
+	holder, err := AcquireSQLiteMaintenance(t.Context(), path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+
+	var logged bytes.Buffer
+	output, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+
+	wait, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
+	if lease, err := AcquireSQLiteMaintenance(wait, path, true); !errors.Is(err, ErrMaintenanceBusy) {
+		if lease != nil {
+			_ = lease.Close()
+		}
+		t.Fatalf("exclusive lock beside a shared holder: %v, want busy", err)
+	}
+	want := regexp.MustCompile(fmt.Sprintf(`^database maintenance: pid=%d lock_wait_ms=\d+ acquired=false\n$`, os.Getpid()))
+	if got := logged.String(); !want.MatchString(got) {
+		t.Fatalf("log = %q, want a match for %q", got, want)
 	}
 }
 

@@ -1149,7 +1149,7 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 				Port:           46900,
 				Protocol:       model.VLESS,
 				Settings:       legacySettings,
-				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"example.com:443","serverNames":["example.com"],"privateKey":"uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo","shortIds":[""]}}`,
 			}
 			if err := database.GetDB().Create(masterLegacy).Error; err != nil {
 				t.Fatal(err)

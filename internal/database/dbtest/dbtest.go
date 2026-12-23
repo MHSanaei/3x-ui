@@ -1,5 +1,5 @@
-// Package dbtest opens throwaway panel databases for tests. Migrating a new
-// SQLite file costs ~850ms under -race; copying a migrated template ~130ms.
+// Package dbtest opens throwaway panel databases for tests. Only the first one in a test
+// binary is migrated; the rest are copies, opened without migrating them again.
 package dbtest
 
 import (
@@ -22,6 +22,7 @@ var migrated struct {
 // t ends. Reopen an existing file with database.InitDB instead.
 func InitDB(t testing.TB, path string) {
 	t.Helper()
+	open := database.InitDB
 	if config.GetDBKind() != "postgres" {
 		if _, err := os.Stat(path); err == nil {
 			t.Fatalf("dbtest.InitDB would overwrite existing %s; reopen it with database.InitDB", path)
@@ -36,8 +37,9 @@ func InitDB(t testing.TB, path string) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatalf("copy template database: %v", err)
 		}
+		open = database.OpenInitializedDB
 	}
-	if err := database.InitDB(path); err != nil {
+	if err := open(path); err != nil {
 		t.Fatalf("InitDB: %v", err)
 	}
 	t.Cleanup(func() { _ = database.CloseDB() })

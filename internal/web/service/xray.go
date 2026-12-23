@@ -684,6 +684,12 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	for i := range xrayConfig.InboundConfigs {
 		stream := &xrayConfig.InboundConfigs[i].StreamSettings
 		*stream = json_util.RawMessage(canonicalizeStream(string(*stream), streamcompat.ReplaceRefusedValues))
+		if protocol := strings.ToLower(xrayConfig.InboundConfigs[i].Protocol); protocol == "socks" || protocol == string(model.Mixed) {
+			if healed, ok := xray.DropUnusableSocksIP(xrayConfig.InboundConfigs[i].Settings); ok {
+				logger.Warningf("Inbound %q: dropping \"ip\", it is not an IP address and Xray-core crashes on it", xrayConfig.InboundConfigs[i].Tag)
+				xrayConfig.InboundConfigs[i].Settings = healed
+			}
+		}
 	}
 	// Bridge amneziawg outbounds before anything else reads OutboundConfigs;
 	// the core has no amneziawg proxy and would reject the raw entry.
@@ -719,6 +725,9 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if err := validateShadowsocksReality(inbound); err != nil {
 			logger.Warningf("Xray config: skipping inbound %d: %v", inbound.Id, err)
 			continue
+		}
+		if inbound.Protocol == model.Mixed && mixedServesAnyone(inbound.Settings) {
+			logger.Warningf("Inbound %q: password authentication without an account, Xray-core serves HTTP proxy requests to anyone; add an account", inbound.Tag)
 		}
 		if inbound.Protocol == model.VLESS {
 			// Heal raw VLESS testseed before fallback/map decoding can alter tokens or key order.
@@ -899,16 +908,8 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 
 			delete(stream, "externalProxy")
 
-			// finalmask.tcp + REALITY panics Xray-core on the first connection
-			// (XTLS/Xray-core#6453). AddInbound/UpdateInbound reject this
-			// combination at save time, but a row saved before that guard
-			// existed (upgrade, node sync, restored backup, direct DB edit)
-			// would still crash Xray on the next restart without this — drop
-			// it here too, the same way liftXhttpSessionIDKeys and
-			// HealShadowsocksClientMethods heal other legacy data in place.
-			if len(finalMaskRealityTcpMasks(stream)) > 0 {
-				logger.Warningf("Inbound %q: dropping finalmask, incompatible with REALITY security (crashes Xray-core, see XTLS/Xray-core#6453)", inbound.Tag)
-				delete(stream, "finalmask")
+			if crashing := stripRealityCrashingMasks(stream); len(crashing) > 0 {
+				logger.Warningf("Inbound %q: dropping TCP finalmask %s, which crashes Xray-core under REALITY (XTLS/Xray-core#6453)", inbound.Tag, strings.Join(crashing, ", "))
 			}
 
 			dropEmptyRandPackets(stream["finalmask"])
@@ -1755,15 +1756,16 @@ func ensureAPIServices(api json_util.RawMessage) json_util.RawMessage {
 		return api
 	}
 	services, _ := parsed["services"].([]any)
+	// The core reads the names in any case and exits when one service is registered twice.
 	have := make(map[string]bool, len(services))
 	for _, svc := range services {
 		if name, ok := svc.(string); ok {
-			have[name] = true
+			have[strings.ToLower(name)] = true
 		}
 	}
 	added := false
 	for _, name := range []string{"HandlerService", "StatsService", "RoutingService"} {
-		if !have[name] {
+		if !have[strings.ToLower(name)] {
 			services = append(services, name)
 			added = true
 		}
@@ -2492,6 +2494,13 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		return err
 	}
 	preflight := func() error {
+		// The core's own test only says no: its output can quote credentials. Name a bad rule here.
+		if err := xray.ValidateRouting(xrayConfig.RouterConfig); err != nil {
+			reason := "config refused: " + err.Error()
+			xrayState.setMismatchCause(reason)
+			event.Event, event.Reason = "config_rejected", "invalid_routing_rule"
+			return errors.New(reason)
+		}
 		if xray.PreflightConfig(xrayConfig) == nil {
 			return nil
 		}

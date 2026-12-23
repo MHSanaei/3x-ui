@@ -400,3 +400,40 @@ func TestDelInbound_RemovesInboundOnlyRoutingRule(t *testing.T) {
 	}
 	findRuleByOutbound(t, template, "blocked")
 }
+
+// The core reads a string inboundTag as a comma list, so a rename or a delete has to as well.
+func TestInboundTagSyncReadsCommaSeparatedTags(t *testing.T) {
+	setupSettingTestDB(t)
+	seedXrayTemplate(t, `{"routing":{"rules":[
+		{"type":"field","inboundTag":["api"],"outboundTag":"api"},
+		{"type":"field","inboundTag":"in-1,in-2","outboundTag":"direct"}]}}`)
+	svc := &XraySettingService{}
+	if refs, _, err := inboundTagRefCounts(mustTemplate(t, svc), "in-2"); err != nil || refs != 1 {
+		t.Fatalf("references to in-2 = %d (err %v), want 1", refs, err)
+	}
+	if changed, err := svc.PropagateInboundTagRename("in-2", "in-3"); err != nil || !changed {
+		t.Fatalf("rename: changed=%v err=%v", changed, err)
+	}
+	if changed, err := svc.RemoveInboundTagReferences("in-1"); err != nil || !changed {
+		t.Fatalf("remove: changed=%v err=%v", changed, err)
+	}
+	rule := findRuleByOutbound(t, mustTemplate(t, svc), "direct")
+	if tags := readInboundTags(rule["inboundTag"]); len(tags) != 1 || tags[0] != "in-3" {
+		t.Fatalf("inboundTag = %v, want [in-3]", rule["inboundTag"])
+	}
+
+	before := []byte(`{"rules":[{"inboundTag":"in-1,relay","outboundTag":"a"}]}`)
+	after := []byte(`{"rules":[{"inboundTag":"in-1,relay","outboundTag":"b"}]}`)
+	if !routingRulesChanged(before, after, map[string]bool{"relay": true}, false) {
+		t.Fatal("a changed rule for in-1,relay was not seen as one for relay")
+	}
+}
+
+func mustTemplate(t *testing.T, svc *XraySettingService) string {
+	t.Helper()
+	template, err := svc.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatalf("GetXrayConfigTemplate: %v", err)
+	}
+	return template
+}

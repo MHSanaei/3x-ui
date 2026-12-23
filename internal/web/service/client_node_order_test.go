@@ -237,6 +237,7 @@ func TestNodeClientMutationsCommitWhileAnEarlierPushIsBlocked(t *testing.T) {
 }
 
 func TestNodeClientQueueTimeoutDefersCommittedDelta(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupClientNodeOrderDB(t)
 	nodeID, fake := setupNodeRuntime(t)
 	inbound := nodeInbound(t, nodeID, 46004, nil)
@@ -264,7 +265,7 @@ func TestNodeClientQueueTimeoutDefersCommittedDelta(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(nodeClientPushTimeout + 2*time.Second):
+	case <-time.After(nodeClientPushTimeout * 3 / 2):
 		t.Fatal("client request waited for a dispatch turn past its deadline")
 	}
 	if fake.addClient.Load() != 0 {
@@ -957,6 +958,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 }
 
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client", "recreated on another node"} {
 		t.Run(mode, func(t *testing.T) {
 			setupClientNodeOrderDB(t)
