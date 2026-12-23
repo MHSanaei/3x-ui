@@ -522,6 +522,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -865,6 +868,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",
@@ -1452,6 +1456,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -1805,6 +1812,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",

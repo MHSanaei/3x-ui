@@ -114,6 +114,7 @@ export const AllSettingFieldsSchema = z
     subClashRemoteDNS: z.boolean().optional(),
     subJsonMux: z.string().optional(),
     subJsonRules: z.string().optional(),
+    subJsonDomainStrategy: z.string().optional(),
     subJsonRoutingRules: z.string().optional(),
     subJsonDns: z.string().optional(),
     subJsonFinalMask: z.string().optional(),

@@ -162,6 +162,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -382,6 +383,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;

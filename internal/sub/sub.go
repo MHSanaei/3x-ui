@@ -175,6 +175,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		SubJsonRules = ""
 	}
 
+	SubJsonDomainStrategy, err := s.settingService.GetSubJsonDomainStrategy()
+	if err != nil {
+		SubJsonDomainStrategy = ""
+	}
+
 	SubJsonRoutingRules, err := s.settingService.GetSubJsonRoutingRules()
 	if err != nil {
 		SubJsonRoutingRules = ""
@@ -385,6 +390,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBUpdateInterval(SubUpdates),
 		WithSUBJsonMux(SubJsonMux),
 		WithSUBJsonRules(SubJsonRules),
+		WithSUBJsonDomainStrategy(SubJsonDomainStrategy),
 		WithSUBJsonRoutingRules(SubJsonRoutingRules),
 		WithSUBJsonDns(SubJsonDns),
 		WithSUBJsonFinalMask(SubJsonFinalMask),

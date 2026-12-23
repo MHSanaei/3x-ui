@@ -85,6 +85,17 @@ func NewSubJsonService(mux string, rules string, finalMask string, routingRules 
 	}
 }
 
+// SetDomainStrategy overrides the template's routing.domainStrategy. A baked
+// routing profile carries its own and replaces the whole routing subtree.
+func (s *SubJsonService) SetDomainStrategy(strategy string) {
+	if strategy == "" {
+		return
+	}
+	if routing, ok := s.configJson["routing"].(map[string]any); ok {
+		routing["domainStrategy"] = strategy
+	}
+}
+
 // Re-resolved per call so an upstream edit reaches the documents without a
 // restart; a failed resolve keeps the last good template.
 func (s *SubJsonService) bakedTemplate() map[string]any {
