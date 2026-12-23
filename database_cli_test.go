@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -107,7 +106,7 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 	}
 }
 
-func testCompactionMarker(t *testing.T, dsn string, verify bool) *pgmaintenance.Marker {
+func testCompactionMarker(t *testing.T, dsn string) *pgmaintenance.Marker {
 	t.Helper()
 	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
 	cfg, err := pgx.ParseConfig(dsn)
@@ -115,20 +114,18 @@ func testCompactionMarker(t *testing.T, dsn string, verify bool) *pgmaintenance.
 		t.Fatal(err)
 	}
 	enrolled := pgmaintenance.Enrollment{
-		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, SystemIdentifier: "1",
-		DatabaseOID: 1, RelationOID: 2, PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, RelationOID: 2,
+		PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
 	}
-	if verify {
-		conn, err := pgx.Connect(t.Context(), dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close(context.Background())
-		if err := conn.QueryRow(t.Context(), `SELECT system_identifier::text,
-			(SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
-			FROM pg_catalog.pg_control_system()`).Scan(&enrolled.SystemIdentifier, &enrolled.DatabaseOID); err != nil {
-			t.Fatal(err)
-		}
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if err := conn.QueryRow(t.Context(), `SELECT system_identifier::text,
+		(SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+		FROM pg_catalog.pg_control_system()`).Scan(&enrolled.SystemIdentifier, &enrolled.DatabaseOID); err != nil {
+		t.Fatal(err)
 	}
 	lockKey := sha256.Sum256([]byte(enrolled.Host + "\x00" + strconv.Itoa(enrolled.Port) + "\x00" + enrolled.Database))
 	lockPath := filepath.Join(pgmaintenance.StateDir(), fmt.Sprintf("operations-%x.lock", lockKey))
@@ -150,14 +147,61 @@ func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("host file locks require Unix")
 	}
-	const dsn = "postgres://postgres@127.0.0.1:5432/unused"
-	marker := testCompactionMarker(t, dsn, false)
+	if config.GetDBKind() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL migration locks")
+	}
+	source := filepath.Join(t.TempDir(), "source.db")
+	if !t.Run("prepare SQLite source", func(t *testing.T) {
+		t.Setenv("XUI_DB_TYPE", "sqlite")
+		dbtest.InitDB(t, source)
+	}) {
+		t.FailNow()
+	}
+	cleanup, err := testpg.IsolatePackage("migration_compaction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	dsn := config.GetDBDSN()
+	target, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close(context.Background())
+	if _, err := target.Exec(t.Context(), `CREATE TABLE settings (id bigint PRIMARY KEY, key text NOT NULL, value text NOT NULL);
+		INSERT INTO settings VALUES (1, 'remarkTemplate', 'destination sentinel')`); err != nil {
+		t.Fatal(err)
+	}
+	marker := testCompactionMarker(t, dsn)
 	if err := marker.Abandon(); err != nil {
 		t.Fatal(err)
 	}
-	err := migrateDatabaseFile(filepath.Join(t.TempDir(), "source.db"), dsn)
-	if err == nil || !strings.Contains(err.Error(), "maintenance is active") {
-		t.Fatalf("migration with compaction marker error = %v, want marker refusal", err)
+	if err := migrateDatabaseFile(source, dsn); !errors.Is(err, pgmaintenance.ErrMaintenanceActive) {
+		t.Fatalf("migration with compaction marker error = %v, want maintenance refusal", err)
+	}
+	var value string
+	var usersCreated bool
+	if err := target.QueryRow(t.Context(), `SELECT value, to_regclass('users') IS NOT NULL
+		FROM settings WHERE id = 1 AND key = 'remarkTemplate'`).Scan(&value, &usersCreated); err != nil {
+		t.Fatal(err)
+	}
+	if value != "destination sentinel" || usersCreated {
+		t.Fatalf("blocked migration changed the destination: setting=%q users table exists=%t", value, usersCreated)
+	}
+}
+
+func TestSQLiteStartupIgnoresPostgresCompactionMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("host file locks require Unix")
+	}
+	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
+	marker, err := pgmaintenance.BeginMarker(pgmaintenance.CompactionMarkerPath(), "compaction", "fixture", "1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = marker.Complete() })
+	if err := marker.Abandon(); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("XUI_DB_TYPE", "sqlite")
 	t.Setenv("XUI_DB_FOLDER", t.TempDir())
@@ -165,7 +209,10 @@ func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unrelated SQLite startup blocked: %v", err)
 	}
-	closePanelDatabase(lease)
+	defer closePanelDatabase(lease)
+	if marker := pgmaintenance.InspectMarker(pgmaintenance.CompactionMarkerPath()); marker.State != pgmaintenance.MarkerStale {
+		t.Fatalf("SQLite startup changed the PostgreSQL marker: %v", marker.State)
+	}
 }
 
 func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
@@ -178,7 +225,7 @@ func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
 	}
 	t.Cleanup(cleanup)
 	logger.InitLogger(logging.ERROR)
-	marker := testCompactionMarker(t, config.GetDBDSN(), true)
+	marker := testCompactionMarker(t, config.GetDBDSN())
 	dsn, err := url.Parse(config.GetDBDSN())
 	if err != nil {
 		t.Fatal(err)
