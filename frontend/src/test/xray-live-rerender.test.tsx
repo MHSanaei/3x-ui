@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -61,7 +61,10 @@ describe('Xray page on an outbound traffic push', () => {
       async (url) => new Msg(true, '', url === '/panel/api/xray/' ? JSON.stringify(config) : {}),
     );
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   it.each([
     ['desktop', false],
@@ -97,6 +100,23 @@ describe('Xray page on an outbound traffic push', () => {
     await push(traffic({ 'out-1': 5 * KB }));
 
     expect(live.renders).toEqual({});
+  });
+
+  it('keeps the prefetched traffic however long another section stays open', async () => {
+    live.isMobile = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const queryClient = makeTestQueryClient();
+    const router = createMemoryRouter([{ path: '*', element: <XrayPage /> }], {
+      initialEntries: ['/routing'],
+    });
+    renderWithProviders(<RouterProvider router={router} />, { queryClient });
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    const cached = () => queryClient.getQueryData(keys.xray.outboundsTraffic());
+    expect(cached()).toHaveLength(4);
+
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+
+    expect(cached()).toHaveLength(4);
   });
 
   it('counts an outbound without a traffic row as zero', async () => {

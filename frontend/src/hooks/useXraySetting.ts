@@ -153,6 +153,8 @@ const outboundsTrafficQuery = queryOptions({
   queryKey: keys.xray.outboundsTraffic(),
   queryFn: fetchOutboundsTraffic,
   staleTime: Infinity,
+  // Nothing observes it outside the Outbounds section, where it must not start from zero.
+  gcTime: Infinity,
 });
 
 // Selecting one tag re-renders only the cell whose own counters moved.
