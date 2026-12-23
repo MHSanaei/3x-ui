@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 
 	"github.com/gin-gonic/gin"
 )
@@ -104,5 +105,5 @@ func truncateForLog(s string) string {
 
 // Host names are case-insensitive and may end with the root's dot (RFC 4343, 1034).
 func normalizeHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return common.NormalizeHostForCompare(host)
 }
