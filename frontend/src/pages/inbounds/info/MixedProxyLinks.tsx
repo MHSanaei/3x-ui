@@ -44,9 +44,14 @@ function Credentials({ account }: { account: MixedProxyAccount }) {
 
 function CopyButtons({ links }: { links: MixedProxyLink }) {
   const { t } = useTranslation();
-  const items = [
-    { key: 'socks5h', label: 'socks5h://', onClick: () => copyText(links.socks5h, t) },
-  ];
+  const http = links.http.startsWith('https://') ? 'HTTPS' : 'HTTP';
+  const items = [];
+  if (links.socks5h)
+    items.push({
+      key: 'socks5h',
+      label: 'socks5h://',
+      onClick: () => copyText(links.socks5h, t),
+    });
   if (links.plain)
     items.push({
       key: 'plain',
@@ -55,20 +60,26 @@ function CopyButtons({ links }: { links: MixedProxyLink }) {
     });
   return (
     <Space size={4} wrap>
-      <Button size="small" onClick={() => copyText(links.socks5, t)}>
-        SOCKS5
-      </Button>
-      <Button size="small" onClick={() => copyText(links.http, t)}>
-        HTTP
-      </Button>
-      <Button size="small" onClick={() => copyText(links.telegram, t)}>
-        Telegram
-      </Button>
-      <Dropdown menu={{ items }} trigger={['click']}>
-        <Button size="small">
-          {t('more')} <DownOutlined aria-hidden />
+      {links.socks5 && (
+        <Button size="small" onClick={() => copyText(links.socks5, t)}>
+          SOCKS5
         </Button>
-      </Dropdown>
+      )}
+      <Button size="small" onClick={() => copyText(links.http, t)}>
+        {http}
+      </Button>
+      {links.telegram && (
+        <Button size="small" onClick={() => copyText(links.telegram, t)}>
+          Telegram
+        </Button>
+      )}
+      {items.length > 0 && (
+        <Dropdown menu={{ items }} trigger={['click']}>
+          <Button size="small">
+            {t('more')} <DownOutlined aria-hidden />
+          </Button>
+        </Dropdown>
+      )}
     </Space>
   );
 }
@@ -140,7 +151,7 @@ export default function MixedProxyLinks({
           </dd>
         </div>
       )}
-      {endpoint && (
+      {endpoint?.links.some((links) => links.socks5h) && (
         <div className="info-row mixed-link-row">
           <dt>SOCKS5H</dt>
           <dd>

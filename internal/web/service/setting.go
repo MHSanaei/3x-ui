@@ -2276,10 +2276,8 @@ func (s *SettingService) BuildSubURIBase(host string) string {
 	if subTLS {
 		scheme = "https"
 	}
-	if (subPort == 443 && subTLS) || (subPort == 80 && !subTLS) {
-		return scheme + "://" + subDomain
-	}
-	return fmt.Sprintf("%s://%s:%d", scheme, subDomain, subPort)
+	omitPort := (subPort == 443 && subTLS) || (subPort == 80 && !subTLS)
+	return scheme + "://" + common.FormatAuthority(subDomain, subPort, !omitPort)
 }
 
 type PanelSubscriptionLinks struct {

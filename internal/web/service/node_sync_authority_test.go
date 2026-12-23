@@ -167,7 +167,7 @@ func scheduledSharedSnapshot(inbounds []*model.Inbound, revision string, first, 
 		inbound := *inbounds[i]
 		inbound.Id += 100
 		inbound.Up, inbound.Down = up, up
-		inbound.ClientStats = []xray.ClientTraffic{{Email: scheduledSharedEmail, Up: up, Down: up, LastOnline: up, Enable: true, Total: 500}}
+		inbound.ClientStats = []xray.ClientTraffic{{Email: scheduledSharedEmail, Up: up, Down: up, LastOnline: up, Enable: true, Total: 500, ResetCount: 1}}
 		snap.Inbounds = append(snap.Inbounds, &inbound)
 	}
 	return snap
@@ -207,13 +207,14 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			renewals := 1
 			assertCounters := func(usage, baseline int64, dipped bool) {
 				t.Helper()
 				got := readTraffic(t, db, scheduledSharedEmail)
 				assertUpDown(t, got, usage, usage, "scheduled accounting")
 				var row model.NodeClientTraffic
 				if err := db.Where("node_id = ? AND email = ?", node.Id, scheduledSharedEmail).Take(&row).Error; err != nil ||
-					row.Up != baseline || row.Down != baseline || row.DippedWhileFrozen != dipped {
+					row.Up != baseline || row.Down != baseline || row.DippedWhileFrozen != dipped || row.ResetCount != renewals {
 					t.Fatalf("baseline=%+v err=%v, want %d dipped=%t", row, err, baseline, dipped)
 				}
 			}
@@ -311,7 +312,7 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			renewal := scheduledSharedSnapshot(inbounds, revision, 10, 10)
 			for _, inbound := range renewal.Inbounds {
 				stat := &inbound.ClientStats[0]
-				stat.Reset, stat.ResetCount, stat.ExpiryTime = 30, 1, lateAbs
+				stat.Reset, stat.ResetCount, stat.ExpiryTime = 30, 2, lateAbs
 			}
 			merge(renewal, nil)
 			if got := readTraffic(t, db, scheduledSharedEmail); got.ExpiryTime != earlyAbs {
@@ -320,9 +321,10 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			setDirty(false)
 			merge(renewal, nil)
 			got := readTraffic(t, db, scheduledSharedEmail)
-			if got.ExpiryTime != lateAbs || got.ResetCount != 1 {
+			if got.ExpiryTime != lateAbs || got.ResetCount != 2 {
 				t.Fatalf("authoritative renewal did not take effect: %+v", got)
 			}
+			renewals = 2
 			assertCounters(10, 10, false)
 
 			// A capture preceding reset delivery cannot be merged afterward.

@@ -19,10 +19,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-const (
-	xrayRecoveryLockWait = 3 * time.Second
-	xrayRecoveryReadWait = 3 * time.Second
-)
+const xrayRecoveryReadWait = 3 * time.Second
+
+var xrayRecoveryLockWait = 3 * time.Second
 
 var (
 	errXrayRecoveryStale         = errors.New("Xray recovery skipped because the desired configuration could have changed")

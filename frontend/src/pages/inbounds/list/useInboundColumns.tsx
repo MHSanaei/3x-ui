@@ -392,12 +392,19 @@ export function useInboundColumns({
                 {tunnelNetworkLabel(record.settings)}
               </Tag>,
             );
-          } else if (record.isMixed) {
-            tags.push(
-              <Tag key="n" color="green">
-                {mixedNetworkLabel(record.settings)}
-              </Tag>,
-            );
+          } else if (record.isMixed || record.isHTTP) {
+            if (record.isMixed)
+              tags.push(
+                <Tag key="n" color="green">
+                  {mixedNetworkLabel(record.settings)}
+                </Tag>,
+              );
+            if (readStreamHints(record.streamSettings).isTls)
+              tags.push(
+                <Tag key="tls" color="blue">
+                  TLS
+                </Tag>,
+              );
           } else if (record.isVMess || record.isVLess || record.isTrojan) {
             const stream = readStreamHints(record.streamSettings);
             tags.push(

@@ -143,6 +143,11 @@ Eligibility, exclusions, credentials and protocol settings are unchanged.
 Standalone share-link and QR previews retain their existing behavior. Client apps
 may apply their own sorting after importing a subscription.
 
+The Clash / Mihomo profile lists only nodes Mihomo can connect to. It leaves out
+VMess, Trojan, and Shadowsocks over XHTTP, Shadowsocks over gRPC or plain TLS, and
+inbounds with a `finalmask` the client has to undo, such as `sudoku`,
+`header-custom`, or `xmc`. Those clients need the raw links or the JSON format.
+
 ### Base64 vs JSON
 
 The **Base64** body is just the newline-joined share links, standard-base64

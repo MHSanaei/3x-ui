@@ -28,6 +28,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -985,6 +986,7 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
 		}
+		outboundcompat.UpgradeAll(arr, outboundcompat.Upgrade)
 		// Rows stored before the fetch refused these, or while allowPrivate was on.
 		arr = slices.DeleteFunc(arr, func(ob any) bool {
 			reason := internalDialTarget(ob, sub.AllowPrivate, ownPorts)

@@ -850,11 +850,15 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
                             value={0}
                             formatter={() => (
                               <span>
-                                <ArrowUpOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totals.up)}
+                                <span className="nowrap">
+                                  <ArrowUpOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totals.up)}
+                                </span>
                                 {' / '}
-                                <ArrowDownOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totals.down)}
+                                <span className="nowrap">
+                                  <ArrowDownOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totals.down)}
+                                </span>
                               </span>
                             )}
                           />

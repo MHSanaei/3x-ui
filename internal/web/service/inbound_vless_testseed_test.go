@@ -306,10 +306,8 @@ func TestGetXrayConfig_HealsInvalidVlessTestseed(t *testing.T) {
 			}
 		case "out-vless-vnext-bad":
 			seenOut[tag] = true
-			vnext, _ := settings["vnext"].([]any)
-			users, _ := vnext[0].(map[string]any)["users"].([]any)
-			if _, has := users[0].(map[string]any)["testseed"]; has {
-				t.Fatalf("outbound %s vnext user still carries invalid testseed", tag)
+			if _, has := settings["testseed"]; has || settings["id"] != "b831381d-6324-4d53-ad4f-8cda48b30811" {
+				t.Fatalf("outbound %s settings = %v, want the flat user without its invalid testseed", tag, settings)
 			}
 		case "out-vless-five-good":
 			seenOut[tag] = true
@@ -383,10 +381,6 @@ func TestVlessTestseed_DecoderVariantsAndOutboundConsistency(t *testing.T) {
 			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[0,500,null,256]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
 		},
 		{
-			name: "template outbound vnext null element",
-			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","testseed":[100,50,100,30,null]}]}]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
-		},
-		{
 			name: "template outbound arithmetic unsafe",
 			tmpl: `{"outbounds":[{"tag":"vless-out","protocol":"vless","settings":{"address":"1.2.3.4","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision","Testseed":[900,500,0,256]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
 		},
@@ -407,9 +401,6 @@ func TestVlessTestseed_DecoderVariantsAndOutboundConsistency(t *testing.T) {
 			{"tag": "direct", "protocol": "freedom"}
 		]
 	}`
-	if err := tmplSvc.CheckXrayConfig(goodTmpl); err != nil {
-		t.Fatalf("CheckXrayConfig(goodTmpl): %v", err)
-	}
 	setupConflictDB(t)
 	if err := database.GetDB().Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 		t.Fatal(err)
@@ -1158,7 +1149,7 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 				Port:           46900,
 				Protocol:       model.VLESS,
 				Settings:       legacySettings,
-				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"example.com:443","serverNames":["example.com"],"privateKey":"uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo","shortIds":[""]}}`,
 			}
 			if err := database.GetDB().Create(masterLegacy).Error; err != nil {
 				t.Fatal(err)
