@@ -63,7 +63,6 @@ func TestPostgresBackupRefusesWhileCompactionCoordinationIsHeld(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	t.Setenv(pgmaintenance.StateDirEnv, stateDir)
-	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
 	sourceDSN := pgThrowawayDatabase(t, adminDSN, "xui_backup_lock_source")
 	openPgPanelDatabase(t, sourceDSN)
 	sqliteImportTestCore(t)
@@ -75,8 +74,46 @@ func TestPostgresBackupRefusesWhileCompactionCoordinationIsHeld(t *testing.T) {
 	if _, err := (&ServerService{}).exportPostgresDB(); err == nil || !strings.Contains(err.Error(), "backup coordination failed") {
 		t.Fatalf("backup while compaction coordination held error = %v, want coordination refusal", err)
 	}
-	if status := pgmaintenance.InspectMarker(pgmaintenance.BackupMarkerPath()); status.State != pgmaintenance.MarkerAbsent {
-		t.Fatalf("refused backup left a marker: %+v", status)
+}
+
+func TestPostgresConcurrentBackupsShareCoordination(t *testing.T) {
+	adminDSN := strings.TrimSpace(os.Getenv("XUI_TEST_PG_DSN"))
+	if adminDSN == "" {
+		t.Skip("set XUI_TEST_PG_DSN to run real PostgreSQL backup coordination tests")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the isolated core executable fixture requires a POSIX environment")
+	}
+	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
+	sourceDSN := pgThrowawayDatabase(t, adminDSN, "xui_concurrent_backup_source")
+	openPgPanelDatabase(t, sourceDSN)
+	sqliteImportTestCore(t)
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			done <- (&ServerService{}).withPostgresBackupProtection(func() error {
+				started <- struct{}{}
+				<-release
+				return nil
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			close(release)
+			t.Fatal("concurrent backup did not acquire shared coordination")
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent backup failed: %v", err)
+		}
 	}
 }
 
@@ -94,7 +131,6 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	t.Setenv(pgmaintenance.StateDirEnv, stateDir)
-	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
 	t.Setenv(pgmaintenance.DSNEnv, "")
 	t.Setenv(pgmaintenance.PGRepackEnv, repack)
 	sourceDSN := pgThrowawayDatabase(t, adminDSN, "xui_maint_backup_source")
@@ -130,16 +166,13 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
 	runner := &pgmaintenance.Runner{Now: func() time.Time { return fixedNow }, LoadConfig: pgmaintenance.LoadRunnerConfig}
 
-	// Backup starts first: its shared coordination and marker make the runner
-	// skip cleanly without launching compaction.
+	// Backup starts first: its shared coordination lock makes the runner skip
+	// cleanly without launching compaction.
 	backupStarted := make(chan struct{})
 	releaseBackup := make(chan struct{})
 	backupDone := make(chan error, 1)
 	go func() {
-		backupDone <- (&ServerService{}).withPostgresBackupProtection(func(marker *pgmaintenance.Marker) error {
-			if marker == nil {
-				return errors.New("enrolled backup did not create a marker")
-			}
+		backupDone <- (&ServerService{}).withPostgresBackupProtection(func() error {
 			close(backupStarted)
 			<-releaseBackup
 			return nil
@@ -150,24 +183,17 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("backup protection did not activate")
 	}
-	if status := pgmaintenance.InspectMarker(pgmaintenance.BackupMarkerPath()); status.State != pgmaintenance.MarkerActive {
-		t.Fatalf("active backup marker = %+v", status)
-	}
 	backupFirstState, err := runner.Run(ctx)
-	if err != nil || backupFirstState.Outcome != pgmaintenance.OutcomeCleanSkip || backupFirstState.Reason != "maintenance_operation_active" {
+	if err != nil || backupFirstState.Outcome != pgmaintenance.OutcomeCleanSkip || backupFirstState.Reason != "lock_contention" {
 		t.Fatalf("runner while backup first = %+v, err=%v", backupFirstState, err)
 	}
 	close(releaseBackup)
 	if err := <-backupDone; err != nil {
 		t.Fatalf("backup protection work: %v", err)
 	}
-	if status := pgmaintenance.InspectMarker(pgmaintenance.BackupMarkerPath()); status.State != pgmaintenance.MarkerAbsent {
-		t.Fatalf("completed backup marker = %+v", status)
-	}
 
 	compactionDir := t.TempDir()
 	t.Setenv(pgmaintenance.StateDirEnv, compactionDir)
-	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(compactionDir, "backup.operation"))
 	if _, _, err := pgmaintenance.Enroll(ctx, runnerCfg); err != nil {
 		t.Fatalf("enroll fresh state: %v", err)
 	}
@@ -233,8 +259,7 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 			revisionsBefore, revisionsAfter, triggerBefore, triggerAfter)
 	}
 
-	// Coordinate markers: backup and restore must refuse while a compaction
-	// marker is present, and restore/backup must refuse a stale backup marker.
+	// Backup and restore must refuse while a compaction marker is present.
 	compactionMarker, err := pgmaintenance.BeginMarker(pgmaintenance.CompactionMarkerPath(), "compaction", "blocked-op", "")
 	if err != nil {
 		t.Fatal(err)
@@ -248,22 +273,6 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	if err := compactionMarker.Complete(); err != nil {
 		t.Fatal(err)
 	}
-	backupMarker, err := pgmaintenance.BeginMarker(pgmaintenance.BackupMarkerPath(), "backup", "blocked-stale", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := backupMarker.File().Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := beginDatabaseRestore(); !errors.Is(err, ErrDatabaseRestoring) {
-		t.Fatalf("restore during stale backup marker err = %v, want ErrDatabaseRestoring", err)
-	}
-	if _, err := (&ServerService{}).exportPostgresDB(); err == nil {
-		t.Fatal("backup succeeded despite its own unresolved marker")
-	}
-	if err := pgmaintenance.ClearStaleMarker(pgmaintenance.BackupMarkerPath()); err != nil {
-		t.Fatal(err)
-	}
 
 	// Backup after verified successful compaction, then restore on a fresh host DB.
 	dump, err := (&ServerService{}).exportPostgresDB()
@@ -272,9 +281,6 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	}
 	if len(dump) == 0 {
 		t.Fatal("backup after compaction is empty")
-	}
-	if status := pgmaintenance.InspectMarker(pgmaintenance.BackupMarkerPath()); status.State != pgmaintenance.MarkerAbsent {
-		t.Fatalf("backup marker was left behind: %+v", status)
 	}
 	destinationDSN := pgThrowawayDatabase(t, adminDSN, "xui_maint_backup_destination")
 	openPgPanelDatabase(t, destinationDSN)

@@ -398,6 +398,97 @@ func postgresRestorePending(ctx context.Context, q *sql.Conn) (bool, error) {
 	return pending, err
 }
 
+func verifyTargetExecutionSafety(ctx context.Context, q *sql.Conn, relationOID uint32) (string, error) {
+	var hasRules, hasRowSecurity bool
+	if err := q.QueryRowContext(ctx, `SELECT relhasrules, relrowsecurity FROM pg_class WHERE oid = $1::oid`,
+		relationOID).Scan(&hasRules, &hasRowSecurity); err != nil {
+		return "target_safety_query_failed", err
+	}
+	if hasRules {
+		return "target_has_rules", nil
+	}
+	if hasRowSecurity {
+		return "target_has_row_security", nil
+	}
+	var unsafeColumns int
+	if err := q.QueryRowContext(ctx, `SELECT count(*)
+		FROM pg_attribute a
+		JOIN pg_type t ON t.oid = a.atttypid
+		WHERE a.attrelid = $1::oid AND a.attnum > 0 AND NOT a.attisdropped
+		  AND (a.attgenerated <> '' OR a.attidentity <> ''
+		       OR t.typtype <> 'b' OR t.typnamespace <> 'pg_catalog'::regnamespace)`,
+		relationOID).Scan(&unsafeColumns); err != nil {
+		return "target_safety_query_failed", err
+	}
+	if unsafeColumns > 0 {
+		return "target_column_unsupported", nil
+	}
+	var unsafeIndexes int
+	if err := q.QueryRowContext(ctx, `SELECT count(*)
+		FROM pg_index i
+		JOIN pg_class ic ON ic.oid = i.indexrelid
+		JOIN pg_am am ON am.oid = ic.relam
+		WHERE i.indrelid = $1::oid
+		  AND (am.amname <> 'btree'
+		       OR EXISTS (
+		         SELECT 1 FROM unnest(i.indclass) AS cls(oid)
+		         JOIN pg_opclass opc ON opc.oid = cls.oid
+		         WHERE opc.opcnamespace <> 'pg_catalog'::regnamespace
+		       ))`,
+		relationOID).Scan(&unsafeIndexes); err != nil {
+		return "target_safety_query_failed", err
+	}
+	if unsafeIndexes == 0 {
+		if err := q.QueryRowContext(ctx, `SELECT count(*)
+			FROM pg_depend d
+			WHERE d.classid = 'pg_class'::regclass
+			  AND d.objid IN (SELECT indexrelid FROM pg_index WHERE indrelid = $1::oid)
+			  AND (
+			    (d.refclassid = 'pg_proc'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_proc p WHERE p.oid = d.refobjid AND p.pronamespace = 'pg_catalog'::regnamespace))
+			    OR (d.refclassid = 'pg_operator'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_operator o WHERE o.oid = d.refobjid AND o.oprnamespace = 'pg_catalog'::regnamespace))
+			    OR (d.refclassid = 'pg_collation'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_collation c WHERE c.oid = d.refobjid AND c.collnamespace = 'pg_catalog'::regnamespace))
+			    OR (d.refclassid = 'pg_type'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_type t WHERE t.oid = d.refobjid AND t.typnamespace = 'pg_catalog'::regnamespace))
+			  )`,
+			relationOID).Scan(&unsafeIndexes); err != nil {
+			return "target_safety_query_failed", err
+		}
+	}
+	if unsafeIndexes > 0 {
+		return "target_index_unsupported", nil
+	}
+	var unsafeConstraints int
+	if err := q.QueryRowContext(ctx, `SELECT count(*)
+		FROM pg_constraint WHERE conrelid = $1::oid AND contype NOT IN ('p', 'u', 'f', 'n', 'c')`,
+		relationOID).Scan(&unsafeConstraints); err != nil {
+		return "target_safety_query_failed", err
+	}
+	if unsafeConstraints == 0 {
+		if err := q.QueryRowContext(ctx, `SELECT count(*)
+			FROM pg_depend d
+			JOIN pg_constraint c ON d.classid = 'pg_constraint'::regclass AND d.objid = c.oid
+			WHERE c.conrelid = $1::oid AND c.contype = 'c'
+			  AND (
+			    (d.refclassid = 'pg_proc'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_proc p WHERE p.oid = d.refobjid AND p.pronamespace = 'pg_catalog'::regnamespace))
+			    OR (d.refclassid = 'pg_operator'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_operator o WHERE o.oid = d.refobjid AND o.oprnamespace = 'pg_catalog'::regnamespace))
+			    OR (d.refclassid = 'pg_type'::regclass AND NOT EXISTS (
+			      SELECT 1 FROM pg_type t WHERE t.oid = d.refobjid AND t.typnamespace = 'pg_catalog'::regnamespace))
+			  )`,
+			relationOID).Scan(&unsafeConstraints); err != nil {
+			return "target_safety_query_failed", err
+		}
+	}
+	if unsafeConstraints > 0 {
+		return "target_constraint_unsupported", nil
+	}
+	return "", nil
+}
+
 func readTableFilenode(ctx context.Context, q *sql.Conn, relationOID uint32) (int64, error) {
 	var filenode int64
 	err := q.QueryRowContext(ctx, `SELECT pg_relation_filenode($1::oid)::bigint`, relationOID).Scan(&filenode)

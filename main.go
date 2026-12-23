@@ -115,7 +115,7 @@ func runWebServer() {
 	}
 
 	var username, password string
-	lease, err := openPanelDatabase(func(db *gorm.DB) error {
+	lease, err := openPanelDatabaseForStartup(func(db *gorm.DB) error {
 		if err := recoverPendingPostgresRestore(db); err != nil {
 			return fmt.Errorf("finish PostgreSQL restore: %w", err)
 		}
@@ -838,7 +838,7 @@ func runPostgresMaintenance() {
 	state, err := pgmaintenance.NewRunner().Run(ctx)
 	if err != nil {
 		log.Printf("postgres maintenance: outcome=%s reason=%s error=%s", state.Outcome, state.Reason, pgmaintenance.SanitizeError(err))
-		return
+		os.Exit(1)
 	}
 	switch state.Outcome {
 	case pgmaintenance.OutcomeNotDue, pgmaintenance.OutcomeDisabled, pgmaintenance.OutcomeNotConfigured,
@@ -846,6 +846,10 @@ func runPostgresMaintenance() {
 		return
 	}
 	log.Printf("postgres maintenance: outcome=%s reason=%s", state.Outcome, state.Reason)
+	switch state.Outcome {
+	case pgmaintenance.OutcomePreflightFailed, pgmaintenance.OutcomeFailedCleanupVerified, pgmaintenance.OutcomeRecoveryRequired:
+		os.Exit(1)
+	}
 }
 
 func enrollPostgresMaintenance() {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -127,5 +128,39 @@ func TestRestorePostgresDumpDisablesAutoMaintenance(t *testing.T) {
 	}
 	if settings.PostgresAutoMaintenanceEnabled == nil || *settings.PostgresAutoMaintenanceEnabled {
 		t.Fatalf("restored PostgreSQL dump kept automatic maintenance enabled: %+v", settings.PostgresAutoMaintenanceEnabled)
+	}
+}
+
+func TestFailedRestorePreservesAutoMaintenanceSetting(t *testing.T) {
+	adminDSN := strings.TrimSpace(os.Getenv("XUI_TEST_PG_DSN"))
+	if adminDSN == "" {
+		t.Skip("set XUI_TEST_PG_DSN to run real PostgreSQL restores")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the isolated core executable fixture requires a POSIX environment")
+	}
+	sourceDSN := pgThrowawayDatabase(t, adminDSN, "xui_maint_failed_restore")
+	openPgPanelDatabase(t, sourceDSN)
+	sqliteImportTestCore(t)
+	seedPanelSettings(t, map[string]string{
+		"webPort":                       "2053",
+		pgmaintenance.EnabledSettingKey: "true",
+		pgmaintenance.TimeSettingKey:    "04:05",
+	})
+	ctx := context.Background()
+	lease, err := database.AcquirePostgresMaintenance(ctx, sourceDSN, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Close() })
+	if err := (&ServerService{}).reopenPostgresAfterImport(lease, false, hostBoundSnapshot{}); err != nil {
+		t.Fatalf("reopen after failed restore: %v", err)
+	}
+	settings, err := (&SettingService{}).GetAllSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.PostgresAutoMaintenanceEnabled == nil || !*settings.PostgresAutoMaintenanceEnabled {
+		t.Fatalf("failed restore changed automatic maintenance setting: %+v", settings.PostgresAutoMaintenanceEnabled)
 	}
 }

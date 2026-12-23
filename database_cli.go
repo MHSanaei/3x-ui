@@ -27,6 +27,23 @@ func openPanelDatabase(finish func(*gorm.DB) error) (*database.MaintenanceLease,
 	return lease, nil
 }
 
+var (
+	startupMaintenanceWait  = 35 * time.Minute
+	startupMaintenanceRetry = 5 * time.Second
+)
+
+func openPanelDatabaseForStartup(finish func(*gorm.DB) error) (*database.MaintenanceLease, error) {
+	deadline := time.Now().Add(startupMaintenanceWait)
+	for {
+		lease, err := openPanelDatabase(finish)
+		if err == nil || !errors.Is(err, database.ErrMaintenanceBusy) || time.Now().After(deadline) {
+			return lease, err
+		}
+		log.Printf("database startup waiting for PostgreSQL maintenance lease: %v", err)
+		time.Sleep(startupMaintenanceRetry)
+	}
+}
+
 func recoverPendingPostgresRestore(db *gorm.DB) error {
 	if db.Name() != database.DialectPostgres {
 		return nil

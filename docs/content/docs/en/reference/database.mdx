@@ -167,10 +167,12 @@ or Recovery required.
 The runner measures bloat in a read-only transaction (`statement_timeout` 30 s,
 `lock_timeout` 1 s), verifies the enrolled cluster/database/table OID, local endpoint,
 superuser authorization, extension and tool versions, supported primary/unique key,
-absence of active maintenance sessions and `pg_repack` work objects, pending
-restores, and real disk headroom. Disk planning uses twice the relation size as
-workspace plus WAL headroom (at least 128 MiB) and a 512 MiB safety reserve per
-relevant filesystem; unverifiable or insufficient space skips. It then runs only:
+plain-table schema safety, absence of active maintenance sessions and `pg_repack`
+work objects, pending restores, and real disk headroom. Disk planning uses twice the
+relation size as workspace plus WAL headroom (at least 128 MiB) and a 512 MiB safety
+reserve per relevant filesystem; unverifiable or insufficient space skips. Panel
+settings are read only after locking `public.settings` and verifying it is a plain
+text table without rules or row-level security. It then runs only:
 
 ```text
 pg_repack --table=public.clients --jobs=1 --wait-timeout=2 --no-kill-backend
@@ -180,20 +182,20 @@ with a 30-minute deadline and graceful `SIGINT` cancellation (30 s grace) rather
 than killing unrelated sessions or falling back to `VACUUM FULL`. Before launching
 it holds the existing shared maintenance advisory lock (`0x3378756964626d74`) and an
 exclusive backup/compaction lock (`0x3378756964626d76`) on dedicated sessions, in
-that order. Backups take the same maintenance lock in shared mode plus the
-backup/compaction lock in shared mode; restores and migrations keep exclusive
-maintenance protection and reject active compaction. Durable, locked operation
-markers in the protected state directory coordinate crashes and coordinator
-connection loss; panel backups and restores check those markers and refuse while a
-marker is active or unresolved. After every execution, cleanup verifies target
+that order. Backups take the same maintenance lock in shared mode plus the backup/compaction
+lock in shared mode, so concurrent backups keep working; restores and migrations
+keep exclusive maintenance protection and reject active compaction. A durable,
+locked compaction marker in the protected state directory coordinates crashes and
+coordinator connection loss; panel backups and restores check it and refuse while
+it is active or unresolved. After every execution, cleanup verifies target
 identity, table access, catalog/index/constraint/trigger layout, absence of work
 objects and triggers, extension versions, ended external sessions and measurable
 relation sizes.
 
 If a coordinator crashes or loses its database session while external work could
 still be running, the runner records **Recovery required** and refuses automatic
-retries. The panel refuses backup/restore/migration while a marker remains. Recover
-explicitly as host administrator: stop the timer
+retries. The panel refuses backup/restore/migration while the compaction marker
+remains. Recover explicitly as host administrator: stop the timer
 (`systemctl stop 3x-ui-pg-maintenance.timer`), verify no `pg_repack`/`pg_dump`
 process is active, inspect any reported `repack` work objects (never drop objects by
 guessed names; use the documented PostgreSQL cleanup procedure), then run the
@@ -205,11 +207,15 @@ sudo systemd-run --wait --pipe --collect -p User=postgres -p Group=postgres \
   /usr/local/libexec/3x-ui-pg-maintenance pg-maint-recover
 ```
 
-This clears stale markers only after target/residue/session verification succeeds.
-To disable, turn the setting off in Panel Settings (an in-flight run is not killed
-solely by the switch). To uninstall the host runner later, run
+This clears a stale compaction marker only after target/residue/session
+verification succeeds. While a compaction is running, panel startup waits up to 35
+minutes for the maintenance lease instead of exiting into the systemd restart limit,
+then runs startup migrations once the lock is released. To disable, turn the setting
+off in Panel Settings (an in-flight run is not killed solely by the switch). To
+uninstall the host runner later, run
 `sudo scripts/install-postgres-maintenance.sh --uninstall`; it removes runner files,
-units and state but leaves PostgreSQL extensions untouched. Restoring or cloning a
+units and state but leaves PostgreSQL extensions untouched. Panel updates refresh an
+installed runner copy, and panel uninstall removes the runner service/timer. Restoring or cloning a
 database forces automatic maintenance back to disabled, so re-run the enrollment
 script (to bind the restored database/table OIDs) and re-enable it explicitly per
 host after restore. External DBA tools that bypass this coordination protocol

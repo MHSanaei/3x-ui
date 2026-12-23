@@ -27,7 +27,6 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 		t.Skip("the isolated core executable fixture requires a POSIX environment")
 	}
 	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
-	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(t.TempDir(), "backup.operation"))
 	parsed, err := url.Parse(adminDSN)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
 		t.Skip("XUI_TEST_PG_DSN must be a postgres:// URL for the extension restore test")

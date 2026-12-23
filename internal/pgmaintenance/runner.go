@@ -218,7 +218,7 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 			reason = "coordination_unavailable"
 		}
 		state, writeErr := writeRunnerState(statePath, state, OutcomeCleanSkip, reason, now)
-		return state, errors.Join(writeErr, nil)
+		return state, writeErr
 	}
 	defer coord.Close()
 
@@ -237,6 +237,9 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	state.ApproxFreeBytesAfter = 0
 	state.ApproxFreePercentAfter = 0
 	if pre.outcome != "" {
+		if preErr != nil {
+			log.Printf("postgres maintenance: outcome=%s reason=%s detail=%s", pre.outcome, pre.reason, SanitizeError(preErr))
+		}
 		state, writeErr := writeRunnerState(statePath, state, pre.outcome, pre.reason, now)
 		return state, writeErr
 	}
@@ -374,7 +377,44 @@ func verifyConnectionIdentity(ctx context.Context, q *sql.Conn, enrollment Enrol
 }
 
 func readPanelSettings(ctx context.Context, q *sql.Conn) (Settings, error) {
-	rows, err := q.QueryContext(ctx, `SELECT key, value FROM public.settings WHERE key IN ($1, $2)`, EnabledSettingKey, TimeSettingKey)
+	tx, err := q.BeginTx(ctx, nil)
+	if err != nil {
+		return Settings{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout', '1s', true), set_config('statement_timeout', '5s', true)`); err != nil {
+		return Settings{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE public.settings IN ACCESS SHARE MODE`); err != nil {
+		return Settings{}, err
+	}
+	var tableOID uint32
+	var relkind string
+	var hasRules, rowSecurity, isPartition bool
+	if err := tx.QueryRowContext(ctx, `SELECT c.oid, c.relkind::text, c.relhasrules, c.relrowsecurity, c.relispartition
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relname = 'settings'`).Scan(
+		&tableOID, &relkind, &hasRules, &rowSecurity, &isPartition); err != nil {
+		return Settings{}, err
+	}
+	if relkind != "r" || hasRules || rowSecurity || isPartition {
+		return Settings{}, errors.New("public.settings is not a plain table")
+	}
+	var safeColumns int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*)
+		FROM pg_attribute a
+		JOIN pg_type t ON t.oid = a.atttypid
+		WHERE a.attrelid = $1::oid AND NOT a.attisdropped AND a.attnum > 0
+		  AND a.attname IN ('key', 'value')
+		  AND a.attndims = 0 AND a.attgenerated = '' AND a.attidentity = ''
+		  AND t.typtype = 'b' AND t.typnamespace = 'pg_catalog'::regnamespace
+		  AND t.typname IN ('text', 'varchar')`, tableOID).Scan(&safeColumns); err != nil {
+		return Settings{}, err
+	}
+	if safeColumns != 2 {
+		return Settings{}, errors.New("public.settings columns are not plain text")
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM public.settings WHERE key IN ($1, $2)`, EnabledSettingKey, TimeSettingKey)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -417,6 +457,13 @@ func inspectPreflight(ctx context.Context, cfg *RunnerConfig, enrollment Enrollm
 	if !identity.MatchesEnrollment(enrollment) {
 		result.outcome, result.reason = OutcomePreflightFailed, "target_identity_mismatch"
 		return result, nil
+	}
+	if reason, err := verifyTargetExecutionSafety(ctx, q, enrollment.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "target_safety_query_failed"
+		}
+		result.outcome, result.reason = OutcomePreflightFailed, reason
+		return result, err
 	}
 
 	measureCtx, cancel := context.WithTimeout(ctx, DetectionTimeout)

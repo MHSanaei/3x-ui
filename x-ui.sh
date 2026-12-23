@@ -946,6 +946,14 @@ uninstall() {
         # Local drop-ins the operator added go with it, which is what an
         # uninstall is expected to do.
         rm -rf -- "${xui_service}/x-ui.service.d"
+        if [[ -e /etc/systemd/system/3x-ui-pg-maintenance.timer || -e /etc/systemd/system/3x-ui-pg-maintenance.service || -d /etc/3x-ui/postgres-maintenance ]]; then
+            systemctl disable --now 3x-ui-pg-maintenance.timer >/dev/null 2>&1 || true
+            systemctl stop 3x-ui-pg-maintenance.service >/dev/null 2>&1 || true
+            rm -f /etc/systemd/system/3x-ui-pg-maintenance.service /etc/systemd/system/3x-ui-pg-maintenance.timer
+            rm -f /usr/local/libexec/3x-ui-pg-maintenance
+            rm -rf /etc/3x-ui/postgres-maintenance
+            rmdir /etc/3x-ui 2>/dev/null || true
+        fi
         systemctl daemon-reload
         systemctl reset-failed
     fi

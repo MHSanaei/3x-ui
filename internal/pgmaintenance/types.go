@@ -19,8 +19,7 @@ const (
 	TimeSettingKey    = "postgresAutoMaintenanceTime"
 	DefaultTime       = "03:00"
 
-	DefaultStateDir     = "/etc/3x-ui/postgres-maintenance"
-	DefaultBackupMarker = "/var/lib/3x-ui-postgres-maintenance/backup.operation"
+	DefaultStateDir = "/etc/3x-ui/postgres-maintenance"
 
 	EnrollmentFileName = "enrollment.json"
 	StateFileName      = "state.json"
@@ -65,9 +64,8 @@ const (
 
 var (
 	ErrMarkerExists      = errors.New("PostgreSQL maintenance marker already exists")
-	ErrMaintenanceActive = errors.New("PostgreSQL maintenance or backup operation is active or unresolved")
+	ErrMaintenanceActive = errors.New("PostgreSQL maintenance is active or unresolved")
 	ErrRecoveryRequired  = errors.New("PostgreSQL maintenance recovery is required")
-	ErrNotConfigured     = errors.New("PostgreSQL maintenance runner is not enrolled")
 )
 
 var maintenanceTimePattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
@@ -107,13 +105,6 @@ func ValidateTime(value string) error {
 		return errors.New("PostgreSQL maintenance time must be HH:mm in 24-hour format")
 	}
 	return nil
-}
-
-func SettingsMap(settings Settings) map[string]string {
-	return map[string]string{
-		EnabledSettingKey: strconv.FormatBool(settings.Enabled),
-		TimeSettingKey:    settings.Time,
-	}
 }
 
 // Enrollment records the host administrator's trusted target identity and
@@ -197,16 +188,6 @@ func StateDir() string {
 	return DefaultStateDir
 }
 
-func BackupMarkerPath() string {
-	if path := strings.TrimSpace(os.Getenv("XUI_PG_MAINTENANCE_BACKUP_MARKER")); path != "" {
-		return path
-	}
-	if strings.TrimSpace(os.Getenv("XUI_PG_MAINTENANCE_STATE_DIR")) != "" {
-		return filepath.Join(StateDir(), "backup.operation")
-	}
-	return DefaultBackupMarker
-}
-
 func CompactionMarkerPath() string {
 	return filepath.Join(StateDir(), CompactionMarker)
 }
@@ -234,7 +215,6 @@ func ValidOutcome(outcome string) bool {
 	return slices.Contains(KnownOutcomes, outcome)
 }
 
-// PanelStatus derives the read-only settings status from enrollment and state files.
 func IsSocketHost(host string) bool {
 	return strings.HasPrefix(host, "/")
 }
@@ -258,6 +238,7 @@ func isContainerHost() bool {
 	}
 }
 
+// PanelStatus derives the read-only settings status from enrollment and state files.
 func PanelStatus(enabled, postgres bool) string {
 	if !enabled {
 		return StatusDisabled

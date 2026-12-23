@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/op/go-logging"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -102,7 +104,6 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv(pgmaintenance.StateDirEnv, stateDir)
-	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
 	if err := os.WriteFile(pgmaintenance.CompactionMarkerPath(),
 		[]byte(`{"version":1,"kind":"compaction","operation_id":"blocked-migration"}`), 0o640); err != nil {
 		t.Fatal(err)
@@ -110,6 +111,53 @@ func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
 	err := migrateDatabaseFile(filepath.Join(t.TempDir(), "source.db"), "postgres://postgres@127.0.0.1:5432/unused")
 	if err == nil || !strings.Contains(err.Error(), "maintenance is active") {
 		t.Fatalf("migration with compaction marker error = %v, want marker refusal", err)
+	}
+}
+
+func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
+	if config.GetDBKind() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL migration locks")
+	}
+	cleanup, err := testpg.IsolatePackage("startup_compaction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	logger.InitLogger(logging.ERROR)
+	oldWait, oldRetry := startupMaintenanceWait, startupMaintenanceRetry
+	startupMaintenanceWait, startupMaintenanceRetry = 20*time.Second, time.Second
+	t.Cleanup(func() {
+		startupMaintenanceWait, startupMaintenanceRetry = oldWait, oldRetry
+	})
+	holder, err := database.AcquirePostgresCoordination(context.Background(), config.GetDBDSN(), true)
+	if err != nil {
+		t.Fatalf("hold compaction coordination: %v", err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(6500 * time.Millisecond)
+		_ = holder.Close()
+		close(released)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-released:
+		default:
+			_ = holder.Close()
+			<-released
+		}
+	})
+	started := time.Now()
+	lease, err := openPanelDatabaseForStartup(func(*gorm.DB) error { return nil })
+	if err != nil {
+		t.Fatalf("startup while compaction active: %v", err)
+	}
+	defer closePanelDatabase(lease)
+	if elapsed := time.Since(started); elapsed < 5*time.Second {
+		t.Fatalf("startup returned after %v, want wait past 5s compaction lease", elapsed)
+	}
+	if err := lease.SetExclusive(context.Background(), false); err != nil {
+		t.Fatalf("runtime lease after startup wait: %v", err)
 	}
 }
 

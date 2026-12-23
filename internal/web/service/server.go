@@ -1869,7 +1869,7 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 		tmp.Close()
 		defer os.Remove(tmpPath)
 
-		err = s.withPostgresBackupProtection(func(marker *pgmaintenance.Marker) error {
+		err = s.withPostgresBackupProtection(func() error {
 			return database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath)
 		})
 		if err != nil {
@@ -2220,15 +2220,12 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 		return nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
 	}
 	var out bytes.Buffer
-	err = s.withPostgresBackupProtection(func(marker *pgmaintenance.Marker) error {
+	err = s.withPostgresBackupProtection(func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
 			"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
 		cmd.Env = env
-		if marker != nil {
-			cmd.ExtraFiles = []*os.File{marker.File()}
-		}
 		// Stop waiting for the output pipes shortly after pg_dump is killed.
 		cmd.WaitDelay = 10 * time.Second
 		var stderr bytes.Buffer
@@ -2458,8 +2455,10 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 		if migrationErr != nil {
 			return migrationErr
 		}
-		if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
-			return err
+		if imported {
+			if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
+				return err
+			}
 		}
 		return database.ClearPostgresRestorePending(db)
 	})

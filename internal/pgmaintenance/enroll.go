@@ -24,9 +24,6 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
 		return Enrollment{}, State{}, ErrMaintenanceActive
 	}
-	if status := InspectMarker(BackupMarkerPath()); status.State != MarkerAbsent {
-		return Enrollment{}, State{}, ErrMaintenanceActive
-	}
 	db, err := openInspectionDB(cfg)
 	if err != nil {
 		return Enrollment{}, State{}, fmt.Errorf("connect PostgreSQL: %w", err)
@@ -43,6 +40,12 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	}
 	if reason != "" {
 		return Enrollment{}, State{}, fmt.Errorf("target verification failed: %s", reason)
+	}
+	if reason, err := verifyTargetExecutionSafety(ctx, conn, identity.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "target_safety_query_failed"
+		}
+		return Enrollment{}, State{}, fmt.Errorf("target safety verification failed: %s", reason)
 	}
 	repackSchema, err := readRepackSchema(ctx, conn)
 	if err != nil {
@@ -174,15 +177,13 @@ func Recover(ctx context.Context, cfg *RunnerConfig) (State, error) {
 	if state.EnrolledTarget != "" && state.EnrolledTarget != TargetKey(enrollment) {
 		return State{}, errors.New("maintenance state target does not match enrollment")
 	}
-	for _, path := range []string{CompactionMarkerPath(), BackupMarkerPath()} {
-		status := InspectMarker(path)
-		switch status.State {
-		case MarkerAbsent, MarkerStale:
-		case MarkerActive:
-			return State{}, ErrMaintenanceActive
-		case MarkerCorrupt:
-			return State{}, errors.Join(ErrRecoveryRequired, status.Err)
-		}
+	status := InspectMarker(CompactionMarkerPath())
+	switch status.State {
+	case MarkerAbsent, MarkerStale:
+	case MarkerActive:
+		return State{}, ErrMaintenanceActive
+	case MarkerCorrupt:
+		return State{}, errors.Join(ErrRecoveryRequired, status.Err)
 	}
 	db, err := openInspectionDB(cfg)
 	if err != nil {
@@ -227,10 +228,8 @@ func Recover(ctx context.Context, cfg *RunnerConfig) (State, error) {
 	if active > 0 {
 		return State{}, ErrMaintenanceActive
 	}
-	for _, path := range []string{CompactionMarkerPath(), BackupMarkerPath()} {
-		if err := ClearStaleMarker(path); err != nil {
-			return State{}, err
-		}
+	if err := ClearStaleMarker(CompactionMarkerPath()); err != nil {
+		return State{}, err
 	}
 	state.Version = StateVersion
 	state.EnrolledTarget = TargetKey(enrollment)

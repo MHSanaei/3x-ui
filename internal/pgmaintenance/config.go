@@ -17,10 +17,9 @@ import (
 )
 
 const (
-	DSNEnv          = "XUI_PG_MAINTENANCE_DSN"
-	PGRepackEnv     = "XUI_PG_MAINTENANCE_PGREPACK"
-	StateDirEnv     = "XUI_PG_MAINTENANCE_STATE_DIR"
-	BackupMarkerEnv = "XUI_PG_MAINTENANCE_BACKUP_MARKER"
+	DSNEnv      = "XUI_PG_MAINTENANCE_DSN"
+	PGRepackEnv = "XUI_PG_MAINTENANCE_PGREPACK"
+	StateDirEnv = "XUI_PG_MAINTENANCE_STATE_DIR"
 )
 
 // RunnerConfig is the protected host-administrator configuration for the runner.

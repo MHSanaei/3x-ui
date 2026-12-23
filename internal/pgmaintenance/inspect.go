@@ -14,20 +14,19 @@ import (
 const (
 	TargetTable = "public.clients"
 
-	DetectorMinRelationBytes    = int64(128 << 20)
-	DetectorMinFreePercent      = 70.0
-	DetectorMinFreeBytes        = int64(64 << 20)
-	AutoMinRelationBytes        = int64(64 << 20)
-	AutoMinFreePercent          = 50.0
-	AutoMinFreeBytes            = int64(24 << 20)
-	DetectionTimeout            = 30 * time.Second
-	DetectionLockTimeout        = time.Second
-	RepackParallelJobs          = 1
-	RepackLockWaitSeconds       = 2
-	RepackOverallTimeout        = 30 * time.Minute
-	SuccessCooldownDuration     = 7 * 24 * time.Hour
-	ScheduleGraceDuration       = 5 * time.Minute
-	MaxSubstantiveAttemptsDaily = 1
+	DetectorMinRelationBytes = int64(128 << 20)
+	DetectorMinFreePercent   = 70.0
+	DetectorMinFreeBytes     = int64(64 << 20)
+	AutoMinRelationBytes     = int64(64 << 20)
+	AutoMinFreePercent       = 50.0
+	AutoMinFreeBytes         = int64(24 << 20)
+	DetectionTimeout         = 30 * time.Second
+	DetectionLockTimeout     = time.Second
+	RepackParallelJobs       = 1
+	RepackLockWaitSeconds    = 2
+	RepackOverallTimeout     = 30 * time.Minute
+	SuccessCooldownDuration  = 7 * 24 * time.Hour
+	ScheduleGraceDuration    = 5 * time.Minute
 )
 
 const (

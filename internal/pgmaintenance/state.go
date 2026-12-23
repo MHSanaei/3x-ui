@@ -361,28 +361,23 @@ func InspectMarker(path string) MarkerStatus {
 
 // CheckNoActiveMarkers refuses backup, restore and migration while any marker exists.
 func CheckNoActiveMarkers() error {
-	for _, path := range []string{CompactionMarkerPath(), BackupMarkerPath()} {
-		status := InspectMarker(path)
-		if status.State == MarkerAbsent {
-			continue
-		}
+	path := CompactionMarkerPath()
+	if status := InspectMarker(path); status.State != MarkerAbsent {
 		return fmt.Errorf("%w (%s)", ErrMaintenanceActive, filepath.Base(path))
 	}
 	return nil
 }
 
-// MarkerContention classifies markers for the runner before it starts work.
+// MarkerContention classifies the compaction marker for the runner before it starts work.
 func MarkerContention() (active bool, recovery bool, err error) {
-	for _, path := range []string{CompactionMarkerPath(), BackupMarkerPath()} {
-		status := InspectMarker(path)
-		switch status.State {
-		case MarkerAbsent:
-		case MarkerActive:
-			active = true
-		case MarkerStale, MarkerCorrupt:
-			recovery = true
-			err = errors.Join(err, status.Err)
-		}
+	status := InspectMarker(CompactionMarkerPath())
+	switch status.State {
+	case MarkerAbsent:
+	case MarkerActive:
+		active = true
+	case MarkerStale, MarkerCorrupt:
+		recovery = true
+		err = errors.Join(err, status.Err)
 	}
 	return active, recovery, err
 }

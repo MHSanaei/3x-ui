@@ -128,7 +128,6 @@ func TestEvaluateScheduleDSTGapAndRepeatedHour(t *testing.T) {
 func TestStateAndMarkers(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(StateDirEnv, dir)
-	t.Setenv(BackupMarkerEnv, filepath.Join(dir, "backup.operation"))
 	statePath := StatePath()
 	state := newState()
 	state.EnrolledTarget = "sys:1"
@@ -311,7 +310,6 @@ func TestRunnerRefusesMissingCorruptAndMismatchedState(t *testing.T) {
 	}
 	dir := t.TempDir()
 	t.Setenv(StateDirEnv, dir)
-	t.Setenv(BackupMarkerEnv, filepath.Join(dir, "backup.operation"))
 	enrollment := Enrollment{Version: 1, Database: "xui", Host: "127.0.0.1", Port: 5432, SystemIdentifier: "1", DatabaseOID: 1, RelationOID: 2, PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5"}
 	if err := WriteEnrollment(EnrollmentPath(), enrollment); err != nil {
 		t.Fatal(err)

@@ -55,8 +55,6 @@ if [[ "$UNINSTALL" == true ]]; then
   rm -f "$RUNNER_BIN"
   rm -f "$STATE_DIR/runner.env" "$STATE_DIR/enrollment.json" "$STATE_DIR/state.json" \
     "$STATE_DIR/compaction.operation" "$STATE_DIR/.compaction.operation"*
-  rm -f /var/lib/3x-ui-postgres-maintenance/backup.operation /var/lib/3x-ui-postgres-maintenance/.backup.operation*
-  rmdir /var/lib/3x-ui-postgres-maintenance 2>/dev/null || true
   rmdir "$STATE_DIR" 2>/dev/null || true
   rmdir /etc/3x-ui 2>/dev/null || true
   log "PostgreSQL automatic maintenance runner uninstalled; database objects were left untouched."
@@ -89,7 +87,6 @@ while IFS='=' read -r key _; do
 done < <(env)
 
 install -d -o root -g postgres -m 2770 "$STATE_DIR"
-install -d -o root -g postgres -m 2770 /var/lib/3x-ui-postgres-maintenance
 install -d -o root -g root -m 0755 "$(dirname "$RUNNER_BIN")"
 install -m 0755 -o root -g root /usr/local/x-ui/x-ui "$RUNNER_BIN"
 

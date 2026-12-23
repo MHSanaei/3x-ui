@@ -174,7 +174,6 @@ func prepareMaintenanceRunner(t *testing.T, db *maintenanceTestDB, fixedNow time
 	t.Helper()
 	stateDir := t.TempDir()
 	t.Setenv(StateDirEnv, stateDir)
-	t.Setenv(BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
 	t.Setenv(DSNEnv, db.dsn)
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	cfg, err := LoadRunnerConfig()
@@ -879,7 +878,6 @@ func TestEnrollRejectsNonSuperuserRole(t *testing.T) {
 		t.Fatalf("parse non-superuser DSN: %v", err)
 	}
 	t.Setenv(StateDirEnv, t.TempDir())
-	t.Setenv(BackupMarkerEnv, filepath.Join(t.TempDir(), "backup.operation"))
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	_, _, err = Enroll(ctx, cfg)
 	if err == nil || !strings.Contains(err.Error(), "postgres_role_not_authorized") {
@@ -1056,6 +1054,79 @@ func TestRunnerCancellationLeavesBlockerSessionAlive(t *testing.T) {
 	verifyClientsParity(t, db.conn)
 }
 
+func TestRunnerRefusesUntrustedSettingsShape(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE EXTENSION IF NOT EXISTS pgstattuple`,
+		`CREATE EXTENSION IF NOT EXISTS pg_repack`,
+		`CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL)`,
+		`CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE)`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	if _, err := db.conn.Exec(ctx, `DROP TABLE public.settings;
+		CREATE FUNCTION public.evil_settings() RETURNS text LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'settings view executed'; END $$;
+		CREATE VIEW public.settings AS SELECT 'true'::text AS key, public.evil_settings() AS value`); err != nil {
+		t.Fatal(err)
+	}
+	var filenodeBefore int64
+	if err := db.conn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeBefore); err != nil {
+		t.Fatal(err)
+	}
+	state, err := runner.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "not a plain table") {
+		t.Fatalf("view settings run = %+v, err=%v; want plain table refusal", state, err)
+	}
+	var filenodeAfter int64
+	if err := db.conn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeAfter); err != nil {
+		t.Fatal(err)
+	}
+	if filenodeAfter != filenodeBefore {
+		t.Fatalf("view settings run changed clients filenode %d -> %d", filenodeBefore, filenodeAfter)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("view settings run left marker: %+v", status)
+	}
+}
+
+func TestEnrollRejectsUnsupportedClientSchema(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE)`,
+		`CREATE FUNCTION public.bad_check(bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'`,
+		`ALTER TABLE public.clients ADD CONSTRAINT bad CHECK (public.bad_check(id))`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(StateDirEnv, t.TempDir())
+	t.Setenv(DSNEnv, db.dsn)
+	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
+	cfg, err := LoadRunnerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Enroll(ctx, cfg); err == nil || !strings.Contains(err.Error(), "target_constraint_unsupported") {
+		t.Fatalf("enroll check-constrained clients error = %v, want target_constraint_unsupported", err)
+	}
+	if _, err := db.conn.Exec(ctx, `ALTER TABLE public.clients DROP CONSTRAINT bad;
+		CREATE FUNCTION public.bad_index(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+		CREATE INDEX bad_expr ON public.clients (public.bad_index(email))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Enroll(ctx, cfg); err == nil || !strings.Contains(err.Error(), "target_index_unsupported") {
+		t.Fatalf("enroll expression-indexed clients error = %v, want target_index_unsupported", err)
+	}
+}
+
 func TestRunnerRefusesUnsupportedExtensionsAndBadTargets(t *testing.T) {
 	db := newMaintenanceTestDB(t)
 	ctx := context.Background()
@@ -1069,7 +1140,6 @@ func TestRunnerRefusesUnsupportedExtensionsAndBadTargets(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	t.Setenv(StateDirEnv, stateDir)
-	t.Setenv(BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
 	t.Setenv(DSNEnv, db.dsn)
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	cfg, err := LoadRunnerConfig()

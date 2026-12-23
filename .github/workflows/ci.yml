@@ -851,6 +851,8 @@ jobs:
             TestRunnerCoordinatorSessionLossDuringExecutionRequiresRecovery
             TestRunnerCancellationLeavesBlockerSessionAlive
             TestRunnerRefusesUnsupportedExtensionsAndBadTargets
+            TestRunnerRefusesUntrustedSettingsShape
+            TestEnrollRejectsUnsupportedClientSchema
             TestMaintenanceRepresentativeWorkload
           )
           for test in "${tests[@]}"; do
@@ -863,8 +865,10 @@ jobs:
           tests=(
             TestPostgresAutoMaintenanceBackupRestoreAndCoordination
             TestPostgresBackupRefusesWhileCompactionCoordinationIsHeld
+            TestPostgresConcurrentBackupsShareCoordination
             TestPostgresBackupRestoreWithExtensionsAsPanelRole
             TestRestorePostgresDumpDisablesAutoMaintenance
+            TestFailedRestorePreservesAutoMaintenanceSetting
             TestImportSQLiteIntoPostgresDisablesAutoMaintenance
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
@@ -880,8 +884,9 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"
-          go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
+          go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestPostgresPanelStartupWaitsForCompactionLease|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestPostgresPendingRestoreRetriesBeforeServing ' /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestPostgresPanelStartupWaitsForCompactionLease ' /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker ' /tmp/postgres-maintenance-restore.log
       - name: Stop disposable PostgreSQL ${{ matrix.pg }} cluster
         if: always()

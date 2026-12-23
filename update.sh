@@ -737,6 +737,16 @@ update_x-ui() {
     echo -e "${green}Changing owner...${plain}"
     chown -R root:root ${xui_folder} > /dev/null 2>&1
 
+    if [[ -f /usr/local/libexec/3x-ui-pg-maintenance ]]; then
+        echo -e "${green}Refreshing PostgreSQL maintenance runner...${plain}"
+        if install -m 0755 -o root -g root "${xui_folder}/x-ui" /usr/local/libexec/3x-ui-pg-maintenance.new; then
+            mv -f /usr/local/libexec/3x-ui-pg-maintenance.new /usr/local/libexec/3x-ui-pg-maintenance
+        else
+            rm -f /usr/local/libexec/3x-ui-pg-maintenance.new
+            _fail "ERROR: Failed to refresh PostgreSQL maintenance runner"
+        fi
+    fi
+
     if [ -f "${xui_folder}/bin/config.json" ]; then
         echo -e "${green}Changing on config file permissions...${plain}"
         chmod 640 ${xui_folder}/bin/config.json > /dev/null 2>&1

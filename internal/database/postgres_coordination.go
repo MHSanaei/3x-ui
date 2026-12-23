@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Distinct from the runtime lease key and its work-fence key.
@@ -132,31 +130,4 @@ func (c *PostgresCoordination) Close() error {
 		closeErr = c.lease.Close()
 	}
 	return errors.Join(releaseErr, closeErr)
-}
-
-// CheckPostgresCoordinationContention reports whether an independent session
-// holds the backup/compaction key. It uses a dedicated connection and releases it.
-func CheckPostgresCoordinationContention(ctx context.Context, cfg *pgx.ConnConfig, exclusive bool) (bool, error) {
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close(context.Background())
-	query := "SELECT pg_try_advisory_lock_shared($1)"
-	unlock := "SELECT pg_advisory_unlock_shared($1)"
-	if exclusive {
-		query = "SELECT pg_try_advisory_lock($1)"
-		unlock = "SELECT pg_advisory_unlock($1)"
-	}
-	var locked bool
-	if err := conn.QueryRow(ctx, query, postgresBackupMaintenanceKey).Scan(&locked); err != nil {
-		return false, err
-	}
-	if locked {
-		var released bool
-		if err := conn.QueryRow(ctx, unlock, postgresBackupMaintenanceKey).Scan(&released); err != nil || !released {
-			return false, errors.Join(errors.New("could not release coordination probe"), err)
-		}
-	}
-	return !locked, nil
 }
