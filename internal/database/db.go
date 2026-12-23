@@ -1701,7 +1701,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1778,6 +1778,13 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if !slices.Contains(seedersHistory, "InboundClientSubIdFix") {
 		if err := normalizeInboundClientSubId(); err != nil {
+			return err
+		}
+	}
+
+	// Ahead of the freedom seeders below, which match the long protocol name only.
+	if !slices.Contains(seedersHistory, "OutboundProtocolAliasFix") {
+		if err := upgradeStoredOutbounds("OutboundProtocolAliasFix", outboundcompat.SpellOutProtocol); err != nil {
 			return err
 		}
 	}
@@ -1880,6 +1887,24 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if !slices.Contains(seedersHistory, "RefusedStreamValuesFix") {
 		if err := migrateRefusedStreamValues(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "DnsAllowRuleTagFix") {
+		if err := splitDuplicateDnsAllowTags(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "TunnelRenamedKeysFix") {
+		if err := migrateTunnelRenamedKeys(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "RoutingScriptRemoved") {
+		if err := removeStoredRoutingScript(); err != nil {
 			return err
 		}
 	}
@@ -2656,6 +2681,44 @@ func migrateRefusedStreamValues() error {
 	})
 }
 
+// migrateTunnelRenamedKeys gives a Tunnel inbound saved before v3.1.0 the names the form edits;
+// it dropped the target of such a row on the next save.
+func migrateTunnelRenamedKeys() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var inbounds []model.Inbound
+		if err := tx.Select("id", "settings").Where("protocol = ?", model.Tunnel).Find(&inbounds).Error; err != nil {
+			return err
+		}
+		for _, inbound := range inbounds {
+			if updated, changed := upgradeJSONParts(inbound.Settings, wholeDocument, false, renameTunnelKeys); changed {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", inbound.Id).
+					Update("settings", updated).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "TunnelRenamedKeysFix"}).Error
+	})
+}
+
+// renameTunnelKeys keeps the core's precedence: an old name that is set beats the new one.
+func renameTunnelKeys(doc any) bool {
+	settings, _ := doc.(map[string]any)
+	changed := false
+	for old, renamed := range map[string]string{"address": "rewriteAddress", "port": "rewritePort", "network": "allowedNetwork"} {
+		value, ok := settings[old]
+		if !ok {
+			continue
+		}
+		if value != nil && value != float64(0) {
+			settings[renamed] = value
+		}
+		delete(settings, old)
+		changed = true
+	}
+	return changed
+}
+
 // migrateUDPHopClientMasks moves the quicParams.udpHop xray-core 26.9.9 ignores into a
 // udphop mask in every client-side finalmask; inbounds keep it, udphop refuses to run there.
 func migrateUDPHopClientMasks() error {
@@ -2986,6 +3049,107 @@ func RewriteDNSOutboundQTypeZero(raw string) (string, bool, error) {
 				changed = true
 			}
 		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return raw, false, err
+	}
+	return string(out), true, nil
+}
+
+// splitDuplicateDnsAllowTags repairs templates in which the panel gave its private-DNS rules
+// for several ports one ruleTag, which the core refuses to start with.
+func splitDuplicateDnsAllowTags() error {
+	return rewriteStoredTemplate("DnsAllowRuleTagFix", rewriteDuplicateDnsAllowTags)
+}
+
+// removeStoredRoutingScript drops the routing script v3.10.0 could store. The core refuses one beside
+// rules, so the panel already ignored it at every start and refused each save of the template.
+func removeStoredRoutingScript() error {
+	return rewriteStoredTemplate("RoutingScriptRemoved", func(raw string) (string, bool, error) {
+		if strings.TrimSpace(raw) == "" {
+			return raw, false, nil
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return raw, false, err
+		}
+		routing, _ := cfg["routing"].(map[string]any)
+		script, ok := routing["script"]
+		if !ok {
+			return raw, false, nil
+		}
+		delete(routing, "script")
+		out, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return raw, false, err
+		}
+		log.Printf("RoutingScriptRemoved: dropped routing script %v, xray-core refuses it beside routing rules", script)
+		return string(out), true, nil
+	})
+}
+
+// rewriteStoredTemplate runs a one-time repair on the saved Xray template and records the seeder.
+func rewriteStoredTemplate(seederName string, rewrite func(raw string) (string, bool, error)) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var setting model.Setting
+		err := tx.Where("key = ?", "xrayTemplateConfig").First(&setting).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		updated, changed, rErr := rewrite(setting.Value)
+		if rErr != nil {
+			log.Printf("%s: skip (invalid xrayTemplateConfig json): %v", seederName, rErr)
+		}
+		if changed {
+			if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").
+				Update("value", updated).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: seederName}).Error
+	})
+}
+
+func rewriteDuplicateDnsAllowTags(raw string) (string, bool, error) {
+	const managedTag = "xui-dns-allow"
+	if strings.TrimSpace(raw) == "" {
+		return raw, false, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return raw, false, err
+	}
+	routing, _ := cfg["routing"].(map[string]any)
+	rules, _ := routing["rules"].([]any)
+	used := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if tag, _ := rule["ruleTag"].(string); tag != managedTag {
+			used[tag] = true
+		}
+	}
+	changed := false
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if tag, _ := rule["ruleTag"].(string); tag != managedTag {
+			continue
+		}
+		if !used[managedTag] {
+			used[managedTag] = true
+			continue
+		}
+		changed = true
+		port, _ := rule["port"].(string)
+		if tag := managedTag + "-" + port; port != "" && !used[tag] {
+			used[tag] = true
+			rule["ruleTag"] = tag
+			continue
+		}
+		delete(rule, "ruleTag")
 	}
 	if !changed {
 		return raw, false, nil

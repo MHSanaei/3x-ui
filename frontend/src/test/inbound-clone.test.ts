@@ -395,14 +395,13 @@ describe('buildClonePayload protocol credentials', () => {
       password: sourcePassword,
       network: 'tcp',
       clients: [{ email: 'a@test', password: RandomUtil.randomShadowsocksPassword(method) }],
-      ivCheck: true,
     });
 
     const settings = ShadowsocksInboundSettingsSchema.parse(clonedSettings(source));
 
     expect(settings.password).not.toBe(sourcePassword);
     expect(decodedLength(settings.password)).toBe(16);
-    expect(settings).toMatchObject({ method, network: 'tcp', ivCheck: true, clients: [] });
+    expect(settings).toMatchObject({ method, network: 'tcp', clients: [] });
   });
 
   it.each([

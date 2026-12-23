@@ -17,6 +17,11 @@ function mockUserSuggestions(...emails: string[]) {
     );
 }
 
+function pickOutbound(tag: string) {
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Outbound tag' }));
+  fireEvent.click(screen.getByText(tag, { selector: '.ant-select-item-option-content' }));
+}
+
 describe('RuleFormModal edit preserves unsurfaced fields', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -29,7 +34,13 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
       <QueryClientProvider client={queryClient}>
         <RuleFormModal
           open
-          rule={{ type: 'field', outboundTag: 'block', ruleTag: 'my-tag', enabled: true }}
+          rule={{
+            type: 'field',
+            port: '443',
+            outboundTag: 'block',
+            ruleTag: 'my-tag',
+            enabled: true,
+          }}
           inboundTags={[]}
           outboundTags={['block']}
           balancerTags={[]}
@@ -76,6 +87,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
       { search: '' },
       expect.objectContaining({ silent: true }),
     );
+    pickOutbound('direct');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(onConfirm).toHaveBeenCalledWith(
@@ -125,6 +137,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
 
     const userField = screen.getByLabelText('User');
     fireEvent.change(userField, { target: { value: 'office-proxy,' } });
+    pickOutbound('direct');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ user: ['office-proxy'] }));
@@ -166,7 +179,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     renderWithProviders(
       <RuleFormModal
         open
-        rule={{ type: 'field', source: ['::0/0'], outboundTag: 'v6-out' }}
+        rule={{ type: 'field', source: ['::0/0'], port: '443', outboundTag: 'v6-out' }}
         inboundTags={[]}
         outboundTags={['v6-out']}
         balancerTags={[]}
@@ -308,6 +321,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
           domains: [],
           source: ['10.0.0.1'],
           sourceIP: [],
+          port: '443',
           outboundTag: 'direct',
         }}
         inboundTags={[]}
@@ -412,6 +426,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
         rule={{
           type: 'field',
           domain: [regexpMatcher],
+          port: '443',
           outboundTag: 'direct',
         }}
         inboundTags={[]}
@@ -500,6 +515,7 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
         rule={{
           type: 'field',
           domain: [complexMatcher],
+          port: '443',
           outboundTag: 'direct',
         }}
         inboundTags={[]}

@@ -299,7 +299,7 @@ export default function FreedomFields() {
                 label={t('pages.xray.outboundForm.blockDelay')}
                 name={['settings', 'finalRules', index, 'delay']}
               >
-                <Input placeholder="optional: 5000-10000" />
+                <Input placeholder="30-90" />
               </FormField>
               <FormField
                 label={t('pages.xray.logLevel')}
