@@ -38,6 +38,24 @@ const realityInbound = (id: number, name: string) =>
 const first = realityInbound(1, 'first');
 const second = realityInbound(2, 'second');
 
+const plain = new DBInbound({
+  ...first,
+  streamSettings: { network: 'tcp', security: 'none', tcpSettings: {} },
+} as never);
+const tuicInbound = (id: number) =>
+  new DBInbound({
+    id,
+    port: 42000 + id,
+    listen: '',
+    protocol: 'tuic',
+    remark: `tuic-${id}`,
+    enable: true,
+    settings: { server: { sni: 'own.test', certificate: '/own.pem', private_key: '/own.key' } },
+    streamSettings: {},
+    sniffing: { enabled: false },
+    nodeId: null,
+  } as never);
+
 const watch = (id: number, target: string, spares: string[]) =>
   new Msg(true, '', {
     inboundId: id,
@@ -55,17 +73,21 @@ const watch = (id: number, target: string, spares: string[]) =>
 
 let reply: (msg: unknown) => void;
 
+const deferred = () =>
+  new Promise<Msg>((resolve) => {
+    reply = resolve as typeof reply;
+  });
+
 beforeEach(() => {
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/realityWatch/status/1')) return watch(1, 'first', ['spare.test:443']);
     if (url.endsWith('/realityWatch/status/2')) return watch(2, 'second', []);
+    if (url.endsWith('/getNewX25519Cert')) return deferred();
     return new Msg(true, '', null);
   });
   vi.spyOn(HttpUtil, 'post').mockImplementation((url) =>
-    /realityWatch\/switch|scanRealityTarget$/.test(url)
-      ? new Promise((resolve) => {
-          reply = resolve as typeof reply;
-        })
+    /realityWatch\/switch|scanRealityTarget$|setting\/all$/.test(url)
+      ? deferred()
       : Promise.resolve(new Msg(true, '', null)),
   );
 });
@@ -73,7 +95,7 @@ beforeEach(() => {
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 const target = () => document.querySelector<HTMLInputElement>('input[value$=".test:443"]')?.value;
 
-async function openForm() {
+async function openForm(opened = first, tab = 'Security') {
   const queryClient = makeTestQueryClient();
   const ui = (dbInbound: DBInbound, open: boolean) => (
     <QueryClientProvider client={queryClient}>
@@ -92,21 +114,21 @@ async function openForm() {
       </AntdRootConfig>
     </QueryClientProvider>
   );
-  const { rerender } = render(ui(first, true));
+  const { rerender } = render(ui(opened, true));
   const security = async () => {
-    fireEvent.click(await screen.findByRole('tab', { name: 'Security' }));
+    fireEvent.click(await screen.findByRole('tab', { name: tab }));
     await settle();
   };
   await security();
   return async (next: DBInbound) => {
-    rerender(ui(first, false));
+    rerender(ui(opened, false));
     await settle();
     rerender(ui(next, true));
     await security();
   };
 }
 
-describe('a REALITY reply that arrives after its dialog was closed', () => {
+describe('a reply that arrives after its inbound dialog was closed', () => {
   it('does not put the switched target into another inbound', async () => {
     const reopen = await openForm();
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
@@ -152,5 +174,34 @@ describe('a REALITY reply that arrives after its dialog was closed', () => {
     );
 
     expect(target()).toBe('second.test:443');
+  });
+
+  it('does not put the keys generated on choosing REALITY into another inbound', async () => {
+    const reopen = await openForm(plain);
+    fireEvent.click(screen.getByRole('radio', { name: 'Reality' }));
+    await reopen(second);
+
+    await act(async () => reply(new Msg(true, '', { privateKey: 'late', publicKey: 'late' })));
+
+    expect(screen.queryAllByDisplayValue('late')).toHaveLength(0);
+    expect(screen.getByDisplayValue('key')).toBeTruthy();
+  });
+
+  it('does not put the panel certificate into another TUIC inbound', async () => {
+    const certificate = new Msg(true, '', { webCertFile: '/late.pem', webKeyFile: '/late.key' });
+    const reopen = await openForm(tuicInbound(1), 'Protocol');
+    const load = () => screen.getByRole('button', { name: /Set Cert from Panel$/ });
+    fireEvent.click(load());
+    await settle();
+    await reopen(tuicInbound(2));
+    expect(load().className).not.toContain('ant-btn-loading');
+
+    await act(async () => reply(certificate));
+    await settle();
+    expect(screen.queryAllByDisplayValue('/late.pem')).toHaveLength(0);
+
+    fireEvent.click(load());
+    await act(async () => reply(certificate));
+    await waitFor(() => expect(screen.getByDisplayValue('/late.pem')).toBeTruthy());
   });
 });
