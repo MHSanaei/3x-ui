@@ -28,7 +28,7 @@ type MixedProxyEndpoint struct {
 }
 
 // MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous
-// set of a noauth inbound, and Plain is "" when a colon would make it ambiguous.
+// set of a noauth inbound. Plain is "" when a colon would make it ambiguous; behind TLS only HTTP is set.
 type MixedProxyLink struct {
 	Account  int    `json:"account" example:"1"`
 	Socks5   string `json:"socks5" example:"socks5://alice:example%40pass@proxy.example.com:8080"`

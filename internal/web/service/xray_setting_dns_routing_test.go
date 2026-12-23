@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -138,6 +139,40 @@ func TestEnsureDnsServerRouting_GroupsDistinctPortsIntoSeparateRules(t *testing.
 	}
 	if ips := readRuleIPs(rules[1]["ip"]); len(ips) != 1 || ips[0] != "10.0.0.53" {
 		t.Fatalf("rules[1] ip = %v, want [10.0.0.53]", ips)
+	}
+	// The core refuses the whole config when two rules share a ruleTag.
+	if rules[0]["ruleTag"] != "xui-dns-allow" || rules[1]["ruleTag"] != "xui-dns-allow-5353" {
+		t.Fatalf("ruleTags = %v, %v, want xui-dns-allow and xui-dns-allow-5353", rules[0]["ruleTag"], rules[1]["ruleTag"])
+	}
+}
+
+// Rules stored before each port had its own tag, or for a port no server uses now, are still ours.
+func TestEnsureDnsServerRouting_RebuildsEveryTaggedRule(t *testing.T) {
+	in := `{
+		"dns": {"servers": ["172.20.0.53", "10.0.0.53:5353"]},
+		"routing": {"rules": [
+			{"type":"field","ruleTag":"xui-dns-allow","ip":["172.20.0.53"],"port":"53","outboundTag":"direct"},
+			{"type":"field","ruleTag":"xui-dns-allow","ip":["10.0.0.53"],"port":"5353","outboundTag":"direct"},
+			{"type":"field","ruleTag":"xui-dns-allow-8053","ip":["10.0.0.53"],"port":"8053","outboundTag":"direct"},
+			{"type":"field","ruleTag":"xui-dns-allow-nas","ip":["10.0.0.9"],"outboundTag":"direct"},
+			{"type":"field","outboundTag":"blocked","ip":["geoip:private"]}
+		]}
+	}`
+	out, err := EnsureDnsServerRouting(in)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	var tags []any
+	for _, rule := range rulesFromRaw(t, out) {
+		tags = append(tags, rule["ruleTag"])
+	}
+	// The admin's own "xui-dns-allow-nas" is not a port rule and stays.
+	want := []any{"xui-dns-allow-nas", "xui-dns-allow", "xui-dns-allow-5353", nil}
+	if !reflect.DeepEqual(tags, want) {
+		t.Fatalf("ruleTags = %v, want %v: %s", tags, want, out)
+	}
+	if again, err := EnsureDnsServerRouting(out); err != nil || again != out {
+		t.Fatalf("second save changed the rules (err %v): %s", err, again)
 	}
 }
 
@@ -516,5 +551,19 @@ func TestEnsureDnsServerRouting_UrlAddressIgnoresObjectPort(t *testing.T) {
 				t.Fatalf("rules[0] port = %v, want %q", rules[0]["port"], want)
 			}
 		})
+	}
+}
+
+// The core splits a string ip list on commas; the block rule in that shape still blocks the DNS server.
+func TestEnsureDnsServerRouting_FindsACommaSeparatedBlockRule(t *testing.T) {
+	out, err := EnsureDnsServerRouting(`{
+		"dns": {"servers": ["172.20.0.53"]},
+		"routing": {"rules": [{"type":"field","outboundTag":"blocked","ip":"geoip:private,198.51.100.0/24"}]}
+	}`)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if rules := rulesFromRaw(t, out); len(rules) != 2 || rules[0]["ruleTag"] != dnsAllowRuleTag {
+		t.Fatalf("rules = %v, want the allow rule before the block rule", rules)
 	}
 }

@@ -1,18 +1,31 @@
 import { useId } from 'react';
-import { Form, Input, InputNumber, Switch } from 'antd';
+import { Form, Input, InputNumber, Select, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 import { NativeSelect } from '@/components/form/NativeSelect';
-import { FormField } from '@/components/form/rhf';
-import { UTLS_FINGERPRINT } from '@/schemas/primitives';
+import { selectTagRender } from '@/components/form/SelectTag';
+import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { ALPN_OPTION, REALITY_FINGERPRINTS, UTLS_FINGERPRINT } from '@/schemas/primitives';
+import { CertPinListSchema } from '@/schemas/protocols/security/tls';
+import { XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
+
+import { XmuxSection } from './XmuxFields';
 
 const root = 'streamSettings.xhttpSettings.downloadSettings';
 
-// The core refuses to build a REALITY client whose fingerprint is unsafe or unknown.
-const REALITY_FINGERPRINT_OPTIONS = Object.values(UTLS_FINGERPRINT)
-  .filter((fp) => fp !== UTLS_FINGERPRINT.UTLS_UNSAFE)
-  .map((fp) => ({ value: fp, label: fp }));
+const REALITY_FINGERPRINT_OPTIONS = REALITY_FINGERPRINTS.map((fp) => ({ value: fp, label: fp }));
+
+const TLS_FINGERPRINT_OPTIONS = Object.values(UTLS_FINGERPRINT).map((fp) => ({
+  value: fp,
+  label: fp,
+}));
+const ALPN_OPTIONS = Object.values(ALPN_OPTION).map((v) => ({ value: v, label: v }));
+// A cleared control leaves the key out, so the core keeps its default.
+const omitEmpty = {
+  output: (value: unknown) =>
+    Array.isArray(value) && value.length === 0 ? undefined : value || undefined,
+};
 
 export function XhttpDownloadForm({ mode }: { mode?: string }) {
   const { t } = useTranslation();
@@ -106,6 +119,35 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
               <Input />
             </FormField>
           )}
+          {security === 'tls' && (
+            <>
+              <FormField name={root + '.tlsSettings.alpn'} label="ALPN" transform={omitEmpty}>
+                <Select mode="multiple" tagRender={selectTagRender} options={ALPN_OPTIONS} />
+              </FormField>
+              <FormField
+                name={root + '.tlsSettings.fingerprint'}
+                label={t('pages.inbounds.form.fingerprint')}
+                transform={omitEmpty}
+              >
+                <Select allowClear placeholder={t('none')} options={TLS_FINGERPRINT_OPTIONS} />
+              </FormField>
+              <FormField
+                name={root + '.tlsSettings.verifyPeerCertByName'}
+                label={t('pages.xray.outboundForm.verifyPeerName')}
+                transform={omitEmpty}
+              >
+                <Input />
+              </FormField>
+              <FormField
+                name={root + '.tlsSettings.pinnedPeerCertSha256'}
+                label={t('pages.xray.outboundForm.pinnedSha256')}
+                transform={omitEmpty}
+                rules={{ validate: rhfZodValidate(CertPinListSchema) }}
+              >
+                <Input placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')} />
+              </FormField>
+            </>
+          )}
           {security === 'reality' && (
             <>
               <FormField
@@ -146,8 +188,30 @@ export function XhttpDownloadForm({ mode }: { mode?: string }) {
               >
                 <Input />
               </FormField>
+              <FormField
+                name={root + '.realitySettings.spiderX'}
+                label={t('pages.inbounds.form.spiderX')}
+                transform={omitEmpty}
+                rules={{ pattern: { value: /^\//, message: 'Start the path with /.' } }}
+              >
+                <Input placeholder="/" />
+              </FormField>
+              <FormField
+                name={root + '.realitySettings.mldsa65Verify'}
+                label={t('pages.inbounds.form.mldsa65Verify')}
+                transform={omitEmpty}
+                rules={{
+                  pattern: {
+                    value: /^[A-Za-z0-9_-]{2603}$/,
+                    message: 'Enter a 1952-byte unpadded base64url ML-DSA-65 key.',
+                  },
+                }}
+              >
+                <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
+              </FormField>
             </>
           )}
+          <XmuxSection base={root + '.xhttpSettings.xmux'} defaults={XMUX_FRESH_DEFAULTS} />
         </>
       )}
     </>

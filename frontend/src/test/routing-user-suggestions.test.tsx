@@ -59,7 +59,10 @@ it('preserves selected users and saves comma-delimited tags even when suggestion
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) =>
     url === suggestionsURL ? new Msg(false, 'offline') : new Msg(true, '', []),
   );
-  const { input, onConfirm } = renderRule({ user: 'saved@test,remove@test' });
+  const { input, onConfirm } = renderRule({
+    user: 'saved@test,remove@test',
+    outboundTag: 'direct',
+  });
   fireEvent.change(input, { target: { value: 'typed' } });
   await screen.findByText('Could not load users');
   expect(screen.getByRole('button', { name: 'Remove saved@test' })).toBeTruthy();

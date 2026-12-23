@@ -104,3 +104,17 @@ describe('parseGeckoPacketSize', () => {
     expect(parseGeckoPacketSize('512-9999')).toBeNull();
   });
 });
+
+// xray-core reads a zero or an empty name in quicParams as "use the default".
+describe('quicParams defaults', () => {
+  it('accepts zeros and empty names and adds no congestion of its own', () => {
+    const quicParams = {
+      congestion: '',
+      maxIdleTimeout: 0,
+      keepAlivePeriod: 0,
+      maxIncomingStreams: 0,
+    };
+    expect(FinalMaskStreamSettingsSchema.parse({ quicParams }).quicParams).toEqual(quicParams);
+    expect(FinalMaskStreamSettingsSchema.parse({ quicParams: {} }).quicParams).toEqual({});
+  });
+});

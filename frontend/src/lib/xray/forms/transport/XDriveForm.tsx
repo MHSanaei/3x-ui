@@ -9,6 +9,8 @@ import { selectTagRender } from '@/components/form/SelectTag';
 import { FormField } from '@/components/form/rhf';
 import { XDriveServiceSchema } from '@/schemas/protocols/stream/xdrive';
 
+import { XmuxSection } from './XmuxFields';
+
 const BASE = ['streamSettings', 'xdriveSettings'] as const;
 
 const SERVICE_LABEL_KEYS: Partial<Record<string, string>> = {
@@ -210,6 +212,13 @@ export default function XDriveForm() {
           />
         </FormField>
       ))}
+      <XmuxSection
+        base="streamSettings.xdriveSettings.xmux"
+        defaults={{
+          maxConnections: service === 'google-drive' ? 4 : 1,
+          hMaxReusableSecs: '1800-3000',
+        }}
+      />
     </>
   );
 }

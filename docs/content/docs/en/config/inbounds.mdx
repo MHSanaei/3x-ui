@@ -73,8 +73,8 @@ The inbound editor accepts these protocols:
 | **WireGuard**          | Modern tunnel. **Client AllowedIPs** sets the routed ranges written into downloaded client configs and QR codes (blank = full tunnel). |
 | **AmneziaWG**          | Obfuscated WireGuard fork, embedded in the panel process. See [AmneziaWG](/docs/config/amneziawg). |
 | **Hysteria2**          | Selected as `hysteria`; the panel emits `hysteria2://` links.             |
-| **HTTP**               | HTTP proxy.                                                             |
-| **Mixed (SOCKS/HTTP)** | A combined SOCKS + HTTP listener.                                        |
+| **HTTP**               | HTTP proxy. Set **Security** to TLS to serve it as an HTTPS proxy.       |
+| **Mixed (SOCKS/HTTP)** | A combined SOCKS + HTTP listener. With TLS, clients use it as an HTTPS proxy. |
 | **Dokodemo-door / Tunnel** | Port forwarding / traffic redirect.                                 |
 | **MTProto**            | Telegram MTProto proxy, served by a bundled `mtg` process (not Xray).    |
 | **TUIC**               | QUIC-based proxy protocol (v5), served by an in-process native Go server. See [TUIC](/docs/config/tuic). |
@@ -101,6 +101,9 @@ like a password. Under **More**, choose `socks5h://` for compatible clients
 that should send domain names to the proxy for DNS resolution. The
 `host:port:username:password` format is available when none of the fields
 contain a colon.
+
+Behind TLS, on the inbound itself or on the attached Host, only the `https://`
+link is offered: SOCKS and Telegram links cannot carry TLS.
 
 ## Fallbacks — multiple protocols on one port
 

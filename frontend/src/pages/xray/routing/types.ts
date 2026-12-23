@@ -13,6 +13,12 @@ export interface RuleRow {
   inboundTag?: string;
   protocol?: string;
   attrs?: string;
+  localIP?: string;
+  localPort?: string;
+  process?: string;
+  localOS?: string;
+  ruleTag?: string;
+  webhook?: string;
   outboundTag?: string;
   balancerTag?: string;
 }

@@ -46,6 +46,51 @@ describe('NetworkSettingsSchema method alias', () => {
   });
 });
 
+// The core's own names for a transport; a config written for it uses them instead of the panel's.
+describe('NetworkSettingsSchema core transport names', () => {
+  const parse = (stream: unknown) => NetworkSettingsSchema.parse(stream) as Record<string, unknown>;
+
+  it('reads raw and rawSettings as the panel tcp transport', () => {
+    const parsed = parse({ method: 'RAW', rawSettings: { acceptProxyProtocol: true } });
+    expect(parsed).toEqual({ network: 'tcp', tcpSettings: { acceptProxyProtocol: true } });
+  });
+
+  it('reads splithttp and splithttpSettings as xhttp', () => {
+    const parsed = parse({ network: 'splithttp', splithttpSettings: { path: '/up' } });
+    expect(parsed.network).toBe('xhttp');
+    expect(parsed.xhttpSettings).toMatchObject({ path: '/up' });
+  });
+
+  it('reads mkcp and websocket as kcp and ws', () => {
+    expect(parse({ network: 'mkcp', kcpSettings: { tti: 30 } })).toMatchObject({
+      network: 'kcp',
+      kcpSettings: { tti: 30 },
+    });
+    expect(parse({ network: 'websocket', wsSettings: { path: '/ws' } })).toMatchObject({
+      network: 'ws',
+      wsSettings: { path: '/ws' },
+    });
+  });
+
+  // infra/conf StreamConfig.Build: rawSettings replaces tcpSettings, xhttpSettings replaces splithttpSettings.
+  it('lets the same block win as the core when both spellings are present', () => {
+    expect(
+      parse({
+        network: 'tcp',
+        tcpSettings: { acceptProxyProtocol: false },
+        rawSettings: { acceptProxyProtocol: true },
+      }).tcpSettings,
+    ).toEqual({ acceptProxyProtocol: true });
+    expect(
+      parse({
+        network: 'xhttp',
+        xhttpSettings: { path: '/new' },
+        splithttpSettings: { path: '/old' },
+      }).xhttpSettings,
+    ).toMatchObject({ path: '/new' });
+  });
+});
+
 // xray-core 26.10.17 (#7182) renamed the XDRIVE service, reading "Google Drive" only as an alias.
 // XDRIVE's and MASQUE's xmux are client keys a JSON subscription hands on from the inbound.
 describe('NetworkSettingsSchema xray-core 26.10.21 keys', () => {

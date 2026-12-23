@@ -101,6 +101,34 @@ func TestOutboundMultiplexSeederMovesStoredMux(t *testing.T) {
 	}
 }
 
+// The panel looks for direct and blocking outbounds by their long names only, so one stored under
+// the core's alias is misread by the outbound test and skipped by every freedom migration.
+func TestOutboundProtocolAliasSeederSpellsOutStoredAliases(t *testing.T) {
+	const aliased = `[{"protocol":"direct","settings":{"domainStrategy":"UseIPv4"},"tag":"d"},{"protocol":"block","tag":"b"}]`
+	const spelled = `[{"protocol":"freedom","settings":{"domainStrategy":"UseIPv4"},"tag":"d"},{"protocol":"blackhole","tag":"b"}]`
+	const migrated = `[{"protocol":"freedom","settings":{},"streamSettings":{"sockopt":{"domainStrategy":"UseIPv4"}},"tag":"d"},` +
+		`{"protocol":"blackhole","tag":"b"}]`
+	initMigrateDB(t)
+	seedTemplate(t, `{"outbounds":`+aliased+`}`)
+	sub := seedOutboundSub(t, aliased)
+
+	if err := GetDB().Where("seeder_name = ?", "FreedomDomainStrategyFix").Delete(&model.HistoryOfSeeders{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rerunSeeder(t, "OutboundProtocolAliasFix")
+
+	var template bytes.Buffer
+	if err := json.Compact(&template, []byte(storedTemplate(t))); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"outbounds":` + migrated + `}`; template.String() != want {
+		t.Errorf("template = %s, want %s", template.String(), want)
+	}
+	if got := cachedOutbounds(t, sub); got != spelled {
+		t.Errorf("cached outbounds = %s, want %s", got, spelled)
+	}
+}
+
 // xray-core 26.12.22 (#7564) refuses "brutal" on XHTTP and a post range from 0, and one such
 // stream in any inbound or outbound keeps the whole core from starting.
 func TestRefusedStreamValuesSeederUpgradesStoredStreams(t *testing.T) {
