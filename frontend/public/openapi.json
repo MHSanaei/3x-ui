@@ -17908,7 +17908,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Return the VPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
+        "summary": "Return the OpenVPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
         "operationId": "get_panel_api_clients_virtualConnections_email",
         "parameters": [
           {
@@ -22211,13 +22211,9 @@
                     "protocol": "trojan",
                     "tag": "edge",
                     "settings": {
-                      "servers": [
-                        {
-                          "address": "example.com",
-                          "port": 443,
-                          "password": "secret"
-                        }
-                      ]
+                      "address": "example.com",
+                      "port": 443,
+                      "password": "secret"
                     },
                     "streamSettings": {
                       "network": "tcp",
