@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Key } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,44 +8,36 @@ import {
   Dropdown,
   Input,
   Select,
-  Switch,
   Table,
   Tag,
-  Tooltip,
   type MenuProps,
+  type TableProps,
 } from 'antd';
 import {
   PlusOutlined,
   MenuOutlined,
-  MoreOutlined,
   ExportOutlined,
   ImportOutlined,
   ReloadOutlined,
-  InfoCircleOutlined,
   DeleteOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
 
-import { HttpUtil } from '@/utils';
-import { activateOnKey } from '@/utils/a11y';
+import { useLiveCounterStore } from '@/hooks/useLiveCounters';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 
-import { buildRowActionsMenu } from './RowActions';
 import { useInboundColumns } from './useInboundColumns';
 import { readInboundSort, writeInboundSort, type InboundSortState } from './sortState';
-import { buildHostRemarksByInboundId, formatHostRemarksLabel } from './helpers';
+import { buildHostRemarksByInboundId } from './helpers';
+import InboundCard from './InboundCard';
 import InboundStatsModal from './InboundStatsModal';
-import type { DBInboundRecord, GeneralAction, InboundListProps, RowAction } from './types';
+import type { DBInboundRecord, GeneralAction, InboundListProps } from './types';
 import './InboundList.css';
 
-function HostRemarksSuffix({ remarks }: { remarks: string[] }) {
-  if (remarks.length === 0) return null;
-  const { display, full } = formatHostRemarksLabel(remarks);
-  return (
-    <Tooltip title={full}>
-      <span className="inbound-host-remarks"> ({display})</span>
-    </Tooltip>
-  );
-}
+// A live tick re-renders the page but leaves these props alone, so the rows stay put.
+const InboundTable = memo(function InboundTable(props: TableProps<DBInboundRecord>) {
+  return <Table<DBInboundRecord> {...props} />;
+});
 
 export default function InboundList({
   dbInbounds,
@@ -64,6 +56,7 @@ export default function InboundList({
   onAddInbound,
   onGeneralAction,
   onRowAction,
+  onSwitchEnable,
   onBulkDelete,
 }: InboundListProps) {
   const { t } = useTranslation();
@@ -117,19 +110,6 @@ export default function InboundList({
     });
   }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
 
-  const onSwitchEnable = useCallback(async (dbInbound: DBInboundRecord, next: boolean) => {
-    const previous = dbInbound.enable;
-    dbInbound.enable = next;
-    try {
-      const formData = new FormData();
-      formData.append('enable', String(next));
-      const msg = await HttpUtil.post(`/panel/api/inbounds/setEnable/${dbInbound.id}`, formData);
-      if (!msg?.success) dbInbound.enable = previous;
-    } catch {
-      dbInbound.enable = previous;
-    }
-  }, []);
-
   const hasAnyRemark = useMemo(
     () =>
       dbInbounds.some((i) => typeof i.remark === 'string' && i.remark.trim() !== '') ||
@@ -173,6 +153,13 @@ export default function InboundList({
     writeInboundSort(null);
   }, []);
 
+  const speedStore = useLiveCounterStore(inboundSpeed);
+  const showsExpiry = useMemo(
+    () => !isMobile && dbInbounds.some((ib) => ib.expiryTime > 0),
+    [isMobile, dbInbounds],
+  );
+  const now = useMinuteClock(showsExpiry);
+
   const columns = useInboundColumns({
     hasAnyRemark,
     hasAnySubSortIndex,
@@ -181,7 +168,9 @@ export default function InboundList({
     hostRemarksByInboundId,
     clientCount,
     clientCountsPending,
-    inboundSpeed,
+    speedStore,
+    sortSpeed: sortState?.columnKey === 'speed' ? inboundSpeed : undefined,
+    now,
     subEnable,
     expireDiff,
     trafficDiff,
@@ -190,15 +179,52 @@ export default function InboundList({
     onSwitchEnable,
   });
 
-  const tableScrollX = useMemo(
-    () => columns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0),
+  const tableScroll = useMemo(
+    () => ({
+      x: columns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0),
+    }),
     [columns],
   );
 
-  const paginationFor = (rows: DBInboundRecord[]) => {
-    const size = pageSize > 0 ? pageSize : rows.length || 1;
-    return { pageSize: size, showSizeChanger: false, hideOnSinglePage: true };
-  };
+  const tablePagination = useMemo(
+    () => ({
+      pageSize: pageSize > 0 ? pageSize : visibleInbounds.length || 1,
+      showSizeChanger: false,
+      hideOnSinglePage: true,
+    }),
+    [pageSize, visibleInbounds.length],
+  );
+
+  const rowSelection = useMemo<TableProps<DBInboundRecord>['rowSelection']>(
+    () => ({ selectedRowKeys, onChange: (keys) => setSelectedRowKeys(keys as number[]) }),
+    [selectedRowKeys],
+  );
+
+  const onTableChange = useCallback<NonNullable<TableProps<DBInboundRecord>['onChange']>>(
+    (_pagination, _filters, sorter, extra) => {
+      if (extra.action !== 'sort') return;
+      const one = Array.isArray(sorter) ? sorter[0] : sorter;
+      const next =
+        one?.order && one.columnKey != null
+          ? { columnKey: String(one.columnKey), order: one.order }
+          : null;
+      setSortState(next);
+      writeInboundSort(next);
+    },
+    [],
+  );
+
+  const tableLocale = useMemo(
+    () => ({
+      emptyText: (
+        <div className="card-empty">
+          <ImportOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
+          <div>{t('noData')}</div>
+        </div>
+      ),
+    }),
+    [t],
+  );
 
   const generalActionsMenu: MenuProps = {
     items: [
@@ -324,98 +350,34 @@ export default function InboundList({
                 )}
               </div>
               {visibleInbounds.map((record) => (
-                <div
+                <InboundCard
                   key={record.id}
-                  className={`inbound-card${selectedRowKeys.includes(record.id) ? ' is-selected' : ''}`}
-                >
-                  <div className="card-head">
-                    <Checkbox
-                      checked={selectedRowKeys.includes(record.id)}
-                      onChange={(e) => toggleSelect(record.id, e.target.checked)}
-                    />
-                    <span className="card-id">#{record.id}</span>
-                    <span className="tag-name">
-                      <span className="inbound-remark">{record.remark}</span>
-                      <HostRemarksSuffix remarks={hostRemarksByInboundId.get(record.id) ?? []} />
-                    </span>
-                    <div className="card-actions">
-                      <Tooltip title={t('pages.inbounds.inboundInfo')}>
-                        <InfoCircleOutlined
-                          className="row-action-trigger"
-                          role="button"
-                          tabIndex={0}
-                          aria-label={t('pages.inbounds.inboundInfo')}
-                          onClick={() => setStatsRecord(record)}
-                          onKeyDown={activateOnKey(() => setStatsRecord(record))}
-                        />
-                      </Tooltip>
-                      <Switch
-                        aria-label={t('pages.inbounds.enable')}
-                        checked={record.enable}
-                        size="small"
-                        onChange={(next) => onSwitchEnable(record, next)}
-                      />
-                      <Dropdown
-                        trigger={['click']}
-                        placement="bottomRight"
-                        menu={{
-                          items: buildRowActionsMenu({
-                            record,
-                            subEnable,
-                            t,
-                            isMobile: true,
-                            canMove: nodesById.size > 0,
-                            hasClients: (clientCount[record.id]?.clients || 0) > 0,
-                          }),
-                          onClick: ({ key }) =>
-                            onRowAction({ key: key as RowAction, dbInbound: record }),
-                        }}
-                      >
-                        <Button
-                          type="text"
-                          size="small"
-                          className="row-action-trigger"
-                          icon={<MoreOutlined aria-hidden />}
-                          aria-label={t('more')}
-                        />
-                      </Dropdown>
-                    </div>
-                  </div>
-                </div>
+                  record={record}
+                  hostRemarks={hostRemarksByInboundId.get(record.id)}
+                  selected={selectedRowKeys.includes(record.id)}
+                  subEnable={subEnable}
+                  canMove={nodesById.size > 0}
+                  hasClients={(clientCount[record.id]?.clients || 0) > 0}
+                  onSelect={toggleSelect}
+                  onShowStats={setStatsRecord}
+                  onSwitchEnable={onSwitchEnable}
+                  onRowAction={onRowAction}
+                />
               ))}
             </>
           )}
         </div>
       ) : (
-        <Table
+        <InboundTable
           columns={columns}
           dataSource={visibleInbounds}
-          rowKey={(r) => r.id}
-          rowSelection={{
-            selectedRowKeys,
-            onChange: (keys: Key[]) => setSelectedRowKeys(keys as number[]),
-          }}
-          onChange={(_pagination, _filters, sorter, extra) => {
-            if (extra.action !== 'sort') return;
-            const one = Array.isArray(sorter) ? sorter[0] : sorter;
-            const next =
-              one?.order && one.columnKey != null
-                ? { columnKey: String(one.columnKey), order: one.order }
-                : null;
-            setSortState(next);
-            writeInboundSort(next);
-          }}
-          pagination={paginationFor(visibleInbounds)}
-          scroll={{ x: tableScrollX }}
+          rowKey="id"
+          rowSelection={rowSelection}
+          onChange={onTableChange}
+          pagination={tablePagination}
+          scroll={tableScroll}
           size="small"
-          locale={{
-            emptyText: (
-              <div className="card-empty">
-                <ImportOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
-                <div>{t('noData')}</div>
-              </div>
-            ),
-          }}
+          locale={tableLocale}
         />
       )}
 
@@ -425,7 +387,7 @@ export default function InboundList({
         hasActiveNode={hasActiveNode}
         nodesById={nodesById}
         clientCount={clientCount}
-        inboundSpeed={inboundSpeed}
+        speedStore={speedStore}
         trafficDiff={trafficDiff}
         expireDiff={expireDiff}
         onClose={() => setStatsRecord(null)}

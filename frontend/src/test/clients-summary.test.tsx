@@ -3,7 +3,8 @@ import { renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { sameSpeedMap, useClients } from '@/hooks/useClients';
+import { useClients } from '@/hooks/useClients';
+import { sameCounters, type UpDown } from '@/hooks/useLiveCounters';
 import { makeTestQueryClient } from '@/test/test-utils';
 import { HttpUtil, Msg } from '@/utils';
 import type { ClientsSummary } from '@/schemas/client';
@@ -16,12 +17,12 @@ describe('websocket payload identity preservation', () => {
   const speed = (up: number, down: number) => ({ up, down });
 
   it('treats an unchanged speed map as unchanged', () => {
-    const a = { 'a@x': speed(1, 2), 'b@x': speed(3, 4) };
-    expect(sameSpeedMap(a, { 'a@x': speed(1, 2), 'b@x': speed(3, 4) })).toBe(true);
-    expect(sameSpeedMap(a, { 'a@x': speed(1, 2) })).toBe(false);
-    expect(sameSpeedMap(a, { 'a@x': speed(1, 2), 'b@x': speed(3, 5) })).toBe(false);
-    expect(sameSpeedMap(a, { 'a@x': speed(1, 2), 'c@x': speed(3, 4) })).toBe(false);
-    expect(sameSpeedMap({}, {})).toBe(true);
+    const a: Record<string, UpDown> = { 'a@x': speed(1, 2), 'b@x': speed(3, 4) };
+    expect(sameCounters(a, { 'a@x': speed(1, 2), 'b@x': speed(3, 4) })).toBe(true);
+    expect(sameCounters(a, { 'a@x': speed(1, 2) })).toBe(false);
+    expect(sameCounters(a, { 'a@x': speed(1, 2), 'b@x': speed(3, 5) })).toBe(false);
+    expect(sameCounters(a, { 'a@x': speed(1, 2), 'c@x': speed(3, 4) })).toBe(false);
+    expect(sameCounters({}, {})).toBe(true);
   });
 });
 

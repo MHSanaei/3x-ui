@@ -9,8 +9,8 @@ import {
   ClientRowActions,
   ClientStatusSpeedCell,
 } from '@/pages/clients/RowCells';
-import type { ClientSpeedStore } from '@/pages/clients/RowCells';
-import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
+import type { LiveCounterStore, UpDown } from '@/hooks/useLiveCounters';
+import type { InboundOption } from '@/hooks/useClients';
 
 const PROTOCOL_COLORS = { vless: 'blue', trojan: 'volcano' };
 
@@ -138,14 +138,14 @@ describe('clients table row cells', () => {
   });
 
   it('re-renders only the ClientStatusSpeedCell whose client speed actually changed', () => {
-    let speeds: Record<string, ClientSpeedEntry> = {};
+    let speeds: Record<string, UpDown> = {};
     const listeners = new Set<() => void>();
-    const store: ClientSpeedStore = {
+    const store: LiveCounterStore<string> = {
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      getSpeed: (email) => speeds[email],
+      get: (email) => speeds[email],
     };
 
     const onAliceRender = vi.fn();
@@ -180,5 +180,12 @@ describe('clients table row cells', () => {
     expect(onBobRender).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('alice').textContent).toContain('↑');
     expect(screen.getByTestId('bob').textContent).toContain('—');
+
+    act(() => {
+      speeds = { 'alice@x': { up: 1024, down: 4096 } };
+      for (const listener of listeners) listener();
+    });
+
+    expect(onAliceRender).toHaveBeenCalledTimes(2);
   });
 });

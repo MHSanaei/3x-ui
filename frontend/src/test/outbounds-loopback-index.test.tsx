@@ -27,7 +27,6 @@ describe('OutboundsTab hidden-loopback index mapping', () => {
         <OutboundsTab
           templateSettings={settingsWithHiddenLoopback()}
           setTemplateSettings={vi.fn()}
-          outboundsTraffic={[]}
           outboundTestStates={{}}
           testingAll={false}
           inboundTags={[]}
@@ -64,7 +63,6 @@ describe('OutboundsTab hidden-loopback index mapping', () => {
         <OutboundsTab
           templateSettings={settingsWithHiddenLoopback()}
           setTemplateSettings={vi.fn()}
-          outboundsTraffic={[]}
           outboundTestStates={{}}
           testingAll={false}
           inboundTags={[]}

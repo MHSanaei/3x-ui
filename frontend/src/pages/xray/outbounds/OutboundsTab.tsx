@@ -63,7 +63,6 @@ import type {
   SetTemplate,
   OutboundTestMode,
   OutboundTestState,
-  OutboundTrafficRow,
 } from '@/hooks/useXraySetting';
 import './OutboundsTab.css';
 
@@ -156,7 +155,6 @@ interface OutboundSub {
 interface OutboundsTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
@@ -177,7 +175,6 @@ interface OutboundsTabProps {
 export default function OutboundsTab({
   templateSettings,
   setTemplateSettings,
-  outboundsTraffic,
   outboundTestStates,
   testingAll,
   inboundTags: _inboundTags,
@@ -722,7 +719,6 @@ export default function OutboundsTab({
   const columns = useOutboundColumns({
     testMode,
     rows,
-    outboundsTraffic,
     outboundTestStates,
     openEdit,
     setFirst,
@@ -849,7 +845,6 @@ export default function OutboundsTab({
           <OutboundCardList
             rows={rows}
             testMode={testMode}
-            outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
             setFirst={setFirst}
             openEdit={openEdit}
@@ -949,7 +944,6 @@ export default function OutboundsTab({
         {Array.isArray(subscriptionOutbounds) && subscriptionOutbounds.length > 0 && (
           <SubscriptionOutbounds
             subscriptionOutbounds={subscriptionOutbounds}
-            outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
             testMode={testMode}
             isMobile={isMobile}

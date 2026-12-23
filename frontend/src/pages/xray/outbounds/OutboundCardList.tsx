@@ -15,17 +15,13 @@ import {
   EyeOutlined,
 } from '@ant-design/icons';
 
-import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
-import type {
-  OutboundTestMode,
-  OutboundTestState,
-  OutboundTrafficRow,
-} from '@/hooks/useXraySetting';
+import type { OutboundTestMode, OutboundTestState } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
 import CountryPill from './CountryPill';
+import OutboundTrafficCell from './OutboundTrafficCell';
 import TestResultPopover from './TestResultPopover';
 import {
   countryFlag,
@@ -35,13 +31,11 @@ import {
   outboundAddresses,
   showSecurity,
   testResult,
-  trafficFor,
 } from './outbounds-tab-helpers';
 
 interface OutboundCardListProps {
   rows: OutboundRow[];
   testMode: OutboundTestMode;
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   setFirst: (idx: number) => void;
   openEdit: (idx: number) => void;
@@ -54,7 +48,6 @@ interface OutboundCardListProps {
 export default function OutboundCardList({
   rows,
   testMode,
-  outboundsTraffic,
   outboundTestStates,
   setFirst,
   openEdit,
@@ -241,13 +234,7 @@ export default function OutboundCardList({
           )}
           {renderEgress(record.testKey)}
           <div className="card-foot">
-            <span className="traffic-up">
-              ↑ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).up)}
-            </span>
-            <span className="traffic-sep" />
-            <span className="traffic-down">
-              ↓ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).down)}
-            </span>
+            <OutboundTrafficCell tag={record.tag} />
             <span className="card-test">
               {testResult(outboundTestStates, record.testKey) ? (
                 <TestResultPopover result={testResult(outboundTestStates, record.testKey)!} />

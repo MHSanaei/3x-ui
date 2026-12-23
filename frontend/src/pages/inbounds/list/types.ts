@@ -1,3 +1,4 @@
+import type { UpDown } from '@/hooks/useLiveCounters';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { HostRecord } from '@/schemas/api/host';
 import type { InboundSummaryCounts } from '@/generated/types';
@@ -53,10 +54,7 @@ export interface ClientCountEntry {
 
 export type ClientBadgeCategory = 'active' | 'disabled' | 'depleted' | 'online';
 
-export interface InboundSpeedEntry {
-  up: number;
-  down: number;
-}
+export type InboundSpeedEntry = UpDown;
 
 export type RowAction =
   | 'move'
@@ -90,5 +88,6 @@ export interface InboundListProps {
   onAddInbound: () => void;
   onGeneralAction: (key: GeneralAction) => void;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
+  onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
   onBulkDelete: (ids: number[]) => Promise<boolean>;
 }
