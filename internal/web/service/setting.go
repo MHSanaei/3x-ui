@@ -2044,6 +2044,8 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
+				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
+				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}

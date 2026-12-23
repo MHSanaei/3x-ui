@@ -2,8 +2,10 @@ package sub
 
 import (
 	"container/list"
+	"crypto/sha256"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,39 +21,74 @@ const (
 	subLeakMinWindowHours     = 1
 	subLeakMaxWindowHours     = 168
 	subLeakMaxKeys            = 32768
-	subLeakMaxIPsPerBucket    = 128
+	subLeakMaxRetainedIPs     = 65536
 	subLeakSampleIPCap        = 5
 	subLeakEmailCap           = 5
 	subLeakAlertCooldown      = time.Hour
+	subLeakAlertBurst         = 5
+	subLeakAlertRefillPerMin  = 30.0
+	subLeakWarnEvery          = 5 * time.Minute
 )
 
 type subLeakReport struct {
 	distinctIPs int
 	sampleIPs   []string
+	lowerBound  bool
 }
 
-// subLeakDetector tracks distinct client IPs per subID in a sliding window to
-// spot leaked subscription links without writing to the database.
+// subLeakDetector tracks distinct client addresses per subscription hash in a
+// sliding window without touching the database.
 type subLeakDetector struct {
-	mu            sync.Mutex
-	limitIPs      int
-	window        time.Duration
-	capacity      int
-	cooldown      time.Duration
-	now           func() time.Time
-	warnEvictOnce sync.Once
+	mu          sync.Mutex
+	limitIPs    int
+	window      time.Duration
+	capacity    int
+	maxIPs      int
+	cooldown    time.Duration
+	now         func() time.Time
+	lastKeyWarn time.Time
+	lastIPWarn  time.Time
+	totalIPs    int
+	admission   leakTokenBucket
+	buckets     map[[sha256.Size]byte]*subLeakBucket
+	lru         *list.List
+}
 
-	buckets map[string]*subLeakBucket
-	lru     *list.List
+type leakTokenBucket struct {
+	tokens          float64
+	burst           float64
+	refillPerSecond float64
+	last            time.Time
+}
+
+func (b *leakTokenBucket) allow(now time.Time) bool {
+	if b.burst <= 0 {
+		return true
+	}
+	if b.last.IsZero() || now.Before(b.last) {
+		b.last = now
+		if b.tokens == 0 {
+			b.tokens = b.burst
+		}
+	}
+	if now.After(b.last) {
+		b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.refillPerSecond)
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 type subLeakBucket struct {
-	ips             map[string]time.Time
-	lastSeen        time.Time
-	lastSent        time.Time
-	alerted         bool
-	dirtySinceAlert bool
-	element         *list.Element
+	ips       map[netip.Addr]time.Time
+	lastSeen  time.Time
+	lastSent  time.Time
+	pending   bool
+	truncated bool
+	element   *list.Element
 }
 
 func newSubLeakDetector(limitIPs int, window time.Duration) *subLeakDetector {
@@ -68,10 +105,16 @@ func newSubLeakDetector(limitIPs int, window time.Duration) *subLeakDetector {
 		limitIPs: limitIPs,
 		window:   window,
 		capacity: subLeakMaxKeys,
+		maxIPs:   subLeakMaxRetainedIPs,
 		cooldown: subLeakAlertCooldown,
 		now:      time.Now,
-		buckets:  make(map[string]*subLeakBucket),
-		lru:      list.New(),
+		admission: leakTokenBucket{
+			tokens:          subLeakAlertBurst,
+			burst:           subLeakAlertBurst,
+			refillPerSecond: subLeakAlertRefillPerMin / 60,
+		},
+		buckets: make(map[[sha256.Size]byte]*subLeakBucket),
+		lru:     list.New(),
 	}
 }
 
@@ -83,62 +126,67 @@ func (d *subLeakDetector) windowHours() int {
 	return h
 }
 
-// normalizeLeakClientKey collapses IPv6 addresses to their /64 prefix so
-// RFC 4941 temporary address rotation on one device counts as one client.
-func normalizeLeakClientKey(rawIP string) string {
+// normalizeLeakClientKey collapses IPv6 to /64 and rejects parse failures.
+func normalizeLeakClientKey(rawIP string) (netip.Addr, bool) {
 	trimmed := strings.TrimSpace(rawIP)
-	if trimmed == "" {
-		return ""
+	if trimmed == "" || trimmed == "unknown" {
+		return netip.Addr{}, false
 	}
 	addr, err := netip.ParseAddr(trimmed)
 	if err != nil {
-		return trimmed
+		return netip.Addr{}, false
 	}
 	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return netip.Addr{}, false
+	}
 	if addr.Is6() {
-		return netip.PrefixFrom(addr, 64).Masked().String()
+		return netip.PrefixFrom(addr, 64).Masked().Addr(), true
 	}
-	return addr.String()
+	return addr, true
 }
 
-// maskSubID redacts the middle of a subscription secret before sending it to
-// external notification channels.
-func maskSubID(subID string) string {
-	n := len(subID)
-	switch {
-	case n > 8:
-		return subID[:4] + "…" + subID[n-4:]
-	case n > 4:
-		return subID[:2] + "…" + subID[n-2:]
-	case n > 0:
-		return "***"
-	default:
-		return ""
+func subLeakFingerprint(key [sha256.Size]byte) string {
+	const hexDigits = "0123456789abcdef"
+	out := make([]byte, 16)
+	for i := range 8 {
+		out[i*2] = hexDigits[key[i]>>4]
+		out[i*2+1] = hexDigits[key[i]&0x0f]
 	}
+	return string(out)
 }
 
-func (d *subLeakDetector) observe(subID, rawIP string) (subLeakReport, bool) {
-	ip := normalizeLeakClientKey(rawIP)
-	if subID == "" || ip == "" {
+func (d *subLeakDetector) observe(key [sha256.Size]byte, rawIP string) (subLeakReport, bool) {
+	ip, ok := normalizeLeakClientKey(rawIP)
+	if !ok || key == ([sha256.Size]byte{}) {
 		return subLeakReport{}, false
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	report, hit, warnings := d.observeLocked(key, ip)
+	d.mu.Unlock()
+	for _, warning := range warnings {
+		logger.Warning(warning)
+	}
+	return report, hit
+}
 
+func (d *subLeakDetector) observeLocked(key [sha256.Size]byte, ip netip.Addr) (subLeakReport, bool, []string) {
 	now := d.now()
 	d.purgeExpiredLocked(now)
+	var warnings []string
 
-	b := d.buckets[subID]
+	b := d.buckets[key]
 	if b == nil {
 		if len(d.buckets) >= d.capacity {
-			d.evictOldestLocked()
-			d.warnEvictOnce.Do(func() {
-				logger.Warningf("sub: leak detector reached %d tracked subscriptions; older entries are being evicted before the configured window expires", d.capacity)
-			})
+			d.evictOldestBucketLocked()
+			if d.lastKeyWarn.IsZero() || now.Sub(d.lastKeyWarn) >= subLeakWarnEvery {
+				d.lastKeyWarn = now
+				warnings = append(warnings, "sub: leak detector reached "+strconv.Itoa(d.capacity)+" tracked subscriptions; evicting oldest window state")
+			}
 		}
-		b = &subLeakBucket{ips: make(map[string]time.Time)}
-		b.element = d.lru.PushBack(subID)
-		d.buckets[subID] = b
+		b = &subLeakBucket{ips: make(map[netip.Addr]time.Time)}
+		b.element = d.lru.PushBack(key)
+		d.buckets[key] = b
 	} else {
 		d.lru.MoveToBack(b.element)
 	}
@@ -147,78 +195,105 @@ func (d *subLeakDetector) observe(subID, rawIP string) (subLeakReport, bool) {
 	for seenIP, ts := range b.ips {
 		if ts.Before(cutoff) {
 			delete(b.ips, seenIP)
+			d.totalIPs--
 		}
 	}
+	if len(b.ips) == 0 {
+		b.truncated = false
+	}
+
 	_, alreadySeen := b.ips[ip]
-	if !alreadySeen && len(b.ips) >= subLeakMaxIPsPerBucket {
-		dropOldestIP(b.ips)
+	newIP := !alreadySeen
+	if newIP {
+		maxBucketIPs := d.limitIPs + 1
+		if len(b.ips) >= maxBucketIPs && dropOldestIP(b.ips) {
+			d.totalIPs--
+			b.truncated = true
+		}
+		if d.totalIPs >= d.maxIPs {
+			b.truncated = true
+			if d.lastIPWarn.IsZero() || now.Sub(d.lastIPWarn) >= subLeakWarnEvery {
+				d.lastIPWarn = now
+				warnings = append(warnings, "sub: leak detector retained-address budget "+strconv.Itoa(d.maxIPs)+" reached; new addresses are not tracked until expiry")
+			}
+		} else {
+			b.ips[ip] = now
+			d.totalIPs++
+		}
+	} else {
+		b.ips[ip] = now
 	}
-	b.ips[ip] = now
 	b.lastSeen = now
-	if !alreadySeen && b.alerted {
-		b.dirtySinceAlert = true
-	}
 
 	count := len(b.ips)
 	if count <= d.limitIPs {
-		b.alerted = false
-		b.dirtySinceAlert = false
-		return subLeakReport{}, false
+		b.pending = false
+		return subLeakReport{}, false, warnings
 	}
-	if b.alerted && (!b.dirtySinceAlert || now.Sub(b.lastSent) < d.cooldown) {
-		return subLeakReport{}, false
+	if newIP {
+		b.pending = true
 	}
-	b.alerted = true
-	b.dirtySinceAlert = false
+	if !b.pending {
+		return subLeakReport{}, false, warnings
+	}
+	if !b.lastSent.IsZero() && now.Sub(b.lastSent) < d.cooldown {
+		return subLeakReport{}, false, warnings
+	}
+	if !d.admission.allow(now) {
+		return subLeakReport{}, false, warnings
+	}
+	b.pending = false
 	b.lastSent = now
 	return subLeakReport{
 		distinctIPs: count,
 		sampleIPs:   recentSampleIPs(b.ips, subLeakSampleIPCap),
-	}, true
+		lowerBound:  b.truncated,
+	}, true, warnings
 }
 
 func (d *subLeakDetector) purgeExpiredLocked(now time.Time) {
 	cutoff := now.Add(-d.window)
 	for d.lru.Len() > 0 {
 		front := d.lru.Front()
-		key := front.Value.(string)
-		if d.buckets[key].lastSeen.After(cutoff) {
+		key := front.Value.([sha256.Size]byte)
+		if !d.buckets[key].lastSeen.Before(cutoff) {
 			return
 		}
 		d.lru.Remove(front)
+		d.totalIPs -= len(d.buckets[key].ips)
 		delete(d.buckets, key)
 	}
 }
 
-func (d *subLeakDetector) evictOldestLocked() {
+func (d *subLeakDetector) evictOldestBucketLocked() {
 	front := d.lru.Front()
 	if front == nil {
 		return
 	}
-	key := front.Value.(string)
+	key := front.Value.([sha256.Size]byte)
 	d.lru.Remove(front)
+	d.totalIPs -= len(d.buckets[key].ips)
 	delete(d.buckets, key)
 }
 
-func dropOldestIP(ips map[string]time.Time) {
-	var oldestIP string
+func dropOldestIP(ips map[netip.Addr]time.Time) bool {
+	var oldestIP netip.Addr
 	var oldestTS time.Time
-	first := true
+	found := false
 	for ip, ts := range ips {
-		if first || ts.Before(oldestTS) {
-			oldestIP = ip
-			oldestTS = ts
-			first = false
+		if !found || ts.Before(oldestTS) || (ts.Equal(oldestTS) && ip.Less(oldestIP)) {
+			oldestIP, oldestTS, found = ip, ts, true
 		}
 	}
-	if !first {
+	if found {
 		delete(ips, oldestIP)
 	}
+	return found
 }
 
-func recentSampleIPs(ips map[string]time.Time, capN int) []string {
+func recentSampleIPs(ips map[netip.Addr]time.Time, capN int) []string {
 	type entry struct {
-		ip string
+		ip netip.Addr
 		ts time.Time
 	}
 	entries := make([]entry, 0, len(ips))
@@ -229,14 +304,14 @@ func recentSampleIPs(ips map[string]time.Time, capN int) []string {
 		if !entries[i].ts.Equal(entries[j].ts) {
 			return entries[i].ts.After(entries[j].ts)
 		}
-		return entries[i].ip < entries[j].ip
+		return entries[i].ip.Less(entries[j].ip)
 	})
 	if len(entries) > capN {
 		entries = entries[:capN]
 	}
 	out := make([]string, len(entries))
 	for i, e := range entries {
-		out[i] = e.ip
+		out[i] = e.ip.String()
 	}
 	return out
 }

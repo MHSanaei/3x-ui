@@ -198,17 +198,25 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 
 	NewSubscriber(settings, svc).HandleEvent(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: "sub-x",
+		Source: "raw-secret-subid-123",
 		Data: &eventbus.SubLeakData{
-			SubID:       "sub-x",
-			Emails:      []string{"alice"},
-			DistinctIPs: 4,
-			LimitIPs:    3,
-			WindowHours: 12,
-			SampleIPs:   []string{"198.51.100.1"},
+			Fingerprint:           "sub-fp",
+			Emails:                []string{"alice\nx", "bob", strings.Repeat("z", 300)},
+			MoreEmails:            1,
+			MoreEmailsApprox:      true,
+			DistinctIPs:           4,
+			DistinctIPsLowerBound: true,
+			LimitIPs:              3,
+			WindowHours:           12,
+			SampleIPs:             []string{"198.51.100.1"},
 		},
 	})
-	if len(texts) != 1 || !strings.Contains(texts[0], "SubID: sub-x") || !strings.Contains(texts[0], "4 distinct IPs (limit 3) within 12 hours") {
+	if len(texts) != 1 || strings.Contains(texts[0], "raw-secret-subid-123") ||
+		!strings.Contains(texts[0], "Fingerprint: sub-fp") ||
+		!strings.Contains(texts[0], "4+ distinct IPs (limit 3) within 12 hours") ||
+		!strings.Contains(texts[0], "alice x, bob, zzz") ||
+		strings.Contains(texts[0], strings.Repeat("z", 129)) ||
+		!strings.Contains(texts[0], "(+1 approx)") {
 		t.Fatalf("unexpected wechat alert texts: %q", texts)
 	}
 }

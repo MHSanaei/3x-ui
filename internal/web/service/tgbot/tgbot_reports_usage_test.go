@@ -418,28 +418,38 @@ func TestClientTrafficAlertListsEachClientAsPlainText(t *testing.T) {
 
 func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
 	shippedBotLocalizer(t)
+	long := strings.Repeat("z", 300)
 	got := (&Tgbot{}).formatEventMessage(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: "sub-1",
+		Source: "raw-secret-subid-123",
 		Data: &eventbus.SubLeakData{
-			SubID:       "sub-1",
-			Emails:      []string{"a<b>", "bob"},
-			MoreEmails:  1,
-			DistinctIPs: 6,
-			LimitIPs:    5,
-			WindowHours: 24,
-			SampleIPs:   []string{"198.51.100.1", "198.51.100.2"},
+			Fingerprint:           "0123456789abcdef",
+			Emails:                []string{"a<b>", " evil\n\tperson ", long},
+			MoreEmails:            1,
+			MoreEmailsApprox:      true,
+			DistinctIPs:           6,
+			DistinctIPsLowerBound: true,
+			LimitIPs:              5,
+			WindowHours:           24,
+			SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
 		},
 	})
+	if strings.Contains(got, "raw-secret-subid-123") {
+		t.Fatalf("message disclosed raw Source: %s", got)
+	}
 	for _, want := range []string{
-		"Subscription fetched from 6 distinct IPs (limit 5) within 24 hours",
-		"SubID: <code>sub-1</code>",
-		"👤 a&lt;b&gt;, bob (+1)",
+		"Subscription fetched from 6+ distinct IPs (limit 5) within 24 hours",
+		"Fingerprint: <code>0123456789abcdef</code>",
+		"👤 a&lt;b&gt;, evil person, zzz",
+		"(+1 approx)",
 		"IPs: 198.51.100.1, 198.51.100.2",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("message missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "\n\t") || strings.Count(got, strings.Repeat("z", 128)) != 1 || strings.Contains(got, strings.Repeat("z", 129)) {
+		t.Errorf("long/control label was not cleaned or capped:\n%s", got)
 	}
 }
 

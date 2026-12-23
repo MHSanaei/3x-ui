@@ -2181,11 +2181,11 @@
       "wechatEvents": "事件告警",
       "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。",
       "subLeakAlertEnable": "Subscription leak alert",
-      "subLeakAlertEnableDesc": "Emit a notification event when one subscription ID is fetched from more distinct client IPs than allowed within the configured window. Trusted proxy CIDRs decide the client IP.",
-      "subLeakAlertMaxIPs": "Max distinct IPs",
-      "subLeakAlertMaxIPsDesc": "Alert once a subscription ID is fetched from more than this many distinct client IPs within the window.",
+      "subLeakAlertEnableDesc": "Emit a best-effort notification when one subscription ID is fetched from more distinct client addresses than allowed within the in-memory window. Trusted proxy CIDRs decide the client IP; state resets on restart or eviction. Alerts include a short opaque fingerprint, client emails and sampled IPv4 or IPv6 /64 prefixes; enable each notification channel separately.",
+      "subLeakAlertMaxIPs": "Max distinct addresses",
+      "subLeakAlertMaxIPsDesc": "Alert once a subscription ID is fetched from more than this many distinct client addresses within the window. Counts near capacity may be lower bounds.",
       "subLeakAlertWindowHours": "Detection window (hours)",
-      "subLeakAlertWindowHoursDesc": "Sliding time window in hours over which distinct client IPs are counted per subscription ID.",
+      "subLeakAlertWindowHoursDesc": "In-memory sliding window in hours over which distinct client addresses are counted per subscription ID. Eviction, reload or restart loses history; IPv6 is grouped by /64.",
       "eventSubLeakDetected": "Subscription leak detected"
     },
     "xray": {

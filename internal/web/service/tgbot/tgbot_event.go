@@ -177,22 +177,26 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 			return ""
 		}
 		msg := header + "⚠️ " + t.I18nBot("tgbot.messages.subLeakDetected",
-			"Count=="+strconv.Itoa(data.DistinctIPs),
+			"Count=="+data.DistinctIPsLabel(),
 			"Limit=="+strconv.Itoa(data.LimitIPs),
 			"Hours=="+strconv.Itoa(data.WindowHours))
-		msg += "\nSubID: <code>" + html.EscapeString(data.SubID) + "</code>"
+		msg += "\nFingerprint: <code>" + html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(data.Fingerprint))) + "</code>"
 		if len(data.Emails) > 0 {
 			escaped := make([]string, len(data.Emails))
 			for i, email := range data.Emails {
-				escaped[i] = html.EscapeString(email)
+				escaped[i] = html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(email)))
 			}
 			msg += "\n👤 " + strings.Join(escaped, ", ")
-			if data.MoreEmails > 0 {
-				msg += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			if more := data.MoreEmailsLabel(); more != "" {
+				msg += " (+" + more + ")"
 			}
 		}
 		if len(data.SampleIPs) > 0 {
-			msg += "\nIPs: " + html.EscapeString(strings.Join(data.SampleIPs, ", "))
+			ips := make([]string, len(data.SampleIPs))
+			for i, ip := range data.SampleIPs {
+				ips[i] = html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(ip)))
+			}
+			msg += "\nIPs: " + strings.Join(ips, ", ")
 		}
 		return msg
 

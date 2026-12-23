@@ -26,6 +26,27 @@ it.each([
   expect(updateSetting).toHaveBeenCalledWith({ [eventsKey]: 'cpu.high,client.traffic.high' });
 });
 
+it.each([
+  ['Telegram', TelegramNotifications, 'tgEnabledEvents'],
+  ['email', EmailNotifications, 'smtpEnabledEvents'],
+  ['Discord', DiscordNotifications, 'discordEnabledEvents'],
+  ['WeChat', WechatNotifications, 'wechatEnabledEvents'],
+] as const)('%s can subscribe to subscription leak alerts', (_, Notifications, eventsKey) => {
+  const updateSetting = vi.fn();
+  render(
+    <Notifications
+      allSetting={new AllSetting({ [eventsKey]: 'cpu.high' })}
+      updateSetting={updateSetting}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Subscription leak detected' }));
+
+  expect(updateSetting).toHaveBeenCalledWith({
+    [eventsKey]: 'cpu.high,sub.leak.detected',
+  });
+});
+
 it('edits the limit and the window every notifier shares', () => {
   const updateSetting = vi.fn();
   render(

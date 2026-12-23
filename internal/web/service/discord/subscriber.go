@@ -346,20 +346,28 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 		if !ok {
 			return Embed{}, false
 		}
-		fields := []EmbedField{cleanField("SubID", data.SubID, true)}
+		fields := []EmbedField{cleanField("Fingerprint", eventbus.CleanSubLeakLabel(data.Fingerprint), true)}
 		if len(data.Emails) > 0 {
-			clientText := strings.Join(data.Emails, ", ")
-			if data.MoreEmails > 0 {
-				clientText += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			emails := make([]string, len(data.Emails))
+			for i, email := range data.Emails {
+				emails[i] = eventbus.CleanSubLeakLabel(email)
+			}
+			clientText := strings.Join(emails, ", ")
+			if more := data.MoreEmailsLabel(); more != "" {
+				clientText += " (+" + more + ")"
 			}
 			fields = append(fields, cleanField(tr("clients"), clientText, false))
 		}
 		if len(data.SampleIPs) > 0 {
-			fields = append(fields, cleanField("IPs", strings.Join(data.SampleIPs, ", "), false))
+			ips := make([]string, len(data.SampleIPs))
+			for i, ip := range data.SampleIPs {
+				ips[i] = eventbus.CleanSubLeakLabel(ip)
+			}
+			fields = append(fields, cleanField("IPs", strings.Join(ips, ", "), false))
 		}
 		return Embed{
 			Title: tr("tgbot.messages.subLeakDetected",
-				"Count=="+strconv.Itoa(data.DistinctIPs),
+				"Count=="+data.DistinctIPsLabel(),
 				"Limit=="+strconv.Itoa(data.LimitIPs),
 				"Hours=="+strconv.Itoa(data.WindowHours)),
 			Color:     ColorRed,

@@ -173,20 +173,28 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 			return "", false
 		}
 		title = tr("tgbot.messages.subLeakDetected",
-			"Count=="+strconv.Itoa(data.DistinctIPs),
+			"Count=="+data.DistinctIPsLabel(),
 			"Limit=="+strconv.Itoa(data.LimitIPs),
 			"Hours=="+strconv.Itoa(data.WindowHours))
 		fields = fields[:0]
-		fields = append(fields, "SubID: "+plain(data.SubID))
+		fields = append(fields, "Fingerprint: "+plain(eventbus.CleanSubLeakLabel(data.Fingerprint)))
 		if len(data.Emails) > 0 {
-			clientText := plain(strings.Join(data.Emails, ", "))
-			if data.MoreEmails > 0 {
-				clientText += " (+" + strconv.Itoa(data.MoreEmails) + ")"
+			emails := make([]string, len(data.Emails))
+			for i, email := range data.Emails {
+				emails[i] = eventbus.CleanSubLeakLabel(email)
+			}
+			clientText := plain(strings.Join(emails, ", "))
+			if more := data.MoreEmailsLabel(); more != "" {
+				clientText += " (+" + more + ")"
 			}
 			fields = append(fields, tr("clients")+": "+clientText)
 		}
 		if len(data.SampleIPs) > 0 {
-			fields = append(fields, "IPs: "+plain(strings.Join(data.SampleIPs, ", ")))
+			ips := make([]string, len(data.SampleIPs))
+			for i, ip := range data.SampleIPs {
+				ips[i] = eventbus.CleanSubLeakLabel(ip)
+			}
+			fields = append(fields, "IPs: "+plain(strings.Join(ips, ", ")))
 		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")

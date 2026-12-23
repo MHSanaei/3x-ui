@@ -85,13 +85,15 @@ type ClientTrafficUsage struct {
 	Bytes int64
 }
 
-// SubLeakData reports one subscription fetched from too many distinct IPs in the window.
+// SubLeakData reports one subscription fetched from too many distinct client addresses.
 type SubLeakData struct {
-	SubID       string
-	Emails      []string
-	MoreEmails  int
-	DistinctIPs int
-	LimitIPs    int
-	WindowHours int
-	SampleIPs   []string
+	Fingerprint           string
+	Emails                []string
+	MoreEmails            int
+	MoreEmailsApprox      bool
+	DistinctIPs           int
+	DistinctIPsLowerBound bool
+	LimitIPs              int
+	WindowHours           int
+	SampleIPs             []string
 }

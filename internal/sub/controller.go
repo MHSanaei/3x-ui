@@ -2,6 +2,7 @@ package sub
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -477,7 +478,9 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
-	a.checkSubscriptionLeakEmails(c, c.Param("subid"), page.Emails, 0)
+	if len(page.Result) > 0 {
+		a.checkSubscriptionLeakFor(c, subscriptionFetchKey(c.Param("subid")), func() []string { return page.Emails }, 0)
+	}
 	return true
 }
 
@@ -669,37 +672,43 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 }
 
 func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
-	if a.leakDetector == nil || a.leakPublish == nil {
+	if observation == nil {
 		return
 	}
-	rawEmails := make([]string, 0, len(observation.identities))
-	for _, id := range observation.identities {
-		rawEmails = append(rawEmails, id.Email)
-	}
-	a.checkSubscriptionLeakEmails(c, c.Param("subid"), rawEmails, observation.omitted)
+	a.checkSubscriptionLeakFor(c, observation.key, func() []string {
+		emails := make([]string, 0, len(observation.identities))
+		for _, id := range observation.identities {
+			emails = append(emails, id.Email)
+		}
+		return emails
+	}, observation.omitted)
 }
 
-func (a *SUBController) checkSubscriptionLeakEmails(c *gin.Context, subID string, rawEmails []string, omitted int) {
-	if a.leakDetector == nil || a.leakPublish == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Size]byte, emails func() []string, omitted int) {
+	if a.leakDetector == nil || a.leakPublish == nil || c.Request == nil ||
+		c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
 	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
-	report, hit := a.leakDetector.observe(subID, ip)
+	report, hit := a.leakDetector.observe(key, ip)
 	if !hit {
 		return
 	}
-	emails, more := uniqueCappedEmails(rawEmails, subLeakEmailCap)
+	cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
+	fingerprint := subLeakFingerprint(key)
 	a.leakPublish(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: subID,
+		Source: fingerprint,
 		Data: &eventbus.SubLeakData{
-			SubID:       maskSubID(subID),
-			Emails:      emails,
-			MoreEmails:  more + omitted,
-			DistinctIPs: report.distinctIPs,
-			LimitIPs:    a.leakDetector.limitIPs,
-			WindowHours: a.leakDetector.windowHours(),
-			SampleIPs:   report.sampleIPs,
+			Fingerprint:           fingerprint,
+			Emails:                cleaned,
+			MoreEmails:            more + omitted,
+			MoreEmailsApprox:      omitted > 0,
+			DistinctIPs:           report.distinctIPs,
+			DistinctIPsLowerBound: report.lowerBound,
+			LimitIPs:              a.leakDetector.limitIPs,
+			WindowHours:           a.leakDetector.windowHours(),
+			SampleIPs:             report.sampleIPs,
 		},
 	})
 }
@@ -708,7 +717,8 @@ func uniqueCappedEmails(raw []string, capN int) ([]string, int) {
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, min(len(raw), capN))
 	more := 0
-	for _, email := range raw {
+	for _, rawEmail := range raw {
+		email := eventbus.CleanSubLeakLabel(rawEmail)
 		if email == "" {
 			continue
 		}

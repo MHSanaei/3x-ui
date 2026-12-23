@@ -1,12 +1,15 @@
 package sub
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -14,145 +17,231 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
-func TestSubLeakDetectorTriggersOnlyPastDistinctIPLimit(t *testing.T) {
+func leakTestKey(id string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(id))
+}
+
+func newUnthrottledLeakDetector(limit int, window time.Duration) *subLeakDetector {
+	d := newSubLeakDetector(limit, window)
+	d.admission = leakTokenBucket{}
+	return d
+}
+
+func assertLeakAccounting(t *testing.T, d *subLeakDetector) {
+	t.Helper()
+	total := 0
+	for _, b := range d.buckets {
+		total += len(b.ips)
+	}
+	if d.totalIPs != total {
+		t.Fatalf("totalIPs = %d, want sum of buckets %d", d.totalIPs, total)
+	}
+	if d.totalIPs > d.maxIPs {
+		t.Fatalf("totalIPs = %d exceeds budget %d", d.totalIPs, d.maxIPs)
+	}
+}
+
+func TestSubLeakDetectorThresholds(t *testing.T) {
+	for _, limit := range []int{2, 5, 100} {
+		t.Run(fmt.Sprintf("limit_%d", limit), func(t *testing.T) {
+			now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+			d := newUnthrottledLeakDetector(limit, 24*time.Hour)
+			d.now = func() time.Time { return now }
+			key := leakTestKey("sub-threshold")
+
+			for i := 0; i < limit; i++ {
+				if _, hit := d.observe(key, fmt.Sprintf("198.51.%d.%d", i/250, i%250+1)); hit {
+					t.Fatalf("hit at %d distinct addresses, limit %d", i+1, limit)
+				}
+			}
+			report, hit := d.observe(key, fmt.Sprintf("198.51.%d.%d", limit/250, limit%250+1))
+			if !hit || report.distinctIPs != limit+1 {
+				t.Fatalf("crossing limit %d: hit=%v report=%+v", limit, hit, report)
+			}
+			assertLeakAccounting(t, d)
+		})
+	}
+}
+
+func TestSubLeakDetectorRepeatedIPAndIPv6Prefix(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	d := newSubLeakDetector(3, 24*time.Hour)
+	d := newUnthrottledLeakDetector(2, 24*time.Hour)
 	d.now = func() time.Time { return now }
 
-	// Same IP repeated must not count as multiple distinct IPs.
+	key := leakTestKey("sub-a")
 	for i := 0; i < 10; i++ {
-		if _, hit := d.observe("sub-a", "198.51.100.1"); hit {
-			t.Fatalf("repeated IP must not trigger leak alert on hit %d", i)
+		if _, hit := d.observe(key, "198.51.100.1"); hit {
+			t.Fatalf("repeated IP triggered on hit %d", i)
 		}
 	}
-	if _, hit := d.observe("sub-a", "198.51.100.2"); hit {
-		t.Fatal("2 distinct IPs must not trigger when limit is 3")
+	if _, hit := d.observe(key, "198.51.100.2"); hit {
+		t.Fatal("2 distinct IPs triggered with limit 2")
 	}
-	if _, hit := d.observe("sub-a", "198.51.100.3"); hit {
-		t.Fatal("3 distinct IPs (at limit) must not trigger when limit is 3")
-	}
-
-	report, hit := d.observe("sub-a", "198.51.100.4")
-	if !hit {
-		t.Fatal("4th distinct IP must trigger leak alert when limit is 3")
-	}
-	if report.distinctIPs != 4 {
-		t.Fatalf("expected 4 distinct IPs, got %d", report.distinctIPs)
-	}
-	if len(report.sampleIPs) != 4 {
-		t.Fatalf("expected 4 sample IPs, got %v", report.sampleIPs)
-	}
-}
-
-func TestSubLeakDetectorCollapsesIPv6To64(t *testing.T) {
-	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	d := newSubLeakDetector(2, 24*time.Hour)
-	d.now = func() time.Time { return now }
-
-	// Rotating RFC 4941 addresses in the same /64 must count as one client.
 	for _, ip := range []string{
-		"2001:db8:abcd:1::1",
-		"2001:db8:abcd:1::2",
-		"2001:db8:abcd:1:1234:5678::9",
-		"2001:db8:abcd:1:ffff::1",
+		"2001:db8:abcd:1::1", "2001:db8:abcd:1::2",
+		"2001:db8:abcd:1:1234:5678::9", "2001:db8:abcd:1:ffff::1",
 	} {
-		if _, hit := d.observe("sub-v6", ip); hit {
-			t.Fatalf("same IPv6 /64 (%s) must not trigger leak alert", ip)
+		if _, hit := d.observe(leakTestKey("sub-v6"), ip); hit {
+			t.Fatalf("same IPv6 /64 (%s) triggered", ip)
 		}
 	}
-	if _, hit := d.observe("sub-v6", "2001:db8:abcd:2::1"); hit {
-		t.Fatal("2 distinct /64 prefixes must stay under limit 2")
+	if _, hit := d.observe(leakTestKey("sub-v6"), "2001:db8:abcd:2::1"); hit {
+		t.Fatal("2 distinct /64 prefixes triggered with limit 2")
 	}
-	report, hit := d.observe("sub-v6", "2001:db8:abcd:3::1")
-	if !hit {
-		t.Fatal("3rd distinct /64 prefix must trigger leak alert")
-	}
-	if report.distinctIPs != 3 {
-		t.Fatalf("expected 3 distinct /64 prefixes, got %d", report.distinctIPs)
+	report, hit := d.observe(leakTestKey("sub-v6"), "2001:db8:abcd:3::1")
+	if !hit || report.distinctIPs != 3 {
+		t.Fatalf("third /64: hit=%v report=%+v", hit, report)
 	}
 }
 
-func TestSubLeakDetectorRequiresNewIPAfterCooldown(t *testing.T) {
+func TestSubLeakDetectorCooldownAndRecrossing(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	d := newSubLeakDetector(2, 24*time.Hour)
+	d := newUnthrottledLeakDetector(2, 30*time.Minute)
 	d.now = func() time.Time { return now }
+	key := leakTestKey("sub-a")
 
-	d.observe("sub-a", "198.51.100.1")
-	d.observe("sub-a", "198.51.100.2")
-	if _, hit := d.observe("sub-a", "198.51.100.3"); !hit {
+	for _, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"} {
+		d.observe(key, ip)
+	}
+	now = now.Add(15 * time.Minute)
+	d.observe(key, "198.51.100.3") // keep bucket and lastSent alive
+	now = now.Add(16 * time.Minute)
+	d.observe(key, "198.51.100.4") // fresh window: 1 live address
+	if _, hit := d.observe(key, "198.51.100.5"); hit {
+		t.Fatal("2 addresses in fresh window triggered with limit 2")
+	}
+	if _, hit := d.observe(key, "198.51.100.6"); hit {
+		t.Fatal("re-crossing inside cooldown bypassed lastSent cooldown")
+	}
+	if _, hit := d.observe(key, "198.51.100.4"); hit {
+		t.Fatal("known-address fetch fired inside cooldown")
+	}
+	now = now.Add(30 * time.Minute)
+	report, hit := d.observe(key, "198.51.100.4")
+	if !hit || report.distinctIPs != 3 {
+		t.Fatalf("deferred re-crossing after cooldown: hit=%v report=%+v", hit, report)
+	}
+}
+
+func TestSubLeakDetectorDefersNewAddressUntilCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d := newUnthrottledLeakDetector(2, 24*time.Hour)
+	d.now = func() time.Time { return now }
+	key := leakTestKey("sub-a")
+
+	d.observe(key, "198.51.100.1")
+	d.observe(key, "198.51.100.2")
+	if _, hit := d.observe(key, "198.51.100.3"); !hit {
 		t.Fatal("crossing limit must alert")
 	}
-
-	// Already-seen IP after cooldown must not repeat the same alert hourly.
 	now = now.Add(subLeakAlertCooldown + time.Minute)
-	if _, hit := d.observe("sub-a", "198.51.100.1"); hit {
-		t.Fatal("refresh from an already-seen IP must not re-fire alert")
+	if _, hit := d.observe(key, "198.51.100.1"); hit {
+		t.Fatal("known address without new signal must not re-alert")
 	}
-
-	// A new IP arriving inside cooldown is deferred until cooldown elapses.
-	if _, hit := d.observe("sub-a", "198.51.100.4"); !hit {
-		t.Fatal("new IP after cooldown must fire alert")
+	if _, hit := d.observe(key, "198.51.100.4"); !hit {
+		t.Fatal("new address after cooldown must alert")
 	}
 	now = now.Add(10 * time.Minute)
-	if _, hit := d.observe("sub-a", "198.51.100.5"); hit {
-		t.Fatal("new IP inside cooldown must be suppressed")
+	if _, hit := d.observe(key, "198.51.100.5"); hit {
+		t.Fatal("new address inside cooldown was not deferred")
 	}
 	now = now.Add(subLeakAlertCooldown)
-	report, hit := d.observe("sub-a", "198.51.100.1")
-	if !hit || report.distinctIPs != 5 {
-		t.Fatalf("pending new IP must fire once cooldown elapses; got hit=%v count=%d", hit, report.distinctIPs)
+	report, hit := d.observe(key, "198.51.100.1")
+	if !hit || report.distinctIPs != 3 || !report.lowerBound {
+		t.Fatalf("deferred new address: hit=%v report=%+v", hit, report)
 	}
 }
 
-func TestSubLeakDetectorWindowExpiryDropsOldIPs(t *testing.T) {
+func TestSubLeakDetectorWindowExpiryAndAccounting(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	d := newSubLeakDetector(2, 2*time.Hour)
+	d := newUnthrottledLeakDetector(2, time.Hour)
 	d.now = func() time.Time { return now }
+	key := leakTestKey("sub-a")
 
-	d.observe("sub-a", "198.51.100.1")
-	d.observe("sub-a", "198.51.100.2")
-
+	d.observe(key, "198.51.100.1")
+	d.observe(key, "198.51.100.2")
 	now = now.Add(2*time.Hour + time.Minute)
-	if _, hit := d.observe("sub-a", "198.51.100.3"); hit {
-		t.Fatal("expired IPs must not count toward the new window")
+	if _, hit := d.observe(key, "198.51.100.3"); hit {
+		t.Fatal("expired IPs counted toward the new window")
 	}
-	if _, hit := d.observe("sub-a", "198.51.100.4"); hit {
-		t.Fatal("2 IPs in fresh window must stay under limit 2")
+	if _, hit := d.observe(key, "198.51.100.4"); hit {
+		t.Fatal("2 live IPs triggered with limit 2")
 	}
-	if _, hit := d.observe("sub-a", "198.51.100.5"); !hit {
-		t.Fatal("3rd IP in fresh window must trigger alert")
+	if _, hit := d.observe(key, "198.51.100.5"); !hit {
+		t.Fatal("third live IP did not trigger")
 	}
+	assertLeakAccounting(t, d)
 }
 
-func TestSubLeakDetectorBoundsKeysAndSampleIPs(t *testing.T) {
+func TestSubLeakDetectorBudgetCapacityAndChurnAccounting(t *testing.T) {
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	d := newSubLeakDetector(2, 24*time.Hour)
-	d.capacity = 2
+	d := newUnthrottledLeakDetector(2, time.Hour)
 	d.now = func() time.Time { return now }
+	d.capacity = 2
+	d.maxIPs = 4
+	k1, k2, k3 := leakTestKey("sub-1"), leakTestKey("sub-2"), leakTestKey("sub-3")
 
-	d.observe("sub-1", "198.51.100.1")
-	d.observe("sub-2", "198.51.100.1")
-	d.observe("sub-3", "198.51.100.1")
-
-	if len(d.buckets) != 2 {
-		t.Fatalf("capacity must cap tracked subIDs at 2, got %d", len(d.buckets))
+	// Bucket cap is limit+1=3; the fourth address drops the oldest and marks lower bound.
+	for i := 1; i <= 4; i++ {
+		d.observe(k1, fmt.Sprintf("198.51.100.%d", i))
 	}
-	if _, exists := d.buckets["sub-1"]; exists {
-		t.Fatal("LRU eviction must drop oldest sub-1")
+	assertLeakAccounting(t, d)
+	if d.totalIPs != 3 {
+		t.Fatalf("bucket cap totalIPs = %d, want 3", d.totalIPs)
+	}
+	if !d.buckets[k1].truncated {
+		t.Fatal("bucket cap did not mark truncated")
 	}
 
-	d2 := newSubLeakDetector(6, 24*time.Hour)
-	d2.now = func() time.Time { return now }
+	// Global budget skips new addresses and keeps accounting exact.
+	d.observe(k2, "203.0.113.1")
+	if d.totalIPs != 4 {
+		t.Fatalf("totalIPs = %d, want 4 after budget fill", d.totalIPs)
+	}
+	d.observe(k2, "203.0.113.2")
+	d.observe(k2, "203.0.113.3")
+	assertLeakAccounting(t, d)
+	if d.totalIPs != 4 {
+		t.Fatalf("totalIPs = %d, want budget 4 after skipped addresses", d.totalIPs)
+	}
+	if !d.buckets[k2].truncated {
+		t.Fatal("budget skip did not mark bucket lower bound")
+	}
+
+	// Expiry releases all retained addresses from evicted buckets.
+	now = now.Add(2*time.Hour + time.Minute)
+	d.observe(k3, "203.0.113.9")
+	if d.totalIPs != 1 || len(d.buckets) != 1 {
+		t.Fatalf("expiry accounting: totalIPs=%d buckets=%d, want 1/1", d.totalIPs, len(d.buckets))
+	}
+
+	// Key capacity evicts the LRU bucket and its addresses.
+	d.capacity = 1
+	d.observe(k1, "203.0.113.10")
+	d.observe(k2, "203.0.113.11")
+	if _, ok := d.buckets[k3]; ok {
+		t.Fatal("key capacity did not evict LRU bucket")
+	}
+	assertLeakAccounting(t, d)
+}
+
+func TestSubLeakDetectorBoundsSamplesAndInvalidIP(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d := newUnthrottledLeakDetector(6, 24*time.Hour)
+	d.now = func() time.Time { return now }
 	var last subLeakReport
 	var hit bool
 	for i := 1; i <= 7; i++ {
-		last, hit = d2.observe("sub-many", fmt.Sprintf("198.51.100.%d", i))
+		last, hit = d.observe(leakTestKey("sub-many"), fmt.Sprintf("198.51.100.%d", i))
 	}
-	if !hit {
-		t.Fatal("7th IP must trigger for limit 6")
+	if !hit || len(last.sampleIPs) != subLeakSampleIPCap {
+		t.Fatalf("sample cap: hit=%v sample=%v", hit, last.sampleIPs)
 	}
-	if len(last.sampleIPs) != subLeakSampleIPCap {
-		t.Fatalf("sample IPs must be capped at %d, got %d", subLeakSampleIPCap, len(last.sampleIPs))
+	if _, hit := d.observe(leakTestKey("sub-x"), "unknown"); hit {
+		t.Fatal("unknown address sentinel was counted")
+	}
+	if _, hit := d.observe(leakTestKey("sub-x"), "not-an-ip"); hit {
+		t.Fatal("invalid address was counted")
 	}
 }
 
@@ -164,22 +253,90 @@ func TestSubLeakDetectorConcurrentAccess(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
-				d.observe(fmt.Sprintf("sub-%d", id%3), fmt.Sprintf("198.51.100.%d", i))
+				d.observe(leakTestKey(fmt.Sprintf("sub-%d", id%3)), fmt.Sprintf("198.51.100.%d", i))
 			}
 		}(g)
 	}
 	wg.Wait()
+	assertLeakAccounting(t, d)
 }
 
-func TestSUBControllerCheckSubscriptionLeakMasksSubIDAndCountsOmitted(t *testing.T) {
+func TestSubLeakDetectorAdmissionBurstAndCriticalEvent(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d := newSubLeakDetector(2, time.Hour)
+	d.now = func() time.Time { return now }
+	hits := 0
+	for i := 0; i < 300; i++ {
+		key := leakTestKey(fmt.Sprintf("sub-burst-%d", i))
+		d.observe(key, "198.51.100.1")
+		d.observe(key, "198.51.100.2")
+		if _, hit := d.observe(key, "198.51.100.3"); hit {
+			hits++
+		}
+	}
+	if hits != subLeakAlertBurst {
+		t.Fatalf("admitted hits = %d, want burst %d with frozen clock", hits, subLeakAlertBurst)
+	}
+	if !d.buckets[leakTestKey("sub-burst-299")].pending {
+		t.Fatal("throttled alert must keep pending state")
+	}
+	now = now.Add(2 * time.Second)
+	if _, hit := d.observe(leakTestKey("sub-burst-299"), "198.51.100.3"); !hit {
+		t.Fatal("throttled alert did not retry after admission refill")
+	}
+
+	bus := eventbus.New(0)
+	defer bus.Stop()
+	release := make(chan struct{})
+	defer close(release)
+	slowEntered := make(chan struct{}, 1)
+	bus.Subscribe("slow-leak", func(e eventbus.Event) {
+		if e.Type == eventbus.EventSubLeakDetected {
+			select {
+			case slowEntered <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+	})
+	critical := make(chan struct{}, 1)
+	bus.Subscribe("critical", func(e eventbus.Event) {
+		if e.Type == eventbus.EventXrayCrash {
+			critical <- struct{}{}
+		}
+	})
+	for i := 0; i < hits; i++ {
+		bus.Publish(eventbus.Event{Type: eventbus.EventSubLeakDetected, Source: "fp"})
+	}
+	select {
+	case <-slowEntered:
+	case <-time.After(time.Second):
+		t.Fatal("slow subscriber did not receive leak event")
+	}
+	bus.Publish(eventbus.Event{Type: eventbus.EventXrayCrash})
+	select {
+	case <-critical:
+	case <-time.After(time.Second):
+		t.Fatal("critical event was blocked behind slow leak subscriber")
+	}
+}
+
+func TestSUBControllerCheckSubscriptionLeakPublishesOpaqueData(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var events []eventbus.Event
+	d := newUnthrottledLeakDetector(2, 12*time.Hour)
 	ctrl := &SUBController{
-		leakDetector:      newSubLeakDetector(2, 12*time.Hour),
+		leakDetector:      d,
 		leakPublish:       func(e eventbus.Event) { events = append(events, e) },
 		trustedProxyCIDRs: "127.0.0.1/32",
 	}
+	const subID = "abcde"
+	key := subscriptionFetchKey(subID)
+	if another := subLeakFingerprint(subscriptionFetchKey("abcdf")); another == subLeakFingerprint(key) {
+		t.Fatal("distinct subscriptions collided on fingerprint")
+	}
 	obs := &subscriptionFetchObservation{
+		key: key,
 		identities: []service.SubscriptionFetchIdentity{
 			{Email: "alice@example.com"},
 			{Email: "alice@example.com"},
@@ -187,35 +344,51 @@ func TestSUBControllerCheckSubscriptionLeakMasksSubIDAndCountsOmitted(t *testing
 		},
 		omitted: 7,
 	}
-
 	for _, clientIP := range []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		req := httptest.NewRequest(http.MethodGet, "/sub/3ncfuektqb4o4z63", nil)
+		req := httptest.NewRequest(http.MethodGet, "/sub/"+subID, nil)
 		req.RemoteAddr = "127.0.0.1:45678"
 		req.Header.Set("X-Forwarded-For", clientIP)
 		c.Request = req
-		c.Params = gin.Params{{Key: "subid", Value: "3ncfuektqb4o4z63"}}
+		c.Params = gin.Params{{Key: "subid", Value: subID}}
 		ctrl.checkSubscriptionLeak(c, obs)
 	}
-
 	if len(events) != 1 {
-		t.Fatalf("expected exactly 1 leak event, got %d", len(events))
+		t.Fatalf("events = %d, want 1", len(events))
 	}
-	data, ok := events[0].Data.(*eventbus.SubLeakData)
-	if !ok {
-		t.Fatalf("expected *eventbus.SubLeakData, got %T", events[0].Data)
+	e := events[0]
+	wantFingerprint := subLeakFingerprint(key)
+	if e.Source != wantFingerprint || strings.Contains(e.Source, subID) {
+		t.Fatalf("Source = %q, want opaque %q", e.Source, wantFingerprint)
 	}
-	if data.SubID != "3ncf…4z63" {
-		t.Fatalf("SubID must be masked before leaving the panel, got %q", data.SubID)
-	}
-	if data.MoreEmails != 7 {
-		t.Fatalf("MoreEmails must include omitted observation rows (7), got %d", data.MoreEmails)
-	}
-	if data.DistinctIPs != 3 || data.LimitIPs != 2 || data.WindowHours != 12 {
-		t.Fatalf("unexpected counts: %+v", data)
+	data := e.Data.(*eventbus.SubLeakData)
+	if data.Fingerprint != wantFingerprint || strings.Contains(data.Fingerprint, subID) || utf8.RuneCountInString(data.Fingerprint) != 16 {
+		t.Fatalf("Fingerprint = %q, want bounded opaque %q", data.Fingerprint, wantFingerprint)
 	}
 	if len(data.Emails) != 2 || data.Emails[0] != "alice@example.com" || data.Emails[1] != "bob@example.com" {
-		t.Fatalf("expected deduplicated emails [alice bob], got %v", data.Emails)
+		t.Fatalf("Emails = %v", data.Emails)
+	}
+	if data.MoreEmails != 7 || !data.MoreEmailsApprox {
+		t.Fatalf("approximate overflow = %d approx=%v, want 7/true", data.MoreEmails, data.MoreEmailsApprox)
+	}
+	if data.DistinctIPs != 3 || data.LimitIPs != 2 || data.WindowHours != 12 || len(data.SampleIPs) != 3 {
+		t.Fatalf("unexpected event data: %+v", data)
+	}
+}
+
+func TestUniqueCappedEmailsCleansAndCapsLabels(t *testing.T) {
+	long := strings.Repeat("x", 400)
+	raw := []string{
+		"  alice\n@example.com ", "alice @example.com", "bob", "carol", "dave", "erin", "frank", long, "",
+	}
+	got, more := uniqueCappedEmails(raw, subLeakEmailCap)
+	if len(got) != subLeakEmailCap || more != 2 {
+		t.Fatalf("got %d emails more=%d, want %d/2", len(got), more, subLeakEmailCap)
+	}
+	for _, label := range got {
+		if strings.ContainsAny(label, "\r\n\t") || utf8.RuneCountInString(label) > 129 {
+			t.Fatalf("label not normalized/bounded: %q", label)
+		}
 	}
 }
