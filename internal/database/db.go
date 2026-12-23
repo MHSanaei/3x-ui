@@ -1794,6 +1794,13 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	// Ahead of the freedom seeders below, which match the long protocol name only.
+	if !slices.Contains(seedersHistory, "OutboundProtocolAliasFix") {
+		if err := upgradeStoredOutbounds("OutboundProtocolAliasFix", outboundcompat.SpellOutProtocol); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "FreedomFinalRulesReverseFix") {
 		if err := normalizeFreedomFinalRules(); err != nil {
 			return err
