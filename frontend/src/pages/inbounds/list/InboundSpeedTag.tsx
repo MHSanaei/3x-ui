@@ -1,5 +1,7 @@
+import { memo } from 'react';
 import { Tag, Tooltip } from 'antd';
 
+import { useLiveCounter, type LiveCounterStore } from '@/hooks/useLiveCounters';
 import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import { SPEED_TAG_CLASS_NAME, SPEED_TAG_STYLE } from '@/components/utility/speedTagStyle';
 
@@ -47,3 +49,23 @@ export function InboundSpeedTag({
     </Tooltip>
   );
 }
+
+interface InboundSpeedCellProps {
+  id: number;
+  speedStore: LiveCounterStore<number>;
+}
+
+export const InboundSpeedCell = memo(function InboundSpeedCell({
+  id,
+  speedStore,
+}: InboundSpeedCellProps) {
+  const speed = useLiveCounter(speedStore, id);
+  if (!isActiveSpeed(speed)) {
+    return (
+      <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
+        —
+      </Tag>
+    );
+  }
+  return <InboundSpeedTag speed={speed} withTooltip tableCell />;
+});

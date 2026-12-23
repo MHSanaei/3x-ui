@@ -15,6 +15,7 @@ import { OnlinesSchema, OnlineByNodeSchema, ActiveInboundsByNodeSchema } from '@
 import { DefaultsPayloadSchema, type DefaultsPayload } from '@/schemas/defaults';
 import type { InboundSummaryCounts } from '@/generated/types';
 
+import { sameCounters } from '@/hooks/useLiveCounters';
 import type { InboundSpeedEntry } from './list/types';
 import { summaryToInbound, useInboundSummary } from './summaryQuery';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
@@ -657,7 +658,10 @@ export function useInbounds(summaryMode = false) {
         lastOnlineMap?: Record<string, number>;
       };
       if (!summaryMode && Array.isArray(p.onlineClients)) {
-        setOnlineClients(p.onlineClients);
+        const next = p.onlineClients;
+        setOnlineClients((prev) =>
+          prev.length === next.length && prev.every((email, i) => email === next[i]) ? prev : next,
+        );
       }
       if (!summaryMode && p.onlineByGuid && typeof p.onlineByGuid === 'object') {
         const next = toGuidOnlineMap(p.onlineByGuid);
@@ -668,7 +672,12 @@ export function useInbounds(summaryMode = false) {
         setActiveByGuid((prev) => reuseGuidSets(prev, next));
       }
       if (!summaryMode && p.lastOnlineMap && typeof p.lastOnlineMap === 'object') {
-        setLastOnlineMap((prev) => ({ ...prev, ...p.lastOnlineMap! }));
+        const updates = p.lastOnlineMap;
+        setLastOnlineMap((prev) =>
+          Object.entries(updates).every(([email, at]) => prev[email] === at)
+            ? prev
+            : { ...prev, ...updates },
+        );
       }
       // Speed arrives from two independent 5s polls: the local Xray poll sends
       // `traffics` (local inbounds) and the node sync sends `nodeTraffics` (node
@@ -685,6 +694,8 @@ export function useInbounds(summaryMode = false) {
           if (tr.IsInbound === false) continue;
           byTag.set(tr.Tag, tr);
         }
+        // An unchanged tick keeps the map, so the cache effect cannot renew its age.
+        inboundSpeedCache.at = Date.now();
         setInboundSpeed((prev) => {
           const next = { ...prev };
           for (const ib of dbInboundsRef.current) {
@@ -699,7 +710,7 @@ export function useInbounds(summaryMode = false) {
               delete next[ib.id];
             }
           }
-          return next;
+          return sameCounters(prev, next) ? prev : next;
         });
       };
       if (Array.isArray(p.traffics)) applyTraffics(p.traffics, (ib) => ib.nodeId == null);
