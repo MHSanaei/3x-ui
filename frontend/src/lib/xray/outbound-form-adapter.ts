@@ -1,4 +1,5 @@
 import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
+import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
@@ -554,10 +555,7 @@ export interface RawOutboundRow {
 
 function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
   const next = { ...stream };
-  if (typeof next.method === 'string' && next.method !== '') {
-    next.network = next.method;
-  }
-  delete next.method;
+  canonicalizeStreamNames(next);
   liftLegacyXDriveService(next);
   const xh = next.xhttpSettings;
   if (xh && typeof xh === 'object' && !Array.isArray(xh)) {

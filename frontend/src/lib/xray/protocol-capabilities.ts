@@ -42,8 +42,8 @@ export function canEnableTls(values: CapabilityProtocolSlice): boolean {
   return TLS_NETWORKS.includes(values.streamSettings?.network ?? '');
 }
 
-// An XDRIVE outbound's tlsSettings shape only its HTTPS calls to the storage API (SNI, uTLS
-// fingerprint); xray-core 26.10.10 reads them on the dial side, never on a listener.
+// An XDRIVE stream's tlsSettings shape only its HTTPS calls to the storage API (SNI, uTLS
+// fingerprint). The core reads them on listeners too, but the panel offers them to outbounds alone.
 export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
   if (canEnableTls(values)) return true;
   return (

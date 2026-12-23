@@ -28,6 +28,7 @@ import { canEnableSniffing } from '@/lib/xray/protocol-capabilities';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
 import { XHttpStreamSettingsSchema } from '@/schemas/protocols/stream/xhttp';
+import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 
 // Plain-data adapter between the panel's stored inbound row shape and
@@ -146,10 +147,7 @@ const NETWORK_SETTINGS_KEY: Record<string, string> = {
 };
 
 function healStreamNetworkKey(stream: Record<string, unknown>): void {
-  if (typeof stream.method === 'string' && stream.method !== '') {
-    stream.network = stream.method;
-  }
-  delete stream.method;
+  canonicalizeStreamNames(stream);
   const network = typeof stream.network === 'string' ? stream.network : '';
   const key = NETWORK_SETTINGS_KEY[network];
   if (!key) return;

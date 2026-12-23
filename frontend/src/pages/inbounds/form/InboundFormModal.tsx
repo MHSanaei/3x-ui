@@ -989,12 +989,21 @@ export default function InboundFormModal({
     for (const k of ALL) {
       if (k !== `${next}Settings`) delete cleaned[k];
     }
-    if (next === 'xdrive') {
-      /* The core would read the inbound's TLS as the storage API's client TLS. */
+    const capability = {
+      protocol,
+      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+      streamSettings: { network: next },
+    };
+    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
+    const keepsSecurity =
+      (cleaned.security === 'tls' && canEnableTls(capability)) ||
+      (cleaned.security === 'reality' && canEnableReality(capability));
+    if (!keepsSecurity) {
       cleaned.security = 'none';
       delete cleaned.tlsSettings;
       delete cleaned.realitySettings;
-    } else {
+    }
+    if (next !== 'xdrive') {
       delete cleaned.address;
       delete cleaned.port;
     }

@@ -366,6 +366,42 @@ describe('InboundFormModal', () => {
     expect(stream.realitySettings).toBeUndefined();
   });
 
+  // The security radio offers no way back from a security the new transport cannot carry, and
+  // the core refuses REALITY outside RAW, XHTTP and gRPC.
+  it.each([
+    ['REALITY', 'mKCP', 'kcp'],
+    ['REALITY', 'WebSocket', 'ws'],
+    ['TLS', 'mKCP', 'kcp'],
+  ])('drops %s when the inbound switches to %s', async (security, label, network) => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    if (security === 'TLS') {
+      const certificates = [{ certificateFile: '/c.pem', keyFile: '/k.pem' }];
+      inbound.streamSettings = {
+        network: 'tcp',
+        security: 'tls',
+        tcpSettings: { header: { type: 'none' } },
+        tlsSettings: { serverName: 'example.com', certificates },
+      };
+    }
+    await renderCloneLikeEdit(inbound);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Stream' }));
+    const transport = screen.getByRole('combobox', { name: 'Transmission' });
+    const option = within(transport).getByRole('option', { name: label }) as HTMLOptionElement;
+    fireEvent.change(transport, { target: { value: option.value } });
+    fireEvent.click(primaryButton());
+
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    const stream = JSON.parse(payload.streamSettings) as Record<string, unknown>;
+    expect(stream).toMatchObject({ network, security: 'none' });
+    expect(stream).not.toHaveProperty('tlsSettings');
+    expect(stream).not.toHaveProperty('realitySettings');
+  });
+
   // xray-core runs MASQUE only on its own transport behind TLS, and leases tunnel
   // addresses from settings.address; picking the protocol must seed all three.
   it('adds a MASQUE inbound on its own transport with TLS and an address pool', async () => {

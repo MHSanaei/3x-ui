@@ -905,6 +905,39 @@ describe('outbound-form-adapter: xhttp xmux toggle', () => {
   });
 });
 
+describe('outbound-form-adapter: core transport names', () => {
+  const open = (streamSettings: Record<string, unknown>) =>
+    rawOutboundToFormValues({
+      protocol: 'vless',
+      tag: 'o',
+      settings: { address: '1.2.3.4', port: 443, id: '1', encryption: 'none' },
+      streamSettings,
+    });
+
+  it('opens a pasted raw outbound on the panel tcp transport and saves it there', () => {
+    const header = { type: 'none' };
+    const values = open({ network: 'raw', security: 'none', rawSettings: { header } });
+    expect(formValuesToWirePayload(values).streamSettings).toEqual({
+      network: 'tcp',
+      security: 'none',
+      tcpSettings: { header },
+    });
+  });
+
+  it('flattens the extra of a splithttpSettings block like an xhttpSettings one', () => {
+    const values = open({
+      method: 'splithttp',
+      security: 'none',
+      splithttpSettings: { path: '/up', extra: { xPaddingBytes: '1-2' } },
+    });
+    expect(values.streamSettings).toEqual({
+      network: 'xhttp',
+      security: 'none',
+      xhttpSettings: { path: '/up', xPaddingBytes: '1-2' },
+    });
+  });
+});
+
 describe('outbound-form-adapter: full optional-block round-trip', () => {
   const wire = {
     protocol: 'vless',

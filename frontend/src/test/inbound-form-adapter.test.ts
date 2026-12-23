@@ -216,6 +216,55 @@ describe('transportless streamSettings (wireguard / tunnel)', () => {
   });
 });
 
+describe('core transport names in a stored inbound', () => {
+  const save = (streamSettings: unknown) => {
+    const values = rawInboundToFormValues({ ...vlessRow, streamSettings });
+    const parsed = InboundFormSchema.parse(values);
+    return {
+      form: values.streamSettings as Record<string, unknown>,
+      wire: JSON.parse(formValuesToWirePayload(parsed).streamSettings) as Record<string, unknown>,
+    };
+  };
+
+  it('opens and saves a raw inbound as the panel tcp transport', () => {
+    const { form, wire } = save({
+      network: 'raw',
+      security: 'none',
+      rawSettings: { acceptProxyProtocol: true },
+    });
+    expect(form.network).toBe('tcp');
+    expect(wire).toEqual({
+      network: 'tcp',
+      security: 'none',
+      tcpSettings: { acceptProxyProtocol: true },
+    });
+  });
+
+  it('reads splithttp names on the separate download leg too', () => {
+    const { form } = save({
+      network: 'xhttp',
+      security: 'none',
+      splithttpSettings: {
+        path: '/up',
+        mode: 'packet-up',
+        downloadSettings: {
+          address: 'cdn.example.com',
+          port: 443,
+          method: 'splithttp',
+          splithttpSettings: { path: '/down' },
+        },
+      },
+    });
+    expect((form.xhttpSettings as Record<string, unknown>).path).toBe('/up');
+    expect((form.xhttpSettings as Record<string, unknown>).downloadSettings).toEqual({
+      address: 'cdn.example.com',
+      port: 443,
+      network: 'xhttp',
+      xhttpSettings: { path: '/down' },
+    });
+  });
+});
+
 describe('formValuesToWirePayload', () => {
   it('stringifies settings/streamSettings/sniffing with empty-array/default pruning', () => {
     const values = rawInboundToFormValues(vlessRow);

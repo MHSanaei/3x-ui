@@ -45,8 +45,8 @@ network writes its own settings key on the wire (`tcpSettings`, `kcpSettings`, �
 
 | Field              | Default     | Meaning                                                          |
 | ------------------ | ----------- | ---------------------------------------------------------------- |
-| `mtu`              | `1350`      | Maximum transmission unit, in bytes (576–1460).                  |
-| `tti`              | `20`        | Transmission time interval, in ms (10–100). Lower = more responsive, more overhead. |
+| `mtu`              | `1350`      | Maximum transmission unit, in bytes (21–8192; keep it at 4000 or less behind a FinalMask UDP mask). |
+| `tti`              | `20`        | Transmission time interval, in ms (10–1000). Lower = more responsive, more overhead. |
 | `uplinkCapacity`   | `5`         | Upload bandwidth budget, in **MB/s**.                            |
 | `downlinkCapacity` | `20`        | Download bandwidth budget, in **MB/s**.                          |
 | `cwndMultiplier`   | `1`         | Congestion-window multiplier; raise to push harder on good links. |
