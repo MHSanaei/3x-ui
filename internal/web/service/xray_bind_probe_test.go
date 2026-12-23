@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"runtime"
 	"strconv"
@@ -34,12 +35,7 @@ func TestV6OnlyPairConflictsSupported(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if !ipv6WildcardAvailable(tc.transport) {
-				t.Skipf("host has no usable IPv6 %s wildcard support", transportName(tc.transport))
-			}
-			if err := effectiveV6Only([]byte(tc.v6Stream), tc.v6Listen, tc.transport); err != nil {
-				t.Skipf("core cannot make sockopt.v6only effective on this host: %v", err)
-			}
+			requireCoreV6OnlySupport(t, tc.transport)
 			inbounds := `{"tag":"v6","listen":` + strconv.Quote(tc.v6Listen) + `,"port":65101,"protocol":"vless","streamSettings":` + tc.v6Stream + `},` +
 				`{"tag":"v4","listen":"127.0.0.1","port":65101,"protocol":"vless","streamSettings":` + tc.v4Stream + `}`
 			if got := v6OnlyPairConflicts(configFromInbounds(t, inbounds), nil); len(got) != 0 {
@@ -61,9 +57,7 @@ func TestV6OnlyPairConflictsRefusesIneffective(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if !ipv6WildcardAvailable(tc.bits) {
-				t.Skipf("host has no usable IPv6 %s wildcard support", transportName(tc.bits))
-			}
+			requireIPv6Wildcard(t, tc.bits)
 			if err := effectiveV6Only([]byte(tc.v6Stream), tc.v6Listen, tc.bits); err == nil {
 				t.Skipf("core makes sockopt.v6only effective despite the failing option on %s", runtime.GOOS)
 			}
@@ -197,12 +191,14 @@ func TestUnbindableSocketsUsesCoreSocketOptionsForV6Only(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if !ipv6WildcardAvailable(tc.bits) {
-				t.Skipf("host has no usable IPv6 %s wildcard support", transportName(tc.bits))
+			if tc.supported {
+				requireCoreV6OnlySupport(t, tc.bits)
+			} else {
+				requireIPv6Wildcard(t, tc.bits)
 			}
 			effectiveErr := effectiveV6Only([]byte(tc.stream), tc.listen, tc.bits)
 			if tc.supported && effectiveErr != nil {
-				t.Skipf("host core cannot make sockopt.v6only effective: %v", effectiveErr)
+				t.Fatalf("core did not make sockopt.v6only effective: %v", effectiveErr)
 			}
 			if !tc.supported && effectiveErr == nil {
 				t.Skipf("host core makes sockopt.v6only effective despite the failing option on %s", runtime.GOOS)
@@ -286,21 +282,27 @@ func effectiveV6Only(streamSettings []byte, listen string, transport transportBi
 	}, 0, transport)
 }
 
-func ipv6WildcardAvailable(transport transportBits) bool {
-	if transport == transportUDP {
-		conn, err := net.ListenPacket("udp6", "[::]:0")
-		if err != nil {
-			return false
-		}
-		_ = conn.Close()
-		return true
+func requireIPv6Wildcard(t *testing.T, transport transportBits) {
+	t.Helper()
+	network := transportName(transport) + "6"
+	release, _, err := openSocket(t, net.ListenConfig{}, network, "[::]:0")
+	if ipv6FamilyUnavailable(err) {
+		t.Skipf("host does not support %s wildcard sockets: %v", network, err)
 	}
-	ln, err := net.Listen("tcp6", "[::]:0")
 	if err != nil {
-		return false
+		t.Fatalf("independent %s wildcard bind: %v", network, err)
 	}
-	_ = ln.Close()
-	return true
+	release()
+}
+
+func requireCoreV6OnlySupport(t *testing.T, transport transportBits) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+		requireIPv6Wildcard(t, transport)
+	default:
+		t.Skipf("the pinned core or socket probe does not support V6Only on %s", runtime.GOOS)
+	}
 }
 
 func TestCoreInboundSocketConfigRejectsMalformedAndNullCustomSockopt(t *testing.T) {
@@ -344,9 +346,7 @@ func TestUnbindableSocketsV6OnlyRunningExemptionChecksChangedOptions(t *testing.
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no SO_REUSEPORT sharing semantics")
 	}
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireIPv6Wildcard(t, transportTCP)
 	if err := effectiveV6Only([]byte(unavailableCongestionStream), "::", transportTCP); err == nil {
 		t.Skip("unavailable congestion option is effective on this host")
 	}
@@ -371,9 +371,7 @@ func TestUnbindableSocketsToleratesIneffectiveV6OnlyOnIsolatedPort(t *testing.T)
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no SO_REUSEPORT sharing semantics")
 	}
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireIPv6Wildcard(t, transportTCP)
 	if err := effectiveV6Only([]byte(unavailableCongestionStream), "::", transportTCP); err == nil {
 		t.Skip("unavailable congestion option is effective on this host")
 	}
@@ -417,12 +415,10 @@ func TestRestartKeepsHealthyCoreWhenV6OnlySockoptMalformed(t *testing.T) {
 }
 
 func TestAcceptProxyProtocolProbePreservesConfiguredOption(t *testing.T) {
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireCoreV6OnlySupport(t, transportTCP)
 	stream := []byte(`{"network":"tcp","sockopt":{"v6only":true,"acceptProxyProtocol":true}}`)
 	if err := effectiveV6Only(stream, "::", transportTCP); err != nil {
-		t.Skipf("pinned core cannot make sockopt.v6only effective on %s: %v", runtime.GOOS, err)
+		t.Fatalf("pinned core did not make sockopt.v6only effective: %v", err)
 	}
 	sockopt, err := coreInboundSocketConfig(stream)
 	if err != nil || sockopt == nil || !sockopt.AcceptProxyProtocol {
@@ -442,9 +438,7 @@ func TestUnbindableSocketsV6OnlyIneffectiveExcludesDepartingRunningSocket(t *tes
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no SO_REUSEPORT sharing semantics")
 	}
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireIPv6Wildcard(t, transportTCP)
 	if err := effectiveV6Only([]byte(unavailableCongestionStream), "::", transportTCP); err == nil {
 		t.Skip("unavailable congestion option is effective on this host")
 	}
@@ -465,17 +459,93 @@ func TestUnbindableSocketsV6OnlyIneffectiveExcludesDepartingRunningSocket(t *tes
 	}
 }
 
+func TestUnbindableSocketsChecksIPv4WildcardBesideDepartingListener(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux loopback and SO_REUSEPORT semantics")
+	}
+	for _, tc := range []struct {
+		transport   transportBits
+		network     string
+		ineffective string
+	}{
+		{transportTCP, "tcp", unavailableCongestionStream},
+		{transportUDP, "kcp", unavailableUDPOptionStream},
+	} {
+		netName := transportName(tc.transport)
+		t.Run(netName, func(t *testing.T) {
+			requireIPv6Wildcard(t, tc.transport)
+
+			coreListen := net.ListenConfig{Control: coreListenControl}
+			old4, port, err := openSocket(t, coreListen, netName+"4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("hold running IPv4 listener: %v", err)
+			}
+			t.Cleanup(old4)
+			old6, _, err := openSocket(t, coreListen, netName+"6", net.JoinHostPort("::", strconv.Itoa(port)))
+			if err != nil {
+				t.Fatalf("hold running IPv6 listener: %v", err)
+			}
+			t.Cleanup(old6)
+			holder, _, err := openSocket(t, net.ListenConfig{}, netName+"4", net.JoinHostPort("127.0.0.2", strconv.Itoa(port)))
+			if err != nil {
+				t.Fatalf("hold independent IPv4 address: %v", err)
+			}
+			t.Cleanup(holder)
+
+			inbound := func(tag, host, stream string) string {
+				return fmt.Sprintf(`{"tag":%q,"listen":%q,"port":%d,"protocol":"vless","streamSettings":%s}`, tag, host, port, stream)
+			}
+			plain := fmt.Sprintf(`{"network":%q}`, tc.network)
+			v6Only := fmt.Sprintf(`{"network":%q,"sockopt":{"V6Only":true}}`, tc.network)
+			running := configFromInbounds(t, inbound("v4", "127.0.0.1", plain)+","+inbound("v6", "::", v6Only))
+			check := func(occupied bool) {
+				t.Helper()
+				for _, stream := range []string{plain, tc.ineffective} {
+					wanted := configFromInbounds(t, inbound("v6", "::", stream))
+					conflicts := unbindableSockets(wanted, running)
+					if occupied {
+						if len(conflicts) != 1 || conflicts[0].port != port || conflicts[0].shared != tc.transport ||
+							!strings.Contains(conflicts[0].refusal, "another process holds it") {
+							t.Errorf("stream %s beside external IPv4 listener: got %v, want bind refusal", stream, conflicts)
+						}
+					} else if len(conflicts) != 0 {
+						t.Errorf("stream %s after external listener closed: got %v, want no conflicts", stream, conflicts)
+					}
+				}
+			}
+			check(true)
+			holder()
+			check(false)
+		})
+	}
+}
+
+func TestUnbindableSocketsDoesNotAssumeIPv4CoverageOnProbeError(t *testing.T) {
+	release, port, err := openSocket(t, net.ListenConfig{}, "tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	inbound := func(sockopt string) string {
+		return fmt.Sprintf(`{"tag":"v6","listen":"::","port":%d,"protocol":"vless","streamSettings":{"network":"tcp","sockopt":%s}}`, port, sockopt)
+	}
+	running := configFromInbounds(t, inbound(`{"V6Only":true}`))
+	wanted := configFromInbounds(t, inbound(`{}`))
+	probes := v6OnlyProbes{{&running.InboundConfigs[0], transportTCP}: errors.New("probe unavailable")}
+	if got := bindRefusal(&wanted.InboundConfigs[0], transportTCP, running, probes); got != "another process holds it" {
+		t.Fatalf("bind refusal with unknown running probe = %q, want IPv4 holder refusal", got)
+	}
+}
+
 func requireFailingSockopt(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("only the Linux core applies these options before sockopt.v6only")
 	}
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireIPv6Wildcard(t, transportTCP)
 }
 
-// What the running core's sockets really hold decides, not whether an option changed.
+// Coverage inferred from a fresh probe matters more than whether options differ.
 func TestUnbindableSocketsJudgesTheFamiliesReallyHeld(t *testing.T) {
 	requireFailingSockopt(t)
 	hold := func(config net.ListenConfig, network string) int {
@@ -531,6 +601,10 @@ func TestV6OnlyPairConflictsAgainstTheRunningCore(t *testing.T) {
 	for _, tc := range []struct{ name, wanted, running, refusal string }{
 		{"already served without v6only", strings.Replace(lost, `"network":"tcp"`, `"network":"ws"`, 1), lost, ""},
 		{"served with v6only until now", lost, applied, "sockopt.v6only is not effective"},
+		{
+			"unreadable old options cannot establish IPv4 coverage",
+			lost, strings.Replace(applied, `"V6Only"`, `"customSockopt":[null],"V6Only"`, 1), "sockopt.v6only is not effective",
+		},
 		{
 			"unreadable option where v6only was already lost",
 			strings.Replace(applied, `"V6Only"`, `"customSockopt":[null],"V6Only"`, 1), lost, "contains a null entry",

@@ -63,8 +63,9 @@ func prepareV6OnlyE2E(t *testing.T) *gorm.DB {
 // must not replace the healthy core when the option stops taking effect.
 func TestXrayE2EV6OnlyPairRefusesIneffectiveBeforeReplacingHealthyCore(t *testing.T) {
 	db := prepareV6OnlyE2E(t)
+	requireCoreV6OnlySupport(t, transportTCP)
 	if err := effectiveV6Only([]byte(`{"network":"tcp","sockopt":{"v6only":true}}`), "::", transportTCP); err != nil {
-		t.Skipf("pinned core does not apply sockopt.v6only on %s: %v", runtime.GOOS, err)
+		t.Fatalf("pinned core did not make sockopt.v6only effective: %v", err)
 	}
 	if err := effectiveV6Only([]byte(unavailableCongestionStream), "::", transportTCP); err == nil {
 		t.Skipf("pinned core applies sockopt.v6only despite unavailable congestion on %s", runtime.GOOS)
@@ -155,8 +156,9 @@ func TestXrayE2EV6OnlyChangedOptionBesideIPv4HolderKeepsHealthyCore(t *testing.T
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no SO_REUSEPORT sharing semantics")
 	}
+	requireCoreV6OnlySupport(t, transportTCP)
 	if err := effectiveV6Only([]byte(`{"network":"tcp","sockopt":{"v6only":true}}`), "0.0.0.0", transportTCP); err != nil {
-		t.Skipf("pinned core does not apply sockopt.v6only on %s: %v", runtime.GOOS, err)
+		t.Fatalf("pinned core did not make sockopt.v6only effective: %v", err)
 	}
 	if err := effectiveV6Only([]byte(unavailableCongestionStream), "0.0.0.0", transportTCP); err == nil {
 		t.Skipf("pinned core applies sockopt.v6only despite unavailable congestion on %s", runtime.GOOS)
@@ -199,6 +201,48 @@ func TestXrayE2EV6OnlyChangedOptionBesideIPv4HolderKeepsHealthyCore(t *testing.T
 	}
 }
 
+func TestXrayE2EV6OnlyExpansionBesideDepartingIPv4KeepsHealthyCore(t *testing.T) {
+	db := prepareV6OnlyE2E(t)
+	requireFailingSockopt(t)
+	releaseIPv4, port, err := openSocket(t, net.ListenConfig{}, "tcp4", "127.0.0.2:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(releaseIPv4)
+	const noClients = `{"clients":[],"decryption":"none"}`
+	seedInboundConflict(t, "v6-only", "::", port, model.VLESS,
+		`{"network":"tcp","sockopt":{"V6Only":true}}`, noClients)
+	seedInboundConflict(t, "old-v4", "127.0.0.1", port, model.VLESS, `{"network":"tcp"}`, noClients)
+
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatalf("start the pinned core with both listeners: %v", err)
+	}
+	first := currentXrayProcess()
+	if first == nil || !first.IsRunning() {
+		t.Fatal("the pinned core did not start")
+	}
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", "old-v4").Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []string{`{"network":"tcp"}`, unavailableCongestionStream} {
+		if err := db.Model(&model.Inbound{}).Where("tag = ?", "v6-only").Update("stream_settings", stream).Error; err != nil {
+			t.Fatal(err)
+		}
+		err := svc.RestartXray(false)
+		if err == nil || !strings.Contains(err.Error(), "config refused") ||
+			!strings.Contains(err.Error(), "another process holds it") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+			t.Fatalf("restart with %s = %v, want held-port refusal", stream, err)
+		}
+		if currentXrayProcess() != first || !first.IsRunning() {
+			t.Fatal("a blocked wildcard expansion replaced the healthy core")
+		}
+		if err := verifyPostMoveCore(t.Context(), first); err != nil {
+			t.Fatalf("healthy API stopped serving after refusal: %v", err)
+		}
+	}
+}
+
 func TestXrayE2EMalformedV6OnlySockoptColdStartRefusesWithoutPanic(t *testing.T) {
 	prepareV6OnlyE2E(t)
 	port := freeLoopbackPort(t)
@@ -215,12 +259,10 @@ func TestXrayE2EMalformedV6OnlySockoptColdStartRefusesWithoutPanic(t *testing.T)
 
 func TestXrayE2EV6OnlyAcceptProxyProtocolKeepsRequirement(t *testing.T) {
 	prepareV6OnlyE2E(t)
-	if !ipv6WildcardAvailable(transportTCP) {
-		t.Skip("host has no usable IPv6 wildcard support")
-	}
+	requireCoreV6OnlySupport(t, transportTCP)
 	stream := `{"network":"tcp","sockopt":{"v6only":true,"acceptProxyProtocol":true}}`
 	if err := effectiveV6Only([]byte(stream), "::", transportTCP); err != nil {
-		t.Skipf("pinned core cannot make sockopt.v6only effective on %s: %v", runtime.GOOS, err)
+		t.Fatalf("pinned core did not make sockopt.v6only effective: %v", err)
 	}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))

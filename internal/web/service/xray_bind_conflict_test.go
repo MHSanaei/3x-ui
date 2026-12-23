@@ -910,8 +910,8 @@ func TestUnbindableSockets(t *testing.T) {
 			if tc.unixOnly && goruntime.GOOS == "windows" {
 				t.Skip("Windows has no SO_REUSEPORT; the core sets nothing there either")
 			}
-			if tc.needsIPv6 != 0 && !ipv6WildcardAvailable(tc.needsIPv6) {
-				t.Skipf("host has no usable IPv6 %s wildcard support", transportName(tc.needsIPv6))
+			if tc.needsIPv6 != 0 {
+				requireCoreV6OnlySupport(t, tc.needsIPv6)
 			}
 			var running *xray.Config
 			if tc.running != "" {

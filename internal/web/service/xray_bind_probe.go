@@ -182,11 +182,12 @@ func (p v6OnlyProbes) effective(ib *xray.InboundConfig, transport transportBits)
 	return p.probe(ib, 0, transport)
 }
 
-// effectiveBind is configBind with a wildcard's v6only kept only where the core applies it.
-func (p v6OnlyProbes) effectiveBind(ib *xray.InboundConfig, transport transportBits) bindAddr {
+// reprobedBind estimates coverage from a fresh socket, since host capabilities may have
+// changed. Only a confirmed ineffective option grants additional IPv4 coverage.
+func (p v6OnlyProbes) reprobedBind(ib *xray.InboundConfig, transport transportBits) bindAddr {
 	bind := configBind(ib)
-	if bind.v6only && isAnyListen(bind.listen) {
-		bind.v6only = p.effective(ib, transport) == nil
+	if bind.v6only && isAnyListen(bind.listen) && errors.Is(p.effective(ib, transport), errV6OnlyNotEffective) {
+		bind.v6only = false
 	}
 	return bind
 }
@@ -228,7 +229,7 @@ func v6OnlyPairs(cfg *xray.Config) []v6OnlyPair {
 }
 
 // v6OnlyPairConflicts verifies pairs the overlap rule excuses only through sockopt.v6only.
-// A pair the running core already serves without the option taking effect is excused.
+// Existing pairs are excused only when both configs re-probe with V6Only confirmed ineffective.
 func v6OnlyPairConflicts(cfg, runningCfg *xray.Config) []bindConflict {
 	pairs := v6OnlyPairs(cfg)
 	if len(pairs) == 0 {
@@ -242,9 +243,9 @@ func v6OnlyPairConflicts(cfg, runningCfg *xray.Config) []bindConflict {
 				continue
 			}
 			err := probes.effective(pair.v6only, transport)
-			_, unreadable := errors.AsType[sockoptBuildError](err)
-			if err == nil || !unreadable && slices.ContainsFunc(runningPairs, func(running v6OnlyPair) bool {
-				return running.sameAddresses(pair) && running.shared&transport != 0 && probes.effective(running.v6only, transport) != nil
+			if err == nil || errors.Is(err, errV6OnlyNotEffective) && slices.ContainsFunc(runningPairs, func(running v6OnlyPair) bool {
+				return running.sameAddresses(pair) && running.shared&transport != 0 &&
+					errors.Is(probes.effective(running.v6only, transport), errV6OnlyNotEffective)
 			}) {
 				continue
 			}

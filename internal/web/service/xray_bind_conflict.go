@@ -38,7 +38,7 @@ func (c bindConflict) String() string {
 }
 
 // unbindableSockets reports sockets newCfg adds that the kernel will not give the core.
-// Sockets the running config serves are the core's own and are never probed.
+// A bind probe skips address coverage already attributed to the running config.
 func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	if newCfg == nil {
 		return nil
@@ -73,11 +73,11 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	return conflicts
 }
 
-// bindRefusal probes what the running core does not hold already: the whole socket, or
-// only IPv4 where the inbound's wildcard gains it beside a running IPv6-only one.
+// bindRefusal probes a new socket or the extra IPv4 coverage a wildcard gains
+// compared with the running config.
 func bindRefusal(ib *xray.InboundConfig, transport transportBits, runningCfg *xray.Config, probes v6OnlyProbes) string {
 	bind := configBind(ib)
-	served, coreHoldsIPv4 := false, false
+	served, coversIPv4Wildcard := false, false
 	if runningCfg != nil {
 		for i := range runningCfg.InboundConfigs {
 			running := &runningCfg.InboundConfigs[i]
@@ -85,10 +85,10 @@ func bindRefusal(ib *xray.InboundConfig, transport transportBits, runningCfg *xr
 				isNonListeningHandler(running.Protocol) || isNonListeningStream(string(running.StreamSettings)) {
 				continue
 			}
-			runningBind := probes.effectiveBind(running, transport)
-			families, _, isIP := bindFamilies(runningBind)
+			runningBind := probes.reprobedBind(running, transport)
+			families, wildcard, _ := bindFamilies(runningBind)
 			served = served || listenOverlaps(bind, runningBind)
-			coreHoldsIPv4 = coreHoldsIPv4 || !isIP || families&familyIPv4 != 0
+			coversIPv4Wildcard = coversIPv4Wildcard || wildcard && families&familyIPv4 != 0
 		}
 	}
 	wantsV6Only := bind.v6only && isAnyListen(bind.listen)
@@ -116,8 +116,9 @@ func bindRefusal(ib *xray.InboundConfig, transport transportBits, runningCfg *xr
 			return buildErr.Error()
 		}
 	}
-	// The core keeps binding without the option, so only IPv4 held by another process refuses it.
-	if coreHoldsIPv4 || !isAnyListen(bind.listen) {
+	// Reuse-port can let a probe coexist with departing concrete listeners, but
+	// the kernel's decision can depend on the other sockets still present.
+	if coversIPv4Wildcard || !isAnyListen(bind.listen) {
 		return ""
 	}
 	refusal := bindErrorRefusal(probeBind("4", "0.0.0.0", ib.Port, transport), false)
