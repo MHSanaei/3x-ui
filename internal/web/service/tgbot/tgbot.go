@@ -80,12 +80,12 @@ func liveBot() *telego.Bot {
 	return bot
 }
 
-// clientDraft is one chat's add-client wizard state. Per-protocol secrets are
-// filled per-inbound on submit, so only the universal fields live here.
+// clientDraft is one chat's add-client wizard state: universal fields plus the
+// chosen Flow, with per-protocol secrets filled per inbound on submit.
 type clientDraft struct {
 	sync.Mutex
-	receiverInboundID  int
 	receiverInboundIDs []int
+	flow               string
 	email              string
 	limitIP            int
 	totalGB            int64

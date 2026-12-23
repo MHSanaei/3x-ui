@@ -52,12 +52,13 @@ var addClientExcludedProtocols = map[model.Protocol]bool{
 	model.HTTP:   true,
 }
 
-// getInboundsAttachPicker builds a toggle picker over multi-client inbounds
-// for the "attach more inbounds to the new client" step. Each row shows the
-// current selection state for the inbound; tapping fires
-// add_client_toggle_attach <id> which flips it and re-renders. A final
-// "Done" button (add_client_attach_done) returns to the field-edit screen.
+// getInboundsAttachPicker builds the toggle picker for attaching more inbounds;
+// rows fire add_client_toggle_attach and Done returns to the draft card.
 func (t *Tgbot) getInboundsAttachPicker(draft *clientDraft) (*telego.InlineKeyboardMarkup, error) {
+	return t.getInboundsAttachPickerWithSnapshot(draft, t.resolveDraftFlow(draft.receiverInboundIDs))
+}
+
+func (t *Tgbot) getInboundsAttachPickerWithSnapshot(draft *clientDraft, snap draftFlowSnapshot) (*telego.InlineKeyboardMarkup, error) {
 	inbounds, err := t.inboundService.GetAllInbounds()
 	if err != nil {
 		logger.Warning("GetAllInbounds run failed:", err)
@@ -70,6 +71,7 @@ func (t *Tgbot) getInboundsAttachPicker(draft *clientDraft) (*telego.InlineKeybo
 	for _, id := range draft.receiverInboundIDs {
 		selected[id] = true
 	}
+	shown := make(map[int]bool, len(draft.receiverInboundIDs))
 	var buttons []telego.InlineKeyboardButton
 	for _, ib := range inbounds {
 		if addClientExcludedProtocols[ib.Protocol] {
@@ -79,9 +81,26 @@ func (t *Tgbot) getInboundsAttachPicker(draft *clientDraft) (*telego.InlineKeybo
 		if selected[ib.Id] {
 			mark = "✅"
 		}
+		shown[ib.Id] = true
 		label := fmt.Sprintf("%s %s (%s)", mark, ib.Remark, ib.Protocol)
 		callback := t.encodeQuery(fmt.Sprintf("add_client_toggle_attach %d", ib.Id))
 		buttons = append(buttons, tu.InlineKeyboardButton(label).WithCallbackData(callback))
+	}
+	for _, id := range draft.receiverInboundIDs {
+		if shown[id] {
+			continue
+		}
+		label := fmt.Sprintf("⚠️ #%d", id)
+		if target, err := snap.target(id); err == nil {
+			remark := target.Remark
+			if remark == "" {
+				remark = fmt.Sprintf("#%d", id)
+			}
+			label = fmt.Sprintf("⚠️ %s (%s)", remark, target.Protocol)
+		}
+		shown[id] = true
+		buttons = append(buttons, tu.InlineKeyboardButton(label).
+			WithCallbackData(t.encodeQuery(fmt.Sprintf("add_client_toggle_attach %d", id))))
 	}
 	cols := 1
 	if len(buttons) >= 6 {
