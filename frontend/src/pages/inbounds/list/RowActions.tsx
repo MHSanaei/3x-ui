@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Button, Dropdown, type MenuProps } from 'antd';
+import { Button, Dropdown, Switch, type MenuProps } from 'antd';
 import {
   MoreOutlined,
   EditOutlined,
@@ -22,6 +22,7 @@ interface RowActionsMenuProps {
   subEnable: boolean;
   hasClients: boolean;
   onClick: (key: RowAction) => void;
+  onToggleEnable?: (next: boolean) => void;
   isMobile?: boolean;
   canMove?: boolean;
 }
@@ -134,6 +135,7 @@ export function RowActionsCell({
   subEnable,
   hasClients,
   onClick,
+  onToggleEnable,
   canMove,
 }: RowActionsMenuProps) {
   const { t } = useTranslation();
@@ -162,6 +164,15 @@ export function RowActionsCell({
           aria-label={t('more')}
         />
       </Dropdown>
+      {onToggleEnable && (
+        <Switch
+          size="small"
+          checked={record.enable}
+          title={t('pages.inbounds.enable')}
+          aria-label={t('pages.inbounds.enable')}
+          onChange={onToggleEnable}
+        />
+      )}
     </div>
   );
 }

@@ -1,8 +1,209 @@
+.inbounds-page .summary-card .ant-statistic-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+  margin-bottom: 6px;
+}
+
+.inbounds-page .summary-card .ant-statistic-content {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inbounds-page .summary-card .ant-statistic-content-prefix {
+  margin-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  font-size: 16px;
+}
+
+.inbounds-page .summary-card .summary-pair {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.inbounds-page .summary-card .dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.inbounds-page .summary-card .dot-green {
+  background: var(--ant-color-success);
+}
+
+.inbounds-page .summary-card .dot-gray {
+  background: var(--ant-color-text-quaternary);
+}
+
 .inbound-row-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.inbound-row-actions .ant-btn.ant-btn-sm {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  min-width: 24px;
+}
+
+.inbound-node-port-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.inbound-node-tag {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbound-port-badge {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.inbound-clients-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.inbound-traffic-speed-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.inbound-traffic-tag {
+  margin: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.inbound-speed-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.inbound-speed-line {
+  white-space: nowrap;
+}
+
+.inbound-speed-up {
+  color: var(--ant-color-info-text, var(--ant-color-primary));
+}
+
+.inbound-speed-down {
+  color: var(--ant-color-success-text, var(--ant-color-success));
+}
+
+.inbound-speed-idle {
+  color: var(--ant-color-text-quaternary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.inbounds-page .inbound-nowrap-col {
+  white-space: nowrap;
+}
+
+.inbound-inline-tag {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.inbounds-page th.resizable-th {
+  position: relative;
+  overflow: hidden;
+}
+
+.inbounds-page th.resizable-th .ant-table-column-sorters,
+.inbounds-page th.resizable-th .ant-table-column-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inbounds-page th.resizable-th.inbound-wrap-header .ant-table-column-title {
+  white-space: normal;
+  line-height: 1.15;
+  text-overflow: clip;
+}
+
+.inbounds-page .col-resize-handle {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 3;
+}
+
+.inbounds-page .col-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.inbounds-page .col-resize-handle:hover::after,
+.inbounds-page .col-resize-handle:focus-visible::after,
+.inbounds-page th.resizable-th.is-resizing .col-resize-handle::after {
+  background: var(--ant-color-primary);
+}
+
+.inbounds-page .col-resize-handle:focus-visible {
+  outline: none;
 }
 
 .protocol-tags {
@@ -145,13 +346,15 @@
 .inbound-remark-cell {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 2px;
   min-width: 0;
+  width: 100%;
 }
 
 .inbound-remark {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
