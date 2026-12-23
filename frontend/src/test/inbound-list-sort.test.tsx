@@ -58,6 +58,7 @@ function makeProps(overrides: Partial<InboundListProps> = {}): InboundListProps 
     onAddInbound: noop,
     onGeneralAction: noop,
     onRowAction: noop,
+    onSwitchEnable: noop,
     onBulkDelete: async () => true,
     ...overrides,
   };

@@ -23,7 +23,6 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 
-import { HttpUtil } from '@/utils';
 import { useLiveCounterStore } from '@/hooks/useLiveCounters';
 import { useMinuteClock } from '@/hooks/useMinuteClock';
 
@@ -57,6 +56,7 @@ export default function InboundList({
   onAddInbound,
   onGeneralAction,
   onRowAction,
+  onSwitchEnable,
   onBulkDelete,
 }: InboundListProps) {
   const { t } = useTranslation();
@@ -109,19 +109,6 @@ export default function InboundList({
       return hostRemarks.some((remark) => remark.toLowerCase().includes(q));
     });
   }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
-
-  const onSwitchEnable = useCallback(async (dbInbound: DBInboundRecord, next: boolean) => {
-    const previous = dbInbound.enable;
-    dbInbound.enable = next;
-    try {
-      const formData = new FormData();
-      formData.append('enable', String(next));
-      const msg = await HttpUtil.post(`/panel/api/inbounds/setEnable/${dbInbound.id}`, formData);
-      if (!msg?.success) dbInbound.enable = previous;
-    } catch {
-      dbInbound.enable = previous;
-    }
-  }, []);
 
   const hasAnyRemark = useMemo(
     () =>

@@ -71,6 +71,18 @@ interface CachedClientRollup {
   online?: { emails?: Set<string>; result: ClientRollup };
 }
 
+interface EnableToggle {
+  seq: number;
+  enable: boolean;
+}
+
+function withEnable(row: DBInboundInstance, enable = row.enable): DBInboundInstance {
+  if (row.enable === enable) return row;
+  const next = new DBInbound(row as DBInboundInit);
+  next.enable = enable;
+  return next;
+}
+
 const EMPTY_ONLINE: string[] = [];
 const EMPTY_ROLLUPS: Record<number, ClientRollup> = {};
 
@@ -268,14 +280,24 @@ export function useInbounds(summaryMode = false) {
     if (defaults.datepicker) setDatepicker(datepicker);
   }, [datepicker, defaults.datepicker]);
 
-  // dbInbounds mirrors the slim query data wrapped as DBInbound instances. The
+  // serverInbounds mirrors the slim query data wrapped as DBInbound instances. The
   // WS handlers rebuild only the rows they touch, so no refetch is needed.
-  const [dbInbounds, setDbInbounds] = useState<DBInboundInstance[]>([]);
+  const [serverInbounds, setServerInbounds] = useState<DBInboundInstance[]>([]);
   const [inboundGeneration, setInboundGeneration] = useState(0);
-  const dbInboundsRef = useRef<DBInboundInstance[]>([]);
+  const serverInboundsRef = useRef<DBInboundInstance[]>([]);
   useEffect(() => {
-    dbInboundsRef.current = dbInbounds;
+    serverInboundsRef.current = serverInbounds;
   });
+
+  // A toggle awaiting its response is laid over the server rows, so dropping it
+  // on failure reveals whatever the server reported in the meantime.
+  const [pendingEnable, setPendingEnable] = useState<Record<number, EnableToggle>>({});
+  const toggleSeqRef = useRef(0);
+  const appliedToggleRef = useRef(new Map<number, number>());
+  const dbInbounds = useMemo(() => {
+    if (Object.keys(pendingEnable).length === 0) return serverInbounds;
+    return serverInbounds.map((row) => withEnable(row, pendingEnable[row.id]?.enable));
+  }, [serverInbounds, pendingEnable]);
 
   const [inboundSpeed, setInboundSpeed] = useState<Record<number, InboundSpeedEntry>>(() =>
     Date.now() - inboundSpeedCache.at < SPEED_CACHE_TTL_MS ? inboundSpeedCache.data : {},
@@ -566,7 +588,7 @@ export function useInbounds(summaryMode = false) {
   if ((summaryMode || listData) && listData !== syncedSlim) {
     setSyncedSlim(listData);
     setInboundGeneration((generation) => generation + 1);
-    setDbInbounds(
+    setServerInbounds(
       summaryQuery.data && summaryMode
         ? summaryQuery.data.map(summaryToInbound)
         : ((listData ?? []) as { protocol: string; id: number }[]).map((row) => new DBInbound(row)),
@@ -628,16 +650,45 @@ export function useInbounds(summaryMode = false) {
       if (!dbInbound) return null;
       if (summaryMode) return dbInbound;
       setInboundGeneration((generation) => generation + 1);
-      setDbInbounds((prev) => {
+      setServerInbounds((prev) => {
         const next = prev.map((row) =>
           (row as unknown as { id: number }).id === id ? dbInbound : row,
         );
-        dbInboundsRef.current = next;
+        serverInboundsRef.current = next;
         return next;
       });
       return dbInbound;
     },
     [summaryMode],
+  );
+
+  const setInboundEnable = useCallback(
+    async ({ id }: { id: number }, enable: boolean) => {
+      toggleSeqRef.current += 1;
+      const seq = toggleSeqRef.current;
+      setPendingEnable((prev) => ({ ...prev, [id]: { seq, enable } }));
+      const formData = new FormData();
+      formData.append('enable', String(enable));
+      const msg = await HttpUtil.post(`/panel/api/inbounds/setEnable/${id}`, formData).catch(
+        () => null,
+      );
+      // Responses can overtake each other: an older toggle must not undo a newer one.
+      if (msg?.success && seq > (appliedToggleRef.current.get(id) ?? 0)) {
+        appliedToggleRef.current.set(id, seq);
+        const next = serverInboundsRef.current.map((row) =>
+          row.id === id ? withEnable(row, enable) : row,
+        );
+        serverInboundsRef.current = next;
+        setServerInbounds(next);
+        void queryClient.invalidateQueries({ queryKey: keys.inbounds.slim(), refetchType: 'none' });
+      }
+      setPendingEnable((prev) => {
+        if (prev[id]?.seq !== seq) return prev;
+        const { [id]: _settled, ...rest } = prev;
+        return rest;
+      });
+    },
+    [queryClient],
   );
 
   const loadLastOnline = useCallback(() => {
@@ -698,7 +749,7 @@ export function useInbounds(summaryMode = false) {
         inboundSpeedCache.at = Date.now();
         setInboundSpeed((prev) => {
           const next = { ...prev };
-          for (const ib of dbInboundsRef.current) {
+          for (const ib of serverInboundsRef.current) {
             if (!inScope(ib)) continue;
             const delta = byTag.get(ib.tag);
             if (delta) {
@@ -764,7 +815,7 @@ export function useInbounds(summaryMode = false) {
       // Rows carrying an update are rebuilt rather than patched in place: the
       // derived clientCount only recomputes when a row's identity changes.
       let touched = false;
-      const next = dbInboundsRef.current.map((ib) => {
+      const next = serverInboundsRef.current.map((ib) => {
         const upd = byId.get(ib.id);
         const stats = Array.isArray(ib.clientStats) ? ib.clientStats : null;
         let statsTouched = false;
@@ -820,8 +871,8 @@ export function useInbounds(summaryMode = false) {
       });
 
       if (!touched) return;
-      dbInboundsRef.current = next;
-      setDbInbounds(next);
+      serverInboundsRef.current = next;
+      setServerInbounds(next);
     },
     [summaryMode],
   );
@@ -864,6 +915,7 @@ export function useInbounds(summaryMode = false) {
     pageSize,
     refresh,
     hydrateInbound,
+    setInboundEnable,
     loadLastOnline,
     applyTrafficEvent,
     applyClientStatsEvent,

@@ -115,6 +115,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
     ipLimitEnable,
     refresh,
     hydrateInbound,
+    setInboundEnable,
     loadLastOnline,
     applyTrafficEvent,
     applyClientStatsEvent,
@@ -937,6 +938,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
                       onAddInbound={onAddInbound}
                       onGeneralAction={onGeneralAction}
                       onRowAction={onListRowAction}
+                      onSwitchEnable={setInboundEnable}
                       onBulkDelete={confirmBulkDelete}
                     />
                   </Col>
