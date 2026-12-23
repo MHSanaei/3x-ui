@@ -1,6 +1,7 @@
 import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
+import { canonicalSockoptKeys } from '@/schemas/protocols/stream/sockopt';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
 import { normalizeOpenVPNServerName } from '@/schemas/protocols/outbound/openvpn';
@@ -593,6 +594,10 @@ function hydrateStreamForm(stream: Raw): OutboundStreamFormValues {
   const next = { ...stream };
   canonicalizeStreamNames(next);
   liftLegacyXDriveService(next);
+  if (next.sockopt) next.sockopt = canonicalSockoptKeys(next.sockopt);
+  const { password, ...reality } = asObject(next.realitySettings);
+  // The core prefers "password" over the publicKey the form edits.
+  if (asString(password) !== '') next.realitySettings = { ...reality, publicKey: password };
   const xh = next.xhttpSettings;
   if (xh && typeof xh === 'object' && !Array.isArray(xh)) {
     const xhttp = flattenXhttpExtra(xh as Raw);

@@ -50,7 +50,7 @@ import {
 } from '@/schemas/forms/inbound-form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { Protocols, TRAFFIC_RESETS } from '@/schemas/primitives';
-import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
+import { newSockoptSettings } from '@/schemas/protocols/stream/sockopt';
 import { HysteriaStreamSettingsSchema } from '@/schemas/protocols/stream/hysteria';
 import {
   createHysteriaTlsSettingsWithDefaultCert,
@@ -383,7 +383,7 @@ export default function InboundFormModal({
 
   const toggleSockopt = (on: boolean) => {
     if (on) {
-      setV('streamSettings.sockopt', SockoptStreamSettingsSchema.parse({}));
+      setV('streamSettings.sockopt', newSockoptSettings());
     } else {
       setV('streamSettings.sockopt', undefined);
     }
@@ -1106,6 +1106,7 @@ export default function InboundFormModal({
               network={network}
               protocol={protocol}
               side="server"
+              onKcpMtu={(mtu) => setV('streamSettings.kcpSettings.mtu', mtu)}
             />
           )}
         />

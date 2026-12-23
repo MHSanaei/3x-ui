@@ -696,3 +696,40 @@ it.each([true, false])(
     expect(saved.xhttpSettings.xPaddingBytes).toBe('200-300');
   },
 );
+
+// A config written by hand or through the API may use the spellings xray-core documents.
+describe('stream keys in the spelling of the core', () => {
+  function load(streamSettings: Record<string, unknown>) {
+    return rawInboundToFormValues({ ...vlessRow, streamSettings });
+  }
+  function save(streamSettings: Record<string, unknown>) {
+    const values = InboundFormSchema.parse(load(streamSettings));
+    return JSON.parse(formValuesToWirePayload(values).streamSettings);
+  }
+
+  it('shows and saves a REALITY target, clock tolerance and fingerprint', () => {
+    const reality = {
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: {
+        dest: 8443,
+        maxTimeDiff: 60000,
+        serverNames: ['a.example'],
+        privateKey: 'k',
+        settings: { publicKey: 'p', fingerprint: 'unsafe' },
+      },
+    };
+    const shown = { target: '8443', maxTimediff: 60000, settings: { fingerprint: 'chrome' } };
+    expect(load(reality).streamSettings).toMatchObject({ realitySettings: shown });
+    expect(save(reality)).toMatchObject({ realitySettings: shown });
+  });
+
+  it('saves a socket block without adding or changing its congestion algorithm', () => {
+    const tcp = { network: 'tcp', security: 'none', tcpSettings: {} };
+    expect(save({ ...tcp, sockopt: { mark: 255 } }).sockopt).toEqual({ mark: 255 });
+    expect(save({ ...tcp, sockopt: { mark: 255, tcpCongestion: 'htcp' } }).sockopt).toEqual({
+      mark: 255,
+      tcpcongestion: 'htcp',
+    });
+  });
+});

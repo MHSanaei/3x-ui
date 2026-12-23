@@ -6,7 +6,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { selectTagRender } from '@/components/form/SelectTag';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
-import { ALPN_OPTION, UTLS_FINGERPRINT } from '@/schemas/primitives';
+import { ALPN_OPTION, REALITY_FINGERPRINTS, UTLS_FINGERPRINT } from '@/schemas/primitives';
 import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 import { XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 
@@ -14,10 +14,7 @@ import { XmuxSection } from './XmuxFields';
 
 const root = 'streamSettings.xhttpSettings.downloadSettings';
 
-// The core refuses to build a REALITY client whose fingerprint is unsafe or unknown.
-const REALITY_FINGERPRINT_OPTIONS = Object.values(UTLS_FINGERPRINT)
-  .filter((fp) => fp !== UTLS_FINGERPRINT.UTLS_UNSAFE)
-  .map((fp) => ({ value: fp, label: fp }));
+const REALITY_FINGERPRINT_OPTIONS = REALITY_FINGERPRINTS.map((fp) => ({ value: fp, label: fp }));
 
 const TLS_FINGERPRINT_OPTIONS = Object.values(UTLS_FINGERPRINT).map((fp) => ({
   value: fp,

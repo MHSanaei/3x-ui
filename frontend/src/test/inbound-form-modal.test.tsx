@@ -538,6 +538,54 @@ describe('InboundFormModal', () => {
     expect(JSON.parse(payload.streamSettings).finalmask.udp).toEqual([filter]);
   });
 
+  async function savedStream(streamSettings: Record<string, unknown>, edit = () => {}) {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    const inbound = cloneLikeVlessInbound('');
+    await renderCloneLikeEdit(new DBInbound({ ...inbound, streamSettings }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    edit();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    fireEvent.click(primaryButton());
+    const isUpdate = ([url]: unknown[]) => url === '/panel/api/inbounds/update/42';
+    await waitFor(() => expect(post.mock.calls.some(isUpdate)).toBe(true));
+    const payload = post.mock.calls.find(isUpdate)![1] as { streamSettings: string };
+    return JSON.parse(payload.streamSettings);
+  }
+
+  // Only a client reads it, so the inbound form has no control for it; the value is the operator's.
+  it('keeps a stored ECH sockopt', async () => {
+    const echSockopt = { dialerProxy: 'warp' };
+    const stream = await savedStream({
+      network: 'tcp',
+      security: 'tls',
+      tcpSettings: { header: { type: 'none' } },
+      tlsSettings: {
+        certificates: [{ certificateFile: '/a.crt', keyFile: '/a.key' }],
+        echSockopt,
+      },
+    });
+    expect(stream.tlsSettings.echSockopt).toMatchObject(echSockopt);
+  });
+
+  // DNS answers do not fit the default 1350: a transfer over the pinned core stalled there.
+  it('lowers the mKCP MTU when the xDNS mask is picked', async () => {
+    const stream = await savedStream(
+      {
+        network: 'kcp',
+        security: 'none',
+        kcpSettings: { mtu: 1350 },
+        finalmask: { udp: [{ type: 'sudoku', settings: { password: 'p' } }] },
+      },
+      () => chooseSelectOption('finalmask_udp_0_type', 'xDNS'),
+    );
+    expect(stream.kcpSettings.mtu).toBe(900);
+  });
+
   // xray-core 26.12.22 (#6769, #7416, #7456, #7593) extended xmc; an unregistered key is lost on save.
   it('saves every xmc key across an edit', async () => {
     const post = vi.mocked(HttpUtil.post);

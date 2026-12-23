@@ -681,7 +681,7 @@ func applyHysteriaTLS(proxy, tlsSettings, clientTLS map[string]any) {
 		proxy["skip-cert-verify"] = true
 	}
 	if fp, _ := clientTLS["fingerprint"].(string); fp != "" {
-		proxy["client-fingerprint"] = fp
+		proxy["client-fingerprint"] = mihomoClientFingerprint(fp)
 	}
 	applyMihomoCertChecks(proxy, clientTLS)
 }
@@ -730,6 +730,17 @@ func applyHysteriaFinalMask(proxy, stream map[string]any) {
 	if hopPorts := hysteriaHopPorts(stream); hopPorts != "" {
 		proxy["ports"] = hopPorts
 	}
+}
+
+// mihomoClientFingerprint names the browser of a pinned uTLS build ("hellochrome_155"), which is
+// all Mihomo knows.
+func mihomoClientFingerprint(name string) string {
+	build, pinned := strings.CutPrefix(strings.ToLower(name), "hello")
+	if !pinned {
+		return name
+	}
+	browser, _, _ := strings.Cut(build, "_")
+	return browser
 }
 
 // Mihomo supports only one certificate fingerprint, so mihomoCertFingerprint
@@ -1109,10 +1120,11 @@ func xhttpClashDownload(down map[string]any) map[string]any {
 	security = strings.ToLower(security)
 	ds["tls"] = security == "tls" || security == "reality"
 	sec, _ := down[security+"Settings"].(map[string]any)
-	for src, dst := range map[string]string{"serverName": "servername", "fingerprint": "client-fingerprint"} {
-		if v, ok := sec[src].(string); ok {
-			ds[dst] = v
-		}
+	if v, ok := sec["serverName"].(string); ok {
+		ds["servername"] = v
+	}
+	if v, ok := sec["fingerprint"].(string); ok {
+		ds["client-fingerprint"] = mihomoClientFingerprint(v)
 	}
 	if security == "tls" {
 		if v, ok := sec["allowInsecure"].(bool); ok {
@@ -1423,7 +1435,7 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 				}
 			}
 			if fingerprint, ok := tlsSettings["fingerprint"].(string); ok && fingerprint != "" {
-				proxy["client-fingerprint"] = fingerprint
+				proxy["client-fingerprint"] = mihomoClientFingerprint(fingerprint)
 			}
 			if alpn, ok := externalProxyALPNList(tlsSettings["alpn"]); ok {
 				out := make([]string, 0, len(alpn))
@@ -1468,7 +1480,7 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 		}
 		proxy["client-fingerprint"] = "chrome"
 		if fingerprint, ok := realitySettings["fingerprint"].(string); ok && fingerprint != "" {
-			proxy["client-fingerprint"] = fingerprint
+			proxy["client-fingerprint"] = mihomoClientFingerprint(fingerprint)
 		}
 		return true
 	default:

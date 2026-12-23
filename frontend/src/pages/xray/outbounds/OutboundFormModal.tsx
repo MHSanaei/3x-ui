@@ -762,6 +762,11 @@ export default function OutboundFormModal({
                               onChange={field.onChange}
                               network={network}
                               protocol={protocol}
+                              onKcpMtu={(mtu) =>
+                                methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
+                                  shouldDirty: true,
+                                })
+                              }
                             />
                           )}
                         />

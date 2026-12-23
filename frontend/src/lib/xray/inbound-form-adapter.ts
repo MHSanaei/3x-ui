@@ -26,7 +26,11 @@ import {
 } from '@/lib/xray/stream-wire-normalize';
 import { canEnableSniffing } from '@/lib/xray/protocol-capabilities';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
-import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
+import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
+import {
+  canonicalSockoptKeys,
+  SockoptStreamSettingsSchema,
+} from '@/schemas/protocols/stream/sockopt';
 import { XHttpStreamSettingsSchema } from '@/schemas/protocols/stream/xhttp';
 import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
@@ -195,14 +199,12 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
         xhttp.enableXmux = true;
       }
     }
+    if (streamRecord.realitySettings) {
+      streamRecord.realitySettings = canonicalRealityValues(streamRecord.realitySettings);
+    }
     const so = streamRecord.sockopt;
     if (so && typeof so === 'object' && !Array.isArray(so)) {
-      const raw = { ...(so as Record<string, unknown>) };
-      // Imported/API configs may use lowercase v6only; the form key is V6Only.
-      if ('v6only' in raw) {
-        if (!('V6Only' in raw)) raw.V6Only = Boolean(raw.v6only);
-        delete raw.v6only;
-      }
+      const raw = canonicalSockoptKeys(so) as Record<string, unknown>;
       const parsed = SockoptStreamSettingsSchema.safeParse(raw);
       if (parsed.success) {
         streamRecord.sockopt = { ...raw, ...parsed.data };

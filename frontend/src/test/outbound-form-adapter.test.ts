@@ -990,3 +990,29 @@ describe('outbound-form-adapter: full optional-block round-trip', () => {
     expect(settings.multiplex).toMatchObject({ maxInnerConns: 8, xudpMaxInnerConns: 16 });
   });
 });
+
+// The core reads both spellings and prefers "password", so an edit of the shown key must be the one that counts.
+describe('outbound-form-adapter: stream keys in the spelling of the core', () => {
+  it('loads tcpCongestion and the REALITY password into the fields the form edits', () => {
+    const form = rawOutboundToFormValues({
+      protocol: 'vless',
+      settings: { address: 'a.example', port: 443, id: 'u', encryption: 'none' },
+      streamSettings: {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { serverName: 'a.example', password: 'new', publicKey: 'old' },
+        sockopt: { tcpCongestion: 'htcp' },
+      },
+    });
+    expect(form.streamSettings).toMatchObject({
+      realitySettings: { serverName: 'a.example', publicKey: 'new' },
+      sockopt: { tcpcongestion: 'htcp' },
+    });
+    expect(formValuesToWirePayload(form).streamSettings).toEqual({
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: { serverName: 'a.example', publicKey: 'new' },
+      sockopt: { tcpcongestion: 'htcp' },
+    });
+  });
+});

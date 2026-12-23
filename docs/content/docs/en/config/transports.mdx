@@ -166,8 +166,9 @@ TLS. Masks are configured per direction:
   reproduces the old mKCP header obfuscation; `udphop` rotates the remote port —
   and optionally the remote IP — on an interval or per connection to dodge port
   blocking.)
-- **QUIC params** — congestion control (`reno`, `bbr`, `brutal`, `force-brutal`),
-  Brutal up/down rates, and receive-window tuning. On an inbound, **UDP Hop** sets
+- **QUIC params** — congestion control (`reno`, `bbr`, `brutal`, `force-brutal`, or
+  Auto: Hysteria negotiates the rate and everything else runs BBR), Brutal up/down
+  rates, and receive-window tuning. On an inbound, **UDP Hop** sets
   the port range advertised to clients (the share link's `mport` and the JSON
   subscription's `udphop` mask); the server still listens on its own port. Since
   Xray 26.9.9 a client hops only through the `udphop` mask, so the panel converts
@@ -200,6 +201,18 @@ header goes out first. An inbound's own mask expects the header from the balance
 front of it, so share links and JSON subscriptions leave it out; set the mask on a
 host when clients must send the header themselves.
 
+Not every network can carry every mask, so the form offers only those known to work:
+
+- **REALITY** takes the TCP masks `filter`, `proxy-protocol` and `sudoku`. The panel
+  refuses the others, because they can crash Xray under it.
+- **Hysteria** and **MASQUE** take every UDP mask except `xdns` and `xicmp`. A
+  `hysteria2://` link and Clash can name only `salamander`; clients get the others
+  through the JSON subscription.
+- **XHTTP** and **MASQUE** use the UDP masks and QUIC params over HTTP/3, on both sides.
+- **XDRIVE** takes `noise` as its only UDP mask, and only over HTTP/3.
+- **Shadowsocks** runs its native UDP through the UDP masks, except `noise`, `realm`,
+  `xdns` and `xicmp`.
+
 FinalMask replaces the per-transport `header`/`seed` obfuscation that older Xray
 builds exposed.
 
@@ -211,7 +224,7 @@ useful fields:
 | Field                 | Default | Meaning                                                          |
 | --------------------- | ------- | ---------------------------------------------------------------- |
 | `tcpFastOpen`         | `false` | Enable TCP Fast Open.                                            |
-| `tcpcongestion`       | `bbr`   | Congestion control: `bbr`, `cubic`, or `reno`.                  |
+| `tcpcongestion`       | `bbr`   | Any algorithm the kernel has, such as `bbr`, `cubic` or `reno`; empty uses the system default. |
 | `tproxy`              | `off`   | Transparent proxy mode: `off`, `redirect`, or `tproxy`.          |
 | `domainStrategy`      | `AsIs`  | How addresses resolve (`UseIP`, `ForceIPv4`, …).                 |
 | `dialerProxy`         | _(none)_| Chain this outbound's dialing through another outbound tag.      |

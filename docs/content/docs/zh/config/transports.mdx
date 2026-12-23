@@ -151,7 +151,8 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
   `noise`、`sudoku`、`realm`，以及仅限客户端的 `udphop`、`turn` 和仅限入站的 `filter`。（`mkcp-legacy` 重现旧版
   mKCP 的头部混淆；`udphop` 按时间间隔或按连接轮换远端端口——也可轮换远端 IP——以规避
   端口封锁。）
-- **QUIC 参数** — 拥塞控制（`reno`、`bbr`、`brutal`、`force-brutal`）、Brutal 上/下行
+- **QUIC 参数** — 拥塞控制（`reno`、`bbr`、`brutal`、`force-brutal`，或 Auto：Hysteria
+  协商速率，其余使用 BBR）、Brutal 上/下行
   速率以及接收窗口调优。在入站上，**UDP Hop** 设置向客户端公布的端口范围（分享链接的
   `mport` 和 JSON 订阅中的 `udphop` 掩码）；服务器本身仍只监听自己的端口。自 Xray
   26.9.9 起客户端只通过 `udphop` 掩码跳端口，因此面板会把客户端旧的
@@ -179,6 +180,16 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
 掩码等待的是前方负载均衡器发来的头部，所以分享链接和 JSON 订阅会去掉它；如果需要客户端
 自己发送头部，请在主机（host）上设置该掩码。
 
+并非每种网络都能承载所有掩码，因此表单只提供已验证可用的那些：
+
+- **REALITY** 只接受 TCP 掩码 `filter`、`proxy-protocol` 和 `sudoku`。其余掩码在 REALITY 下可能使
+  Xray 崩溃，面板会拒绝它们。
+- **Hysteria** 和 **MASQUE** 接受除 `xdns` 和 `xicmp` 以外的所有 UDP 掩码。`hysteria2://` 链接和
+  Clash 只能表示 `salamander`；其余掩码由客户端通过 JSON 订阅获得。
+- **XHTTP** 和 **MASQUE** 在 HTTP/3 上，两端都使用 UDP 掩码和 QUIC 参数。
+- **XDRIVE** 的 UDP 掩码只接受 `noise`，且仅在 HTTP/3 上有效。
+- **Shadowsocks** 的原生 UDP 会经过 UDP 掩码，但 `noise`、`realm`、`xdns` 和 `xicmp` 除外。
+
 FinalMask 取代了旧版 Xray 构建中暴露的、按每种传输各自实现的 `header`/`seed` 混淆。
 
 ## sockopt — 底层套接字选项
@@ -188,7 +199,7 @@ FinalMask 取代了旧版 Xray 构建中暴露的、按每种传输各自实现�
 | 字段                  | 默认值  | 含义                                                            |
 | --------------------- | ------- | ---------------------------------------------------------------- |
 | `tcpFastOpen`         | `false` | 启用 TCP Fast Open。                                            |
-| `tcpcongestion`       | `bbr`   | 拥塞控制：`bbr`、`cubic` 或 `reno`。                           |
+| `tcpcongestion`       | `bbr`   | 内核提供的任意算法，如 `bbr`、`cubic` 或 `reno`；留空则使用系统默认。 |
 | `tproxy`              | `off`   | 透明代理模式：`off`、`redirect` 或 `tproxy`。                  |
 | `domainStrategy`      | `AsIs`  | 地址如何解析（`UseIP`、`ForceIPv4`……）。                      |
 | `dialerProxy`         | _(无)_  | 将此出站的拨号链式经过另一个出站标签。                         |
