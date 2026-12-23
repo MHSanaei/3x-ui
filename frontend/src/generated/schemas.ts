@@ -496,6 +496,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -528,6 +531,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "subListen": {
         "type": "string"
+      },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
       },
       "subPath": {
         "type": "string"
@@ -839,6 +846,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",
@@ -1426,6 +1434,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -1458,6 +1469,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "subListen": {
         "type": "string"
+      },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
       },
       "subPath": {
         "type": "string"
@@ -1779,6 +1794,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",

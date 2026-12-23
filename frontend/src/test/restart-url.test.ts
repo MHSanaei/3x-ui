@@ -10,6 +10,7 @@ describe('panelUrlAfterRestart', () => {
       name: 'a TLS-terminating proxy on its own port keeps its scheme and port',
       current: 'https://panel.example.com:8443/panel/settings#security',
       restart: plain2053,
+      settings: { webDomain: '::ffff:192.0.2.1' },
       want: 'https://panel.example.com:8443/panel/settings#security',
     },
     {
@@ -49,6 +50,34 @@ describe('panelUrlAfterRestart', () => {
       restart: plain2053,
       settings: { webDomain: '2001:db8::7' },
       want: 'http://[2001:db8::7]:2053/panel/settings',
+    },
+    {
+      name: 'a direct IP entry follows a saved IPv4-mapped IPv6 address with a dotted tail',
+      current: 'http://192.0.2.10:2053/panel/settings',
+      restart: plain2053,
+      settings: { webDomain: '::ffff:192.0.2.1' },
+      want: 'http://[::ffff:c000:201]:2053/panel/settings',
+    },
+    {
+      name: 'a direct IP entry still follows the hexadecimal IPv4-mapped IPv6 form',
+      current: 'http://192.0.2.10:2053/panel/settings',
+      restart: plain2053,
+      settings: { webDomain: '::ffff:c000:201' },
+      want: 'http://[::ffff:c000:201]:2053/panel/settings',
+    },
+    {
+      name: 'a direct IP entry still follows a saved IPv4 address',
+      current: 'http://192.0.2.10:2053/panel/settings',
+      restart: plain2053,
+      settings: { webDomain: '192.0.2.1' },
+      want: 'http://192.0.2.1:2053/panel/settings',
+    },
+    {
+      name: 'an invalid dotted IPv6 tail keeps the current host',
+      current: 'http://192.0.2.10:2053/panel/settings',
+      restart: plain2053,
+      settings: { webDomain: '::ffff:192.0.2.999' },
+      want: 'http://192.0.2.10:2053/panel/settings',
     },
   ])('$name', ({ current, restart, settings, want }) => {
     expect(panelUrlAfterRestart(current, restart, settings ?? {})).toBe(want);

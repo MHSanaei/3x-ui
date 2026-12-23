@@ -84,6 +84,7 @@ type SUBController struct {
 	jsonAlwaysArray    bool
 	jsonEnabled        bool
 	clashEnabled       bool
+	pageDisabled       bool
 	subEncrypt         bool
 	updateInterval     string
 
@@ -114,6 +115,7 @@ type subControllerConfig struct {
 	subJsonAlwaysArray     bool
 	subJsonEnabled         bool
 	subClashEnabled        bool
+	subPageEnabled         bool
 
 	subEncrypt     bool
 	remarkTemplate string
@@ -121,6 +123,7 @@ type subControllerConfig struct {
 
 	subJsonMux            string
 	subJsonRules          string
+	subJsonDomainStrategy string
 	subJsonRoutingRules   string
 	subJsonDns            string
 	subJsonFinalMask      string
@@ -198,6 +201,11 @@ func WithSUBClashEnabled(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subClashEnabled = value }
 }
 
+// WithSUBPageEnabled turns the HTML subscription page on or off; it is on by default.
+func WithSUBPageEnabled(value bool) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subPageEnabled = value }
+}
+
 func WithSUBEncryption(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subEncrypt = value }
 }
@@ -216,6 +224,10 @@ func WithSUBJsonMux(value string) SUBControllerOption {
 
 func WithSUBJsonRules(value string) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subJsonRules = value }
+}
+
+func WithSUBJsonDomainStrategy(value string) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subJsonDomainStrategy = value }
 }
 
 func WithSUBJsonRoutingRules(value string) SUBControllerOption {
@@ -303,6 +315,7 @@ func defaultSUBControllerConfig() subControllerConfig {
 		remarkTemplate: service.DefaultRemarkTemplate,
 		updateInterval: "12",
 		subProfileMode: service.SubProfileModeNone,
+		subPageEnabled: true,
 	}
 }
 
@@ -323,6 +336,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 	subJsonSvc := NewSubJsonService(config.subJsonMux, config.subJsonRules, config.subJsonFinalMask, config.subJsonRoutingRules, sub)
 	subJsonSvc.SetObservatoryConfig(config.subJsonObservatory)
 	subJsonSvc.SetDnsConfig(config.subJsonDns)
+	subJsonSvc.SetDomainStrategy(config.subJsonDomainStrategy)
 	a := &SUBController{
 		subTitle:            config.subTitle,
 		subSupportUrl:       config.subSupportURL,
@@ -349,6 +363,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		jsonAlwaysArray:    config.subJsonAlwaysArray,
 		jsonEnabled:        config.subJsonEnabled,
 		clashEnabled:       config.subClashEnabled,
+		pageDisabled:       !config.subPageEnabled,
 		subEncrypt:         config.subEncrypt,
 		updateInterval:     config.updateInterval,
 
@@ -433,6 +448,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
+	}
 	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
@@ -445,6 +464,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
+	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
 	}
 	page, ok := a.buildSubPageData(c, false)
 	if !ok {
