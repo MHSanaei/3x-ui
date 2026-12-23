@@ -13,12 +13,20 @@ import (
 
 	coreconf "github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // coreInboundSocketConfig builds generated streamSettings.sockopt through the core's parser.
-func coreInboundSocketConfig(streamSettings []byte) (*internet.SocketConfig, error) {
+// The recover mirrors xray.ValidateInboundConfig: a restored malformed sockopt must refuse safely.
+func coreInboundSocketConfig(streamSettings []byte) (sockopt *internet.SocketConfig, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			sockopt = nil
+			err = fmt.Errorf("xray-core socket config loader panicked: %v", r)
+		}
+	}()
 	if len(streamSettings) == 0 {
 		return nil, nil
 	}
@@ -30,6 +38,11 @@ func coreInboundSocketConfig(streamSettings []byte) (*internet.SocketConfig, err
 	}
 	if stream.SocketSettings == nil {
 		return nil, nil
+	}
+	for _, custom := range stream.SocketSettings.CustomSockopt {
+		if custom == nil {
+			return nil, errors.New("sockopt.customSockopt contains a null entry")
+		}
 	}
 	return stream.SocketSettings.Build()
 }
@@ -56,7 +69,12 @@ func openCoreProbeSocket(ctx context.Context, listen string, port int, transport
 		}
 		return conn, nil
 	}
-	listener, err := internet.ListenSystemTCP(ctx, addr, sockopt)
+	probeSockopt := sockopt
+	if probeSockopt != nil && probeSockopt.AcceptProxyProtocol {
+		probeSockopt = proto.Clone(probeSockopt).(*internet.SocketConfig)
+		probeSockopt.AcceptProxyProtocol = false
+	}
+	listener, err := internet.ListenSystemTCP(ctx, addr, probeSockopt)
 	if err != nil {
 		return nil, err
 	}
@@ -108,18 +126,47 @@ func effectiveV6Only(streamSettings []byte, listen string, transport transportBi
 	return nil
 }
 
+// verifyEffectiveV6Only checks the desired bit on an ephemeral port for the shared transports.
+func verifyEffectiveV6Only(streamSettings []byte, listen string, transports transportBits) error {
+	for _, transport := range []transportBits{transportTCP, transportUDP} {
+		if transports&transport == 0 {
+			continue
+		}
+		if err := effectiveV6Only(streamSettings, listen, transport); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sameBindSocketOptions compares parsed core options, ignoring the non-binding PROXY protocol flag.
+func sameBindSocketOptions(left, right []byte) bool {
+	leftSockopt, leftErr := coreInboundSocketConfig(left)
+	rightSockopt, rightErr := coreInboundSocketConfig(right)
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	if leftSockopt == nil || rightSockopt == nil {
+		return leftSockopt == nil && rightSockopt == nil
+	}
+	leftClone := proto.Clone(leftSockopt).(*internet.SocketConfig)
+	rightClone := proto.Clone(rightSockopt).(*internet.SocketConfig)
+	leftClone.AcceptProxyProtocol = false
+	rightClone.AcceptProxyProtocol = false
+	return proto.Equal(leftClone, rightClone)
+}
+
 // v6OnlyPairConflicts verifies pairs the overlap rule excuses only through sockopt.v6only.
 func v6OnlyPairConflicts(cfg *xray.Config) []bindConflict {
 	if cfg == nil {
 		return nil
 	}
-	byPort := make(map[int][]*xray.InboundConfig, len(cfg.InboundConfigs))
-	for i := range cfg.InboundConfigs {
-		ib := &cfg.InboundConfigs[i]
-		if ib.Port > 0 && !isNonListeningHandler(ib.Protocol) && !isNonListeningStream(string(ib.StreamSettings)) {
-			byPort[ib.Port] = append(byPort[ib.Port], ib)
-		}
+	byPort := listeningInboundsByPort(cfg)
+	type probeKey struct {
+		inbound   *xray.InboundConfig
+		transport transportBits
 	}
+	probed := make(map[probeKey]error)
 	var conflicts []bindConflict
 	for port, group := range byPort {
 		if len(group) < 2 {
@@ -156,7 +203,13 @@ func v6OnlyPairConflicts(cfg *xray.Config) []bindConflict {
 					if shared&transport == 0 {
 						continue
 					}
-					if err := effectiveV6Only(side.StreamSettings, sideBind.listen, transport); err != nil {
+					key := probeKey{inbound: side, transport: transport}
+					err, ok := probed[key]
+					if !ok {
+						err = effectiveV6Only(side.StreamSettings, sideBind.listen, transport)
+						probed[key] = err
+					}
+					if err != nil {
 						refusal = fmt.Sprintf("sockopt.v6only on %q is not effective (%v), so it cannot share the port with %q",
 							side.Tag, err, other.Tag)
 						break

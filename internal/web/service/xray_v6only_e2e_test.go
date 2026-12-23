@@ -2,7 +2,10 @@ package service
 
 import (
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -144,5 +147,124 @@ func TestXrayE2EV6OnlyWildcardRefusesUnavailableOptionBesideIPv4Holder(t *testin
 	}
 	if err := verifyPostMoveCore(t.Context(), first); err != nil {
 		t.Fatalf("healthy previous core stopped serving after refusal: %v", err)
+	}
+}
+
+func TestXrayE2EV6OnlyChangedOptionBesideIPv4HolderKeepsHealthyCore(t *testing.T) {
+	db := prepareV6OnlyE2E(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no SO_REUSEPORT sharing semantics")
+	}
+	if err := effectiveV6Only([]byte(`{"network":"tcp","sockopt":{"v6only":true}}`), "0.0.0.0", transportTCP); err != nil {
+		t.Skipf("pinned core does not apply sockopt.v6only on %s: %v", runtime.GOOS, err)
+	}
+	if err := effectiveV6Only([]byte(unavailableCongestionStream), "0.0.0.0", transportTCP); err == nil {
+		t.Skipf("pinned core applies sockopt.v6only despite unavailable congestion on %s", runtime.GOOS)
+	}
+	holder, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close() })
+	port := holder.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "v6-only", "0.0.0.0", port, model.VLESS,
+		`{"network":"tcp","sockopt":{"v6only":true}}`, `{"clients":[],"decryption":"none"}`)
+
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatalf("start the pinned core with a healthy V6Only socket beside an IPv4 holder: %v", err)
+	}
+	first := currentXrayProcess()
+	if first == nil || !first.IsRunning() {
+		t.Fatal("the pinned core did not start for the healthy V6Only socket")
+	}
+	if err := verifyPostMoveCore(t.Context(), first); err != nil {
+		t.Fatalf("verify the healthy V6Only core: %v", err)
+	}
+
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", "v6-only").
+		Update("stream_settings", unavailableCongestionStream).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") ||
+		!strings.Contains(err.Error(), "sockopt.v6only") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a v6only refusal naming port %d", err, port)
+	}
+	if currentXrayProcess() != first || !first.IsRunning() {
+		t.Fatal("the healthy previous core was replaced after changing V6Only socket options")
+	}
+	if err := verifyPostMoveCore(t.Context(), first); err != nil {
+		t.Fatalf("healthy previous core stopped serving after refusal: %v", err)
+	}
+}
+
+func TestXrayE2EMalformedV6OnlySockoptColdStartRefusesWithoutPanic(t *testing.T) {
+	prepareV6OnlyE2E(t)
+	port := freeLoopbackPort(t)
+	seedInboundConflict(t, "malformed-v6", "::", port, model.VLESS,
+		`{"network":"tcp","sockopt":{"v6only":true,"customSockopt":[null]}}`, `{"clients":[],"decryption":"none"}`)
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err == nil {
+		t.Fatal("cold start accepted a malformed socket option candidate")
+	}
+	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() {
+		t.Fatal("malformed cold-start candidate left a running core")
+	}
+}
+
+func TestXrayE2EV6OnlyAcceptProxyProtocolKeepsRequirement(t *testing.T) {
+	prepareV6OnlyE2E(t)
+	if !ipv6WildcardAvailable(transportTCP) {
+		t.Skip("host has no usable IPv6 wildcard support")
+	}
+	stream := `{"network":"tcp","sockopt":{"v6only":true,"acceptProxyProtocol":true}}`
+	if err := effectiveV6Only([]byte(stream), "::", transportTCP); err != nil {
+		t.Skipf("pinned core cannot make sockopt.v6only effective on %s: %v", runtime.GOOS, err)
+	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+	targetPort := backend.Listener.Addr().(*net.TCPAddr).Port
+	settings := fmt.Sprintf(`{"address":"127.0.0.1","port":%d,"network":"tcp"}`, targetPort)
+	port := freeLoopbackPort(t)
+	seedInboundConflict(t, "proxy-v6", "::", port, model.Tunnel, stream, settings)
+	seedInboundConflict(t, "proxy-v4", "127.0.0.1", port, model.Tunnel, `{"network":"tcp"}`, settings)
+
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatalf("start the pinned core with acceptProxyProtocol and V6Only: %v", err)
+	}
+	first := currentXrayProcess()
+	if first == nil || !first.IsRunning() {
+		t.Fatal("the pinned core did not start for the acceptProxyProtocol pair")
+	}
+	addr := fmt.Sprintf("[::1]:%d", port)
+	plain, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial plain connection: %v", err)
+	}
+	_ = plain.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = plain.Write([]byte("GET / HTTP/1.0\r\nHost: x\r\n\r\n"))
+	plainReply, plainErr := io.ReadAll(plain)
+	_ = plain.Close()
+	if plainErr == nil && strings.Contains(string(plainReply), "ok") {
+		t.Fatalf("core accepted a connection without a PROXY header: %q", plainReply)
+	}
+
+	proxied, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxied connection: %v", err)
+	}
+	_ = proxied.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = proxied.Write([]byte("PROXY TCP4 127.0.0.1 127.0.0.1 12345 443\r\nGET / HTTP/1.0\r\nHost: x\r\n\r\n"))
+	proxiedReply, proxiedErr := io.ReadAll(proxied)
+	_ = proxied.Close()
+	if proxiedErr != nil || !strings.Contains(string(proxiedReply), "ok") {
+		t.Fatalf("core did not serve a valid PROXY header connection: reply=%q err=%v", proxiedReply, proxiedErr)
+	}
+	if !first.IsRunning() || currentXrayProcess() != first {
+		t.Fatal("the core did not remain running during the PROXY protocol check")
 	}
 }
