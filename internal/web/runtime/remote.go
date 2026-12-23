@@ -1138,10 +1138,10 @@ func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption
 	accept := !established
 	var adopted pushedInboundState
 	if !established {
-		accept = ib.NodeDeliveredFp == "" ||
-			ib.NodeDeliveredFp == stampPushedInbound(ib, r.node.Id).fingerprint
+		state := stampPushedInbound(ib, r.node.Id)
+		accept = ib.NodeDeliveredFp == "" || ib.NodeDeliveredFp == state.fingerprint
 		if accept {
-			adopted = stampPushedInbound(ib, r.node.Id)
+			adopted = state
 		}
 	}
 	r.mu.Lock()
