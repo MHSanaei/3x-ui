@@ -511,8 +511,8 @@ func TestCheckForwardedPortsConflict_CollidesWithAmneziawgnetSocksPort(t *testin
 		t.Fatalf("loadPortConflictContext: %v", err)
 	}
 	hit := svc.checkForwardedPortsConflict(ctx, fmt.Sprintf("%d", relayPort))
-	if !strings.Contains(hit, "SOCKS5") {
-		t.Fatalf("expected a collision naming the AmneziaWG inbound's SOCKS5 relay port, got %q", hit)
+	if want := fmt.Sprintf("internal relay port (%d)", relayPort); !strings.Contains(hit, want) {
+		t.Fatalf("expected a collision naming the AmneziaWG inbound's %s, got %q", want, hit)
 	}
 }
 

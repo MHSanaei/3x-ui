@@ -4,6 +4,7 @@ package sys
 
 import "time"
 
+// LXCReader keeps the Linux reader's fields so callers and tests compile on every OS.
 type LXCReader struct {
 	ProcRoot, CgroupRoot string
 }

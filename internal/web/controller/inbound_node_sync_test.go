@@ -169,7 +169,7 @@ func TestNodeSyncConfigReconcilePortConflictIsSafeAndTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	const occupiedPort = 45310
-	existing := model.Inbound{UserId: 1, Enable: true, Tag: "owner", Remark: "private-marker", Protocol: model.VLESS, Port: occupiedPort, Settings: `{"clients":[]}`}
+	existing := model.Inbound{UserId: 1, Enable: true, Tag: "owner", Remark: "private-marker", Protocol: model.VLESS, Port: occupiedPort, Settings: `{"clients":[],"decryption":"none"}`}
 	updating := model.Inbound{UserId: 1, Enable: true, Tag: "updating", Protocol: model.VLESS, Port: occupiedPort + 1, Settings: existing.Settings}
 	for _, ib := range []*model.Inbound{&existing, &updating} {
 		if err := db.Create(ib).Error; err != nil {

@@ -28,6 +28,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -985,6 +986,7 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
 			continue
 		}
+		outboundcompat.UpgradeAll(arr, outboundcompat.Upgrade)
 		// Rows stored before the fetch refused these, or while allowPrivate was on.
 		arr = slices.DeleteFunc(arr, func(ob any) bool {
 			reason := internalDialTarget(ob, sub.AllowPrivate, ownPorts)
@@ -1168,6 +1170,12 @@ func internalDialTarget(outbound any, allowPrivate bool, ownPorts []string) stri
 // its network once xray-core and Go's dialer have read it.
 func namesInternalHost(host string) bool {
 	host = strings.TrimSpace(host)
+	// Reject socket-like paths and abstract socket names as defense in depth,
+	// independent of which address forms the downstream dialer supports.
+	if host == "" || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") ||
+		strings.ContainsAny(host, "/\\") {
+		return true
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
@@ -1176,8 +1184,63 @@ func namesInternalHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return isBlockedIP(ip)
 	}
+	// Classify legacy IPv4 forms used by libc resolvers as defense in depth
+	// (e.g. 127.1, 0177.0.0.1, 0x7f.0.0.1, 169.254.43518, 2130706433).
+	if ip, ok := parseLegacyIPv4(host); ok {
+		return isBlockedIP(ip)
+	}
 	// An empty host is the local system and a name without a dot comes from
 	// /etc/hosts or the search domain ("env:" has none either).
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	return !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// parseLegacyIPv4 classifies shorthand, octal, hex and integer IPv4 forms
+// for defense-in-depth blocking of internal addresses.
+func parseLegacyIPv4(s string) (net.IP, bool) {
+	if s == "" || strings.Contains(s, "_") {
+		return nil, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return nil, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" || strings.HasPrefix(p, "+") || strings.HasPrefix(p, "-") {
+			return nil, false
+		}
+		base := 10
+		if strings.HasPrefix(p, "0x") || strings.HasPrefix(p, "0X") {
+			base, p = 16, p[2:]
+		} else if len(p) > 1 && p[0] == '0' {
+			base = 8
+		}
+		v, err := strconv.ParseUint(p, base, 32)
+		if err != nil {
+			return nil, false
+		}
+		vals[i] = v
+	}
+	var addr uint32
+	switch len(vals) {
+	case 1:
+		addr = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
+			return nil, false
+		}
+		addr = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+	}
+	return net.IPv4(byte(addr>>24), byte(addr>>16), byte(addr>>8), byte(addr)), true
 }

@@ -45,6 +45,7 @@ func TestClientTrafficLifecyclePostgres(t *testing.T) {
 		{"single delete keepTraffic", TestClientDelete_KeepTrafficPreservesNodeBaselines},
 		{"legacy delete five tables", TestDeleteByEmail_FallbackCleansNodeBaselines},
 		{"delete fences and rollback", TestClientDelete_LifecycleFencesAndFinalTxRollback},
+		{"snapshot part revision consistency", TestNodeSnapshotPartRevisionConsistencyAndFailClosed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("client_traffic_lifecycle")
@@ -93,7 +94,7 @@ func seedTrafficLifecycleInbound(t testing.TB, svc *InboundService, clients []mo
 	t.Helper()
 	inbound, _, err := svc.AddInbound(&model.Inbound{
 		UserId: 1, Tag: "lifecycle-edit", Remark: "before", Port: 43021,
-		Enable: true, Protocol: model.VLESS, Settings: clientsSettings(t, clients),
+		Enable: true, Protocol: model.VLESS, Settings: vlessClientsSettings(t, clients),
 		StreamSettings: `{"network":"tcp","security":"none"}`,
 	})
 	if err != nil {

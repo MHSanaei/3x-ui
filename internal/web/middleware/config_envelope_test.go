@@ -173,3 +173,55 @@ func TestIncidentEnvelopeSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEnvelopeWithLimit(t *testing.T) {
+	const customLimit = 16 << 20
+	for _, n := range []int{11 << 20, customLimit, customLimit + 1} {
+		for _, compressed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/zstd=%t", n, compressed), func(t *testing.T) {
+				raw := bytes.Repeat([]byte("m"), n)
+				body := raw
+				if compressed {
+					body = wirecodec.Compress(raw)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+				req.Header.Set(wirecodec.HashHeader, wirecodec.Sha256Hex(raw))
+				if compressed {
+					req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+				}
+				called := false
+				router := gin.New()
+				router.Use(ConfigEnvelopeMiddlewareWithLimit(customLimit))
+				router.POST("/", func(c *gin.Context) {
+					called = true
+					if c.Request.ContentLength != int64(n) {
+						t.Errorf("handler decoded length = %d, want %d", c.Request.ContentLength, n)
+					}
+					c.Status(http.StatusOK)
+				})
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				want := http.StatusOK
+				if n > customLimit {
+					want = http.StatusRequestEntityTooLarge
+				}
+				if w.Code != want || called != (want == http.StatusOK) {
+					t.Fatalf("status=%d, handler called=%t, want status=%d", w.Code, called, want)
+				}
+				if got := w.Header().Get(wirecodec.ConfigLimitHeader); got != strconv.Itoa(customLimit) {
+					t.Fatalf("advertised limit = %q, want %d", got, customLimit)
+				}
+				if want == http.StatusRequestEntityTooLarge {
+					var rejection struct {
+						Code  string `json:"code"`
+						Limit int    `json:"limitBytes"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &rejection); err != nil ||
+						rejection.Code != wirecodec.ConfigTooLargeCode || rejection.Limit != customLimit {
+						t.Fatalf("unexpected rejection: %s (%v)", w.Body.String(), err)
+					}
+				}
+			})
+		}
+	}
+}

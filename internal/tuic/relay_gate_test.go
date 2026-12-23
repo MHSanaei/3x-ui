@@ -31,7 +31,7 @@ func waitRelayWaiters(t *testing.T, gate *RelayGate, want int) {
 
 func TestRelayWaitQueueRejectsOverflowAndCancelsEveryWaiter(t *testing.T) {
 	gate := testRelayGate()
-	relay := &SocksRelay{Gate: gate, InboundID: 17, Addr: "127.0.0.1:1"}
+	relay := &Relay{Gate: gate, InboundID: 17, Addr: "127.0.0.1:1"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, maxPendingRelayOpens)
@@ -108,8 +108,8 @@ func TestRelayUpdateDrainsAuthenticationAndCancellationRestoresAdmission(t *test
 
 func TestServerCloseCancelsQueuedUDPAssociation(t *testing.T) {
 	gate := testRelayGate()
-	server, client, id, _ := startLifecycleTestServerWithRelay(t, &SocksRelay{
-		Gate: gate, InboundID: 99101, Addr: "127.0.0.1:1", Password: "lifecycle-socks-password",
+	server, client, id, _ := startLifecycleTestServerWithRelay(t, &Relay{
+		Gate: gate, InboundID: 99101, Addr: "127.0.0.1:1",
 	}, "closing@test")
 	_, _ = authenticatedServerConnection(t, server, id)
 	audit3SendPacket(t, client, packetTransportDatagram, 99, 1, "queued")

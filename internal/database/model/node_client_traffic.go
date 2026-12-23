@@ -9,4 +9,6 @@ type NodeClientTraffic struct {
 	// The node counter fell below this baseline while the client's lifecycle was
 	// frozen: renewal evidence the merge has not judged yet (#6228).
 	DippedWhileFrozen bool `json:"dippedWhileFrozen" gorm:"not null;default:false"`
+	// ResetCount is the node's own count of renewals, which can lag behind the master's.
+	ResetCount int `json:"resetCount" gorm:"not null;default:0"`
 }
