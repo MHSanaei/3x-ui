@@ -289,7 +289,7 @@ func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.In
 		return nil, err
 	}
 	s.enrichClientStats(db, inbounds)
-	_ = s.annotateFallbackParents(db, inbounds)
+	s.annotateFallbackParents(db, inbounds)
 	return inbounds, nil
 }
 
@@ -332,7 +332,7 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	_ = s.annotateFallbackParents(db, inbounds)
+	s.annotateFallbackParents(db, inbounds)
 	s.annotateLocalOriginGuid(inbounds)
 	// Top up stats rows owned by sibling inbounds (multi-attached clients)
 	// so the list's depleted/expiring badges see every client; the UUID/SubId
@@ -389,9 +389,9 @@ func slimSettingsClients(settings string) string {
 // the child side of a fallback rule. One DB round-trip serves the full
 // list — the frontend needs this to rewrite the child's client-share
 // link so it points at the master's reachable endpoint.
-func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.Inbound) error {
+func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.Inbound) {
 	if len(inbounds) == 0 {
-		return nil
+		return
 	}
 	childIds := make([]int, 0, len(inbounds))
 	for _, ib := range inbounds {
@@ -401,7 +401,7 @@ func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.
 	if err := db.Where("child_id IN ?", childIds).
 		Order("sort_order ASC, id ASC").
 		Find(&rows).Error; err != nil {
-		return err
+		return
 	}
 	first := make(map[int]model.InboundFallback, len(rows))
 	for _, r := range rows {
@@ -417,7 +417,6 @@ func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.
 			}
 		}
 	}
-	return nil
 }
 
 type InboundOption struct {
