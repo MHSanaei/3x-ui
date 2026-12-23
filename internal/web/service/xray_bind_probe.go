@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"syscall"
 
 	coreconf "github.com/xtls/xray-core/infra/conf"
@@ -45,6 +46,31 @@ func coreInboundSocketConfig(streamSettings []byte) (sockopt *internet.SocketCon
 		}
 	}
 	return stream.SocketSettings.Build()
+}
+
+// inboundSocketConfig is the sockopt the core listens with: followRedirect of a tunnel
+// adds IP_TRANSPARENT to it, which an unprivileged core cannot set.
+func inboundSocketConfig(ib *xray.InboundConfig) (*internet.SocketConfig, error) {
+	sockopt, err := coreInboundSocketConfig(ib.StreamSettings)
+	if err != nil || sockopt == nil || len(ib.Settings) == 0 {
+		return sockopt, err
+	}
+	if protocol := strings.ToLower(ib.Protocol); protocol != "tunnel" && protocol != "dokodemo-door" {
+		return sockopt, nil
+	}
+	var settings struct {
+		FollowRedirect bool `json:"followRedirect"`
+	}
+	if err := json.Unmarshal(ib.Settings, &settings); err != nil {
+		return nil, err
+	}
+	if settings.FollowRedirect {
+		sockopt.ReceiveOriginalDestAddress = true
+		if sockopt.Tproxy == internet.SocketConfig_Off {
+			sockopt.Tproxy = internet.SocketConfig_Redirect
+		}
+	}
+	return sockopt, nil
 }
 
 // coreListenAddr mirrors the address the core passes for an any-address listen.
@@ -104,14 +130,23 @@ func probeSocketV6Only(socket io.Closer) (bool, error) {
 	return value != 0, nil
 }
 
-// effectiveV6Only verifies on an OS-assigned port that core options set IPV6_V6ONLY;
+var errV6OnlyNotEffective = errors.New("sockopt.v6only is not effective")
+
+// sockoptBuildError marks a sockopt the core cannot read, which no running socket excuses.
+type sockoptBuildError struct{ error }
+
+func (e sockoptBuildError) Error() string {
+	return "sockopt.v6only cannot be built: " + e.error.Error()
+}
+
+// probeV6Only verifies that core options set IPV6_V6ONLY on a socket at port, 0 for any;
 // pinned FreeBSD ignores the option and unsupported OSes fail closed.
-func effectiveV6Only(streamSettings []byte, listen string, transport transportBits) error {
-	sockopt, err := coreInboundSocketConfig(streamSettings)
+func probeV6Only(ib *xray.InboundConfig, port int, transport transportBits) error {
+	sockopt, err := inboundSocketConfig(ib)
 	if err != nil {
-		return fmt.Errorf("cannot build sockopt: %w", err)
+		return sockoptBuildError{err}
 	}
-	socket, err := openCoreProbeSocket(context.Background(), listen, 0, transport, sockopt)
+	socket, err := openCoreProbeSocket(context.Background(), configListen(ib.Listen), port, transport, sockopt)
 	if err != nil {
 		return fmt.Errorf("cannot open probe socket: %w", err)
 	}
@@ -121,112 +156,109 @@ func effectiveV6Only(streamSettings []byte, listen string, transport transportBi
 		return fmt.Errorf("cannot inspect IPV6_V6ONLY: %w", err)
 	}
 	if !effective {
-		return errors.New("sockopt.v6only is not effective")
+		return errV6OnlyNotEffective
 	}
 	return nil
 }
 
-// verifyEffectiveV6Only checks the desired bit on an ephemeral port for the shared transports.
-func verifyEffectiveV6Only(streamSettings []byte, listen string, transports transportBits) error {
-	for _, transport := range []transportBits{transportTCP, transportUDP} {
-		if transports&transport == 0 {
-			continue
-		}
-		if err := effectiveV6Only(streamSettings, listen, transport); err != nil {
-			return err
-		}
-	}
-	return nil
+type v6OnlyProbe struct {
+	inbound   *xray.InboundConfig
+	transport transportBits
 }
 
-// sameBindSocketOptions compares parsed core options, ignoring the non-binding PROXY protocol flag.
-func sameBindSocketOptions(left, right []byte) bool {
-	leftSockopt, leftErr := coreInboundSocketConfig(left)
-	rightSockopt, rightErr := coreInboundSocketConfig(right)
-	if leftErr != nil || rightErr != nil {
-		return false
+// v6OnlyProbes keeps one probeV6Only answer per inbound and transport for one check.
+type v6OnlyProbes map[v6OnlyProbe]error
+
+func (p v6OnlyProbes) probe(ib *xray.InboundConfig, port int, transport transportBits) error {
+	err := probeV6Only(ib, port, transport)
+	p[v6OnlyProbe{ib, transport}] = err
+	return err
+}
+
+func (p v6OnlyProbes) effective(ib *xray.InboundConfig, transport transportBits) error {
+	if err, known := p[v6OnlyProbe{ib, transport}]; known {
+		return err
 	}
-	if leftSockopt == nil || rightSockopt == nil {
-		return leftSockopt == nil && rightSockopt == nil
+	return p.probe(ib, 0, transport)
+}
+
+// effectiveBind is configBind with a wildcard's v6only kept only where the core applies it.
+func (p v6OnlyProbes) effectiveBind(ib *xray.InboundConfig, transport transportBits) bindAddr {
+	bind := configBind(ib)
+	if bind.v6only && isAnyListen(bind.listen) {
+		bind.v6only = p.effective(ib, transport) == nil
 	}
-	leftClone := proto.Clone(leftSockopt).(*internet.SocketConfig)
-	rightClone := proto.Clone(rightSockopt).(*internet.SocketConfig)
-	leftClone.AcceptProxyProtocol = false
-	rightClone.AcceptProxyProtocol = false
-	return proto.Equal(leftClone, rightClone)
+	return bind
+}
+
+// v6OnlyPair is two inbounds that share a port only because v6only leaves IPv4 to other.
+type v6OnlyPair struct {
+	v6only, other *xray.InboundConfig
+	shared        transportBits
+}
+
+func (p v6OnlyPair) sameAddresses(q v6OnlyPair) bool {
+	return p.v6only.Port == q.v6only.Port && configListen(p.v6only.Listen) == configListen(q.v6only.Listen) &&
+		configListen(p.other.Listen) == configListen(q.other.Listen)
+}
+
+func v6OnlyPairs(cfg *xray.Config) []v6OnlyPair {
+	var pairs []v6OnlyPair
+	for _, group := range listeningInboundsByPort(cfg) {
+		for i, left := range group {
+			bindLeft := configBind(left)
+			for _, right := range group[i+1:] {
+				bindRight := configBind(right)
+				// The raw overlap rule already reports pairs that overlap with or without v6only.
+				if listenOverlaps(bindLeft, bindRight) ||
+					!listenOverlaps(bindAddr{listen: bindLeft.listen}, bindAddr{listen: bindRight.listen}) {
+					continue
+				}
+				pair := v6OnlyPair{v6only: left, other: right, shared: configTransports(left) & configTransports(right)}
+				if !bindLeft.v6only || !isAnyListen(bindLeft.listen) {
+					pair.v6only, pair.other = right, left
+				}
+				if side := configBind(pair.v6only); pair.shared != 0 && side.v6only && isAnyListen(side.listen) {
+					pairs = append(pairs, pair)
+				}
+			}
+		}
+	}
+	return pairs
 }
 
 // v6OnlyPairConflicts verifies pairs the overlap rule excuses only through sockopt.v6only.
-func v6OnlyPairConflicts(cfg *xray.Config) []bindConflict {
-	if cfg == nil {
+// A pair the running core already serves without the option taking effect is excused.
+func v6OnlyPairConflicts(cfg, runningCfg *xray.Config) []bindConflict {
+	pairs := v6OnlyPairs(cfg)
+	if len(pairs) == 0 {
 		return nil
 	}
-	byPort := listeningInboundsByPort(cfg)
-	type probeKey struct {
-		inbound   *xray.InboundConfig
-		transport transportBits
-	}
-	probed := make(map[probeKey]error)
+	probes, runningPairs := v6OnlyProbes{}, v6OnlyPairs(runningCfg)
 	var conflicts []bindConflict
-	for port, group := range byPort {
-		if len(group) < 2 {
-			continue
-		}
-		for i := range group {
-			left := group[i]
-			listenLeft := configListen(left.Listen)
-			bindLeft := bindAddr{listen: listenLeft, v6only: streamV6Only(string(left.StreamSettings))}
-			for j := i + 1; j < len(group); j++ {
-				right := group[j]
-				listenRight := configListen(right.Listen)
-				bindRight := bindAddr{listen: listenRight, v6only: streamV6Only(string(right.StreamSettings))}
-				// The raw overlap rule already reports pairs that overlap with or without v6only.
-				if listenOverlaps(bindLeft, bindRight) ||
-					!listenOverlaps(bindAddr{listen: listenLeft}, bindAddr{listen: listenRight}) {
-					continue
-				}
-				shared := configTransports(left) & configTransports(right)
-				if shared == 0 {
-					continue
-				}
-				side, other := left, right
-				sideBind, otherListen := bindLeft, listenRight
-				if !sideBind.v6only || !isAnyListen(sideBind.listen) {
-					side, other = right, left
-					sideBind, otherListen = bindRight, listenLeft
-				}
-				if !sideBind.v6only || !isAnyListen(sideBind.listen) {
-					continue
-				}
-				var refusal string
-				for _, transport := range []transportBits{transportTCP, transportUDP} {
-					if shared&transport == 0 {
-						continue
-					}
-					key := probeKey{inbound: side, transport: transport}
-					err, ok := probed[key]
-					if !ok {
-						err = effectiveV6Only(side.StreamSettings, sideBind.listen, transport)
-						probed[key] = err
-					}
-					if err != nil {
-						refusal = fmt.Sprintf("sockopt.v6only on %q is not effective (%v), so it cannot share the port with %q",
-							side.Tag, err, other.Tag)
-						break
-					}
-				}
-				if refusal != "" {
-					conflicts = append(conflicts, bindConflict{
-						tagA:    side.Tag,
-						tagB:    other.Tag,
-						listen:  sideBind.listen,
-						listenB: otherListen,
-						port:    port,
-						shared:  shared,
-						refusal: refusal,
-					})
-				}
+	for _, pair := range pairs {
+		for _, transport := range []transportBits{transportTCP, transportUDP} {
+			if pair.shared&transport == 0 {
+				continue
 			}
+			err := probes.effective(pair.v6only, transport)
+			_, unreadable := errors.AsType[sockoptBuildError](err)
+			if err == nil || !unreadable && slices.ContainsFunc(runningPairs, func(running v6OnlyPair) bool {
+				return running.sameAddresses(pair) && running.shared&transport != 0 && probes.effective(running.v6only, transport) != nil
+			}) {
+				continue
+			}
+			conflicts = append(conflicts, bindConflict{
+				tagA:    pair.v6only.Tag,
+				tagB:    pair.other.Tag,
+				listen:  configListen(pair.v6only.Listen),
+				listenB: configListen(pair.other.Listen),
+				port:    pair.v6only.Port,
+				shared:  pair.shared,
+				refusal: fmt.Sprintf("sockopt.v6only on %q is not effective (%v), so it cannot share the port with %q",
+					pair.v6only.Tag, err, pair.other.Tag),
+			})
+			break
 		}
 	}
 	slices.SortFunc(conflicts, func(a, b bindConflict) int {

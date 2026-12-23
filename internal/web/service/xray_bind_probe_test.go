@@ -1,14 +1,17 @@
 package service
 
 import (
+	"errors"
 	"net"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const (
@@ -39,7 +42,7 @@ func TestV6OnlyPairConflictsSupported(t *testing.T) {
 			}
 			inbounds := `{"tag":"v6","listen":` + strconv.Quote(tc.v6Listen) + `,"port":65101,"protocol":"vless","streamSettings":` + tc.v6Stream + `},` +
 				`{"tag":"v4","listen":"127.0.0.1","port":65101,"protocol":"vless","streamSettings":` + tc.v4Stream + `}`
-			if got := v6OnlyPairConflicts(configFromInbounds(t, inbounds)); len(got) != 0 {
+			if got := v6OnlyPairConflicts(configFromInbounds(t, inbounds), nil); len(got) != 0 {
 				t.Fatalf("pair conflicts = %v, want none", got)
 			}
 		})
@@ -70,7 +73,7 @@ func TestV6OnlyPairConflictsRefusesIneffective(t *testing.T) {
 			}
 			inbounds := `{"tag":"v6","listen":` + strconv.Quote(tc.v6Listen) + `,"port":65102,"protocol":"vless","streamSettings":` + tc.v6Stream + `},` +
 				`{"tag":"v4","listen":"127.0.0.1","port":65102,"protocol":"vless","streamSettings":` + v4Stream + `}`
-			got := v6OnlyPairConflicts(configFromInbounds(t, inbounds))
+			got := v6OnlyPairConflicts(configFromInbounds(t, inbounds), nil)
 			if len(got) != 1 {
 				t.Fatalf("pair conflicts = %v, want one refusal", got)
 			}
@@ -106,7 +109,7 @@ func TestV6OnlyPairConflictsLeavesIsolatedAndUnrelatedAlone(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := v6OnlyPairConflicts(configFromInbounds(t, tc.inbounds)); len(got) != 0 {
+			if got := v6OnlyPairConflicts(configFromInbounds(t, tc.inbounds), nil); len(got) != 0 {
 				t.Fatalf("pair conflicts = %v, want none", got)
 			}
 		})
@@ -215,6 +218,15 @@ func TestUnbindableSocketsUsesCoreSocketOptionsForV6Only(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = socket.Close() })
+				// Newer kernels refuse the dual-stack bind itself here, which is as good a refusal.
+				release, _, err := openSocket(t, net.ListenConfig{Control: coreListenControl}, "tcp", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+				if errors.Is(err, syscall.EADDRINUSE) {
+					tc.want = "another process holds it"
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					release()
+				}
 			}
 			wanted := configFromInbounds(t, inbound("v6", tc.listen, port, tc.stream))
 			var got string
@@ -267,6 +279,13 @@ func TestRestartKeepsTheCoreWhenV6OnlyPairCannotTakeEffect(t *testing.T) {
 	}
 }
 
+// effectiveV6Only asks the probe about bare stream settings.
+func effectiveV6Only(streamSettings []byte, listen string, transport transportBits) error {
+	return probeV6Only(&xray.InboundConfig{
+		Listen: []byte(strconv.Quote(listen)), StreamSettings: streamSettings,
+	}, 0, transport)
+}
+
 func ipv6WildcardAvailable(transport transportBits) bool {
 	if transport == transportUDP {
 		conn, err := net.ListenPacket("udp6", "[::]:0")
@@ -315,7 +334,7 @@ func TestMalformedV6OnlySockoptRefusesWithoutPanic(t *testing.T) {
 	}
 	pair := configFromInbounds(t, `{"tag":"v6","listen":"::","port":65122,"protocol":"vless","streamSettings":`+malformed+`},`+
 		`{"tag":"v4","listen":"127.0.0.1","port":65122,"protocol":"vless","streamSettings":{"network":"tcp"}}`)
-	pairConflicts := v6OnlyPairConflicts(pair)
+	pairConflicts := v6OnlyPairConflicts(pair, nil)
 	if len(pairConflicts) != 1 || !strings.Contains(pairConflicts[0].String(), "sockopt.v6only") {
 		t.Fatalf("v6OnlyPairConflicts = %v, want one sockopt refusal", pairConflicts)
 	}
@@ -443,5 +462,91 @@ func TestUnbindableSocketsV6OnlyIneffectiveExcludesDepartingRunningSocket(t *tes
 	wanted := configFromInbounds(t, inbound("v6", "::", unavailableCongestionStream))
 	if got := unbindableSockets(wanted, running); len(got) != 0 {
 		t.Fatalf("departing running socket counted as IPv4 occupancy: %v", got)
+	}
+}
+
+func requireFailingSockopt(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("only the Linux core applies these options before sockopt.v6only")
+	}
+	if !ipv6WildcardAvailable(transportTCP) {
+		t.Skip("host has no usable IPv6 wildcard support")
+	}
+}
+
+// What the running core's sockets really hold decides, not whether an option changed.
+func TestUnbindableSocketsJudgesTheFamiliesReallyHeld(t *testing.T) {
+	requireFailingSockopt(t)
+	hold := func(config net.ListenConfig, network string) int {
+		release, port, err := openSocket(t, config, network, "0.0.0.0:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		return port
+	}
+	held4, heldDual := hold(net.ListenConfig{}, "tcp4"), hold(net.ListenConfig{}, "tcp")
+	heldShared := hold(net.ListenConfig{Control: coreListenControl}, "tcp4")
+	free := freeLoopbackPort(t)
+	inbound := func(listen string, port int, sockopt string) string {
+		return `{"tag":"in","listen":"` + listen + `","port":` + strconv.Itoa(port) +
+			`,"protocol":"vless","settings":{},"streamSettings":{"network":"tcp","sockopt":{` + sockopt + `}}}`
+	}
+	const (
+		applied = `"V6Only":true`
+		lost    = `"V6Only":true,"tcpCongestion":"xui-no-such-congestion"`
+	)
+	for _, tc := range []struct{ name, running, wanted, refusal string }{
+		{"loses v6only with nobody on IPv4", inbound("::", free, applied), inbound("::", free, lost), ""},
+		{"loses v6only beside a holder that shares its port", inbound("::", heldShared, applied), inbound("::", heldShared, lost), ""},
+		{"new and without v6only beside a holder that shares its port", "", inbound("::", heldShared, lost), ""},
+		{
+			"loses v6only beside an IPv4 holder", inbound("::", held4, applied), inbound("::", held4, lost),
+			"sockopt.v6only is not effective: another process holds it",
+		},
+		{"switches v6only off beside an IPv4 holder", inbound("::", held4, applied), inbound("::", held4, ``), "another process holds it"},
+		// heldDual stands for the core's own socket: probing beside it would take its connections.
+		{"moves to an IPv4 address the core holds without v6only", inbound("::", heldDual, lost), inbound("127.0.0.1", heldDual, ``), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ""
+			for _, conflict := range unbindableSockets(configFromInbounds(t, tc.wanted), configFromInbounds(t, tc.running)) {
+				got += conflict.refusal
+			}
+			if got != tc.refusal {
+				t.Fatalf("refusal = %q, want %q", got, tc.refusal)
+			}
+		})
+	}
+}
+
+func TestV6OnlyPairConflictsAgainstTheRunningCore(t *testing.T) {
+	requireFailingSockopt(t)
+	const (
+		v4      = `,{"tag":"v4","listen":"127.0.0.1","port":65107,"protocol":"vless","streamSettings":{"network":"tcp"}}`
+		applied = `{"tag":"v6","listen":"::","port":65107,"protocol":"vless","streamSettings":{"network":"tcp","sockopt":{"V6Only":true}}}` + v4
+		lost    = `{"tag":"v6","listen":"::","port":65107,"protocol":"vless","streamSettings":` + unavailableCongestionStream + `}` + v4
+	)
+	for _, tc := range []struct{ name, wanted, running, refusal string }{
+		{"already served without v6only", strings.Replace(lost, `"network":"tcp"`, `"network":"ws"`, 1), lost, ""},
+		{"served with v6only until now", lost, applied, "sockopt.v6only is not effective"},
+		{
+			"unreadable option where v6only was already lost",
+			strings.Replace(applied, `"V6Only"`, `"customSockopt":[null],"V6Only"`, 1), lost, "contains a null entry",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := v6OnlyPairConflicts(configFromInbounds(t, tc.wanted), configFromInbounds(t, tc.running))
+			if tc.refusal == "" {
+				if len(got) != 0 {
+					t.Fatalf("conflicts = %v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0].refusal, tc.refusal) {
+				t.Fatalf("conflicts = %v, want one that says %q", got, tc.refusal)
+			}
+		})
 	}
 }

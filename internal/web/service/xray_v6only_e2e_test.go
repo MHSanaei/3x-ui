@@ -268,3 +268,39 @@ func TestXrayE2EV6OnlyAcceptProxyProtocolKeepsRequirement(t *testing.T) {
 		t.Fatal("the core did not remain running during the PROXY protocol check")
 	}
 }
+
+// followRedirect asks for IP_TRANSPARENT, and an unprivileged core that fails to set it
+// never reaches v6only.
+func TestXrayE2EV6OnlyFollowRedirectBesideIPv4HolderKeepsHealthyCore(t *testing.T) {
+	db := prepareV6OnlyE2E(t)
+	requireFailingSockopt(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root may set IP_TRANSPARENT")
+	}
+	releaseIPv4, port, err := openSocket(t, net.ListenConfig{}, "tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(releaseIPv4)
+	seedInboundConflict(t, "v6-redirect", "::", port, model.Tunnel,
+		`{"network":"tcp","sockopt":{"V6Only":true}}`, `{"rewriteAddress":"127.0.0.1","rewritePort":9,"allowedNetwork":"tcp"}`)
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatalf("start the pinned core beside an IPv4 holder: %v", err)
+	}
+	first := currentXrayProcess()
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", "v6-redirect").
+		Update("settings", `{"allowedNetwork":"tcp","followRedirect":true}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "sockopt.v6only is not effective") {
+		t.Errorf("restart error = %v, want a v6only refusal", err)
+	}
+	if currentXrayProcess() != first || !first.IsRunning() {
+		t.Fatal("an edit the core cannot bind replaced the healthy core")
+	}
+	if err := verifyPostMoveCore(t.Context(), first); err != nil {
+		t.Fatalf("healthy core stopped serving after refusal: %v", err)
+	}
+}
