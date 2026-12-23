@@ -102,10 +102,14 @@ describe('Xray page on an outbound traffic push', () => {
     expect(live.renders).toEqual({});
   });
 
-  it('keeps the prefetched traffic however long another section stays open', async () => {
+  it.each([
+    ['nothing was cached', false],
+    ['a push on another page had cached it', true],
+  ])('keeps the traffic while another section stays open: %s', async (_case, pushedBefore) => {
     live.isMobile = false;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const queryClient = makeTestQueryClient();
+    if (pushedBefore) queryClient.setQueryData(keys.xray.outboundsTraffic(), traffic({}));
     const router = createMemoryRouter([{ path: '*', element: <XrayPage /> }], {
       initialEntries: ['/routing'],
     });

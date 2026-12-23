@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  queryOptions,
-  useMutation,
-  usePrefetchQuery,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { HttpUtil, Msg } from '@/utils';
@@ -153,8 +147,6 @@ const outboundsTrafficQuery = queryOptions({
   queryKey: keys.xray.outboundsTraffic(),
   queryFn: fetchOutboundsTraffic,
   staleTime: Infinity,
-  // Nothing observes it outside the Outbounds section, where it must not start from zero.
-  gcTime: Infinity,
 });
 
 // Selecting one tag re-renders only the cell whose own counters moved.
@@ -178,8 +170,8 @@ export function useXraySetting(): UseXraySettingResult {
     staleTime: Infinity,
   });
 
-  // Only warmed here: subscribing would re-render every Xray section on each traffic push.
-  usePrefetchQuery(outboundsTrafficQuery);
+  // Keeps the traffic cached for the Outbounds section without re-rendering the page on each push.
+  useQuery({ ...outboundsTrafficQuery, notifyOnChangeProps: [] });
   const hasConfiguredOpenVPN = hasActiveOpenVPNOutbound(configQuery.data?.xraySetting?.outbounds);
   const openvpnStatusActive = Boolean(
     configQuery.data?.openvpnEnabled &&
