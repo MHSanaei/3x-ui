@@ -453,7 +453,7 @@ _xui_service_write_paths_dropin() {
         bin_folder="${main_folder%/}/${bin_folder#./}"
     fi
 
-    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder" /etc/ppp /etc/ipsec.d /etc/swanctl/conf.d; do
+    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder" /etc/ppp /etc/ipsec.d /etc/swanctl; do
         [[ "$path" == /* ]] || continue
         # ReadWritePaths= is a whitespace-separated list, and a folder whose
         # name contains whitespace cannot be written into it without relying on
