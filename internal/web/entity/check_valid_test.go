@@ -267,3 +267,17 @@ func TestCheckValidSubscriptionPathsRoutable(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckValidSubJsonDomainStrategy(t *testing.T) {
+	for _, v := range []string{"", "AsIs", "IPIfNonMatch", "IPOnDemand"} {
+		s := &AllSetting{WebPort: 2053, SubPort: 2096, SubJsonDomainStrategy: v}
+		if err := s.CheckValid(); err != nil {
+			t.Errorf("CheckValid with subJsonDomainStrategy=%q: unexpected error %v", v, err)
+		}
+	}
+
+	s := &AllSetting{WebPort: 2053, SubPort: 2096, SubJsonDomainStrategy: "UseIP"}
+	if err := s.CheckValid(); err == nil || !strings.Contains(err.Error(), "domain strategy") {
+		t.Errorf("CheckValid with subJsonDomainStrategy=UseIP: got %v, want a domain strategy error", err)
+	}
+}
