@@ -195,12 +195,6 @@
   outline: none;
 }
 
-body.is-col-resizing,
-body.is-col-resizing * {
-  cursor: col-resize !important;
-  user-select: none !important;
-}
-
 .protocol-tags {
   display: inline-flex;
   flex-wrap: wrap;
