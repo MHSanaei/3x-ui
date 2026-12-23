@@ -3968,6 +3968,47 @@ pg_ensure_hba_password_auth() {
     sudo -u postgres psql -tAc 'SELECT pg_reload_conf()' > /dev/null 2>&1 || true
 }
 
+# Installs optional, version-matched PostgreSQL pg_repack support and extensions on local apt hosts.
+pg_provision_clients_maintenance() {
+    local pg_db="$1" pg_user="$2"
+    [[ -n "${pg_db}" && -n "${pg_user}" ]] || return 0
+    command -v apt-get > /dev/null 2>&1 || return 0
+    local server_major pkg
+    server_major=$(sudo -u postgres psql -d "${pg_db}" -tAc "SELECT current_setting('server_version_num')::int / 10000" 2> /dev/null | tr -d '[:space:]')
+    [[ "${server_major}" =~ ^[0-9]+$ ]] || return 0
+    if ! sudo -u postgres psql -d "${pg_db}" -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'pg_repack'" 2> /dev/null | grep -q 1; then
+        pkg="postgresql-${server_major}-repack"
+        if ! apt-get install -y -q --no-install-recommends --no-upgrade "${pkg}" >&2; then
+            echo -e "${yellow}PostgreSQL ${server_major} pg_repack package is unavailable; clients-table compaction will skip until installed.${plain}" >&2
+        fi
+    fi
+    if [[ ! -f "/usr/share/postgresql/${server_major}/extension/pgstattuple.control" ]]; then
+        pkg="postgresql-${server_major}-pgstattuple"
+        if apt-cache show "${pkg}" > /dev/null 2>&1; then
+            apt-get install -y -q --no-install-recommends --no-upgrade "${pkg}" >&2 || true
+        fi
+    fi
+    if ! sudo -u postgres psql -d "${pg_db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pgstattuple;" >&2; then
+        echo -e "${yellow}PostgreSQL pgstattuple extension is unavailable; clients-table compaction will skip until installed.${plain}" >&2
+    fi
+    if sudo -u postgres psql -d "${pg_db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_repack;" >&2; then
+        if [[ "${pg_user}" =~ ^[A-Za-z0-9_]+$ ]]; then
+            if ! sudo -u postgres psql -d "${pg_db}" -v ON_ERROR_STOP=1 >&2 <<SQL
+GRANT USAGE, CREATE ON SCHEMA repack TO "${pg_user}";
+GRANT SELECT ON repack.tables, repack.primary_keys TO "${pg_user}";
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA repack TO "${pg_user}";
+SQL
+            then
+                echo -e "${yellow}Could not grant pg_repack privileges to ${pg_user}; clients-table compaction may skip.${plain}" >&2
+            fi
+        fi
+    else
+        echo -e "${yellow}PostgreSQL pg_repack extension is unavailable; clients-table compaction will skip until installed.${plain}" >&2
+    fi
+    echo -e "${yellow}PostgreSQL clients-table compaction also requires a DBA to grant pg_stat_scan_tables to ${pg_user}; it is not granted automatically.${plain}" >&2
+    return 0
+}
+
 # New installs get this PostgreSQL major from the official PGDG repository; distros or
 # CPU architectures PGDG does not build for fall back to the distribution's own package.
 PG_TARGET_MAJOR=18
@@ -4111,6 +4152,7 @@ pg_install_local() {
         || sudo -u postgres psql -c "CREATE DATABASE \"${pg_db}\" OWNER \"${pg_user}\";" >&2 || return 1
 
     sudo -u postgres psql -c "ALTER USER \"${pg_user}\" WITH PASSWORD '${pg_pass}';" >&2 || return 1
+    pg_provision_clients_maintenance "${pg_db}" "${pg_user}" || true
 
     pg_ensure_hba_password_auth "${pg_db}" \
         || echo -e "${yellow}Warning: could not update pg_hba.conf; PostgreSQL may reject the panel's TCP login (ident auth).${plain}" >&2

@@ -199,6 +199,71 @@ install_base() {
     esac
 }
 
+# Installs optional, version-matched pg_repack support for a local PostgreSQL panel database.
+provision_postgres_clients_maintenance() {
+    local db_type="${XUI_DB_TYPE:-}" dsn="${XUI_DB_DSN:-}"
+    [[ "${db_type,,}" =~ ^(postgres|postgresql|pg)$ ]] || return 0
+    [[ -n "${dsn}" ]] || return 0
+    command -v apt-get > /dev/null 2>&1 || return 0
+    command -v sudo > /dev/null 2>&1 || return 0
+    local without_query="${dsn%%\?*}" rest userinfo user="" hostport host port db server_major pkg
+    case "${without_query}" in
+        postgres://*) rest="${without_query#postgres://}" ;;
+        postgresql://*) rest="${without_query#postgresql://}" ;;
+        *) return 0 ;;
+    esac
+    if [[ "${rest}" == *@* ]]; then
+        userinfo="${rest%%@*}"
+        user="${userinfo%%:*}"
+        rest="${rest##*@}"
+    fi
+    hostport="${rest%%/*}"
+    db="${rest#*/}"
+    [[ -n "${db}" && "${db}" != */* && -n "${hostport}" ]] || return 0
+    port="5432"
+    host="${hostport}"
+    if [[ "${hostport}" =~ ^\[([^]]+)\](:([0-9]+))?$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        [[ -n "${BASH_REMATCH[3]}" ]] && port="${BASH_REMATCH[3]}"
+    elif [[ "${hostport}" == *:* ]]; then
+        host="${hostport%:*}"
+        port="${hostport##*:}"
+    fi
+    [[ "${port}" =~ ^[0-9]+$ ]] || return 0
+    case "${host}" in
+        localhost | localhost.localdomain | 127.0.0.1 | ::1) ;;
+        *) return 0 ;;
+    esac
+    server_major=$(sudo -u postgres psql -p "${port}" -d "${db}" -tAc "SELECT current_setting('server_version_num')::int / 10000" 2> /dev/null | tr -d '[:space:]')
+    [[ "${server_major}" =~ ^[0-9]+$ ]] || return 0
+    if ! sudo -u postgres psql -p "${port}" -d "${db}" -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'pg_repack'" 2> /dev/null | grep -q 1; then
+        pkg="postgresql-${server_major}-repack"
+        if ! apt-get install -y -q --no-install-recommends --no-upgrade "${pkg}" >&2; then
+            echo -e "${yellow}PostgreSQL ${server_major} pg_repack package is unavailable; clients-table compaction will skip until installed.${plain}" >&2
+        fi
+    fi
+    if [[ ! -f "/usr/share/postgresql/${server_major}/extension/pgstattuple.control" ]]; then
+        pkg="postgresql-${server_major}-pgstattuple"
+        if apt-cache show "${pkg}" > /dev/null 2>&1; then
+            apt-get install -y -q --no-install-recommends --no-upgrade "${pkg}" >&2 || true
+        fi
+    fi
+    sudo -u postgres psql -p "${port}" -d "${db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pgstattuple;" >&2 || true
+    if sudo -u postgres psql -p "${port}" -d "${db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_repack;" >&2; then
+        if [[ "${user}" =~ ^[A-Za-z0-9_]+$ ]]; then
+            if ! sudo -u postgres psql -p "${port}" -d "${db}" -v ON_ERROR_STOP=1 >&2 <<SQL
+GRANT USAGE, CREATE ON SCHEMA repack TO "${user}";
+GRANT SELECT ON repack.tables, repack.primary_keys TO "${user}";
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA repack TO "${user}";
+SQL
+            then
+                echo -e "${yellow}Could not grant pg_repack privileges to ${user}; clients-table compaction may skip.${plain}" >&2
+            fi
+        fi
+    fi
+    return 0
+}
+
 config_after_update() {
     local panel_needs_restart=0
 
@@ -826,6 +891,7 @@ update_x-ui() {
     fi
 
     config_after_update
+    provision_postgres_clients_maintenance
 
     echo -e "${green}x-ui ${tag_version}${plain} updating finished, it is running now..."
     echo -e ""
