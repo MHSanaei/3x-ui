@@ -102,8 +102,12 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 		execAsAdmin(name, "CREATE EXTENSION pg_repack", "CREATE EXTENSION pgstattuple")
 	}
 
+	// These restores start the fake core more than once. Give the fixture its
+	// own API port so another test process cannot bind the default listener.
+	apiPort := freeLoopbackPort(t)
 	openPgPanelDatabase(t, roleDSN(sourceDB))
 	sqliteImportTestCore(t)
+	storeTemplateOnPort(t, apiPort, directOut, "")
 	if err := database.GetDB().Exec(`CREATE EXTENSION hstore;
 		CREATE TABLE public.extension_dependency(val hstore);
 		INSERT INTO public.extension_dependency VALUES ('source=>preserved')`).Error; err != nil {
@@ -146,6 +150,7 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 
 	openPgPanelDatabase(t, roleDSN(destDB))
 	sqliteImportTestCore(t)
+	storeTemplateOnPort(t, apiPort, directOut, "")
 	seedPanelSettings(t, map[string]string{
 		"webPort":                       "2053",
 		"remarkTemplate":                "destination before restore",
