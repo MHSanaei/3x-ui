@@ -620,24 +620,12 @@ export function useInbounds(summaryMode = false) {
   }, [queryClient]);
 
   // Detail actions use the full inbound without widening the summary cache.
+  // The editor gets the full inbound; the table keeps its slim row (and its
+  // client rollup) until the save refreshes the list.
   const hydrateInbound = useCallback(
-    async (id: number, signal?: AbortSignal) => {
-      const dbInbound = await fetchInboundDetail(id, { signal, silent: !!signal }).catch(
-        () => null,
-      );
-      if (!dbInbound) return null;
-      if (summaryMode) return dbInbound;
-      setInboundGeneration((generation) => generation + 1);
-      setDbInbounds((prev) => {
-        const next = prev.map((row) =>
-          (row as unknown as { id: number }).id === id ? dbInbound : row,
-        );
-        dbInboundsRef.current = next;
-        return next;
-      });
-      return dbInbound;
-    },
-    [summaryMode],
+    async (id: number, signal?: AbortSignal) =>
+      fetchInboundDetail(id, { signal, silent: !!signal }).catch(() => null),
+    [],
   );
 
   const loadLastOnline = useCallback(() => {

@@ -308,10 +308,14 @@ it('withholds large inbound rollups until they match the refetched or hydrated s
     await expectSnapshot(count, remark, large);
   }
   vi.mocked(HttpUtil.get).mockResolvedValueOnce(new Msg(true, '', withClients(10000, 'hydrated')));
+  const hydrated: { value?: { remark?: string } | null } = {};
   await act(async () => {
-    expect(await result.current.hydrateInbound(seed.id)).not.toBeNull();
+    hydrated.value = await result.current.hydrateInbound(seed.id);
   });
-  await expectSnapshot(10000, 'hydrated', true);
+  // The editor receives the full inbound, but the table keeps its rollup until a save refreshes it.
+  expect(hydrated.value?.remark).toBe('hydrated');
+  await expectSnapshot(9000, 'large again', true);
+  expect(displayed.filter((view) => view.remark === 'hydrated')).toHaveLength(0);
 });
 
 it('keeps search, node filter, selection and summary counts through refetch and detail hydration', async () => {
