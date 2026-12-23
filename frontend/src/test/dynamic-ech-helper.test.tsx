@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { fireEvent, screen, within } from '@testing-library/react';
 
 import DynamicEchHelper from '@/components/form/DynamicEchHelper';
@@ -8,6 +9,8 @@ function combos() {
   const helper = screen.getByTestId('ech-dynamic-helper');
   return within(helper).getAllByRole('combobox') as HTMLElement[];
 }
+
+const AUTO_DOMAIN = "Automatic — resolve the ECH record for the node's SNI";
 
 /** antd virtualises long option lists, so filter with the search box first. */
 function chooseOption(combobox: HTMLElement, search: string, match: string) {
@@ -96,6 +99,69 @@ describe('DynamicEchHelper', () => {
     expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
       'cloudflare-ech.com+https://dns.google/dns-query',
     );
+  });
+
+  describe('next to an editable echConfigList field', () => {
+    function Field({ initial = '' }: { initial?: string }) {
+      const [value, setValue] = useState(initial);
+      return (
+        <>
+          <textarea
+            aria-label="echConfigList"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+          <DynamicEchHelper value={value} sni="node.example.com" onApply={setValue} />
+        </>
+      );
+    }
+    const field = () => screen.getByLabelText<HTMLTextAreaElement>('echConfigList');
+
+    it('follows a pair typed into the field by hand', () => {
+      renderWithProviders(<Field initial="cloudflare-ech.com+https://dns.google/dns-query" />);
+      fireEvent.change(field(), {
+        target: { value: 'front.example.com+https://doh.example.com/dns-query' },
+      });
+      expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
+        'front.example.com+https://doh.example.com/dns-query',
+      );
+    });
+
+    it.each([
+      ['empty', ''],
+      ['half-typed', 'front.example.com+'],
+      ['a static base64 list', 'AEX+DQBB'],
+    ])('keeps a choice not applied yet when the field becomes %s', (_, next) => {
+      renderWithProviders(<Field initial="cloudflare-ech.com+https://dns.google/dns-query" />);
+      chooseOption(combos()[0], 'OpenDNS', 'udp://208.67.220.220:443');
+      fireEvent.change(field(), { target: { value: next } });
+      expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
+        'cloudflare-ech.com+udp://208.67.220.220:443',
+      );
+    });
+
+    it('ends on the new pair after passing through half-typed text', () => {
+      renderWithProviders(<Field initial="cloudflare-ech.com+https://dns.google/dns-query" />);
+      for (const value of [
+        'front.example.com+',
+        'front.example.com+https://doh.example.com/dns-query',
+      ]) {
+        fireEvent.change(field(), { target: { value } });
+      }
+      expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
+        'front.example.com+https://doh.example.com/dns-query',
+      );
+    });
+
+    it('keeps "from the SNI" chosen after applying the pair it built', () => {
+      renderWithProviders(<Field />);
+      chooseOption(combos()[0], 'Custom combination', 'Custom combination');
+      chooseOption(combos()[1], AUTO_DOMAIN, AUTO_DOMAIN);
+      fireEvent.click(screen.getByTestId('ech-dynamic-apply'));
+
+      expect(field().value).toMatch(/^node\.example\.com\+/);
+      expect(screen.getByTestId('ech-dynamic-helper').textContent).toContain(AUTO_DOMAIN);
+    });
   });
 
   it('asks for confirmation before replacing an existing local ECH keypair', () => {
