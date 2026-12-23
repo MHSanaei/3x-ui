@@ -848,7 +848,9 @@ jobs:
             TestRunnerCleanFailureLeavesVerifiedCleanup
             TestRunnerCoordinatorDeathLeavesDurableMarkerForExplicitRecovery
             TestRunnerRefusesReplacedTargetRelation
-            TestEnrollRejectsNonSuperuserRole
+            TestEnrollRejectsRoleWithoutTableOwnership
+            TestRunnerRejectsPrivilegedConnection
+            TestHostGuardSurvivesBackupChildAndScopesTarget
             TestRunnerCoordinatorSessionLossDuringExecutionRequiresRecovery
             TestRunnerCancellationLeavesBlockerSessionAlive
             TestRunnerRefusesUnsupportedExtensionsAndBadTargets
@@ -907,6 +909,9 @@ jobs:
       - name: Install PostgreSQL 16 and stage panel binary
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg postgresql-common acl
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get update
           sudo apt-get install -y postgresql-16 postgresql-client-16 postgresql-16-repack
           sudo update-alternatives --set pg_repack /usr/lib/postgresql/16/bin/pg_repack

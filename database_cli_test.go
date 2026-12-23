@@ -8,10 +8,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
@@ -101,17 +103,48 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 	}
 }
 
-func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
-	stateDir := t.TempDir()
-	t.Setenv(pgmaintenance.StateDirEnv, stateDir)
-	if err := os.WriteFile(pgmaintenance.CompactionMarkerPath(),
-		[]byte(`{"version":1,"kind":"compaction","operation_id":"blocked-migration"}`), 0o640); err != nil {
+func testCompactionMarker(t *testing.T, dsn string) *pgmaintenance.Marker {
+	t.Helper()
+	t.Setenv(pgmaintenance.StateDirEnv, t.TempDir())
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
 		t.Fatal(err)
 	}
-	err := migrateDatabaseFile(filepath.Join(t.TempDir(), "source.db"), "postgres://postgres@127.0.0.1:5432/unused")
+	enrolled := pgmaintenance.Enrollment{
+		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, SystemIdentifier: "fixture",
+		DatabaseOID: 1, RelationOID: 2, PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+	}
+	if err := pgmaintenance.WriteEnrollment(pgmaintenance.EnrollmentPath(), enrolled); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := pgmaintenance.BeginMarker(pgmaintenance.CompactionMarkerPath(), "compaction", "fixture", pgmaintenance.TargetKey(enrolled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = marker.Complete() })
+	return marker
+}
+
+func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("host file locks require Unix")
+	}
+	const dsn = "postgres://postgres@127.0.0.1:5432/unused"
+	marker := testCompactionMarker(t, dsn)
+	if err := marker.Abandon(); err != nil {
+		t.Fatal(err)
+	}
+	err := migrateDatabaseFile(filepath.Join(t.TempDir(), "source.db"), dsn)
 	if err == nil || !strings.Contains(err.Error(), "maintenance is active") {
 		t.Fatalf("migration with compaction marker error = %v, want marker refusal", err)
 	}
+	t.Setenv("XUI_DB_TYPE", "sqlite")
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	lease, err := openPanelDatabaseForStartup(func(*gorm.DB) error { return nil })
+	if err != nil {
+		t.Fatalf("unrelated SQLite startup blocked: %v", err)
+	}
+	closePanelDatabase(lease)
 }
 
 func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
@@ -124,6 +157,7 @@ func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
 	}
 	t.Cleanup(cleanup)
 	logger.InitLogger(logging.ERROR)
+	marker := testCompactionMarker(t, config.GetDBDSN())
 	oldWait, oldRetry := startupMaintenanceWait, startupMaintenanceRetry
 	startupMaintenanceWait, startupMaintenanceRetry = 20*time.Second, time.Second
 	t.Cleanup(func() {
@@ -137,6 +171,7 @@ func TestPostgresPanelStartupWaitsForCompactionLease(t *testing.T) {
 	go func() {
 		time.Sleep(6500 * time.Millisecond)
 		_ = holder.Close()
+		_ = marker.Complete()
 		close(released)
 	}()
 	t.Cleanup(func() {

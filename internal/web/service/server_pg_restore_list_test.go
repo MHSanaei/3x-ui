@@ -15,18 +15,29 @@ func TestFilterPgRestoreListRemovesHostExtensions(t *testing.T) {
 3542; 0 0 COMMENT - EXTENSION pg_repack 
 3; 3079 505329 EXTENSION - pgstattuple 
 3543; 0 0 COMMENT - EXTENSION pgstattuple 
+4; 3079 505330 EXTENSION - hstore
+3544; 0 0 COMMENT - EXTENSION hstore
 225; 1259 505340 TABLE public clients xui
 3533; 0 505340 TABLE DATA public clients xui
 3376; 2606 505351 CONSTRAINT public clients clients_email_key xui
 `
-	got := string(filterPgRestoreList([]byte(input)))
-	for _, forbidden := range []string{"EXTENSION", "pg_repack", "pgstattuple"} {
+	filtered, err := filterPgRestoreList([]byte(input), map[string]bool{"pg_repack": false, "pgstattuple": false, "hstore": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filterPgRestoreList([]byte(input), map[string]bool{"pg_repack": false, "pgstattuple": false}); err == nil {
+		t.Fatal("accepted a restore with missing hstore")
+	}
+	got := string(filtered)
+	for _, forbidden := range []string{"pg_repack", "pgstattuple"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("filtered TOC kept %q:\n%s", forbidden, got)
 		}
 	}
 	for _, required := range []string{
 		"; Selected TOC Entries:",
+		"EXTENSION - hstore",
+		"COMMENT - EXTENSION hstore",
 		"225; 1259 505340 TABLE public clients xui",
 		"3533; 0 505340 TABLE DATA public clients xui",
 		"3376; 2606 505351 CONSTRAINT public clients clients_email_key xui",

@@ -208,33 +208,34 @@ func TestStateAndMarkers(t *testing.T) {
 }
 
 func TestPanelStatusAndSettingsMap(t *testing.T) {
+	const dsn = "postgres://panel@127.0.0.1:5432/xui"
 	dir := t.TempDir()
 	t.Setenv(StateDirEnv, dir)
-	if got := PanelStatus(false, true); got != StatusDisabled {
+	if got := PanelStatus(false, true, dsn); got != StatusDisabled {
 		t.Fatalf("disabled = %q", got)
 	}
 	if runtime.GOOS != "linux" {
-		if got := PanelStatus(true, true); got != StatusUnsupported {
+		if got := PanelStatus(true, true, dsn); got != StatusUnsupported {
 			t.Fatalf("non-Linux enabled = %q, want unsupported", got)
 		}
 		return
 	}
-	if got := PanelStatus(true, false); got != StatusUnsupported {
+	if got := PanelStatus(true, false, dsn); got != StatusUnsupported {
 		t.Fatalf("sqlite = %q", got)
 	}
-	if got := PanelStatus(true, true); got != StatusNotConfigured {
+	if got := PanelStatus(true, true, dsn); got != StatusNotConfigured {
 		t.Fatalf("not enrolled = %q", got)
 	}
 	enrollment := Enrollment{Version: 1, Database: "xui", Host: "127.0.0.1", Port: 5432, SystemIdentifier: "1", DatabaseOID: 1, RelationOID: 2, PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5"}
 	if err := WriteEnrollment(EnrollmentPath(), enrollment); err != nil {
 		t.Fatal(err)
 	}
-	if got := PanelStatus(true, true); got != StatusRecoveryRequired {
+	if got := PanelStatus(true, true, dsn); got != StatusRecoveryRequired {
 		t.Fatalf("missing state = %q, want recovery required", got)
 	}
 	for outcome, want := range map[string]string{
 		OutcomeReady:             StatusReady,
-		OutcomeRunning:           StatusRunning,
+		OutcomeRunning:           StatusRecoveryRequired,
 		OutcomeCompletedVerified: StatusLastRunSuccess,
 		OutcomeHealthy:           StatusReady,
 		OutcomeCleanSkip:         StatusSkipped,
@@ -243,13 +244,25 @@ func TestPanelStatusAndSettingsMap(t *testing.T) {
 	} {
 		state := newState()
 		state.Outcome = outcome
+		state.Reason = "verified_poll"
+		state.EnrolledTarget = TargetKey(enrollment)
 		state.RecoveryRequired = outcome == OutcomeRecoveryRequired
 		if err := WriteState(StatePath(), state); err != nil {
 			t.Fatal(err)
 		}
-		if got := PanelStatus(true, true); got != want {
+		if got := PanelStatus(true, true, dsn); got != want {
 			t.Fatalf("outcome %q status = %q, want %q", outcome, got, want)
 		}
+	}
+	if got := PanelStatus(true, true, "postgres://panel@127.0.0.1:5432/other"); got != StatusNotConfigured {
+		t.Fatalf("unrelated database status = %q", got)
+	}
+	if err := WriteState(StatePath(), State{Version: StateVersion, EnrolledTarget: TargetKey(enrollment),
+		Outcome: OutcomeRunning, UpdatedUTC: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := PanelStatus(false, true, dsn); got != StatusRecoveryRequired {
+		t.Fatalf("disabled switch hid recovery: %q", got)
 	}
 	if strings.TrimSpace(DefaultTime) != "03:00" {
 		t.Fatalf("default time changed to %q", DefaultTime)

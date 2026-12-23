@@ -20,6 +20,7 @@ const (
 	DSNEnv      = "XUI_PG_MAINTENANCE_DSN"
 	PGRepackEnv = "XUI_PG_MAINTENANCE_PGREPACK"
 	StateDirEnv = "XUI_PG_MAINTENANCE_STATE_DIR"
+	DataDirEnv  = "XUI_PG_MAINTENANCE_DATA_DIR"
 )
 
 // RunnerConfig is the protected host-administrator configuration for the runner.
@@ -32,6 +33,7 @@ type RunnerConfig struct {
 	Password     string
 	SSLMode      string
 	PGRepackPath string
+	DataDir      string
 	ConnConfig   *pgx.ConnConfig
 }
 
@@ -83,6 +85,10 @@ func LoadRunnerConfig() (*RunnerConfig, error) {
 		return nil, errors.New("pg_repack path must be a real executable file")
 	}
 	cfg.PGRepackPath = resolved
+	cfg.DataDir = os.Getenv(DataDirEnv)
+	if !filepath.IsAbs(cfg.DataDir) {
+		return nil, errors.New("the host administrator must configure an absolute PostgreSQL data directory")
+	}
 	return cfg, nil
 }
 
@@ -188,6 +194,7 @@ func ParseTrustedDSN(dsn string) (*RunnerConfig, error) {
 		return nil, errors.New("PostgreSQL DSN parsed inconsistently")
 	}
 	pgcfg.RuntimeParams["application_name"] = "3x-ui-pg-maintenance"
+	pgcfg.RuntimeParams["search_path"] = "pg_catalog, pg_temp"
 	pgcfg.ConnectTimeout = 5 * time.Second
 	return &RunnerConfig{
 		DSN: dsn, Host: host, Port: port, Database: dbname, User: user, Password: password,
@@ -233,6 +240,7 @@ func (c *RunnerConfig) PGEnv() []string {
 		"PGUSER=" + c.User,
 		"PGSSLMODE=" + c.SSLMode,
 		"PGCONNECT_TIMEOUT=5",
+		"PGOPTIONS=-c search_path=pg_catalog,pg_temp",
 		"PGPASSFILE=/dev/null",
 		"PGSERVICEFILE=/dev/null",
 	}

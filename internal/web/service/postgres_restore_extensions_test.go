@@ -106,6 +106,11 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 
 	openPgPanelDatabase(t, roleDSN(sourceDB))
 	sqliteImportTestCore(t)
+	if err := database.GetDB().Exec(`CREATE EXTENSION hstore;
+		CREATE TABLE public.extension_dependency(val hstore);
+		INSERT INTO public.extension_dependency VALUES ('source=>preserved')`).Error; err != nil {
+		t.Fatal(err)
+	}
 	seedPanelSettings(t, map[string]string{
 		"webPort":                       "2053",
 		"remarkTemplate":                "host extension restore",
@@ -151,8 +156,25 @@ func TestPostgresBackupRestoreWithExtensionsAsPanelRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer upload.Close()
+	if err := (&ServerService{}).ImportDB(upload, false); err == nil || !strings.Contains(err.Error(), "hstore") {
+		t.Fatalf("restore with missing unrelated extension = %v", err)
+	}
+	if settings, err := (&SettingService{}).GetAllSetting(); err != nil ||
+		settings.RemarkTemplate != "destination before restore" || settings.PostgresAutoMaintenanceEnabled == nil || !*settings.PostgresAutoMaintenanceEnabled {
+		t.Fatalf("failed preflight changed destination settings: %v", err)
+	}
+	if err := database.GetDB().Exec("CREATE EXTENSION hstore").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upload.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := (&ServerService{}).ImportDB(upload, false); err != nil {
 		t.Fatalf("restore backup as non-superuser panel role with extensions installed: %v", err)
+	}
+	var dependentValue string
+	if err := database.GetDB().Raw("SELECT val -> 'source' FROM public.extension_dependency").Scan(&dependentValue).Error; err != nil || dependentValue != "preserved" {
+		t.Fatalf("unrelated extension dependency was lost: %q, %v", dependentValue, err)
 	}
 	settings, err := (&SettingService{}).GetAllSetting()
 	if err != nil {

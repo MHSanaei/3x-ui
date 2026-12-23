@@ -16,6 +16,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 func seedMaintenancePanelFixture(t *testing.T, sourceDSN string) int64 {
@@ -94,7 +95,7 @@ func TestPostgresConcurrentBackupsShareCoordination(t *testing.T) {
 	done := make(chan error, 2)
 	for range 2 {
 		go func() {
-			done <- (&ServerService{}).withPostgresBackupProtection(func() error {
+			done <- (&ServerService{}).withPostgresBackupProtection(func(*os.File) error {
 				started <- struct{}{}
 				<-release
 				return nil
@@ -154,6 +155,14 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	if revisionsBefore == "" || triggerBefore == "" {
 		t.Fatalf("snapshot revision fixture incomplete: revisions=%q trigger=%q", revisionsBefore, triggerBefore)
 	}
+	admin, err := pgx.Connect(t.Context(), sourceDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	runnerDSN, dataDir := testpg.MaintenanceOwner(t, admin, sourceDSN)
+	t.Setenv(pgmaintenance.DSNEnv, runnerDSN)
+	t.Setenv(pgmaintenance.DataDirEnv, dataDir)
 	runnerCfg, err := pgmaintenance.LoadRunnerConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +181,7 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	releaseBackup := make(chan struct{})
 	backupDone := make(chan error, 1)
 	go func() {
-		backupDone <- (&ServerService{}).withPostgresBackupProtection(func() error {
+		backupDone <- (&ServerService{}).withPostgresBackupProtection(func(*os.File) error {
 			close(backupStarted)
 			<-releaseBackup
 			return nil
@@ -284,6 +293,9 @@ func TestPostgresAutoMaintenanceBackupRestoreAndCoordination(t *testing.T) {
 	}
 	destinationDSN := pgThrowawayDatabase(t, adminDSN, "xui_maint_backup_destination")
 	openPgPanelDatabase(t, destinationDSN)
+	if err := database.GetDB().Exec("CREATE EXTENSION pg_repack; CREATE EXTENSION pgstattuple").Error; err != nil {
+		t.Fatal(err)
+	}
 	sqliteImportTestCore(t)
 	uploadPath := filepath.Join(t.TempDir(), "compact.dump")
 	if err := os.WriteFile(uploadPath, dump, 0o600); err != nil {

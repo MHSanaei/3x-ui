@@ -188,4 +188,38 @@ func TestMaintenanceRepresentativeWorkload(t *testing.T) {
 		len(duringUpdates), len(duringReads),
 		percentileDuration(baselineUpdates, 0.95), percentileDuration(duringUpdates, 0.95),
 		percentileDuration(baselineReads, 0.95), percentileDuration(duringReads, 0.95))
+	// Follow compaction with four update batches that touch every retained row once.
+	var regrowthLSN string
+	if err := db.conn.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&regrowthLSN); err != nil {
+		t.Fatal(err)
+	}
+	stats := func() (updates, hot int64) {
+		t.Helper()
+		if _, err := db.conn.Exec(ctx, "SELECT pg_stat_force_next_flush(), pg_stat_clear_snapshot()"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.conn.QueryRow(ctx, `SELECT n_tup_upd, n_tup_hot_upd FROM pg_stat_user_tables
+			WHERE relid = 'public.clients'::regclass`).Scan(&updates, &hot); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	updatedBefore, hotBefore := stats()
+	for bucket := range 4 {
+		if _, err := db.conn.Exec(ctx, "UPDATE public.clients SET comment = $1 || comment WHERE id % 4 = $2", "regrowth:", bucket); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updated, hot := stats()
+	var grownBytes, grownWAL int64
+	if err := db.conn.QueryRow(ctx, `SELECT pg_total_relation_size('public.clients'),
+		pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint`, regrowthLSN).Scan(&grownBytes, &grownWAL); err != nil {
+		t.Fatal(err)
+	}
+	if updated-updatedBefore != liveRows || hot-hotBefore < 0 || hot-hotBefore > liveRows {
+		t.Fatalf("regrowth update counters: updates=%d HOT=%d expected rows=%d", updated-updatedBefore, hot-hotBefore, liveRows)
+	}
+	t.Logf("maintenance-regrowth rows=%d relation_before=%d relation_after=%d wal_delta_bytes=%d updates=%d hot=%d",
+		liveRows, state.RelationBytesAfter, grownBytes, grownWAL, updated-updatedBefore, hot-hotBefore)
+
 }

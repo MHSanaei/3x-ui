@@ -1869,7 +1869,7 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 		tmp.Close()
 		defer os.Remove(tmpPath)
 
-		err = s.withPostgresBackupProtection(func() error {
+		err = s.withPostgresBackupProtection(func(*os.File) error {
 			return database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath)
 		})
 		if err != nil {
@@ -2220,12 +2220,15 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 		return nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
 	}
 	var out bytes.Buffer
-	err = s.withPostgresBackupProtection(func() error {
+	err = s.withPostgresBackupProtection(func(hostLock *os.File) error {
 		ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
 			"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
 		cmd.Env = env
+		if hostLock != nil {
+			cmd.ExtraFiles = []*os.File{hostLock}
+		}
 		// Stop waiting for the output pipes shortly after pg_dump is killed.
 		cmd.WaitDelay = 10 * time.Second
 		var stderr bytes.Buffer
@@ -2334,9 +2337,9 @@ func checkRestrictedRestoreSQL(path string) error {
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
-// writePgRestoreListWithoutExtensions removes host-managed extensions from the
-// restore TOC so the panel's non-superuser role never needs DROP/CREATE EXTENSION.
-func writePgRestoreListWithoutExtensions(ctx context.Context, bin, dumpPath, listPath string) error {
+// writePgRestoreListPreservingHostExtensions bypasses DROP/CREATE only for
+// the two installed, host-owned maintenance extensions.
+func writePgRestoreListPreservingHostExtensions(ctx context.Context, bin, dumpPath, listPath string) error {
 	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -2347,32 +2350,76 @@ func writePgRestoreListWithoutExtensions(ctx context.Context, bin, dumpPath, lis
 		}
 		return fmt.Errorf("read PostgreSQL restore list: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	filtered := filterPgRestoreList(list)
+	var installed []struct {
+		Name  string
+		Owned bool
+	}
+	if err := database.GetDB().WithContext(ctx).Raw(`SELECT extname AS name,
+		pg_catalog.pg_has_role(extowner, 'USAGE') AS owned FROM pg_catalog.pg_extension`).Scan(&installed).Error; err != nil {
+		return fmt.Errorf("inspect destination extensions: %w", err)
+	}
+	destination := make(map[string]bool, len(installed))
+	for _, e := range installed {
+		destination[e.Name] = e.Owned
+	}
+	filtered, err := filterPgRestoreList(list, destination)
+	if err != nil {
+		return err
+	}
 	if err := os.WriteFile(listPath, filtered, 0o600); err != nil {
 		return fmt.Errorf("write PostgreSQL restore list: %w", err)
 	}
 	return nil
 }
 
-func filterPgRestoreList(list []byte) []byte {
-	var out strings.Builder
-	for _, line := range strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, ";") {
-			_, after, hasSemi := strings.Cut(line, ";")
-			if hasSemi {
-				fields := strings.Fields(after)
-				isExtension := len(fields) >= 3 && fields[2] == "EXTENSION"
-				isExtensionMetadata := len(fields) >= 5 && fields[4] == "EXTENSION"
-				if isExtension || isExtensionMetadata {
-					continue
-				}
-			}
-		}
-		out.WriteString(line)
-		out.WriteByte('\n')
+func extensionRestoreEntry(line string) (name string, definition bool) {
+	if strings.HasPrefix(strings.TrimSpace(line), ";") {
+		return "", false
 	}
-	return []byte(out.String())
+	_, entry, ok := strings.Cut(line, ";")
+	if !ok {
+		return "", false
+	}
+	fields := strings.Fields(entry)
+	if len(fields) < 5 {
+		return "", false
+	}
+	entry = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entry), fields[0]))
+	entry = strings.TrimSpace(strings.TrimPrefix(entry, fields[1]))
+	if name, ok := strings.CutPrefix(entry, "EXTENSION - "); ok {
+		return strings.TrimSpace(name), true
+	}
+	if name, ok := strings.CutPrefix(entry, "COMMENT - EXTENSION "); ok {
+		return strings.TrimSpace(name), false
+	}
+	return "", false
+}
+
+func filterPgRestoreList(list []byte, destination map[string]bool) ([]byte, error) {
+	var out strings.Builder
+	lines := strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n")
+	preserve := make(map[string]bool, 2)
+	for _, line := range lines {
+		name, definition := extensionRestoreEntry(line)
+		if !definition {
+			continue
+		}
+		owned, installed := destination[name]
+		if !installed {
+			return nil, fmt.Errorf("restore requires PostgreSQL extension %q on the destination", name)
+		}
+		if !owned && (name == "pg_repack" || name == "pgstattuple") {
+			preserve[name] = true
+		}
+	}
+	for _, line := range lines {
+		name, _ := extensionRestoreEntry(line)
+		if !preserve[name] {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return []byte(out.String()), nil
 }
 
 const (
@@ -2535,7 +2582,7 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 		return err
 	}
 	defer os.Remove(listPath)
-	if err := writePgRestoreListWithoutExtensions(prepare, bin, tempPath, listPath); err != nil {
+	if err := writePgRestoreListPreservingHostExtensions(prepare, bin, tempPath, listPath); err != nil {
 		return err
 	}
 	// Render completely before opening a transaction. If archive decoding fails,

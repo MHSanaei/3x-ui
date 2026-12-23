@@ -32,7 +32,7 @@ const (
 	MaxPostgresMajor = 18
 
 	// Supported pg_repack minimum; the extension and client must match exactly.
-	MinPgRepackVersion = "1.5.0"
+	MinPgRepackVersion = "1.5.3"
 )
 
 const (
@@ -119,6 +119,7 @@ type Enrollment struct {
 	RelationOID        uint32    `json:"relation_oid"`
 	PgRepackVersion    string    `json:"pg_repack_version"`
 	PgstattupleVersion string    `json:"pgstattuple_version"`
+	DataDir            string    `json:"data_directory,omitempty"`
 	EnrolledUTC        time.Time `json:"enrolled_utc"`
 }
 
@@ -238,31 +239,41 @@ func isContainerHost() bool {
 	}
 }
 
-// PanelStatus derives the read-only settings status from enrollment and state files.
-func PanelStatus(enabled, postgres bool) string {
-	if !enabled {
-		return StatusDisabled
-	}
+// PanelStatus reports only observations for the configured database.
+func PanelStatus(enabled, postgres bool, dsn string) string {
 	if !postgres || runtime.GOOS != "linux" || isContainerHost() {
+		if !enabled {
+			return StatusDisabled
+		}
 		return StatusUnsupported
 	}
-	if _, err := ReadEnrollment(EnrollmentPath()); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return StatusNotConfigured
+	e, err := ReadEnrollment(EnrollmentPath())
+	if err != nil || !matchesPanelEndpoint(dsn, e) {
+		if !enabled {
+			return StatusDisabled
 		}
 		return StatusNotConfigured
 	}
 	state, err := ReadState(StatePath())
-	if err != nil || state.RecoveryRequired || state.Outcome == OutcomeRecoveryRequired {
+	marker := InspectMarker(CompactionMarkerPath())
+	if marker.State == MarkerActive && marker.Info.Target == TargetKey(e) {
+		return StatusRunning
+	}
+	if marker.State != MarkerAbsent || err != nil || state.EnrolledTarget != TargetKey(e) ||
+		state.RecoveryRequired || state.Outcome == OutcomeRecoveryRequired || state.Outcome == OutcomeRunning {
 		return StatusRecoveryRequired
 	}
+	if !enabled {
+		return StatusDisabled
+	}
 	switch state.Outcome {
-	case OutcomeRunning:
-		return StatusRunning
 	case OutcomeCompletedVerified, OutcomeCooldownActive:
 		return StatusLastRunSuccess
 	case OutcomeHealthy, OutcomeNotDue, OutcomeReady:
-		return StatusReady
+		if state.Reason != "" && time.Since(state.UpdatedUTC) <= 3*time.Minute {
+			return StatusReady
+		}
+		return StatusNotConfigured
 	default:
 		return StatusSkipped
 	}

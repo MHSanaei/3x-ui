@@ -6,8 +6,8 @@ ConditionPathExists=/etc/3x-ui/postgres-maintenance/enrollment.json
 
 [Service]
 Type=oneshot
-User=postgres
-Group=postgres
+User=xui-pg-maintenance
+Group=xui-pg-maintenance
 EnvironmentFile=/etc/3x-ui/postgres-maintenance/runner.env
 WorkingDirectory=/
 ExecStart=/usr/local/libexec/3x-ui-pg-maintenance pg-maint

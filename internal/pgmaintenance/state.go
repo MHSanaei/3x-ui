@@ -183,6 +183,11 @@ func WriteEnrollment(path string, enrollment Enrollment) error {
 	if err := enrollment.Validate(); err != nil {
 		return err
 	}
+	if filepath.Clean(filepath.Dir(path)) == filepath.Clean(StateDir()) {
+		if err := provisionHostLock(enrollment); err != nil {
+			return err
+		}
+	}
 	return atomicWriteJSON(path, enrollment, 0o640)
 }
 

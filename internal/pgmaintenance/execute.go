@@ -66,17 +66,18 @@ type execResult struct {
 }
 
 // runPgRepack executes only the fixed target/options vector under bounded limits.
-func runPgRepack(parent context.Context, cfg *RunnerConfig, marker *Marker) execResult {
+func runPgRepack(parent context.Context, cfg *RunnerConfig, marker *Marker, hostLock *os.File) execResult {
 	args := []string{
 		"--table=" + TargetTable,
 		fmt.Sprintf("--jobs=%d", RepackParallelJobs),
 		fmt.Sprintf("--wait-timeout=%d", RepackLockWaitSeconds),
 		"--no-kill-backend",
+		"--no-superuser-check",
 	}
 	cmd := exec.CommandContext(context.WithoutCancel(parent), cfg.PGRepackPath, args...)
 	cmd.Env = cfg.PGEnv()
 	if marker != nil {
-		cmd.ExtraFiles = []*os.File{marker.File()}
+		cmd.ExtraFiles = []*os.File{marker.File(), hostLock}
 	}
 	var stdout, stderr limitedBuffer
 	cmd.Stdout = &stdout

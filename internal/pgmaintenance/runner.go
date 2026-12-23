@@ -147,6 +147,9 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 		return state, ErrRecoveryRequired
 	}
 	if state.Outcome == OutcomeRunning {
+		if active, _, _ := MarkerContention(); active {
+			return state, ErrRecoveryRequired
+		}
 		return r.markRecovery(statePath, state, "previous_run_interrupted", now, nil)
 	}
 
@@ -154,8 +157,8 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	if err != nil {
 		return state, err
 	}
-	if !cfg.SameEndpoint(enrollment) {
-		return state, errors.New("PostgreSQL maintenance DSN does not match the enrolled endpoint")
+	if !cfg.SameEndpoint(enrollment) || cfg.DataDir == "" || cfg.DataDir != enrollment.DataDir {
+		return state, errors.New("PostgreSQL maintenance endpoint or data directory does not match enrollment")
 	}
 	db, err := openInspectionDB(cfg)
 	if err != nil {
@@ -180,13 +183,23 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	}
 	decision := EvaluateSchedule(now, settings, state)
 	if !decision.Due {
-		switch decision.Outcome {
-		case OutcomeDisabled:
-			state.Outcome, state.Reason = OutcomeDisabled, decision.Reason
-		case OutcomeCooldownActive:
-			state.Outcome, state.Reason = OutcomeCooldownActive, decision.Reason
-		default:
-			state.Outcome, state.Reason = OutcomeNotDue, decision.Reason
+		if decision.Outcome == OutcomeCooldownActive {
+			state.Outcome, state.Reason = decision.Outcome, decision.Reason
+			return state, nil
+		}
+		// Don't overwrite an active run or explicit recovery. A short-lived
+		// shared lock lets backups coexist with an idle timer observation.
+		idleCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		lock, lockErr := acquireHostLock(idleCtx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), false)
+		if lockErr != nil {
+			return state, nil
+		}
+		defer lock.Close()
+		if current, err := ReadState(statePath); err == nil && current.UpdatedUTC.Equal(state.UpdatedUTC) {
+			if err := CheckNoActiveMarkers(); err == nil {
+				return writeRunnerState(statePath, state, decision.Outcome, decision.Reason, now)
+			}
 		}
 		return state, nil
 	}
@@ -196,16 +209,33 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 		return r.markRecovery(statePath, state, "maintenance_marker_unresolved", now, markerErr)
 	}
 	if active {
-		state.LastAttemptLocalDate = decision.Date
-		state.LastAttemptUTC = now.UTC()
-		return writeRunnerState(statePath, state, OutcomeCleanSkip, "maintenance_operation_active", now)
+		state.Outcome, state.Reason = OutcomeCleanSkip, "maintenance_operation_active"
+		return state, nil
 	}
 
-	// Every outcome after this point consumes today's single substantive attempt.
+	lockCtx, cancelLock := context.WithTimeout(ctx, time.Duration(RepackLockWaitSeconds)*time.Second)
+	hostLock, err := acquireHostLock(lockCtx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), true)
+	if err != nil {
+		cancelLock()
+		if errors.Is(err, ErrMaintenanceActive) {
+			state.Outcome, state.Reason = OutcomeCleanSkip, "lock_contention"
+			return state, nil
+		}
+		return state, err
+	}
+	defer hostLock.Close()
+	currentState, err := ReadState(statePath)
+	if err != nil || currentState != state {
+		cancelLock()
+		if err != nil {
+			return state, err
+		}
+		return currentState, nil
+	}
+
+	// A substantive attempt starts once exclusive host admission is held.
 	state.LastAttemptLocalDate = decision.Date
 	state.LastAttemptUTC = now.UTC()
-
-	lockCtx, cancelLock := context.WithTimeout(ctx, time.Duration(RepackLockWaitSeconds)*time.Second)
 	coord, err := database.AcquirePostgresCoordination(lockCtx, cfg.DSN, true)
 	cancelLock()
 	if err != nil {
@@ -300,7 +330,7 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 		return r.markRecovery(statePath, state, "coordination_lost", now, coordErr)
 	}
 
-	execRes := runPgRepack(ctx, cfg, marker)
+	execRes := runPgRepack(ctx, cfg, marker, hostLock)
 	verifyCtx, cancelVerify := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	afterStats, afterApprox, afterFilenode, verifyReason, verifyErr := verifyAfterExecution(verifyCtx, cfg, enrollment, pre.schema, pre.catalog)
 	cancelVerify()
@@ -450,12 +480,12 @@ func inspectPreflight(ctx context.Context, cfg *RunnerConfig, enrollment Enrollm
 		result.outcome, result.reason = OutcomePreflightFailed, reason
 		return result, err
 	}
-	if reason != "" {
-		result.outcome, result.reason = OutcomePreflightFailed, reason
+	if identity.RelationOID != 0 && !identity.MatchesEnrollment(enrollment) {
+		result.outcome, result.reason = OutcomePreflightFailed, "target_identity_mismatch"
 		return result, nil
 	}
-	if !identity.MatchesEnrollment(enrollment) {
-		result.outcome, result.reason = OutcomePreflightFailed, "target_identity_mismatch"
+	if reason != "" {
+		result.outcome, result.reason = OutcomePreflightFailed, reason
 		return result, nil
 	}
 	if reason, err := verifyTargetExecutionSafety(ctx, q, enrollment.RelationOID); err != nil || reason != "" {
@@ -582,7 +612,7 @@ func inspectPreflight(ctx context.Context, cfg *RunnerConfig, enrollment Enrollm
 		result.outcome, result.reason = OutcomePreflightFailed, reason
 		return result, err
 	}
-	if reason, err := checkDiskHeadroom(ctx, q, enrollment.RelationOID, stats.RelationBytes); err != nil || reason != "" {
+	if reason, err := checkDiskHeadroom(ctx, q, cfg.DataDir, enrollment.RelationOID, stats.RelationBytes); err != nil || reason != "" {
 		if reason == "" {
 			reason = "disk_headroom_unverified"
 		}

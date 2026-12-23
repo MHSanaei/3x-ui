@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -35,13 +34,31 @@ type TargetIdentity struct {
 	RelationPartition bool
 }
 
+// Check the session identity before any query against panel-owned relations.
+func verifyRestrictedRole(ctx context.Context, db *sql.DB) error {
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT current_user = session_user AND NOT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_roles WHERE pg_catalog.pg_has_role(session_user, oid, 'MEMBER') AND
+		(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolname IN (
+			'pg_read_all_settings', 'pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files'
+		))
+	)`).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errors.New("maintenance requires a restricted PostgreSQL table owner")
+	}
+	return nil
+}
+
 func openInspectionDB(cfg *RunnerConfig) (*sql.DB, error) {
 	db := stdlib.OpenDB(*cfg.ConnConfig)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
+	if err := verifyRestrictedRole(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -78,13 +95,7 @@ func readTargetIdentity(ctx context.Context, q *sql.Conn, cfg *RunnerConfig) (Ta
 		if id.ServerAddress != "" || id.ServerPort != 0 {
 			return id, "database_endpoint_mismatch", nil
 		}
-		var socketDirs string
-		if err := q.QueryRowContext(ctx, "SELECT current_setting('unix_socket_directories')").Scan(&socketDirs); err != nil {
-			return id, "local_endpoint_unverified", err
-		}
-		if !socketDirConfigured(socketDirs, cfg.Host) {
-			return id, "local_socket_endpoint_unverified", nil
-		}
+
 	} else {
 		if id.ServerAddress == "" || !isLocalPostgresHost(id.ServerAddress) {
 			return id, "local_endpoint_unverified", nil
@@ -92,13 +103,6 @@ func readTargetIdentity(ctx context.Context, q *sql.Conn, cfg *RunnerConfig) (Ta
 		if id.ServerPort == 0 || id.ServerPort != cfg.Port {
 			return id, "database_endpoint_mismatch", nil
 		}
-	}
-	var superuser bool
-	if err := q.QueryRowContext(ctx, "SELECT current_setting('is_superuser') = 'on'").Scan(&superuser); err != nil {
-		return id, "authorization_query_failed", err
-	}
-	if !superuser {
-		return id, "postgres_role_not_authorized", nil
 	}
 	err := q.QueryRowContext(ctx, `SELECT c.oid::bigint, c.relkind::text, c.relpersistence::text, c.relispartition
 		FROM pg_class c
@@ -119,7 +123,7 @@ func readTargetIdentity(ctx context.Context, q *sql.Conn, cfg *RunnerConfig) (Ta
 		return id, "unsupported_table_structure", nil
 	}
 	var accessible bool
-	if err := q.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1::oid, 'SELECT, INSERT, UPDATE, DELETE')",
+	if err := q.QueryRowContext(ctx, "SELECT relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) FROM pg_catalog.pg_class WHERE oid = $1",
 		id.RelationOID).Scan(&accessible); err != nil {
 		return id, "target_privilege_query_failed", err
 	}
@@ -127,20 +131,6 @@ func readTargetIdentity(ctx context.Context, q *sql.Conn, cfg *RunnerConfig) (Ta
 		return id, "target_privilege_missing", nil
 	}
 	return id, "", nil
-}
-
-func socketDirConfigured(configured, wanted string) bool {
-	for _, entry := range strings.Split(configured, ",") {
-		entry = strings.TrimSpace(entry)
-		entry = strings.Trim(entry, `"`)
-		if entry == "" {
-			continue
-		}
-		if path.Clean(entry) == wanted {
-			return true
-		}
-	}
-	return false
 }
 
 func (id TargetIdentity) MatchesEnrollment(e Enrollment) bool {
@@ -191,6 +181,17 @@ func readPgRepackExtension(ctx context.Context, q *sql.Conn) (version, schema, r
 	}
 	if err != nil {
 		return "", "", "pg_repack_extension_query_failed", err
+	}
+	var trusted bool
+	if err := q.QueryRowContext(ctx, `SELECT n.nspowner = e.extowner
+		AND NOT pg_catalog.pg_has_role(current_user, e.extowner, 'MEMBER')
+		AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_schema_privilege(n.oid, 'CREATE')
+		FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.nspname = $1
+		WHERE e.extname = 'pg_repack'`, schema).Scan(&trusted); err != nil {
+		return "", "", "pg_repack_extension_query_failed", err
+	}
+	if schema != "repack" || !trusted {
+		return "", "", "pg_repack_extension_owner_or_acl_invalid", nil
 	}
 	var functions int
 	if err := q.QueryRowContext(ctx, `SELECT count(DISTINCT p.proname)
@@ -313,7 +314,7 @@ func verifyPostExecutionCatalog(ctx context.Context, q *sql.Conn, cfg *RunnerCon
 		return "target_identity_mismatch", nil
 	}
 	var accessible bool
-	if err := q.QueryRowContext(ctx, `SELECT pg_catalog.has_table_privilege($1::oid, 'SELECT, INSERT, UPDATE, DELETE')`, enrollment.RelationOID).Scan(&accessible); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) FROM pg_catalog.pg_class WHERE oid = $1`, enrollment.RelationOID).Scan(&accessible); err != nil {
 		return "target_access_failed", err
 	}
 	if !accessible {
@@ -568,7 +569,7 @@ func readTargetCatalog(ctx context.Context, q *sql.Conn, relationOID uint32) (ta
 func activeMaintenanceSessions(ctx context.Context, q *sql.Conn) (int, error) {
 	var active int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
-		WHERE application_name = '3x-ui-pg-repack' AND pid <> pg_backend_pid()`).Scan(&active)
+		WHERE application_name = '3x-ui-pg-repack' AND datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid()`).Scan(&active)
 	return active, err
 }
 

@@ -7,6 +7,8 @@ import (
 	"os"
 	"runtime"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Enroll performs read-only prerequisites validation and writes the protected
@@ -17,6 +19,12 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	}
 	if runtime.GOOS != "linux" || isContainerHost() {
 		return Enrollment{}, State{}, errors.New("PostgreSQL maintenance is unsupported on this host")
+	}
+	if panelDSN := os.Getenv("XUI_PG_MAINTENANCE_PANEL_DSN"); panelDSN != "" {
+		panel, err := pgx.ParseConfig(panelDSN)
+		if err != nil || panel.Database != cfg.Database || panel.User != cfg.User || !sameHost(panel.Host, cfg.Host) || int(panel.Port) != cfg.Port {
+			return Enrollment{}, State{}, errors.New("runner DSN must match the panel's configured endpoint and owner role")
+		}
 	}
 	if err := checkDirectory(StateDir()); err != nil {
 		return Enrollment{}, State{}, fmt.Errorf("state directory: %w", err)
@@ -40,6 +48,9 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	}
 	if reason != "" {
 		return Enrollment{}, State{}, fmt.Errorf("target verification failed: %s", reason)
+	}
+	if expected := os.Getenv("XUI_PG_MAINTENANCE_SYSTEM_IDENTIFIER"); expected != "" && expected != identity.SystemIdentifier {
+		return Enrollment{}, State{}, errors.New("configured data directory is not the enrolled PostgreSQL cluster")
 	}
 	if reason, err := verifyTargetExecutionSafety(ctx, conn, identity.RelationOID); err != nil || reason != "" {
 		if reason == "" {
@@ -116,7 +127,19 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 		RelationOID:        identity.RelationOID,
 		PgRepackVersion:    repackVersion,
 		PgstattupleVersion: pgstattupleVersion,
+		DataDir:            cfg.DataDir,
 		EnrolledUTC:        time.Now().UTC(),
+	}
+	if err := provisionHostLock(enrollment); err != nil {
+		return Enrollment{}, State{}, err
+	}
+	hostLock, err := acquireHostLock(ctx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), true)
+	if err != nil {
+		return Enrollment{}, State{}, err
+	}
+	defer hostLock.Close()
+	if err := CheckNoActiveMarkers(); err != nil {
+		return Enrollment{}, State{}, err
 	}
 	targetKey := TargetKey(enrollment)
 	state := newState()
@@ -177,6 +200,11 @@ func Recover(ctx context.Context, cfg *RunnerConfig) (State, error) {
 	if state.EnrolledTarget != "" && state.EnrolledTarget != TargetKey(enrollment) {
 		return State{}, errors.New("maintenance state target does not match enrollment")
 	}
+	hostLock, err := acquireHostLock(ctx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), true)
+	if err != nil {
+		return State{}, err
+	}
+	defer hostLock.Close()
 	status := InspectMarker(CompactionMarkerPath())
 	switch status.State {
 	case MarkerAbsent, MarkerStale:

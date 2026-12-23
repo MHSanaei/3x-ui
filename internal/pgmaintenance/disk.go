@@ -21,11 +21,7 @@ type diskGroup struct {
 	walBytes       int64
 }
 
-func checkDiskHeadroom(ctx context.Context, q *sql.Conn, relationOID uint32, relationBytes int64) (string, error) {
-	var dataDir string
-	if err := q.QueryRowContext(ctx, "SELECT current_setting('data_directory')").Scan(&dataDir); err != nil {
-		return "disk_location_unverified", err
-	}
+func checkDiskHeadroom(ctx context.Context, q *sql.Conn, dataDir string, relationOID uint32, relationBytes int64) (string, error) {
 	if !filepath.IsAbs(dataDir) {
 		return "disk_location_unverified", nil
 	}

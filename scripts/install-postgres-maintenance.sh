@@ -6,6 +6,7 @@ STATE_DIR=/etc/3x-ui/postgres-maintenance
 RUNNER_BIN=/usr/local/libexec/3x-ui-pg-maintenance
 UNIT_DIR=/etc/systemd/system
 PANEL_ENV=/etc/default/x-ui
+RUNNER_USER=xui-pg-maintenance
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 UNIT_SRC="$SCRIPT_DIR/../deploy/postgres-maintenance"
 ENABLE_TIMER=false
@@ -20,7 +21,7 @@ maintenance runner and its fixed systemd timer on supported Debian/Ubuntu hosts.
 It never installs packages, extensions, roles, or changes PostgreSQL settings.
 
   --enable-timer  enable and start the timer after verifying enrollment
-  --uninstall     stop/disable the timer and remove runner files and state
+  --uninstall     remove units and binary after stopping the runner, preserving recovery evidence
 EOF
 }
 
@@ -48,16 +49,23 @@ if [[ -f /run/systemd/container ]]; then
 fi
 
 if [[ "$UNINSTALL" == true ]]; then
-  systemctl disable --now 3x-ui-pg-maintenance.timer 2>/dev/null || true
-  systemctl stop 3x-ui-pg-maintenance.service 2>/dev/null || true
+  if [[ -e "$UNIT_DIR/3x-ui-pg-maintenance.timer" ]]; then
+    systemctl disable --now 3x-ui-pg-maintenance.timer || die "could not stop the timer; state preserved"
+  fi
+  if [[ -e "$UNIT_DIR/3x-ui-pg-maintenance.service" ]]; then
+    systemctl stop 3x-ui-pg-maintenance.service || die "could not stop maintenance; state preserved"
+  fi
+  if [[ -e "$STATE_DIR/compaction.operation" ]] ||
+     grep -Eq '"recovery_required": true|"outcome": "running"' "$STATE_DIR/state.json" 2>/dev/null; then
+    die "maintenance is stopped but recovery is unresolved; runner and evidence were preserved"
+  fi
   rm -f "$UNIT_DIR/3x-ui-pg-maintenance.service" "$UNIT_DIR/3x-ui-pg-maintenance.timer"
   systemctl daemon-reload
   rm -f "$RUNNER_BIN"
-  rm -f "$STATE_DIR/runner.env" "$STATE_DIR/enrollment.json" "$STATE_DIR/state.json" \
-    "$STATE_DIR/compaction.operation" "$STATE_DIR/.compaction.operation"*
-  rmdir "$STATE_DIR" 2>/dev/null || true
-  rmdir /etc/3x-ui 2>/dev/null || true
-  log "PostgreSQL automatic maintenance runner uninstalled; database objects were left untouched."
+  log "PostgreSQL maintenance uninstalled. Enrollment, cooldown and recovery evidence were preserved in $STATE_DIR."
+  if [[ -e "$STATE_DIR/compaction.operation" ]]; then
+    log "Resolve the retained compaction marker using the host recovery procedure before reenrolling."
+  fi
   exit 0
 fi
 
@@ -79,96 +87,65 @@ command -v pg_repack >/dev/null || die "pg_repack is not installed; provision it
 [[ -x /usr/local/x-ui/x-ui ]] || die "installed panel binary /usr/local/x-ui/x-ui not found"
 [[ -f "$UNIT_SRC/3x-ui-pg-maintenance.service" && -f "$UNIT_SRC/3x-ui-pg-maintenance.timer" ]] ||
   die "systemd unit templates not found under $UNIT_SRC"
-id postgres >/dev/null 2>&1 || die "postgres operating-system account is required"
+id "$RUNNER_USER" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$RUNNER_USER"
+if [[ -e "$UNIT_DIR/3x-ui-pg-maintenance.timer" ]]; then
+  systemctl stop 3x-ui-pg-maintenance.timer || die "could not stop the previous timer"
+fi
+if [[ -e "$UNIT_DIR/3x-ui-pg-maintenance.service" ]]; then
+  systemctl stop 3x-ui-pg-maintenance.service || die "could not stop the previous maintenance runner"
+fi
 
 # Clear inherited PG* variables; runner deliberately rejects them.
 while IFS='=' read -r key _; do
   [[ "$key" == PG* ]] && unset "$key"
 done < <(env)
 
-install -d -o root -g postgres -m 2770 "$STATE_DIR"
+install -d -o root -g "$RUNNER_USER" -m 2770 "$STATE_DIR"
 install -d -o root -g root -m 0755 "$(dirname "$RUNNER_BIN")"
 install -m 0755 -o root -g root /usr/local/x-ui/x-ui "$RUNNER_BIN"
 
-if [[ ! -f "$STATE_DIR/runner.env" ]]; then
-  maintain_dsn=${XUI_PG_MAINTENANCE_DSN:-}
-  if [[ -z "$maintain_dsn" ]]; then
-    [[ -f "$PANEL_ENV" ]] || die "$PANEL_ENV is missing; pass XUI_PG_MAINTENANCE_DSN for the local superuser maintenance identity"
-    pg_type="" pg_dsn=""
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      case "$line" in
-        XUI_DB_TYPE=*) pg_type=${line#XUI_DB_TYPE=} ;;
-        XUI_DB_DSN=*) pg_dsn=${line#XUI_DB_DSN=} ;;
-      esac
-    done <"$PANEL_ENV"
-    pg_type=${pg_type%\"}; pg_type=${pg_type#\"}; pg_type=${pg_type%\'}; pg_type=${pg_type#\'}
-    pg_dsn=${pg_dsn%\"}; pg_dsn=${pg_dsn#\"}; pg_dsn=${pg_dsn%\'}; pg_dsn=${pg_dsn#\'}
-    [[ "$pg_type" == postgres ]] || die "XUI_DB_TYPE=postgres is required in $PANEL_ENV or pass XUI_PG_MAINTENANCE_DSN"
-    [[ "$pg_dsn" == postgres://* || "$pg_dsn" == postgresql://* ]] || die "XUI_DB_DSN is not a PostgreSQL URL; pass XUI_PG_MAINTENANCE_DSN"
-    rest=${pg_dsn#*://}
-    rest=${rest%%\?*}
-    rest=${rest%%#*}
-    host_path=${rest##*@}
-    hostport=${host_path%%/*}
-    pg_db=${host_path#*/}
-    [[ "$hostport" != "$host_path" ]] || die "XUI_DB_DSN is missing a database name; pass XUI_PG_MAINTENANCE_DSN"
-    case "$hostport" in
-      \[*\]:*) pg_host=${hostport%%]*}; pg_host=${pg_host#\[}; pg_port=${hostport##*\]:} ;;
-      \[*\]) pg_host=${hostport#\[}; pg_host=${pg_host%\]}; pg_port=5432 ;;
-      *:*) pg_host=${hostport%%:*}; pg_port=${hostport##*:} ;;
-      *) pg_host=$hostport; pg_port=5432 ;;
-    esac
-    case "$pg_host" in
-      127.0.0.1|localhost|::1) ;;
-      *) die "panel PostgreSQL DSN is not loopback; pass XUI_PG_MAINTENANCE_DSN for the local maintenance identity" ;;
-    esac
-    [[ "$pg_port" =~ ^[0-9]+$ && "$pg_port" -ge 1 && "$pg_port" -le 65535 ]] || die "panel PostgreSQL DSN port is invalid"
-    [[ "$pg_db" =~ ^[A-Za-z0-9_.-]+$ ]] || die "panel PostgreSQL database name needs explicit XUI_PG_MAINTENANCE_DSN"
-    # Debian/Ubuntu peer authentication lets the postgres OS account use the
-    # local superuser role without storing a database password.
-    maintain_dsn="postgres://postgres@/${pg_db}?host=/var/run/postgresql&port=${pg_port}&sslmode=disable"
-  fi
-  if [[ "$maintain_dsn" == *$'\n'* || "$maintain_dsn" == *$'\r'* ]]; then
-    die "maintenance DSN must be a single line"
-  fi
-  pg_repack_path=$(command -v pg_repack)
-  [[ -x "$pg_repack_path" ]] || die "pg_repack executable is missing"
-  [[ -d "$(dirname "$pg_repack_path")" ]] || die "pg_repack path is invalid"
-else
-  log "Keeping existing protected $STATE_DIR/runner.env"
-  maintain_dsn="" pg_repack_path=""
+panel_dsn=""
+if [[ -r "$PANEL_ENV" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-      XUI_PG_MAINTENANCE_DSN=*) maintain_dsn=${line#XUI_PG_MAINTENANCE_DSN=} ;;
-      XUI_PG_MAINTENANCE_PGREPACK=*) pg_repack_path=${line#XUI_PG_MAINTENANCE_PGREPACK=} ;;
+      XUI_DB_DSN=*) panel_dsn=${line#XUI_DB_DSN=} ;;
     esac
-  done <"$STATE_DIR/runner.env"
-  [[ -n "$maintain_dsn" && -n "$pg_repack_path" ]] || die "existing $STATE_DIR/runner.env is incomplete"
+  done <"$PANEL_ENV"
+  panel_dsn=${panel_dsn%\"}; panel_dsn=${panel_dsn#\"}; panel_dsn=${panel_dsn%\'}; panel_dsn=${panel_dsn#\'}
 fi
-
-# Validate prerequisites read-only and write enrollment/state as the postgres account.
+maintain_dsn=${XUI_PG_MAINTENANCE_DSN:-$panel_dsn}
+data_dir=${XUI_PG_MAINTENANCE_DATA_DIR:-}
+[[ -n "$maintain_dsn" ]] || die "provide the panel's restricted PostgreSQL DSN"
+[[ "$data_dir" == /* && -d "$data_dir" ]] || die "set XUI_PG_MAINTENANCE_DATA_DIR to the local cluster's data directory"
+[[ "$maintain_dsn$data_dir" != *$'\n'* && "$maintain_dsn$data_dir" != *$'\r'* ]] || die "configuration must contain single-line values"
+pg_repack_path=$(command -v pg_repack)
+read -r pg_major <"$data_dir/PG_VERSION" || die "cannot read the configured cluster version"
+case "$pg_major" in 16|17|18) ;; *) die "unsupported PostgreSQL major version" ;; esac
+control="/usr/lib/postgresql/$pg_major/bin/pg_controldata"
+[[ -x "$control" ]] || die "install the matching PostgreSQL tools"
+system_id=$(LC_ALL=C "$control" "$data_dir" | awk -F ': *' '/^Database system identifier:/ {print $2}')
+[[ "$system_id" =~ ^[0-9]+$ ]] || die "cannot identify the configured data directory"
 (
-  while IFS='=' read -r key _; do
-    [[ "$key" == PG* ]] && unset "$key"
-  done < <(env)
   export XUI_PG_MAINTENANCE_DSN="$maintain_dsn"
   export XUI_PG_MAINTENANCE_PGREPACK="$pg_repack_path"
-  runuser -u postgres --preserve-environment -- "$RUNNER_BIN" pg-maint-enroll
+  export XUI_PG_MAINTENANCE_DATA_DIR="$data_dir"
+  export XUI_PG_MAINTENANCE_PANEL_DSN="$panel_dsn"
+  export XUI_PG_MAINTENANCE_SYSTEM_IDENTIFIER="$system_id"
+  runuser -u "$RUNNER_USER" --preserve-environment -- "$RUNNER_BIN" pg-maint-enroll
 )
 
-if [[ ! -f "$STATE_DIR/runner.env" ]]; then
-  tmp_env=$(mktemp "$STATE_DIR/.runner.env.XXXXXX")
-  trap 'rm -f "$tmp_env"' EXIT
-  umask 077
-  {
-    printf 'XUI_PG_MAINTENANCE_DSN=%s\n' "$maintain_dsn"
-    printf 'XUI_PG_MAINTENANCE_PGREPACK=%s\n' "$pg_repack_path"
-  } >"$tmp_env"
-  chown root:postgres "$tmp_env"
-  chmod 0640 "$tmp_env"
-  mv -f "$tmp_env" "$STATE_DIR/runner.env"
-  trap - EXIT
-fi
+tmp_env=$(mktemp "$STATE_DIR/.runner.env.XXXXXX")
+trap 'rm -f "$tmp_env"' EXIT
+umask 077
+{
+  printf 'XUI_PG_MAINTENANCE_DSN=%s\n' "$maintain_dsn"
+  printf 'XUI_PG_MAINTENANCE_PGREPACK=%s\n' "$pg_repack_path"
+  printf 'XUI_PG_MAINTENANCE_DATA_DIR=%s\n' "$data_dir"
+} >"$tmp_env"
+chown root:"$RUNNER_USER" "$tmp_env"
+chmod 0640 "$tmp_env"
+mv -f "$tmp_env" "$STATE_DIR/runner.env"
+trap - EXIT
 
 install -m 0644 -o root -g root "$UNIT_SRC/3x-ui-pg-maintenance.service" "$UNIT_DIR/3x-ui-pg-maintenance.service"
 install -m 0644 -o root -g root "$UNIT_SRC/3x-ui-pg-maintenance.timer" "$UNIT_DIR/3x-ui-pg-maintenance.timer"

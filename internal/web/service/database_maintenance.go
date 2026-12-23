@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
@@ -151,9 +152,6 @@ func pauseDatabaseWork(ctx context.Context) error {
 }
 
 func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
-	if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
-		return nil, nil, errors.Join(ErrDatabaseRestoring, err)
-	}
 	// An in-progress node poll already has its own network deadlines.
 	drain, cancelDrain := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelDrain()
@@ -162,8 +160,20 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 	}
 	lock, cancelLock := context.WithTimeout(context.Background(), database.MaintenanceWait)
 	defer cancelLock()
+	var hostLock *os.File
+	if database.IsPostgres() {
+		var err error
+		hostLock, err = pgmaintenance.AcquirePanelHostGuard(lock, config.GetDBDSN())
+		if err != nil {
+			resumeDatabaseWork()
+			return nil, nil, errors.Join(ErrDatabaseRestoring, err)
+		}
+	}
 	lease, releaseLease, err := database.AcquireRestoreMaintenance(lock)
 	if err != nil {
+		if hostLock != nil {
+			_ = hostLock.Close()
+		}
 		resumeDatabaseWork()
 		return nil, nil, err
 	}
@@ -173,6 +183,9 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 	release := func() error {
 		once.Do(func() {
 			releaseErr = releaseLease()
+			if hostLock != nil {
+				_ = hostLock.Close()
+			}
 			logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), releaseErr == nil)
 			if releaseErr == nil {
 				resumeDatabaseWork()
@@ -180,8 +193,10 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 		})
 		return releaseErr
 	}
-	if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
-		return nil, nil, errors.Join(ErrDatabaseRestoring, err, release())
+	if hostLock != nil {
+		if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
+			return nil, nil, errors.Join(ErrDatabaseRestoring, err, release())
+		}
 	}
 	return lease, release, nil
 }

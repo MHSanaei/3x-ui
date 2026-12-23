@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 var pgMaintenanceTestSeq atomic.Uint64
@@ -174,7 +176,9 @@ func prepareMaintenanceRunner(t *testing.T, db *maintenanceTestDB, fixedNow time
 	t.Helper()
 	stateDir := t.TempDir()
 	t.Setenv(StateDirEnv, stateDir)
-	t.Setenv(DSNEnv, db.dsn)
+	runnerDSN, dataDir := testpg.MaintenanceOwner(t, db.conn, db.dsn)
+	t.Setenv(DSNEnv, runnerDSN)
+	t.Setenv(DataDirEnv, dataDir)
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	cfg, err := LoadRunnerConfig()
 	if err != nil {
@@ -231,7 +235,7 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
-	runner, _ := prepareMaintenanceRunner(t, db, baseNow)
+	runner, runnerConfig := prepareMaintenanceRunner(t, db, baseNow)
 
 	// Disabling before launch prevents any work and leaves the attempt unspent.
 	setMaintenanceSettings(t, db.conn, false, baseNow.Format("15:04"))
@@ -256,7 +260,12 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	setMaintenanceSettings(t, db.conn, true, baseNow.Format("15:04"))
 
 	// A pending restore shared through xui_maintenance blocks the day's attempt.
-	if _, err := db.conn.Exec(ctx, `CREATE SCHEMA xui_maintenance;
+	owner, err := pgx.Connect(ctx, runnerConfig.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(ctx)
+	if _, err := owner.Exec(ctx, `CREATE SCHEMA xui_maintenance;
 		CREATE TABLE xui_maintenance.restore_pending (id int PRIMARY KEY);
 		INSERT INTO xui_maintenance.restore_pending VALUES (1)`); err != nil {
 		t.Fatal(err)
@@ -273,7 +282,7 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	}
 
 	// An external maintenance session already connected also blocks one attempt.
-	externalCfg, err := pgx.ParseConfig(db.dsn)
+	externalCfg, err := pgx.ParseConfig(runnerConfig.DSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -838,7 +847,7 @@ func TestRunnerRefusesReplacedTargetRelation(t *testing.T) {
 	}
 }
 
-func TestEnrollRejectsNonSuperuserRole(t *testing.T) {
+func TestEnrollRejectsRoleWithoutTableOwnership(t *testing.T) {
 	db := newMaintenanceTestDB(t)
 	ctx := context.Background()
 	for _, statement := range []string{
@@ -872,6 +881,12 @@ func TestEnrollRejectsNonSuperuserRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.User = url.UserPassword(role, "testpass")
+	if _, err := db.conn.Exec(ctx, "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "+roleIdent); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.conn.Exec(context.Background(), "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM "+roleIdent)
+	})
 	roleDSN := u.String()
 	cfg, err := ParseTrustedDSN(roleDSN)
 	if err != nil {
@@ -880,11 +895,11 @@ func TestEnrollRejectsNonSuperuserRole(t *testing.T) {
 	t.Setenv(StateDirEnv, t.TempDir())
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	_, _, err = Enroll(ctx, cfg)
-	if err == nil || !strings.Contains(err.Error(), "postgres_role_not_authorized") {
-		t.Fatalf("enroll non-superuser error = %v, want postgres_role_not_authorized", err)
+	if err == nil || !strings.Contains(err.Error(), "target_privilege_missing") {
+		t.Fatalf("enroll non-owner error = %v, want target_privilege_missing", err)
 	}
 	if _, statErr := os.Stat(EnrollmentPath()); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("non-superuser enrollment wrote enrollment file: %v", statErr)
+		t.Fatalf("unrelated role enrollment wrote enrollment file: %v", statErr)
 	}
 }
 
@@ -1080,7 +1095,7 @@ func TestRunnerRefusesUntrustedSettingsShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := runner.Run(ctx)
-	if err == nil || !strings.Contains(err.Error(), "not a plain table") {
+	if err == nil || !(strings.Contains(err.Error(), "not a plain table") || IsPostgresSQLState(err, "42501")) {
 		t.Fatalf("view settings run = %+v, err=%v; want plain table refusal", state, err)
 	}
 	var filenodeAfter int64
@@ -1108,7 +1123,9 @@ func TestEnrollRejectsUnsupportedClientSchema(t *testing.T) {
 		}
 	}
 	t.Setenv(StateDirEnv, t.TempDir())
-	t.Setenv(DSNEnv, db.dsn)
+	runnerDSN, dataDir := testpg.MaintenanceOwner(t, db.conn, db.dsn)
+	t.Setenv(DSNEnv, runnerDSN)
+	t.Setenv(DataDirEnv, dataDir)
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	cfg, err := LoadRunnerConfig()
 	if err != nil {
@@ -1140,7 +1157,9 @@ func TestRunnerRefusesUnsupportedExtensionsAndBadTargets(t *testing.T) {
 	}
 	stateDir := t.TempDir()
 	t.Setenv(StateDirEnv, stateDir)
-	t.Setenv(DSNEnv, db.dsn)
+	runnerDSN, dataDir := testpg.MaintenanceOwner(t, db.conn, db.dsn)
+	t.Setenv(DSNEnv, runnerDSN)
+	t.Setenv(DataDirEnv, dataDir)
 	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
 	cfg, err := LoadRunnerConfig()
 	if err != nil {
@@ -1160,7 +1179,127 @@ func TestRunnerRefusesUnsupportedExtensionsAndBadTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.conn.Exec(ctx, "ALTER TABLE public.clients OWNER TO "+pgx.Identifier{cfg.User}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	testpg.GrantMaintenanceExtensions(t, db.conn, cfg.User)
 	if _, _, err := Enroll(ctx, cfg); err == nil || !strings.Contains(err.Error(), "no_supported_primary_key_or_unique_index") {
 		t.Fatalf("enroll table without key error = %v, want unsupported key refusal", err)
+	}
+}
+
+func TestRunnerRejectsPrivilegedConnection(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	cfg, err := ParseTrustedDSN(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := openInspectionDB(cfg); err == nil {
+		_ = conn.Close()
+		t.Fatal("maintenance accepted a PostgreSQL superuser before inspecting the target")
+	} else if !strings.Contains(err.Error(), "restricted PostgreSQL table owner") {
+		t.Fatalf("unexpected privilege check error: %v", err)
+	}
+}
+
+func TestHostGuardSurvivesBackupChildAndScopesTarget(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	t.Setenv(StateDirEnv, t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cfg, err := ParseTrustedDSN(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := Enrollment{Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, DatabaseOID: 1, RelationOID: 2,
+		SystemIdentifier: "fixture", PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5"}
+	if err := WriteEnrollment(EnrollmentPath(), e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.conn.Exec(ctx, "CREATE TABLE public.clients (id int PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "LOCK TABLE public.clients IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := AcquirePanelHostGuard(ctx, db.dsn)
+	if guard == nil || err != nil {
+		t.Fatalf("backup guard: %v", err)
+	}
+	defer guard.Close()
+	coord, err := database.AcquirePostgresCoordination(ctx, db.dsn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coord.Close()
+	backupCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	dump := exec.CommandContext(backupCtx, "pg_dump", "--format=custom", "--table=public.clients", "--dbname", db.dsn)
+	dump.Env = append(os.Environ(), "PGAPPNAME=maintenance-backup-child")
+	dump.ExtraFiles = []*os.File{guard}
+	if err := dump.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- dump.Wait() }()
+	join := sync.OnceFunc(func() { stop(); <-done })
+	defer join()
+	observer, err := pgx.Connect(ctx, db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if err := observer.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+			WHERE application_name = 'maintenance-backup-child' AND wait_event_type = 'Lock')`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("pg_dump did not reach the lock barrier")
+		}
+	}
+	if err := errors.Join(guard.Close(), coord.Close()); err != nil {
+		t.Fatal(err)
+	}
+	tryCtx, cancelTry := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancelTry()
+	if file, err := acquireHostLock(tryCtx, hostLockPath(e.Host, e.Port, e.Database), true); !errors.Is(err, ErrMaintenanceActive) {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Fatalf("compaction admitted while pg_dump still held inherited lock: %v", err)
+	}
+	// The process is gone after Wait and no per-backup recovery marker is left.
+	join()
+	file, err := acquireHostLock(ctx, hostLockPath(e.Host, e.Port, e.Database), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	marker, err := BeginMarker(CompactionMarkerPath(), "compaction", "test", TargetKey(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Complete()
+	other, err := url.Parse(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Path = "/another_database"
+	if file, err := AcquirePanelHostGuard(ctx, other.String()); file != nil || err != nil {
+		t.Fatalf("an unrelated database was fenced: %v", err)
 	}
 }

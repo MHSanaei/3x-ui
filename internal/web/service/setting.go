@@ -432,7 +432,7 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 	view := &entity.AllSettingView{AllSetting: *allSetting}
 	view.PostgresAutoMaintenanceStatus = pgmaintenance.PanelStatus(
 		allSetting.PostgresAutoMaintenanceEnabled != nil && *allSetting.PostgresAutoMaintenanceEnabled,
-		database.IsPostgres(),
+		database.IsPostgres(), config.GetDBDSN(),
 	)
 	view.HasTgBotToken = secretConfigured(allSetting.TgBotToken)
 	view.HasTwoFactorToken = secretConfigured(allSetting.TwoFactorToken)

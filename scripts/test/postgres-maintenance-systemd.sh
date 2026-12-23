@@ -17,6 +17,9 @@ DB=${PREFIX}_db
 PASSWORD=MaintenancePass123
 PANEL_ENV=/etc/default/x-ui
 PANEL_ENV_BACKUP=""
+id xui-pg-maintenance >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin xui-pg-maintenance
+data_dir=$(runuser -u postgres -- psql -qAt -d postgres -c 'SHOW data_directory')
+setfacl -m u:xui-pg-maintenance:--x "$data_dir"
 if [[ -f "$PANEL_ENV" ]]; then
   PANEL_ENV_BACKUP=$(mktemp)
   cp -a "$PANEL_ENV" "$PANEL_ENV_BACKUP"
@@ -32,7 +35,7 @@ cleanup() {
   else
     rm -f "$PANEL_ENV"
   fi
-  rm -f /usr/local/libexec/3x-ui-pg-maintenance
+  setfacl -x u:xui-pg-maintenance "$data_dir" || true
 }
 trap cleanup EXIT
 
@@ -43,6 +46,19 @@ runuser -u postgres -- createdb -O "$ROLE" "$DB"
 runuser -u postgres -- psql -qAt -d "$DB" -v ON_ERROR_STOP=1 <<SQL
 CREATE EXTENSION pgstattuple;
 CREATE EXTENSION pg_repack;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system(), public.pgstattuple_approx(regclass) TO "$ROLE";
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA repack FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA repack TO "$ROLE";
+GRANT SELECT ON repack.tables, repack.primary_keys TO "$ROLE";
+GRANT EXECUTE ON FUNCTION repack.version(), repack.version_sql(), repack.oid2text(oid),
+  repack.get_index_columns(oid), repack.get_order_by(oid,oid), repack.create_log_table(oid),
+  repack.create_table(oid,name), repack.create_index_type(oid,oid), repack.get_create_index_type(oid,name),
+  repack.get_create_trigger(oid,oid), repack.get_enable_trigger(oid), repack.get_assign(oid,text),
+  repack.get_compare_pkey(oid,text), repack.get_columns_for_create_as(oid), repack.get_drop_columns(oid,text),
+  repack.get_storage_param(oid), repack.get_alter_col_storage(oid), repack.repack_indexdef(oid,oid,name,bool),
+  repack.repack_trigger(), repack.conflicted_triggers(oid), repack.disable_autovacuum(regclass),
+  repack.repack_apply(cstring,cstring,cstring,cstring,cstring,integer), repack.repack_swap(oid),
+  repack.repack_drop(oid,int), repack.get_table_and_inheritors(regclass) TO "$ROLE";
 CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL);
 CREATE TABLE public.clients (
   id bigserial PRIMARY KEY,
@@ -79,18 +95,19 @@ size_before=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_rela
 
 (
   cd "$REPO_ROOT"
-  bash scripts/install-postgres-maintenance.sh --enable-timer
+  XUI_PG_MAINTENANCE_DATA_DIR="$data_dir" bash scripts/install-postgres-maintenance.sh --enable-timer
 )
 [[ -f "$STATE_DIR/runner.env" ]] || { echo "runner.env missing" >&2; exit 1; }
-[[ "$(stat -c '%a %U %G' "$STATE_DIR/runner.env")" == "640 root postgres" ]] || {
+[[ "$(stat -c '%a %U %G' "$STATE_DIR/runner.env")" == "640 root xui-pg-maintenance" ]] || {
   echo "runner.env permissions: $(stat -c '%a %U %G' "$STATE_DIR/runner.env")" >&2; exit 1;
 }
-if grep -q "$PASSWORD" "$STATE_DIR/runner.env"; then
-  echo "panel password leaked into runner.env" >&2
+grep -q "^XUI_PG_MAINTENANCE_DSN=postgres://$ROLE:" "$STATE_DIR/runner.env" || {
+  echo "runner did not use the restricted fixture role" >&2
   exit 1
-fi
-grep -q 'host=/var/run/postgresql' "$STATE_DIR/runner.env" || {
-  echo "runner did not derive the local peer socket DSN" >&2; exit 1;
+}
+[[ "$(systemctl show --property=User --value 3x-ui-pg-maintenance.service)" == xui-pg-maintenance ]] || {
+  echo "runner service did not use its unprivileged OS account" >&2
+  exit 1
 }
 systemctl is-enabled 3x-ui-pg-maintenance.timer >/dev/null
 systemctl is-active 3x-ui-pg-maintenance.timer >/dev/null
@@ -99,7 +116,7 @@ systemctl is-active 3x-ui-pg-maintenance.timer >/dev/null
 systemctl start 3x-ui-pg-maintenance.service
 size_disabled=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_disabled" == "$size_before" ]] || { echo "disabled run changed relation size" >&2; exit 1; }
-grep -q '"outcome": "ready"' "$STATE_DIR/state.json" || { echo "disabled run changed state" >&2; exit 1; }
+grep -q '"outcome": "disabled"' "$STATE_DIR/state.json" || { echo "disabled run changed state" >&2; exit 1; }
 
 if [[ "$(date +%H%M)" -ge 2355 ]]; then
   echo "waiting for local date rollover before scheduling the timer..."
@@ -124,7 +141,7 @@ if [[ "$completed" != true ]]; then
   journalctl -u 3x-ui-pg-maintenance.service --no-pager -n 30 >&2 || true
   exit 1
 fi
-[[ "$(stat -c '%U' "$STATE_DIR/state.json")" == postgres ]] || { echo "state not owned by postgres" >&2; exit 1; }
+[[ "$(stat -c '%U' "$STATE_DIR/state.json")" == xui-pg-maintenance ]] || { echo "state not owned by postgres" >&2; exit 1; }
 [[ ! -e "$STATE_DIR/compaction.operation" ]] || { echo "compaction marker left behind" >&2; exit 1; }
 size_after=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_after" -lt "$size_before" ]] || { echo "timer run did not compact clients: before=$size_before after=$size_after" >&2; exit 1; }

@@ -123,33 +123,34 @@ sudo apt install postgresql-16-repack postgresql-client-16  # match your Postgre
 sudo -u postgres psql -d xui -c 'CREATE EXTENSION IF NOT EXISTS pgstattuple; CREATE EXTENSION IF NOT EXISTS pg_repack;'
 ```
 
-Use a matching `pg_repack` executable and extension version (`>= 1.5.0`); do not
-grant superuser to the panel's database role. The fixed `pg_repack` command requires
-a local PostgreSQL superuser connection, while the service runs under the `postgres`
-OS account. On Debian/Ubuntu's default peer-authenticated cluster, the enrollment
-script derives that connection from the panel database name as
-`postgres://postgres@/xui?host=/var/run/postgresql` (no password stored). For a
-different local socket directory or loopback superuser DSN, set
-`XUI_PG_MAINTENANCE_DSN` in the enrollment command's environment or pre-create the
-protected `runner.env`; never copy the panel's restricted role into the runner or
-grant it superuser. The runner role must also be able to stat PostgreSQL's
-data/tablespace/`pg_wal` filesystem paths.
+Use a matched `pg_repack` 1.5.3 or later client and extension for the installed
+PostgreSQL major. A DBA installs the extensions and configures owner-mode access
+before enrollment. The runner uses the same local endpoint as the panel and a
+restricted login that owns `public.clients`. The service runs as the dedicated
+unprivileged `xui-pg-maintenance` OS account. It refuses superusers and roles
+that inherit elevated PostgreSQL privileges.
 
-From the repository/release checkout, run the explicit enrollment command as root:
+Grant only the extension schema access, views and functions needed for table-owner
+operation. Do not grant access to all extension routines or to server file and
+settings roles. The runner also needs `EXECUTE` on
+`pg_catalog.pg_control_system()` and `pgstattuple_approx(regclass)`.
+The host administrator supplies the actual data directory. Allow the service account
+to traverse the relevant paths to check free space without giving it access to
+database files. Enrollment checks that the directory and the connection identify
+the same cluster.
 
 ```bash
-sudo scripts/install-postgres-maintenance.sh --enable-timer
+sudo XUI_PG_MAINTENANCE_DATA_DIR=/var/lib/postgresql/16/main \
+  scripts/install-postgres-maintenance.sh --enable-timer
 ```
 
-The script copies the runner to `/usr/local/libexec/3x-ui-pg-maintenance` (outside
-the panel's writable paths), creates the protected
-`/etc/3x-ui/postgres-maintenance` state directory, writes the runner DSN and
-`pg_repack` path into a root-owned `runner.env` (mode `0640`) after enrollment
-succeeds on first setup, verifies prerequisites read-only, and installs the fixed
-service/timer. Remote panel DSNs are refused unless an explicit local maintenance
-`XUI_PG_MAINTENANCE_DSN` is supplied. Existing `runner.env` is preserved on
-re-enrollment. It never changes PostgreSQL objects. Without `--enable-timer`, enable
-it explicitly with `systemctl enable --now 3x-ui-pg-maintenance.timer`.
+Enrollment reads the local panel DSN or an explicitly supplied
+`XUI_PG_MAINTENANCE_DSN` for the same endpoint. It writes a protected
+`runner.env` (root-owned, mode `0640`). Backups, startup and restores must use
+the enrolled database endpoint. Keep host credentials and the PostgreSQL version
+matched to enrollment. The installer does not create database roles, grant
+permissions or install extensions. Without `--enable-timer`, enable the timer
+explicitly after verifying the configuration.
 
 Then open **Panel Settings → General → PostgreSQL Maintenance**, choose the daily
 time in server-local `HH:mm` format (default **03:00**), and enable the switch. The
@@ -166,7 +167,7 @@ or Recovery required.
 
 The runner measures bloat in a read-only transaction (`statement_timeout` 30 s,
 `lock_timeout` 1 s), verifies the enrolled cluster/database/table OID, local endpoint,
-superuser authorization, extension and tool versions, supported primary/unique key,
+restricted table ownership, extension and tool versions, supported primary/unique key,
 plain-table schema safety, absence of active maintenance sessions and `pg_repack`
 work objects, pending restores, and real disk headroom. Disk planning uses twice the
 relation size as workspace plus WAL headroom (at least 128 MiB) and a 512 MiB safety
@@ -175,14 +176,16 @@ settings are read only after locking `public.settings` and verifying it is a pla
 text table without rules or row-level security. It then runs only:
 
 ```text
-pg_repack --table=public.clients --jobs=1 --wait-timeout=2 --no-kill-backend
+pg_repack --table=public.clients --jobs=1 --wait-timeout=2 --no-kill-backend --no-superuser-check
 ```
 
 with a 30-minute deadline and graceful `SIGINT` cancellation (30 s grace) rather
 than killing unrelated sessions or falling back to `VACUUM FULL`. Before launching
-it holds the existing shared maintenance advisory lock (`0x3378756964626d74`) and an
+it holds the protected host lock exclusively. Both the runner and its child keep
+that descriptor open until they exit. It then takes the shared maintenance advisory lock (`0x3378756964626d74`) and an
 exclusive backup/compaction lock (`0x3378756964626d76`) on dedicated sessions, in
-that order. Backups take the same maintenance lock in shared mode plus the backup/compaction
+that order. Backups take the host lock in shared mode through the lifetime of
+`pg_dump` or the in-process export, then take the same maintenance lock plus the backup/compaction
 lock in shared mode, so concurrent backups keep working; restores and migrations
 keep exclusive maintenance protection and reject active compaction. A durable,
 locked compaction marker in the protected state directory coordinates crashes and
@@ -202,19 +205,21 @@ guessed names; use the documented PostgreSQL cleanup procedure), then run the
 verification command through systemd without putting credentials in arguments:
 
 ```bash
-sudo systemd-run --wait --pipe --collect -p User=postgres -p Group=postgres \
+sudo systemd-run --wait --pipe --collect -p User=xui-pg-maintenance -p Group=xui-pg-maintenance \
   -p EnvironmentFile=/etc/3x-ui/postgres-maintenance/runner.env \
   /usr/local/libexec/3x-ui-pg-maintenance pg-maint-recover
 ```
 
 This clears a stale compaction marker only after target/residue/session
 verification succeeds. While a compaction is running, panel startup waits up to 35
-minutes for the maintenance lease instead of exiting into the systemd restart limit,
-then runs startup migrations once the lock is released. To disable, turn the setting
+minutes only for a verified live run on the enrolled database, then runs startup
+migrations after the guard is released. Ordinary database contention retains the
+normal startup timeout. To disable, turn the setting
 off in Panel Settings (an in-flight run is not killed solely by the switch). To
 uninstall the host runner later, run
-`sudo scripts/install-postgres-maintenance.sh --uninstall`; it removes runner files,
-units and state but leaves PostgreSQL extensions untouched. Panel updates refresh an
+`sudo scripts/install-postgres-maintenance.sh --uninstall`; it stops scheduling and removes the units and runner only after a clean stop.
+Enrollment, cooldown and recovery evidence remain on the host. Unresolved recovery
+blocks removal until it is verified. PostgreSQL extensions remain installed. Panel updates refresh an
 installed runner copy, and panel uninstall removes the runner service/timer. Restoring or cloning a
 database forces automatic maintenance back to disabled, so re-run the enrollment
 script (to bind the restored database/table OIDs) and re-enable it explicitly per
