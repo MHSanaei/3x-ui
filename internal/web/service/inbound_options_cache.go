@@ -6,7 +6,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 )
 
@@ -20,9 +19,7 @@ type inboundOptionHints struct {
 	tlsServerName  string
 	tlsFlowCapable bool
 	ssMethod       string
-	wireguard      wireguardHints
 	mtprotoDomain  string
-	awgServer      *amneziawg.ServerSettings
 	tuicServer     *tuic.TuicServerSettings
 }
 
@@ -34,27 +31,19 @@ func deriveInboundOptionHints(protocol, streamSettings, settings string) inbound
 		tlsServerName:  inboundTlsServerName(streamSettings),
 		tlsFlowCapable: inboundCanEnableTlsFlow(protocol, streamSettings, settings),
 		ssMethod:       inboundShadowsocksMethod(protocol, settings),
-		wireguard:      inboundWireguardHints(protocol, settings),
 		mtprotoDomain:  inboundMtprotoDomain(protocol, settings),
-		awgServer:      inboundAmneziaWGServer(protocol, settings),
 		tuicServer:     inboundTuicServer(protocol, settings),
 	}
 }
 
-// The server blocks are handed out as copies, so a caller editing its response
+// The server block is handed out as a copy, so a caller editing its response
 // cannot change what the next request is served.
-func (h inboundOptionHints) serverBlocks() (*amneziawg.ServerSettings, *tuic.TuicServerSettings) {
-	var awgServer *amneziawg.ServerSettings
-	if h.awgServer != nil {
-		copied := *h.awgServer
-		awgServer = &copied
+func (h inboundOptionHints) tuicServerCopy() *tuic.TuicServerSettings {
+	if h.tuicServer == nil {
+		return nil
 	}
-	var tuicServer *tuic.TuicServerSettings
-	if h.tuicServer != nil {
-		copied := *h.tuicServer
-		tuicServer = &copied
-	}
-	return awgServer, tuicServer
+	copied := *h.tuicServer
+	return &copied
 }
 
 type inboundOptionHintsKey struct {

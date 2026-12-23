@@ -267,9 +267,8 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
   }
   if (server.randomTrailers) lines.push('RandomTrailers = on');
   if (server.disableCookies) lines.push('DisableCookies = on');
-  // Peer field order follows wg-quick(8) and the panel's other two AmneziaWG
-  // emitters (amneziaWGConfigText in Go, buildAmneziaWGClientConfig); all three
-  // are independent implementations and must not drift apart.
+  // Peer field order follows wg-quick(8) and amneziaWGConfigText in Go; the
+  // tunnel-conf golden fixtures hold both to the same lines.
   lines.push('', `# ${remark}`, '[Peer]', `PublicKey = ${server.publicKey ?? ''}`);
   if (client.preSharedKey && client.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${client.preSharedKey}`);

@@ -228,11 +228,8 @@ func (s *SubService) primeLinkClients(inboundId int, clients []model.Client, com
 	}
 }
 
-// clientForLink resolves one client of an inbound by email for link
-// generation: from the per-request cache when primed, otherwise via
-// clientsForLinkExport (clients-table UUID identity with settings-JSON
-// fallback for share-link protocols; settings JSON for WireGuard/AmneziaWG
-// tunnel fields) and caches the list.
+// clientForLink resolves one client of an inbound by email: from the per-request cache when
+// primed, otherwise through clientsForLinkExport, whose list it caches.
 func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.Client, bool) {
 	if m, ok := s.clientsByInbound[inbound.Id]; ok {
 		if c, hit := m[email]; hit {
@@ -255,23 +252,15 @@ func (s *SubService) clientForLink(inbound *model.Inbound, email string) (model.
 	return model.Client{}, false
 }
 
-// clientsForLinkExport returns the clients used to build share / QR / allLinks
-// exports for one inbound. UUID-bearing protocols prefer the normalized clients
-// table so the link matches the running Xray identity when settings JSON is
-// stale (#6436). When that list is empty or unavailable (settings-only inbounds,
-// unsynced rows, unit tests without a DB), fall back to GetClients so links
-// still generate from the embedded settings JSON (#6458). WireGuard and
-// AmneziaWG always keep the inbound's own settings JSON: private key,
-// AllowedIPs, and related tunnel fields are deliberately per-inbound there,
-// while the shared clients.wg_* columns collapse to whichever tunnel inbound
-// synced last (see TunnelAllowedIPsByInbound / amneziaWGClientAddresses).
+// Clients rows carry the live identity and Host bindings (#6436); tunnel keys stay per-inbound in
+// settings, overlaid as the subscription does. Settings-only inbounds fall back to settings (#6458).
 func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Client, error) {
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
-		return s.inboundService.GetClients(inbound)
-	}
 	if database.GetDB() != nil {
 		clients, err := s.inboundService.ListClientsForInbound(inbound.Id)
 		if err == nil && len(clients) > 0 {
+			if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
+				return s.overlayInboundTunnelIdentity(inbound, clients)
+			}
 			return clients, nil
 		}
 	}
@@ -1318,10 +1307,8 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 		lines = append(lines, "DisableCookies = on")
 	}
 
-	// Peer field order follows wg-quick(8) and the panel's other two AmneziaWG
-	// emitters (genAmneziaWGConfig, buildAmneziaWGClientConfig); all three are
-	// independent implementations, so any drift here is invisible until a user
-	// compares a subscription link against a downloaded .conf.
+	// Peer field order follows wg-quick(8) and the frontend's genAmneziaWGConfig;
+	// the tunnel-conf golden fixtures hold both to the same lines.
 	lines = append(lines, "", "# "+remark, "[Peer]", "PublicKey = "+server.PublicKey)
 	if client.PreSharedKey != "" {
 		lines = append(lines, "PresharedKey = "+client.PreSharedKey)
@@ -1330,8 +1317,7 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 	if allowedIPs == "" {
 		allowedIPs = "0.0.0.0/0, ::/0"
 	}
-	endpoint := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
-	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+endpoint)
+	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+confEndpoint(host, port))
 	if client.KeepAlive != nil {
 		keepAlive := client.KeepAliveText()
 		if (strings.Contains(keepAlive, "-") && client.KeepAlive.Validate(true) == nil) || client.KeepAlive.Seconds() > 0 {

@@ -391,6 +391,11 @@ func (s *SubService) linkFromHosts(inbound *model.Inbound, client model.Client, 
 	if len(eps) == 0 {
 		return ""
 	}
+	return s.GetLink(s.inboundOverHosts(inbound, client, eps), client.Email)
+}
+
+// inboundOverHosts is a copy of the inbound that advertises the client's host endpoints.
+func (s *SubService) inboundOverHosts(inbound *model.Inbound, client model.Client, eps []map[string]any) *model.Inbound {
 	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	transport, _ := stream["network"].(string)
 	// Clone each ep before expanding its remark template: the eps slice is
@@ -404,7 +409,7 @@ func (s *SubService) linkFromHosts(inbound *model.Inbound, client model.Client, 
 	}
 	clone := *inbound
 	injectExternalProxy(&clone, rendered)
-	return s.GetLink(&clone, client.Email)
+	return &clone
 }
 
 // renderHostRemark expands a host endpoint's {{VAR}} remark template for one

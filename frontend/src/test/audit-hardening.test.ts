@@ -9,13 +9,10 @@ import {
   isSupportedOutboundProtocol,
   rawOutboundToFormValues,
 } from '@/lib/xray/outbound-form-adapter';
-import { buildAmneziaWGClientConfig } from '@/pages/clients/amneziawgConfig';
-import { buildWireguardClientConfig } from '@/pages/clients/wireguardConfig';
 import { buildSubApps } from '@/pages/sub/subPageModel';
 import { sanitizeSupportUrl } from '@/pages/sub/supportUrl';
 import { toRuleRow } from '@/pages/xray/routing/helpers';
 import { defaultDnsPortForAddress, DnsServerObjectSchema } from '@/schemas/dns';
-import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
 import type { WireguardInboundSettings } from '@/schemas/protocols/inbound/wireguard';
 import { CookieManager, LanguageManager } from '@/utils';
@@ -170,39 +167,6 @@ describe('audit hardening — #36.4 & #36.5 sub UTF-8 base64 and IPv6 WG/AWG end
       peerIndex: 0,
     });
     expect(awgCfg).toContain('Endpoint = [2001:db8::2]:51821');
-  });
-
-  it('brackets bare IPv6 endpoints in buildWireguardClientConfig and buildAmneziaWGClientConfig', () => {
-    const client: ClientRecord = {
-      email: 'alice',
-      privateKey: 'priv-key',
-      allowedIPs: '10.0.0.2/32',
-      inboundIds: [1],
-    };
-    const wgInbound: InboundOption = {
-      id: 1,
-      tag: 'wg-in',
-      protocol: 'wireguard',
-      port: 51820,
-      wgPublicKey: 'pub-key',
-    };
-    const awgInbound: InboundOption = {
-      id: 2,
-      tag: 'awg-in',
-      protocol: 'amneziawg',
-      port: 51821,
-      awgServer: { publicKey: 'awg-pub' },
-    };
-
-    expect(buildWireguardClientConfig(client, wgInbound, '2001:db8::10', '')).toContain(
-      'Endpoint = [2001:db8::10]:51820',
-    );
-    expect(buildWireguardClientConfig(client, wgInbound, '[2001:db8::10]', '')).toContain(
-      'Endpoint = [2001:db8::10]:51820',
-    );
-    expect(buildAmneziaWGClientConfig(client, awgInbound, '2001:db8::20', '')).toContain(
-      'Endpoint = [2001:db8::20]:51821',
-    );
   });
 });
 

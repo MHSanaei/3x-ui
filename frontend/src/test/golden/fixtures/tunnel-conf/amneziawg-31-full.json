@@ -1,0 +1,87 @@
+{
+  "inbound": {
+    "protocol": "amneziawg",
+    "port": 51821,
+    "remark": "golden",
+    "settings": {
+      "server": {
+        "privateKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+        "publicKey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+        "mtu": 1380,
+        "primaryDns": "1.1.1.1",
+        "secondaryDns": "9.9.9.9",
+        "jc": 4,
+        "jmin": 40,
+        "jmax": 100,
+        "s1": 30,
+        "s2": 90,
+        "s3": 20,
+        "s4": 16,
+        "h1": "10-2000",
+        "h2": "3000-5000",
+        "h3": "6000-8000",
+        "h4": "9000-11000",
+        "i1": "<r 64>",
+        "i2": "<r 80>",
+        "headerProtectionKey": "MCPfRGcDGotJ6TcnIdDqsemj2cMIiGHnPUHM5ivXN18=",
+        "contentPaddingAddition": "16-48",
+        "rekeyAfterTime": "110-140",
+        "rekeyTimeout": "4-8",
+        "rejectAfterTime": "190-250",
+        "keepaliveTimeout": "9-15",
+        "maxHandshakeAttempts": "20-40",
+        "randomTrailers": true,
+        "disableCookies": true
+      },
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "allowedIPs": ["10.8.1.2/32"],
+          "preSharedKey": "FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+          "keepAlive": 25
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "configs": [
+    [
+      "[Interface]",
+      "PrivateKey = QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "Address = 10.8.1.2/32",
+      "DNS = 1.1.1.1, 9.9.9.9",
+      "MTU = 1380",
+      "Jc = 4",
+      "Jmin = 40",
+      "Jmax = 100",
+      "S1 = 30",
+      "S2 = 90",
+      "S3 = 20",
+      "S4 = 16",
+      "H1 = 10-2000",
+      "H2 = 3000-5000",
+      "H3 = 6000-8000",
+      "H4 = 9000-11000",
+      "I1 = <r 64>",
+      "I2 = <r 80>",
+      "HeaderProtectionKey = MCPfRGcDGotJ6TcnIdDqsemj2cMIiGHnPUHM5ivXN18=",
+      "ContentPaddingAddition = 16-48",
+      "RekeyAfterTime = 110-140",
+      "RekeyTimeout = 4-8",
+      "RejectAfterTime = 190-250",
+      "KeepaliveTimeout = 9-15",
+      "MaxHandshakeAttempts = 20-40",
+      "RandomTrailers = on",
+      "DisableCookies = on",
+      "[Peer]",
+      "PublicKey = Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM=",
+      "PresharedKey = FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=",
+      "AllowedIPs = 0.0.0.0/0, ::/0",
+      "Endpoint = example.test:51821",
+      "PersistentKeepalive = 25"
+    ]
+  ]
+}

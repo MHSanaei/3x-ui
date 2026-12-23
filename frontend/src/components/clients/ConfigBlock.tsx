@@ -15,6 +15,8 @@ interface ConfigBlockProps {
   showQr?: boolean;
   tagColor?: string;
   defaultOpen?: boolean;
+  // Leaves the config in view but hands nothing out, while it is being read again.
+  disabled?: boolean;
 }
 
 export default function ConfigBlock({
@@ -25,6 +27,7 @@ export default function ConfigBlock({
   showQr = true,
   tagColor = 'gold',
   defaultOpen = false,
+  disabled = false,
 }: ConfigBlockProps) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
@@ -42,6 +45,7 @@ export default function ConfigBlock({
           size="small"
           icon={<CopyOutlined aria-hidden />}
           aria-label={t('copy')}
+          disabled={disabled}
           onClick={copy}
         />
       </Tooltip>
@@ -50,6 +54,7 @@ export default function ConfigBlock({
           size="small"
           icon={<DownloadOutlined aria-hidden />}
           aria-label={t('download')}
+          disabled={disabled}
           onClick={() => FileManager.downloadTextFile(text, fileName)}
         />
       </Tooltip>
@@ -58,13 +63,16 @@ export default function ConfigBlock({
           trigger="click"
           placement="left"
           destroyOnHidden
-          content={<QrPanel value={text} remark={qrRemark || label} size={220} />}
+          content={
+            <QrPanel value={text} remark={qrRemark || label} size={220} disabled={disabled} />
+          }
         >
           <Tooltip title={t('pages.clients.qrCode')}>
             <Button
               size="small"
               icon={<QrcodeOutlined aria-hidden />}
               aria-label={t('pages.clients.qrCode')}
+              disabled={disabled}
             />
           </Tooltip>
         </Popover>
@@ -88,7 +96,11 @@ export default function ConfigBlock({
               </Tag>
             ),
             extra: actions,
-            children: <code className="config-block-text">{text}</code>,
+            children: (
+              <code className="config-block-text" inert={disabled}>
+                {text}
+              </code>
+            ),
           },
         ]}
       />

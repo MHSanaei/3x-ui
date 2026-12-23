@@ -798,6 +798,15 @@ export interface ClientTrafficWindow {
   up: number;
 }
 
+export interface ClientTunnelConfig {
+  deviceId: string;
+  deviceName: string;
+  enabled: boolean;
+  endpoint: string;
+  inboundId: number;
+  text: string;
+}
+
 export interface ClientUsageHistory {
   changes: ClientChangeLog[];
   currentDown: number;
@@ -1123,7 +1132,6 @@ export interface InboundMoveStatus {
 }
 
 export interface InboundOption {
-  awgServer?: ServerSettings | null;
   enable: boolean;
   id: number;
   listen?: string;
@@ -1142,10 +1150,6 @@ export interface InboundOption {
   tlsFlowCapable: boolean;
   tlsServerName?: string;
   tuicServer?: TuicServerSettings | null;
-  wgClientAllowedIPs?: string;
-  wgDns?: string;
-  wgMtu?: number;
-  wgPublicKey?: string;
 }
 
 export interface InboundSummaryCounts {

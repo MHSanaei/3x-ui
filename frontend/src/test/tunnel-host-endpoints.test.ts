@@ -4,10 +4,8 @@ import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { withHostEndpoints } from '@/lib/hosts/host-link';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { genAmneziaWGPeerConfigs, genWireguardPeerConfigs } from '@/lib/xray/inbound-link';
-import { buildAmneziaWGClientConfig } from '@/pages/clients/amneziawgConfig';
 import { buildTuicClientConfig } from '@/pages/clients/tuicConfig';
 import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
-import { buildWireguardClientConfig } from '@/pages/clients/wireguardConfig';
 import { InboundSchema, type Inbound } from '@/schemas/api/inbound';
 import type { HostRecord } from '@/schemas/api/host';
 
@@ -81,36 +79,6 @@ describe('clients page tunnel configs follow Hosts', () => {
     uuid: 'e79b9107-1607-4e6c-a496-d8f99e4f0dc5',
     password: 'secret',
   } as unknown as ClientRecord;
-
-  it('advertises each Host in the WireGuard config', () => {
-    const inbound = { id: 7, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
-      buildWireguardClientConfig(client, inbound, PANEL, '', '', ep),
-    );
-    expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51820']);
-  });
-
-  it('advertises each Host in the AmneziaWG config', () => {
-    const inbound = {
-      id: 7,
-      remark: 'awg',
-      protocol: 'amneziawg',
-      port: 51821,
-      awgServer: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
-    } as unknown as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
-      buildAmneziaWGClientConfig(client, inbound, PANEL, '', '', ep),
-    );
-    expect(endpointLines(configs)).toEqual(['edge.example.com:443', 'edge2.example.com:51821']);
-  });
-
-  it('keeps the inbound address when no Host applies to it', () => {
-    const inbound = { id: 8, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
-    const configs = tunnelConfigEndpoints(inbound, HOSTS, PANEL, '').map((ep) =>
-      buildWireguardClientConfig(client, inbound, PANEL, '', '', ep),
-    );
-    expect(endpointLines(configs)).toEqual([`${PANEL}:51820`]);
-  });
 
   it('applies a Host SNI, ALPN and insecure flag to the TUIC config', () => {
     const inbound = {

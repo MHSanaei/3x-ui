@@ -255,10 +255,8 @@ func TestGetInboundsBySubIdIncludesAmneziaWG(t *testing.T) {
 	}
 }
 
-// peerFieldOrder is wg-quick(8)'s own [Peer] order. The panel emits an
-// AmneziaWG .conf from three independent places -- this one, and the frontend's
-// genAmneziaWGConfig and buildAmneziaWGClientConfig -- and a user comparing a
-// subscription link against a downloaded .conf sees any drift immediately.
+// peerFieldOrder is wg-quick(8)'s own [Peer] order, which the frontend's
+// genAmneziaWGConfig follows too: a user comparing the two sees any drift.
 var peerFieldOrder = []string{"PublicKey", "PresharedKey", "AllowedIPs", "Endpoint", "PersistentKeepalive"}
 
 func peerFields(t *testing.T, conf string) []string {
@@ -299,6 +297,14 @@ func TestAmneziaWGConfigTextPeerFieldOrder(t *testing.T) {
 		conf := amneziaWGConfigText(server, client, "203.0.113.7", 51820, "remark")
 		if !strings.Contains(conf, "PersistentKeepalive = 15-25") {
 			t.Fatalf("native config lost keepalive range:\n%s", conf)
+		}
+	})
+
+	t.Run("IPv6 endpoint is bracketed", func(t *testing.T) {
+		client := &model.Client{PrivateKey: "clientPriv", AllowedIPs: []string{"10.8.1.2/32"}}
+		conf := amneziaWGConfigText(server, client, "2001:db8::7", 51820, "remark")
+		if !strings.Contains(conf, "Endpoint = [2001:db8::7]:51820") {
+			t.Fatalf("IPv6 endpoint left unbracketed:\n%s", conf)
 		}
 	})
 

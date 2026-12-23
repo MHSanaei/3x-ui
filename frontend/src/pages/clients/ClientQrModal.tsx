@@ -1,4 +1,3 @@
-import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
@@ -13,16 +12,7 @@ import { QrPanel } from '@/pages/inbounds/qr';
 import { fitsInQrCode } from '@/pages/inbounds/qr/capacity';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
-import {
-  buildWireguardDeviceConfigs,
-  findWireguardInbounds,
-  isWireguardClient,
-} from './wireguardConfig';
-import {
-  buildAmneziaWGClientConfig,
-  findAmneziaWGInbounds,
-  isAmneziaWGClient,
-} from './amneziawgConfig';
+import { useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
 import { buildTuicClientConfig, findTuicInbound, isTuicClient } from './tuicConfig';
 import { tunnelConfigEndpoints, tunnelEndpointLabel } from './tunnelEndpoints';
 import type { HostRecord } from '@/schemas/api/host';
@@ -40,7 +30,6 @@ interface ClientQrModalProps {
   open: boolean;
   client: ClientRecord | null;
   inboundsById: Record<number, InboundOption>;
-  tunnelAllowedIPs?: Record<number, string>;
   subSettings?: SubSettings;
   hosts?: HostRecord[];
   onOpenChange: (open: boolean) => void;
@@ -225,7 +214,6 @@ function ClientQrModalContent({
   open,
   client,
   inboundsById,
-  tunnelAllowedIPs,
   subSettings = DEFAULT_SUB,
   hosts = NO_HOSTS,
   onOpenChange,
@@ -321,44 +309,8 @@ function ClientQrModalContent({
     navigate(HAPP_SETTINGS_PATH);
   }, [navigate, onOpenChange]);
 
-  const wgInbounds = useMemo(
-    () => findWireguardInbounds(client, inboundsById),
-    [client, inboundsById],
-  );
-  const wireguardDevices = useClientWireguardDevices(client?.email, open && wgInbounds.length > 0);
-  const wgConfigs = useMemo(() => {
-    if (!client || !isWireguardClient(client)) return [];
-    return buildWireguardDeviceConfigs(
-      client,
-      wgInbounds,
-      wireguardDevices.data,
-      tunnelAllowedIPs,
-      hosts,
-      window.location.hostname,
-      subSettings.publicHost ?? '',
-      true,
-    );
-  }, [client, wgInbounds, wireguardDevices.data, tunnelAllowedIPs, subSettings.publicHost, hosts]);
-
-  const awgInbounds = useMemo(
-    () => findAmneziaWGInbounds(client, inboundsById),
-    [client, inboundsById],
-  );
-  const awgConfigs = useMemo(() => {
-    if (!client || !isAmneziaWGClient(client)) return [];
-    const host = window.location.hostname;
-    const publicHost = subSettings.publicHost ?? '';
-    return awgInbounds
-      .flatMap((ib) => {
-        const address = tunnelAllowedIPs?.[ib.id] ?? '';
-        return tunnelConfigEndpoints(ib, hosts, host, publicHost).map((ep) => ({
-          inbound: ib,
-          endpoint: tunnelEndpointLabel(ep),
-          text: buildAmneziaWGClientConfig(client, ib, host, publicHost, address, ep),
-        }));
-      })
-      .filter((c) => !!c.text);
-  }, [client, awgInbounds, tunnelAllowedIPs, subSettings.publicHost, hosts]);
+  const tunnelConfigs = useClientTunnelConfigs(client, inboundsById, open);
+  const { wireguard: wgConfigs, amneziawg: awgConfigs, isRefetching } = tunnelConfigs;
 
   const tuicInbound = useMemo(() => findTuicInbound(client, inboundsById), [client, inboundsById]);
   const tuicConfigs = useMemo(() => {
@@ -378,6 +330,7 @@ function ClientQrModalContent({
     awgConfigs.length > 0 ||
     tuicConfigs.length > 0 ||
     links.length > 0;
+  const busy = loading || tunnelConfigs.isLoading;
 
   // The reset runs during render so the effect only carries the request.
   const openSubId = open ? (client?.subId ?? '') : '';
@@ -466,7 +419,8 @@ function ClientQrModalContent({
         ),
       });
     });
-    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }) => {
+    // Both keyed by position: a CIDR Host has another endpoint after every read.
+    wgConfigs.forEach(({ inbound, deviceId, endpoint, text }, i) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, wgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -477,7 +431,7 @@ function ClientQrModalContent({
         </span>
       );
       out.push({
-        key: `wg-config-${inbound.id}-${deviceId}-${endpoint}`,
+        key: `wg-config-${inbound.id}-${deviceId}-${i}`,
         label,
         children: (
           <QrPanel
@@ -488,11 +442,12 @@ function ClientQrModalContent({
                 ? meta.fileName
                 : meta.fileName.replace(/\.conf$/, `-${deviceId}.conf`)
             }
+            disabled={isRefetching}
           />
         ),
       });
     });
-    awgConfigs.forEach(({ inbound, endpoint, text }) => {
+    awgConfigs.forEach(({ inbound, endpoint, text }, i) => {
       const meta = formatTunnelConfigMeta(inbound, client?.email, awgConfigs.length, endpoint);
       const label = (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -503,9 +458,16 @@ function ClientQrModalContent({
         </span>
       );
       out.push({
-        key: `awg-config-${inbound.id}-${endpoint}`,
+        key: `awg-config-${inbound.id}-${i}`,
         label,
-        children: <QrPanel value={text} remark={meta.qrRemark} downloadName={meta.fileName} />,
+        children: (
+          <QrPanel
+            value={text}
+            remark={meta.qrRemark}
+            downloadName={meta.fileName}
+            disabled={isRefetching}
+          />
+        ),
       });
     });
     tuicConfigs.forEach(({ endpoint, text }) => {
@@ -541,6 +503,7 @@ function ClientQrModalContent({
     happLinkEnabled,
     wgConfigs,
     awgConfigs,
+    isRefetching,
     links,
     client?.email,
     selectVariant,
@@ -567,13 +530,21 @@ function ClientQrModalContent({
       centered
       onCancel={() => onOpenChange(false)}
     >
-      <Spin aria-live="off" spinning={loading}>
-        {!client?.subId && !loading && (
+      <Spin aria-live="off" spinning={busy}>
+        {!client?.subId && !busy && (
           <div style={{ padding: 24, textAlign: 'center', opacity: 0.6 }}>
             {t('pages.clients.noSubId')}
           </div>
         )}
-        {client?.subId && !hasAnything && !loading && (
+        {tunnelConfigs.error && (
+          <Alert
+            showIcon
+            type="error"
+            title={tunnelConfigs.error.message || t('somethingWentWrong')}
+            action={<Button onClick={tunnelConfigs.retry}>{t('refresh')}</Button>}
+          />
+        )}
+        {client?.subId && !hasAnything && !busy && !tunnelConfigs.error && (
           <div style={{ padding: 24, textAlign: 'center', opacity: 0.6 }}>
             {t('pages.clients.noLinks')}
           </div>

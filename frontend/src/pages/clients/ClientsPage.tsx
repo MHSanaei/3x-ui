@@ -411,9 +411,6 @@ export default function ClientsPage() {
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrClient, setQrClient] = useState<ClientRecord | null>(null);
-  const [viewingTunnelAllowedIPs, setViewingTunnelAllowedIPs] = useState<Record<number, string>>(
-    {},
-  );
   const [bulkAddOpen, setBulkAddOpen] = useState(false);
   const [bulkAdjustOpen, setBulkAdjustOpen] = useState(false);
   const [subLinksOpen, setSubLinksOpen] = useState(false);
@@ -852,7 +849,6 @@ export default function ClientsPage() {
       const full = await readClientDetail(row.email);
       if (turn !== dialogTurn.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
-      setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setInfoOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -866,7 +862,6 @@ export default function ClientsPage() {
       const full = await readClientDetail(row.email);
       if (turn !== dialogTurn.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
-      setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setQrOpen(true);
     },
     [readClientDetail, claimDialogTurn],
@@ -2176,10 +2171,8 @@ export default function ClientsPage() {
             open={infoOpen}
             client={infoClient}
             inboundsById={inboundsById}
-            tunnelAllowedIPs={viewingTunnelAllowedIPs}
             isOnline={infoClient ? isOnline(infoClient.email) : false}
             subSettings={subSettings}
-            hosts={hosts}
             onOpenChange={setInfoOpen}
           />
         </LazyMount>
@@ -2188,7 +2181,6 @@ export default function ClientsPage() {
             open={qrOpen}
             client={qrClient}
             inboundsById={inboundsById}
-            tunnelAllowedIPs={viewingTunnelAllowedIPs}
             subSettings={subSettings}
             hosts={hosts}
             onOpenChange={setQrOpen}
