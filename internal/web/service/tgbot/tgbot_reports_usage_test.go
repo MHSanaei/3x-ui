@@ -416,6 +416,43 @@ func TestClientTrafficAlertListsEachClientAsPlainText(t *testing.T) {
 	}
 }
 
+func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
+	shippedBotLocalizer(t)
+	long := strings.Repeat("z", 300)
+	got := (&Tgbot{}).formatEventMessage(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "raw-secret-subid-123",
+		Data: &eventbus.SubLeakData{
+			Fingerprint:           "0123456789abcdef",
+			Emails:                []string{"a<b>", " evil\n\tperson ", long},
+			MoreEmails:            1,
+			MoreEmailsApprox:      true,
+			DistinctIPs:           6,
+			DistinctIPsLowerBound: true,
+			LimitIPs:              5,
+			WindowHours:           24,
+			SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+		},
+	})
+	if strings.Contains(got, "raw-secret-subid-123") {
+		t.Fatalf("message disclosed raw Source: %s", got)
+	}
+	for _, want := range []string{
+		"Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours",
+		"Fingerprint: <code>0123456789abcdef</code>",
+		"👤 a&lt;b&gt;, evil person, zzz",
+		"(+1 approx)",
+		"IPs: 198.51.100.1, 198.51.100.2",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("message missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "\n\t") || strings.Count(got, strings.Repeat("z", 128)) != 1 || strings.Contains(got, strings.Repeat("z", 129)) {
+		t.Errorf("long/control label was not cleaned or capped:\n%s", got)
+	}
+}
+
 // The notifiers exempt login events from their cooldown, so failed logins are throttled where
 // they are published, or an unauthenticated flood crowds every other alert out of the queues.
 func TestLoginFailAlertGate(t *testing.T) {

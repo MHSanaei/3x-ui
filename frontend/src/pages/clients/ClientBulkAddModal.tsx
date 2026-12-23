@@ -19,6 +19,7 @@ import type { Dayjs } from 'dayjs';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import { RandomUtil, SizeFormatter } from '@/utils';
+import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
@@ -154,7 +155,7 @@ export default function ClientBulkAddModal({
     [expiryTime],
   );
 
-  const delayedExpireDays = expiryTime < 0 ? expiryTime / -86400000 : 0;
+  const delayedExpireDays = expiryTime < 0 ? delayedDaysFromExpiry(expiryTime) : 0;
 
   function buildEmails(values: ClientBulkAddFormValues): string[] {
     const method = values.emailMethod;
@@ -431,7 +432,7 @@ export default function ClientBulkAddModal({
                   id={`${uid}-expire-days`}
                   value={delayedExpireDays}
                   min={0}
-                  onChange={(v) => methods.setValue('expiryTime', -86400000 * (Number(v) || 0))}
+                  onChange={(v) => methods.setValue('expiryTime', delayedExpiry(Number(v)))}
                 />
               </Form.Item>
             ) : (

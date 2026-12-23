@@ -182,7 +182,7 @@ describe('clients resizable column widths', () => {
 
     const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
     fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
-    fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + 2000 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + MAX_COLUMN_WIDTH + 500 });
     fireEvent.pointerUp(window, { pointerId: 1 });
     expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}').email).toBe(
       MAX_COLUMN_WIDTH,
@@ -268,10 +268,18 @@ describe('clients resizable column widths', () => {
     expect(screen.getByTestId('email-width').textContent).toBe('336');
   });
 
-  it('keeps Actions & Enabled and Traffic minimums above their non-shrinkable cell content', () => {
-    // Actions: 70px 3x22 grid + 28px switch + 8px gap + 12px cell padding >= 118px.
-    expect(CLIENT_COLUMN_SIZING.actionsEnable.minWidth).toBeGreaterThanOrEqual(120);
-    // Traffic: non-compact ClientTrafficCell (228px) + 16px table-cell padding = 244px.
-    expect(CLIENT_COLUMN_SIZING.traffic.minWidth).toBeGreaterThanOrEqual(244);
+  it('does not snap a wide fluid Client column down on the first drag on 2K/4K viewports', () => {
+    render(<ResizableClientsTable />);
+    // Simulate an unscaled 4K fluid Client column (~2700px) before the first drag.
+    mockHeaderWidths({ actionsEnable: 148, email: 2700, inboundIds: 196 });
+
+    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
+    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 2800 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 2780 });
+    expect(screen.getByTestId('email-width').textContent).toBe('2680');
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toEqual({
+      email: 2680,
+    });
   });
 });

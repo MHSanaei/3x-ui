@@ -1,0 +1,496 @@
+[
+  {
+    "name": "an untagged chain through a disabled outbound does not run",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "protocol": "socks",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "proxy"
+          }
+        }
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a stored subscription outbound chained through a disabled one does not run",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "prepend": [
+      {
+        "tag": "sub-1",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "proxy"
+          }
+        }
+      },
+      {
+        "tag": "sub-2",
+        "protocol": "freedom"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy",
+        "sub-1"
+      ],
+      "balancers": [],
+      "running": [
+        "sub-2",
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a template chain through a lost subscription outbound goes with it",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "exit",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "sub-1"
+          }
+        }
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "append": [
+      {
+        "tag": "sub-1",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "proxy"
+          }
+        }
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "exit",
+        "proxy",
+        "sub-1"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a second enabled outbound still serves the tag of a disabled one",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "proxy",
+        "protocol": "socks"
+      },
+      {
+        "tag": "exit",
+        "protocol": "freedom",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "proxy"
+          }
+        }
+      }
+    ],
+    "want": {
+      "outbounds": [],
+      "balancers": [],
+      "running": [
+        "proxy",
+        "exit"
+      ]
+    }
+  },
+  {
+    "name": "a reverse tag keeps a balancer alive",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "reverseTags": [
+      "home"
+    ],
+    "balancers": [
+      {
+        "tag": "mix",
+        "selector": [
+          "proxy",
+          "home"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a subscription member keeps a balancer alive",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "append": [
+      {
+        "tag": "sub-1",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "mix",
+        "selector": [
+          "proxy",
+          "sub-"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct",
+        "sub-1"
+      ]
+    }
+  },
+  {
+    "name": "a fallback that does not exist keeps no balancer",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "proxy"
+        ],
+        "fallbackTag": "missing"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [
+        "pool"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "losing only the fallback loses a balancer whose selector matches nothing",
+    "outbounds": [
+      {
+        "tag": "spare",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "nothing-"
+        ],
+        "fallbackTag": "spare"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "spare"
+      ],
+      "balancers": [
+        "pool"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a lost fallback does not matter while a member runs",
+    "outbounds": [
+      {
+        "tag": "spare",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "eu-1",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "eu-"
+        ],
+        "fallbackTag": "spare"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "spare"
+      ],
+      "balancers": [],
+      "running": [
+        "eu-1",
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a live fallback keeps an emptied balancer",
+    "outbounds": [
+      {
+        "tag": "eu-1",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "spare",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "eu-"
+        ],
+        "fallbackTag": "spare"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "eu-1"
+      ],
+      "balancers": [],
+      "running": [
+        "spare"
+      ]
+    }
+  },
+  {
+    "name": "a balancer that was already broken is left alone",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "foreign",
+        "selector": [
+          "nothing-"
+        ],
+        "fallbackTag": "missing"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "nothing is lost once everything is enabled",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": true
+      },
+      {
+        "protocol": "socks",
+        "streamSettings": {
+          "sockopt": {
+            "dialerProxy": "proxy"
+          }
+        }
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "pool",
+        "selector": [
+          "proxy"
+        ],
+        "fallbackTag": "missing"
+      }
+    ],
+    "want": {
+      "outbounds": [],
+      "balancers": [],
+      "running": [
+        "proxy",
+        "socks",
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a live balancer keeps running beside a disabled outbound with its tag",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "proxy",
+        "selector": [
+          "direct"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a lost balancer does not take a live outbound with its tag along",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "direct",
+        "selector": [
+          "proxy"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [
+        "direct"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
+  }
+]

@@ -93,18 +93,22 @@ func checkNodeCanHostProtocol(db *gorm.DB, nodeID int, protocol model.Protocol) 
 	if !ok {
 		return nil
 	}
+	return checkNodePanel(db, nodeID, firstRelease, func(cmp int) bool { return cmp >= 0 },
+		string(protocol)+" inbounds need "+firstRelease+" or newer")
+}
+
+// checkNodePanel refuses a node whose panel does not fit, given how its version compares with release.
+func checkNodePanel(db *gorm.DB, nodeID int, release string, fits func(cmp int) bool, need string) error {
 	var node model.Node
 	if err := db.Select("id", "name", "panel_version").First(&node, nodeID).Error; err != nil {
 		return err
 	}
 	if strings.TrimSpace(node.PanelVersion) == "" {
-		return common.NewErrorf("node %q has not reported its panel version yet; %s inbounds need %s or newer",
-			node.Name, protocol, firstRelease)
+		return common.NewErrorf("node %q has not reported its panel version yet; %s", node.Name, need)
 	}
-	// A dev build reports "dev+<sha>": it tracks main, which carries every protocol.
-	if cmp, ok := version.Compare(node.PanelVersion, firstRelease); ok && cmp < 0 {
-		return common.NewErrorf("node %q runs panel %s; %s inbounds need %s or newer",
-			node.Name, node.PanelVersion, protocol, firstRelease)
+	// A dev build reports "dev+<sha>": it tracks main, which carries everything.
+	if cmp, ok := version.Compare(node.PanelVersion, release); ok && !fits(cmp) {
+		return common.NewErrorf("node %q runs panel %s; %s", node.Name, node.PanelVersion, need)
 	}
 	return nil
 }

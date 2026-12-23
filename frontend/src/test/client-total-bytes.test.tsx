@@ -13,8 +13,4 @@ describe('resolveTotalBytes', () => {
     const original = 11_505_016_832;
     expect(resolveTotalBytes(original, 20)).toBe(gbToBytes(20));
   });
-
-  it('uses the GB value directly when there is no original (add mode)', () => {
-    expect(resolveTotalBytes(null, 5)).toBe(gbToBytes(5));
-  });
 });

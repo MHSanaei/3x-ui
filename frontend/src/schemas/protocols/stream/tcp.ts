@@ -3,7 +3,7 @@ import { z } from 'zod';
 // Xray's V2-style header map: { Host: ['example.com', ...], ... }. Each
 // header name maps to a string[] because HTTP allows repeated headers
 // (Accept, Cookie, etc.). The panel renders these as a flat name/value
-// table internally and flattens to this map on save via toV2Headers.
+// table internally and flattens to this map on save.
 export const V2HeaderMapSchema = z.record(z.string(), z.array(z.string()));
 export type V2HeaderMap = z.infer<typeof V2HeaderMapSchema>;
 

@@ -695,6 +695,63 @@ func TestLegacyVlessInbound_SaveValidationAndClientOperationsPolicy(t *testing.T
 	}
 }
 
+func TestGetXrayConfig_HealsLegacyOutboundBeforeToggleProjection(t *testing.T) {
+	setupConflictDB(t)
+	const uid = "5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a333"
+	const valid = `[100,50,100,30]`
+	const bad = `[100.0,50,100,30]`
+	vless := func(tag, metadata, seeds string) string {
+		return `{"tag":` + strconv.Quote(tag) + `,"protocol":"vless",` + metadata +
+			`"settings":{"address":"192.0.2.1","port":443,"id":"` + uid + `","encryption":"none","flow":"xtls-rprx-vision",` + seeds +
+			`},"streamSettings":{"network":"tcp","security":"tls"}}`
+	}
+	legacy := `{"tag":"legacy","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,
+		"users":[{"id":"` + uid + `","encryption":"none","testseed":` + bad + `}]}]},
+		"streamSettings":{"network":"tcp","security":"tls"}}`
+	for _, tc := range []struct {
+		name, metadata, extra string
+	}{
+		{"unrelated disabled outbound", "", `,{"tag":"disabled","protocol":"freedom","enabled":false}`},
+		{"explicit enabled", `"enabled":true,`, ""},
+		{"re-enabled", "", `,{"tag":"disabled","protocol":"freedom","enabled":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpl := `{"outbounds":[` +
+				vless("valid-last", tc.metadata, `"testseed":`+bad+`,"Testseed":`+valid) + "," +
+				vless("invalid-last", "", `"Testseed":`+valid+`,"testseed":`+bad) + "," +
+				vless("float", "", `"testseed":`+bad) + "," +
+				vless("valid", "", `"testseed":`+valid) + "," + legacy + tc.extra + `],"routing":{"rules":[]}}`
+			settings := &SettingService{}
+			if err := settings.saveSetting("xrayTemplateConfig", tmpl); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outbounds []struct {
+				Tag      string
+				Settings struct{ Testseed []uint32 }
+			}
+			if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range [][]uint32{{100, 50, 100, 30}, nil, nil, {100, 50, 100, 30}} {
+				if !slices.Equal(outbounds[i].Settings.Testseed, want) {
+					t.Errorf("outbound %s testseed = %v, want %v", outbounds[i].Tag, outbounds[i].Settings.Testseed, want)
+				}
+			}
+			if strings.Contains(string(cfg.OutboundConfigs), "100.0") ||
+				strings.Count(strings.ToLower(string(cfg.OutboundConfigs)), `"testseed"`) != 2 {
+				t.Errorf("invalid legacy seed survived: %s", cfg.OutboundConfigs)
+			}
+			if got, err := settings.GetXrayConfigTemplate(); err != nil || got != tmpl {
+				t.Fatal("healing unexpectedly wrote to the stored template")
+			}
+		})
+	}
+}
+
 // Legacy outbound testseed healing must run on raw template bytes before
 // healOutboundStreams round-trips through map[string]any and sorts keys or rewrites floats.
 func TestGetXrayConfig_HealsLegacyOutboundBeforeStreamRewrite(t *testing.T) {
@@ -1149,7 +1206,7 @@ func TestRemoteReconcileHealsLegacyVlessTestseedEndToEnd(t *testing.T) {
 				Port:           46900,
 				Protocol:       model.VLESS,
 				Settings:       legacySettings,
-				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{}}`,
+				StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"example.com:443","serverNames":["example.com"],"privateKey":"uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo","shortIds":[""]}}`,
 			}
 			if err := database.GetDB().Create(masterLegacy).Error; err != nil {
 				t.Fatal(err)

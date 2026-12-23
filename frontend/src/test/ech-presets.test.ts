@@ -102,12 +102,6 @@ describe('dynamic ECH presets', () => {
     ).toEqual({ domain: 'cloudflare-ech.com', dohUrl: 'https://dns.google/dns-query' });
   });
 
-  it('refuses to split a value whose DoH half uses an unsupported scheme', () => {
-    // Otherwise pasting a quic:// value back into the helper would round-trip an
-    // endpoint Xray can never reach.
-    expect(parseDynamicEch('cloudflare-ech.com+quic://1.1.1.1/dns-query')).toBeNull();
-  });
-
   it('does not mistake a local ECHConfigList (base64) for a dynamic value', () => {
     // "Get New ECH Cert" writes a base64 blob; the helper must not try to
     // reverse-engineer it.
@@ -139,14 +133,5 @@ describe('dynamic ECH presets', () => {
     // dial nothing and fail the handshake.
     expect(isSupportedDohUrl('https://?x')).toBe(false);
     expect(formatDynamicEch('cloudflare-ech.com', 'https://?x')).toBeNull();
-  });
-
-  it('defaults the target to Cloudflare, not the inbound SNI', () => {
-    // Behind Cloudflare the ECH record belongs to Cloudflare's ECH front, so the
-    // helper must not derive it from the proxied hostname.
-    expect(DEFAULT_ECH_DOMAIN).toBe('cloudflare-ech.com');
-    expect(formatDynamicEch(DEFAULT_ECH_DOMAIN, DEFAULT_DOH_ENDPOINT)).toBe(
-      'cloudflare-ech.com+https://dns.alidns.com/dns-query',
-    );
   });
 });

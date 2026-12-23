@@ -70,6 +70,31 @@ describe('Happ TUN Mode select', () => {
     expect(select.querySelector('.ant-select-content')?.textContent).toBe('Default');
   });
 
+  // An unset value sends no header, yet it read as a chosen method that could not be saved.
+  it.each([
+    ['Latency Ping Method', 'via Proxy (GET Latency)', { subHappPingType: 'proxy' }],
+    ['TUN Engine', 'Default (Happ TUN)', { subHappTunType: 'default' }],
+  ])('shows an unset %s as not sent and stores the first real choice', (title, option, patch) => {
+    const updateSetting = vi.fn();
+    renderWithProviders(
+      <HappSettingsContent
+        allSetting={new AllSetting()}
+        updateSetting={updateSetting}
+        isMobile={false}
+        remoteSourceBadge={() => null}
+      />,
+    );
+
+    openTab('Network');
+    const select = selectFor(title);
+    expect(select.querySelector('.ant-select-content')?.textContent).toBe(
+      'Not sent (client default)',
+    );
+    fireEvent.mouseDown(select.querySelector('.ant-select-selector') ?? select);
+    clickOption(option);
+    expect(updateSetting).toHaveBeenCalledWith(patch);
+  });
+
   it('renders Auto-Detection master switch at the top and triggers update', () => {
     const updateSetting = vi.fn();
     const allSetting = new AllSetting();

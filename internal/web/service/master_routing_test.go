@@ -135,6 +135,23 @@ func TestMergeMasterRoutingKeepsAStatsRuleThatIsNotFirst(t *testing.T) {
 	}
 }
 
+// A ruleTag only names a rule, but the core refuses the whole config when two rules share one,
+// and neither the master nor this node's admin can see the tags the other side uses.
+func TestMergeMasterRoutingDropsARuleTagAlreadyInUse(t *testing.T) {
+	router := json_util.RawMessage(`{"rules":[{"ruleTag":"ads","port":"1","outboundTag":"direct"}]}`)
+	merged, err := mergeMasterRouting(router, directOutbound, []model.MasterRouting{
+		{MasterGuid: masterA, Rules: `[{"ruleTag":"ads","port":"2","outboundTag":"direct"},{"ruleTag":"games","port":"3","outboundTag":"direct"}]`},
+		{MasterGuid: masterB, Rules: `[{"ruleTag":"games","port":"4","outboundTag":"direct"}]`},
+	})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	want := `{"rules":[{"outboundTag":"direct","port":"2"},{"outboundTag":"direct","port":"3","ruleTag":"games"},{"outboundTag":"direct","port":"4"},{"outboundTag":"direct","port":"1","ruleTag":"ads"}]}`
+	if string(merged) != want {
+		t.Fatalf("merged = %s\nwant     %s", merged, want)
+	}
+}
+
 func TestMergeMasterRoutingFailsClosedOnAStoredPolicyItCannotRead(t *testing.T) {
 	_, err := mergeMasterRouting(json_util.RawMessage(`{"rules":[]}`), directOutbound, []model.MasterRouting{{MasterGuid: masterA, Rules: `{broken`}})
 	if err == nil || err.Error() != "routing rules from master "+masterA+" are unreadable" {
@@ -162,6 +179,12 @@ func TestMasterRoutingRefusesRulesThisNodeCannotRun(t *testing.T) {
 	t.Run("a master without an identity", func(t *testing.T) {
 		_, err := svc.Accept("  ", []byte(`[{"network":"tcp","outboundTag":"direct"}]`))
 		if err == nil || err.Error() != "masterGuid is required" {
+			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("a rule that panics the core", func(t *testing.T) {
+		_, err := svc.Accept(masterA, []byte(`[{"ruleTag":"ads","attrs":{":path":"*"},"outboundTag":"direct"}]`))
+		if err == nil || !strings.HasPrefix(err.Error(), `routing rule #1 (ads): attrs ":path"`) {
 			t.Fatalf("error = %v", err)
 		}
 	})

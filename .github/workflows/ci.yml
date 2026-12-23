@@ -459,14 +459,39 @@ jobs:
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestMigrateInboundNodeDeliveredFpColumnAndReadOnly|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache|TestPostgresSnapshotJITThresholdGuardrails|TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation|TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 21 ]; then
-            echo "expected 21 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 25 ]; then
+            echo "expected 25 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
           grep -q -- '^    --- PASS: TestClientInboundReverseIndexMigration/postgres ' /tmp/postgres-node-snapshot.log
           grep -q -- '^    --- PASS: TestSnapshotRevisionInboundsTriggerScopedColumns/postgres ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^    --- PASS: TestMigrateInboundNodeDeliveredFpColumnAndReadOnly/postgres ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^--- PASS: TestPostgresSnapshotJITThresholdGuardrails ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^--- PASS: TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^--- PASS: TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL ' /tmp/postgres-node-snapshot.log
+
+      - name: PostgreSQL clients bloat detection regressions
+        run: |
+          set -o pipefail
+          tests=(
+            TestPostgresClientsBloatResetStatsRetainedBloat
+            TestPostgresClientsBloatMissingExtensionAndPermissionDenied
+            TestPostgresClientsBloatThresholdsAndReadOnlyNoMutation
+            TestPostgresClientsBloatMaintenanceAdmissionAndCancellation
+            TestPostgresClientsBloatSQLiteNoOp
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-clients-bloat.log
+          passed=$(grep -c -- '^--- PASS: TestPostgresClientsBloat' /tmp/postgres-clients-bloat.log || true)
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "expected ${#tests[@]} passing PostgreSQL clients bloat tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-clients-bloat.log
+          done
 
       - name: PostgreSQL serving snapshot and independent presence regressions
         run: |
@@ -635,10 +660,10 @@ jobs:
       - name: PostgreSQL inbound summary regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails|ProjectionScale)|TestInboundBadgeClients(AreScopedAndPaged|FoldMemberAndStoredTraffic|MatchSummaryForCaseVariants|UnsupportedProtocol))$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
+          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails|ProjectionScale|PreservesMembershipEnable|PreservesLegacySettings)|TestInboundBadgeClients(AreScopedAndPaged|FoldMemberAndStoredTraffic|MatchSummaryForCaseVariants|UnsupportedProtocol))$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
           passed=$(grep -Ec -- '^--- PASS: TestInbound(Summary|BadgeClients)' /tmp/postgres-inbound-summary.log || true)
-          if [ "$passed" -ne 12 ]; then
-            echo "expected 12 passing PostgreSQL inbound summary and badge tests, got $passed" >&2
+          if [ "$passed" -ne 14 ]; then
+            echo "expected 14 passing PostgreSQL inbound summary and badge tests, got $passed" >&2
             exit 1
           fi
 
@@ -983,7 +1008,7 @@ jobs:
 
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
-              "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
+              "sync": ["TestNodeSync", "TestAliasedInboundKeepsMasterEditsAcrossRestart", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [

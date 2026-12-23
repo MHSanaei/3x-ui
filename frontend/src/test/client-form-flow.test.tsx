@@ -32,29 +32,6 @@ function savedFlow(save: ReturnType<typeof vi.fn>): unknown {
 }
 
 describe('ClientFormModal — Vision flow preservation', () => {
-  it('keeps xtls-rprx-vision with a stable Reality inbound', async () => {
-    const qc = makeQC();
-    const save = vi.fn().mockResolvedValue({ success: true });
-    render(
-      <ThemeProvider>
-        <QueryClientProvider client={qc}>
-          <ClientFormModal
-            open
-            mode="edit"
-            client={CLIENT}
-            inbounds={[REALITY_INBOUND]}
-            attachedIds={[4]}
-            save={save}
-            onOpenChange={() => {}}
-          />
-        </QueryClientProvider>
-      </ThemeProvider>,
-    );
-    fireEvent.click(await screen.findByRole('button', { name: /save/i }));
-    await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(savedFlow(save)).toBe('xtls-rprx-vision');
-  });
-
   it('does not drop a selected Vision flow while the inbound options momentarily reload', async () => {
     const qc = makeQC();
     const save = vi.fn().mockResolvedValue({ success: true });

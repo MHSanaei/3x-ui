@@ -11,8 +11,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
+// NodeEgressResolver finds the proxy a pinned node is reached through. An empty URL means a direct
+// connection; an error means the node must not be contacted at all.
 type NodeEgressResolver interface {
-	NodeEgressProxyURL(nodeID int) string
+	NodeEgressProxyURL(nodeID int, outboundTag string) (string, error)
 }
 
 type Manager struct {
@@ -63,13 +65,13 @@ func (m *Manager) SetNodeEgressResolver(r NodeEgressResolver) {
 	m.egressResolver = r
 }
 
-func (m *Manager) NodeEgressProxyURL(nodeID int) string {
+func (m *Manager) NodeEgressProxyURL(nodeID int, outboundTag string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.egressResolver == nil {
-		return ""
+		return "", nil
 	}
-	return m.egressResolver.NodeEgressProxyURL(nodeID)
+	return m.egressResolver.NodeEgressProxyURL(nodeID, outboundTag)
 }
 
 func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
@@ -88,7 +90,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 		m.mu.RUnlock()
 		return rt, nil
 	}
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		m.mu.RUnlock()
 		return rt, nil
 	}
@@ -96,7 +98,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		return rt, nil
 	}
 	n, err := loadNode(*nodeID)
@@ -128,7 +130,8 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 		return nil, errors.New("node is nil")
 	}
 	matches := func(rt *Remote) bool {
-		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+		return rt.dbGeneration == database.ConnectionGeneration() &&
+			sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
 	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
@@ -156,7 +159,7 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if previous := m.remotes[node.Id]; previous != nil {
 		previous.invalidateSnapshotIdentity()
 	}
-	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
+	rt := NewRemote(node, m.egressResolver)
 	m.remotes[node.Id] = rt
 	return rt, nil
 }

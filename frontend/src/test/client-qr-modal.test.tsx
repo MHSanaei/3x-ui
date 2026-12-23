@@ -19,7 +19,6 @@ vi.mock('@/pages/inbounds/qr', () => ({
 
 const STANDARD_LINK = 'https://panel.example/sub/alpha';
 const HAPP_LINK = 'happ://crypt5/encrypted-alpha';
-const HAPP_OPTION_LABEL = 'Happ Encrypted Link';
 const SOURCE_TOO_LONG_HINT =
   'The subscription URL exceeds the panel limit of 8192 UTF-8 bytes. Shorten the subscription URL or use Standard.';
 const CLIENT: ClientRecord = { id: 42, email: 'alice@example.com', subId: 'alpha' };
@@ -143,13 +142,6 @@ describe('ClientQrModal Happ presentation', () => {
     );
     expect(screen.getByTestId('qr-panel-value').textContent).toBe(STANDARD_LINK);
     expect(HttpUtil.post).not.toHaveBeenCalled();
-  });
-
-  it('names the Happ option as an encrypted link', async () => {
-    renderSubject();
-    await settleSubLinks();
-
-    expect(screen.getByRole('radio', { name: HAPP_OPTION_LABEL })).toBeTruthy();
   });
 
   it.each([

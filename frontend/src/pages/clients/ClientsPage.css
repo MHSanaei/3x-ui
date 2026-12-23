@@ -67,6 +67,19 @@
   background: var(--bg-card);
 }
 
+@media (max-width: 768px) {
+  /* Cover the reserved drawer strip above the sticky filter so scrolled cards
+     neither show through nor take taps there; height mirrors the filter offset. */
+  .clients-page .content-area::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto;
+    height: 60px;
+    z-index: 11;
+    background: var(--bg-page);
+  }
+}
+
 .filter-bar.mobile > * {
   flex: 0 0 auto;
 }

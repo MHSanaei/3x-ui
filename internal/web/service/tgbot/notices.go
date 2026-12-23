@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 
 	"github.com/mymmrac/telego"
@@ -27,35 +28,114 @@ type noticeState struct {
 	at    time.Time
 }
 
+const (
+	noticeRepeatWindow    = 30 * time.Minute
+	noticeStoreTTL        = noticeRepeatWindow
+	noticeStoreMaxEntries = 512
+	noticeStoreLeakMax    = 128
+	noticeStorePruneEvery = time.Minute
+)
+
 type noticeStore struct {
-	mu      sync.Mutex
-	notices map[noticeKey]noticeState
+	mu        sync.Mutex
+	notices   map[noticeKey]noticeState
+	now       func() time.Time
+	lastPrune time.Time
 }
 
-var notices = &noticeStore{notices: map[noticeKey]noticeState{}}
+var notices = &noticeStore{notices: map[noticeKey]noticeState{}, now: time.Now}
+
+func (s *noticeStore) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
 
 func (s *noticeStore) get(key noticeKey) (noticeState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, ok := s.notices[key]
-	return st, ok
+	if !ok {
+		return noticeState{}, false
+	}
+	if s.currentTime().Sub(st.at) > noticeStoreTTL {
+		delete(s.notices, key)
+		return noticeState{}, false
+	}
+	return st, true
 }
 
 func (s *noticeStore) put(key noticeKey, st noticeState) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.currentTime()
+	if s.lastPrune.IsZero() || now.Sub(s.lastPrune) >= noticeStorePruneEvery || len(s.notices) >= noticeStoreMaxEntries {
+		s.pruneLocked(now)
+		s.lastPrune = now
+	}
+	if _, exists := s.notices[key]; !exists {
+		if strings.HasPrefix(key.kind, string(eventbus.EventSubLeakDetected)+":") {
+			for s.countLeakLocked() >= noticeStoreLeakMax {
+				if !s.evictOldestLocked(true) {
+					break
+				}
+			}
+		}
+		for len(s.notices) >= noticeStoreMaxEntries {
+			if !s.evictOldestLocked(false) {
+				break
+			}
+		}
+	}
 	s.notices[key] = st
-	s.mu.Unlock()
 }
 
 func (s *noticeStore) reset() {
 	s.mu.Lock()
 	s.notices = map[noticeKey]noticeState{}
+	s.lastPrune = time.Time{}
 	s.mu.Unlock()
 }
 
-// noticeRepeatWindow is how long a repeated event of the same kind keeps
-// updating the live card instead of starting a new one.
-const noticeRepeatWindow = 30 * time.Minute
+func (s *noticeStore) pruneLocked(now time.Time) {
+	for key, st := range s.notices {
+		if now.Sub(st.at) > noticeStoreTTL {
+			delete(s.notices, key)
+		}
+	}
+}
+
+func (s *noticeStore) countLeakLocked() int {
+	count := 0
+	prefix := string(eventbus.EventSubLeakDetected) + ":"
+	for key := range s.notices {
+		if strings.HasPrefix(key.kind, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *noticeStore) evictOldestLocked(leakOnly bool) bool {
+	var oldestKey noticeKey
+	var oldestAt time.Time
+	found := false
+	prefix := string(eventbus.EventSubLeakDetected) + ":"
+	for key, st := range s.notices {
+		if leakOnly && !strings.HasPrefix(key.kind, prefix) {
+			continue
+		}
+		if !found || st.at.Before(oldestAt) {
+			oldestKey, oldestAt, found = key, st.at, true
+		}
+	}
+	if !found {
+		return false
+	}
+	delete(s.notices, oldestKey)
+	return true
+}
 
 // liveNotice sends or updates the chat's card for one kind of event; a repeat
 // inside the window edits it and counts, so a storm reads as one numbered line.

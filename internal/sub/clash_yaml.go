@@ -26,6 +26,7 @@ var yamlNonStringWords = map[string]bool{
 	"on": true, "On": true, "ON": true,
 	"off": true, "Off": true, "OFF": true,
 	"y": true, "Y": true, "n": true, "N": true,
+	"<<": true,
 }
 
 var yamlNonStringNumber = regexp.MustCompile(`^(?:` +
@@ -38,10 +39,32 @@ var yamlNonStringNumber = regexp.MustCompile(`^(?:` +
 	`)$`)
 
 func yamlScalarIsAmbiguous(s string) bool {
-	if s == "" {
+	// A leading "? " opens a complex key: bare, it breaks the profile or is lost from a key.
+	return s == "?" || strings.HasPrefix(s, "? ") || yamlNonStringWords[s] || yamlReadsAsNumber(s)
+}
+
+// yamlReadsAsNumber adds what mihomo's decoder accepts once it has dropped underscores:
+// Go integers such as "0B11", and a sign after a lowercase "0b" or "0o".
+func yamlReadsAsNumber(s string) bool {
+	if s == "" || !strings.ContainsRune("+-.0123456789", rune(s[0])) {
 		return false
 	}
-	return yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s)
+	plain := strings.ReplaceAll(s, "_", "")
+	if yamlNonStringNumber.MatchString(plain) {
+		return true
+	}
+	isInteger := func(digits string, base int) bool {
+		_, intErr := strconv.ParseInt(digits, base, 64)
+		_, uintErr := strconv.ParseUint(digits, base, 64)
+		return intErr == nil || uintErr == nil
+	}
+	binary, isBinary := strings.CutPrefix(plain, "0b")
+	octal, isOctal := strings.CutPrefix(plain, "0o")
+	return isInteger(plain, 0) || isBinary && isInteger(binary, 2) || isOctal && isInteger(octal, 8)
+}
+
+func yamlKeyNeedsQuoting(key string) bool {
+	return yamlScalarIsAmbiguous(key) || yamlNeedsEscaping(key)
 }
 
 // yamlEscapedString is written double-quoted on one line: the encoder's block scalars
@@ -88,7 +111,7 @@ func quoteAmbiguousYAMLScalars(v any) any {
 			if !ok {
 				return v
 			}
-			escapedKeys = escapedKeys || yamlNeedsEscaping(key)
+			escapedKeys = escapedKeys || yamlKeyNeedsQuoting(key)
 			out[key] = quoteAmbiguousYAMLScalars(iter.Value().Interface())
 		}
 		if !escapedKeys {
@@ -97,7 +120,7 @@ func quoteAmbiguousYAMLScalars(v any) any {
 		// Only marshaler-typed keys escape, and only a map[any]any key keeps its type.
 		keyed := make(map[any]any, len(out))
 		for key, value := range out {
-			if yamlNeedsEscaping(key) {
+			if yamlKeyNeedsQuoting(key) {
 				keyed[yamlEscapedString(key)] = value
 			} else {
 				keyed[key] = value

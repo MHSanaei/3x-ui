@@ -1,6 +1,5 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-
-const LOOPBACK_PREFIX = '_bl_';
+import { BALANCER_LOOPBACK_PREFIX as LOOPBACK_PREFIX } from '@/lib/xray/outbound-availability';
 
 export function isBalancerLoopbackTag(tag: string): boolean {
   return tag.startsWith(LOOPBACK_PREFIX);

@@ -818,6 +818,25 @@ func TestUnbindableSockets(t *testing.T) {
 	t.Cleanup(func() { _ = tcp.Close() })
 	udpPort := heldBeside(t, "udp", "tcp", "0.0.0.0")
 	tcp4Port := heldBeside(t, "tcp4", "tcp6", "::")
+	udp4Holder, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp4Holder.Close() })
+	udp4Port := udp4Holder.LocalAddr().(*net.UDPAddr).Port
+	var tcp6Port, udp6Port int
+	if release, port, err := openSocket(t, net.ListenConfig{}, "tcp6", "[::]:0"); err == nil {
+		t.Cleanup(release)
+		tcp6Port = port
+	} else if !ipv6FamilyUnavailable(err) {
+		t.Fatal(err)
+	}
+	if release, port, err := openSocket(t, net.ListenConfig{}, "udp6", "[::]:0"); err == nil {
+		t.Cleanup(release)
+		udp6Port = port
+	} else if !ipv6FamilyUnavailable(err) {
+		t.Fatal(err)
+	}
 	// A holder that sets what the core sets shares its port with the core, as the kernel allows.
 	shared, err := (&net.ListenConfig{Control: coreListenControl}).Listen(t.Context(), "tcp", "0.0.0.0:0")
 	if err != nil {
@@ -832,12 +851,14 @@ func TestUnbindableSockets(t *testing.T) {
 	}
 	vlessOnTCP := inbound("held-tcp", "0.0.0.0", tcpPort, "vless", `{"network":"tcp"}`)
 
-	for _, tc := range []struct {
+	type unbindableCase struct {
 		name            string
 		running, wanted string
 		want            string
 		unixOnly        bool
-	}{
+		needsIPv6       transportBits
+	}
+	rows := []unbindableCase{
 		{
 			name: "a new tcp inbound on a tcp port another process holds", wanted: vlessOnTCP,
 			want: `inbound "held-tcp" cannot bind *:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`,
@@ -848,7 +869,18 @@ func TestUnbindableSockets(t *testing.T) {
 			name: "a udp inbound on a udp port another process holds", wanted: inbound("held-udp", "0.0.0.0", udpPort, "wireguard", `{}`),
 			want: `inbound "held-udp" cannot bind *:` + strconv.Itoa(udpPort) + ` (udp): another process holds it`,
 		},
-		{name: "an IPv6-only inbound beside an IPv4 holder", wanted: inbound("v6-only", "::", tcp4Port, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`)},
+		{name: "an IPv6-only inbound beside an IPv4 holder", wanted: inbound("v6-only", "::", tcp4Port, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`), needsIPv6: transportTCP},
+		{name: "an IPv6-only inbound from the form beside an IPv4 holder", wanted: inbound("v6-form", "0.0.0.0", tcp4Port, "vless", `{"network":"tcp","sockopt":{"V6Only":true}}`), needsIPv6: transportTCP},
+		{name: "an IPv6-only udp inbound beside an IPv4 holder", wanted: inbound("v6-udp", "::", udp4Port, "vless", `{"network":"kcp","sockopt":{"v6only":true}}`), needsIPv6: transportUDP},
+		{name: "an IPv6-only udp inbound from the form beside an IPv4 holder", wanted: inbound("v6-udp-form", "0.0.0.0", udp4Port, "vless", `{"network":"kcp","sockopt":{"V6Only":true}}`), needsIPv6: transportUDP},
+		{
+			name: "an IPv6-only 0.0.0.0 inbound on a dual-stack holder's port", wanted: inbound("v6-held", "0.0.0.0", tcpPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
+			want: `inbound "v6-held" cannot bind *:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`,
+		},
+		{
+			name: "v6only on an IPv4 address another process holds", wanted: inbound("v4-held", "127.0.0.1", tcpPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
+			want: `inbound "v4-held" cannot bind 127.0.0.1:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`, unixOnly: true,
+		},
 		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
 		{
 			name: "a listen address this host does not have", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`),
@@ -858,10 +890,28 @@ func TestUnbindableSockets(t *testing.T) {
 		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
 		{name: "an xdrive inbound on a port another process holds", wanted: inbound("xdrive-held", "0.0.0.0", tcpPort, "vless", `{"network":"xdrive"}`)},
 		{name: "an xdrive inbound via method alias on a port another process holds", wanted: inbound("xdrive-method-held", "0.0.0.0", tcpPort, "vless", `{"method":"xdrive"}`)},
-	} {
+	}
+	if tcp6Port > 0 {
+		rows = append(rows, unbindableCase{
+			name:   "an IPv6-only inbound on an IPv6 holder's port",
+			wanted: inbound("v6-tcp-held", "0.0.0.0", tcp6Port, "vless", `{"network":"tcp","sockopt":{"V6Only":true}}`),
+			want:   `inbound "v6-tcp-held" cannot bind *:` + strconv.Itoa(tcp6Port) + ` (tcp): another process holds it`,
+		})
+	}
+	if udp6Port > 0 {
+		rows = append(rows, unbindableCase{
+			name:   "an IPv6-only udp inbound on an IPv6 holder's port",
+			wanted: inbound("v6-udp-held", "::", udp6Port, "vless", `{"network":"kcp","sockopt":{"v6only":true}}`),
+			want:   `inbound "v6-udp-held" cannot bind *:` + strconv.Itoa(udp6Port) + ` (udp): another process holds it`,
+		})
+	}
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unixOnly && goruntime.GOOS == "windows" {
 				t.Skip("Windows has no SO_REUSEPORT; the core sets nothing there either")
+			}
+			if tc.needsIPv6 != 0 {
+				requireCoreV6OnlySupport(t, tc.needsIPv6)
 			}
 			var running *xray.Config
 			if tc.running != "" {

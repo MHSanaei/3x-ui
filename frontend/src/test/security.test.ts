@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { SecuritySettingsSchema } from '@/schemas/protocols';
 import { RealityStreamSettingsSchema } from '@/schemas/protocols/security/reality';
+import { TlsStreamSettingsSchema } from '@/schemas/protocols/security/tls';
 
 const securityFixtures = import.meta.glob<unknown>('./golden/fixtures/security/*.json', {
   eager: true,
@@ -62,4 +63,41 @@ describe('RealityStreamSettingsSchema dest -> target alias', () => {
     if (parsed.security !== 'reality') throw new Error('expected reality branch');
     expect(parsed.realitySettings.target).toBe('caddy:443');
   });
+});
+
+describe('RealityStreamSettingsSchema values the core reads another way', () => {
+  it('keeps maxTimeDiff, the spelling the core documents', () => {
+    expect(RealityStreamSettingsSchema.parse({ maxTimeDiff: 60000 }).maxTimediff).toBe(60000);
+  });
+
+  it('reads a bare port as the target', () => {
+    expect(RealityStreamSettingsSchema.parse({ target: 8443 }).target).toBe('8443');
+  });
+
+  it.each([
+    [2, true],
+    [3, false],
+  ])('answers PROXY protocol version %d with %s, like the core', (xver, accepted) => {
+    expect(RealityStreamSettingsSchema.safeParse({ xver }).success).toBe(accepted);
+  });
+});
+
+describe('uTLS fingerprints', () => {
+  // REALITY needs uTLS, so the core refuses "unsafe" there; TLS uses it to apply cipherSuites.
+  it('turns a stored unsafe into chrome under REALITY only', () => {
+    const settings = { fingerprint: 'unsafe' };
+    expect(RealityStreamSettingsSchema.parse({ settings }).settings.fingerprint).toBe('chrome');
+    expect(TlsStreamSettingsSchema.parse({ settings }).settings.fingerprint).toBe('unsafe');
+  });
+
+  it.each(['hellofirefox_148', 'hellochrome_131', 'hellochrome_155', 'hellosafari_26_3'])(
+    'accepts the pinned browser version %s',
+    (fingerprint) => {
+      const settings = { fingerprint };
+      expect(TlsStreamSettingsSchema.parse({ settings }).settings.fingerprint).toBe(fingerprint);
+      expect(RealityStreamSettingsSchema.parse({ settings }).settings.fingerprint).toBe(
+        fingerprint,
+      );
+    },
+  );
 });

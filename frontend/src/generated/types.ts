@@ -162,6 +162,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -172,7 +173,11 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;
@@ -383,6 +388,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -393,7 +399,11 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;

@@ -3,14 +3,24 @@ import { Button, Form, Input, InputNumber, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { useFieldArray, useFormContext } from 'react-hook-form';
 
+import { selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
+import { splitMatcherCsv } from '@/lib/xray/csv';
 import { activateOnKey } from '@/utils/a11y';
 import { DNSRuleActions } from '@/schemas/primitives';
 
 export default function DnsFields() {
   const { t } = useTranslation();
-  const { control } = useFormContext();
+  const { control, getValues } = useFormContext();
   const { fields, append, remove } = useFieldArray({ control, name: 'settings.rules' });
+
+  // Only what was just typed is split: a stored entry may hold a comma of its own.
+  const splitNewDomains = (index: number, next: unknown): string[] => {
+    const known = (getValues(`settings.rules.${index}.domain`) ?? []) as string[];
+    return (next as string[]).flatMap((entry) =>
+      known.includes(entry) ? [entry] : splitMatcherCsv(entry),
+    );
+  };
   return (
     <>
       <FormField
@@ -33,7 +43,12 @@ export default function DnsFields() {
         <Input placeholder={t('pages.xray.outboundForm.unchangedAddress')} />
       </FormField>
       <FormField label={t('pages.inbounds.form.rewritePort')} name={['settings', 'rewritePort']}>
-        <InputNumber min={0} max={65535} style={{ width: '100%' }} />
+        <InputNumber
+          min={0}
+          max={65535}
+          placeholder={t('pages.xray.outboundForm.unchanged')}
+          style={{ width: '100%' }}
+        />
       </FormField>
       <FormField label={t('pages.xray.tun.userLevel')} name={['settings', 'userLevel']}>
         <InputNumber min={0} style={{ width: '100%' }} />
@@ -44,7 +59,7 @@ export default function DnsFields() {
           type="primary"
           icon={<PlusOutlined aria-hidden />}
           aria-label={t('add')}
-          onClick={() => append({ action: 'direct', qType: '', domain: '', rCode: 0 })}
+          onClick={() => append({ action: 'direct', qType: '', domain: [], rCode: 0 })}
         />
       </Form.Item>
       {fields.map((field, index) => (
@@ -71,8 +86,18 @@ export default function DnsFields() {
           <FormField label="QType" name={['settings', 'rules', index, 'qType']}>
             <Input placeholder="1,3,23-24" />
           </FormField>
-          <FormField label={t('domainName')} name={['settings', 'rules', index, 'domain']}>
-            <Input placeholder="domain:example.com" />
+          <FormField
+            label={t('domainName')}
+            name={['settings', 'rules', index, 'domain']}
+            transform={{ output: (next) => splitNewDomains(index, next) }}
+          >
+            <Select
+              mode="tags"
+              open={false}
+              suffix={null}
+              tagRender={selectTagRender}
+              placeholder="domain:example.com"
+            />
           </FormField>
           <FormField label="RCode" name={['settings', 'rules', index, 'rCode']}>
             <InputNumber min={0} max={65535} style={{ width: '100%' }} />
