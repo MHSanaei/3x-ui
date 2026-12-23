@@ -1033,6 +1033,37 @@ func (r *Remote) recordPushedInbound(ib *model.Inbound) {
 	r.pushedFP[ib.Tag] = state
 	delete(r.inboundRetries, ib.Tag)
 	r.mu.Unlock()
+	saveDeliveredFingerprint(ib.Id, state.fingerprint)
+}
+
+// saveDeliveredFingerprint persists the wire fingerprint of the payload last
+// known to be applied on the node, so alias adoption after a master restart
+// can tell an already-delivered row from one holding an unsent master edit
+// (#7762). Best-effort: the in-memory fingerprint stays authoritative within
+// this process.
+func saveDeliveredFingerprint(inboundID int, fp string) {
+	if inboundID == 0 {
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	db.Model(&model.Inbound{}).Where("id = ?", inboundID).Update("node_delivered_fp", fp)
+}
+
+// clearDeliveredFingerprint drops the persisted fingerprint when the node is
+// seen without the payload it vouched for, so a later adoption cannot stamp a
+// row as delivered on stale evidence (#7762).
+func clearDeliveredFingerprint(tags []string) {
+	if len(tags) == 0 {
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	db.Model(&model.Inbound{}).Where("tag IN ?", tags).Update("node_delivered_fp", "")
 }
 
 // RecordAdoptedInbound stamps the exact payload fingerprint after the master
@@ -1050,6 +1081,7 @@ func (r *Remote) ForgetPushedInbound(tag string) {
 	delete(r.pushedFP, bare)
 	delete(r.pushedFP, prefix+bare)
 	r.mu.Unlock()
+	clearDeliveredFingerprint([]string{bare, prefix + bare})
 }
 
 // ForgetInbound drops everything kept under an inbound the node no longer has, in either
@@ -1061,11 +1093,12 @@ func (r *Remote) ForgetInbound(tag string) {
 func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 	prefix := nodeInboundTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
+	forgotten := make(map[string]struct{})
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	forget := func(t string) {
 		t = strings.TrimPrefix(t, prefix)
 		for _, form := range []string{t, prefix + t} {
+			forgotten[form] = struct{}{}
 			delete(r.remoteIDByTag, form)
 			delete(r.pushedFP, form)
 			if forgetRetry {
@@ -1082,6 +1115,12 @@ func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 	}
 	forget(bare)
 	r.catalogVersion++
+	r.mu.Unlock()
+	tags := make([]string, 0, len(forgotten))
+	for t := range forgotten {
+		tags = append(tags, t)
+	}
+	clearDeliveredFingerprint(tags)
 }
 
 // AdoptInboundAlias records a deployed alias without mutating either panel.
@@ -1092,19 +1131,31 @@ func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption
 	r.mu.RUnlock()
 	// Only a new association accepts the node's deployed payload as the desired
 	// one; re-stamping an established alias would hide every later master edit.
+	// With a persisted delivered fingerprint (#7762), a row that differs from
+	// it holds an unsent master edit: leave it unstamped so the following
+	// reconcile pushes the edit instead of marking it delivered. A match — or
+	// an empty value, e.g. right after an upgrade — keeps the accept stamp.
+	accept := !established
 	var adopted pushedInboundState
 	if !established {
-		adopted = stampPushedInbound(ib, r.node.Id)
+		accept = ib.NodeDeliveredFp == "" ||
+			ib.NodeDeliveredFp == stampPushedInbound(ib, r.node.Id).fingerprint
+		if accept {
+			adopted = stampPushedInbound(ib, r.node.Id)
+		}
 	}
 	r.mu.Lock()
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
 	r.catalogVersion++
-	if !established {
+	if accept {
 		r.pushedFP[ib.Tag] = adopted
 	}
 	r.mu.Unlock()
+	if accept {
+		saveDeliveredFingerprint(ib.Id, adopted.fingerprint)
+	}
 }
 
 func (r *Remote) AdoptedInboundAliases() []string {
@@ -1133,9 +1184,13 @@ func (r *Remote) PreparePushedInboundAdvance(prevIb, ib *model.Inbound) func() {
 	next := stampPushedInbound(ib, r.node.Id)
 	return func() {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.pushedFP[tag].fingerprint == prevFP {
+		advanced := r.pushedFP[tag].fingerprint == prevFP
+		if advanced {
 			r.pushedFP[tag] = next
+		}
+		r.mu.Unlock()
+		if advanced {
+			saveDeliveredFingerprint(ib.Id, next.fingerprint)
 		}
 	}
 }
