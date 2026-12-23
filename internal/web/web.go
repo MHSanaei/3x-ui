@@ -421,7 +421,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	remoteRoutingJob := job.NewRemoteRoutingJob()
 	_, _ = s.cron.AddJob(cadenceRemoteRouting, remoteRoutingJob)
 	common.GoRecover("remote-routing-warm", gateDatabaseJob(remoteRoutingJob).Run)
-	_, _ = s.cron.AddJob("@every "+job.PostgresClientsCompactionCheckInterval.String(), job.NewPostgresClientsCompactionJob(s.ctx))
+	_, _ = s.cron.AddJob("@every "+job.PostgresClientsBloatCheckInterval.String(), job.NewPostgresClientsBloatJob(s.ctx))
 
 	// check client ips from log file every day
 	_, _ = s.cron.AddJob("@daily", job.NewClearLogsJob())

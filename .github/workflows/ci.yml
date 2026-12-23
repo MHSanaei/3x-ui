@@ -471,6 +471,27 @@ jobs:
           grep -q -- '^--- PASS: TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation ' /tmp/postgres-node-snapshot.log
           grep -q -- '^--- PASS: TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL ' /tmp/postgres-node-snapshot.log
 
+      - name: PostgreSQL clients bloat detection regressions
+        run: |
+          set -o pipefail
+          tests=(
+            TestPostgresClientsBloatResetStatsRetainedBloat
+            TestPostgresClientsBloatMissingExtensionAndPermissionDenied
+            TestPostgresClientsBloatThresholdsAndReadOnlyNoMutation
+            TestPostgresClientsBloatMaintenanceAdmissionAndCancellation
+            TestPostgresClientsBloatSQLiteNoOp
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-clients-bloat.log
+          passed=$(grep -c -- '^--- PASS: TestPostgresClientsBloat' /tmp/postgres-clients-bloat.log || true)
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "expected ${#tests[@]} passing PostgreSQL clients bloat tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-clients-bloat.log
+          done
+
       - name: PostgreSQL serving snapshot and independent presence regressions
         run: |
           set -o pipefail

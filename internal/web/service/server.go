@@ -2204,8 +2204,6 @@ func pgConnEnv(dsn string) (env []string, dbname string, err error) {
 var pgDumpTimeout = time.Hour
 
 func (s *ServerService) exportPostgresDB() ([]byte, error) {
-	postgresBackupActivity.Add(1)
-	defer postgresBackupActivity.Add(-1)
 	bin, err := exec.LookPath("pg_dump")
 	if err != nil {
 		return nil, common.NewError("pg_dump not found on the server; install the postgresql-client package to back up a PostgreSQL database")
@@ -2469,8 +2467,15 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 	}
 	// Render completely before opening a transaction. If archive decoding fails,
 	// no partly emitted SQL can reach the destination.
-	if err := renderPostgresRestoreSQL(prepare, bin, tempPath, sqlFile.Name()); err != nil {
-		return err
+	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+	var stderr bytes.Buffer
+	render.Stderr = &stderr
+	if err := render.Run(); err != nil {
+		if contextErr := prepare.Err(); contextErr != nil {
+			return fmt.Errorf("render PostgreSQL restore: %w", contextErr)
+		}
+		return fmt.Errorf("render PostgreSQL restore: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if err := checkRestrictedRestoreSQL(sqlFile.Name()); err != nil {
 		return err
@@ -2528,7 +2533,6 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 		keepMaintenance, xrayStopped = true, false
 		return err
 	}
-	var stderr bytes.Buffer
 	psqlArgs := []string{
 		"--no-psqlrc", "--quiet",
 		"--single-transaction", "--set=ON_ERROR_STOP=1", "--dbname", dbname,
