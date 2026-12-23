@@ -19,3 +19,8 @@ func coreListenControl(_, _ string, conn syscall.RawConn) error {
 	}
 	return sockErr
 }
+
+// FreeBSD's pinned core never applies IPV6_V6ONLY to inbound sockets, so these probes fail closed.
+func platformIPv6V6Only(fd uintptr) (int, error) {
+	return unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_V6ONLY)
+}

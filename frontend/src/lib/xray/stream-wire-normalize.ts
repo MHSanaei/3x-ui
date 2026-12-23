@@ -5,7 +5,7 @@
 // them anyway bloats configs and — for sockopt — can inject doc-example
 // values like tcpWindowClamp: 600 that throttle throughput.
 
-import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
+import { flattenXhttpExtra, isPacketUpOnlyPlacement } from '@/schemas/protocols/stream/xhttp';
 
 export type StreamWireSide = 'inbound' | 'outbound';
 
@@ -260,6 +260,13 @@ export function normalizeXhttpForWire(
   if (out.noGRPCHeader !== true) delete out.noGRPCHeader;
   if (out.noSSEHeader !== true) delete out.noSSEHeader;
   if (out.serverMaxHeaderBytes === 0) delete out.serverMaxHeaderBytes;
+  if (isRecord(out.h2Params)) {
+    const h2Params: Record<string, unknown> = { ...out.h2Params };
+    // A cleared input leaves null (or undefined) behind.
+    if (h2Params.MaxReadFrameSize == null) delete h2Params.MaxReadFrameSize;
+    if (Object.keys(h2Params).length === 0) delete out.h2Params;
+    else out.h2Params = h2Params;
+  }
   if (out.uplinkChunkSize === 0 || out.uplinkChunkSize === '' || out.uplinkChunkSize === '0')
     delete out.uplinkChunkSize;
 
@@ -273,6 +280,9 @@ export function normalizeXhttpForWire(
     }
   } else if (mode === 'packet-up') {
     delete out.scStreamUpServerSecs;
+  }
+  if (mode !== 'packet-up' && isPacketUpOnlyPlacement(out.uplinkDataPlacement)) {
+    delete out.uplinkDataPlacement;
   }
 
   return out;

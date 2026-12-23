@@ -98,6 +98,12 @@ describe('syncObservatories', () => {
       selectors: ['ll-out'],
     },
     {
+      name: 'leastLoad in the letter case the core also reads',
+      balancers: [{ tag: 'll', selector: ['ll-out'], strategy: { type: 'leastload' } }],
+      expected: 'burstObservatory' as const,
+      selectors: ['ll-out'],
+    },
+    {
       name: 'leastLoad with fallback',
       balancers: [
         { tag: 'll', selector: ['ll-out'], fallbackTag: 'direct', strategy: { type: 'leastLoad' } },

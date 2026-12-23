@@ -81,7 +81,10 @@ func (a *SUBController) metadataForSubRequest(getSubReq func() *SubService, subI
 	profileURL := ""
 	switch a.subProfileMode {
 	case service.SubProfileModeBuiltin:
-		profileURL = builtinURL
+		// The built-in profile URL is the HTML page, so it is not announced when the page is off.
+		if !a.pageDisabled {
+			profileURL = builtinURL
+		}
 	case service.SubProfileModeCustom:
 		profileURL = strings.TrimSpace(a.subProfileUrl)
 	}

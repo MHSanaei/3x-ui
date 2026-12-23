@@ -476,6 +476,24 @@ func apiUserFromClient(client map[string]any, cipher string) map[string]any {
 	return user
 }
 
+// linkedInboundIDs returns the inbounds the named clients are attached to, each once: an inbound
+// hosting many of them must not be read and saved again for every chunk of emails.
+func linkedInboundIDs(tx *gorm.DB, emails []string) ([]int, error) {
+	var linked []int
+	for _, batch := range chunkStrings(emails, sqliteMaxVars) {
+		var ids []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email IN ?", batch).
+			Distinct().
+			Pluck("client_inbounds.inbound_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		linked = append(linked, ids...)
+	}
+	return uniqueInts(linked), nil
+}
+
 // Candidates and renewals are not the same set: a skipped candidate keeps its
 // counters, so only the clients actually reset may lose their cross-panel rows.
 func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, error) {
@@ -536,20 +554,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	for _, traffic := range traffics {
 		renewEmails = append(renewEmails, traffic.Email)
 	}
-	for _, batch := range chunkStrings(renewEmails, sqliteMaxVars) {
-		var ids []int
-		if err = tx.Table("client_inbounds").
-			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-			Where("clients.email IN ?", batch).
-			Distinct().
-			Pluck("client_inbounds.inbound_id", &ids).Error; err != nil {
-			return false, 0, err
-		}
-		inbound_ids = append(inbound_ids, ids...)
+	if inbound_ids, err = linkedInboundIDs(tx, renewEmails); err != nil {
+		return false, 0, err
 	}
-	// Dedupe so an inbound hosting N expired clients is fetched and saved once
-	// per tick instead of N times across chunk boundaries.
-	inbound_ids = uniqueInts(inbound_ids)
 	// Chunked to stay under SQLite's bind-variable limit when many inbounds
 	// are touched in a single tick.
 	for _, batch := range chunkInts(inbound_ids, sqliteMaxVars) {
@@ -675,6 +682,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	// A renewed client starts a fresh quota window: drop the cross-panel rows
 	// too, or the stale pushed totals would re-deplete it immediately.
 	if err = clearGlobalTraffic(tx, renewedEmails...); err != nil {
+		return false, 0, err
+	}
+	if err = closeNodePeriods(tx, renewedEmails, 0); err != nil {
 		return false, 0, err
 	}
 	mutationBatch.renewedEmails = append(mutationBatch.renewedEmails, renewedEmails...)

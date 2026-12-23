@@ -75,6 +75,7 @@ export class AllSetting {
   subPath = '/sub/';
   subJsonPath = '/json/';
   subClashEnable = false;
+  subPageEnable = true;
   subClashPath = '/clash/';
   subDomain = '';
   externalTrafficInformEnable = false;
@@ -102,6 +103,7 @@ export class AllSetting {
   subClashRemoteDNS = false;
   subJsonMux = '';
   subJsonRules = '';
+  subJsonDomainStrategy = 'AsIs';
   subJsonRoutingRules = '';
   subJsonDns = '';
   subJsonFinalMask = '';

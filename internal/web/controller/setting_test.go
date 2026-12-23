@@ -2,8 +2,11 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/sub"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -299,32 +303,9 @@ func TestUpdateSettingRequiresCodeToReplaceTwoFactorToken(t *testing.T) {
 
 	post := func(t *testing.T, mutate func(map[string]any)) string {
 		t.Helper()
-		base, err := settingService.GetAllSetting()
-		if err != nil {
-			t.Fatalf("GetAllSetting: %v", err)
-		}
-		raw, err := json.Marshal(base)
-		if err != nil {
-			t.Fatalf("marshal: %v", err)
-		}
-		body := map[string]any{}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		body := fullSettingsPayload(t, &settingService)
 		mutate(body)
-		payload, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("marshal payload: %v", err)
-		}
-
-		gin.SetMode(gin.TestMode)
-		router := gin.New()
-		NewSettingController(router.Group("/panel/api"))
-		req := httptest.NewRequest(http.MethodPost, "/panel/api/setting/update", strings.NewReader(string(payload)))
-		req.Header.Set("Content-Type", "application/json")
-		resp := httptest.NewRecorder()
-		router.ServeHTTP(resp, req)
-		return resp.Body.String()
+		return postSettingPayload(t, newSettingsTestRouter(), "json", body).Body.String()
 	}
 
 	t.Run("rebind without code is rejected", func(t *testing.T) {
@@ -430,4 +411,303 @@ func TestTestDiscordEndpoint(t *testing.T) {
 	if !strings.Contains(resp.Body.String(), `"success":true`) || !strings.Contains(resp.Body.String(), "pages.settings.discordTestSuccess") {
 		t.Fatalf("expected success, got %s", resp.Body.String())
 	}
+}
+
+func fullSettingsPayload(t *testing.T, settingService *service.SettingService) map[string]any {
+	t.Helper()
+	base, err := settingService.GetAllSetting()
+	if err != nil {
+		t.Fatalf("GetAllSetting: %v", err)
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatalf("marshal settings: %v", err)
+	}
+	body := map[string]any{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal settings payload: %v", err)
+	}
+	return body
+}
+
+func newSettingsTestRouter() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	NewSettingController(router.Group("/panel/api"))
+	return router
+}
+
+func postSettingPayload(t *testing.T, router *gin.Engine, transport string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	var req *http.Request
+	switch transport {
+	case "json":
+		payload, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		req = httptest.NewRequest(http.MethodPost, "/panel/api/setting/update", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+	case "form":
+		form := url.Values{}
+		for key, value := range body {
+			if value == nil {
+				continue
+			}
+			if s, ok := value.(string); ok {
+				form.Set(key, s)
+			} else {
+				form.Set(key, fmt.Sprint(value))
+			}
+		}
+		req = httptest.NewRequest(http.MethodPost, "/panel/api/setting/update", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	default:
+		t.Fatalf("unknown transport %q", transport)
+	}
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	return resp
+}
+
+func subPageRowValue(t *testing.T) (string, bool) {
+	t.Helper()
+	var row model.Setting
+	err := database.GetDB().Where("key = ?", "subPageEnable").First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read subPageEnable row: %v", err)
+	}
+	return row.Value, true
+}
+
+func setSubPageRowValue(t *testing.T, value string) {
+	t.Helper()
+	db := database.GetDB()
+	if err := db.Where("key = ?", "subPageEnable").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("delete subPageEnable row: %v", err)
+	}
+	if value != "<missing>" {
+		if err := db.Create(&model.Setting{Key: "subPageEnable", Value: value}).Error; err != nil {
+			t.Fatalf("create subPageEnable row: %v", err)
+		}
+	}
+	service.InvalidateSettingsCache()
+}
+
+func seedSubPageRouterFixture(t *testing.T, subID string) {
+	t.Helper()
+	db := database.GetDB()
+	rec := &model.ClientRecord{Email: "page-compat@example.com", SubID: subID, UUID: "page-compat-uuid", Enable: true}
+	if err := db.Create(rec).Error; err != nil {
+		t.Fatalf("seed sub client: %v", err)
+	}
+	link := "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&security=none#node"
+	if err := db.Create(&model.ClientExternalLink{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: link, Remark: "Node", SortIndex: 1}).Error; err != nil {
+		t.Fatalf("seed sub external link: %v", err)
+	}
+}
+
+func assertSubPageRouter(t *testing.T, enabled bool, subID string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	controller := sub.NewSUBController(router.Group("/"),
+		sub.WithSUBPageEnabled(enabled),
+		sub.WithSUBJsonEnabled(true),
+		sub.WithSUBClashEnabled(true),
+		sub.WithSUBProfileMode(service.SubProfileModeBuiltin),
+	)
+	defer controller.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "/sub/"+subID+"?format=info", nil)
+	req.Host = "sub.example.com"
+	req.Header.Set("Accept", "text/html")
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if enabled {
+		if resp.Code != http.StatusOK || !strings.Contains(resp.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("enabled info response = %d %q body=%s", resp.Code, resp.Header().Get("Content-Type"), resp.Body.String())
+		}
+		var info map[string]any
+		if err := json.Unmarshal(resp.Body.Bytes(), &info); err != nil || info["sId"] != subID {
+			t.Fatalf("enabled info body = %s (err=%v)", resp.Body.String(), err)
+		}
+	} else if resp.Code != http.StatusNotFound || resp.Body.String() != "Not Found" {
+		t.Fatalf("disabled info response = %d %q, want 404 Not Found", resp.Code, resp.Body.String())
+	}
+
+	rawReq := httptest.NewRequest(http.MethodGet, "/sub/"+subID, nil)
+	rawReq.Host = "sub.example.com"
+	rawResp := httptest.NewRecorder()
+	router.ServeHTTP(rawResp, rawReq)
+	if rawResp.Code != http.StatusOK {
+		t.Fatalf("subscription body status = %d, body=%s", rawResp.Code, rawResp.Body.String())
+	}
+	profileHeader := rawResp.Header().Get("Profile-Web-Page-Url")
+	if enabled != (profileHeader != "") {
+		t.Fatalf("profile header with page enabled=%t = %q", enabled, profileHeader)
+	}
+}
+
+func TestUpdateSettingSubPageEnableBackwardCompatibility(t *testing.T) {
+	const subID = "page-compat"
+	seed := func(t *testing.T) *service.SettingService {
+		t.Helper()
+		t.Setenv("XUI_DB_FOLDER", t.TempDir())
+		dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+		service.InvalidateSettingsCache()
+		seedSubPageRouterFixture(t, subID)
+		if err := database.GetDB().Create(&model.Setting{Key: "subProfileMode", Value: service.SubProfileModeBuiltin}).Error; err != nil {
+			t.Fatalf("seed subProfileMode: %v", err)
+		}
+		service.InvalidateSettingsCache()
+		return &service.SettingService{}
+	}
+
+	type testCase struct {
+		name          string
+		initial       string
+		submitted     string
+		wantValue     string
+		wantExists    bool
+		wantEnabled   bool
+		transports    []string
+		checkRowValue bool
+	}
+	cases := []testCase{
+		{"missing omitted", "<missing>", "omit", "", false, true, []string{"json", "form"}, false},
+		{"enabled false", "true", "false", "false", true, false, []string{"json", "form"}, true},
+		{"disabled omitted", "false", "omit", "false", true, false, []string{"json", "form"}, true},
+		{"disabled true", "false", "true", "true", true, true, []string{"json", "form"}, true},
+		{"enabled omitted", "true", "omit", "true", true, true, []string{"json", "form"}, true},
+		{"disabled null", "false", "null", "false", true, false, []string{"json"}, true},
+	}
+	for _, tc := range cases {
+		for _, transport := range tc.transports {
+			t.Run(tc.name+"/"+transport, func(t *testing.T) {
+				s := seed(t)
+				setSubPageRowValue(t, tc.initial)
+				payload := fullSettingsPayload(t, s)
+				delete(payload, "subPageEnable")
+				switch tc.submitted {
+				case "omit":
+				case "null":
+					payload["subPageEnable"] = nil
+				case "true":
+					payload["subPageEnable"] = true
+				case "false":
+					payload["subPageEnable"] = false
+				}
+				resp := postSettingPayload(t, newSettingsTestRouter(), transport, payload)
+				if resp.Code != http.StatusOK {
+					t.Fatalf("update status = %d body=%s", resp.Code, resp.Body.String())
+				}
+				var result struct {
+					Success bool `json:"success"`
+				}
+				if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil || !result.Success {
+					t.Fatalf("update response = %s (err=%v)", resp.Body.String(), err)
+				}
+				value, exists := subPageRowValue(t)
+				if exists != tc.wantExists || (tc.checkRowValue && value != tc.wantValue) {
+					t.Fatalf("stored row = %q (exists=%t), want %q (exists=%t)", value, exists, tc.wantValue, tc.wantExists)
+				}
+				if got, err := s.GetSubPageEnable(); err != nil || got != tc.wantEnabled {
+					t.Fatalf("GetSubPageEnable = %t, %v; want %t", got, err, tc.wantEnabled)
+				}
+				view, err := s.GetAllSettingView()
+				if err != nil {
+					t.Fatal(err)
+				}
+				viewRaw, err := json.Marshal(view)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var viewMap map[string]any
+				if err := json.Unmarshal(viewRaw, &viewMap); err != nil {
+					t.Fatal(err)
+				}
+				viewEnabled, ok := viewMap["subPageEnable"].(bool)
+				if !ok || viewEnabled != tc.wantEnabled {
+					t.Fatalf("GetAllSettingView subPageEnable = %#v, want boolean %t", viewMap["subPageEnable"], tc.wantEnabled)
+				}
+				if view.SubProfileMode != service.SubProfileModeBuiltin {
+					t.Fatalf("stored profile selection changed to %q", view.SubProfileMode)
+				}
+				var storedProfile model.Setting
+				if err := database.GetDB().Where("key = ?", "subProfileMode").First(&storedProfile).Error; err != nil || storedProfile.Value != service.SubProfileModeBuiltin {
+					t.Fatalf("stored subProfileMode row = %q (%v), want builtin", storedProfile.Value, err)
+				}
+				// Settings read view over HTTP must return a real boolean.
+				readRouter := newSettingsTestRouter()
+				readReq := httptest.NewRequest(http.MethodPost, "/panel/api/setting/all", nil)
+				readReq.Header.Set("Content-Type", "application/json")
+				readResp := httptest.NewRecorder()
+				readRouter.ServeHTTP(readResp, readReq)
+				if readResp.Code != http.StatusOK {
+					t.Fatalf("settings read route = %d body=%s", readResp.Code, readResp.Body.String())
+				}
+				var all struct {
+					Success bool           `json:"success"`
+					Obj     map[string]any `json:"obj"`
+				}
+				if err := json.Unmarshal(readResp.Body.Bytes(), &all); err != nil || !all.Success {
+					t.Fatalf("settings read response = %s (err=%v)", readResp.Body.String(), err)
+				}
+				gotBool, ok := all.Obj["subPageEnable"].(bool)
+				if !ok || gotBool != tc.wantEnabled {
+					t.Fatalf("settings read subPageEnable = %#v, want boolean %t", all.Obj["subPageEnable"], tc.wantEnabled)
+				}
+				assertSubPageRouter(t, tc.wantEnabled, subID)
+			})
+		}
+	}
+
+	t.Run("empty stored value read", func(t *testing.T) {
+		s := seed(t)
+		setSubPageRowValue(t, "")
+		if got, err := s.GetSubPageEnable(); err != nil || !got {
+			t.Fatalf("GetSubPageEnable for empty stored value = %t, %v; want true", got, err)
+		}
+		view, err := s.GetAllSettingView()
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewRaw, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var viewMap map[string]any
+		if err := json.Unmarshal(viewRaw, &viewMap); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := viewMap["subPageEnable"].(bool); !ok || !got {
+			t.Fatalf("view for empty stored value = %#v, want boolean true", viewMap["subPageEnable"])
+		}
+		router := newSettingsTestRouter()
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/setting/all", nil)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("settings read status = %d body=%s", resp.Code, resp.Body.String())
+		}
+		var all struct {
+			Success bool           `json:"success"`
+			Obj     map[string]any `json:"obj"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &all); err != nil || !all.Success {
+			t.Fatalf("settings read response = %s (err=%v)", resp.Body.String(), err)
+		}
+		if got, ok := all.Obj["subPageEnable"].(bool); !ok || !got {
+			t.Fatalf("settings read subPageEnable = %#v, want true", all.Obj["subPageEnable"])
+		}
+		if value, ok := subPageRowValue(t); !ok || value != "" {
+			t.Fatalf("empty stored row rewritten to %q (exists=%t)", value, ok)
+		}
+		assertSubPageRouter(t, true, subID)
+	})
 }

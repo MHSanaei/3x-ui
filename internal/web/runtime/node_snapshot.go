@@ -346,7 +346,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			}
 			if !splitSupported {
 				return nil, fmt.Errorf("snapshot exceeds %d byte cap and peer does not support split structure parts (upgrade peer or reduce inbound payload; next retry %s): %w",
-					maxRemoteResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
+					r.maxResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
 			}
 			return nil, fmt.Errorf("split snapshot exceeded transfer cap (next retry %s): %w",
 				nextRetry.UTC().Format(time.RFC3339), err)
@@ -390,7 +390,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 				a.NextRetry = nextRetry
 			}
 			return nil, fmt.Errorf("legacy snapshot exceeds %d byte cap (upgrade peer or reduce inbound payload; next retry %s): %w",
-				maxRemoteResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
+				r.maxResponseBytes, nextRetry.UTC().Format(time.RFC3339), err)
 		}
 		return nil, err
 	}
@@ -461,7 +461,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context, epochs snapshotEpochs
 	if useParts {
 		path += "&structureMode=" + SnapshotStructureModePartsV1
 	}
-	env, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout, maxRemoteResponseBytes)
+	env, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout, r.maxResponseBytes)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -653,12 +653,12 @@ func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapsho
 		}
 	}
 
-	remaining := int64(maxSnapshotAggregateBytes) - int64(manifestBytes)
+	remaining := r.maxSnapshotAggregateBytes - int64(manifestBytes)
 	if remaining < 0 {
 		if a != nil {
-			a.DecodedLimit = maxSnapshotAggregateBytes
+			a.DecodedLimit = r.maxSnapshotAggregateBytes
 		}
-		return nil, fmt.Errorf("%w: manifest decoded size %d exceeds aggregate cap %d", errSnapshotSplitSizeLimit, manifestBytes, maxSnapshotAggregateBytes)
+		return nil, fmt.Errorf("%w: manifest decoded size %d exceeds aggregate cap %d", errSnapshotSplitSizeLimit, manifestBytes, r.maxSnapshotAggregateBytes)
 	}
 
 	if a != nil {
@@ -678,12 +678,12 @@ func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapsho
 		if a != nil {
 			a.PartOrdinal = i + 1
 		}
-		partCap := min(int64(maxRemoteResponseBytes), remaining)
+		partCap := min(r.maxResponseBytes, remaining)
 		if partCap <= 0 {
 			if a != nil {
-				a.DecodedLimit = maxSnapshotAggregateBytes
+				a.DecodedLimit = r.maxSnapshotAggregateBytes
 			}
-			return nil, fmt.Errorf("%w: aggregate decoded budget %d exhausted before part %d/%d", errSnapshotSplitSizeLimit, maxSnapshotAggregateBytes, i+1, len(refs))
+			return nil, fmt.Errorf("%w: aggregate decoded budget %d exhausted before part %d/%d", errSnapshotSplitSizeLimit, r.maxSnapshotAggregateBytes, i+1, len(refs))
 		}
 		partPath := "panel/api/inbounds/trafficSnapshot?structurePart=" + strconv.Itoa(ref.ID) + "&partToken=" + ref.Token
 		partEnv, err := r.doWithTimeoutAndLimit(ctx, http.MethodGet, partPath, nil, maxSnapshotFetchTimeout, partCap)
@@ -699,22 +699,22 @@ func (r *Remote) fetchSnapshotStructureParts(ctx context.Context, epochs snapsho
 				}
 			}
 			if errors.Is(err, errRemoteResponseTooLarge) {
-				if partCap < int64(maxRemoteResponseBytes) {
+				if partCap < r.maxResponseBytes {
 					if a != nil {
-						a.DecodedLimit = maxSnapshotAggregateBytes
+						a.DecodedLimit = r.maxSnapshotAggregateBytes
 					}
-					return nil, fmt.Errorf("%w: part %d/%d exceeded aggregate cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), maxSnapshotAggregateBytes, err)
+					return nil, fmt.Errorf("%w: part %d/%d exceeded aggregate cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), r.maxSnapshotAggregateBytes, err)
 				}
-				return nil, fmt.Errorf("%w: part %d/%d exceeded per-RPC cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), maxRemoteResponseBytes, err)
+				return nil, fmt.Errorf("%w: part %d/%d exceeded per-RPC cap %d: %w", errSnapshotSplitSizeLimit, i+1, len(refs), r.maxResponseBytes, err)
 			}
 			return nil, err
 		}
 		remaining -= int64(partEnv.decodedBytes)
 		if remaining < 0 {
 			if a != nil {
-				a.DecodedLimit = maxSnapshotAggregateBytes
+				a.DecodedLimit = r.maxSnapshotAggregateBytes
 			}
-			return nil, fmt.Errorf("%w: aggregate decoded budget %d exceeded on part %d/%d", errSnapshotSplitSizeLimit, maxSnapshotAggregateBytes, i+1, len(refs))
+			return nil, fmt.Errorf("%w: aggregate decoded budget %d exceeded on part %d/%d", errSnapshotSplitSizeLimit, r.maxSnapshotAggregateBytes, i+1, len(refs))
 		}
 		if partEnv.partToken != ref.Token {
 			return nil, fmt.Errorf("snapshot structure part %d/%d token header mismatch", i+1, len(refs))

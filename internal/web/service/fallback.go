@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
+	"github.com/xtls/xray-core/infra/conf"
 	"gorm.io/gorm"
 )
 
@@ -97,8 +100,44 @@ func (s *FallbackService) SetByMaster(masterId int, items []FallbackInput) error
 				return err
 			}
 		}
-		return nil
+		built, err := s.BuildFallbacksJSON(tx, masterId)
+		if err != nil {
+			return err
+		}
+		return checkFallbacksBuild(built)
 	})
+}
+
+// checkFallbacksBuild refuses a list the core would refuse at startup, for VLESS and Trojan alike.
+func checkFallbacksBuild(built []map[string]any) error {
+	if len(built) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(built)
+	if err != nil {
+		return err
+	}
+	var fallbacks []*conf.VLessInboundFallback
+	if err := json.Unmarshal(raw, &fallbacks); err != nil {
+		return err
+	}
+	_, err = (&conf.VLessInboundConfig{Decryption: "none", Fallbacks: fallbacks}).Build()
+	return err
+}
+
+// fallbackDest is where the core reaches a child inbound: its unix socket without the file mode
+// that may follow the name, or its address.
+func fallbackDest(child *model.Inbound) string {
+	listen := strings.TrimSpace(child.Listen)
+	if strings.HasPrefix(listen, "/") || strings.HasPrefix(listen, "@") {
+		name, _, _ := strings.Cut(listen, ",")
+		return name
+	}
+	listen = strings.Trim(listen, "[]")
+	if listen == "" || listen == "0.0.0.0" || listen == "::" || listen == "::0" {
+		listen = "127.0.0.1"
+	}
+	return net.JoinHostPort(listen, strconv.Itoa(child.Port))
 }
 
 func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[string]any, error) {
@@ -138,11 +177,7 @@ func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[s
 			if !ok {
 				continue
 			}
-			listen := strings.TrimSpace(child.Listen)
-			if listen == "" || listen == "0.0.0.0" || listen == "::" || listen == "::0" {
-				listen = "127.0.0.1"
-			}
-			dest = fmt.Sprintf("%s:%d", listen, child.Port)
+			dest = fallbackDest(child)
 			// A child that accepts PROXY protocol rejects a fallback without the header (#6835);
 			// deriving it here keeps the row right through either order of toggling.
 			if xver == 0 && acceptsProxyProtocol(child.StreamSettings) {

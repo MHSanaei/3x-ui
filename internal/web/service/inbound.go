@@ -18,8 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
@@ -30,6 +28,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -820,14 +819,13 @@ func (s *InboundService) emailSubIDsForClients(clients []model.Client) (map[stri
 	return result, nil
 }
 
-// normalizeStreamSettings clears StreamSettings for protocols that don't use it.
-// Only vmess, vless, trojan, shadowsocks, hysteria, wireguard, and tunnel
-// protocols use streamSettings (wireguard for finalmask UDP masks and sockopt on
-// its listener; tunnel for sockopt, notably sockopt.tproxy for its TProxy/redirect
-// mode). Streams keyed on "method" — xray-core v26.7.11's preferred alias for
-// "network" — are canonicalized to "network", which every panel reader (link
-// generation, port-conflict detection, flow eligibility) keys on.
+// normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
+// under the names every panel reader looks for.
 func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
+	if isProxyInbound(inbound.Protocol) {
+		inbound.StreamSettings = proxyStream(canonicalizeStreamNetworkKey(inbound.StreamSettings))
+		return
+	}
 	protocolsWithStream := map[model.Protocol]bool{
 		model.VMESS:       true,
 		model.VLESS:       true,
@@ -844,14 +842,15 @@ func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
 		return
 	}
 	inbound.StreamSettings = canonicalizeStreamNetworkKey(inbound.StreamSettings)
-	inbound.StreamSettings = canonicalizeLegacyXdnsMasks(inbound.StreamSettings)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, upgradeStreamLegacyXdns)
+	inbound.StreamSettings = canonicalizeStream(inbound.StreamSettings, streamcompat.ReplaceRefusedValues)
 	inbound.StreamSettings = canonicalizeXDriveService(inbound.StreamSettings)
 	inbound.StreamSettings = syncXhttpDownloadRequestShape(inbound.StreamSettings)
 }
 
-// canonicalizeLegacyXdnsMasks stores an xdns mask posted in a pre-26.10.10 shape in
-// the names/addrs lists the core reads, as GetXrayConfig would heal it anyway.
-func canonicalizeLegacyXdnsMasks(streamSettings string) string {
+// canonicalizeStream stores what heal makes of a posted stream, as GetXrayConfig would heal it on
+// every build anyway; the text stays as posted when nothing changed.
+func canonicalizeStream(streamSettings string, heal func(stream map[string]any) bool) string {
 	if streamSettings == "" {
 		return streamSettings
 	}
@@ -859,33 +858,9 @@ func canonicalizeLegacyXdnsMasks(streamSettings string) string {
 	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
 		return streamSettings
 	}
-	if !maskcompat.UpgradeLegacyXdns(stream["finalmask"]) {
+	if !heal(stream) {
 		return streamSettings
 	}
-	out, err := json.MarshalIndent(stream, "", "  ")
-	if err != nil {
-		return streamSettings
-	}
-	return string(out)
-}
-
-// canonicalizeStreamNetworkKey rewrites a streamSettings JSON that names its
-// transport under "method" to the panel-canonical "network" key. When both
-// keys are present, "method" wins — matching xray-core's own precedence.
-func canonicalizeStreamNetworkKey(streamSettings string) string {
-	if streamSettings == "" {
-		return streamSettings
-	}
-	var stream map[string]any
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
-		return streamSettings
-	}
-	method, ok := stream["method"].(string)
-	if !ok || method == "" {
-		return streamSettings
-	}
-	stream["network"] = method
-	delete(stream, "method")
 	out, err := json.MarshalIndent(stream, "", "  ")
 	if err != nil {
 		return streamSettings
@@ -897,6 +872,9 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
 	if err := validateShadowsocksReality(inbound); err != nil {
+		return err
+	}
+	if err := validateProxyStream(inbound); err != nil {
 		return err
 	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
@@ -1112,36 +1090,29 @@ func jsonStringValue(raw json.RawMessage) (string, error) {
 	return value, nil
 }
 
-// finalMaskRealityTcpMasks returns the stream's finalmask.tcp masks when the
-// stream uses REALITY security, or nil otherwise. A non-empty result means
-// this stream carries the finalmask+REALITY combination that panics
-// Xray-core (see https://github.com/XTLS/Xray-core/issues/6453): finalmask
-// wraps the connection before REALITY's handshake ever sees it, and
-// reality.Server() does an unchecked type assertion assuming a raw
-// *net.TCPConn, which panics once finalmask is in front of it.
-//
-// Only finalmask.tcp matters here — TcpmaskManager (the thing that wraps the
-// listener ahead of REALITY's handshake, in xray-core's own
-// transport/internet/memory_settings.go) is only constructed when tcp masks
-// are present; a finalmask.udp-only config never touches the TCP accept path
-// REALITY runs on, so it doesn't reproduce this panic and shouldn't be
-// rejected.
-func finalMaskRealityTcpMasks(stream map[string]any) []any {
-	if stream["security"] != "reality" {
-		return nil
+// splitRealityTCPMasks sorts a REALITY stream's finalmask.tcp into the masks the core runs there and
+// the types that would panic it on the first connection (XTLS/Xray-core#6453).
+func splitRealityTCPMasks(stream map[string]any) (kept []any, crashing []string) {
+	security, _ := stream["security"].(string)
+	if !strings.EqualFold(security, "reality") {
+		return nil, nil
 	}
-	finalmask, ok := stream["finalmask"].(map[string]any)
-	if !ok {
-		return nil
-	}
+	finalmask, _ := stream["finalmask"].(map[string]any)
 	tcp, _ := finalmask["tcp"].([]any)
-	return tcp
+	for _, entry := range tcp {
+		if maskcompat.RealityAcceptsTCPMask(entry) {
+			kept = append(kept, entry)
+			continue
+		}
+		mask, _ := entry.(map[string]any)
+		maskType, _ := mask["type"].(string)
+		crashing = append(crashing, fmt.Sprintf("%q", maskType))
+	}
+	return kept, crashing
 }
 
-// validateFinalMaskRealityCombo rejects finalmask.tcp configured together
-// with REALITY security at save time. Upstream has confirmed this
-// combination will be documented as unsupported rather than made graceful,
-// so the panel must not let it be saved.
+// validateFinalMaskRealityCombo refuses at save the TCP masks REALITY cannot sit under. Upstream
+// documents that combination as unsupported instead of making it fail gracefully.
 func validateFinalMaskRealityCombo(streamSettings string) error {
 	if streamSettings == "" {
 		return nil
@@ -1150,118 +1121,73 @@ func validateFinalMaskRealityCombo(streamSettings string) error {
 	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
 		return nil
 	}
-	if len(finalMaskRealityTcpMasks(stream)) == 0 {
+	_, crashing := splitRealityTCPMasks(stream)
+	if len(crashing) == 0 {
 		return nil
 	}
-	return common.NewError("Finalmask is not supported with REALITY security — it crashes Xray-core on the first connection (see XTLS/Xray-core#6453). Remove the finalmask configuration or switch security to tls/none.")
+	return common.NewErrorf("Finalmask TCP mask %s is not supported with REALITY security — it crashes Xray-core on the first connection (see XTLS/Xray-core#6453). Remove the mask or switch security to tls/none.", strings.Join(crashing, ", "))
 }
 
-var xmcProfileUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
-
-// xmcMaskProfilesComplete reports whether an xmc finalmask carries the signed
-// Minecraft session profiles xray-core has required since v26.7.28 (#6487).
-// The core replaced the old `usernames` string list with `profiles` objects
-// and removed the "default to Dream when empty" fallback, so a mask still on
-// the legacy shape — or one whose profiles are incomplete — now fails
-// conf.XMC.Build() and takes the entire config down with it rather than
-// degrading that one inbound.
-//
-// The texture fields are a signed blob only Mojang's session server can issue
-// (resolve the UUID by username, then fetch the profile with unsigned=false),
-// so the panel cannot synthesize a valid profile from a legacy username; an
-// incomplete mask can only be reported or dropped.
-func xmcMaskProfilesComplete(mask map[string]any) bool {
-	settings, ok := mask["settings"].(map[string]any)
-	if !ok {
-		return false
+// stripRealityCrashingMasks drops those masks from a stored stream that never met the save guard (an
+// upgrade, a node sync, a restored backup), leaving the rest of its finalmask in force.
+func stripRealityCrashingMasks(stream map[string]any) []string {
+	kept, crashing := splitRealityTCPMasks(stream)
+	if len(crashing) == 0 {
+		return nil
 	}
-	profiles, _ := settings["profiles"].([]any)
-	if len(profiles) == 0 {
-		return false
+	finalmask := stream["finalmask"].(map[string]any)
+	if len(kept) == 0 {
+		delete(finalmask, "tcp")
+	} else {
+		finalmask["tcp"] = kept
 	}
-	for _, entry := range profiles {
-		profile, ok := entry.(map[string]any)
-		if !ok {
-			return false
-		}
-		username, _ := profile["username"].(string)
-		if !xmcProfileUsernamePattern.MatchString(username) {
-			return false
-		}
-		id, _ := profile["uuid"].(string)
-		if _, err := uuid.Parse(id); err != nil {
-			return false
-		}
-		if value, _ := profile["texturesValue"].(string); value == "" {
-			return false
-		}
-		if signature, _ := profile["texturesSignature"].(string); signature == "" {
-			return false
-		}
+	if len(finalmask) == 0 {
+		delete(stream, "finalmask")
 	}
-	return true
+	return crashing
 }
 
-// isIncompleteXmcMask reports whether a finalmask.tcp entry is an xmc mask
-// xray-core would refuse to build.
-func isIncompleteXmcMask(entry any) bool {
+// xmcMaskRefusal reports why xray-core refuses a finalmask.tcp entry when it is an xmc mask,
+// since one refused mask fails the whole config and stops every other inbound with it.
+func xmcMaskRefusal(entry any) error {
 	mask, ok := entry.(map[string]any)
 	if !ok {
-		return false
+		return nil
 	}
-	if maskType, _ := mask["type"].(string); maskType != "xmc" {
-		return false
+	if maskType, _ := mask["type"].(string); !strings.EqualFold(maskType, "xmc") {
+		return nil
 	}
-	return !xmcMaskProfilesComplete(mask)
+	settings, err := json.Marshal(mask["settings"])
+	if err != nil {
+		return err
+	}
+	return xray.ValidateXMCMask(settings)
 }
 
-// incompleteXmcMaskCount counts the stream's xmc finalmask entries that
-// xray-core would refuse to build.
-func incompleteXmcMaskCount(stream map[string]any) int {
-	finalmask, ok := stream["finalmask"].(map[string]any)
-	if !ok {
-		return 0
-	}
-	tcp, _ := finalmask["tcp"].([]any)
-	count := 0
-	for _, entry := range tcp {
-		if isIncompleteXmcMask(entry) {
-			count++
-		}
-	}
-	return count
-}
-
-// stripIncompleteXmcMasks removes every xmc finalmask entry xray-core would
-// refuse to build, returning how many were dropped, and clears the finalmask
-// object once nothing is left in it.
+// stripRefusedXmcMasks removes every xmc finalmask entry xray-core refuses to build, returning
+// the first refusal and how many were dropped, and clears finalmask once nothing is left in it.
 //
-// AddInbound and UpdateInbound reject an incomplete mask at save time, but a
-// row that never went through those paths — an upgrade from a panel predating
-// v26.7.28, node sync, a restored backup, a direct DB edit — would otherwise
-// fail the whole config build and keep every other inbound offline too.
-// Dropping only the offending mask degrades that one inbound instead, which
-// the accompanying warning tells the admin to reconfigure.
-func stripIncompleteXmcMasks(stream map[string]any) int {
+// AddInbound and UpdateInbound reject such a mask at save time, but a row that never went through
+// those paths — an upgrade from a panel predating v26.7.28, node sync, a restored backup, a direct
+// DB edit — would otherwise fail the whole config build and keep every other inbound offline too.
+func stripRefusedXmcMasks(stream map[string]any) (dropped int, reason error) {
 	finalmask, ok := stream["finalmask"].(map[string]any)
 	if !ok {
-		return 0
+		return 0, nil
 	}
 	tcp, _ := finalmask["tcp"].([]any)
-	if len(tcp) == 0 {
-		return 0
-	}
 	kept := make([]any, 0, len(tcp))
-	dropped := 0
 	for _, entry := range tcp {
-		if isIncompleteXmcMask(entry) {
-			dropped++
+		if err := xmcMaskRefusal(entry); err != nil {
+			if dropped++; reason == nil {
+				reason = err
+			}
 			continue
 		}
 		kept = append(kept, entry)
 	}
 	if dropped == 0 {
-		return 0
+		return 0, nil
 	}
 	if len(kept) == 0 {
 		delete(finalmask, "tcp")
@@ -1271,7 +1197,7 @@ func stripIncompleteXmcMasks(stream map[string]any) int {
 	if len(finalmask) == 0 {
 		delete(stream, "finalmask")
 	}
-	return dropped
+	return dropped, reason
 }
 
 // dropEmptyRandPackets removes the leftover empty "packet" from finalmask
@@ -1320,22 +1246,23 @@ func randIsSet(value any) bool {
 	}
 }
 
-// validateFinalMaskXmcProfiles rejects an xmc finalmask without complete
-// profiles at save time, so the admin gets a targeted error instead of a core
-// that refuses to start (or, after GetXrayConfig heals it, an inbound quietly
-// serving without the obfuscation they configured).
-func validateFinalMaskXmcProfiles(streamSettings string) error {
-	if streamSettings == "" {
+// validateFinalMaskXmc refuses at save an xmc finalmask the core would not build, so the admin gets
+// the reason instead of an inbound that GetXrayConfig quietly serves without its obfuscation.
+func validateFinalMaskXmc(streamSettings string) error {
+	var stream struct {
+		Finalmask struct {
+			TCP []any `json:"tcp"`
+		} `json:"finalmask"`
+	}
+	if json.Unmarshal([]byte(streamSettings), &stream) != nil {
 		return nil
 	}
-	var stream map[string]any
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
-		return nil
+	for _, entry := range stream.Finalmask.TCP {
+		if err := xmcMaskRefusal(entry); err != nil {
+			return common.NewError("XMC finalmask refused by Xray-core:", err)
+		}
 	}
-	if incompleteXmcMaskCount(stream) == 0 {
-		return nil
-	}
-	return common.NewError("XMC finalmask requires at least one complete Minecraft profile — each needs a username (3-16 of A-Z a-z 0-9 _), a UUID, and both texture fields from Mojang's session server (XTLS/Xray-core#6487). Complete the profiles or remove the XMC mask.")
+	return nil
 }
 
 // validateFinalMaskSalamander refuses at save a salamander password the core loads and then refuses
@@ -1630,6 +1557,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
 	}
@@ -1657,7 +1585,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateFinalMaskRealityCombo(inbound.StreamSettings); err != nil {
 		return inbound, false, err
 	}
-	if err := validateFinalMaskXmcProfiles(inbound.StreamSettings); err != nil {
+	if err := validateFinalMaskXmc(inbound.StreamSettings); err != nil {
 		return inbound, false, err
 	}
 	if err := validateFinalMaskSalamander(inbound.StreamSettings); err != nil {
@@ -1675,7 +1603,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
-	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
+	if err := validateTunSettings(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
 	}
 	if err := validateClientConfigAllowedIPs(inbound.Protocol, inbound.Settings); err != nil {
@@ -1693,6 +1621,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
+	if err := validateInboundCoreBuild(inbound, nil); err != nil {
+		return inbound, false, err
+	}
+	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
 		return inbound, false, err
 	}
@@ -1833,17 +1765,17 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			}
 		}
 		if inbound.NodeID == nil && inbound.Protocol == model.TUIC {
-			if self := tuicSocksSelfConflict(inbound, inbound.Id); self != "" {
+			if self := tuicRelaySelfConflict(inbound, inbound.Id); self != "" {
 				return common.NewError(self)
 			}
-			conflict, cErr := checkTuicSocksRelayCollision(tx, inbound.Id)
+			conflict, cErr := checkTuicRelayCollision(tx, inbound.Id)
 			if cErr != nil {
 				return cErr
 			}
 			if conflict != nil {
 				return common.NewError(conflict.String())
 			}
-			conflict, cErr = checkTuicSocksReverseConflict(tx, inbound.Id)
+			conflict, cErr = checkTuicRelayReverseConflict(tx, inbound.Id)
 			if cErr != nil {
 				return cErr
 			}
@@ -2414,6 +2346,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
 		pushSum = sha256.Sum256(raw)
 	}
+	canonicalizeSettingsUsers(inbound)
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
@@ -2421,7 +2354,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if err := validateFinalMaskRealityCombo(inbound.StreamSettings); err != nil {
 		return inbound, false, err
 	}
-	if err := validateFinalMaskXmcProfiles(inbound.StreamSettings); err != nil {
+	if err := validateFinalMaskXmc(inbound.StreamSettings); err != nil {
 		return inbound, false, err
 	}
 	if err := validateFinalMaskSalamander(inbound.StreamSettings); err != nil {
@@ -2439,7 +2372,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if err := validateVlessTestseed(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
-	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
+	if err := validateTunSettings(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
 	}
 	if err := validateClientConfigAllowedIPs(inbound.Protocol, inbound.Settings); err != nil {
@@ -2486,12 +2419,19 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if err := validateInboundBuildInput(inbound); err != nil {
 		return inbound, false, err
 	}
+	if err := validateInboundCoreBuild(inbound, oldInbound); err != nil {
+		return inbound, false, err
+	}
+	dropUnusableMixedIP(inbound)
 	// The node assignment is the stored one, so only a protocol change can
 	// introduce one; a row adopted from a node keeps the protocol it arrived with.
 	if inbound.NodeID != nil && inbound.Protocol != oldInbound.Protocol {
 		if err := checkNodeCanHostProtocol(database.GetDB(), *inbound.NodeID, inbound.Protocol); err != nil {
 			return inbound, false, err
 		}
+	}
+	if err := checkNodeKeepsProxyStream(database.GetDB(), inbound); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundCapabilityUnsupported)
 	}
 
 	// Capture the pre-edit protocol and routing state before oldInbound is
@@ -2613,7 +2553,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			storedFields, storedOK := settingsObject(stored.Settings)
 			if storedOK && fieldsOK && fields != nil && keepStoredClients(fields, storedFields) {
 				kept = true
-				newClients = storedClients
+				newClients = slices.Clone(storedClients)
 			}
 		}
 		if !kept {
@@ -2621,6 +2561,13 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				return incomingClientsErr
 			}
 			newClients = incomingClients
+		}
+		periodsMoved := false
+		if !s.FromNodeSync {
+			entries, _ := fields["clients"].([]any)
+			if periodsMoved, err = keepRunningPeriods(tx, entries, newClients); err != nil {
+				return err
+			}
 		}
 		// On the clients actually saved: a protocol switch keeps the stored ones.
 		var sameProtocolClients []model.Client
@@ -2683,7 +2630,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 				changed = true
 			}
 
-			if changed || kept {
+			if changed || kept || periodsMoved {
 				if inbound.Settings, err = encodeSettings(fields); err != nil {
 					return err
 				}

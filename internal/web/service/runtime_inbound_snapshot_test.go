@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -33,9 +33,9 @@ func localRuntimeOnCore(t *testing.T, cfg *xray.Config) (*core.Instance, *xray.P
 	return instance, process, runtime.NewLocal(deps)
 }
 
-func coreInboundHandler(t *testing.T, instance *core.Instance, tag string) inbound.Handler {
+func coreInboundHandler(t *testing.T, instance *core.Instance, tag string) *inbound.AlwaysOnInboundHandler {
 	t.Helper()
-	handler, err := instance.GetFeature(inbound.ManagerType()).(inbound.Manager).GetHandler(context.Background(), tag)
+	handler, err := instance.Inbound.GetHandler(context.Background(), tag)
 	if err != nil {
 		return nil
 	}

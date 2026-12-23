@@ -95,7 +95,7 @@ func TestXrayAPI_E2E(t *testing.T) {
 	waitForXrayAPIReady(t, &api, apiPort)
 
 	// --- outbounds ---
-	socksOutbound := []byte(`{"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":10808}]},"tag":"test-out"}`)
+	socksOutbound := []byte(`{"protocol":"socks","settings":{"address":"127.0.0.1","port":10808},"tag":"test-out"}`)
 	if err := api.AddOutbound(socksOutbound); err != nil {
 		t.Fatalf("AddOutbound: %v", err)
 	}

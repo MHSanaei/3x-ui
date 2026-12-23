@@ -115,7 +115,7 @@ function SubscriptionQrPresentation({
                 {!happLinkEnabled ? (
                   <LockOutlined aria-label={t('pages.clients.happLinkDisabledHint')} />
                 ) : null}
-                <span>{t('pages.clients.happLinkOptionLabel')}</span>
+                <bdi>{t('pages.clients.happLinkOptionLabel')}</bdi>
               </span>
             ),
             value: 'happ',

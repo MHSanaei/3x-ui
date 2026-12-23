@@ -3,7 +3,7 @@ import { Input, Select } from 'antd';
 
 import { FormField } from '@/components/form/rhf';
 
-import { UTLS_OPTIONS } from '../outbound-form-constants';
+import { REALITY_FINGERPRINT_OPTIONS } from '../outbound-form-constants';
 
 export default function RealityForm() {
   const { t } = useTranslation();
@@ -13,7 +13,7 @@ export default function RealityForm() {
         <Input />
       </FormField>
       <FormField label="uTLS" name={['streamSettings', 'realitySettings', 'fingerprint']}>
-        <Select options={UTLS_OPTIONS} />
+        <Select options={REALITY_FINGERPRINT_OPTIONS} />
       </FormField>
       <FormField
         label={t('pages.xray.outboundForm.shortId')}

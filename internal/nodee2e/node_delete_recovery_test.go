@@ -53,7 +53,7 @@ func TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade(t *testing.T) {
 		t.Fatal("old panel did not persist portable identity evidence")
 	}
 	node.stop()
-	node.bin = current
+	node.upgrade(current)
 	node.start()
 	api := &xray.XrayAPI{}
 	if err := api.Init(node.corePort); err != nil {

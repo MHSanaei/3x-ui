@@ -22,6 +22,7 @@ panel's subscription settings:
 | `subDomain`   | _(none)_| Public host; if set, the server only answers for that Host.     |
 | `subCertFile` / `subKeyFile` | _(none)_ | TLS cert + key — when set, the server serves **HTTPS**. |
 | `subEncrypt`  | `true`  | Base64-encode the raw subscription body.                        |
+| `subPageEnable` | `true` | Serve the HTML subscription page. When off, page requests (`Accept: text/html`, `?html=1`, `?view=html`, `?format=info`) return `404`, the normal Base64, JSON and Clash responses are unchanged, and the built-in profile page link is not announced. |
 | `subUpdates`  | `12`    | Suggested refresh interval (hours) sent to clients.             |
 | `subRateLimitEnable` | `false` | Limit how often one client address may fetch subscription URLs; over the limit the server answers `429` with `Retry-After`. |
 | `subRateLimit` | `60`   | Fetches allowed per client address and minute (1–1000) while the limit is on. Behind a reverse proxy, `trustedProxyCIDRs` decides which address counts as the client. |
@@ -144,6 +145,11 @@ the endpoint slots are rearranged, preserving the relative order of Host entries
 Eligibility, exclusions, credentials and protocol settings are unchanged.
 Standalone share-link and QR previews retain their existing behavior. Client apps
 may apply their own sorting after importing a subscription.
+
+The Clash / Mihomo profile lists only nodes Mihomo can connect to. It leaves out
+VMess, Trojan, and Shadowsocks over XHTTP, Shadowsocks over gRPC or plain TLS, and
+inbounds with a `finalmask` the client has to undo, such as `sudoku`,
+`header-custom`, or `xmc`. Those clients need the raw links or the JSON format.
 
 ### Base64 vs JSON
 
