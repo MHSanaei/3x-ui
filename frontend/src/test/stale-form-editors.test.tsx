@@ -244,7 +244,7 @@ describe('inbound editors after an Advanced tab edit', () => {
     openInbound(maskStream('old'));
     await settle();
     const typed = {
-      udp: [{ type: 'xdns', settings: { domain: 'legacy.test', unknownKey: 1 } }],
+      udp: [{ type: 'xdns', settings: { domains: ['legacy.test'], unknownKey: 1 } }],
     };
     await editInboundJson((text) => {
       const parsed = JSON.parse(text) as { streamSettings: Json };
