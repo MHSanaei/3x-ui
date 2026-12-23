@@ -206,3 +206,13 @@ it('reports a keyboard choice made first after an outside change', async () => {
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange.mock.calls[0][0].destOverride).toEqual(['http', 'tls']);
 });
+
+it('reports the sniffing choices its switch hides', async () => {
+  const value = SniffingSchema.parse({ enabled: true, domainsExcluded: ['one.test'] });
+  const onChange = vi.fn();
+  renderWithProviders(<SniffingField value={value} onChange={onChange} enableLabel="Enable" />);
+  await settle();
+  fireEvent.click(screen.getByRole('switch', { name: 'Enable' }));
+  await settle();
+  expect(onChange).toHaveBeenLastCalledWith({ ...value, enabled: false });
+});

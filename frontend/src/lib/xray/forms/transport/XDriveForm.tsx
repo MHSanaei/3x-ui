@@ -59,7 +59,7 @@ function TemplateEditor({ value, onChange }: TemplateEditorProps) {
       key={revision}
       value={value}
       onChange={(next) => {
-        noteEmit(next);
+        noteEmit();
         onChange?.(next);
       }}
     />

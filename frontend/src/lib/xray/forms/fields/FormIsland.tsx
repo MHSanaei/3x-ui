@@ -33,7 +33,7 @@ export default function FormIsland<T>(props: FormIslandProps<T>) {
       {...props}
       reloaded={revision > 0}
       onChange={(next) => {
-        noteEmit(next);
+        noteEmit();
         onChange?.(next);
       }}
     />
