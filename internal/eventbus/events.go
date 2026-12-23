@@ -26,6 +26,9 @@ const (
 
 	// Client usage
 	EventClientTrafficHigh EventType = "client.traffic.high"
+
+	// Subscription leak detection
+	EventSubLeakDetected EventType = "sub.leak.detected"
 )
 
 // Event is the unit of information flowing through the bus.
@@ -80,4 +83,17 @@ type ClientTrafficData struct {
 type ClientTrafficUsage struct {
 	Email string
 	Bytes int64
+}
+
+// SubLeakData reports one subscription fetched from too many distinct client addresses.
+type SubLeakData struct {
+	Fingerprint           string
+	Emails                []string
+	MoreEmails            int
+	MoreEmailsApprox      bool
+	DistinctIPs           int
+	DistinctIPsLowerBound bool
+	LimitIPs              int
+	WindowHours           int
+	SampleIPs             []string
 }
