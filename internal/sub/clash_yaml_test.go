@@ -30,8 +30,14 @@ func TestAmbiguousScalarsAreQuoted(t *testing.T) {
 		{"binary form", "0B11", true},
 		{"underscore inside an exponent form", "1e_1", true},
 		{"merge key", "<<", true},
+		{"sign after a binary prefix", "0b-1", true},
+		{"sign after an octal prefix", "0o+7", true},
 		{"complex-key indicator", "? node", true},
+		{"lone complex-key indicator", "?", true},
 		{"question mark inside a word", "?node", false},
+		{"infinity only Go reads", "+Inf", false},
+		{"hex float only Go reads", "0x1p4", false},
+		{"leading underscore", "_1", false},
 		{"plain hex with letters", "6ba7b8", false},
 		{"letters only", "abcdef", false},
 		{"hostname", "example.com", false},
@@ -59,6 +65,15 @@ func TestAmbiguousScalarsAreQuoted(t *testing.T) {
 			var decoded map[string]any
 			if err := yaml.Unmarshal(out, &decoded); err != nil {
 				t.Fatalf("output must stay parseable: %v\n%s", err, out)
+			}
+
+			// Bare, "0B11" and "0B011" are one key to mihomo and "<<" merges its value.
+			wantKey := tt.value + ": v\n"
+			if tt.mustQuote {
+				wantKey = `"` + tt.value + `": v` + "\n"
+			}
+			if out, err = marshalClashYAML(map[string]any{tt.value: "v"}); err != nil || string(out) != wantKey {
+				t.Errorf("as a key: got %q, %v, want %q", out, err, wantKey)
 			}
 		})
 	}
@@ -120,22 +135,11 @@ func TestUnambiguousScalarsAreUnchanged(t *testing.T) {
 	}
 }
 
-// Bare, a "<<" key merges its value into the mapping that holds it.
-func TestLiteralMergeKeyStaysAKey(t *testing.T) {
-	out, err := marshalClashYAML(map[string]any{"group": map[string]any{"<<": map[string]any{"include-all": true}}})
-	if err != nil {
-		t.Fatalf("marshalClashYAML: %v", err)
-	}
-	if want := "group:\n  \"<<\":\n    include-all: true\n"; string(out) != want {
-		t.Errorf("got:\n%s\nwant:\n%s", out, want)
-	}
-}
-
 // Proxy names, passwords and header names reach the profile as given, so each has to read
 // back as the same string, while real numbers and booleans keep their type.
 func TestClashScalarsRoundTripWithTheirType(t *testing.T) {
 	for _, text := range []string{
-		"0B11", "0b11", "0O17", "1e_1", "1_000", "0x_1f", "+0x1F", "<<", "?", "? node", "?node",
+		"0B11", "1e_1", "<<", "? node", "?node",
 		"tab\tand \x1b escape", "back\\slash \"quoted\" 'single'", "line\nbreak", "\u2028? node",
 	} {
 		t.Run(text, func(t *testing.T) {

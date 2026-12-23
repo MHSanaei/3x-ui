@@ -39,34 +39,32 @@ var yamlNonStringNumber = regexp.MustCompile(`^(?:` +
 	`)$`)
 
 func yamlScalarIsAmbiguous(s string) bool {
-	if s == "" {
-		return false
-	}
-	return yamlOpensComplexKey(s) || yamlNonStringWords[s] ||
-		yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
+	// A leading "? " opens a complex key: bare, it breaks the profile or is lost from a key.
+	return s == "?" || strings.HasPrefix(s, "? ") || yamlNonStringWords[s] || yamlReadsAsNumber(s)
 }
 
-// yamlOpensComplexKey finds the "? " indicator: a bare value makes the profile unreadable,
-// and a bare key loses it.
-func yamlOpensComplexKey(s string) bool {
-	return s == "?" || strings.HasPrefix(s, "? ")
-}
-
-// yamlReadsAsGoNumber covers mihomo's decoder, which drops underscores and then accepts any
-// Go number: "0B11" and "1e_1" are not strings to it.
-func yamlReadsAsGoNumber(s string) bool {
-	if !strings.ContainsRune("+-.0123456789", rune(s[0])) {
+// yamlReadsAsNumber adds what mihomo's decoder accepts once it has dropped underscores:
+// Go integers such as "0B11", and a sign after a lowercase "0b" or "0o".
+func yamlReadsAsNumber(s string) bool {
+	if s == "" || !strings.ContainsRune("+-.0123456789", rune(s[0])) {
 		return false
 	}
 	plain := strings.ReplaceAll(s, "_", "")
-	_, intErr := strconv.ParseInt(plain, 0, 64)
-	_, uintErr := strconv.ParseUint(plain, 0, 64)
-	_, floatErr := strconv.ParseFloat(plain, 64)
-	return intErr == nil || uintErr == nil || floatErr == nil
+	if yamlNonStringNumber.MatchString(plain) {
+		return true
+	}
+	isInteger := func(digits string, base int) bool {
+		_, intErr := strconv.ParseInt(digits, base, 64)
+		_, uintErr := strconv.ParseUint(digits, base, 64)
+		return intErr == nil || uintErr == nil
+	}
+	binary, isBinary := strings.CutPrefix(plain, "0b")
+	octal, isOctal := strings.CutPrefix(plain, "0o")
+	return isInteger(plain, 0) || isBinary && isInteger(binary, 2) || isOctal && isInteger(octal, 8)
 }
 
 func yamlKeyNeedsQuoting(key string) bool {
-	return key == "<<" || yamlOpensComplexKey(key) || yamlNeedsEscaping(key)
+	return yamlScalarIsAmbiguous(key) || yamlNeedsEscaping(key)
 }
 
 // yamlEscapedString is written double-quoted on one line: the encoder's block scalars
