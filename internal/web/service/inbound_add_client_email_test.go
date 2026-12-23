@@ -18,7 +18,7 @@ func TestAddInboundRefusesClientNamesTheClientAPIRefuses(t *testing.T) {
 		t.Run(tc.email+"|"+tc.subID, func(t *testing.T) {
 			setupConflictDB(t)
 			ib := makeInboundWithSubSortIndex("in-reserved-email", 7101+i, 0)
-			ib.Settings = clientsSettings(t, []model.Client{{Email: tc.email, SubID: tc.subID, ID: "11111111-1111-1111-1111-111111111111", Enable: true}})
+			ib.Settings = vlessClientsSettings(t, []model.Client{{Email: tc.email, SubID: tc.subID, ID: "11111111-1111-1111-1111-111111111111", Enable: true}})
 			_, _, err := (&InboundService{}).AddInbound(ib)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("AddInbound with client %q subId %q: err = %v, want %q", tc.email, tc.subID, err, tc.want)
@@ -32,7 +32,7 @@ func TestAddInboundRefusesClientNamesTheClientAPIRefuses(t *testing.T) {
 func TestAddInboundFromMasterPushKeepsALegacyDotName(t *testing.T) {
 	setupConflictDB(t)
 	ib := makeInboundWithSubSortIndex("in-legacy-dot", 7111, 0)
-	ib.Settings = clientsSettings(t, []model.Client{{Email: ".", ID: "11111111-1111-1111-1111-111111111111", Enable: true}})
+	ib.Settings = vlessClientsSettings(t, []model.Client{{Email: ".", ID: "11111111-1111-1111-1111-111111111111", Enable: true}})
 	if _, _, err := (&InboundService{FromNodeSync: true}).AddInbound(ib); err != nil {
 		t.Fatalf("master push with a legacy '.' client: %v", err)
 	}

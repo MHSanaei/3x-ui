@@ -822,14 +822,13 @@ func (s *InboundService) emailSubIDsForClients(clients []model.Client) (map[stri
 	return result, nil
 }
 
-// normalizeStreamSettings clears StreamSettings for protocols that don't use it.
-// Only vmess, vless, trojan, shadowsocks, hysteria, wireguard, and tunnel
-// protocols use streamSettings (wireguard for finalmask UDP masks and sockopt on
-// its listener; tunnel for sockopt, notably sockopt.tproxy for its TProxy/redirect
-// mode). Streams keyed on "method" — xray-core v26.7.11's preferred alias for
-// "network" — are canonicalized to "network", which every panel reader (link
-// generation, port-conflict detection, flow eligibility) keys on.
+// normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
+// under the names every panel reader looks for.
 func (s *InboundService) normalizeStreamSettings(inbound *model.Inbound) {
+	if isProxyInbound(inbound.Protocol) {
+		inbound.StreamSettings = proxyStream(canonicalizeStreamNetworkKey(inbound.StreamSettings))
+		return
+	}
 	protocolsWithStream := map[model.Protocol]bool{
 		model.VMESS:       true,
 		model.VLESS:       true,
@@ -872,34 +871,13 @@ func canonicalizeStream(streamSettings string, heal func(stream map[string]any) 
 	return string(out)
 }
 
-// canonicalizeStreamNetworkKey rewrites a streamSettings JSON that names its
-// transport under "method" to the panel-canonical "network" key. When both
-// keys are present, "method" wins — matching xray-core's own precedence.
-func canonicalizeStreamNetworkKey(streamSettings string) string {
-	if streamSettings == "" {
-		return streamSettings
-	}
-	var stream map[string]any
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
-		return streamSettings
-	}
-	method, ok := stream["method"].(string)
-	if !ok || method == "" {
-		return streamSettings
-	}
-	stream["network"] = method
-	delete(stream, "method")
-	out, err := json.MarshalIndent(stream, "", "  ")
-	if err != nil {
-		return streamSettings
-	}
-	return string(out)
-}
-
 // validateInboundBuildInput refuses what xray-core's in-process build would expand without
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
 	if err := validateShadowsocksReality(inbound); err != nil {
+		return err
+	}
+	if err := validateProxyStream(inbound); err != nil {
 		return err
 	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
@@ -1569,6 +1547,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
 	}
@@ -1632,6 +1611,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
+	if err := validateInboundCoreBuild(inbound, nil); err != nil {
+		return inbound, false, err
+	}
+	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
 		return inbound, false, err
 	}
@@ -2354,6 +2337,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
 		pushSum = sha256.Sum256(raw)
 	}
+	canonicalizeSettingsUsers(inbound)
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
@@ -2426,12 +2410,19 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if err := validateInboundBuildInput(inbound); err != nil {
 		return inbound, false, err
 	}
+	if err := validateInboundCoreBuild(inbound, oldInbound); err != nil {
+		return inbound, false, err
+	}
+	dropUnusableMixedIP(inbound)
 	// The node assignment is the stored one, so only a protocol change can
 	// introduce one; a row adopted from a node keeps the protocol it arrived with.
 	if inbound.NodeID != nil && inbound.Protocol != oldInbound.Protocol {
 		if err := checkNodeCanHostProtocol(database.GetDB(), *inbound.NodeID, inbound.Protocol); err != nil {
 			return inbound, false, err
 		}
+	}
+	if err := checkNodeKeepsProxyStream(database.GetDB(), inbound); err != nil {
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundCapabilityUnsupported)
 	}
 
 	// Capture the pre-edit protocol and routing state before oldInbound is
