@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Form } from 'antd';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 
+import { RealityForm } from '@/pages/inbounds/form/security';
 import RealityWatchSection from '@/pages/inbounds/form/security/RealityWatchSection';
 import type { RealityWatchStatus } from '@/generated/types';
 import { HttpUtil, Msg } from '@/utils';
@@ -28,6 +30,35 @@ function Harness() {
     <FormProvider {...methods}>
       <Form>
         <RealityWatchSection inboundId={7} onNode={false} scanRealityCandidates={async () => []} />
+      </Form>
+    </FormProvider>
+  );
+}
+
+const noop = () => {};
+
+function SwitchingForm() {
+  const methods = useForm();
+  const [inboundId, setInboundId] = useState(7);
+  return (
+    <FormProvider {...methods}>
+      <button onClick={() => setInboundId(8)}>next inbound</button>
+      <Form>
+        <RealityForm
+          inboundId={inboundId}
+          saving={false}
+          scanning={false}
+          scanResult={null}
+          scanRealityTarget={noop}
+          scanRealityCandidates={async () => []}
+          applyRealityScanResult={noop}
+          randomizeShortIds={noop}
+          randomizeSpiderX={noop}
+          genRealityKeypair={noop}
+          clearRealityKeypair={noop}
+          genMldsa65={noop}
+          clearMldsa65={noop}
+        />
       </Form>
     </FormProvider>
   );
@@ -64,6 +95,19 @@ describe('REALITY watch on an existing inbound', () => {
         expect.anything(),
       ),
     );
+  });
+
+  it('does not carry the spares of one inbound over to the next', async () => {
+    vi.spyOn(HttpUtil, 'get')
+      .mockResolvedValueOnce(new Msg(true, '', stored))
+      .mockResolvedValue(new Msg(false, 'panel is restarting'));
+    renderWithProviders(<SwitchingForm />);
+    await screen.findByText('spare.example.com:443');
+
+    fireEvent.click(screen.getByRole('button', { name: 'next inbound' }));
+    await waitFor(() => expect(HttpUtil.get).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('spare.example.com:443')).toBeNull();
+    expect(await screen.findByText('panel is restarting')).toBeTruthy();
   });
 
   it('shows no values while the status is still loading', () => {
