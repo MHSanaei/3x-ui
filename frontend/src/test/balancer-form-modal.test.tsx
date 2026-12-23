@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 
 import BalancerFormModal from '@/pages/xray/balancers/BalancerFormModal';
 import type { BalancerFormValue } from '@/pages/xray/balancers/BalancerFormModal';
@@ -89,5 +89,44 @@ describe('BalancerFormModal', () => {
 
     fireEvent.click(primaryButton());
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  // Without a value the core takes the weight from the number in the tag.
+  it('saves a cost that has no weight, and one whose weight was cleared', () => {
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <BalancerFormModal
+        open
+        balancer={{
+          tag: 'A',
+          strategy: 'leastLoad',
+          selector: ['proxy'],
+          fallbackTag: '',
+          settings: {
+            costs: [
+              { regexp: true, match: '\\d+$' },
+              { regexp: false, match: 'proxy', value: 3 },
+            ],
+          },
+        }}
+        outboundTags={['proxy']}
+        balancerTags={[]}
+        balancers={[]}
+        templateSettings={null}
+        otherTags={[]}
+        onClose={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+    fireEvent.change(screen.getAllByRole('spinbutton', { name: 'Weight' })[1], {
+      target: { value: '' },
+    });
+    fireEvent.click(primaryButton());
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(JSON.stringify(onConfirm.mock.calls[0][0].settings.costs))).toEqual([
+      { regexp: true, match: '\\d+$' },
+      { regexp: false, match: 'proxy' },
+    ]);
   });
 });

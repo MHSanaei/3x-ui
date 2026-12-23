@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -77,5 +81,35 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 	}
 	if err := lease.SetExclusive(wait, false); err != nil {
 		t.Fatalf("cannot resume runtime after repair: %v", err)
+	}
+}
+
+// A CLI command beside a running panel is not a failed lock: it must report
+// the shared access it falls back to, never `acquired=false`.
+func TestCLIBesideRunningPanelLogsSharedAccess(t *testing.T) {
+	t.Setenv("XUI_DB_TYPE", "sqlite")
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	dbtest.InitDB(t, config.GetDBPath())
+	runningPanel, err := database.AcquireConfiguredMaintenance(t.Context(), false)
+	if err != nil {
+		t.Fatalf("hold the panel's runtime lease: %v", err)
+	}
+	defer runningPanel.Close()
+
+	var logged bytes.Buffer
+	output, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(output)
+		log.SetFlags(flags)
+	})
+
+	if err := withCLIWorkingDatabase(func() error { return nil }); err != nil {
+		t.Fatalf("CLI command beside a running panel: %v", err)
+	}
+	want := fmt.Sprintf("database maintenance: pid=%d database is in use by another process (normally the running panel); using shared access\n", os.Getpid())
+	if got := logged.String(); got != want {
+		t.Fatalf("log = %q, want %q", got, want)
 	}
 }

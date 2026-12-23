@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const sharedRoutingSettingKey = "nodeRoutingRules"
@@ -72,8 +73,16 @@ func (s *NodeService) SaveSharedRouting(rules json.RawMessage, nodeIDs []int) (*
 	if _, err := ActiveSharedRoutingRules(rules); err != nil {
 		return nil, err
 	}
+	// Checked here and not on read: a rule stored before this check must stay loadable to be fixed.
+	routing, err := json.Marshal(map[string]any{"rules": rules})
+	if err != nil {
+		return nil, err
+	}
+	if err := xray.ValidateRouting(routing); err != nil {
+		return nil, err
+	}
 	selected := slices.Compact(slices.Sorted(slices.Values(nodeIDs)))
-	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		var known int64
 		if err := tx.Model(&model.Node{}).Where("id IN ?", selected).Count(&known).Error; err != nil {
 			return err

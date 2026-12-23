@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -46,6 +47,10 @@ func TestSaveSharedRoutingKeepsTheOldPolicyWhenTheNewOneIsRefused(t *testing.T) 
 	if err == nil || err.Error() != "rule 1: inboundTag cannot be used, inbound tags differ on every node" {
 		t.Fatalf("bad rules: error = %v", err)
 	}
+	_, err = svc.SaveSharedRouting(json.RawMessage(`[{"enabled":false,"outboundTag":"direct"},{"attrs":{":path":"*"},"outboundTag":"blocked"}]`), nil)
+	if err == nil || !strings.HasPrefix(err.Error(), `routing rule #2: attrs ":path"`) {
+		t.Fatalf("rule that panics the core: error = %v", err)
+	}
 	_, err = svc.SaveSharedRouting(json.RawMessage(`[]`), []int{node.Id, node.Id + 99})
 	if err == nil || err.Error() != "a selected node does not exist" {
 		t.Fatalf("unknown node: error = %v", err)
@@ -56,7 +61,7 @@ func TestSaveSharedRoutingKeepsTheOldPolicyWhenTheNewOneIsRefused(t *testing.T) 
 		t.Fatalf("get: %v", err)
 	}
 	if string(shared.Rules) != policy || len(shared.NodeIds) != 1 || shared.NodeIds[0] != node.Id {
-		t.Fatalf("after two refused saves: rules = %s, nodes = %v", shared.Rules, shared.NodeIds)
+		t.Fatalf("after the refused saves: rules = %s, nodes = %v", shared.Rules, shared.NodeIds)
 	}
 }
 

@@ -1,7 +1,7 @@
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Form, InputNumber, Segmented, Select, Switch } from 'antd';
+import { Alert, AutoComplete, Form, InputNumber, Segmented, Select, Switch } from 'antd';
 import { Controller, useFormContext, useWatch } from 'react-hook-form';
 
 import { selectTagRender } from '@/components/form';
@@ -191,6 +191,14 @@ export default function SockoptForm({
             <Switch />
           </FormField>
           <FormField
+            name={['streamSettings', 'sockopt', 'tcpMptcp']}
+            label={t('pages.inbounds.form.multipathTcp')}
+            tooltip={t('pages.inbounds.form.multipathTcpListenHint')}
+            valueProp="checked"
+          >
+            <Switch />
+          </FormField>
+          <FormField
             name={['streamSettings', 'sockopt', 'penetrate']}
             label={t('pages.inbounds.form.penetrate')}
             valueProp="checked"
@@ -208,9 +216,10 @@ export default function SockoptForm({
             name={['streamSettings', 'sockopt', 'tcpcongestion']}
             label={t('pages.inbounds.form.tcpCongestion')}
           >
-            <NativeSelect
-              style={{ width: '50%' }}
-              options={Object.values(TCP_CONGESTION_OPTION).map((c) => ({ value: c, label: c }))}
+            <AutoComplete
+              allowClear
+              options={Object.values(TCP_CONGESTION_OPTION).map((v) => ({ value: v, label: v }))}
+              placeholder={t('pages.inbounds.form.systemDefault')}
             />
           </FormField>
           <FormField name={['streamSettings', 'sockopt', 'tproxy']} label="TProxy">

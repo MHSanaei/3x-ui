@@ -184,7 +184,6 @@ export interface ShadowsocksInboundSeed {
   method?: ShadowsocksInboundSettings['method'];
   password?: string;
   network?: ShadowsocksInboundSettings['network'];
-  ivCheck?: boolean;
 }
 
 export function createDefaultShadowsocksInboundSettings(
@@ -196,7 +195,6 @@ export function createDefaultShadowsocksInboundSettings(
     password: seed.password ?? RandomUtil.randomShadowsocksPassword(method),
     network: seed.network ?? 'tcp,udp',
     clients: [],
-    ivCheck: seed.ivCheck ?? false,
   };
 }
 
@@ -232,7 +230,6 @@ export function createDefaultMixedInboundSettings(): MixedInboundSettings {
     auth: 'password',
     accounts: [createDefaultProxyAccount()],
     udp: false,
-    ip: '127.0.0.1',
   };
 }
 
@@ -289,7 +286,6 @@ export function createDefaultTunInboundSettings(): TunInboundSettings {
 export interface WireguardInboundSeed {
   mtu?: number;
   secretKey?: string;
-  noKernelTun?: boolean;
   subnetIp?: string;
   subnetCidr?: number;
 }
@@ -312,7 +308,6 @@ export function createDefaultWireguardInboundSettings(
     secretKey: seed.secretKey ?? Wireguard.generateKeypair().privateKey,
     peers: [],
     clients: [],
-    noKernelTun: seed.noKernelTun ?? false,
     subnetIp: seed.subnetIp ?? '10.0.0.0',
     subnetCidr: seed.subnetCidr ?? 24,
   };

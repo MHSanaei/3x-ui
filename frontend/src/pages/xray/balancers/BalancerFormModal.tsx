@@ -402,7 +402,7 @@ export default function BalancerFormModal({
                         methods.setValue(
                           'settings.costs',
                           costs.map((x, i) =>
-                            i === idx ? { ...x, value: typeof v === 'number' ? v : 0 } : x,
+                            i === idx ? { ...x, value: typeof v === 'number' ? v : undefined } : x,
                           ),
                         )
                       }

@@ -11,6 +11,7 @@ interface FinalMaskFieldProps {
   protocol: string;
   showAll?: boolean;
   side?: 'server' | 'client';
+  onKcpMtu?: (mtu: number) => void;
 }
 
 const EMPTY: FinalMaskStreamSettings = { tcp: [], udp: [] };
@@ -22,6 +23,7 @@ export default function FinalMaskField({
   protocol,
   showAll,
   side,
+  onKcpMtu,
 }: FinalMaskFieldProps) {
   const [form] = Form.useForm();
   const [initial] = useState(() => value ?? EMPTY);
@@ -58,6 +60,7 @@ export default function FinalMaskField({
         form={form}
         showAll={showAll}
         side={side}
+        onKcpMtu={onKcpMtu}
       />
     </Form>
   );

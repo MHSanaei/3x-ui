@@ -36,7 +36,7 @@
         "ech": "AEn+DQBFKwAgACABWIHUGj4u+PIggYXcR5JF0gYk3dCRioBW8uJq9H4mKAAIAAEAAQABAANAEnB1YmxpYy50bHMtZWNoLmRldgAA",
         "fp": "unsafe",
         "mode": "multi",
-        "pcs": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "pcs": "0000000000000000000000000000000000000000000000000000000000000000",
         "security": "tls",
         "serviceName": "svc",
         "sni": "sni.example.test",
