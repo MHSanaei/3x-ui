@@ -320,15 +320,11 @@ func applyHostStreamOverrides(ep map[string]any, stream map[string]any) {
 			stream["sockopt"] = sockopt
 		}
 	}
-	// Host finalmask: merge the host's masks into the stream's finalmask (the
-	// JSON renderer consumes streamSettings["finalmask"]; clash ignores it).
-	if fm, ok := ep["finalMask"].(string); ok && fm != "" {
-		var masks map[string]any
-		if json.Unmarshal([]byte(fm), &masks) == nil && len(masks) > 0 {
-			merged := mergeFinalMask(stream["finalmask"], masks)
-			if len(merged) > 0 {
-				stream["finalmask"] = merged
-			}
+	// Host finalmask: merge the host's masks into the stream's finalmask. The JSON renderer
+	// sends it; Clash leaves out a node whose masks mihomo would have to undo.
+	if masks := hostFinalMask(ep); masks != nil {
+		if merged := mergeFinalMask(stream["finalmask"], masks); len(merged) > 0 {
+			stream["finalmask"] = merged
 		}
 	}
 	// Reality SNI override (host only): the stream is already in client form, and xray
@@ -509,7 +505,7 @@ func applyEndpointAllowInsecure(e ShareEndpoint, params map[string]string, secur
 // applyEndpointFinalMask merges a host's Final Mask into the raw link's fm
 // param, mirroring the applyHostStreamOverrides merge on the JSON/Clash path.
 func applyEndpointFinalMask(e ShareEndpoint, params map[string]string) {
-	if merged, ok := endpointFinalMask(e, params["fm"]); ok {
+	if merged, ok := endpointFinalMask(e, params["fm"], params["type"]); ok {
 		params["fm"] = merged
 	}
 }
@@ -517,21 +513,28 @@ func applyEndpointFinalMask(e ShareEndpoint, params map[string]string) {
 // applyEndpointFinalMaskObj is applyEndpointFinalMask for the VMess object form.
 func applyEndpointFinalMaskObj(e ShareEndpoint, obj map[string]any) {
 	baseFm, _ := obj["fm"].(string)
-	if merged, ok := endpointFinalMask(e, baseFm); ok {
+	network, _ := obj["net"].(string)
+	if merged, ok := endpointFinalMask(e, baseFm, network); ok {
 		obj["fm"] = merged
 	}
 }
 
-func endpointFinalMask(e ShareEndpoint, baseFm string) (string, bool) {
+// hostFinalMask decodes the Final Mask a host stores as JSON text, or returns nil without one.
+func hostFinalMask(ep map[string]any) map[string]any {
+	raw, _ := ep["finalMask"].(string)
+	var masks map[string]any
+	if raw == "" || json.Unmarshal([]byte(raw), &masks) != nil || len(masks) == 0 {
+		return nil
+	}
+	return masks
+}
+
+func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 	if e.ep == nil {
 		return "", false
 	}
-	fm, ok := e.ep["finalMask"].(string)
-	if !ok || fm == "" {
-		return "", false
-	}
-	var masks map[string]any
-	if json.Unmarshal([]byte(fm), &masks) != nil || len(masks) == 0 {
+	masks := hostFinalMask(e.ep)
+	if masks == nil {
 		return "", false
 	}
 	var base any

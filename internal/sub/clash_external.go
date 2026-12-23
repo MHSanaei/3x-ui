@@ -89,17 +89,15 @@ func (s *SubClashService) clashProxyFromExternal(rawLink, name string) map[strin
 	case "hysteria":
 		return clashHysteriaFromExternal(settings, stream, name)
 	case "wireguard":
+		if needsPeerMask(stream["finalmask"], "udp") {
+			return nil
+		}
 		return clashWireguardFromExternal(settings, name)
 	default:
 		return nil
 	}
 
-	network, _ := stream["network"].(string)
-	if !s.applyTransport(proxy, network, stream) {
-		return nil
-	}
-	security, _ := stream["security"].(string)
-	if !s.applySecurity(proxy, security, stream) {
+	if !s.applyStream(proxy, stream, false) {
 		return nil
 	}
 	return proxy
@@ -120,7 +118,7 @@ func clashHysteriaFromExternal(settings, stream map[string]any, name string) map
 	if hy != nil {
 		auth, _ = hy["auth"].(string)
 	}
-	if auth == "" {
+	if auth == "" || needsPeerMask(stream["finalmask"], "udp", "salamander") {
 		return nil
 	}
 	proxy := map[string]any{

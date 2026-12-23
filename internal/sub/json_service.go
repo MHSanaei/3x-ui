@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
@@ -732,18 +733,13 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 
 func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []json_util.RawMessage {
 	var newJsonArray []json_util.RawMessage
-	ssState := service.ShadowsocksRealityInvalid
 	if inbound.Protocol == model.Shadowsocks {
 		state, err := service.ClassifyShadowsocksReality(inbound)
 		if err != nil || (state != service.ShadowsocksRealityOrdinary && state != service.ShadowsocksRealityProtected) {
 			return nil
 		}
-		ssState = state
 	}
 	stream := s.streamData(inbound.StreamSettings, subKey(client))
-	if inbound.Protocol == model.Shadowsocks && ssState == service.ShadowsocksRealityOrdinary {
-		dropInactiveShadowsocksReality(stream)
-	}
 
 	// When externalProxy is empty the JSON config falls back to a
 	// synthetic one whose `dest` is the host the client connects to.
@@ -848,7 +844,11 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 			if vc.Flow != "" && !vlessFlowAllowed(newNetwork, security, subReq.linkSettings(inbound)) {
 				vc.Flow = ""
 			}
-			newOutbounds = append(newOutbounds, s.genVless(subReq, inbound, streamSettings, vc, jsonMux(mux, hostMux)))
+			vlessMux := jsonMux(mux, hostMux)
+			if newNetwork == "xdrive" {
+				vlessMux = muxWithoutQUICBypass(vlessMux)
+			}
+			newOutbounds = append(newOutbounds, s.genVless(subReq, inbound, streamSettings, vc, vlessMux))
 		case "trojan", "shadowsocks":
 			newOutbounds = append(newOutbounds, s.genServer(subReq, inbound, streamSettings, client, jsonMux(mux, hostMux)))
 		case "hysteria":
@@ -885,21 +885,9 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 	return newJsonArray
 }
 
-// dropInactiveShadowsocksReality keeps server-only REALITY blocks out of an
-// ordinary SS client stream; protected rows keep their sanitized projection.
-func dropInactiveShadowsocksReality(stream map[string]any) {
-	for key := range stream {
-		if strings.EqualFold(key, "realitySettings") {
-			delete(stream, key)
-		}
-	}
-}
-
 func (s *SubJsonService) streamData(stream string, clientKey string) map[string]any {
-	streamSettings := unmarshalStreamSettings(stream)
-	if streamSettings == nil {
-		streamSettings = map[string]any{}
-	}
+	streamSettings := activeStream(unmarshalStreamSettings(stream))
+	model.NormalizeXhttpExtra(streamSettings)
 	security, _ := streamSettings["security"].(string)
 	switch security {
 	case "tls":
@@ -915,7 +903,6 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 			delete(streamSettings, "realitySettings")
 		}
 	}
-	delete(streamSettings, "sockopt")
 	dropServerOnlyFinalMasks(streamSettings["finalmask"])
 
 	// The inbound's own hop range becomes a mask first, so the global default yields to it.
@@ -933,6 +920,11 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 		streamSettings["wsSettings"] = s.removeAcceptProxy(streamSettings["wsSettings"])
 	case "httpupgrade":
 		streamSettings["httpupgradeSettings"] = s.removeAcceptProxy(streamSettings["httpupgradeSettings"])
+	case "hysteria":
+		if hysteria, ok := streamSettings["hysteriaSettings"].(map[string]any); ok {
+			delete(hysteria, "masquerade")
+			delete(hysteria, "udpIdleTimeout")
+		}
 	case "xhttp":
 		streamSettings["xhttpSettings"] = s.removeAcceptProxy(streamSettings["xhttpSettings"])
 		if xhttp, ok := streamSettings["xhttpSettings"].(map[string]any); ok {
@@ -944,10 +936,10 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 			// Values matching xray-core's own defaults stay off the wire:
 			// old panels seeded them into every stored config and the
 			// literal scMinPostsIntervalMs=30 is a DPI fingerprint (#5141).
-			if v, _ := xhttp["scMaxEachPostBytes"].(string); v == "" || v == "1000000" {
+			if v := xhttpRange(xhttp["scMaxEachPostBytes"]); v == "" || v == "1000000" {
 				delete(xhttp, "scMaxEachPostBytes")
 			}
-			if v, _ := xhttp["scMinPostsIntervalMs"].(string); v == "" || v == "30" {
+			if v := xhttpRange(xhttp["scMinPostsIntervalMs"]); v == "" || v == "30" {
 				delete(xhttp, "scMinPostsIntervalMs")
 			}
 		}
@@ -1122,6 +1114,21 @@ func muxWithoutTCP(mux string) json_util.RawMessage {
 	return json_util.RawMessage(out)
 }
 
+// muxWithoutQUICBypass drops xudpProxyUDP443 "skip", which sends QUIC around the multiplexed
+// connection: XDRIVE has no other one, and the core refuses the outbound.
+func muxWithoutQUICBypass(mux string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(mux), &m) != nil || m["xudpProxyUDP443"] != "skip" {
+		return mux
+	}
+	delete(m, "xudpProxyUDP443")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return mux
+	}
+	return string(out)
+}
+
 func (s *SubJsonService) genServer(subReq *SubService, inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client, mux string) json_util.RawMessage {
 	outbound := Outbound{}
 
@@ -1198,12 +1205,6 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 		"version": int(version),
 		"auth":    client.Auth,
 	}
-	if udpIdleTimeout, ok := hyStream["udpIdleTimeout"].(float64); ok {
-		outHyStream["udpIdleTimeout"] = int(udpIdleTimeout)
-	}
-	if masquerade, ok := hyStream["masquerade"].(map[string]any); ok {
-		outHyStream["masquerade"] = masquerade
-	}
 	newStream["hysteriaSettings"] = outHyStream
 
 	if finalmask, ok := hyStream["finalmask"].(map[string]any); ok {
@@ -1221,8 +1222,8 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 	return result
 }
 
-// genMasque builds the client side of a MASQUE inbound: the server reads only the
-// path, and authenticates the CONNECT-IP request by the client's email and password.
+// genMasque builds the client side of a MASQUE inbound: the server reads only the path and checks the
+// client's email and password. Its xmux is for the clients, the listener has no use for it.
 func (s *SubJsonService) genMasque(inbound *model.Inbound, newStream map[string]any, client model.Client) json_util.RawMessage {
 	outbound := Outbound{
 		Protocol: string(inbound.Protocol),
@@ -1236,6 +1237,9 @@ func (s *SubJsonService) genMasque(inbound *model.Inbound, newStream map[string]
 	if server, ok := newStream["masqueSettings"].(map[string]any); ok {
 		if path, ok := server["path"].(string); ok && path != "" {
 			masqueSettings["path"] = path
+		}
+		if xmux, ok := nonEmptyShareObject(server["xmux"]); ok {
+			masqueSettings["xmux"] = xmux
 		}
 	}
 	newStream["masqueSettings"] = masqueSettings
@@ -1284,6 +1288,10 @@ func (s *SubJsonService) genWireguard(subReq *SubService, inbound *model.Inbound
 	}
 	if mtu, ok := inboundSettings["mtu"].(float64); ok && mtu > 0 {
 		settings["mtu"] = int(mtu)
+	}
+	dns, _ := inboundSettings["dns"].(string)
+	if servers := link.BareIPs(dns); len(servers) > 0 {
+		settings["remoteDNS"] = servers
 	}
 
 	outbound := map[string]any{

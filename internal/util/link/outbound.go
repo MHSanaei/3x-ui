@@ -15,6 +15,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -758,6 +759,9 @@ func parseWireguard(link string) (*ParseResult, error) {
 		if n, err := strconv.Atoi(mtu); err == nil {
 			settings["mtu"] = n
 		}
+	}
+	if dns := BareIPs(params.Get("dns")); len(dns) > 0 {
+		settings["remoteDNS"] = dns
 	}
 	if res := params.Get("reserved"); res != "" {
 		parts := splitComma(res)
@@ -1532,6 +1536,15 @@ func splitComma(s string) []string {
 		}
 	}
 	return out
+}
+
+// BareIPs keeps the plain IP addresses of a comma-separated DNS list: a WireGuard
+// outbound's remoteDNS takes nothing else.
+func BareIPs(list string) []string {
+	return slices.DeleteFunc(splitComma(list), func(server string) bool {
+		addr, err := netip.ParseAddr(server)
+		return err != nil || addr.Zone() != ""
+	})
 }
 
 func splitCommaOrDefault(s string, def []string) []string {
