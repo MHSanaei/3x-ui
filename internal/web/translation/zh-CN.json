@@ -2321,7 +2321,8 @@
         "dest": "目的地址",
         "inbound": "入站",
         "balancer": "负载均衡",
-        "useComma": "逗号分隔的项目"
+        "useComma": "逗号分隔的项目",
+        "targetUnavailable": "{tag} 已禁用或不可用，此规则被跳过。"
       },
       "routing": {
         "dragToReorder": "拖动以重新排序"
@@ -2487,7 +2488,19 @@
         "server": "服务器",
         "city": "城市",
         "allCities": "所有城市",
-        "moveToTop": "移到顶部"
+        "moveToTop": "移到顶部",
+        "disableTitle": "禁用 {tag}？",
+        "disableHeader": "在重新启用之前：",
+        "disableRule": "规则 {label} 将被跳过",
+        "disableMasterRules": "被跳过的主面板规则：{n}",
+        "disableBalancer": "负载均衡器 {tag} 停用（没有剩余目标）",
+        "disableChained": "出站 {tag} 停用（它通过此出站连接）",
+        "disableDefault": "默认出站变为 {tag}",
+        "disableDefaultUntagged": "默认出站将变为一个无标签的 {protocol} 出站",
+        "disableFallThrough": "被跳过规则的流量会交给下一条匹配的规则，或交给默认出站。",
+        "lastEnabled": "至少要保留一个启用的出站。",
+        "unavailable": "不可用",
+        "unavailableVia": "它通过 {tag} 连接，而该出站已禁用或不可用。"
       },
       "outboundSub": {
         "manage": "订阅",
@@ -2811,7 +2824,9 @@
         "poolSize": "池大小"
       },
       "defaultOutbound": "默认出站",
-      "defaultOutboundDesc": "未匹配任何路由规则的流量走此出站（列表中的第一个出站）。"
+      "defaultOutboundDesc": "未匹配任何路由规则的流量走此出站（列表中的第一个出站）。",
+      "defaultOutboundSubscribed": "默认出站来自订阅，因为该订阅的出站是列表中第一个启用的出站。可在出站页面更改。",
+      "untaggedOutbound": "无标签 · {protocol}"
     },
     "hosts": {
       "addressActions": {

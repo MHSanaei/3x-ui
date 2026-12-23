@@ -21,6 +21,7 @@ import {
   isApiRule,
   ruleCriteriaChips,
 } from './helpers';
+import LostTargetTag from './LostTargetTag';
 import type { RuleRow } from './types';
 
 interface RuleCardListProps {
@@ -165,6 +166,7 @@ export default function RuleCardList({
                 ) : (
                   <span className="criterion-empty">—</span>
                 )}
+                <LostTargetTag target={rule.lostTarget} />
               </div>
             </div>
 

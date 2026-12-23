@@ -142,7 +142,7 @@ func TestRemoteDo_NonOKStatusReturnsHTTPError(t *testing.T) {
 
 type stubEgress struct{ url string }
 
-func (s stubEgress) NodeEgressProxyURL(int) string { return s.url }
+func (s stubEgress) NodeEgressProxyURL(int, string) (string, error) { return s.url, nil }
 
 // cacheGetTag must resolve a remote inbound id even when the n<id>- prefix
 // sits on only one side: the node may store the bare tag while the central

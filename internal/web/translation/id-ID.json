@@ -2321,7 +2321,8 @@
         "dest": "Tujuan",
         "inbound": "Masuk",
         "balancer": "Pengimbang",
-        "useComma": "Item yang dipisahkan koma"
+        "useComma": "Item yang dipisahkan koma",
+        "targetUnavailable": "Dilewati selama {tag} nonaktif atau tidak tersedia."
       },
       "routing": {
         "dragToReorder": "Seret untuk mengurutkan ulang"
@@ -2487,7 +2488,19 @@
         "server": "Server",
         "city": "Kota",
         "allCities": "Semua Kota",
-        "moveToTop": "Pindahkan ke atas"
+        "moveToTop": "Pindahkan ke atas",
+        "disableTitle": "Nonaktifkan {tag}?",
+        "disableHeader": "Sampai Anda mengaktifkannya lagi:",
+        "disableRule": "Aturan {label} dilewati",
+        "disableMasterRules": "Aturan dari panel master yang dilewati: {n}",
+        "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
+        "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
+        "disableDefault": "Outbound default menjadi {tag}",
+        "disableDefaultUntagged": "Outbound default menjadi outbound {protocol} tanpa tag",
+        "disableFallThrough": "Lalu lintas aturan yang dilewati diteruskan ke aturan cocok berikutnya atau ke outbound default.",
+        "lastEnabled": "Setidaknya satu outbound harus tetap aktif.",
+        "unavailable": "Tidak tersedia",
+        "unavailableVia": "Terhubung melalui {tag}, yang nonaktif atau tidak tersedia."
       },
       "outboundSub": {
         "manage": "Langganan",
@@ -2811,7 +2824,9 @@
         "poolSize": "Ukuran Kolam"
       },
       "defaultOutbound": "Outbound default",
-      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar)."
+      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar).",
+      "defaultOutboundSubscribed": "Outbound default berasal dari langganan karena outbound-nya adalah yang aktif pertama dalam daftar. Anda dapat mengubahnya di halaman Outbound.",
+      "untaggedOutbound": "Tanpa tag · {protocol}"
     },
     "hosts": {
       "addressActions": {

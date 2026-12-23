@@ -11,8 +11,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
+// NodeEgressResolver finds the proxy a pinned node is reached through. An empty URL means a direct
+// connection; an error means the node must not be contacted at all.
 type NodeEgressResolver interface {
-	NodeEgressProxyURL(nodeID int) string
+	NodeEgressProxyURL(nodeID int, outboundTag string) (string, error)
 }
 
 type Manager struct {
@@ -63,13 +65,13 @@ func (m *Manager) SetNodeEgressResolver(r NodeEgressResolver) {
 	m.egressResolver = r
 }
 
-func (m *Manager) NodeEgressProxyURL(nodeID int) string {
+func (m *Manager) NodeEgressProxyURL(nodeID int, outboundTag string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.egressResolver == nil {
-		return ""
+		return "", nil
 	}
-	return m.egressResolver.NodeEgressProxyURL(nodeID)
+	return m.egressResolver.NodeEgressProxyURL(nodeID, outboundTag)
 }
 
 func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {

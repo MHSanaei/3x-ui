@@ -98,7 +98,7 @@ type GatewayClient struct {
 	inboundService InboundProvider
 	xrayService    XrayRestartProvider
 	gatewayURL     string
-	egressProxyURL func() string
+	egressProxyURL func() (string, error)
 
 	mu      sync.Mutex
 	writeMu sync.Mutex // gorilla panics on concurrent writes; the ticker and op 1 replies both write
@@ -223,7 +223,11 @@ func (g *GatewayClient) connectAndListen(ctx context.Context) error {
 	cleanToken = strings.TrimSpace(cleanToken)
 
 	dialer := *websocket.DefaultDialer
-	if raw := g.egressProxyURL(); raw != "" {
+	raw, err := g.egressProxyURL()
+	if err != nil {
+		return err
+	}
+	if raw != "" {
 		proxyURL, err := url.Parse(raw)
 		if err != nil {
 			return fmt.Errorf("parse panel egress proxy: %w", err)

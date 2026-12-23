@@ -2321,7 +2321,8 @@
         "dest": "Hedef",
         "inbound": "Gelen Bağlantı",
         "balancer": "Dengeleyici",
-        "useComma": "Virgülle ayrılmış öğeler"
+        "useComma": "Virgülle ayrılmış öğeler",
+        "targetUnavailable": "{tag} devre dışı veya kullanılamaz durumdayken atlanır."
       },
       "routing": {
         "dragToReorder": "Yeniden sıralamak için sürükleyin"
@@ -2487,7 +2488,19 @@
         "server": "Sunucu",
         "city": "Şehir",
         "allCities": "Tüm Şehirler",
-        "moveToTop": "En üste taşı"
+        "moveToTop": "En üste taşı",
+        "disableTitle": "{tag} devre dışı bırakılsın mı?",
+        "disableHeader": "Yeniden etkinleştirene kadar:",
+        "disableRule": "{label} kuralı atlanır",
+        "disableMasterRules": "Atlanan ana panel kuralları: {n}",
+        "disableBalancer": "{tag} dengeleyicisi kullanım dışı kalır (hedef kalmadı)",
+        "disableChained": "{tag} gideni kullanım dışı kalır (bunun üzerinden bağlanıyor)",
+        "disableDefault": "Varsayılan giden {tag} olur",
+        "disableDefaultUntagged": "Varsayılan giden, etiketsiz bir {protocol} gideni olur",
+        "disableFallThrough": "Atlanan kuralın trafiği eşleşen bir sonraki kurala veya varsayılan gidene geçer.",
+        "lastEnabled": "En az bir giden etkin kalmalıdır.",
+        "unavailable": "Kullanılamıyor",
+        "unavailableVia": "Devre dışı veya kullanılamayan {tag} üzerinden bağlanıyor."
       },
       "outboundSub": {
         "manage": "Abonelikler",
@@ -2811,7 +2824,9 @@
         "poolSize": "Havuz Boyutu"
       },
       "defaultOutbound": "Varsayılan giden",
-      "defaultOutboundDesc": "Yönlendirme kuralıyla eşleşmeyen trafik bu gideni kullanır (listedeki ilk giden)."
+      "defaultOutboundDesc": "Yönlendirme kuralıyla eşleşmeyen trafik bu gideni kullanır (listedeki ilk giden).",
+      "defaultOutboundSubscribed": "Varsayılan giden bir abonelikten geliyor, çünkü onun gideni listedeki ilk etkin giden. Bunu Gidenler sayfasında değiştirebilirsiniz.",
+      "untaggedOutbound": "Etiketsiz · {protocol}"
     },
     "hosts": {
       "addressActions": {

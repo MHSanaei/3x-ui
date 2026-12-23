@@ -407,12 +407,16 @@ func (r *Remote) requirePreserveClientTraffic(ctx context.Context) error {
 // httpClient lazily builds and caches the per-node client honoring the TLS
 // verify mode, so Remote ops don't fall back to system CA on skip/pin (#5264).
 func (r *Remote) httpClient() (*http.Client, error) {
-	r.clientOnce.Do(func() {
-		proxyURL := ""
-		if r.node.OutboundTag != "" && r.egressResolver != nil {
-			proxyURL = r.egressResolver.NodeEgressProxyURL(r.node.Id)
+	if r.node.OutboundTag != "" && r.egressResolver != nil {
+		// Resolved per call, since a pin can be lost at any time; HTTPClientForNode keeps the client.
+		proxyURL, err := r.egressResolver.NodeEgressProxyURL(r.node.Id, r.node.OutboundTag)
+		if err != nil {
+			return nil, err
 		}
-		r.client, r.clientErr = HTTPClientForNode(r.node, proxyURL)
+		return HTTPClientForNode(r.node, proxyURL)
+	}
+	r.clientOnce.Do(func() {
+		r.client, r.clientErr = HTTPClientForNode(r.node, "")
 	})
 	return r.client, r.clientErr
 }

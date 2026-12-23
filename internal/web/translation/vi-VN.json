@@ -2321,7 +2321,8 @@
         "dest": "Đích",
         "inbound": "Vào",
         "balancer": "Cân bằng",
-        "useComma": "Các mục được phân tách bằng dấu phẩy"
+        "useComma": "Các mục được phân tách bằng dấu phẩy",
+        "targetUnavailable": "Bị bỏ qua khi {tag} đang tắt hoặc không khả dụng."
       },
       "routing": {
         "dragToReorder": "Kéo để sắp xếp lại"
@@ -2487,7 +2488,19 @@
         "server": "Máy chủ",
         "city": "Thành phố",
         "allCities": "Tất cả thành phố",
-        "moveToTop": "Chuyển lên đầu"
+        "moveToTop": "Chuyển lên đầu",
+        "disableTitle": "Tắt {tag}?",
+        "disableHeader": "Cho đến khi bạn bật lại:",
+        "disableRule": "Quy tắc {label} bị bỏ qua",
+        "disableMasterRules": "Quy tắc từ bảng điều khiển chính bị bỏ qua: {n}",
+        "disableBalancer": "Bộ cân bằng {tag} ngừng hoạt động (không còn đích)",
+        "disableChained": "Outbound {tag} ngừng hoạt động (kết nối qua outbound này)",
+        "disableDefault": "Outbound mặc định trở thành {tag}",
+        "disableDefaultUntagged": "Outbound mặc định trở thành outbound {protocol} không có thẻ",
+        "disableFallThrough": "Lưu lượng của quy tắc bị bỏ qua sẽ chuyển sang quy tắc khớp tiếp theo hoặc outbound mặc định.",
+        "lastEnabled": "Phải có ít nhất một outbound được bật.",
+        "unavailable": "Không khả dụng",
+        "unavailableVia": "Kết nối qua {tag}, hiện đang tắt hoặc không khả dụng."
       },
       "outboundSub": {
         "manage": "Đăng ký",
@@ -2811,7 +2824,9 @@
         "poolSize": "Kích thước bể bơi"
       },
       "defaultOutbound": "Outbound mặc định",
-      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách)."
+      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách).",
+      "defaultOutboundSubscribed": "Outbound mặc định đến từ một đăng ký vì outbound của đăng ký đó là mục đang bật đầu tiên trong danh sách. Bạn có thể thay đổi điều này ở trang Outbound.",
+      "untaggedOutbound": "Không có thẻ · {protocol}"
     },
     "hosts": {
       "addressActions": {

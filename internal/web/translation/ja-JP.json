@@ -2321,7 +2321,8 @@
         "dest": "宛先アドレス",
         "inbound": "インバウンド",
         "balancer": "負荷分散",
-        "useComma": "カンマ区切りの項目"
+        "useComma": "カンマ区切りの項目",
+        "targetUnavailable": "{tag} が無効または利用不可の間はスキップされます。"
       },
       "routing": {
         "dragToReorder": "ドラッグして並べ替え"
@@ -2487,7 +2488,19 @@
         "server": "サーバー",
         "city": "都市",
         "allCities": "すべての都市",
-        "moveToTop": "先頭に移動"
+        "moveToTop": "先頭に移動",
+        "disableTitle": "{tag} を無効にしますか？",
+        "disableHeader": "再度有効にするまで：",
+        "disableRule": "ルール {label} はスキップされます",
+        "disableMasterRules": "スキップされるマスターパネルのルール: {n}",
+        "disableBalancer": "バランサー {tag} は使用できません（対象が残っていません）",
+        "disableChained": "アウトバウンド {tag} は使用できません（このアウトバウンド経由で接続しています）",
+        "disableDefault": "デフォルトのアウトバウンドは {tag} になります",
+        "disableDefaultUntagged": "デフォルトのアウトバウンドがタグなしの {protocol} アウトバウンドになります",
+        "disableFallThrough": "スキップされたルールのトラフィックは、次に一致するルールまたはデフォルトのアウトバウンドに渡されます。",
+        "lastEnabled": "少なくとも 1 つのアウトバウンドを有効にしておく必要があります。",
+        "unavailable": "利用不可",
+        "unavailableVia": "無効または利用不可の {tag} 経由で接続しています。"
       },
       "outboundSub": {
         "manage": "サブスクリプション",
@@ -2811,7 +2824,9 @@
         "poolSize": "プールサイズ"
       },
       "defaultOutbound": "デフォルトアウトバウンド",
-      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。"
+      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。",
+      "defaultOutboundSubscribed": "サブスクリプションのアウトバウンドが一覧で最初の有効なものであるため、それがデフォルトになっています。アウトバウンドページで変更できます。",
+      "untaggedOutbound": "タグなし · {protocol}"
     },
     "hosts": {
       "addressActions": {

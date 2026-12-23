@@ -644,9 +644,11 @@ func (s *NodeService) GetRemoteInboundOptions(ctx context.Context, n *model.Node
 	// remote panel stays unreachable and the request times out.
 	var options []runtime.RemoteInboundOption
 	var err error
-	s.withOutboundBridge(n.Id, n.OutboundTag, func(proxyURL string) {
+	if refused := s.withOutboundBridge(n.Id, n.OutboundTag, func(proxyURL string) {
 		options, err = runtime.NewRemote(n, staticEgressResolver(proxyURL)).ListInboundOptions(ctx)
-	})
+	}); refused != nil {
+		return nil, refused
+	}
 	return options, err
 }
 
@@ -655,7 +657,9 @@ func (s *NodeService) GetRemoteInboundOptions(ctx context.Context, n *model.Node
 // when a temporary bridge can't be built.
 type staticEgressResolver string
 
-func (r staticEgressResolver) NodeEgressProxyURL(int) string { return string(r) }
+func (r staticEgressResolver) NodeEgressProxyURL(int, string) (string, error) {
+	return string(r), nil
+}
 
 // EnsureInboundTagAllowed adds a panel-managed inbound's tag to the node's
 // selection when the node syncs in "selected" mode. Without it, the next
@@ -1290,7 +1294,10 @@ func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online
 	proxyURL := ""
 	if n.OutboundTag != "" {
 		if mgr := runtime.GetManager(); mgr != nil {
-			proxyURL = mgr.NodeEgressProxyURL(n.Id)
+			var err error
+			if proxyURL, err = mgr.NodeEgressProxyURL(n.Id, n.OutboundTag); err != nil {
+				return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: err.Error()}, err
+			}
 		}
 	}
 	return s.probe(ctx, n, proxyURL, online)
@@ -1302,13 +1309,15 @@ func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outb
 	}
 	var patch HeartbeatPatch
 	var err error
-	s.withOutboundBridge(n.Id, outboundTag, func(proxyURL string) {
+	if refused := s.withOutboundBridge(n.Id, outboundTag, func(proxyURL string) {
 		if proxyURL == "" {
 			patch, err = s.Probe(ctx, n)
 			return
 		}
 		patch, err = s.probe(ctx, n, proxyURL, false)
-	})
+	}); refused != nil {
+		return HeartbeatPatch{LastHeartbeat: time.Now().Unix(), LastError: refused.Error()}, refused
+	}
 	return patch, err
 }
 
@@ -1319,14 +1328,19 @@ func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outb
 // into the config (e.g. while the node is still being added or edited). When
 // Xray isn't running or the bridge can't be built, fn runs with an empty
 // proxyURL so callers fall back to a direct connection.
-func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) {
+func (s *NodeService) withOutboundBridge(nodeID int, outboundTag string, fn func(proxyURL string)) error {
+	// Checked before fn, whose direct fallback would bypass a pin to a disabled outbound.
+	if err := refuseLostEgress(outboundTag); err != nil {
+		return err
+	}
 	bridge := openOutboundBridge(nodeID, outboundTag)
 	if bridge == nil {
 		fn("")
-		return
+		return nil
 	}
 	defer bridge.close()
 	fn(bridge.proxyURL)
+	return nil
 }
 
 // outboundBridge is one withOutboundBridge call's temporary inbound and leading

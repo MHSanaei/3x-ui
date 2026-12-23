@@ -2451,7 +2451,8 @@
         "dest": "Destination",
         "inbound": "Inbound",
         "balancer": "Balancer",
-        "useComma": "Comma-separated list"
+        "useComma": "Comma-separated list",
+        "targetUnavailable": "Skipped while {tag} is disabled or unavailable."
       },
       "routing": {
         "dragToReorder": "Drag to reorder"
@@ -2617,7 +2618,19 @@
         "server": "Server",
         "city": "City",
         "allCities": "All Cities",
-        "moveToTop": "Move to top"
+        "moveToTop": "Move to top",
+        "disableTitle": "Disable {tag}?",
+        "disableHeader": "Until you enable it again:",
+        "disableRule": "Rule {label} is skipped",
+        "disableMasterRules": "Rules from a master panel skipped: {n}",
+        "disableBalancer": "Balancer {tag} is out of use (no targets left)",
+        "disableChained": "Outbound {tag} is out of use (it connects through this one)",
+        "disableDefault": "The default outbound becomes {tag}",
+        "disableDefaultUntagged": "The default outbound becomes an untagged {protocol} outbound",
+        "disableFallThrough": "Traffic of a skipped rule continues to the next matching rule, or to the default outbound.",
+        "lastEnabled": "At least one outbound must stay enabled.",
+        "unavailable": "Unavailable",
+        "unavailableVia": "It connects through {tag}, which is disabled or unavailable."
       },
       "outboundSub": {
         "manage": "Subscriptions",
@@ -2941,7 +2954,9 @@
         "poolSize": "Pool Size"
       },
       "defaultOutbound": "Default Outbound",
-      "defaultOutboundDesc": "Traffic that does not match any routing rule uses this outbound (Xray uses the first outbound in the list)."
+      "defaultOutboundDesc": "Traffic that does not match any routing rule uses this outbound (Xray uses the first outbound in the list).",
+      "defaultOutboundSubscribed": "The default comes from a subscription, because its outbound is the first active one in the list. You can change this on the Outbounds page.",
+      "untaggedOutbound": "Untagged · {protocol}"
     },
     "sponsors": {
       "title": "Sponsors",
