@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	coreconf "github.com/xtls/xray-core/infra/conf"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -29,62 +31,182 @@ type unavailableTargets struct {
 	balancers map[string]bool
 }
 
-func (u unavailableTargets) has(tag string) bool {
-	return u.outbounds[tag] || u.balancers[tag]
+func (u unavailableTargets) pinLost(tag string, balancers map[string]bool) bool {
+	if balancers[tag] {
+		return u.balancers[tag]
+	}
+	return u.outbounds[tag]
 }
 
-func (u unavailableTargets) tags() map[string]bool {
-	tags := maps.Clone(u.outbounds)
-	maps.Copy(tags, u.balancers)
+func (u unavailableTargets) lostPins(balancers map[string]bool) map[string]bool {
+	tags := maps.Clone(u.balancers)
+	for tag := range u.outbounds {
+		if u.pinLost(tag, balancers) {
+			tags[tag] = true
+		}
+	}
 	return tags
 }
 
-// outboundDisabled reports the panel-only `enabled: false` switch. A generated balancer
-// loopback has no switch: its balancer's fallback depends on it.
-func outboundDisabled(outbound map[string]any) bool {
-	enabled, isBool := outbound["enabled"].(bool)
-	tag, _ := outbound["tag"].(string)
-	return isBool && !enabled && !strings.HasPrefix(tag, balancerLoopbackPrefix)
+type outboundTarget struct {
+	Tag     string `json:"tag"`
+	Enabled *bool  `json:"enabled"`
 }
 
-// dropDisabledOutbounds removes the disabled outbounds and the `enabled` key, which the core does
-// not know, and returns the removed tags. The stored template keeps both.
+func readOutboundTargets(raw []byte) []outboundTarget {
+	var outbounds []json.RawMessage
+	if json.Unmarshal(raw, &outbounds) != nil {
+		return nil
+	}
+	targets := make([]outboundTarget, len(outbounds))
+	for i, item := range outbounds {
+		_ = json.Unmarshal(item, &targets[i])
+	}
+	return targets
+}
+
+// dropDisabledOutbounds removes the panel switch while keeping nested settings
+// and unchanged outbounds as raw JSON.
 func dropDisabledOutbounds(cfg *xray.Config) map[string]bool {
-	var outbounds []any
+	var outbounds []json.RawMessage
 	if json.Unmarshal(cfg.OutboundConfigs, &outbounds) != nil {
 		return nil
 	}
 	disabled := map[string]bool{}
-	kept := make([]any, 0, len(outbounds))
+	kept := outbounds[:0]
 	changed := false
 	for _, item := range outbounds {
-		outbound, ok := item.(map[string]any)
-		if !ok {
+		var target outboundTarget
+		if json.Unmarshal(item, &target) != nil {
 			kept = append(kept, item)
 			continue
 		}
-		if outboundDisabled(outbound) {
-			if tag, _ := outbound["tag"].(string); tag != "" {
-				disabled[tag] = true
+		if target.Enabled != nil && !*target.Enabled && !strings.HasPrefix(target.Tag, balancerLoopbackPrefix) {
+			if target.Tag != "" {
+				disabled[target.Tag] = true
 			}
 			changed = true
 			continue
 		}
-		if _, exists := outbound["enabled"]; exists {
-			delete(outbound, "enabled")
+		var object map[string]json.RawMessage
+		_ = json.Unmarshal(item, &object)
+		edited := normalizeTargetField(object, "tag", target.Tag)
+		for key := range object {
+			if strings.EqualFold(key, "enabled") {
+				delete(object, key)
+				edited = true
+			}
+		}
+		if edited {
+			item, _ = json.Marshal(object)
 			changed = true
 		}
-		kept = append(kept, outbound)
+		kept = append(kept, item)
 	}
 	if !changed {
 		return nil
 	}
-	encoded, err := json.Marshal(kept)
-	if err != nil {
-		return nil
-	}
-	cfg.OutboundConfigs = json_util.RawMessage(encoded)
+	cfg.OutboundConfigs, _ = json.Marshal(kept)
 	return disabled
+}
+
+type routingTargetRule struct {
+	coreconf.RouterRule
+	InboundTag coreconf.StringList `json:"inboundTag"`
+}
+
+type routingTargets struct {
+	Rules     []json.RawMessage `json:"rules"`
+	Balancers []json.RawMessage `json:"balancers"`
+}
+
+// Normalize recognized keys before map-based routing transforms, using Go's
+// typed decoder for case folding and last-member precedence.
+func normalizeTargetField(object map[string]json.RawMessage, name string, value any) bool {
+	var alias bool
+	for key := range object {
+		if key != name && strings.EqualFold(key, name) {
+			delete(object, key)
+			alias = true
+		}
+	}
+	raw := object[name]
+	if !alias && !bytes.Equal(raw, []byte("null")) {
+		return false
+	}
+	encoded, _ := json.Marshal(value)
+	if !alias && bytes.Equal(encoded, raw) {
+		return false
+	}
+	object[name] = encoded
+	return true
+}
+
+func normalizeRoutingTargets(raw []byte) json_util.RawMessage {
+	var targets routingTargets
+	var object map[string]json.RawMessage
+	if json.Unmarshal(raw, &targets) != nil || json.Unmarshal(raw, &object) != nil || object == nil {
+		return raw
+	}
+	rulesChanged, balancersChanged := false, false
+	for i, rule := range targets.Rules {
+		var fields map[string]json.RawMessage
+		var target routingTargetRule
+		if json.Unmarshal(rule, &target) != nil || json.Unmarshal(rule, &fields) != nil || fields == nil {
+			continue
+		}
+		outbound := normalizeTargetField(fields, "outboundTag", target.OutboundTag)
+		balancer := normalizeTargetField(fields, "balancerTag", target.BalancerTag)
+		inbound := normalizeTargetField(fields, "inboundTag", target.InboundTag)
+		if outbound || balancer || inbound {
+			targets.Rules[i], _ = json.Marshal(fields)
+			rulesChanged = true
+		}
+	}
+	for i, balancer := range targets.Balancers {
+		var fields map[string]json.RawMessage
+		var target coreconf.BalancingRule
+		if json.Unmarshal(balancer, &target) != nil || json.Unmarshal(balancer, &fields) != nil || fields == nil {
+			continue
+		}
+		tag := normalizeTargetField(fields, "tag", target.Tag)
+		fallback := normalizeTargetField(fields, "fallbackTag", target.FallbackTag)
+		selector := normalizeTargetField(fields, "selector", target.Selectors)
+		if raw := fields["selector"]; len(raw) > 0 && raw[0] == '"' {
+			fields["selector"], _ = json.Marshal(target.Selectors)
+			selector = true
+		}
+		if tag || fallback || selector {
+			targets.Balancers[i], _ = json.Marshal(fields)
+			balancersChanged = true
+		}
+	}
+	rules := normalizeTargetField(object, "rules", targets.Rules)
+	balancers := normalizeTargetField(object, "balancers", targets.Balancers)
+	if !rules && !balancers && !rulesChanged && !balancersChanged {
+		return raw
+	}
+	if rulesChanged {
+		object["rules"], _ = json.Marshal(targets.Rules)
+	}
+	if balancersChanged {
+		object["balancers"], _ = json.Marshal(targets.Balancers)
+	}
+	encoded, _ := json.Marshal(object)
+	return json_util.RawMessage(encoded)
+}
+
+func balancerTargetTags(routing []byte) map[string]bool {
+	var targets routingTargets
+	_ = json.Unmarshal(routing, &targets)
+	tags := make(map[string]bool, len(targets.Balancers))
+	for _, raw := range targets.Balancers {
+		var target outboundTarget
+		if json.Unmarshal(raw, &target) == nil && target.Tag != "" {
+			tags[target.Tag] = true
+		}
+	}
+	return tags
 }
 
 // suppressUnavailableTargets takes everything that depends on a disabled outbound out of cfg, as
@@ -94,11 +216,21 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	if len(disabled) == 0 {
 		return gone, nil
 	}
-	var outbounds []any
+	var outbounds []json.RawMessage
 	if len(cfg.OutboundConfigs) > 0 {
 		if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
 			return gone, err
 		}
+	}
+	type entry struct {
+		tag     string
+		dialers []string
+	}
+	entries := make([]entry, len(outbounds))
+	for i, raw := range outbounds {
+		var target outboundTarget
+		_ = json.Unmarshal(raw, &target)
+		entries[i] = entry{target.Tag, outboundDialerTargets(raw)}
 	}
 	routing := map[string]any{}
 	if len(cfg.RouterConfig) > 0 {
@@ -113,8 +245,8 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	for _, tag := range reverseTags {
 		available[tag] = true
 	}
-	for _, item := range outbounds {
-		if tag := stringField(item, "tag"); tag != "" {
+	for _, item := range entries {
+		if tag := item.tag; tag != "" {
 			available[tag] = true
 		}
 	}
@@ -128,12 +260,12 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	// A lost chain can empty a balancer whose loopback is another balancer's fallback.
 	for changed := true; changed; {
 		changed = false
-		for _, item := range outbounds {
-			tag := stringField(item, "tag")
+		for _, item := range entries {
+			tag := item.tag
 			if tag == "" || gone.outbounds[tag] {
 				continue
 			}
-			if dialsThrough(item, gone.outbounds) || feedsLostBalancer(tag, rules, gone.balancers) {
+			if dialsThrough(item.dialers, gone.outbounds) || feedsLostBalancer(tag, rules, gone.balancers) {
 				gone.outbounds[tag] = true
 				delete(available, tag)
 				changed = true
@@ -148,11 +280,11 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 		}
 	}
 
-	keptOutbounds := make([]any, 0, len(outbounds))
-	for _, item := range outbounds {
+	keptOutbounds := outbounds[:0]
+	for i, item := range entries {
 		// An untagged chain has no name to route to, but it could still be the default outbound.
-		if !gone.outbounds[stringField(item, "tag")] && !dialsThrough(item, gone.outbounds) {
-			keptOutbounds = append(keptOutbounds, item)
+		if !gone.outbounds[item.tag] && !dialsThrough(item.dialers, gone.outbounds) {
+			keptOutbounds = append(keptOutbounds, outbounds[i])
 		}
 	}
 	encoded, err := json.Marshal(keptOutbounds)
@@ -195,27 +327,45 @@ func stringField(item any, key string) string {
 	return value
 }
 
-// dialsThrough finds a dialerProxy naming one of tags at any depth (xhttp downloadSettings and
-// ECH carry their own sockopt), with the key matched case-folded like the core does.
-func dialsThrough(value any, tags map[string]bool) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, child := range v {
-			if tag, ok := child.(string); ok && strings.EqualFold(key, "dialerProxy") && tags[tag] {
-				return true
-			}
-			if dialsThrough(child, tags) {
-				return true
-			}
+// The nested socket options use the core's case-insensitive JSON field matching.
+func outboundDialerTargets(raw json.RawMessage) []string {
+	if !bytes.ContainsRune(raw, '\\') && !containsFoldASCII(string(raw), "dialerproxy") {
+		return nil
+	}
+	var tags []string
+	var visit func(json.RawMessage)
+	visit = func(raw json.RawMessage) {
+		if len(raw) == 0 {
+			return
 		}
-	case []any:
-		for _, child := range v {
-			if dialsThrough(child, tags) {
-				return true
+		switch raw[0] {
+		case '{':
+			var socket struct {
+				DialerProxy string `json:"dialerProxy"`
+			}
+			var object map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &socket)
+			if socket.DialerProxy != "" {
+				tags = append(tags, socket.DialerProxy)
+			}
+			_ = json.Unmarshal(raw, &object)
+			for _, child := range object {
+				visit(child)
+			}
+		case '[':
+			var array []json.RawMessage
+			_ = json.Unmarshal(raw, &array)
+			for _, child := range array {
+				visit(child)
 			}
 		}
 	}
-	return false
+	visit(raw)
+	return tags
+}
+
+func dialsThrough(dialers []string, tags map[string]bool) bool {
+	return slices.ContainsFunc(dialers, func(tag string) bool { return tags[tag] })
 }
 
 func feedsLostBalancer(tag string, rules []any, lost map[string]bool) bool {
@@ -224,11 +374,8 @@ func feedsLostBalancer(tag string, rules []any, lost map[string]bool) bool {
 	}
 	for _, item := range rules {
 		rule, _ := item.(map[string]any)
-		inboundTags, _ := rule["inboundTag"].([]any)
-		for _, inboundTag := range inboundTags {
-			if inboundTag == tag && lost[stringField(rule, "balancerTag")] {
-				return true
-			}
+		if lost[stringField(rule, "balancerTag")] && slices.Contains(readInboundTags(rule["inboundTag"]), tag) {
+			return true
 		}
 	}
 	return false
@@ -332,7 +479,8 @@ type templateReach struct {
 	outbounds json_util.RawMessage
 	noneLeft  bool
 	// owners says what each tag a pin can name stands for, switched off or not.
-	owners map[string]string
+	owners    map[string]string
+	balancers map[string]bool
 }
 
 const (
@@ -340,8 +488,8 @@ const (
 	ownedByBalancer = "balancer"
 )
 
-// tagOwners has the balancer win a shared tag, as the egress bridges do. A subscription outbound is
-// told apart by its content, because its tag moves when the template takes the same one.
+// tagOwners distinguishes a subscription outbound by content because its
+// tag can move when the template claims the same name.
 func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
 	owners := map[string]string{}
 	for _, item := range subscribed {
@@ -351,17 +499,8 @@ func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
 		encoded, _ := json.Marshal(content)
 		owners[stringField(item, "tag")] = "subscription " + string(encoded)
 	}
-	// A section the core could not parse either names nothing.
-	var outbounds []any
-	_ = json.Unmarshal(cfg.OutboundConfigs, &outbounds)
-	for _, item := range outbounds {
-		owners[stringField(item, "tag")] = ownedByTemplate
-	}
-	var routing map[string]any
-	_ = json.Unmarshal(cfg.RouterConfig, &routing)
-	balancers, _ := routing["balancers"].([]any)
-	for _, item := range balancers {
-		owners[stringField(item, "tag")] = ownedByBalancer
+	for _, item := range readOutboundTargets(cfg.OutboundConfigs) {
+		owners[item.Tag] = ownedByTemplate
 	}
 	delete(owners, "")
 	return owners
@@ -383,7 +522,8 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 		return reach, err
 	}
 	reach.owners = tagOwners(cfg, slices.Concat(prepend, appendList))
-	cfg.RouterConfig = stripDisabledRules(cfg.RouterConfig)
+	reach.balancers = balancerTargetTags(cfg.RouterConfig)
+	cfg.RouterConfig = stripDisabledRules(normalizeRoutingTargets(cfg.RouterConfig))
 	disabled := dropDisabledOutbounds(cfg)
 	mergeSubscriptionOutbounds(cfg, prepend, appendList)
 	if disabled != nil {
@@ -448,7 +588,7 @@ func refuseLostEgress(tag string) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell whether outbound %q is enabled: %w", tag, err)
 	}
-	lost := reach.gone.has(tag)
+	lost := reach.gone.pinLost(tag, reach.balancers)
 	if proc := XrayProcess(); !lost && proc != nil && proc.IsRunning() {
 		cfg := proc.GetConfig()
 		lost = cfg != nil && cfg.LostTargets[tag]
@@ -483,17 +623,28 @@ func checkOutboundChange(db *gorm.DB, template string) error {
 
 // lossOf says how a save takes tag from what is pinned to it, or "" when it does not. A tag that
 // already named nothing is no loss.
-func lossOf(before, after templateReach, tag string) string {
-	owner, known := before.owners[tag]
-	switch now, kept := after.owners[tag]; {
-	case known && !kept:
+func (r templateReach) pinOwner(tag string) string {
+	if r.balancers[tag] {
+		return ownedByBalancer
+	}
+	return r.owners[tag]
+}
+
+func lossOf(tag, owner, replacement string, wasLost, lost bool) string {
+	switch {
+	case owner != "" && replacement == "":
 		return fmt.Sprintf("this change removes %q", tag)
-	case known && now != owner:
+	case owner != "" && owner != replacement:
 		return fmt.Sprintf("this change gives %q to another outbound", tag)
-	case after.gone.has(tag) && !before.gone.has(tag):
+	case lost && !wasLost:
 		return fmt.Sprintf("disabling this outbound leaves %q unavailable", tag)
 	}
 	return ""
+}
+
+func pinLoss(before, after templateReach, tag string) string {
+	return lossOf(tag, before.pinOwner(tag), after.pinOwner(tag),
+		before.gone.pinLost(tag, before.balancers), after.gone.pinLost(tag, after.balancers))
 }
 
 func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
@@ -506,24 +657,25 @@ func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 		// A pin this save makes must not start on a target that is already lost.
 		previous.gone = unavailableTargets{}
 	}
-	if loss := lossOf(previous, after, after.geodata); loss != "" {
+	geo := after.geodata
+	if loss := lossOf(geo, previous.owners[geo], after.owners[geo], previous.gone.outbounds[geo], after.gone.outbounds[geo]); loss != "" {
 		return refuse(loss, "geodata updates")
 	}
 	panelTag, err := getStringSetting(db, "panelOutbound")
 	if err != nil {
 		return err
 	}
-	if loss := lossOf(before, after, panelTag); loss != "" {
+	if loss := pinLoss(before, after, panelTag); loss != "" {
 		return refuse(loss, "the panel's own traffic")
 	}
 
 	// Switched off, a node or inbound uses nothing now, but its pin must still name the same
 	// target when it is switched on again. A disabled outbound refuses it by itself then.
 	pinned := func(tag string, enabled bool) string {
-		if !enabled && after.owners[tag] == before.owners[tag] {
+		if !enabled && after.pinOwner(tag) == before.pinOwner(tag) {
 			return ""
 		}
-		return lossOf(before, after, tag)
+		return pinLoss(before, after, tag)
 	}
 	var nodes []*model.Node
 	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {

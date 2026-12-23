@@ -837,15 +837,9 @@ func templateOutboundTags(tpl string) map[string]bool {
 	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil || len(cfg.OutboundConfigs) == 0 {
 		return used
 	}
-	var templateOutbounds []any
-	if err := json.Unmarshal(cfg.OutboundConfigs, &templateOutbounds); err != nil {
-		return used
-	}
-	for _, item := range templateOutbounds {
-		if ob, ok := item.(map[string]any); ok {
-			if tag, _ := ob["tag"].(string); tag != "" {
-				used[tag] = true
-			}
+	for _, outbound := range readOutboundTargets(cfg.OutboundConfigs) {
+		if outbound.Tag != "" {
+			used[outbound.Tag] = true
 		}
 	}
 	return used

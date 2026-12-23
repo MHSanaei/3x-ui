@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -163,6 +165,7 @@ func TestPinToLostTargetIsNeverDialedDirectly(t *testing.T) {
 		name, outbounds, balancers, pin string
 	}{
 		{name: "disabled outbound", outbounds: directOut + "," + proxyOff, pin: "proxy"},
+		{name: "disabled outbound with a case-folded tag", outbounds: directOut + "," + strings.Replace(proxyOff, `"tag":"proxy"`, `"tag":"other","Tag":"proxy"`, 1), pin: "proxy"},
 		{
 			name:      "outbound chained through it",
 			outbounds: directOut + "," + proxyOff + `,{"protocol":"freedom","tag":"exit","streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}`,
@@ -211,6 +214,95 @@ func TestPinToLostTargetIsNeverDialedDirectly(t *testing.T) {
 	}
 }
 
+func TestLiveBalancerRetainsItsPinWhenSameNameOutboundIsDisabled(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	const cfg = `{"outbounds":[` + directOut + `,` + proxyOff + `],"routing":{
+		"Balancers":[{"Tag":"proxy","Selector":["direct"]}],
+		"Rules":[{"ruleTag":"via-outbound","OutboundTag":"proxy","port":"443"},
+			{"ruleTag":"via-balancer","BalancerTag":"proxy","port":"80"}]}}`
+	storeTemplate(t, directOut+","+proxyOn, `{"tag":"proxy","selector":["direct"]}`)
+	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&XraySettingService{}).SaveXraySetting(cfg); err != nil {
+		t.Fatalf("disabling only the same-name outbound broke the live balancer pin: %v", err)
+	}
+	// A restored template can retain case-folded fields verbatim.
+	got := buildTargets(t, cfg)
+	if !slices.Equal(got.outbounds, []string{"direct"}) || !slices.Equal(got.balancers, []string{"proxy"}) ||
+		slices.Contains(got.rules, "via-outbound") || !slices.Contains(got.rules, "via-balancer") {
+		t.Fatalf("incorrect projected targets: %+v", got)
+	}
+	if err := refuseLostEgress("proxy"); err != nil {
+		t.Fatalf("the surviving balancer was refused: %v", err)
+	}
+	generated, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generated.LostTargets["proxy"] || !strings.Contains(string(generated.RouterConfig), `"balancerTag":"proxy"`) ||
+		!slices.ContainsFunc(generated.InboundConfigs, func(in xray.InboundConfig) bool { return in.Tag == PanelEgressInboundTag }) {
+		t.Fatalf("injected egress did not keep the live balancer: %s", generated.RouterConfig)
+	}
+}
+
+func TestDisabledCaseFoldedTagStaysReservedForSubscriptionMerge(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	const switched = `{"protocol":"freedom","Tag":"proxy","enabled":false}`
+	const chain = `{"protocol":"freedom","Tag":"exit","streamSettings":{"sockopt":{"DialerProxy":"proxy"}}}`
+	sub := &model.OutboundSubscription{
+		Url: "https://provider.example/sub", Enabled: true,
+		LastFetchedOutbounds: `[{"protocol":"freedom","tag":"proxy",` + allowAll + `}]`,
+	}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	template := `{"outbounds":[` + directOut + "," + switched + "," + chain + `],"routing":{
+		"rules":[{"ruleTag":"chain","OutboundTag":"exit","port":"443"}]}}`
+	got := buildTargets(t, template)
+	if !slices.Equal(got.outbounds, []string{"direct", "proxy-1"}) || slices.Contains(got.rules, "chain") {
+		t.Fatalf("a subscription took over a disabled tag or left a broken chain: %+v", got)
+	}
+	for _, tag := range []string{"proxy", "exit"} {
+		if err := refuseLostEgress(tag); err == nil {
+			t.Errorf("lost pin %q was not refused", tag)
+		}
+	}
+}
+
+func TestPinnedEgressUsesLiveSharedTagBalancerOnARealCore(t *testing.T) {
+	if os.Getenv("XRAY_E2E_BINARY") == "" {
+		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core")
+	}
+	prepareV6OnlyE2E(t)
+	const selected = `{"protocol":"freedom","tag":"selected","sendThrough":"127.0.0.2",` + allowAll + `}`
+	const pool = `{"Tag":"proxy","Selector":["selected"]}`
+	const disabled = `{"protocol":"freedom","Tag":"proxy","enabled":false,` + allowAll + `}`
+	storeTemplateOnPort(t, freeLoopbackPort(t), directOut+","+selected+","+disabled, pool)
+	if err := (&SettingService{}).SetPanelOutbound("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		_, _ = w.Write([]byte(host))
+	}))
+	t.Cleanup(destination.Close)
+	svc := &XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatalf("start the pinned core: %v", err)
+	}
+	waitForBridge(t, destination.URL)
+	resp, err := (&SettingService{}).NewProxiedHTTPClient(5 * time.Second).Get(destination.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "127.0.0.2" {
+		t.Fatalf("destination client address = %q, %v; want the balancer member's address", body, err)
+	}
+}
+
 func TestUnpinnedRequestsIgnoreADisabledOutbound(t *testing.T) {
 	initDisabledOutboundsDB(t)
 	target, hits := egressTarget(t)
@@ -221,6 +313,18 @@ func TestUnpinnedRequestsIgnoreADisabledOutbound(t *testing.T) {
 
 // The running core is behind the stored template between a save and its apply, in both directions.
 func TestPinnedEgressAcrossSaveAndApplyOnARealCore(t *testing.T) {
+	for _, name := range []string{"tag", "Tag"} {
+		t.Run(name, func(t *testing.T) {
+			rewrite := func(outbound string) string {
+				return strings.Replace(outbound, `"tag":"proxy"`, strconv.Quote(name)+`:"proxy"`, 1)
+			}
+			testPinnedEgressAcrossSaveAndApply(t, rewrite(proxyOn), rewrite(proxyOff))
+		})
+	}
+}
+
+func testPinnedEgressAcrossSaveAndApply(t *testing.T, proxyOn, proxyOff string) {
+	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
 		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core (go build github.com/xtls/xray-core/main)")

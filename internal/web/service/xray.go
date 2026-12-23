@@ -674,11 +674,12 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	xrayConfig.LogConfig = resolveXrayLogPaths(xrayConfig.LogConfig)
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
-	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
-	disabledOutbounds := dropDisabledOutbounds(xrayConfig)
+	balancerTags := balancerTargetTags(xrayConfig.RouterConfig)
+	xrayConfig.RouterConfig = stripDisabledRules(normalizeRoutingTargets(xrayConfig.RouterConfig))
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = sanitizeVlessOutboundTestseeds(xrayConfig.OutboundConfigs)
+	disabledOutbounds := dropDisabledOutbounds(xrayConfig)
 	xrayConfig.OutboundConfigs = upgradeLegacyOutbounds(xrayConfig.OutboundConfigs)
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
 		liftXhttpSessionIDKeys, upgradeStreamLegacyXdns, upgradeStreamLegacyUDPHop, normalizeStreamSocketMask)
@@ -973,7 +974,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 	if disabledOutbounds != nil && !redactOpenVPN && !hasOutbound(xrayConfig.OutboundConfigs) {
 		return nil, errNoOutboundLeft
 	}
-	xrayConfig.LostTargets = unavailable.tags()
+	xrayConfig.LostTargets = unavailable.lostPins(balancerTags)
 	if redactOpenVPN {
 		managed, err := panelOpenVPN.TransformRedacted(json.RawMessage(xrayConfig.OutboundConfigs))
 		if err != nil {
@@ -1014,7 +1015,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if inbound.Protocol != model.MTProto || !inbound.Enable || inbound.NodeID != nil {
 			continue
 		}
-		if !unavailable.has(mtprotoEgressTag(inbound)) {
+		if !xrayConfig.LostTargets[mtprotoEgressTag(inbound)] {
 			injectMtprotoEgress(xrayConfig, inbound)
 		}
 	}
@@ -1051,7 +1052,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			return nil, err
 		}
 		logger.Warning("read panelOutbound setting failed:", err)
-	} else if egressTag != "" && !unavailable.has(egressTag) {
+	} else if egressTag != "" && !xrayConfig.LostTargets[egressTag] {
 		injectPanelEgress(xrayConfig, egressTag)
 	}
 
@@ -1063,7 +1064,7 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		logger.Warning("read nodes for egress injection failed:", err)
 	} else {
 		injectNodeEgresses(xrayConfig, slices.DeleteFunc(nodes, func(n *model.Node) bool {
-			return unavailable.has(n.OutboundTag)
+			return xrayConfig.LostTargets[n.OutboundTag]
 		}))
 	}
 
@@ -1153,15 +1154,11 @@ func injectPanelEgress(cfg *xray.Config, outboundTag string) {
 }
 
 func outboundTagExists(outbounds json_util.RawMessage, tag string) bool {
-	var parsed []struct {
-		Tag string `json:"tag"`
-	}
-	if tag == "" || json.Unmarshal(outbounds, &parsed) != nil {
-		return false
-	}
-	for _, outbound := range parsed {
-		if outbound.Tag == tag {
-			return true
+	if tag != "" {
+		for _, outbound := range readOutboundTargets(outbounds) {
+			if outbound.Tag == tag {
+				return true
+			}
 		}
 	}
 	return false
@@ -1734,7 +1731,7 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 	if len(prepend) == 0 && len(appendList) == 0 {
 		return
 	}
-	var templateOutbounds []any
+	var templateOutbounds []json.RawMessage
 	if len(cfg.OutboundConfigs) > 0 {
 		if err := json.Unmarshal(cfg.OutboundConfigs, &templateOutbounds); err != nil {
 			// Corrupt template outbounds — do not touch the field at all.
@@ -1746,10 +1743,9 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 	// Template outbounds take tag priority (must not be altered by injected subscriptions).
 	usedTags := make(map[string]bool)
 	for _, item := range templateOutbounds {
-		if ob, ok := item.(map[string]any); ok {
-			if tag, _ := ob["tag"].(string); tag != "" {
-				usedTags[tag] = true
-			}
+		var outbound outboundTarget
+		if json.Unmarshal(item, &outbound) == nil && outbound.Tag != "" {
+			usedTags[outbound.Tag] = true
 		}
 	}
 
@@ -1758,7 +1754,9 @@ func mergeSubscriptionOutbounds(cfg *xray.Config, prepend, appendList []any) {
 
 	var merged []any
 	merged = append(merged, prependClean...)
-	merged = append(merged, templateOutbounds...)
+	for _, item := range templateOutbounds {
+		merged = append(merged, item)
+	}
 	merged = append(merged, appendClean...)
 	combined, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
