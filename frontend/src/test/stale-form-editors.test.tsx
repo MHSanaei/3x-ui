@@ -336,4 +336,39 @@ describe('inbound editors after an Advanced tab edit', () => {
     await settle();
     expect(inboundJson().sniffing).toEqual({ enabled: true, destOverride: ['http'] });
   });
+
+  it.each([
+    ['in the form', false],
+    ['in the JSON', true],
+  ])('restores the sniffing choices when the JSON switches it back on, off %s', async (_, json) => {
+    const sniffing = {
+      enabled: true,
+      destOverride: ['http'],
+      domainsExcluded: ['excluded.test'],
+    };
+    openInbound(maskStream('old'), sniffing);
+    await settle();
+    const flip = (from: boolean) =>
+      editInboundJson((text) => text.replace(`"enabled": ${from}`, `"enabled": ${!from}`));
+    openTab('Sniffing');
+    await settle();
+    if (json) await flip(true);
+    else fireEvent.click(within(panel('Sniffing')).getAllByRole('switch', { hidden: true })[0]);
+    await settle();
+    expect(inboundJson().sniffing).toEqual({ enabled: false });
+    await flip(false);
+    expect(inboundJson().sniffing).toEqual(sniffing);
+    openTab('Sniffing');
+    expect(within(panel('Sniffing')).queryByText('excluded.test')).not.toBeNull();
+  });
+
+  it('switches a new sniffing on from the JSON with the destinations it will store', async () => {
+    openInbound(maskStream('old'));
+    await settle();
+    await editInboundJson((text) => text.replace('"enabled": false', '"enabled": true'));
+    expect(inboundJson().sniffing).toEqual({
+      enabled: true,
+      destOverride: ['http', 'tls', 'quic', 'fakedns'],
+    });
+  });
 });
