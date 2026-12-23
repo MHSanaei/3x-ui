@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  queryOptions,
+  useMutation,
+  usePrefetchQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { HttpUtil, Msg } from '@/utils';
@@ -101,7 +107,6 @@ export interface UseXraySettingResult {
   subscriptionOutboundTags: string[];
   openvpnEnabled: boolean;
   openvpnStatuses: XrayConfigPayload['openvpnStatuses'];
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   fetchAll: () => Promise<void>;
@@ -144,6 +149,24 @@ async function fetchOutboundsTraffic(): Promise<OutboundTrafficRow[]> {
   return Array.isArray(validated.obj) ? validated.obj : [];
 }
 
+const outboundsTrafficQuery = queryOptions({
+  queryKey: keys.xray.outboundsTraffic(),
+  queryFn: fetchOutboundsTraffic,
+  staleTime: Infinity,
+});
+
+// Selecting one tag re-renders only the cell whose own counters moved.
+export function useOutboundTraffic(tag?: string): { up: number; down: number } {
+  const { data } = useQuery({
+    ...outboundsTrafficQuery,
+    select: (rows) => {
+      const row = rows.find((r) => r.tag === tag);
+      return { up: row?.up ?? 0, down: row?.down ?? 0 };
+    },
+  });
+  return data ?? { up: 0, down: 0 };
+}
+
 export function useXraySetting(): UseXraySettingResult {
   const queryClient = useQueryClient();
 
@@ -153,11 +176,8 @@ export function useXraySetting(): UseXraySettingResult {
     staleTime: Infinity,
   });
 
-  const trafficQuery = useQuery({
-    queryKey: keys.xray.outboundsTraffic(),
-    queryFn: fetchOutboundsTraffic,
-    staleTime: Infinity,
-  });
+  // Only warmed here: subscribing would re-render every Xray section on each traffic push.
+  usePrefetchQuery(outboundsTrafficQuery);
   const hasConfiguredOpenVPN = hasActiveOpenVPNOutbound(configQuery.data?.xraySetting?.outbounds);
   const openvpnStatusActive = Boolean(
     configQuery.data?.openvpnEnabled &&
@@ -464,8 +484,6 @@ export function useXraySetting(): UseXraySettingResult {
     savedXraySetting === xraySetting &&
     savedOutboundTestUrl === normalizeOutboundTestUrl(outboundTestUrl);
 
-  const outboundsTraffic = useMemo(() => trafficQuery.data ?? [], [trafficQuery.data]);
-
   return useMemo(
     () => ({
       fetched,
@@ -489,7 +507,6 @@ export function useXraySetting(): UseXraySettingResult {
             openvpnStatusQuery.data != null
           ? openvpnStatusQuery.data
           : config?.openvpnStatuses,
-      outboundsTraffic,
       outboundTestStates,
       testingAll,
       fetchAll,
@@ -520,7 +537,6 @@ export function useXraySetting(): UseXraySettingResult {
       openvpnStatusActive,
       openvpnStatusQuery.data,
       openvpnStatusQuery.dataUpdatedAt,
-      outboundsTraffic,
       outboundTestStates,
       testingAll,
       fetchAll,

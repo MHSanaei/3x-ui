@@ -4,16 +4,12 @@ import { Button, Table, Tag, Tooltip } from 'antd';
 import { ThunderboltOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
-import { SizeFormatter } from '@/utils';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { outboundTestKey } from '@/hooks/useXraySetting';
-import type {
-  OutboundTestMode,
-  OutboundTestState,
-  OutboundTrafficRow,
-} from '@/hooks/useXraySetting';
+import type { OutboundTestMode, OutboundTestState } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
+import OutboundTrafficCell from './OutboundTrafficCell';
 import TestResultPopover from './TestResultPopover';
 import {
   effectiveTestMode,
@@ -23,12 +19,10 @@ import {
   showSecurity,
   testModeLabel,
   testResult,
-  trafficFor,
 } from './outbounds-tab-helpers';
 
 interface SubscriptionOutboundsProps {
   subscriptionOutbounds: unknown[];
-  outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   testMode: OutboundTestMode;
   isMobile: boolean;
@@ -40,7 +34,6 @@ interface SubscriptionOutboundsProps {
 // by tag and they can be latency-tested via the same backend endpoint.
 export default function SubscriptionOutbounds({
   subscriptionOutbounds,
-  outboundsTraffic,
   outboundTestStates,
   testMode,
   isMobile,
@@ -96,16 +89,7 @@ export default function SubscriptionOutbounds({
     );
   };
 
-  const trafficCell = (record: OutboundRow) => {
-    const tr = trafficFor(outboundsTraffic, record);
-    return (
-      <>
-        <span className="traffic-up">↑ {SizeFormatter.sizeFormat(tr.up)}</span>
-        <span className="traffic-sep" />
-        <span className="traffic-down">↓ {SizeFormatter.sizeFormat(tr.down)}</span>
-      </>
-    );
-  };
+  const trafficCell = (record: OutboundRow) => <OutboundTrafficCell tag={record.tag} />;
 
   const latencyCell = (record: OutboundRow) => {
     const r = testResult(outboundTestStates, record.testKey);

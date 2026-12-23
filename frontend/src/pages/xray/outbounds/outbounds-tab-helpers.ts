@@ -3,11 +3,7 @@ import type { TFunction } from 'i18next';
 import { flatServerSettings } from '@/lib/xray/flat-server';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { isUdpOutbound } from '@/hooks/useXraySetting';
-import type {
-  OutboundTestMode,
-  OutboundTestState,
-  OutboundTrafficRow,
-} from '@/hooks/useXraySetting';
+import type { OutboundTestMode, OutboundTestState } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
 
@@ -79,14 +75,6 @@ export function effectiveTestMode(o: unknown, mode: OutboundTestMode): OutboundT
 
 export function testModeLabel(mode: string, t: TFunction): string {
   return mode === 'real' ? t('pages.xray.outbound.modeRealDelay') : mode.toUpperCase();
-}
-
-export function trafficFor(
-  outboundsTraffic: OutboundTrafficRow[],
-  o: OutboundRow,
-): { up: number; down: number } {
-  const tr = outboundsTraffic.find((x) => x.tag === o.tag);
-  return { up: tr?.up || 0, down: tr?.down || 0 };
 }
 
 export function countryFlag(country?: string): string {

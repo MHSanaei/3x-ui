@@ -70,7 +70,6 @@ export default function XrayPage() {
     clientReverseTags,
     subscriptionOutbounds,
     subscriptionOutboundTags,
-    outboundsTraffic,
     outboundTestStates,
     testingAll,
     fetchAll,
@@ -241,7 +240,6 @@ export default function XrayPage() {
           <OutboundsTab
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
-            outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}

@@ -52,7 +52,6 @@ describe('dates follow the panel calendar', () => {
         <OutboundsTab
           templateSettings={{ outbounds: [] } as unknown as XraySettingsValue}
           setTemplateSettings={vi.fn()}
-          outboundsTraffic={[]}
           outboundTestStates={{}}
           testingAll={false}
           inboundTags={[]}

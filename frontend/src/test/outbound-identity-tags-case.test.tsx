@@ -28,7 +28,6 @@ function renderTab(settings: XraySettingsValue) {
       <OutboundsTab
         templateSettings={settings}
         setTemplateSettings={vi.fn()}
-        outboundsTraffic={[]}
         outboundTestStates={{}}
         testingAll={false}
         inboundTags={[]}
