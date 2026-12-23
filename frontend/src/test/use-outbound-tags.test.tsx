@@ -90,6 +90,31 @@ describe('outbound tag pickers', () => {
     );
   });
 
+  it('lets a balancer decide for a tag it shares with an outbound', async () => {
+    mockConfig({
+      outbounds: [
+        { tag: 'exit', protocol: 'freedom' },
+        { tag: 'lost', protocol: 'freedom' },
+        { tag: 'live', protocol: 'freedom', enabled: false },
+        { tag: 'off', protocol: 'freedom', enabled: false },
+      ],
+      routing: {
+        balancers: [
+          { tag: 'live', selector: ['exit'] },
+          { tag: 'lost', selector: ['off'] },
+        ],
+      },
+    });
+    const wrapper = wrapperFor();
+    const flat = renderHook(() => useOutboundTags(), { wrapper });
+    const grouped = renderHook(() => useOutboundTagGroups(), { wrapper });
+
+    await waitFor(() => expect(flat.result.current.data).toEqual(['exit', 'live']));
+    await waitFor(() =>
+      expect(grouped.result.current.data).toEqual({ outbounds: ['exit'], balancers: ['live'] }),
+    );
+  });
+
   it('offers no subscription outbound that dials through a disabled one', async () => {
     mockConfig(
       {

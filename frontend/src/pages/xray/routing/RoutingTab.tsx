@@ -72,10 +72,6 @@ export default function RoutingTab({
     () => resolveOutboundAvailability(templateSettings, externalOutbounds),
     [templateSettings, externalOutbounds],
   );
-  const disabledTags = useMemo(
-    () => new Set([...availability.outbounds.keys(), ...availability.balancers]),
-    [availability],
-  );
 
   const rows: RuleRow[] = useMemo(
     () =>
@@ -415,7 +411,7 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
-        disabledTags={disabledTags}
+        availability={availability}
         takenRuleTags={rules.flatMap((rule, i) =>
           rule.ruleTag && i !== editingIndex ? [rule.ruleTag] : [],
         )}

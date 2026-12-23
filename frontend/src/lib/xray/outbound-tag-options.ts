@@ -7,7 +7,7 @@ export interface OutboundTagOption {
 /** A disabled outbound stays readable where it is already selected, but cannot be picked anew. */
 export function outboundTagOptions(
   tags: readonly string[],
-  disabledTags: ReadonlySet<string> | undefined,
+  disabledTags: { has(tag: string): boolean } | undefined,
   disabledLabel: string,
 ): OutboundTagOption[] {
   return tags.map((tag) =>

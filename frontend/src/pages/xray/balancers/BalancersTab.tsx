@@ -138,10 +138,10 @@ export default function BalancersTab({
     return [...tags];
   }, [templateSettings?.outbounds, clientReverseTags, subscriptionOutboundTags]);
 
-  const disabledTags = useMemo(() => {
-    const lost = resolveOutboundAvailability(templateSettings, externalOutbounds);
-    return new Set([...lost.outbounds.keys(), ...lost.balancers]);
-  }, [templateSettings, externalOutbounds]);
+  const availability = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
 
   const otherTags = useMemo(() => {
     if (editingIndex == null) return rows.map((b) => b.tag).filter(Boolean);
@@ -156,8 +156,8 @@ export default function BalancersTab({
   }, [otherTags]);
 
   const overrideOptions: Array<{ value: string; label: React.ReactNode }> = useMemo(() => {
-    return outboundTagOptions(outboundTags, disabledTags, t('disabled'));
-  }, [outboundTags, disabledTags, t]);
+    return outboundTagOptions(outboundTags, availability.outbounds, t('disabled'));
+  }, [outboundTags, availability, t]);
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -560,7 +560,7 @@ export default function BalancersTab({
         open={modalOpen}
         balancer={editingBalancer}
         outboundTags={outboundTags}
-        disabledTags={disabledTags}
+        availability={availability}
         balancerTags={balancerTags}
         balancers={balancerObjects}
         templateSettings={templateSettings}

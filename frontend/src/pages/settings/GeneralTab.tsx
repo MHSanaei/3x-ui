@@ -11,7 +11,11 @@ import {
 } from '@ant-design/icons';
 import { selectTagRender } from '@/components/form';
 import type { AllSetting } from '@/models/setting';
-import { externalOutboundsOf, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  externalOutboundsOf,
+  isPinnableOutbound,
+  resolveOutboundAvailability,
+} from '@/lib/xray/outbound-availability';
 import type { XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import type { InboundListOrder } from '@/schemas/setting';
@@ -98,13 +102,13 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
           const rec = o as Record<string, unknown>;
           if (isOutboundProtocol(rec, 'blackhole')) continue; // never a useful egress
           const tag = rec.tag;
-          if (typeof tag === 'string' && tag && !lost.outbounds.has(tag)) tags.add(tag);
+          if (typeof tag === 'string' && tag && isPinnableOutbound(tag, lost)) tags.add(tag);
         }
         const subTags = Array.isArray(payload.subscriptionOutboundTags)
           ? payload.subscriptionOutboundTags
           : [];
         for (const tag of subTags) {
-          if (typeof tag === 'string' && tag && !lost.outbounds.has(tag)) tags.add(tag);
+          if (typeof tag === 'string' && tag && isPinnableOutbound(tag, lost)) tags.add(tag);
         }
         const balancerTags: string[] = [];
         const routing = (template.routing || {}) as Record<string, unknown>;

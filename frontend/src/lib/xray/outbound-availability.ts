@@ -48,6 +48,9 @@ type Raw = Record<string, unknown>;
 type RuleTarget = { outboundTag?: unknown; balancerTag?: unknown };
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+// The core also takes a list as one comma-separated string.
+const names = (value: unknown): string[] =>
+  typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value.map(text) : [];
 const list = (value: unknown): Raw[] =>
   Array.isArray(value) ? value.filter((v): v is Raw => !!v && typeof v === 'object') : [];
 
@@ -106,15 +109,12 @@ export function resolveOutboundAvailability(
   const feedsLostBalancer = (tag: string) =>
     isLoopback(tag) &&
     rules.some(
-      (rule) =>
-        Array.isArray(rule.inboundTag) &&
-        rule.inboundTag.includes(tag) &&
-        lostBalancers.has(text(rule.balancerTag)),
+      (rule) => names(rule.inboundTag).includes(tag) && lostBalancers.has(text(rule.balancerTag)),
     );
   const balancerLost = (balancer: Raw) => {
     const fallback = text(balancer.fallbackTag);
     if (available.has(fallback)) return false;
-    const selectors = Array.isArray(balancer.selector) ? balancer.selector.map(text) : [];
+    const selectors = names(balancer.selector);
     if (selectors.some((selector) => hasPrefix(available, selector))) return false;
     return lost.has(fallback) || selectors.some((selector) => hasPrefix(lost.keys(), selector));
   };
@@ -139,6 +139,14 @@ export function resolveOutboundAvailability(
     }
   }
   return { outbounds: lost, balancers: lostBalancers };
+}
+
+/**
+ * Whether an egress pinned to an outbound's tag still gets one. A balancer owns the tag it shares,
+ * so a lost one takes the pin with it even while the outbound runs.
+ */
+export function isPinnableOutbound(tag: string, availability: OutboundAvailability): boolean {
+  return !availability.outbounds.has(tag) && !availability.balancers.has(tag);
 }
 
 /** The core reads outboundTag first, so a balancerTag beside it is unused. */

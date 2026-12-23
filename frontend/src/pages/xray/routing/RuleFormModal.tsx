@@ -1,4 +1,5 @@
 import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
+import type { OutboundAvailability } from '@/lib/xray/outbound-availability';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -69,7 +70,7 @@ interface RuleFormModalProps {
   inboundTags: string[];
   outboundTags: string[];
   balancerTags: string[];
-  disabledTags?: ReadonlySet<string>;
+  availability?: OutboundAvailability;
   // A rule shared with nodes: no inbound tags, and targets are typed because they live on the nodes.
   shared?: boolean;
   // Tags of the other rules: the core refuses a config in which two rules share one.
@@ -214,7 +215,7 @@ export default function RuleFormModal({
   rule,
   inboundTags,
   outboundTags,
-  disabledTags,
+  availability,
   balancerTags,
   shared,
   takenRuleTags = [],
@@ -620,7 +621,11 @@ export default function RuleFormModal({
               <Select
                 options={[
                   { value: '', label: '(none)' },
-                  ...outboundTagOptions(outboundTags.filter(Boolean), disabledTags, t('disabled')),
+                  ...outboundTagOptions(
+                    outboundTags.filter(Boolean),
+                    availability?.outbounds,
+                    t('disabled'),
+                  ),
                 ]}
               />
             )}
@@ -637,7 +642,11 @@ export default function RuleFormModal({
               <Select
                 options={[
                   { value: '', label: '(none)' },
-                  ...outboundTagOptions(balancerTags.filter(Boolean), disabledTags, t('disabled')),
+                  ...outboundTagOptions(
+                    balancerTags.filter(Boolean),
+                    availability?.balancers,
+                    t('disabled'),
+                  ),
                 ]}
               />
             )}

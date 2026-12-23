@@ -428,5 +428,69 @@
         "direct"
       ]
     }
+  },
+  {
+    "name": "a live balancer keeps running beside a disabled outbound with its tag",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "proxy",
+        "selector": [
+          "direct"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
+  },
+  {
+    "name": "a lost balancer does not take a live outbound with its tag along",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      },
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "enabled": false
+      }
+    ],
+    "balancers": [
+      {
+        "tag": "direct",
+        "selector": [
+          "proxy"
+        ]
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [
+        "direct"
+      ],
+      "running": [
+        "direct"
+      ]
+    }
   }
 ]

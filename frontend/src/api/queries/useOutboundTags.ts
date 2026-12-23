@@ -3,7 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { keys } from '@/api/queryKeys';
 import { fetchXrayConfig } from '@/hooks/useXraySetting';
 import { isOutboundProtocol } from '@/schemas/primitives';
-import { externalOutboundsOf, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  externalOutboundsOf,
+  isPinnableOutbound,
+  resolveOutboundAvailability,
+} from '@/lib/xray/outbound-availability';
 
 // Traffic pinned to a disabled outbound has nowhere to go, so no picker offers one.
 function availabilityOf(data: Awaited<ReturnType<typeof fetchXrayConfig>>) {
@@ -25,12 +29,12 @@ export function useOutboundTags(opts?: { excludeBlackhole?: boolean }) {
       const tags = new Set<string>();
       for (const o of data?.xraySetting?.outbounds ?? []) {
         const ob = o as { tag?: string; protocol?: string } | null;
-        if (!ob?.tag || lost.outbounds.has(ob.tag)) continue;
+        if (!ob?.tag || !isPinnableOutbound(ob.tag, lost)) continue;
         if (excludeBlackhole && isOutboundProtocol(ob, 'blackhole')) continue;
         tags.add(ob.tag);
       }
       for (const t of data?.subscriptionOutboundTags ?? []) {
-        if (t && !lost.outbounds.has(t)) tags.add(t);
+        if (t && isPinnableOutbound(t, lost)) tags.add(t);
       }
       // Balancers are valid routing targets too — injectMtprotoEgress emits a
       // balancerTag rule when the chosen tag names a balancer.
@@ -64,12 +68,12 @@ export function useOutboundTagGroups(opts?: { excludeBlackhole?: boolean }) {
       const outbounds = new Set<string>();
       for (const o of data?.xraySetting?.outbounds ?? []) {
         const ob = o as { tag?: string; protocol?: string } | null;
-        if (!ob?.tag || lost.outbounds.has(ob.tag)) continue;
+        if (!ob?.tag || !isPinnableOutbound(ob.tag, lost)) continue;
         if (excludeBlackhole && isOutboundProtocol(ob, 'blackhole')) continue;
         outbounds.add(ob.tag);
       }
       for (const t of data?.subscriptionOutboundTags ?? []) {
-        if (t && !lost.outbounds.has(t)) outbounds.add(t);
+        if (t && isPinnableOutbound(t, lost)) outbounds.add(t);
       }
       const balancers: string[] = [];
       const bal = (

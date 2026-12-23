@@ -111,6 +111,19 @@ describe('cases shared with the config builder', () => {
   });
 });
 
+it('loses a loopback fed by a rule that lists its inbounds in one string', () => {
+  const lost = resolveOutboundAvailability(
+    template({
+      outbounds: [{ tag: 'direct' }, { tag: 'us-1', enabled: false }, { tag: '_bl_us' }],
+      routing: {
+        rules: [{ inboundTag: '_bl_us,_bl_other', balancerTag: 'us' }],
+        balancers: [{ tag: 'us', selector: ['us-1'] }],
+      },
+    }),
+  );
+  expect([...lost.outbounds.keys()]).toEqual(['us-1', '_bl_us']);
+});
+
 describe('planOutboundDisable', () => {
   const settings = template({
     outbounds: [
