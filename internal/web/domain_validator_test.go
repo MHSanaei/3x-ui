@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/robfig/cron/v3"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -22,24 +23,29 @@ func TestPanelDomainValidatorCanonicalizesSavedExpandedIPv6(t *testing.T) {
 	}
 	previous := global.GetWebServer()
 	s := NewServer(nil)
-	s.cron = cron.New(cron.WithLocation(time.Local), cron.WithSeconds())
-	global.SetWebServer(s)
 	t.Cleanup(func() {
 		s.cancel()
+		if s.wsHub != nil {
+			s.wsHub.Stop()
+		}
 		global.SetWebServer(previous)
 	})
+	s.cron = cron.New(cron.WithLocation(time.Local), cron.WithSeconds())
+	global.SetWebServer(s)
 	engine, err := s.initRouter()
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	const route = "/_domain-validator-test"
+	engine.GET(route, func(c *gin.Context) { c.Status(http.StatusOK) })
+	req := httptest.NewRequest(http.MethodGet, route, nil)
 	req.Host = "[2001:db8::1]"
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
-	if rec.Code == http.StatusForbidden {
-		t.Fatal("panel router refused a compressed Host for an expanded saved IPv6 domain")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("panel router returned %d for a compressed Host, want 200", rec.Code)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req = httptest.NewRequest(http.MethodGet, route, nil)
 	req.Host = "[2001:db8::2]"
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
