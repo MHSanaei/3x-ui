@@ -287,4 +287,28 @@ describe('useXraySetting', () => {
     await waitFor(() => expect(result.current.fetched).toBe(true));
     expect(statusCalls).toHaveLength(0);
   });
+
+  // The core takes one pool as an object and any letter case for the key; the DNS tab showed
+  // neither, and adding a pool there replaced or duplicated the stored one.
+  it('hands the tabs one shape for FakeDNS, loaded or typed in the raw editor', async () => {
+    const pool = { ipPool: '10.9.0.0/16', poolSize: 100 };
+    const payload = xrayPayload({ xraySetting: { fakeDns: pool } });
+    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+      if (url === '/panel/api/xray/') return new Msg(true, '', JSON.stringify(payload));
+      return new Msg(true, '');
+    });
+    const queryClient = makeTestQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useXraySetting(), { wrapper });
+
+    await waitFor(() => expect(result.current.fetched).toBe(true));
+    expect(result.current.templateSettings).toEqual({ fakedns: [pool] });
+
+    const typed = JSON.stringify({ FakeDNS: { ...pool, poolSize: 200 } });
+    act(() => result.current.setXraySetting(typed));
+    expect(result.current.templateSettings).toEqual({ fakedns: [{ ...pool, poolSize: 200 }] });
+    expect(result.current.xraySetting).toBe(typed);
+  });
 });

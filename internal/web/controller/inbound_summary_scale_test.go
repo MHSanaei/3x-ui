@@ -43,18 +43,26 @@ const summaryScaleToken = "disposable-inbound-summary-scale-token"
 type summaryScaleSQL struct {
 	gormlog.Interface
 	count atomic.Int64
+	nanos atomic.Int64
 }
 
-func (m *summaryScaleSQL) Trace(context.Context, time.Time, func() (string, int64), error) {
+func (m *summaryScaleSQL) Trace(_ context.Context, start time.Time, _ func() (string, int64), _ error) {
 	m.count.Add(1)
+	m.nanos.Add(time.Since(start).Nanoseconds())
 }
 
 type summaryHTTPSample struct {
-	Decoded int           `json:"decodedBytes"`
-	Wire    int           `json:"gzipBytes"`
-	Request time.Duration `json:"requestNs"`
-	TTFB    time.Duration `json:"ttfbNs"`
-	Queries int64         `json:"sqlCalls"`
+	Decoded   int           `json:"decodedBytes"`
+	Wire      int           `json:"gzipBytes"`
+	Request   time.Duration `json:"requestNs"`
+	TTFB      time.Duration `json:"ttfbNs"`
+	Queries   int64         `json:"sqlCalls"`
+	SQL       time.Duration `json:"sqlNs"`
+	Allocated uint64        `json:"allocatedBytes"`
+	Allocs    uint64        `json:"allocations"`
+	HeapAfter uint64        `json:"heapAfterBytes"`
+	GC        uint32        `json:"gcCycles"`
+	PoolWait  time.Duration `json:"poolWaitNs"`
 }
 
 // TestAuthenticatedInboundSummaryScale compares the real routes under the same bearer-authenticated workload.
@@ -410,7 +418,14 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	}
 	request.Header.Set("Authorization", "Bearer "+summaryScaleToken)
 	request.Header.Set("Accept-Encoding", "gzip")
-	before := meter.count.Load()
+	pool, err := database.GetDB().DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var memBefore, memAfter runtime.MemStats
+	runtime.ReadMemStats(&memBefore)
+	waitBefore := pool.Stats().WaitDuration
+	before, sqlBefore := meter.count.Load(), meter.nanos.Load()
 	start := time.Now()
 	var ttfb time.Duration
 	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
@@ -423,6 +438,9 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	defer response.Body.Close()
 	wire, err := io.ReadAll(response.Body)
 	elapsed := time.Since(start)
+	sqlCalls, sqlTime := meter.count.Load()-before, time.Duration(meter.nanos.Load()-sqlBefore)
+	wait := pool.Stats().WaitDuration - waitBefore
+	runtime.ReadMemStats(&memAfter)
 	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Content-Encoding") != "gzip" {
 		t.Fatalf("%s: status=%d encoding=%q error=%v", route, response.StatusCode, response.Header.Get("Content-Encoding"), err)
 	}
@@ -435,7 +453,6 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 	if err != nil || !bytes.HasPrefix(decoded, []byte(`{"success":true`)) {
 		t.Fatalf("read %s response: bytes=%d err=%v", route, len(decoded), err)
 	}
-	sqlCalls := meter.count.Load() - before
 	verifySummaryScaleHTTP(t, route, decoded, expected)
 	if payloadDir != "" {
 		name := strings.ReplaceAll(route, "/", "-") + ".json"
@@ -443,7 +460,11 @@ func measureSummaryHTTP(t *testing.T, server *httptest.Server, meter *summarySca
 			t.Fatal(err)
 		}
 	}
-	return summaryHTTPSample{Decoded: len(decoded), Wire: len(wire), Request: elapsed, TTFB: ttfb, Queries: sqlCalls}
+	return summaryHTTPSample{
+		Decoded: len(decoded), Wire: len(wire), Request: elapsed, TTFB: ttfb, Queries: sqlCalls,
+		SQL: sqlTime, Allocated: memAfter.TotalAlloc - memBefore.TotalAlloc, Allocs: memAfter.Mallocs - memBefore.Mallocs,
+		HeapAfter: memAfter.HeapAlloc, GC: memAfter.NumGC - memBefore.NumGC, PoolWait: wait,
+	}
 }
 
 func verifySummaryScaleHTTP(t *testing.T, route string, raw []byte, expected map[int]summaryExpectedRow) {

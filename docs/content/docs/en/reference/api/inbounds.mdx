@@ -443,8 +443,9 @@ _openapi:
           numbered by its position in settings.accounts, or a single anonymous
           entry with account 0 for noauth. Credentials are percent-encoded on
           their own; plain is empty when the host or a credential contains a
-          colon. The response holds the passwords and is sent with
-          Cache-Control: no-store.'
+          colon. Behind TLS only http is set, as an https:// link, and an
+          endpoint behind REALITY has no links. The response holds the passwords
+          and is sent with Cache-Control: no-store.'
         heading: list-the-proxy-links-of-an-owned-mixed-inbound
       - content: Returns newline-delimited InboundInfoPage objects from one stored
           snapshot. Each contains at most 50 peers. Export consumers must check

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -15,10 +16,7 @@ func readInboundTags(raw any) []string {
 	case []string:
 		return append([]string(nil), tags...)
 	case string:
-		if tags == "" {
-			return nil
-		}
-		return []string{tags}
+		return splitCoreStringList(tags)
 	case []any:
 		out := make([]string, 0, len(tags))
 		for _, item := range tags {
@@ -30,6 +28,11 @@ func readInboundTags(raw any) []string {
 	default:
 		return nil
 	}
+}
+
+// splitCoreStringList splits the comma form the core accepts wherever a rule takes a list.
+func splitCoreStringList(value string) []string {
+	return slices.DeleteFunc(strings.Split(value, ","), func(item string) bool { return item == "" })
 }
 
 func writeInboundTags(rule map[string]any, tags []string) {
@@ -306,7 +309,7 @@ func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (b
 	if err != nil || !changed {
 		return false, err
 	}
-	if err := s.SaveXraySetting(updated); err != nil {
+	if err := s.saveEditedTemplate(updated); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -343,7 +346,7 @@ func (s *XraySettingService) RemoveInboundTagReferences(deletedTag string) (bool
 	if err != nil || !changed {
 		return false, err
 	}
-	if err := s.SaveXraySetting(updated); err != nil {
+	if err := s.saveEditedTemplate(updated); err != nil {
 		return false, err
 	}
 	return true, nil

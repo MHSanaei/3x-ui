@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"gorm.io/gorm"
@@ -57,6 +58,7 @@ func withCLIWorkingDatabase(work func() error) error {
 		defer cancel()
 		lease, err = database.AcquireConfiguredMaintenance(wait, false)
 		if err == nil {
+			log.Printf("database maintenance: pid=%d database is in use by another process (normally the running panel); using shared access", os.Getpid())
 			err = database.OpenInitializedDB(config.GetDBPath())
 		}
 	}
