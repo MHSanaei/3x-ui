@@ -173,6 +173,11 @@ put specific rules above general ones.
 }
 ```
 
+Every rule needs at least one condition and a target, and no two rules may share a
+`ruleTag`. The panel refuses to save a rule Xray would reject, and says which one. A
+rule can also have a **webhook**: for each connection it matches, Xray sends the user,
+the addresses and the tags to that URL, so use only a server you trust.
+
 ### Regional geo databases
 
 `geoip.dat` and `geosite.dat` ship with the panel. The Iran and Russia databases

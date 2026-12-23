@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { z } from 'zod';
 import { Alert, Button, Form, Input, Modal, Select, Space, Spin, Typography, message } from 'antd';
 import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 
@@ -24,11 +25,18 @@ const FILE_NAME_PATTERN = /^[A-Za-z0-9._-]+\.dat$/i;
 
 function fileNameFromUrl(url: string): string {
   try {
-    const seg = new URL(url).pathname.split('/').filter(Boolean).pop() || '';
+    const path = new URL(url).pathname.replace(/\.gz$/i, '');
+    const seg = path.split('/').filter(Boolean).pop() || '';
     return FILE_NAME_PATTERN.test(seg) ? seg : '';
   } catch {
     return '';
   }
+}
+
+// The save checks the schedule with the core's own parser; this only catches a wrong field count.
+function looksLikeSchedule(cron: string): boolean {
+  const schedule = cron.replace(/^(CRON_)?TZ=\S+\s+/, '');
+  return schedule.startsWith('@') || schedule.split(/\s+/).length === 5;
 }
 
 export default function GeodataSection({ active, onBusy, onClose }: GeodataSectionProps) {
@@ -58,9 +66,11 @@ export default function GeodataSection({ active, onBusy, onClose }: GeodataSecti
       try {
         const msg = await HttpUtil.post('/panel/api/xray/', undefined, { silent: true });
         if (left || !msg?.success || typeof msg.obj !== 'string') return;
-        const parsed = XrayConfigPayloadSchema.safeParse(JSON.parse(msg.obj));
-        if (!parsed.success) return;
-        const payload = parsed.data;
+        const raw = JSON.parse(msg.obj) as z.infer<typeof XrayConfigPayloadSchema>;
+        const parsed = XrayConfigPayloadSchema.safeParse(raw);
+        // This form reads little of the template, so a rule or balancer it cannot parse is no obstacle.
+        const payload = parsed.success ? parsed.data : raw;
+        if (!payload.xraySetting) return;
         const next = payload.xraySetting as Record<string, unknown>;
         setTemplate(next);
         outboundTestUrlRef.current =
@@ -140,7 +150,10 @@ export default function GeodataSection({ active, onBusy, onClose }: GeodataSecti
       }
     }
     const cronValue = cron.trim();
-    if (assets.length > 0 && cronValue && cronValue.split(/\s+/).length !== 5) {
+    const stored = (template.geodata ?? {}) as { cron?: unknown; assets?: unknown[] };
+    // With no files the core still reloads the ones on disk, so such a schedule is kept.
+    const scheduleOnly = Boolean(stored.cron && !stored.assets?.length && cronValue);
+    if ((assets.length > 0 || scheduleOnly) && cronValue && !looksLikeSchedule(cronValue)) {
       messageApi.error(t('pages.index.geodataInvalidCron'));
       return;
     }
@@ -152,10 +165,10 @@ export default function GeodataSection({ active, onBusy, onClose }: GeodataSecti
       cancelText: t('cancel'),
       onOk: async () => {
         const next: Record<string, unknown> = { ...template };
-        if (assets.length === 0) {
+        if (assets.length === 0 && !scheduleOnly) {
           delete next.geodata;
         } else {
-          const geodata: Record<string, unknown> = { assets };
+          const geodata: Record<string, unknown> = assets.length > 0 ? { assets } : {};
           if (cronValue) geodata.cron = cronValue;
           if (outbound) geodata.outbound = outbound;
           next.geodata = geodata;

@@ -807,6 +807,9 @@ func PrepareApplyRoutingConfig(routing []byte) (func(*XrayAPI) error, error) {
 // buildReloadableRouting builds the rules and balancers RoutingService.AddRule swaps in.
 // The Lua routing script is fixed at core start, so its file is never resolved here.
 func buildReloadableRouting(routing []byte) (*router.Config, error) {
+	if err := ValidateRouting(routing); err != nil {
+		return nil, err
+	}
 	// Rules referencing geoip:/geosite: need the dat files; point xray-core's
 	// in-process loader at the panel's bin folder where they live.
 	ensureXrayAssetLocation()

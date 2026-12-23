@@ -22,7 +22,7 @@ import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import { originalRuleIndex, toRuleRow } from './helpers';
+import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
@@ -65,8 +65,7 @@ export default function RoutingTab({
   const rows: RuleRow[] = useMemo(
     () =>
       rules.map(toRuleRow).filter((r) => {
-        const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
-        return !inboundTags.some(isBalancerLoopbackTag);
+        return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
       }),
     [rules],
   );
@@ -263,7 +262,7 @@ export default function RoutingTab({
   const draggedIndex = drag?.from ?? null;
   const dropTargetIndex = drag?.to ?? null;
 
-  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute);
+  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute || r.process);
   const hasBalancer = rows.some((r) => r.balancerTag);
 
   const desktopColumns = useRoutingColumns({
@@ -403,6 +402,9 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
+        takenRuleTags={rules.flatMap((rule, i) =>
+          rule.ruleTag && i !== editingIndex ? [rule.ruleTag] : [],
+        )}
         onClose={() => setRuleModalOpen(false)}
         onConfirm={onRuleConfirm}
       />

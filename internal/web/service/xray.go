@@ -1755,15 +1755,16 @@ func ensureAPIServices(api json_util.RawMessage) json_util.RawMessage {
 		return api
 	}
 	services, _ := parsed["services"].([]any)
+	// The core reads the names in any case and exits when one service is registered twice.
 	have := make(map[string]bool, len(services))
 	for _, svc := range services {
 		if name, ok := svc.(string); ok {
-			have[name] = true
+			have[strings.ToLower(name)] = true
 		}
 	}
 	added := false
 	for _, name := range []string{"HandlerService", "StatsService", "RoutingService"} {
-		if !have[name] {
+		if !have[strings.ToLower(name)] {
 			services = append(services, name)
 			added = true
 		}
@@ -2492,6 +2493,13 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		return err
 	}
 	preflight := func() error {
+		// The core's own test only says no: its output can quote credentials. Name a bad rule here.
+		if err := xray.ValidateRouting(xrayConfig.RouterConfig); err != nil {
+			reason := "config refused: " + err.Error()
+			xrayState.setMismatchCause(reason)
+			event.Event, event.Reason = "config_rejected", "invalid_routing_rule"
+			return errors.New(reason)
+		}
 		if xray.PreflightConfig(xrayConfig) == nil {
 			return nil
 		}

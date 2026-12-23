@@ -1701,7 +1701,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1887,6 +1887,12 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if !slices.Contains(seedersHistory, "RefusedStreamValuesFix") {
 		if err := migrateRefusedStreamValues(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "DnsAllowRuleTagFix") {
+		if err := splitDuplicateDnsAllowTags(); err != nil {
 			return err
 		}
 	}
@@ -2993,6 +2999,77 @@ func RewriteDNSOutboundQTypeZero(raw string) (string, bool, error) {
 				changed = true
 			}
 		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return raw, false, err
+	}
+	return string(out), true, nil
+}
+
+// splitDuplicateDnsAllowTags repairs templates in which the panel gave its private-DNS rules
+// for several ports one ruleTag, which the core refuses to start with.
+func splitDuplicateDnsAllowTags() error {
+	const seederName = "DnsAllowRuleTagFix"
+	return db.Transaction(func(tx *gorm.DB) error {
+		var setting model.Setting
+		err := tx.Where("key = ?", "xrayTemplateConfig").First(&setting).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		updated, changed, rErr := rewriteDuplicateDnsAllowTags(setting.Value)
+		if rErr != nil {
+			log.Printf("%s: skip (invalid xrayTemplateConfig json): %v", seederName, rErr)
+		}
+		if changed {
+			if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").
+				Update("value", updated).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: seederName}).Error
+	})
+}
+
+func rewriteDuplicateDnsAllowTags(raw string) (string, bool, error) {
+	const managedTag = "xui-dns-allow"
+	if strings.TrimSpace(raw) == "" {
+		return raw, false, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return raw, false, err
+	}
+	routing, _ := cfg["routing"].(map[string]any)
+	rules, _ := routing["rules"].([]any)
+	used := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if tag, _ := rule["ruleTag"].(string); tag != managedTag {
+			used[tag] = true
+		}
+	}
+	changed := false
+	for _, r := range rules {
+		rule, _ := r.(map[string]any)
+		if tag, _ := rule["ruleTag"].(string); tag != managedTag {
+			continue
+		}
+		if !used[managedTag] {
+			used[managedTag] = true
+			continue
+		}
+		changed = true
+		port, _ := rule["port"].(string)
+		if tag := managedTag + "-" + port; port != "" && !used[tag] {
+			used[tag] = true
+			rule["ruleTag"] = tag
+			continue
+		}
+		delete(rule, "ruleTag")
 	}
 	if !changed {
 		return raw, false, nil
