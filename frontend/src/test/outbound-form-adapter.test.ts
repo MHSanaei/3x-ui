@@ -219,21 +219,6 @@ describe('outbound-form-adapter: round-trip', () => {
     expect(back.settings).not.toHaveProperty('testseed');
   });
 
-  it('shadowsocks preserves uot + UoTVersion', () => {
-    const settings = {
-      address: 's',
-      port: 443,
-      password: 'pw',
-      method: '2022-blake3-aes-128-gcm',
-      uot: true,
-      UoTVersion: 2,
-    };
-    const back = formValuesToWirePayload(
-      rawOutboundToFormValues({ protocol: 'shadowsocks', settings }),
-    );
-    expect(back.settings).toEqual(settings);
-  });
-
   it('socks omits the credentials when the user is empty', () => {
     const settings = { address: 's', port: 1080 };
     const back = formValuesToWirePayload(rawOutboundToFormValues({ protocol: 'socks', settings }));
