@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -92,7 +93,7 @@ func TestSubLeakAlertSettingsDefaultsRoundtripAndOlderPayload(t *testing.T) {
 		form.Set(key, value)
 	}
 	form.Set("pageSize", "52")
-	request := httptest.NewRequest("POST", "/settings", strings.NewReader(form.Encode()))
+	request := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var legacyForm entity.AllSetting
 	if err := binding.Form.Bind(request, &legacyForm); err != nil {
