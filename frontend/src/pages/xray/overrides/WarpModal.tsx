@@ -167,6 +167,8 @@ export default function WarpModal({
   const [loading, setLoading] = useState(false);
   const [warpData, setWarpData] = useState<WarpData | null>(null);
   const [warpConfig, setWarpConfig] = useState<WarpConfig | null>(null);
+  const [dataFailed, setDataFailed] = useState(false);
+  const [intervalFailed, setIntervalFailed] = useState(false);
   const [licenseError, setLicenseError] = useState('');
   const [stagedOutbound, setStagedOutbound] = useState<Record<string, unknown> | null>(null);
   const methods = useForm<WarpFormValues>({ defaultValues: EMPTY });
@@ -195,10 +197,12 @@ export default function WarpModal({
         const raw = msg.obj;
         setWarpData(raw && raw.length > 0 ? JSON.parse(raw) : null);
       }
+      setDataFailed(!msg?.success);
       const settingMsg = await HttpUtil.post<Record<string, unknown>>('/panel/api/setting/all');
       if (settingMsg?.success && settingMsg.obj) {
         methods.setValue('updateInterval', Number(settingMsg.obj.warpUpdateInterval) || 0);
       }
+      setIntervalFailed(!settingMsg?.success || !settingMsg.obj);
     } finally {
       setLoading(false);
     }
@@ -366,13 +370,27 @@ export default function WarpModal({
 
   const hasWarp = !ObjectUtil.isEmpty(warpData);
   const hasConfig = !ObjectUtil.isEmpty(warpConfig);
+  const loadFailedAlert = (
+    <Alert
+      type="error"
+      showIcon
+      title={t('somethingWentWrong')}
+      action={
+        <Button size="small" loading={loading} onClick={() => void fetchData()}>
+          {t('refresh')}
+        </Button>
+      }
+    />
+  );
 
   return (
     <>
       {messageContextHolder}
       <Modal open={open} title="Cloudflare WARP" footer={null} onCancel={onClose}>
         <FormProvider {...methods}>
-          {!hasWarp ? (
+          {dataFailed ? (
+            loadFailedAlert
+          ) : !hasWarp ? (
             <Button
               type="primary"
               loading={loading}
@@ -460,7 +478,9 @@ export default function WarpModal({
                   {
                     key: '2',
                     label: t('pages.xray.warp.autoUpdateIp', 'Auto Update IP Address'),
-                    children: (
+                    children: intervalFailed ? (
+                      loadFailedAlert
+                    ) : (
                       <Form
                         colon={false}
                         labelCol={{ md: { span: 8 } }}
