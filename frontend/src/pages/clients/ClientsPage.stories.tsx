@@ -1225,12 +1225,15 @@ async function arrangeObscuredCardFocus(canvasElement: HTMLElement) {
 
 async function assertKeyboardRevealsObscuredCardControl(
   canvasElement: HTMLElement,
-  tab: (options?: { shift?: boolean }) => Promise<void>,
+  storyTab: (options?: { shift?: boolean }) => Promise<void>,
 ) {
+  const { userEvent } =
+    '__vitest_browser__' in globalThis ? await import('vitest/browser') : { userEvent: undefined };
+  const tab = userEvent ? (options?: { shift?: boolean }) => userEvent.tab(options) : storyTab;
   const { target, source, filterBar } = await arrangeObscuredCardFocus(canvasElement);
   const filterHeight = filterBar.getBoundingClientRect().height;
   expect(filterHeight).toBeGreaterThan(40);
-  source.focus();
+  source.focus({ preventScroll: true });
   expect(document.activeElement).toBe(source);
   const obscuredScroll = window.scrollY;
   await tab({ shift: true });
