@@ -84,6 +84,28 @@ describe('NodeList screen-reader names', () => {
   });
 });
 
+describe('NodeList update channel', () => {
+  it.each([
+    ['stable', 'Stable channel'],
+    ['dev', 'Dev channel'],
+    [undefined, null],
+    ['nightly', null],
+  ])('shows the channel a node reports: %s', (updateChannel, label) => {
+    for (const transitive of [false, true]) {
+      const { unmount } = renderList({
+        ...failing,
+        status: 'online',
+        panelVersion: '3.13.0',
+        updateChannel,
+        transitive,
+      });
+      const cell = screen.getByText('3.13.0').closest('td');
+      expect(cell?.textContent).toBe('3.13.0' + (label ?? ''));
+      unmount();
+    }
+  });
+});
+
 // Heartbeat probes only enabled nodes (internal/web/job/node_heartbeat_job.go), so a
 // disabled row's stored xrayError/lastError are frozen and no longer describe it.
 describe('NodeList frozen errors on a disabled row', () => {

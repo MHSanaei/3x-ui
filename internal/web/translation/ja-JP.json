@@ -1352,6 +1352,7 @@
       "updateAvailable": "更新あり",
       "updateConfirmTitle": "{count} 個のノードを最新バージョンに更新しますか？",
       "updateConfirmContent": "選択した各ノードは最新リリースをダウンロードして再起動します。有効かつオンラインのノードのみが更新されます。",
+      "stableChannel": "安定版チャンネル",
       "updateChannelNode": "各ノードの設定に従う",
       "updateChannelStable": "最新の安定版",
       "updateChannelOnce": "この選択は今回の更新にのみ適用されます。ノード側のチャンネル設定は変わりません。",

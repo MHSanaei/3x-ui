@@ -1352,6 +1352,7 @@
       "updateAvailable": "Pembaruan tersedia",
       "updateConfirmTitle": "Perbarui {count} node ke versi terbaru?",
       "updateConfirmContent": "Setiap node terpilih mengunduh rilis terbaru dan memulai ulang. Hanya node aktif dan online yang diperbarui.",
+      "stableChannel": "Kanal stabil",
       "updateChannelNode": "Sesuai pengaturan di setiap node",
       "updateChannelStable": "Rilis stabil terbaru",
       "updateChannelOnce": "Pilihan ini hanya berlaku untuk pembaruan ini. Pengaturan kanal di node tidak berubah.",

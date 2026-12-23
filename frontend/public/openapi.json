@@ -5762,6 +5762,11 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "description": "stable|dev, empty = not reported",
+            "example": "stable",
+            "type": "string"
+          },
           "updatedAt": {
             "example": 1700000000,
             "format": "int64",
@@ -5822,6 +5827,7 @@
           "sharedRouting",
           "status",
           "tlsVerifyMode",
+          "updateChannel",
           "updatedAt",
           "uptimeSecs",
           "xrayError",
@@ -6619,6 +6625,10 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "example": "stable",
+            "type": "string"
+          },
           "updatedAt": {
             "example": 1700003600,
             "format": "int64",
@@ -6680,6 +6690,7 @@
           "sharedRouting",
           "status",
           "tlsVerifyMode",
+          "updateChannel",
           "updatedAt",
           "uptimeSecs",
           "xrayError",
@@ -7640,6 +7651,9 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "type": "string"
+          },
           "uptime": {
             "format": "int64",
             "type": "integer"
@@ -7666,6 +7680,7 @@
           "swap",
           "tcpCount",
           "udpCount",
+          "updateChannel",
           "uptime",
           "xray"
         ],
@@ -11142,6 +11157,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "",
                     "uptime": 0,
                     "xray": null
                   }
@@ -18352,6 +18368,7 @@
                       "unavailableMetrics": [
                         ""
                       ],
+                      "updateChannel": "stable",
                       "updatedAt": 1700003600,
                       "uptimeSecs": 86400,
                       "xrayError": "",
@@ -18628,6 +18645,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "stable",
                     "updatedAt": 1700003600,
                     "uptimeSecs": 86400,
                     "xrayError": "",
@@ -18788,6 +18806,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "stable",
                     "updatedAt": 1700003600,
                     "uptimeSecs": 86400,
                     "xrayError": "",
@@ -25232,6 +25251,7 @@
                   "unavailableMetrics": [
                     ""
                   ],
+                  "updateChannel": "stable",
                   "updatedAt": 1700003600,
                   "uptimeSecs": 86400,
                   "xrayError": "",

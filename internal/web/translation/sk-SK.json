@@ -1482,6 +1482,7 @@
       "updateAvailable": "Je dostupná aktualizácia",
       "updateConfirmTitle": "Aktualizovať vybrané servery ({count}) na najnovšiu verziu?",
       "updateConfirmContent": "Každý vybraný server stiahne najnovšie vydanie a reštartuje sa s ním. Aktualizujú sa iba zapnuté a dostupné servery.",
+      "stableChannel": "Stabilné vydania",
       "updateChannelNode": "Podľa nastavenia každého servera",
       "updateChannelStable": "Najnovšie stabilné vydanie",
       "updateChannelOnce": "Táto voľba platí len pre túto aktualizáciu. Nastavenie kanála na serveri sa nezmení.",

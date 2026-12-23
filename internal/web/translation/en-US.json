@@ -1482,6 +1482,7 @@
       "updateAvailable": "Update available",
       "updateConfirmTitle": "Update {count} node(s) to the latest version?",
       "updateConfirmContent": "Each selected node downloads the latest release and restarts onto it. Only enabled, online nodes are updated.",
+      "stableChannel": "Stable channel",
       "updateChannelNode": "As configured on each node",
       "updateChannelStable": "Latest stable release",
       "updateChannelOnce": "This choice applies to this update only. The channel setting on the node does not change.",

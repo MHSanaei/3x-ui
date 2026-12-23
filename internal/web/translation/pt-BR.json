@@ -1352,6 +1352,7 @@
       "updateAvailable": "Atualização disponível",
       "updateConfirmTitle": "Atualizar {count} nó(s) para a versão mais recente?",
       "updateConfirmContent": "Cada nó selecionado baixa a versão mais recente e reinicia nela. Apenas nós ativos e online são atualizados.",
+      "stableChannel": "Canal estável",
       "updateChannelNode": "Conforme configurado em cada nó",
       "updateChannelStable": "Última versão estável",
       "updateChannelOnce": "Esta escolha vale apenas para esta atualização. A configuração de canal no nó não muda.",

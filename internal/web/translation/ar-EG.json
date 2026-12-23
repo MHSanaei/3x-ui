@@ -1352,6 +1352,7 @@
       "updateAvailable": "تحديث متاح",
       "updateConfirmTitle": "تحديث {count} عقدة إلى أحدث إصدار؟",
       "updateConfirmContent": "كل عقدة محددة ستنزّل أحدث إصدار وتعيد التشغيل عليه. يتم تحديث العقد المفعّلة والمتصلة فقط.",
+      "stableChannel": "القناة المستقرة",
       "updateChannelNode": "حسب إعداد كل عقدة",
       "updateChannelStable": "أحدث إصدار مستقر",
       "updateChannelOnce": "يسري هذا الاختيار على هذا التحديث فقط. لا يتغير إعداد القناة على العقدة.",

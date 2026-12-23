@@ -459,6 +459,7 @@ message NodeSummary {
   optional bool enabled = 14;
   string base_path = 15;
   optional NodeTelemetry telemetry = 16;
+  string update_channel = 17;
 }
 
 message NodeSummaryList {
@@ -530,6 +531,7 @@ message ServerStatus {
   uint32 app_stats_threads = 41;
   uint64 app_stats_mem = 42;
   uint64 app_stats_uptime = 43;
+  string update_channel = 44;
 }
 
 message ServerStatusResponse {

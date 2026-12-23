@@ -1352,6 +1352,7 @@
       "updateAvailable": "Güncelleme mevcut",
       "updateConfirmTitle": "{count} düğüm en son sürüme güncellensin mi?",
       "updateConfirmContent": "Seçilen her düğüm en son sürümü indirir ve yeniden başlatılır. Yalnızca etkin ve çevrimiçi düğümler güncellenir.",
+      "stableChannel": "Kararlı kanal",
       "updateChannelNode": "Her düğümde ayarlandığı gibi",
       "updateChannelStable": "En son kararlı sürüm",
       "updateChannelOnce": "Bu seçim yalnızca bu güncelleme için geçerlidir. Düğümdeki kanal ayarı değişmez.",

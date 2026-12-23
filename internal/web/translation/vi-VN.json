@@ -1352,6 +1352,7 @@
       "updateAvailable": "Có bản cập nhật",
       "updateConfirmTitle": "Cập nhật {count} node lên phiên bản mới nhất?",
       "updateConfirmContent": "Mỗi node đã chọn sẽ tải bản phát hành mới nhất và khởi động lại. Chỉ các node đang bật và trực tuyến được cập nhật.",
+      "stableChannel": "Kênh ổn định",
       "updateChannelNode": "Theo cấu hình trên từng node",
       "updateChannelStable": "Bản phát hành ổn định mới nhất",
       "updateChannelOnce": "Lựa chọn này chỉ áp dụng cho lần cập nhật này. Cài đặt kênh trên node không thay đổi.",

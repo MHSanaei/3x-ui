@@ -136,6 +136,9 @@
   align-items: center;
   gap: 4px;
 }
+.node-update-channel {
+  display: block;
+}
 .node-client-counts {
   display: flex;
   flex-wrap: wrap;
