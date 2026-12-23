@@ -81,6 +81,7 @@ interface SharedCase {
   name: string;
   outbounds: unknown[];
   balancers?: unknown[];
+  rules?: unknown[];
   reverseTags?: string[];
   prepend?: unknown[];
   append?: unknown[];
@@ -94,8 +95,8 @@ describe('cases shared with the config builder', () => {
     readFileSync('../internal/web/service/testdata/outbound_availability.json', 'utf8'),
   ) as SharedCase[];
 
-  it.each(cases)('$name', ({ outbounds, balancers, want, ...rest }) => {
-    const settings = template({ outbounds, routing: { balancers } });
+  it.each(cases)('$name', ({ outbounds, balancers, rules, want, ...rest }) => {
+    const settings = template({ outbounds, routing: { balancers, rules } });
     const { reverseTags, prepend, append, disabledTags } = rest;
     const external = { reverseTags, before: prepend, after: append, disabledTags };
     const availability = resolveOutboundAvailability(settings, external);
@@ -116,7 +117,11 @@ describe('cases shared with the config builder', () => {
 it('loses a loopback fed by a rule that lists its inbounds in one string', () => {
   const lost = resolveOutboundAvailability(
     template({
-      outbounds: [{ tag: 'direct' }, { tag: 'us-1', enabled: false }, { tag: '_bl_us' }],
+      outbounds: [
+        { tag: 'direct' },
+        { tag: 'us-1', enabled: false },
+        { tag: '_bl_us', protocol: 'loopback' },
+      ],
       routing: {
         rules: [{ inboundTag: '_bl_us,_bl_other', balancerTag: 'us' }],
         balancers: [{ tag: 'us', selector: ['us-1'] }],

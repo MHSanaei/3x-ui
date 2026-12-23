@@ -482,7 +482,11 @@ type subscriptionFetch struct {
 	outbounds  []any
 	identities string
 	held       map[string]heldItem
-	lastError  string
+	// rotated are the tags that passed to the same server with new credentials.
+	rotated map[string]bool
+	// runs says whether the list has an outbound that is not disabled.
+	runs      bool
+	lastError string
 }
 
 // fetchAndStore downloads a subscription, stores the result on its row, and
@@ -539,16 +543,19 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		if !changed && !hasMissingItem(fetched.held) {
 			return store()
 		}
-		pinned, err := pinnedTags(tx)
+		if err := lockOutboundChange(tx); err != nil {
+			return err
+		}
+		_, pinned, err := pinnedTags(tx)
 		if err != nil {
 			return err
 		}
-		if len(pinned) == 0 {
+		if !pinned && fetched.runs {
 			return store()
 		}
-		return storeRefresh(tx, sub, fetched.held, store)
+		return storeRefresh(tx, sub, fetched, store)
 	})
-	if errors.Is(err, errPanelCutOff) {
+	if errors.Is(err, errRefreshRefused) {
 		s.recordError(sub, err)
 	}
 	if err != nil {
@@ -734,18 +741,24 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	tags := fetchTags{held: held, reserved: map[string]bool{}}
 	if sub.Id > 0 {
 		externalUsed = s.reservedExternalTags(sub.Id)
-		pinned, err := pinnedTags(database.GetDB())
+		pinned, _, err := pinnedTags(database.GetDB())
 		if err != nil {
 			return nil, err
 		}
-		tags.constrain(keptLinks, keptIdentities, prev, prevTagByIndex, prevObs, pinned)
+		tags.constrain(keptLinks, keptIdentities, prev, prevObs, pinned)
 	}
 	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed, tags.reserved)
 
 	// Persist identities for next time
 	newIdent := map[string]string{}
+	rotated, runs := map[string]bool{}, false
 	for i, id := range keptIdentities {
 		newIdent[id] = assigned[i]
+		if tag := tags.rotated[id]; tag != "" && tag == assigned[i] {
+			rotated[tag] = true
+		}
+		base, _ := link.SplitRepeatedIdentity(id)
+		runs = runs || !held[itemKey(base)].Disabled
 	}
 	identJSON, _ := json.Marshal(newIdent)
 
@@ -754,7 +767,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		kept[i] = map[string]any(keptLinks[i])
 	}
 
-	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON), held: tags.settle(keptIdentities, assigned)}
+	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON), held: tags.settle(keptIdentities, assigned), rotated: rotated, runs: runs}
 	if len(dropped) > 0 {
 		fetched.lastError = fmt.Sprintf("dropped %d outbound(s): %s", len(dropped), dropped[0])
 	}
@@ -1034,6 +1047,8 @@ type PanelOutbounds struct {
 	Unlisted  []UnlistedItem
 }
 
+func (p PanelOutbounds) Tags() []string { return outboundTags(p.Outbounds) }
+
 func (s *OutboundSubscriptionService) PanelOutbounds() (PanelOutbounds, error) {
 	template, _ := s.settingService.GetXrayConfigTemplate()
 	subscribed, err := subscribedOutboundsOn(database.GetDB(), template)
@@ -1102,6 +1117,12 @@ func subscribedOutboundsOn(db *gorm.DB, template string) (subscribedOutbounds, e
 		}
 	}
 	usedTags := templateOutboundTags(template)
+	for _, item := range result.unlisted {
+		usedTags[item.Tag] = true
+	}
+	for _, tag := range result.missing {
+		usedTags[tag] = true
+	}
 	result.prepend = dedupeSubscriptionOutboundList(result.prepend, usedTags)
 	result.appended = dedupeSubscriptionOutboundList(result.appended, usedTags)
 	result.items = slices.Concat(prependItems, appendItems)
@@ -1159,15 +1180,17 @@ func (s *OutboundSubscriptionService) AllActiveOutboundTags() ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	tags := make([]string, 0, len(obs))
-	for _, o := range obs {
-		if m, ok := o.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t != "" {
-				tags = append(tags, t)
-			}
+	return outboundTags(obs), nil
+}
+
+func outboundTags(outbounds []any) []string {
+	tags := make([]string, 0, len(outbounds))
+	for _, item := range outbounds {
+		if tag := stringField(item, "tag"); tag != "" {
+			tags = append(tags, tag)
 		}
 	}
-	return tags, nil
+	return tags
 }
 
 /*
@@ -1203,11 +1226,12 @@ Consequences for balancers / routing:
 - An outbound the admin disabled is remembered by its identity, never by its tag
   or position, until the subscription is deleted. Its tag stays reserved for it.
   With rotated credentials it is a new identity, so it comes back enabled.
-- When a panel, node, MTProto or geodata egress is pinned to a tag, a server that
-  only took the old one's place in the list does not inherit it. One with the
-  same address does, and one with the same remark still gets the same tag. The
-  pin is refused while its target is missing. A refresh that would take the
-  panel's own target is not applied: the panel fetches through it.
+- When a panel, node, MTProto or geodata egress is pinned to a tag, only the same
+  server keeps it: the same identity, or new credentials at the same address when
+  nothing else there changed. A remark or a place in the list proves nothing. The
+  pin is refused while its target is missing, and then only the same identity ends
+  that. A refresh that would take the panel's own target, or the last running
+  outbound, is not applied: the old list stays.
 - If the provider rotates credentials/UUIDs/hosts for a server, the identity
   changes → we treat it as a brand new outbound and give it a new tag. Any
   balancer/rule that referenced the *old* tag will no longer see it. This is

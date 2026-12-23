@@ -103,9 +103,14 @@ const list = (value: unknown): Raw[] =>
 
 const isLoopback = (tag: string) => tag.startsWith(BALANCER_LOOPBACK_PREFIX);
 
+/** The loopback the panel generates for a balancer; an imported outbound may just share its prefix. */
+export function isBalancerLoopback(outbound: unknown): boolean {
+  const { protocol, tag } = (outbound ?? {}) as Raw;
+  return text(protocol).toLowerCase() === 'loopback' && isLoopback(text(tag));
+}
+
 export function isOutboundDisabled(outbound: unknown): boolean {
-  const { enabled, tag } = (outbound ?? {}) as Raw;
-  return enabled === false && !isLoopback(text(tag));
+  return (outbound as Raw | null)?.enabled === false && !isBalancerLoopback(outbound);
 }
 
 /** An outbound that replaces another keeps its switch: only the switch itself turns it back on. */
@@ -150,8 +155,8 @@ export function resolveOutboundAvailability(
   }
   if (lost.size === 0) return { outbounds: lost, balancers: lostBalancers };
 
-  const feedsLostBalancer = (tag: string) =>
-    isLoopback(tag) &&
+  const feedsLostBalancer = (outbound: Raw, tag: string) =>
+    isBalancerLoopback(outbound) &&
     rules.some(
       (rule) => names(rule.inboundTag).includes(tag) && lostBalancers.has(text(rule.balancerTag)),
     );
@@ -168,7 +173,7 @@ export function resolveOutboundAvailability(
     for (const outbound of active) {
       const tag = text(outbound.tag);
       if (!tag || lost.has(tag)) continue;
-      const via = lostDialerProxy(outbound, lost) || (feedsLostBalancer(tag) ? tag : '');
+      const via = lostDialerProxy(outbound, lost) || (feedsLostBalancer(outbound, tag) ? tag : '');
       if (!via) continue;
       lost.set(tag, via);
       available.delete(tag);
@@ -331,7 +336,7 @@ function disableImpact(
     balancers: [...after.balancers].filter((tag) => !before.balancers.has(tag)),
     outbounds: listAfter
       .filter((o, i) => !targets.has(i) && runs(o, before) && !runs(o, after))
-      .filter((o) => !isLoopback(text(o?.tag)))
+      .filter((o) => !isBalancerLoopback(o))
       .map((o) => text(o?.tag) || text(o?.protocol)),
     nextDefault: nextDefault
       ? { tag: text(nextDefault.tag), protocol: text(nextDefault.protocol) }

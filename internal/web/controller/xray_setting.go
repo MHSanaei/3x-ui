@@ -148,12 +148,12 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 			xrayResponse["subscriptionOutboundItems"] = panel.Items
 			xrayResponse["subscriptionPrependCount"] = panel.Prepended
 		}
+		if tags := panel.Tags(); len(tags) > 0 {
+			xrayResponse["subscriptionOutboundTags"] = tags
+		}
 		if len(panel.Unlisted) > 0 {
 			xrayResponse["subscriptionUnlistedItems"] = panel.Unlisted
 		}
-	}
-	if subTags, err := a.OutboundSubscriptionService.AllActiveOutboundTags(); err == nil && len(subTags) > 0 {
-		xrayResponse["subscriptionOutboundTags"] = subTags
 	}
 	if reverseTags, err := a.InboundService.GetRunningReverseTags(); err == nil {
 		xrayResponse["runningReverseTags"] = reverseTags

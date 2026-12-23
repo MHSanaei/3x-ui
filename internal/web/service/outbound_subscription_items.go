@@ -196,7 +196,8 @@ func (s *subscribedOutbounds) markItems(sub *model.OutboundSubscription, stored,
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(held)) {
-		if listed[key] {
+		// The refresh that lists a missing item again ends its hold, so one that is held is missing.
+		if held[key].Disabled && listed[key] {
 			continue
 		}
 		if held[key].Disabled && sub.Enabled {
@@ -282,7 +283,10 @@ type egressPin struct {
 	enabled       bool
 }
 
-const panelTraffic = "the panel's own traffic"
+const (
+	panelTraffic   = "the panel's own traffic"
+	geodataUpdates = "geodata updates"
+)
 
 func egressPins(db *gorm.DB) ([]egressPin, error) {
 	var pins []egressPin
@@ -312,10 +316,23 @@ func egressPins(db *gorm.DB) ([]egressPin, error) {
 	return pins, nil
 }
 
+// lockOutboundChange lets one change of the outbounds be checked and stored at a time. PostgreSQL
+// would let two of them each keep the outbound the other takes away; SQLite has one writer anyway.
+func lockOutboundChange(tx *gorm.DB) error {
+	if tx.Name() != database.DialectPostgres {
+		return nil
+	}
+	// Core recovery locks settings first too, so the two cannot deadlock.
+	return tx.Exec("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE").Error
+}
+
 // changeSubscriptions makes a change the admin asked for, unless it takes the target of a pinned
 // egress away. Nothing would remember that target, and the pin would dial directly.
 func changeSubscriptions(change func(tx *gorm.DB) error) error {
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := lockOutboundChange(tx); err != nil {
+			return err
+		}
 		template, err := getStringSetting(tx, "xrayTemplateConfig")
 		if err != nil {
 			return err
@@ -352,7 +369,7 @@ func changeSubscriptions(change func(tx *gorm.DB) error) error {
 			return err
 		}
 		for _, pin := range pins {
-			if without.gone.pinLost(pin.tag, without.balancers) && !after.gone.pinLost(pin.tag, after.balancers) {
+			if without.isLost(without.target(pin)) && !after.isLost(after.target(pin)) {
 				return pinnedEgressError(fmt.Sprintf("this change leaves %q unavailable", pin.tag), pin.consumer)
 			}
 		}
@@ -370,25 +387,12 @@ func (r templateReach) importedWithout(other templateReach) []string {
 	return tags
 }
 
-func (r templateReach) lostPins(pins []egressPin) []egressPin {
-	var lost []egressPin
-	for _, pin := range pins {
-		if r.gone.pinLost(pin.tag, r.balancers) {
-			lost = append(lost, pin)
-		}
-	}
-	if r.geodata != "" && r.gone.outbounds[r.geodata] {
-		lost = append(lost, egressPin{r.geodata, "geodata updates", true})
-	}
-	return lost
-}
-
-// errPanelCutOff refuses a refresh the panel could not undo, since it fetches through its own pin.
-var errPanelCutOff = errors.New("refresh not applied")
+// errRefreshRefused keeps the old list: the admin has to decide before the new one can be used.
+var errRefreshRefused = errors.New("refresh not applied")
 
 // storeRefresh runs store, which writes a fetch without the missing items, and holds those a pinned
 // egress still needs: it is refused instead of dialing directly.
-func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]heldItem, store func() error) error {
+func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, fetched *subscriptionFetch, store func() error) error {
 	template, err := getStringSetting(tx, "xrayTemplateConfig")
 	if err != nil {
 		return err
@@ -405,6 +409,23 @@ func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]
 	if err != nil {
 		return err
 	}
+	if after.noneLeft && !before.noneLeft {
+		return fmt.Errorf("%w: %w", errRefreshRefused, errNoOutboundLeft)
+	}
+	pins, err := egressPins(tx)
+	if err != nil {
+		return err
+	}
+	if after.geodata != "" {
+		pins = append(pins, egressPin{after.geodata, geodataUpdates, true})
+	}
+	for _, pin := range pins {
+		// The pins may have changed since the tags were given out.
+		was, now := before.owner(before.target(pin)), after.owner(after.target(pin))
+		if was != "" && now != "" && was != now && !fetched.rotated[pin.tag] {
+			return fmt.Errorf("%w: %w", errRefreshRefused, pinnedEgressError(fmt.Sprintf("it gives %q to another outbound", pin.tag), pin.consumer))
+		}
+	}
 	left := before.importedWithout(after)
 	if len(left) == 0 {
 		return nil
@@ -413,19 +434,18 @@ func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]
 	if err != nil {
 		return err
 	}
-	pins, err := egressPins(tx)
-	if err != nil {
-		return err
-	}
-	lostAnyway := after.lostPins(pins)
+	needed := map[string]bool{}
 	var carried []string
-	for _, pin := range without.lostPins(pins) {
-		if slices.Contains(lostAnyway, pin) {
+	for _, pin := range pins {
+		target := without.target(pin)
+		if !without.isLost(target) || after.isLost(target) {
 			continue
 		}
+		// The panel fetches through its own pin, so it could never undo this.
 		if pin.consumer == panelTraffic {
-			return fmt.Errorf("%w: %w", errPanelCutOff, pinnedEgressError(fmt.Sprintf("it leaves %q unavailable", pin.tag), pin.consumer))
+			return fmt.Errorf("%w: %w", errRefreshRefused, pinnedEgressError(fmt.Sprintf("it leaves %q unavailable", pin.tag), pin.consumer))
 		}
+		maps.Copy(needed, without.gone.roots(target))
 		carried = append(carried, fmt.Sprintf("%s (%q)", pin.consumer, pin.tag))
 	}
 	if len(carried) == 0 {
@@ -435,14 +455,16 @@ func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]
 	_ = json.Unmarshal([]byte(sub.LastFetchedOutbounds), &stored)
 	keys := map[string]string{}
 	for tag, identity := range itemIdentities(sub, stored) {
-		keys[tag] = identity.key
+		keys[tag] = identity.exact
 	}
-	for key, item := range held {
+	for key, item := range fetched.held {
 		keys[item.Tag] = key
 	}
-	holding := disabledItems(held)
+	holding := disabledItems(fetched.held)
 	for _, tag := range left {
-		holding[cmp.Or(keys[tag], "tag:"+tag)] = heldItem{Tag: tag}
+		if needed[tag] {
+			holding[cmp.Or(keys[tag], "tag:"+tag)] = heldItem{Tag: tag}
+		}
 	}
 	return tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(map[string]any{
 		"held_items": encodeHeldItems(holding),
@@ -469,31 +491,76 @@ func hasMissingItem(held map[string]heldItem) bool {
 // fetchTags are the constraints the held and pinned items put on the tags of a new fetch.
 type fetchTags struct {
 	held map[string]heldItem
-	// reserved tags belong to disabled items and never pass to another one.
+	// reserved tags belong to held or pinned items and pass only to the same server.
 	reserved map[string]bool
+	// rotated maps the identity of a server that only got new credentials to its tag.
+	rotated map[string]string
 }
 
-// constrain gives a returning item its tag back in prev and stops prevTagByIndex from handing a
-// pinned tag to a server that only took the old one's place in the list.
-func (f fetchTags) constrain(links []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, previous []any, pinned map[string]bool) {
+// heldTag is the tag that waits for the identity. Every copy of a repeated link is disabled with
+// it, while a missing one waits for itself alone.
+func (f fetchTags) heldTag(identity string) string {
+	base, _ := link.SplitRepeatedIdentity(identity)
+	if item := f.held[itemKey(base)]; item.Disabled {
+		return item.Tag
+	}
+	return f.held[itemKey(identity)].Tag
+}
+
+// constrain reserves the held and pinned tags and gives them in prev to the items they belong to.
+func (f *fetchTags) constrain(links []link.Outbound, identities []string, prev map[string]string, previous []any, pinned map[string]bool) {
 	for _, item := range f.held {
-		if item.Disabled {
-			f.reserved[item.Tag] = true
+		f.reserved[item.Tag] = true
+	}
+	for _, identity := range identities {
+		if tag := f.heldTag(identity); tag != "" && prev[identity] == "" {
+			prev[identity] = tag
 		}
 	}
-	for i, identity := range identities {
-		if prev[identity] == "" {
-			base, _ := link.SplitRepeatedIdentity(identity)
-			if item, ok := f.held[itemKey(base)]; ok {
-				prev[identity] = item.Tag
-			}
+	if len(pinned) == 0 {
+		return
+	}
+	f.rotated = map[string]string{}
+	// An identity can also change while the outbound stays what it was.
+	for _, proof := range []func(any) string{outboundContent, serverOf} {
+		pairMoved(f.rotated, proof, links, identities, prev, previous, f.reserved)
+	}
+	for _, item := range previous {
+		if tag := stringField(item, "tag"); pinned[tag] {
+			f.reserved[tag] = true
 		}
-		tag := prevTagByIndex[i]
-		if !pinned[tag] || i >= len(previous) {
+	}
+	for identity, tag := range f.rotated {
+		if pinned[tag] {
+			prev[identity] = tag
+		}
+	}
+}
+
+// pairMoved pairs each outbound that left with the new one that has the same proof, as long as
+// neither has a second candidate. A remark or a place in the list proves nothing.
+func pairMoved(moved map[string]string, proof func(any) string, links []link.Outbound, identities []string, prev map[string]string, previous []any, held map[string]bool) {
+	kept := map[string]bool{}
+	arrived, left := map[string][]string{}, map[string][]string{}
+	for i, identity := range identities {
+		if tag := cmp.Or(prev[identity], moved[identity]); tag != "" {
+			kept[tag] = true
+		} else if key := proof(links[i]); key != "" {
+			arrived[key] = append(arrived[key], identity)
+		}
+	}
+	for _, item := range previous {
+		tag := stringField(item, "tag")
+		if tag == "" || kept[tag] || held[tag] {
 			continue
 		}
-		if !sameServer(previous[i], links[i]) {
-			delete(prevTagByIndex, i)
+		if key := proof(item); key != "" {
+			left[key] = append(left[key], tag)
+		}
+	}
+	for key, tags := range left {
+		if len(tags) == 1 && len(arrived[key]) == 1 {
+			moved[arrived[key][0]] = tags[0]
 		}
 	}
 }
@@ -510,43 +577,56 @@ func (f fetchTags) settle(identities, assigned []string) map[string]heldItem {
 	return held
 }
 
-func sameServer(previous any, current link.Outbound) bool {
-	before, _ := previous.(map[string]any)
-	if stringField(previous, "protocol") != stringField(map[string]any(current), "protocol") {
-		return false
+// plainOutbound brings a parsed outbound into the shape of a stored one, which went through JSON.
+func plainOutbound(item any) map[string]any {
+	encoded, err := json.Marshal(item)
+	var ob map[string]any
+	if err != nil || json.Unmarshal(encoded, &ob) != nil {
+		return nil
 	}
-	// The stored side went through JSON, so its numbers must be compared in the same shape.
-	encoded, err := json.Marshal(current)
-	var now map[string]any
-	if err != nil || json.Unmarshal(encoded, &now) != nil {
-		return false
-	}
-	server := outbound.Endpoints(before)
-	return len(server) > 0 && slices.Equal(server, outbound.Endpoints(now))
+	return ob
 }
 
-// pinnedTags are the tags a refresh must not hand to an unrelated server.
-func pinnedTags(db *gorm.DB) (map[string]bool, error) {
+func outboundContent(item any) string { return contentOwner(plainOutbound(item)) }
+
+// serverOf names the protocol and the addresses an outbound dials, or "" when it dials none.
+func serverOf(item any) string {
+	ob := plainOutbound(item)
+	endpoints := outbound.Endpoints(ob)
+	if len(endpoints) == 0 {
+		return ""
+	}
+	return strings.Join(append(endpoints, stringField(ob, "protocol")), " ")
+}
+
+// pinnedTags are the outbound tags a refresh must not hand to an unrelated server. A balancer picks
+// its members by prefix, so a pin to one names no tag, but it still counts as pinned.
+func pinnedTags(db *gorm.DB) (tags map[string]bool, pinned bool, err error) {
 	pins, err := egressPins(db)
 	if err != nil {
-		return nil, err
-	}
-	tags := map[string]bool{}
-	for _, pin := range pins {
-		tags[pin.tag] = true
+		return nil, false, err
 	}
 	template, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var geodata struct {
+	var cfg struct {
 		Geodata struct {
 			Outbound string `json:"outbound"`
 		} `json:"geodata"`
+		Routing json.RawMessage `json:"routing"`
 	}
 	// A template the core cannot read pins nothing.
-	if err := json.Unmarshal([]byte(template), &geodata); err == nil && geodata.Geodata.Outbound != "" {
-		tags[geodata.Geodata.Outbound] = true
+	_ = json.Unmarshal([]byte(template), &cfg)
+	balancers := balancerTargetTags(cfg.Routing)
+	tags = map[string]bool{}
+	for _, pin := range pins {
+		if !balancers[pin.tag] {
+			tags[pin.tag] = true
+		}
 	}
-	return tags, nil
+	if cfg.Geodata.Outbound != "" {
+		tags[cfg.Geodata.Outbound] = true
+	}
+	return tags, len(pins) > 0 || len(tags) > 0, nil
 }

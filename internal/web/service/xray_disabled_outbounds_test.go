@@ -549,6 +549,7 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 		Name        string          `json:"name"`
 		Outbounds   json.RawMessage `json:"outbounds"`
 		Balancers   []any           `json:"balancers"`
+		Rules       []any           `json:"rules"`
 		ReverseTags []string        `json:"reverseTags"`
 		Prepend     []any           `json:"prepend"`
 		Append      []any           `json:"append"`
@@ -565,7 +566,7 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.Name, func(t *testing.T) {
-			router, err := json.Marshal(map[string]any{"balancers": tt.Balancers})
+			router, err := json.Marshal(map[string]any{"balancers": tt.Balancers, "rules": tt.Rules})
 			if err != nil {
 				t.Fatal(err)
 			}

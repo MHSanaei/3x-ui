@@ -104,11 +104,8 @@ func (s *XraySettingService) storeTemplate(newXraySettings string, switches []Su
 		newXraySettings = spelled
 	}
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-		// Core recovery locks settings before the subscriptions, so the switches must not come first.
-		if tx.Name() == database.DialectPostgres {
-			if err := tx.Exec("LOCK TABLE settings IN ROW EXCLUSIVE MODE").Error; err != nil {
-				return err
-			}
+		if err := lockOutboundChange(tx); err != nil {
+			return err
 		}
 		if err := checkOutboundChange(tx, checked, switches); err != nil {
 			return err
