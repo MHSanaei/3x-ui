@@ -33,7 +33,7 @@ export const NodeRecordSchema = z
     xrayVersion: z.string().optional(),
     panelVersion: z.string().optional(),
     // The node's own update channel, stable or dev; older nodes do not report it.
-    updateChannel: z.string().optional(),
+    updateChannel: z.enum(['stable', 'dev']).optional().catch(undefined),
     uptimeSecs: z.number().optional(),
     unavailableMetrics: z.array(z.string()).optional(),
     telemetry: NodeTelemetrySchema.optional(),

@@ -70,7 +70,7 @@ interface NodeListProps {
   restartingIds?: ReadonlySet<number>;
 }
 
-const CHANNEL_LABELS: Record<string, string | undefined> = {
+const CHANNEL_LABELS: Record<NonNullable<NodeRecord['updateChannel']>, string> = {
   stable: 'pages.nodes.stableChannel',
   dev: 'pages.index.devChannel',
 };
@@ -992,7 +992,7 @@ export default function NodeList({
         onCell: labelled(t('pages.nodes.panelVersion')),
         render: (_value, row) => {
           const managed = managedNode(row);
-          const channel = CHANNEL_LABELS[row.node.updateChannel || ''];
+          const channel = row.node.updateChannel && CHANNEL_LABELS[row.node.updateChannel];
           return (
             <>
               <span className="node-panel-line">

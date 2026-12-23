@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import NodeList from '@/pages/nodes/NodeList';
-import type { NodeRecord } from '@/schemas/node';
+import { NodeRecordSchema, type NodeRecord } from '@/schemas/node';
 
 import { renderWithProviders } from './test-utils';
 
@@ -90,15 +90,17 @@ describe('NodeList update channel', () => {
     ['dev', 'Dev channel'],
     [undefined, null],
     ['nightly', null],
+    ['toString', null],
   ])('shows the channel a node reports: %s', (updateChannel, label) => {
     for (const transitive of [false, true]) {
-      const { unmount } = renderList({
+      const node = NodeRecordSchema.parse({
         ...failing,
         status: 'online',
         panelVersion: '3.13.0',
         updateChannel,
         transitive,
       });
+      const { unmount } = renderList(node);
       const cell = screen.getByText('3.13.0').closest('td');
       expect(cell?.textContent).toBe('3.13.0' + (label ?? ''));
       unmount();

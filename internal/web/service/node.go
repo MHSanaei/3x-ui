@@ -1605,9 +1605,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	patch.XrayState = xrayState
 	patch.XrayError = xrayError
 	patch.PanelVersion = panelVersion
-	if updateChannel == "stable" || updateChannel == "dev" {
-		patch.UpdateChannel = updateChannel
-	}
+	patch.UpdateChannel = knownUpdateChannel(updateChannel)
 	if len(panelGuid) > maxPanelGuidLen {
 		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(panelGuid))
 		return patch, errors.New(patch.LastError)
@@ -1630,6 +1628,14 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	patch.configLimitHeader = resp.Header.Get(wirecodec.ConfigLimitHeader)
 	patch.capsObserved = true
 	return patch, nil
+}
+
+// knownUpdateChannel drops any other value a node or its sub-node list may publish.
+func knownUpdateChannel(channel string) string {
+	if channel == "stable" || channel == "dev" {
+		return channel
+	}
+	return ""
 }
 
 type ProbeResultUI struct {

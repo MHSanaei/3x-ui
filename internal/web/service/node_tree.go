@@ -208,7 +208,7 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 			LastHeartbeat: sum.LastHeartbeat,
 			LatencyMs:     sum.LatencyMs,
 			PanelVersion:  sum.PanelVersion,
-			UpdateChannel: sum.UpdateChannel,
+			UpdateChannel: knownUpdateChannel(sum.UpdateChannel),
 			XrayVersion:   sum.XrayVersion,
 			XrayState:     sum.XrayState,
 			XrayError:     sum.XrayError,
