@@ -7,7 +7,7 @@ import type { NamePath } from 'antd/es/form/interface';
 import { activateOnKey } from '@/utils/a11y';
 
 // Editor for sockopt.customSockopt — a list of raw setsockopt() options. Each
-// entry is rendered as a titled group of labeled fields (system / level / opt /
+// entry is rendered as a titled group of labeled fields (system / network / level / opt /
 // type / value) instead of one cramped inline row, so it reads like the rest of
 // the sockopt form. Shared by the inbound and outbound (and host) sockopt forms.
 // Ref: https://xtls.github.io/config/transports/sockopt.html#sockoptobject
@@ -22,6 +22,11 @@ const TYPE_OPTIONS = [
   { value: 'int', label: 'int' },
   { value: 'str', label: 'str' },
 ];
+
+const NETWORK_OPTIONS = ['tcp', 'tcp4', 'tcp6', 'udp', 'udp4', 'udp6'].map((value) => ({
+  value,
+  label: value,
+}));
 
 interface CustomSockoptListProps {
   name?: NamePath;
@@ -61,6 +66,9 @@ export default function CustomSockoptList({
               </Divider>
               <Form.Item label="System" name={[field.name, 'system']}>
                 <Select placeholder="all" allowClear options={SYSTEM_OPTIONS} />
+              </Form.Item>
+              <Form.Item label="Network" name={[field.name, 'network']}>
+                <Select placeholder="all" allowClear options={NETWORK_OPTIONS} />
               </Form.Item>
               <Form.Item label="Level" name={[field.name, 'level']}>
                 <Input placeholder="6 (SOL_TCP)" />

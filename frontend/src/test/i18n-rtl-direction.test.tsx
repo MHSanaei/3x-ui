@@ -47,6 +47,6 @@ describe('direction of RTL translations', () => {
     const t = await translator('fa-IR');
 
     expect(t('menu.apiDocs')).toBe('مستندات API');
-    expect(t('pages.xray.outboundForm.udpOverTcp')).toBe('UDP over TCP');
+    expect(t('pages.inbounds.form.multipathTcp')).toBe('Multipath TCP');
   });
 });
