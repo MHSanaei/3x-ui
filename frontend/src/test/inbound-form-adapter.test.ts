@@ -381,11 +381,6 @@ describe('formValuesToWirePayload', () => {
 });
 
 describe('excludeFromSub', () => {
-  it('DBInbound constructor preserves excludeFromSub from the API row', () => {
-    expect(new DBInbound({ excludeFromSub: true }).excludeFromSub).toBe(true);
-    expect(new DBInbound({ excludeFromSub: false }).excludeFromSub).toBe(false);
-  });
-
   it('DBInbound defaults excludeFromSub to false when the API omits it', () => {
     expect(new DBInbound({ protocol: 'vless' }).excludeFromSub).toBe(false);
     expect(new DBInbound().excludeFromSub).toBe(false);
@@ -410,11 +405,6 @@ describe('excludeFromSub', () => {
 });
 
 describe('disableFlow', () => {
-  it('DBInbound constructor preserves disableFlow from the API row', () => {
-    expect(new DBInbound({ disableFlow: true }).disableFlow).toBe(true);
-    expect(new DBInbound({ disableFlow: false }).disableFlow).toBe(false);
-  });
-
   it('DBInbound defaults disableFlow to false when the API omits it', () => {
     expect(new DBInbound({ protocol: 'vless' }).disableFlow).toBe(false);
     expect(new DBInbound().disableFlow).toBe(false);

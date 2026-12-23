@@ -37,6 +37,7 @@ func TestResetTrafficAcrossNodesPushesConcurrently(t *testing.T) {
 // TestNodePushGivesUpBeforeTheRemoteTimeout pins that an edit gives up on a node
 // that hangs on the push at the deadline, leaving it dirty for the reconcile.
 func TestNodePushGivesUpBeforeTheRemoteTimeout(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupBulkDB(t)
 	startSerializedWriter(t)
 	useTestRuntimeManager(t)
@@ -78,6 +79,7 @@ func TestNodePushGivesUpBeforeTheRemoteTimeout(t *testing.T) {
 // TestBulkDeleteStopsPushingToAHungNode pins the batch circuit-break: once one
 // push times out, the rest of the batch defers to the reconcile as well.
 func TestBulkDeleteStopsPushingToAHungNode(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupClientNodeOrderDB(t)
 	useTestRuntimeManager(t)
 
@@ -194,6 +196,8 @@ func TestClientBatchesContinueAfterDownstreamPendingAck(t *testing.T) {
 }
 
 func TestNodeClientCapacityPreservesPermanentDelete(t *testing.T) {
+	// Long enough for the held adds to still fill every slot when the next one arrives.
+	shortenTimeout(t, &nodeClientPushTimeout, 2*time.Second)
 	setupClientNodeOrderDB(t)
 	useTestRuntimeManager(t)
 	node := newFakeNodeHTTP(t)
