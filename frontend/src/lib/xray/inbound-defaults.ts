@@ -21,13 +21,7 @@ import type { TunnelInboundSettings } from '@/schemas/protocols/inbound/tunnel';
 import type { VlessClient, VlessInboundSettings } from '@/schemas/protocols/inbound/vless';
 import type { VmessClient, VmessInboundSettings } from '@/schemas/protocols/inbound/vmess';
 import type { WireguardInboundSettings } from '@/schemas/protocols/inbound/wireguard';
-import type {
-  AnyconnectInboundSettings,
-  Ikev2InboundSettings,
-  L2tpInboundSettings,
-  OpenvpnInboundSettings,
-  PptpInboundSettings,
-} from '@/schemas/protocols/inbound/virtualtunnel';
+import type { OpenvpnInboundSettings } from '@/schemas/protocols/inbound/virtualtunnel';
 
 // Plain-object factories for protocol clients. Each returns a Zod-parsable
 // object matching the wire shape. Random fields (id, password, auth,
@@ -397,37 +391,10 @@ export type AnyInboundSettings =
   | AmneziawgInboundSettings
   | TuicInboundSettings
   | MasqueInboundSettings
-  | OpenvpnInboundSettings
-  | L2tpInboundSettings
-  | PptpInboundSettings
-  | Ikev2InboundSettings
-  | AnyconnectInboundSettings;
+  | OpenvpnInboundSettings;
 
 export function createDefaultOpenvpnInboundSettings(): OpenvpnInboundSettings {
   return { transport: 'udp', ipv4PoolCidr: '10.66.0.0/16', dnsServers: '1.1.1.1' };
-}
-export function createDefaultL2tpInboundSettings(): L2tpInboundSettings {
-  return {
-    ipv4PoolCidr: '10.67.0.0/16',
-    dnsServers: '1.1.1.1',
-    ipsecPsk: RandomUtil.randomLowerAndNum(24),
-  };
-}
-export function createDefaultPptpInboundSettings(): PptpInboundSettings {
-  return { ipv4PoolCidr: '10.68.0.0/24', dnsServers: '1.1.1.1' };
-}
-export function createDefaultIkev2InboundSettings(): Ikev2InboundSettings {
-  return {
-    ipv4PoolCidr: '10.70.0.0/16',
-    dnsServers: '1.1.1.1',
-    serverIdentity: '',
-    ikeProposals: '',
-    espProposals: '',
-    routes: '',
-  };
-}
-export function createDefaultAnyconnectInboundSettings(): AnyconnectInboundSettings {
-  return { ipv4PoolCidr: '10.71.0.0/16', dnsServers: '1.1.1.1' };
 }
 
 export function createDefaultInboundSettings(protocol: string): AnyInboundSettings | null {
@@ -462,14 +429,6 @@ export function createDefaultInboundSettings(protocol: string): AnyInboundSettin
       return createDefaultMasqueInboundSettings();
     case 'openvpn':
       return createDefaultOpenvpnInboundSettings();
-    case 'l2tp':
-      return createDefaultL2tpInboundSettings();
-    case 'pptp':
-      return createDefaultPptpInboundSettings();
-    case 'ikev2':
-      return createDefaultIkev2InboundSettings();
-    case 'anyconnect':
-      return createDefaultAnyconnectInboundSettings();
     default:
       return null;
   }

@@ -14,20 +14,10 @@ func virtualPoolCIDR(inbound *model.Inbound) (string, error) {
 		return "", err
 	}
 	if strings.TrimSpace(cfg.IPv4PoolCIDR) == "" {
-		switch inbound.Protocol {
-		case model.OpenVPN:
-			cfg.IPv4PoolCIDR = "10.66.0.0/16"
-		case model.L2TP:
-			cfg.IPv4PoolCIDR = "10.67.0.0/16"
-		case model.PPTP:
-			cfg.IPv4PoolCIDR = "10.68.0.0/24"
-		case model.IKEv2:
-			cfg.IPv4PoolCIDR = "10.70.0.0/16"
-		case model.AnyConnect:
-			cfg.IPv4PoolCIDR = "10.71.0.0/16"
-		default:
+		if inbound.Protocol != model.OpenVPN {
 			return "", fmt.Errorf("protocol %q is not a virtual tunnel", inbound.Protocol)
 		}
+		cfg.IPv4PoolCIDR = "10.66.0.0/16"
 	}
 	if _, err := parsePool(cfg.IPv4PoolCIDR); err != nil {
 		return "", err

@@ -177,7 +177,7 @@ func inboundSummaryTracksClients(protocol model.Protocol) bool {
 	switch protocol {
 	case model.VMESS, model.VLESS, model.Trojan, model.Shadowsocks, model.Hysteria, model.WireGuard,
 		model.MTProto, model.AmneziaWG, model.TUIC, model.MASQUE,
-		model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
+		model.OpenVPN:
 		return true
 	default:
 		return false

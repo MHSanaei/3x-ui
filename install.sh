@@ -835,80 +835,33 @@ install_base() {
     esac
 }
 
-install_pptpd_source_fallback() {
-    if command -v pptpd > /dev/null 2>&1; then return 0; fi
-    local fallback_dir
-    fallback_dir="$(mktemp -d /tmp/x-ui-pptpd.XXXXXX)" || return 1
-    if apt-get install -y -q build-essential ppp-dev libwrap0-dev > /dev/null 2>&1 &&
-       curl -fsSL https://deb.debian.org/debian/pool/main/p/pptpd/pptpd_1.4.0.orig.tar.gz -o "$fallback_dir/pptpd.tar.gz" &&
-       tar -xzf "$fallback_dir/pptpd.tar.gz" -C "$fallback_dir" --strip-components=1 &&
-       (cd "$fallback_dir" && ./configure --enable-bcrelay=no > /dev/null 2>&1 && make -j2 > /dev/null 2>&1) &&
-       install -m 0755 "$fallback_dir/pptpd" /usr/sbin/pptpd; then
-        rm -rf "$fallback_dir"
-        return 0
-    fi
-    rm -rf "$fallback_dir"
-    return 1
-}
-
-install_vpn_kernel_modules() {
-    # xl2tpd and pptpd need kernel modules that Ubuntu keeps in linux-modules-extra.
-    if command -v apt-get > /dev/null 2>&1; then
-        apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null 2>&1 || true
-    fi
-    local modules='' module
-    for module in l2tp_ppp ppp_mppe pptp nf_conntrack_pptp; do
-        if modinfo "$module" > /dev/null 2>&1; then
-            modules="${modules}${module}\n"
-            modprobe "$module" > /dev/null 2>&1 || true
-        fi
-    done
-    if [ -n "$modules" ] && [ -d /etc/modules-load.d ]; then
-        printf '%b' "$modules" > /etc/modules-load.d/x-ui-vpn.conf || true
-    fi
-}
-
 install_virtual_tunnel_deps() {
-    echo -e "${green}Installing VPN protocol prerequisites (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect)...${plain}"
+    echo -e "${green}Installing VPN protocol prerequisites (OpenVPN)...${plain}"
     export DEBIAN_FRONTEND=noninteractive
     case "${release}" in
         ubuntu | debian | armbian)
             apt-get update > /dev/null 2>&1 || true
-            apt-get install -y -q openvpn xl2tpd strongswan-swanctl strongswan-starter ocserv nftables > /dev/null 2>&1 || true
-            if ! apt-get install -y -q pptpd > /dev/null 2>&1; then
-                install_pptpd_source_fallback || echo -e "${yellow}Could not install pptpd from packages or source; PPTP inbounds need it manually.${plain}"
-            fi
-            # strongSwan's Debian defaults do not include drop-ins; L2TP needs them.
-            if [ -f /etc/ipsec.conf ] && ! grep -qF 'include /etc/ipsec.d/*.conf' /etc/ipsec.conf; then
-                printf '\ninclude /etc/ipsec.d/*.conf\n' >> /etc/ipsec.conf
-            fi
-            if [ -f /etc/ipsec.secrets ] && ! grep -qF 'include /etc/ipsec.d/*.secrets' /etc/ipsec.secrets; then
-                printf '\ninclude /etc/ipsec.d/*.secrets\n' >> /etc/ipsec.secrets
-            fi
-            ipsec update > /dev/null 2>&1 || true
+            apt-get install -y -q openvpn nftables > /dev/null 2>&1 || true
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
-            dnf install -y -q openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
-            dnf install -y -q pptpd > /dev/null 2>&1 || true
+            dnf install -y -q openvpn nftables > /dev/null 2>&1 || true
             ;;
         centos)
-            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn xl2tpd strongswan ocserv pptpd nftables || yum install -y -q openvpn xl2tpd strongswan ocserv pptpd nftables) > /dev/null 2>&1 || true
+            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn nftables || yum install -y -q openvpn nftables) > /dev/null 2>&1 || true
             ;;
         arch | manjaro | parch)
-            pacman -Sy --noconfirm openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
+            pacman -Sy --noconfirm openvpn nftables > /dev/null 2>&1 || true
             ;;
         opensuse-tumbleweed | opensuse-leap)
-            zypper -q install -y openvpn xl2tpd strongswan ocserv nftables > /dev/null 2>&1 || true
+            zypper -q install -y openvpn nftables > /dev/null 2>&1 || true
             ;;
         alpine)
-            apk add --no-cache openvpn xl2tpd strongswan strongswan-swanctl ocserv nftables > /dev/null 2>&1 || true
+            apk add --no-cache openvpn nftables > /dev/null 2>&1 || true
             ;;
     esac
-    install_vpn_kernel_modules
-    # These daemons are configured per inbound and started by the panel. A distro-default
-    # xl2tpd/ocserv would hold the global pidfile or port and make every new inbound fail.
+    # The panel configures and starts OpenVPN per inbound; a distro-default unit would hold the port.
     if command -v systemctl > /dev/null 2>&1; then
-        systemctl disable --now xl2tpd ocserv openvpn pptpd > /dev/null 2>&1 || true
+        systemctl disable --now openvpn > /dev/null 2>&1 || true
     fi
 }
 
@@ -2252,7 +2205,7 @@ _xui_service_write_paths_dropin() {
         bin_folder="${main_folder%/}/${bin_folder#./}"
     fi
 
-    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder" /etc/ppp /etc/ipsec.d /etc/swanctl; do
+    for path in "$db_folder" "$log_folder" "$bin_folder" "$main_folder"; do
         [[ "$path" == /* ]] || continue
         # ReadWritePaths= is a whitespace-separated list, and a folder whose
         # name contains whitespace cannot be written into it without relying on
@@ -2300,8 +2253,6 @@ EOF
 # @system-service needs systemd >= 239; on older versions the unknown group
 # would leave the panel with a filter it cannot start under (x-ui.service.*).
 SystemCallFilter=@system-service
-# ocserv workers drop privileges with setgroups/setgid/setuid.
-SystemCallFilter=setgroups setgid setuid
 SystemCallErrorNumber=EPERM
 EOF
     fi

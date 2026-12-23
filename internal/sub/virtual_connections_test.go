@@ -53,7 +53,7 @@ func TestVirtualConnectionsOmitDisabledClientsAndInbounds(t *testing.T) {
 	initSubDB(t)
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	const email, subID = "disabled@vpn.example", "sub-disabled"
-	ib := seedTunnelSubInbound(t, model.L2TP, "vpn-l2tp", subID, email, `{"ipsecPsk":"key"}`, 1701)
+	ib := seedTunnelSubInbound(t, model.OpenVPN, "vpn-openvpn", subID, email, `{"port":1194,"transport":"udp","ipv4PoolCidr":"10.66.0.0/16"}`, 1194)
 	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", email).Updates(map[string]any{"password": "pass", "enable": false}).Error; err != nil {
 		t.Fatalf("disable client: %v", err)
 	}

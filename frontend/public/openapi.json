@@ -4569,11 +4569,7 @@
               "amneziawg",
               "tuic",
               "masque",
-              "openvpn",
-              "l2tp",
-              "pptp",
-              "ikev2",
-              "anyconnect"
+              "openvpn"
             ],
             "example": "vless",
             "type": "string"
@@ -17912,7 +17908,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Return the VPN connection details for every attached OpenVPN, L2TP, PPTP, IKEv2 or AnyConnect inbound. Each object carries the inbound address, port, transport, username, password and protocol-specific pre-shared key or CA certificate. OpenVPN entries also include a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
+        "summary": "Return the VPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
         "operationId": "get_panel_api_clients_virtualConnections_email",
         "parameters": [
           {

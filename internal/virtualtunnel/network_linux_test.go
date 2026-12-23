@@ -25,23 +25,17 @@ func TestVPNNATTransactionAllowsPoolToEgressAndMasksSource(t *testing.T) {
 	}
 }
 
-func TestVirtualPoolCIDRUsesProtocolDefaultsAndConfiguredPool(t *testing.T) {
-	defaults := []struct {
-		protocol model.Protocol
-		want     string
-	}{
-		{model.OpenVPN, "10.66.0.0/16"}, {model.L2TP, "10.67.0.0/16"}, {model.PPTP, "10.68.0.0/24"},
-		{model.IKEv2, "10.70.0.0/16"}, {model.AnyConnect, "10.71.0.0/16"},
+func TestVirtualPoolCIDRUsesOpenVPNDefaultAndConfiguredPool(t *testing.T) {
+	got, err := virtualPoolCIDR(&model.Inbound{Protocol: model.OpenVPN, Settings: `{}`})
+	if err != nil || got != "10.66.0.0/16" {
+		t.Fatalf("default pool = %q, %v; want 10.66.0.0/16", got, err)
 	}
-	for _, tc := range defaults {
-		got, err := virtualPoolCIDR(&model.Inbound{Protocol: tc.protocol, Settings: `{}`})
-		if err != nil || got != tc.want {
-			t.Fatalf("%s pool = %q, %v; want %q", tc.protocol, got, err, tc.want)
-		}
-	}
-	got, err := virtualPoolCIDR(&model.Inbound{Protocol: model.OpenVPN, Settings: `{"ipv4PoolCidr":"10.99.1.7/24"}`})
+	got, err = virtualPoolCIDR(&model.Inbound{Protocol: model.OpenVPN, Settings: `{"ipv4PoolCidr":"10.99.1.7/24"}`})
 	if err != nil || got != "10.99.1.0/24" {
 		t.Fatalf("configured pool = %q, %v; want masked 10.99.1.0/24", got, err)
+	}
+	if _, err := virtualPoolCIDR(&model.Inbound{Protocol: model.VLESS, Settings: `{}`}); err == nil {
+		t.Fatal("non-tunnel protocol accepted")
 	}
 }
 

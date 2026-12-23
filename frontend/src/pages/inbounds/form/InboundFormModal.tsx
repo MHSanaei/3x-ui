@@ -106,10 +106,6 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
 const VIRTUAL_TUNNEL_PORTS: Record<string, number> = {
   openvpn: 1194,
-  l2tp: 1701,
-  pptp: 1723,
-  ikev2: 500,
-  anyconnect: 4443,
 };
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
 const SHARE_ADDR_HOSTNAME_RE =
@@ -1341,10 +1337,6 @@ export default function InboundFormModal({
                     Protocols.TUIC,
                     Protocols.MASQUE,
                     Protocols.OPENVPN,
-                    Protocols.L2TP,
-                    Protocols.PPTP,
-                    Protocols.IKEV2,
-                    Protocols.ANYCONNECT,
                   ] as string[]
                 ).includes(protocol) ||
                 isFallbackHost ||

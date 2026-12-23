@@ -1130,7 +1130,7 @@ func (s *ClientService) fillProtocolDefaultsAgainstExisting(c *model.Client, ib 
 		if c.Password == "" {
 			c.Password = strings.ReplaceAll(uuid.NewString(), "-", "")
 		}
-	case model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
+	case model.OpenVPN:
 		if c.ID == "" {
 			c.ID = uuid.NewString()
 		}

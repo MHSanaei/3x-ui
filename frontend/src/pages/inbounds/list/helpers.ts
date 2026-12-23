@@ -96,23 +96,6 @@ export function virtualProtocolHints(
         { text: transport, color: 'green' },
         { text: 'TLS', color: 'blue' },
       ];
-    case 'l2tp':
-      return [
-        { text: 'UDP', color: 'green' },
-        { text: 'IPsec', color: 'blue' },
-      ];
-    case 'pptp':
-      return [{ text: 'TCP', color: 'green' }];
-    case 'ikev2':
-      return [
-        { text: 'UDP', color: 'green' },
-        { text: 'IKEv2', color: 'blue' },
-      ];
-    case 'anyconnect':
-      return [
-        { text: 'TCP', color: 'green' },
-        { text: 'TLS', color: 'blue' },
-      ];
     default:
       return [];
   }

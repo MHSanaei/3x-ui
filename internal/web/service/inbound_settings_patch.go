@@ -1284,7 +1284,7 @@ func validateClientProtocolCredentials(protocol model.Protocol, client model.Cli
 		if client.Email == "" {
 			return common.NewError("empty client email")
 		}
-	case model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
+	case model.OpenVPN:
 		if client.Password == "" {
 			return common.NewError("VPN client requires a password")
 		}

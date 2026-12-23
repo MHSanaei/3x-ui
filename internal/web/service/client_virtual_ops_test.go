@@ -60,7 +60,7 @@ func TestUpdateVirtualClientRenamesAndMigratesUsage(t *testing.T) {
 func TestUpdateVirtualClientRejectsEmailOwnedByAnotherClient(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	db := database.GetDB()
-	inbound := &model.Inbound{UserId: 1, Tag: "vpn-dup", Protocol: model.L2TP, Port: 1701, Enable: false, Settings: `{}`}
+	inbound := &model.Inbound{UserId: 1, Tag: "vpn-dup", Protocol: model.OpenVPN, Port: 1194, Enable: false, Settings: `{}`}
 	if err := db.Create(inbound).Error; err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

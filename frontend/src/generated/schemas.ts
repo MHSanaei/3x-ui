@@ -4543,11 +4543,7 @@ export const SCHEMAS: Record<string, unknown> = {
           "amneziawg",
           "tuic",
           "masque",
-          "openvpn",
-          "l2tp",
-          "pptp",
-          "ikev2",
-          "anyconnect"
+          "openvpn"
         ],
         "example": "vless",
         "type": "string"

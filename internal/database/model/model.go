@@ -41,10 +41,6 @@ const (
 	TUIC        Protocol = "tuic"
 	MASQUE      Protocol = "masque"
 	OpenVPN     Protocol = "openvpn"
-	L2TP        Protocol = "l2tp"
-	PPTP        Protocol = "pptp"
-	IKEv2       Protocol = "ikev2"
-	AnyConnect  Protocol = "anyconnect"
 )
 
 // User represents a user account in the 3x-ui panel.
@@ -55,7 +51,7 @@ type User struct {
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
 }
 
-// VirtualTunnel is a VPN daemon (OpenVPN, L2TP, PPTP, IKEv2, AnyConnect) the panel configures and supervises.
+// VirtualTunnel is an OpenVPN daemon the panel configures and supervises.
 type VirtualTunnel struct {
 	Id        int            `json:"id" gorm:"primaryKey;autoIncrement"`
 	Name      string         `json:"name" gorm:"uniqueIndex;size:128"`
@@ -95,7 +91,7 @@ type Inbound struct {
 	// Xray configuration fields
 	Listen            string   `json:"listen" form:"listen"`
 	Port              int      `json:"port" form:"port" validate:"gte=0,lte=65535" example:"443"`
-	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque openvpn l2tp pptp ikev2 anyconnect" example:"vless"`
+	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque openvpn" example:"vless"`
 	Settings          string   `json:"settings" form:"settings"`
 	StreamSettings    string   `json:"streamSettings" form:"streamSettings"`
 	Tag               string   `json:"tag" form:"tag" gorm:"unique" example:"in-443-tcp"`

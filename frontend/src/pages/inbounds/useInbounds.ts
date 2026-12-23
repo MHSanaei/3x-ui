@@ -85,10 +85,6 @@ const TRACKED_PROTOCOLS: readonly string[] = [
   Protocols.TUIC,
   Protocols.MASQUE,
   Protocols.OPENVPN,
-  Protocols.L2TP,
-  Protocols.PPTP,
-  Protocols.IKEV2,
-  Protocols.ANYCONNECT,
 ];
 
 async function fetchSlimInbounds(): Promise<unknown[]> {

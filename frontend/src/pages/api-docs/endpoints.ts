@@ -2632,7 +2632,7 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/clients/virtualConnections/:email',
         summary:
-          'Return the VPN connection details for every attached OpenVPN, L2TP, PPTP, IKEv2 or AnyConnect inbound. Each object carries the inbound address, port, transport, username, password and protocol-specific pre-shared key or CA certificate. OpenVPN entries also include a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.',
+          'Return the VPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
         ],

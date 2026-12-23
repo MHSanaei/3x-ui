@@ -14,8 +14,8 @@ func TestVirtualInboundListUsesLinkedClients(t *testing.T) {
 	initInboundFeaturesTestDB(t)
 	db := database.GetDB()
 	inbound := &model.Inbound{
-		UserId: 1, Enable: true, Tag: "vpn-l2tp-count", Protocol: model.L2TP, Port: 1701,
-		Settings: `{"ipsecPsk":"test-key","clients":[{"email":"stale@example.test","enable":true}]}`,
+		UserId: 1, Enable: true, Tag: "vpn-openvpn-count", Protocol: model.OpenVPN, Port: 1194,
+		Settings: `{"transport":"udp","clients":[{"email":"stale@example.test","enable":true}]}`,
 	}
 	if err := db.Create(inbound).Error; err != nil {
 		t.Fatalf("create inbound: %v", err)

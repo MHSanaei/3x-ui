@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -17,11 +16,7 @@ import (
 
 // IsVirtualInboundProtocol reports whether an inbound protocol is a local VPN daemon.
 func IsVirtualInboundProtocol(protocol model.Protocol) bool {
-	switch protocol {
-	case model.OpenVPN, model.L2TP, model.PPTP, model.IKEv2, model.AnyConnect:
-		return true
-	}
-	return false
+	return protocol == model.OpenVPN
 }
 
 func inboundConfig(inbound *model.Inbound) (*model.VirtualTunnel, error) {
@@ -43,15 +38,6 @@ func inboundConfig(inbound *model.Inbound) (*model.VirtualTunnel, error) {
 	// Other Xray protocols keep the listener port in the inbound row; the generators
 	// read it from settings, so mirror it there before decoding.
 	cfg["port"] = inbound.Port
-	// IKEv2's certificate must name the address clients dial; before a request
-	// arrives the inbound address is the only one known.
-	if inbound.Protocol == model.IKEv2 {
-		if identity, _ := cfg["serverIdentity"].(string); strings.TrimSpace(identity) == "" {
-			if address := ResolveServerAddress(inbound, ""); address != "" {
-				cfg["serverIdentity"] = address
-			}
-		}
-	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -117,68 +103,7 @@ func PrepareInbound(inbound *model.Inbound) (*Spec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if inbound.Protocol == model.L2TP || inbound.Protocol == model.PPTP {
-		if err := syncPPPSecrets(); err != nil {
-			return nil, err
-		}
-	}
 	return spec, nil
-}
-
-// syncPPPSecrets rebuilds pppd's shared chap-secrets from the enabled L2TP/PPTP clients.
-func syncPPPSecrets() error {
-	if database.GetDB() == nil {
-		return nil
-	}
-	if _, err := os.Stat("/etc/ppp"); err != nil {
-		return nil
-	}
-	rows := []struct {
-		Email    string
-		Password string
-		Protocol string
-	}{}
-	err := database.GetDB().Table("clients").
-		Select("clients.email AS email, clients.password AS password, inbounds.protocol AS protocol").
-		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
-		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-		Where("clients.enable = ? AND inbounds.enable = ? AND inbounds.protocol IN ?", true, true, []string{"l2tp", "pptp"}).
-		Order("clients.id").
-		Scan(&rows).Error
-	if err != nil {
-		return err
-	}
-	lines := []string{"# Managed by 3x-ui VPN inbounds; changes here are overwritten."}
-	for _, row := range rows {
-		if row.Email == "" || row.Password == "" || strings.ContainsAny(row.Email+row.Password, "\r\n\t") {
-			continue
-		}
-		server := "l2tpd"
-		if row.Protocol == "pptp" {
-			server = "pptpd"
-		}
-		lines = append(lines, row.Email+" "+server+" "+row.Password+" *")
-	}
-	return os.WriteFile("/etc/ppp/chap-secrets", []byte(strings.Join(lines, "\n")+"\n"), 0o600)
-}
-
-// SyncPPPSecrets refreshes the shared L2TP/PPTP credentials after membership changes.
-func SyncPPPSecrets() error { return syncPPPSecrets() }
-
-func removeSharedConfig(id int) {
-	removed := removeSwanctlFiles(swanctlBaseDir, fmt.Sprintf("xui-ikev2-%d", id))
-	for _, path := range []string{
-		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.conf", id),
-		fmt.Sprintf("/etc/ipsec.d/xui-l2tp-%d.secrets", id),
-	} {
-		if err := os.Remove(path); err == nil {
-			removed = true
-		}
-	}
-	if removed {
-		_ = exec.Command("swanctl", "--load-all").Run()
-		_ = exec.Command("ipsec", "update").Run()
-	}
 }
 
 func inboundDir(id int) string { return tunnelDir(id) }
@@ -206,11 +131,9 @@ func StartInbound(inbound *model.Inbound) error {
 	return nil
 }
 
-// StopInbound terminates the tunnel daemon and withdraws its strongSwan registration.
+// StopInbound terminates the tunnel daemon and withdraws its network rules.
 func StopInbound(id int) error {
-	err := manager.Stop(id)
-	removeSharedConfig(id)
-	return errors.Join(err, RemoveNetworkRules(id))
+	return errors.Join(manager.Stop(id), RemoveNetworkRules(id))
 }
 
 // RestartInbound stops the daemon and starts it again from the current settings.
@@ -241,7 +164,6 @@ func CleanupInbound(id int) {
 	for manager.Status(id).Running && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	removeSharedConfig(id)
 	_ = RemoveNetworkRules(id)
 	_ = os.RemoveAll(inboundDir(id))
 }
@@ -259,7 +181,7 @@ func StartEnabledInbounds() {
 		return
 	}
 	inbounds := []model.Inbound{}
-	err := database.GetDB().Where("enable = ? AND protocol IN ?", true, []string{"openvpn", "l2tp", "pptp", "ikev2", "anyconnect"}).Find(&inbounds).Error
+	err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&inbounds).Error
 	if err != nil {
 		logger.Warning("virtual tunnel autostart:", err)
 		return
@@ -277,7 +199,7 @@ func RestartEnabledInbounds() {
 		return
 	}
 	inbounds := []model.Inbound{}
-	if err := database.GetDB().Where("enable = ? AND protocol IN ?", true, []string{"openvpn", "l2tp", "pptp", "ikev2", "anyconnect"}).Find(&inbounds).Error; err != nil {
+	if err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&inbounds).Error; err != nil {
 		logger.Warning("virtual tunnel credential refresh:", err)
 		return
 	}
@@ -295,16 +217,6 @@ func ValidateInbound(inbound *model.Inbound) error {
 	}
 	if inbound.Port < 1 || inbound.Port > 65535 {
 		return errors.New("port must be between 1 and 65535")
-	}
-	switch inbound.Protocol {
-	case model.PPTP:
-		if inbound.Port != 1723 {
-			return errors.New("PPTP uses port 1723")
-		}
-	case model.IKEv2:
-		if inbound.Port != 500 {
-			return errors.New("IKEv2 uses port 500 (UDP 500/4500)")
-		}
 	}
 	return nil
 }

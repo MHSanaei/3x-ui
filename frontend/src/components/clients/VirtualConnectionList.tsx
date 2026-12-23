@@ -13,18 +13,10 @@ interface VirtualConnectionListProps {
 
 const PROTOCOL_LABEL: Record<VirtualConnection['protocol'], string> = {
   openvpn: 'OpenVPN',
-  l2tp: 'L2TP / IPsec',
-  pptp: 'PPTP',
-  ikev2: 'IKEv2',
-  anyconnect: 'AnyConnect',
 };
 
 const PROTOCOL_HINT: Record<VirtualConnection['protocol'], string> = {
   openvpn: 'subscription.vpn.openvpnHint',
-  l2tp: 'subscription.vpn.l2tpHint',
-  pptp: 'subscription.vpn.pptpHint',
-  ikev2: 'subscription.vpn.ikev2Hint',
-  anyconnect: 'subscription.vpn.anyconnectHint',
 };
 
 interface DetailFieldProps {
@@ -54,15 +46,9 @@ function DetailField({ label, value, onCopy }: DetailFieldProps) {
   );
 }
 
-function download(connection: VirtualConnection, kind: 'config' | 'ca') {
-  if (kind === 'config' && connection.config && connection.configFilename) {
+function download(connection: VirtualConnection) {
+  if (connection.config && connection.configFilename) {
     FileManager.downloadTextFile(connection.config, connection.configFilename);
-    return;
-  }
-  if (kind === 'ca' && connection.ca) {
-    // iOS and Android only offer certificate installation for .crt/.cer.
-    const extension = connection.protocol === 'ikev2' ? 'crt' : 'pem';
-    FileManager.downloadTextFile(`${connection.ca}\n`, `ca-${connection.inboundId}.${extension}`);
   }
 }
 
@@ -108,39 +94,17 @@ export default function VirtualConnectionList({ connections, onCopy }: VirtualCo
                   onCopy={onCopy}
                 />
               )}
-              {connection.serverIdentity && (
-                <DetailField
-                  label={t('subscription.vpn.serverIdentity')}
-                  value={connection.serverIdentity}
-                  onCopy={onCopy}
-                />
-              )}
               <DetailField label={t('username')} value={connection.username} onCopy={onCopy} />
               <DetailField label={t('password')} value={connection.password} onCopy={onCopy} />
-              {connection.psk && (
-                <DetailField
-                  label={t('subscription.vpn.preSharedKey')}
-                  value={connection.psk}
-                  onCopy={onCopy}
-                />
-              )}
             </div>
             <div className="vpn-connection-actions">
               {connection.config && connection.configFilename && (
                 <Button
                   type="primary"
                   icon={<DownloadOutlined aria-hidden />}
-                  onClick={() => download(connection, 'config')}
+                  onClick={() => download(connection)}
                 >
                   {t('subscription.vpn.downloadProfile')}
-                </Button>
-              )}
-              {connection.ca && (
-                <Button
-                  icon={<DownloadOutlined aria-hidden />}
-                  onClick={() => download(connection, 'ca')}
-                >
-                  {t('subscription.vpn.downloadCa')}
                 </Button>
               )}
               <Typography.Text type="secondary" className="vpn-connection-file">

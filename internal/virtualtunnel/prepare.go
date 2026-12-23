@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,19 +18,11 @@ import (
 
 // Supported protocols.
 const (
-	ProtocolOpenVPN    = "openvpn"
-	ProtocolL2TP       = "l2tp"
-	ProtocolPPTP       = "pptp"
-	ProtocolIKEv2      = "ikev2"
-	ProtocolAnyConnect = "anyconnect"
+	ProtocolOpenVPN = "openvpn"
 )
 
 // Protocols is the canonical list shown by the UI.
-var Protocols = []string{ProtocolOpenVPN, ProtocolL2TP, ProtocolPPTP, ProtocolIKEv2, ProtocolAnyConnect}
-
-const (
-	defaultL2TPPSK = "change-me-ipsec-psk"
-)
+var Protocols = []string{ProtocolOpenVPN}
 
 // Spec is what the process manager needs after config files exist on disk.
 type Spec struct {
@@ -52,19 +43,6 @@ type baseConfig struct {
 type openvpnConfig struct {
 	baseConfig
 	Transport string `json:"transport"`
-}
-
-type pptpConfig struct {
-	baseConfig
-}
-
-type l2tpConfig struct {
-	baseConfig
-	IPSecPSK string `json:"ipsecPsk"`
-}
-
-type anyConnectConfig struct {
-	baseConfig
 }
 
 func decodeConfig(raw string, dst any) error {
@@ -175,14 +153,6 @@ func Prepare(t *model.VirtualTunnel) (*Spec, error) {
 	switch t.Protocol {
 	case ProtocolOpenVPN:
 		return prepareOpenVPN(t, dir)
-	case ProtocolAnyConnect:
-		return prepareAnyConnect(t, dir)
-	case ProtocolPPTP:
-		return preparePPTP(t, dir)
-	case ProtocolL2TP:
-		return prepareL2TP(t, dir)
-	case ProtocolIKEv2:
-		return prepareIKEv2(t, dir)
 	default:
 		return nil, fmt.Errorf("unsupported virtual tunnel protocol %q", t.Protocol)
 	}
@@ -266,247 +236,4 @@ exit 1
 		return nil, err
 	}
 	return &Spec{Command: "openvpn", Args: []string{"--config", conf}, WorkDir: dir}, nil
-}
-
-func prepareAnyConnect(t *model.VirtualTunnel, dir string) (*Spec, error) {
-	cfg := anyConnectConfig{baseConfig: baseConfig{
-		Port: 44430, IPv4PoolCIDR: "10.71.0.0/16", DNSServers: "1.1.1.1", Username: "vpnuser",
-	}}
-	if err := decodeConfig(t.Config, &cfg); err != nil {
-		return nil, err
-	}
-	if err := validPort(cfg.Port); err != nil {
-		return nil, err
-	}
-	p, err := parsePool(cfg.IPv4PoolCIDR)
-	if err != nil {
-		return nil, err
-	}
-	if err := ensurePKI(dir); err != nil {
-		return nil, err
-	}
-	passwdPath := filepath.Join(dir, "ocpasswd")
-	bin, err := exec.LookPath("ocpasswd")
-	if err != nil {
-		return nil, errors.New("ocpasswd not found; install ocserv to use AnyConnect")
-	}
-	_ = os.Remove(passwdPath)
-	for _, client := range t.Clients {
-		cmd := exec.Command(bin, "-c", passwdPath, client.Email)
-		cmd.Stdin = strings.NewReader(client.Password + "\n" + client.Password + "\n")
-		if out, runErr := cmd.CombinedOutput(); runErr != nil {
-			return nil, fmt.Errorf("ocpasswd failed for %q: %v: %s", client.Email, runErr, strings.TrimSpace(string(out)))
-		}
-	}
-	if fileExists(passwdPath) {
-		if err := os.Chmod(passwdPath, 0o644); err != nil {
-			return nil, err
-		}
-	}
-	lines := ocservConfigLines(cfg, dir, passwdPath, p)
-	conf := filepath.Join(dir, "ocserv.conf")
-	if err := writeFile(conf, strings.Join(lines, "\n")+"\n", 0o600); err != nil {
-		return nil, err
-	}
-	return &Spec{Command: "ocserv", Args: []string{"-f", "-c", conf}, WorkDir: dir}, nil
-}
-
-func ocservConfigLines(cfg anyConnectConfig, dir, passwdPath string, p pool) []string {
-	lines := []string{
-		"socket-file = " + filepath.Join(dir, "ocserv.sock"),
-		"auth = \"plain[" + passwdPath + "]\"",
-		"tcp-port = " + strconv.Itoa(cfg.Port),
-		"udp-port = " + strconv.Itoa(cfg.Port),
-		// Sandboxed hosts deny the worker setgid, so ocserv cannot drop to nobody here.
-		"run-as-user = root",
-		"run-as-group = root",
-		"server-cert = " + filepath.Join(dir, "server.crt"),
-		"server-key = " + filepath.Join(dir, "server.key"),
-		"ca-cert = " + filepath.Join(dir, "ca.crt"),
-		"isolate-workers = true",
-		"device = vpns",
-		"max-clients = 64",
-		"keepalive = 300",
-		"dpd = 60",
-		"try-mtu-discovery = true",
-		"ipv4-network = " + p.Network.String(),
-		"ipv4-netmask = " + p.maskString(),
-	}
-	for _, dns := range dnsList(cfg.DNSServers) {
-		lines = append(lines, "dns = "+dns)
-	}
-	return append(lines, "route = default")
-}
-
-func preparePPTP(t *model.VirtualTunnel, dir string) (*Spec, error) {
-	cfg := pptpConfig{baseConfig: baseConfig{
-		IPv4PoolCIDR: "10.68.0.0/24", DNSServers: "1.1.1.1", Username: "vpnuser",
-	}}
-	if err := decodeConfig(t.Config, &cfg); err != nil {
-		return nil, err
-	}
-	p, err := parsePool(cfg.IPv4PoolCIDR)
-	if err != nil {
-		return nil, err
-	}
-	if p.Size > 256 {
-		return nil, errors.New("PPTP pool must be /24 or narrower")
-	}
-	local := p.First.String()
-	remoteStart := addIP(p.First, 9)
-	remoteEnd := p.Last
-	if binary.BigEndian.Uint32(remoteEnd.To4())-binary.BigEndian.Uint32(remoteStart.To4()) > 200 {
-		remoteEnd = addIP(remoteStart, 200)
-	}
-	options := filepath.Join(dir, "options.pptpd")
-	conf := filepath.Join(dir, "pptpd.conf")
-	secrets := filepath.Join(dir, "chap-secrets")
-	// pptpd's remoteip range uses the shared prefix plus the last-octet range.
-	lastDot := strings.LastIndex(remoteStart.String(), ".")
-	remotePair := remoteStart.String()[:lastDot+1] + strconv.Itoa(int(remoteStart.To4()[3])) + "-" + strconv.Itoa(int(remoteEnd.To4()[3]))
-	confBody := strings.Join([]string{
-		"option " + options,
-		"stimeout 10",
-		"localip " + local,
-		"remoteip " + remotePair,
-	}, "\n") + "\n"
-	optLines := []string{
-		"name pptpd",
-		"refuse-pap",
-		"refuse-chap",
-		"refuse-mschap",
-		"require-mschap-v2",
-		"require-mppe-128",
-		"proxyarp",
-		"lock",
-		"nobsdcomp",
-		"novj",
-		"novjccomp",
-		"nologfd",
-	}
-	for _, dns := range dnsList(cfg.DNSServers) {
-		optLines = append(optLines, "ms-dns "+dns)
-	}
-	if err := writeFile(conf, confBody, 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFile(options, strings.Join(optLines, "\n")+"\n", 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFile(secrets, chapSecretsBody(t.Clients, "pptpd"), 0o600); err != nil {
-		return nil, err
-	}
-	return &Spec{Command: "pptpd", Args: []string{"-f", "-c", conf}, WorkDir: dir}, nil
-}
-
-func prepareL2TP(t *model.VirtualTunnel, dir string) (*Spec, error) {
-	cfg := l2tpConfig{baseConfig: baseConfig{
-		IPv4PoolCIDR: "10.67.0.0/16", DNSServers: "1.1.1.1", Username: "vpnuser",
-	}, IPSecPSK: ""}
-	if err := decodeConfig(t.Config, &cfg); err != nil {
-		return nil, err
-	}
-	p, err := parsePool(cfg.IPv4PoolCIDR)
-	if err != nil {
-		return nil, err
-	}
-	local := p.First.String()
-	remoteStart := addIP(p.First, 9)
-	remoteEnd := p.Last
-	if binary.BigEndian.Uint32(remoteEnd.To4())-binary.BigEndian.Uint32(remoteStart.To4()) > 200 {
-		remoteEnd = addIP(remoteStart, 200)
-	}
-	options := filepath.Join(dir, "options.xl2tpd")
-	conf := filepath.Join(dir, "xl2tpd.conf")
-	secrets := filepath.Join(dir, "chap-secrets")
-	confBody := strings.Join([]string{
-		"[global]",
-		"port = " + strconv.Itoa(cfg.Port),
-		"access control = no",
-		"",
-		"[lns default]",
-		"ip range = " + remoteStart.String() + "-" + remoteEnd.String(),
-		"local ip = " + local,
-		"require chap = yes",
-		"refuse pap = yes",
-		"require authentication = yes",
-		"name = l2tpd",
-		"pppoptfile = " + options,
-		"length bit = yes",
-	}, "\n") + "\n"
-	optLines := []string{
-		"require-mschap-v2",
-		"asyncmap 0",
-		"auth",
-		"lock",
-		"hide-password",
-		"modem",
-		"debug",
-		"name l2tpd",
-		"proxyarp",
-		"lcp-echo-interval 30",
-		"lcp-echo-failure 4",
-	}
-	for _, dns := range dnsList(cfg.DNSServers) {
-		optLines = append(optLines, "ms-dns "+dns)
-	}
-	if err := writeFile(conf, confBody, 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFile(options, strings.Join(optLines, "\n")+"\n", 0o600); err != nil {
-		return nil, err
-	}
-	if err := writeFile(secrets, chapSecretsBody(t.Clients, "l2tpd"), 0o600); err != nil {
-		return nil, err
-	}
-	psk := cfg.IPSecPSK
-	if psk == "" {
-		psk = defaultL2TPPSK
-	}
-	connName := fmt.Sprintf("xui-l2tp-%d", t.Id)
-	ipsecConf := strings.Join([]string{
-		"config setup",
-		"  charondebug=\"ike 1, knl 1, cfg 0\"",
-		"conn " + connName,
-		"  keyexchange=ikev1",
-		"  authby=secret",
-		"  left=%defaultroute",
-		"  leftprotoport=17/" + strconv.Itoa(cfg.Port),
-		"  right=%any",
-		"  rightprotoport=17/%any",
-		"  auto=add",
-	}, "\n") + "\n"
-	if err := writeFile(filepath.Join(dir, "ipsec.conf"), ipsecConf, 0o600); err != nil {
-		return nil, err
-	}
-	ipsecSecrets := "%any %any : PSK \"" + psk + "\"\n"
-	if err := writeFile(filepath.Join(dir, "ipsec.secrets"), ipsecSecrets, 0o600); err != nil {
-		return nil, err
-	}
-	// strongSwan reads its active config from /etc/ipsec.d; register a unique conn there.
-	if st, err := os.Stat("/etc/ipsec.d"); err == nil && st.IsDir() {
-		if err := writeFile("/etc/ipsec.d/"+connName+".conf", ipsecConf, 0o600); err != nil {
-			return nil, err
-		}
-		if err := writeFile("/etc/ipsec.d/"+connName+".secrets", ipsecSecrets, 0o600); err != nil {
-			return nil, err
-		}
-	}
-	run := filepath.Join(dir, "run.sh")
-	script := "#!/bin/sh\nset -e\nipsec rereadsecrets >/dev/null 2>&1 || true\nipsec update >/dev/null 2>&1 || true\nexec xl2tpd -D -c \"" + conf + "\" -p \"" + filepath.Join(dir, "xl2tpd.pid") + "\" -C \"" + filepath.Join(dir, "xl2tpd.ctl") + "\"\n"
-	if err := writeFile(run, script, 0o755); err != nil {
-		return nil, err
-	}
-	return &Spec{Command: run, WorkDir: dir}, nil
-}
-
-func chapSecretsBody(clients []model.TunnelClient, server string) string {
-	lines := make([]string, 0, len(clients))
-	for _, client := range clients {
-		lines = append(lines, client.Email+" "+server+" "+client.Password+" *")
-	}
-	if len(lines) == 0 {
-		return "# No enabled clients\n"
-	}
-	return strings.Join(lines, "\n") + "\n"
 }

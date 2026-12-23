@@ -72,10 +72,6 @@ const MULTI_CLIENT_PROTOCOLS = new Set([
   'tuic',
   'masque',
   'openvpn',
-  'l2tp',
-  'pptp',
-  'ikev2',
-  'anyconnect',
 ]);
 
 const CLIENT_FORM_MODAL_Z_INDEX = 1000;
@@ -529,9 +525,7 @@ export default function ClientFormModal({
     () =>
       (inboundIds || []).some((id) => {
         const protocol = inbounds.find((row) => row.id === id)?.protocol;
-        return (
-          protocol != null && ['openvpn', 'l2tp', 'pptp', 'ikev2', 'anyconnect'].includes(protocol)
-        );
+        return protocol === 'openvpn';
       }),
     [inboundIds, inbounds],
   );

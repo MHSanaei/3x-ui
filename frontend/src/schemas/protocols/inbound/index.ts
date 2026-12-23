@@ -14,13 +14,7 @@ import { TunnelInboundSettingsSchema } from './tunnel';
 import { VlessInboundSettingsSchema } from './vless';
 import { VmessInboundSettingsSchema } from './vmess';
 import { WireguardInboundSettingsSchema } from './wireguard';
-import {
-  AnyconnectInboundSettingsSchema,
-  Ikev2InboundSettingsSchema,
-  L2tpInboundSettingsSchema,
-  OpenvpnInboundSettingsSchema,
-  PptpInboundSettingsSchema,
-} from './virtualtunnel';
+import { OpenvpnInboundSettingsSchema } from './virtualtunnel';
 
 export * from './amneziawg';
 export * from './http';
@@ -59,9 +53,5 @@ export const InboundSettingsSchema = z.discriminatedUnion('protocol', [
   z.object({ protocol: z.literal('tuic'), settings: TuicInboundSettingsSchema }),
   z.object({ protocol: z.literal('masque'), settings: MasqueInboundSettingsSchema }),
   z.object({ protocol: z.literal('openvpn'), settings: OpenvpnInboundSettingsSchema }),
-  z.object({ protocol: z.literal('l2tp'), settings: L2tpInboundSettingsSchema }),
-  z.object({ protocol: z.literal('pptp'), settings: PptpInboundSettingsSchema }),
-  z.object({ protocol: z.literal('ikev2'), settings: Ikev2InboundSettingsSchema }),
-  z.object({ protocol: z.literal('anyconnect'), settings: AnyconnectInboundSettingsSchema }),
 ]);
 export type InboundSettings = z.infer<typeof InboundSettingsSchema>;

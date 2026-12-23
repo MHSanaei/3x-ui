@@ -23,9 +23,6 @@ type ClientConnection struct {
 	Transport      string `json:"transport,omitempty"`
 	Username       string `json:"username"`
 	Password       string `json:"password"`
-	PSK            string `json:"psk,omitempty"`
-	CA             string `json:"ca,omitempty"`
-	ServerIdentity string `json:"serverIdentity,omitempty"`
 	Config         string `json:"config,omitempty"`
 	ConfigFilename string `json:"configFilename,omitempty"`
 }
@@ -121,50 +118,6 @@ func connectionFor(inbound *model.Inbound, client model.Client, server, dir stri
 		connection.Transport = cfg.Transport
 		connection.Config = openVPNClientConfig(connection, ca, staticKey)
 		connection.ConfigFilename = fmt.Sprintf("openvpn-%d.ovpn", inbound.Id)
-	case model.L2TP:
-		cfg := l2tpConfig{}
-		if err := decodeConfig(inbound.Settings, &cfg); err != nil {
-			return ClientConnection{}, err
-		}
-		connection.Transport = "udp"
-		connection.PSK = cfg.IPSecPSK
-		if connection.PSK == "" {
-			connection.PSK = defaultL2TPPSK
-		}
-	case model.PPTP:
-		connection.Transport = "tcp"
-	case model.IKEv2:
-		cfg := ikev2Config{}
-		if err := decodeConfig(inbound.Settings, &cfg); err != nil {
-			return ClientConnection{}, err
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return ClientConnection{}, err
-		}
-		identity, err := ikev2ServerIdentity(dir, cfg.ServerIdentity, server)
-		if err != nil {
-			return ClientConnection{}, err
-		}
-		ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
-		if err != nil {
-			return ClientConnection{}, err
-		}
-		connection.Transport = "udp"
-		connection.ServerIdentity = identity
-		connection.CA = strings.TrimSpace(string(ca))
-	case model.AnyConnect:
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return ClientConnection{}, err
-		}
-		if err := ensurePKI(dir); err != nil {
-			return ClientConnection{}, err
-		}
-		ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
-		if err != nil {
-			return ClientConnection{}, err
-		}
-		connection.Transport = "tcp+udp"
-		connection.CA = strings.TrimSpace(string(ca))
 	default:
 		return ClientConnection{}, fmt.Errorf("unsupported virtual tunnel protocol %q", inbound.Protocol)
 	}

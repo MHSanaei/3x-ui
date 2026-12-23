@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const VIRTUAL_TUNNEL_PROTOCOLS = ['openvpn', 'l2tp', 'pptp', 'ikev2', 'anyconnect'] as const;
+export const VIRTUAL_TUNNEL_PROTOCOLS = ['openvpn'] as const;
 
 export const VirtualConnectionSchema = z.object({
   inboundId: z.number().int(),
@@ -13,9 +13,6 @@ export const VirtualConnectionSchema = z.object({
   transport: z.string().optional(),
   username: z.string(),
   password: z.string(),
-  psk: z.string().optional(),
-  ca: z.string().optional(),
-  serverIdentity: z.string().optional(),
   config: z.string().optional(),
   configFilename: z.string().optional(),
 });
