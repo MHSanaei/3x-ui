@@ -127,6 +127,32 @@ describe('DynamicEchHelper', () => {
       );
     });
 
+    it.each([
+      ['empty', ''],
+      ['half-typed', 'front.example.com+'],
+      ['a static base64 list', 'AEX+DQBB'],
+    ])('keeps a choice not applied yet when the field becomes %s', (_, next) => {
+      renderWithProviders(<Field initial="cloudflare-ech.com+https://dns.google/dns-query" />);
+      chooseOption(combos()[0], 'OpenDNS', 'udp://208.67.220.220:443');
+      fireEvent.change(field(), { target: { value: next } });
+      expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
+        'cloudflare-ech.com+udp://208.67.220.220:443',
+      );
+    });
+
+    it('ends on the new pair after passing through half-typed text', () => {
+      renderWithProviders(<Field initial="cloudflare-ech.com+https://dns.google/dns-query" />);
+      for (const value of [
+        'front.example.com+',
+        'front.example.com+https://doh.example.com/dns-query',
+      ]) {
+        fireEvent.change(field(), { target: { value } });
+      }
+      expect(screen.getByTestId('ech-dynamic-preview').textContent).toBe(
+        'front.example.com+https://doh.example.com/dns-query',
+      );
+    });
+
     it('keeps "from the SNI" chosen after applying the pair it built', () => {
       renderWithProviders(<Field />);
       chooseOption(combos()[0], 'Custom combination', 'Custom combination');

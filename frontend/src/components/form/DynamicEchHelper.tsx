@@ -67,16 +67,17 @@ export default function DynamicEchHelper({
   const advancedBuilt = formatDynamicEch(domain, doh);
   const built = preset === ADVANCED ? advancedBuilt : preset;
 
-  // The helper's own Apply also changes value; re-seeding then would drop the "from SNI" choice.
+  // Follow the field only to another complete pair: half-typed text must not undo a choice made
+  // here, and the helper's own Apply must not replace "from the SNI" with the resolved name.
   const [seenValue, setSeenValue] = useState(value);
   if (value !== seenValue) {
     setSeenValue(value);
-    if (current !== built) {
+    if (parsed && formatDynamicEch(parsed.domain, parsed.dohUrl) !== built) {
       setPreset(currentPreset);
-      setDomainChoice(currentDomain);
-      setDomainInput(parsed?.domain ?? '');
-      setDohChoice(currentDoh);
-      setDohInput(parsed?.dohUrl ?? '');
+      setDomainChoice(parsed.domain);
+      setDomainInput(parsed.domain);
+      setDohChoice(parsed.dohUrl);
+      setDohInput(parsed.dohUrl);
       setPreview(null);
     }
   }
