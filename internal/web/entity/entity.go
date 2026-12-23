@@ -162,6 +162,7 @@ type AllSetting struct {
 	SubJsonPath           string `json:"subJsonPath" form:"subJsonPath"`
 	SubJsonURI            string `json:"subJsonURI" form:"subJsonURI"`
 	SubClashEnable        bool   `json:"subClashEnable" form:"subClashEnable"`
+	SubPageEnable         *bool  `json:"subPageEnable,omitempty" form:"subPageEnable"`
 	SubClashPath          string `json:"subClashPath" form:"subClashPath"`
 	SubClashURI           string `json:"subClashURI" form:"subClashURI"`
 	SubClashEnableRouting bool   `json:"subClashEnableRouting" form:"subClashEnableRouting"`
@@ -325,8 +326,11 @@ func checkIPOrCIDRList(list, message string) error {
 // normalizeDomain stores the domain in the form the Host header is compared in;
 // a scheme, port, path or inner space could never match, so it is refused.
 func normalizeDomain(name, value string) (string, error) {
-	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
-	if domain == "" || net.ParseIP(domain) != nil {
+	domain := common.NormalizeHostForCompare(value)
+	if domain == "" {
+		return domain, nil
+	}
+	if addr, err := netip.ParseAddr(domain); err == nil && addr.Zone() == "" {
 		return domain, nil
 	}
 	if strings.ContainsAny(domain, ":/@[]?#\\") || strings.IndexFunc(domain, unicode.IsSpace) >= 0 {

@@ -53,3 +53,28 @@ describe('signed keep-alive values', () => {
     expect(SockoptStreamSettingsSchema.safeParse({ tcpUserTimeout: -1 }).success).toBe(false);
   });
 });
+
+// xray-core hands the name to the kernel and leaves the system default alone when there is none.
+describe('congestion algorithm', () => {
+  it('does not add one to a stored block that names none', () => {
+    expect(SockoptStreamSettingsSchema.parse({ mark: 255 })).not.toHaveProperty('tcpcongestion');
+  });
+
+  it.each(['tcpcongestion', 'tcpCongestion'])('reads any algorithm from %s', (key) => {
+    const parsed = SockoptStreamSettingsSchema.parse({ [key]: 'htcp' });
+    expect(parsed.tcpcongestion).toBe('htcp');
+  });
+
+  it('prefers the edited key over the other spelling it was loaded from', () => {
+    const parsed = SockoptStreamSettingsSchema.parse({ tcpCongestion: 'htcp', tcpcongestion: '' });
+    expect(parsed.tcpcongestion).toBe('');
+  });
+});
+
+describe('custom socket options', () => {
+  it('keeps the network filter and writes the value as the string the core expects', () => {
+    const option = { network: 'tcp', level: '6', opt: '13', type: 'int' };
+    const parsed = SockoptStreamSettingsSchema.parse({ customSockopt: [{ ...option, value: 1 }] });
+    expect(parsed.customSockopt).toEqual([{ ...option, value: '1' }]);
+  });
+});

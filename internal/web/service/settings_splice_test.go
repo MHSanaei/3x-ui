@@ -302,7 +302,8 @@ func TestInboundSettingsCacheInvalidatedOnSaveAndDirectWriters(t *testing.T) {
 		if err := json.Unmarshal([]byte(cur.Settings), &doc); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		doc["decryption"] = "updated-via-form"
+		const updatedDecryption = "mlkem768x25519plus.native.600s.uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo"
+		doc["decryption"] = updatedDecryption
 		raw, _ := json.Marshal(doc)
 		cur.Settings = string(raw)
 		if _, _, err := inboundSvc.UpdateInbound(cur); err != nil {
@@ -318,8 +319,8 @@ func TestInboundSettingsCacheInvalidatedOnSaveAndDirectWriters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetInbound after: %v", err)
 		}
-		if _, dec, ok := scanTopLevelStringFields(after.Settings, "encryption", "decryption"); !ok || dec != "updated-via-form" {
-			t.Fatalf("decryption = %q (ok=%v), want updated-via-form", dec, ok)
+		if _, dec, ok := scanTopLevelStringFields(after.Settings, "encryption", "decryption"); !ok || dec != updatedDecryption {
+			t.Fatalf("decryption = %q (ok=%v), want the form's value", dec, ok)
 		}
 	})
 

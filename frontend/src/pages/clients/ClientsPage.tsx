@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
@@ -56,6 +56,7 @@ import {
 import { activateOnKey } from '@/utils/a11y';
 
 import { useTheme } from '@/hooks/useTheme';
+import { delayedDaysLabel, delayedStartText } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -89,6 +90,7 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions, ClientStatusSpeedCell } from './RowCells';
+import type { ClientSpeedStore } from './RowCells';
 import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
@@ -103,6 +105,12 @@ import './ClientsPage.css';
 const FILTER_STATE_KEY = 'clientsFilterState';
 const DISABLED_PAGE_SIZE = 200;
 const DEFAULT_TABLE_PAGE_SIZE = 25;
+
+// Memoised shell so WebSocket speed ticks on ClientsPage do not re-render every
+// row and tooltip in the AntD Table when table props have not changed.
+const ClientsDesktopTable = memo(function ClientsDesktopTable(props: TableProps<ClientRecord>) {
+  return <Table<ClientRecord> {...props} />;
+});
 
 function UngroupIcon() {
   return (
@@ -671,8 +679,7 @@ export default function ClientsPage() {
     (row: ClientRecord) => {
       if (!row.expiryTime) return '∞';
       if (row.expiryTime < 0) {
-        const days = Math.round(row.expiryTime / -86400000);
-        return `${t('pages.clients.delayedStart')}: ${days}d`;
+        return delayedStartText(t('pages.clients.delayedStart'), row.expiryTime);
       }
       return IntlUtil.formatDate(row.expiryTime, datepicker);
     },
@@ -681,10 +688,7 @@ export default function ClientsPage() {
 
   function expiryRelative(row: ClientRecord) {
     if (!row.expiryTime) return '';
-    if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
-      return `${days}d`;
-    }
+    if (row.expiryTime < 0) return delayedDaysLabel(row.expiryTime);
     return IntlUtil.formatRelativeTime(row.expiryTime);
   }
 
@@ -1162,13 +1166,34 @@ export default function ClientsPage() {
     return classes.join(' ');
   }, [isDark, isUltra]);
 
-  const onTableChange: NonNullable<TableProps<ClientRecord>['onChange']> = (pag) => {
+  const onTableChange = useCallback<NonNullable<TableProps<ClientRecord>['onChange']>>((pag) => {
     if (pag?.current) setCurrentPage(pag.current);
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
-  };
+  }, []);
 
   const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
   const actionsHidden = hiddenColumns.includes('actionsEnable');
+
+  // Push live speed updates through a tiny subscription store so WebSocket
+  // ticks only re-render affected status cells instead of rebuilding table columns.
+  const speedSnapshotRef = useRef(clientSpeed);
+  const speedListenersRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    speedSnapshotRef.current = clientSpeed;
+    for (const listener of speedListenersRef.current) listener();
+  }, [clientSpeed]);
+  const speedStore = useMemo<ClientSpeedStore>(
+    () => ({
+      subscribe: (listener) => {
+        speedListenersRef.current.add(listener);
+        return () => {
+          speedListenersRef.current.delete(listener);
+        };
+      },
+      getSpeed: (email) => speedSnapshotRef.current[email],
+    }),
+    [],
+  );
 
   const {
     hasCustomWidths,
@@ -1373,7 +1398,11 @@ export default function ClientsPage() {
             );
           }
           return (
-            <ClientStatusSpeedCell statusBadge={statusBadge} speed={clientSpeed[record.email]} />
+            <ClientStatusSpeedCell
+              email={record.email}
+              statusBadge={statusBadge}
+              speedStore={speedStore}
+            />
           );
         },
       },
@@ -1423,7 +1452,7 @@ export default function ClientsPage() {
     datepicker,
     expiryLabel,
     trafficDiff,
-    clientSpeed,
+    speedStore,
     actionsHidden,
     widthFor,
     headerCellFor,
@@ -1469,21 +1498,41 @@ export default function ClientsPage() {
     [onShowInfo],
   );
 
-  const tablePagination = {
-    current: currentPage,
-    pageSize: tablePageSize,
-    total: filtered,
-    showSizeChanger: filtered > 10,
-    pageSizeOptions: ['10', '25', '50', '100', '200'],
-    hideOnSinglePage: filtered <= tablePageSize,
-    showTotal: (n: number) => `${n}`,
-  };
+  const tablePagination = useMemo(
+    () => ({
+      current: currentPage,
+      pageSize: tablePageSize,
+      total: filtered,
+      showSizeChanger: filtered > 10 ? { showSearch: false } : false,
+      pageSizeOptions: ['10', '25', '50', '100', '200'],
+      hideOnSinglePage: filtered <= tablePageSize,
+      showTotal: (n: number) => `${n}`,
+    }),
+    [currentPage, tablePageSize, filtered],
+  );
 
-  const rowSelection = {
-    selectedRowKeys,
-    preserveSelectedRowKeys: true,
-    onChange: (keys: React.Key[]) => setSelectedRowKeys(keys as string[]),
-  };
+  const rowSelection = useMemo(
+    () => ({
+      selectedRowKeys,
+      preserveSelectedRowKeys: true,
+      onChange: (keys: React.Key[]) => setSelectedRowKeys(keys as string[]),
+    }),
+    [selectedRowKeys, setSelectedRowKeys],
+  );
+
+  const tableScroll = useMemo(() => ({ x: tableScrollX }), [tableScrollX]);
+
+  const tableLocale = useMemo(
+    () => ({
+      emptyText: (
+        <div className="clients-empty">
+          <TeamOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
+          <div>{t('noData')}</div>
+        </div>
+      ),
+    }),
+    [t],
+  );
 
   function toggleSelect(email: string, checked: boolean) {
     setSelectedRowKeys((prev) => {
@@ -1931,7 +1980,7 @@ export default function ClientsPage() {
                       )}
 
                       {!isMobile ? (
-                        <Table<ClientRecord>
+                        <ClientsDesktopTable
                           columns={columns}
                           components={tableComponents}
                           dataSource={sortedClients}
@@ -1943,19 +1992,9 @@ export default function ClientsPage() {
                           pagination={tablePagination}
                           size="small"
                           tableLayout="fixed"
-                          scroll={{ x: tableScrollX }}
+                          scroll={tableScroll}
                           onChange={onTableChange}
-                          locale={{
-                            emptyText: (
-                              <div className="clients-empty">
-                                <TeamOutlined
-                                  aria-hidden
-                                  style={{ fontSize: 32, marginBottom: 8 }}
-                                />
-                                <div>{t('noData')}</div>
-                              </div>
-                            ),
-                          }}
+                          locale={tableLocale}
                         />
                       ) : (
                         <Spin aria-live="off" spinning={transitioning}>
@@ -1986,7 +2025,7 @@ export default function ClientsPage() {
                                   current={currentPage}
                                   pageSize={tablePageSize}
                                   total={filtered}
-                                  showSizeChanger={filtered > 10}
+                                  showSizeChanger={filtered > 10 ? { showSearch: false } : false}
                                   pageSizeOptions={['10', '25', '50', '100', '200']}
                                   hideOnSinglePage={filtered <= tablePageSize}
                                   size="small"

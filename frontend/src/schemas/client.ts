@@ -348,7 +348,7 @@ export const ClientFormSchema = z.object({
   reverseTag: z.string(),
   totalGB: z.number().min(0),
   delayedStart: z.boolean(),
-  delayedDays: z.number().int().min(0),
+  delayedDays: z.number().min(0),
   reset: z.number().int().min(0),
   resetDay: z.number().int().min(0).max(31),
   resetWeekday: z.number().int().min(0).max(7),

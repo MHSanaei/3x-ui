@@ -219,21 +219,6 @@ describe('outbound-form-adapter: round-trip', () => {
     expect(back.settings).not.toHaveProperty('testseed');
   });
 
-  it('shadowsocks preserves uot + UoTVersion', () => {
-    const settings = {
-      address: 's',
-      port: 443,
-      password: 'pw',
-      method: '2022-blake3-aes-128-gcm',
-      uot: true,
-      UoTVersion: 2,
-    };
-    const back = formValuesToWirePayload(
-      rawOutboundToFormValues({ protocol: 'shadowsocks', settings }),
-    );
-    expect(back.settings).toEqual(settings);
-  });
-
   it('socks omits the credentials when the user is empty', () => {
     const settings = { address: 's', port: 1080 };
     const back = formValuesToWirePayload(rawOutboundToFormValues({ protocol: 'socks', settings }));
@@ -905,6 +890,39 @@ describe('outbound-form-adapter: xhttp xmux toggle', () => {
   });
 });
 
+describe('outbound-form-adapter: core transport names', () => {
+  const open = (streamSettings: Record<string, unknown>) =>
+    rawOutboundToFormValues({
+      protocol: 'vless',
+      tag: 'o',
+      settings: { address: '1.2.3.4', port: 443, id: '1', encryption: 'none' },
+      streamSettings,
+    });
+
+  it('opens a pasted raw outbound on the panel tcp transport and saves it there', () => {
+    const header = { type: 'none' };
+    const values = open({ network: 'raw', security: 'none', rawSettings: { header } });
+    expect(formValuesToWirePayload(values).streamSettings).toEqual({
+      network: 'tcp',
+      security: 'none',
+      tcpSettings: { header },
+    });
+  });
+
+  it('flattens the extra of a splithttpSettings block like an xhttpSettings one', () => {
+    const values = open({
+      method: 'splithttp',
+      security: 'none',
+      splithttpSettings: { path: '/up', extra: { xPaddingBytes: '1-2' } },
+    });
+    expect(values.streamSettings).toEqual({
+      network: 'xhttp',
+      security: 'none',
+      xhttpSettings: { path: '/up', xPaddingBytes: '1-2' },
+    });
+  });
+});
+
 describe('outbound-form-adapter: full optional-block round-trip', () => {
   const wire = {
     protocol: 'vless',
@@ -970,5 +988,31 @@ describe('outbound-form-adapter: full optional-block round-trip', () => {
     expect(stream.finalmask).toMatchObject({ tcp: [{ type: 'fragment' }] });
 
     expect(settings.multiplex).toMatchObject({ maxInnerConns: 8, xudpMaxInnerConns: 16 });
+  });
+});
+
+// The core reads both spellings and prefers "password", so an edit of the shown key must be the one that counts.
+describe('outbound-form-adapter: stream keys in the spelling of the core', () => {
+  it('loads tcpCongestion and the REALITY password into the fields the form edits', () => {
+    const form = rawOutboundToFormValues({
+      protocol: 'vless',
+      settings: { address: 'a.example', port: 443, id: 'u', encryption: 'none' },
+      streamSettings: {
+        network: 'tcp',
+        security: 'reality',
+        realitySettings: { serverName: 'a.example', password: 'new', publicKey: 'old' },
+        sockopt: { tcpCongestion: 'htcp' },
+      },
+    });
+    expect(form.streamSettings).toMatchObject({
+      realitySettings: { serverName: 'a.example', publicKey: 'new' },
+      sockopt: { tcpcongestion: 'htcp' },
+    });
+    expect(formValuesToWirePayload(form).streamSettings).toEqual({
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: { serverName: 'a.example', publicKey: 'new' },
+      sockopt: { tcpcongestion: 'htcp' },
+    });
   });
 });

@@ -299,7 +299,7 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	mgr := useTestRuntimeManager(t)
 	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
 	push := &InboundService{FromNodeSync: true}
-	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[]}`}); err != nil {
+	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`}); err != nil {
 		t.Fatalf("seed a local inbound: %v", err)
 	}
 	vless := func(settings, stream string) *model.Inbound {
@@ -465,7 +465,7 @@ func TestEnabledTLSInboundRejectsMissingHostFilesBeforeStorage(t *testing.T) {
 			svc := &InboundService{FromNodeSync: push}
 			inbound := &model.Inbound{
 				Enable: true, Port: 44315, Protocol: model.VLESS,
-				Settings:       `{"clients":[]}`,
+				Settings:       `{"clients":[],"decryption":"none"}`,
 				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"nonexistent-private-marker.pem","keyFile":"nonexistent-key.pem"}]}}`,
 			}
 			_, restart, err := svc.AddInbound(inbound)
