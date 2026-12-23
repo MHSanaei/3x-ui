@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -585,6 +586,88 @@ func TestSub_HostDialerProxyKeepsLiteralTag(t *testing.T) {
 				t.Fatalf("sockopt = %#v, want %#v", sockopt, wantSockopt)
 			}
 		})
+	}
+}
+
+// A dialer-proxy that names nothing in the profile costs the client all of it; one whose
+// group leads back to the proxy loads but cannot be dialled.
+func TestSub_HostDialerProxyInClash(t *testing.T) {
+	const proxyName = "dialer-Via-dialer@e"
+	const relayRules = `proxy-groups:
+  - {name: PROXY, type: select, proxies: [auto]}
+  - {name: auto, type: url-test, proxies: ["` + proxyName + `"]}
+  - {name: relay, type: select, proxies: [DIRECT]}
+  - {name: everything, type: select, include-all: true}
+  - {name: filtered, type: select, include-all: true, filter: relay}
+`
+	secretKey, _, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		protocol    model.Protocol
+		dialerProxy string
+		want        any
+	}{
+		{"a group from the Clash rules", model.VLESS, "relay", "relay"},
+		{"a WireGuard proxy, built apart from the stream", model.WireGuard, "relay", "relay"},
+		{"unset", model.VLESS, "", nil},
+		{"a name the profile does not define", model.VLESS, "json-only-tag", nil},
+		{"the proxy's own name", model.VLESS, proxyName, nil},
+		{"a name Mihomo does not build in", model.VLESS, "REJECT-TINYGIF", nil},
+		{"a group that leads back to the proxy", model.VLESS, "PROXY", nil},
+		{"a group of every proxy", model.VLESS, "everything", nil},
+		{"a filtered group of every proxy", model.VLESS, "filtered", "filtered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seedSubDB(t)
+			ib := seedSubInbound(t, "s1", "dialer", 4461, 1, wsTLSStream)
+			if tc.protocol == model.WireGuard {
+				ib.Protocol = model.WireGuard
+				ib.Settings = fmt.Sprintf(`{"secretKey":%q,"clients":[{"email":"dialer@e","subId":"s1","privateKey":%q,"allowedIPs":["10.8.0.2/32"],"enable":true}]}`, secretKey, secretKey)
+				if err := database.GetDB().Save(ib).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedHost(t, &model.Host{
+				InboundId: ib.Id, Remark: "Via", Address: "via.cdn.com", Port: 8443,
+				SockoptParams: fmt.Sprintf(`{"tcpFastOpen":true,"dialerProxy":%q}`, tc.dialerProxy),
+			})
+			out, _, err := NewSubClashService(true, relayRules, false, NewSubService("")).GetClash("s1", "req.example.com")
+			if err != nil {
+				t.Fatalf("GetClash: %v", err)
+			}
+			proxy := clashProxyByServer(t, out, "via.cdn.com")
+			if proxy["name"] != proxyName {
+				t.Fatalf("proxy name = %v, want %s", proxy["name"], proxyName)
+			}
+			if got := proxy["dialer-proxy"]; got != tc.want {
+				t.Fatalf("dialer-proxy = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Two hosts naming each other would cost the client both; one of them has to dial directly.
+func TestSub_HostDialerProxyLoopInClash(t *testing.T) {
+	seedSubDB(t)
+	ib := seedSubInbound(t, "s1", "loop", 4462, 1, wsTLSStream)
+	for i, pair := range [][2]string{{"A", "B"}, {"B", "A"}} {
+		seedHost(t, &model.Host{
+			InboundId: ib.Id, SortOrder: i, Remark: pair[0], Address: pair[0] + ".cdn.com", Port: 8443,
+			SockoptParams: fmt.Sprintf(`{"dialerProxy":"loop-%s-loop@e"}`, pair[1]),
+		})
+	}
+	out, _, err := NewSubClashService(false, "", false, NewSubService("")).GetClash("s1", "req.example.com")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	if got := clashProxyByServer(t, out, "A.cdn.com")["dialer-proxy"]; got != nil {
+		t.Errorf("host A dialer-proxy = %v, want none", got)
+	}
+	if got := clashProxyByServer(t, out, "B.cdn.com")["dialer-proxy"]; got != "loop-A-loop@e" {
+		t.Errorf("host B dialer-proxy = %v, want loop-A-loop@e", got)
 	}
 }
 

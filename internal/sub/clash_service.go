@@ -197,6 +197,8 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 		}
 	}
 
+	dropUnusableDialerProxies(config, proxies)
+
 	finalYAML, err := marshalClashYAML(config)
 	if err != nil {
 		return "", "", err
@@ -363,6 +365,60 @@ func ensureUniqueProxyNames(proxies []map[string]any) {
 	}
 }
 
+// dropUnusableDialerProxies runs on the merged document: mihomo refuses a whole profile when
+// a dialer-proxy names nothing in it or loops, and cannot dial one whose group leads back.
+func dropUnusableDialerProxies(config map[string]any, proxies []map[string]any) {
+	next := make(map[string][]any)
+	var everyProxy []any
+	entries, _ := asAnySlice(config["proxies"])
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		name, _ := entry["name"].(string)
+		next[name] = []any{entry["dialer-proxy"]}
+		everyProxy = append(everyProxy, name)
+	}
+	entries, _ = asAnySlice(config["proxy-groups"])
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		name, _ := entry["name"].(string)
+		next[name], _ = asAnySlice(entry["proxies"])
+		if clashGroupHoldsEveryProxy(entry) {
+			next[name] = slices.Concat(next[name], everyProxy)
+		}
+	}
+	for _, proxy := range proxies {
+		via, _ := proxy["dialer-proxy"].(string)
+		name, _ := proxy["name"].(string)
+		if _, defined := next[via]; !defined || clashNameReaches(next, via, name, map[string]bool{}) {
+			delete(proxy, "dialer-proxy")
+			next[name] = nil
+		}
+	}
+}
+
+func clashGroupHoldsEveryProxy(group map[string]any) bool {
+	for _, key := range []string{"filter", "exclude-filter", "exclude-type"} {
+		if narrowed, _ := group[key].(string); narrowed != "" {
+			return false
+		}
+	}
+	return group["include-all"] == true || group["include-all-proxies"] == true
+}
+
+func clashNameReaches(next map[string][]any, from, target string, seen map[string]bool) bool {
+	if from == target {
+		return true
+	}
+	if seen[from] {
+		return false
+	}
+	seen[from] = true
+	return slices.ContainsFunc(next[from], func(value any) bool {
+		name, ok := value.(string)
+		return ok && clashNameReaches(next, name, target, seen)
+	})
+}
+
 func isDummyProxy(proxy map[string]any) bool {
 	typ, _ := proxy["type"].(string)
 	server, _ := proxy["server"].(string)
@@ -461,6 +517,11 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 			// last so it cannot be clobbered. Absent for legacy externalProxy.
 			if v, _ := extPrxy["mihomoIpVersion"].(string); v != "" {
 				proxy["ip-version"] = v
+			}
+			// The base stream has no sockopt, so this is the host override, for every proxy type.
+			sockopt, _ := workingStream["sockopt"].(map[string]any)
+			if v, _ := sockopt["dialerProxy"].(string); v != "" {
+				proxy["dialer-proxy"] = v
 			}
 			// A pre-26.9.8 core accepts a plain X25519 hello, which some DPI lets
 			// through where it drops the two-segment ML-KEM one.
