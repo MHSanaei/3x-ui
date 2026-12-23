@@ -82,6 +82,21 @@ type snapshotClientVersion struct {
 	Elsewhere        bool
 }
 
+// Raise PostgreSQL's transaction-local JIT threshold before the membership probe
+// while honoring administrator JIT overrides and leaving SQLite untouched.
+func raisePostgresSnapshotJITThreshold(db *gorm.DB) error {
+	if db == nil || db.Name() != database.DialectPostgres {
+		return nil
+	}
+	return db.Exec(`SELECT CASE
+		WHEN current_setting('jit') = 'on'
+			AND current_setting('jit_above_cost')::double precision >= 0
+			AND current_setting('jit_above_cost')::double precision < 1000000
+		THEN set_config('jit_above_cost', '1000000', true)
+		ELSE current_setting('jit_above_cost')
+	END`).Error
+}
+
 func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVersion, error) {
 	var clients []snapshotClientVersion
 	elsewhereExpr := `EXISTS (
@@ -145,6 +160,9 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 		if token, err := hex.DecodeString(row.MembershipRevision); err != nil || len(token) != 16 {
 			valid = false
 		}
+	}
+	if err := raisePostgresSnapshotJITThreshold(db); err != nil {
+		return "", nil, false, err
 	}
 	clients, err := masterSnapshotClientVersions(db, nodeID)
 	if err != nil {
