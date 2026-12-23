@@ -3265,15 +3265,13 @@ func setIntField(obj map[string]any, key string, value int) {
 // applyFinalMaskParams exports an inbound's own finalmask as the compact
 // `fm=<json>` share-link field used by v2rayN-compatible clients.
 func applyFinalMaskParams(finalmask map[string]any, params map[string]string) {
-	dropServerOnlyFinalMasks(finalmask)
-	if fm, ok := marshalFinalMask(finalmask); ok {
+	if fm, ok := marshalFinalMask(clientFinalMask(finalmask)); ok {
 		params["fm"] = fm
 	}
 }
 
 func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
-	dropServerOnlyFinalMasks(finalmask)
-	if fm, ok := marshalFinalMask(finalmask); ok {
+	if fm, ok := marshalFinalMask(clientFinalMask(finalmask)); ok {
 		obj["fm"] = fm
 	}
 }
