@@ -174,6 +174,24 @@ describe('outbound editors after a JSON tab edit', () => {
     });
   });
 
+  it('saves an old mask pasted in the JSON in the shape the form shows', async () => {
+    const onConfirm = openOutbound(maskStream('old'));
+    await settle();
+    await editOutboundJson((text) => {
+      const parsed = JSON.parse(text) as { streamSettings: Json };
+      parsed.streamSettings.finalmask = {
+        udp: [
+          { type: 'xdns', settings: { domains: ['legacy.test'] } },
+          { type: 'salamander', settings: { password: 'p', unknownKey: 1 } },
+        ],
+      };
+      return JSON.stringify(parsed);
+    });
+    const { udp } = (await confirmed(onConfirm)).finalmask as { udp: Json[] };
+    expect(udp[0].settings).toMatchObject({ domains: [{ names: ['legacy.test'] }] });
+    expect(udp[1].settings).toEqual({ password: 'p', unknownKey: 1 });
+  });
+
   it('empties the masks when the JSON drops them', async () => {
     openOutbound(maskStream('old'));
     await settle();

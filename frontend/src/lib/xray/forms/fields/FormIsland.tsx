@@ -10,6 +10,8 @@ interface FormIslandProps<T> {
   onChange?: (next: T) => void;
   // Also reports keys that no mounted field owns.
   preserve?: boolean;
+  // Reports shapes the form upgraded on a reload, for a JSON tab that is not typed in live.
+  reportUpgrades?: boolean;
   layout?: Pick<FormProps, 'colon' | 'labelCol' | 'wrapperCol' | 'labelWrap'>;
   children: (form: FormInstance) => ReactNode;
 }
@@ -43,6 +45,7 @@ function LoadedIsland<T>({
   value,
   onChange,
   preserve = false,
+  reportUpgrades = false,
   layout = FIELD_LAYOUT,
   children,
   reloaded,
@@ -61,7 +64,11 @@ function LoadedIsland<T>({
 
   // Children rewrite the store in their mount effects, which run before this one.
   useEffect(() => {
-    if (reloaded) settled.current = stored();
+    if (!reloaded) return;
+    settled.current = stored();
+    if (reportUpgrades && settled.current !== lastEmitted.current) {
+      onChangeRef.current?.(form.getFieldsValue(true)[name]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
