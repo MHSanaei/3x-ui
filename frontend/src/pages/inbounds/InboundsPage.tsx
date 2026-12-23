@@ -791,15 +791,16 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
   const summaryStats = useMemo(() => {
     let activeCount = 0;
     let disabledCount = 0;
+    let upSpeed = 0;
+    let downSpeed = 0;
     for (const ib of dbInbounds) {
       if (ib.enable) activeCount += 1;
       else disabledCount += 1;
-    }
-    let upSpeed = 0;
-    let downSpeed = 0;
-    for (const speed of Object.values(inboundSpeed)) {
-      upSpeed += speed.up;
-      downSpeed += speed.down;
+      const speed = inboundSpeed[ib.id];
+      if (speed) {
+        upSpeed += speed.up;
+        downSpeed += speed.down;
+      }
     }
     return { activeCount, disabledCount, upSpeed, downSpeed };
   }, [dbInbounds, inboundSpeed]);

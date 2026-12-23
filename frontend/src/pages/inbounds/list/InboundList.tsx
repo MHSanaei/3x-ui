@@ -188,7 +188,7 @@ export default function InboundList({
     discardColumnPreview,
     resetColumnWidth,
     resetAllWidths,
-  } = useInboundColumnWidths();
+  } = useInboundColumnWidths(hasAnyRemark);
 
   const headerCellFor = useCallback(
     (key: InboundColumnKey, columnLabel: string) => () =>
@@ -232,8 +232,8 @@ export default function InboundList({
     for (const c of columns) {
       if (typeof c.width === 'number') {
         totalWidth += c.width;
-      } else if (c.key === 'remark') {
-        totalWidth += INBOUND_COLUMN_SIZING.remark.minWidth;
+      } else if (typeof c.key === 'string' && c.key in INBOUND_COLUMN_SIZING) {
+        totalWidth += INBOUND_COLUMN_SIZING[c.key as InboundColumnKey].minWidth;
       }
     }
     return totalWidth;

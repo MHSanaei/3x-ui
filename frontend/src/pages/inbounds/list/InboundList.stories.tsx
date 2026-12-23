@@ -135,6 +135,8 @@ async function dragColumnToMinimum(canvasElement: HTMLElement, colKey: string, r
 async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boolean) {
   await dragColumnToMinimum(canvasElement, 'action', rtl);
   await dragColumnToMinimum(canvasElement, 'traffic', rtl);
+  await dragColumnToMinimum(canvasElement, 'speed', rtl);
+  await dragColumnToMinimum(canvasElement, 'expiryTime', rtl);
 
   await waitFor(() => {
     const saved = JSON.parse(localStorage.getItem('inboundsColumnWidths') || '{}') as Record<
@@ -143,6 +145,8 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
     >;
     expect(saved.action).toBe(INBOUND_COLUMN_SIZING.action.minWidth);
     expect(saved.traffic).toBe(INBOUND_COLUMN_SIZING.traffic.minWidth);
+    expect(saved.speed).toBe(INBOUND_COLUMN_SIZING.speed.minWidth);
+    expect(saved.expiryTime).toBe(INBOUND_COLUMN_SIZING.expiryTime.minWidth);
   });
 
   const rows = Array.from(canvasElement.querySelectorAll<HTMLTableRowElement>('tbody tr'));
@@ -159,15 +163,31 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
       expect(r.right).toBeLessThanOrEqual(actionsRect.right + 1);
     }
 
-    const trafficInner = row.querySelector<HTMLElement>('.inbound-traffic-speed-cell');
-    const trafficTd = trafficInner?.closest('td');
+    const trafficTag = row.querySelector<HTMLElement>('.inbound-traffic-tag');
+    const trafficTd = trafficTag?.closest('td');
     expect(trafficTd).not.toBeNull();
     const trafficRect = trafficTd!.getBoundingClientRect();
-    for (const child of Array.from(trafficInner!.children) as HTMLElement[]) {
-      const r = child.getBoundingClientRect();
-      expect(r.left).toBeGreaterThanOrEqual(trafficRect.left - 1);
-      expect(r.right).toBeLessThanOrEqual(trafficRect.right + 1);
-    }
+    const trafficTagRect = trafficTag!.getBoundingClientRect();
+    expect(trafficTagRect.left).toBeGreaterThanOrEqual(trafficRect.left - 1);
+    expect(trafficTagRect.right).toBeLessThanOrEqual(trafficRect.right + 1);
+
+    const speedEl =
+      row.querySelector<HTMLElement>('.inbound-speed-stack') ??
+      row.querySelector<HTMLElement>('.inbound-speed-idle');
+    const speedTd = speedEl?.closest('td');
+    expect(speedTd).not.toBeNull();
+    const speedRect = speedTd!.getBoundingClientRect();
+    const speedElRect = speedEl!.getBoundingClientRect();
+    expect(speedElRect.left).toBeGreaterThanOrEqual(speedRect.left - 1);
+    expect(speedElRect.right).toBeLessThanOrEqual(speedRect.right + 1);
+
+    const expiryTag = row.querySelector<HTMLElement>('.inbound-inline-tag');
+    const expiryTd = expiryTag?.closest('td');
+    expect(expiryTd).not.toBeNull();
+    const expiryRect = expiryTd!.getBoundingClientRect();
+    const expiryTagRect = expiryTag!.getBoundingClientRect();
+    expect(expiryTagRect.left).toBeGreaterThanOrEqual(expiryRect.left - 1);
+    expect(expiryTagRect.right).toBeLessThanOrEqual(expiryRect.right + 1);
   }
 
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(

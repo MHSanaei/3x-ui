@@ -162,20 +162,24 @@ describe('inbounds resizable column widths', () => {
 
   it('rolls back preview on pointercancel, window blur, and unmount without persisting', () => {
     const view = renderList();
-    mockHeaderWidths({ traffic: 236 });
+    mockHeaderWidths({ traffic: 136 });
 
     const trafficHandle = screen.getByRole('button', { name: 'Resize Traffic column' });
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 560 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
+    expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
     fireEvent.pointerCancel(window, { pointerId: 1 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
+    expect(screen.queryByTestId('inbound-reset-widths')).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 2, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 560 });
+    expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
     fireEvent(window, new Event('blur'));
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
+    expect(screen.queryByTestId('inbound-reset-widths')).toBeNull();
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
 
     fireEvent.pointerDown(trafficHandle, { button: 0, pointerId: 3, clientX: 500 });
@@ -197,7 +201,7 @@ describe('inbounds resizable column widths', () => {
     });
 
     const ltr = renderList({}, 'ltr');
-    mockHeaderWidths({ protocol: 196 });
+    mockHeaderWidths({ protocol: 204 });
     const ltrHandle = screen.getByRole('button', { name: 'Resize Protocol column' });
     fireEvent.keyDown(ltrHandle, { key: 'ArrowRight' });
     expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
@@ -206,16 +210,33 @@ describe('inbounds resizable column widths', () => {
     ltr.unmount();
 
     renderList({}, 'rtl');
-    mockHeaderWidths({ protocol: 196 });
+    mockHeaderWidths({ protocol: 204 });
     const rtlHandle = screen.getByRole('button', { name: 'Resize Protocol column' });
     fireEvent.keyDown(rtlHandle, { key: 'ArrowLeft' });
     expect(screen.getByTestId('inbound-reset-widths')).toBeTruthy();
   });
 
-  it('keeps Actions & Enabled and Traffic minimums above their non-shrinkable cell content', () => {
-    // Actions: 2x24px buttons + 28px switch + 2x6px gaps + 16px cell padding = 104px.
-    expect(INBOUND_COLUMN_SIZING.action.minWidth).toBeGreaterThanOrEqual(108);
-    // Traffic: usage tag + 8px gap + 2-line speed stack + 16px cell padding.
-    expect(INBOUND_COLUMN_SIZING.traffic.minWidth).toBeGreaterThanOrEqual(208);
+  it('keeps a fallback fluid column when no inbound has a remark and preserves speed sorting', () => {
+    const noRemarks = [sampleInbound(1, { remark: '' }), sampleInbound(2, { remark: '' })];
+    renderList({
+      dbInbounds: noRemarks,
+      inboundSpeed: {
+        1: { up: 1000, down: 2000 },
+        2: { up: 50000, down: 90000 },
+      },
+    });
+
+    // Without Remark, Protocol is the fluid fallback (no inline width on its col).
+    const cols = Array.from(document.querySelectorAll<HTMLTableColElement>('colgroup col'));
+    expect(cols.some((col) => !col.style.width)).toBe(true);
+
+    // Live speed sorting still brings the faster inbound (#2) to the top.
+    fireEvent.click(screen.getByRole('columnheader', { name: 'Speed' }));
+    fireEvent.click(screen.getByRole('columnheader', { name: 'Speed' }));
+    const rowKeys = screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => row.getAttribute('data-row-key'));
+    expect(rowKeys).toEqual(['2', '1']);
   });
 });

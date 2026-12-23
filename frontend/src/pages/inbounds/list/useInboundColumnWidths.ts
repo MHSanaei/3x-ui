@@ -15,7 +15,8 @@ export const INBOUND_COLUMN_SIZING = {
   protocol: { defaultWidth: 204, minWidth: 128 },
   port: { defaultWidth: 82, minWidth: 68 },
   clients: { defaultWidth: 204, minWidth: 148 },
-  traffic: { defaultWidth: 256, minWidth: 208 },
+  traffic: { defaultWidth: 136, minWidth: 112 },
+  speed: { defaultWidth: 124, minWidth: 104 },
   expiryTime: { defaultWidth: 108, minWidth: 84 },
 } as const;
 
@@ -59,10 +60,19 @@ function persistCustomColumnWidths(next: CustomInboundColumnWidths) {
   }
 }
 
-export function useInboundColumnWidths() {
+export function useInboundColumnWidths(hasAnyRemark = true) {
   const [customWidths, setCustomWidths] =
     useState<CustomInboundColumnWidths>(readCustomColumnWidths);
   const committedRef = useRef<CustomInboundColumnWidths>(customWidths);
+
+  // Pick one unresized flexible column to absorb spare container width so CSS
+  // fixed-table layout never proportionally stretches fixed columns during drags.
+  const fluidColumnKey = useMemo<InboundColumnKey | null>(() => {
+    const candidates: InboundColumnKey[] = hasAnyRemark
+      ? ['remark', 'protocol', 'clients']
+      : ['protocol', 'clients'];
+    return candidates.find((k) => customWidths[k] === undefined) ?? null;
+  }, [hasAnyRemark, customWidths]);
 
   // Live drag updates stay in React state so pointermove never hits storage.
   const previewColumnWidth = useCallback((key: InboundColumnKey, width: number) => {
@@ -110,16 +120,16 @@ export function useInboundColumnWidths() {
   const widthFor = useCallback(
     (key: InboundColumnKey): number | undefined => {
       if (customWidths[key] !== undefined) return customWidths[key];
-      // Remark remains fluid unless explicitly resized so wide viewports reflow naturally.
-      if (key === 'remark') return undefined;
+      if (key === fluidColumnKey) return undefined;
       return INBOUND_COLUMN_SIZING[key].defaultWidth;
     },
-    [customWidths],
+    [customWidths, fluidColumnKey],
   );
 
   return {
     customWidths,
     hasCustomWidths,
+    fluidColumnKey,
     widthFor,
     previewColumnWidth,
     commitColumnWidth,

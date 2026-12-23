@@ -57,14 +57,6 @@
   min-width: 24px;
 }
 
-.inbound-node-port-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .inbound-node-tag {
   margin: 0;
   min-width: 0;
@@ -91,22 +83,14 @@
   overflow: hidden;
 }
 
-.inbound-traffic-speed-cell {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .inbound-traffic-tag {
   margin: 0;
-  flex-shrink: 1;
-  min-width: 0;
+  display: inline-block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
   font-variant-numeric: tabular-nums;
 }
 
@@ -148,7 +132,12 @@
 
 .inbound-inline-tag {
   margin: 0;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
 }
 
 .inbounds-page th.resizable-th {
@@ -204,6 +193,12 @@
 
 .inbounds-page .col-resize-handle:focus-visible {
   outline: none;
+}
+
+body.is-col-resizing,
+body.is-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .protocol-tags {

@@ -218,6 +218,11 @@ export function useInboundColumns({
         ? 0
         : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
+    const speedTotal = (record: DBInboundRecord) => {
+      const speed = inboundSpeed[record.id];
+      return speed ? speed.up + speed.down : 0;
+    };
+
     const expirySortValue = (record: DBInboundRecord) =>
       record.expiryTime > 0 ? record.expiryTime : Number.MAX_SAFE_INTEGER;
 
@@ -251,6 +256,7 @@ export function useInboundColumns({
     const protocolLabel = t('pages.inbounds.protocol');
     const clientsLabel = t('clients');
     const trafficLabel = t('pages.inbounds.traffic');
+    const speedLabel = t('pages.inbounds.speed');
     const expiresLabel = t('pages.clients.expires');
 
     const cols: TableColumnType<DBInboundRecord>[] = [
@@ -306,22 +312,28 @@ export function useInboundColumns({
         sorter: (a, b) => compareText(nodeName(a), nodeName(b)),
         render: (_, record) => {
           if (record.nodeId == null) {
+            const label = t('pages.inbounds.localPanel');
             return (
-              <Tag color="default" className="inbound-node-tag">
-                {t('pages.inbounds.localPanel')}
+              <Tag color="default" className="inbound-node-tag" title={label}>
+                {label}
               </Tag>
             );
           }
           const node = nodesById.get(record.nodeId);
           if (!node) {
+            const label = `node #${record.nodeId}`;
             return (
-              <Tag color="orange" className="inbound-node-tag">
-                node #{record.nodeId}
+              <Tag color="orange" className="inbound-node-tag" title={label}>
+                {label}
               </Tag>
             );
           }
           return (
-            <Tag color={node.status === 'online' ? 'blue' : 'red'} className="inbound-node-tag">
+            <Tag
+              color={node.status === 'online' ? 'blue' : 'red'}
+              className="inbound-node-tag"
+              title={node.name}
+            >
               {node.name}
             </Tag>
           );
@@ -341,12 +353,18 @@ export function useInboundColumns({
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
-            return <div className="inbound-remark">{record.remark || null}</div>;
+            return (
+              <div className="inbound-remark" title={record.remark || undefined}>
+                {record.remark || null}
+              </div>
+            );
           }
           const { display, full } = formatHostRemarksLabel(hostRemarks);
           return (
             <div className="inbound-remark-cell">
-              <div className="inbound-remark">{record.remark}</div>
+              <div className="inbound-remark" title={record.remark || undefined}>
+                {record.remark}
+              </div>
               <Tooltip title={full}>
                 <div className="inbound-host-remarks">({display})</div>
               </Tooltip>
@@ -530,61 +548,65 @@ export function useInboundColumns({
         width: widthFor('traffic'),
         onHeaderCell: headerCellFor('traffic', trafficLabel),
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
+        render: (_, record) => (
+          <Popover
+            content={
+              <table cellPadding={2}>
+                <tbody>
+                  <tr>
+                    <td>↑ {SizeFormatter.sizeFormat(record.up)}</td>
+                    <td>↓ {SizeFormatter.sizeFormat(record.down)}</td>
+                  </tr>
+                  {record.total > 0 && record.up + record.down < record.total && (
+                    <tr>
+                      <td>{t('remained')}</td>
+                      <td>{SizeFormatter.sizeFormat(record.total - record.up - record.down)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            }
+          >
+            <Tag
+              color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
+              className="inbound-traffic-tag"
+            >
+              {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
+              {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
+            </Tag>
+          </Popover>
+        ),
+      },
+      {
+        title: speedLabel,
+        key: 'speed',
+        align: 'right',
+        width: widthFor('speed'),
+        onHeaderCell: headerCellFor('speed', speedLabel),
+        sorter: (a, b) => speedTotal(a) - speedTotal(b),
         render: (_, record) => {
           const speed = inboundSpeed[record.id];
-          const active = isActiveSpeed(speed);
+          if (!isActiveSpeed(speed)) {
+            return <span className="inbound-speed-idle">—</span>;
+          }
           return (
-            <div className="inbound-traffic-speed-cell">
-              <Popover
-                content={
-                  <table cellPadding={2}>
-                    <tbody>
-                      <tr>
-                        <td>↑ {SizeFormatter.sizeFormat(record.up)}</td>
-                        <td>↓ {SizeFormatter.sizeFormat(record.down)}</td>
-                      </tr>
-                      {record.total > 0 && record.up + record.down < record.total && (
-                        <tr>
-                          <td>{t('remained')}</td>
-                          <td>
-                            {SizeFormatter.sizeFormat(record.total - record.up - record.down)}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                }
-              >
-                <Tag
-                  color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
-                  className="inbound-traffic-tag"
-                >
-                  {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
-                  {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
-                </Tag>
-              </Popover>
-              {active ? (
-                <Tooltip
-                  title={
-                    <div>
-                      <div>↑ {formatSpeed(speed.up)}</div>
-                      <div>↓ {formatSpeed(speed.down)}</div>
-                    </div>
-                  }
-                >
-                  <div className="inbound-speed-stack">
-                    <span className="inbound-speed-line inbound-speed-up">
-                      ↑ {formatSpeed(speed.up)}
-                    </span>
-                    <span className="inbound-speed-line inbound-speed-down">
-                      ↓ {formatSpeed(speed.down)}
-                    </span>
-                  </div>
-                </Tooltip>
-              ) : (
-                <span className="inbound-speed-idle">—</span>
-              )}
-            </div>
+            <Tooltip
+              title={
+                <div>
+                  <div>↑ {formatSpeed(speed.up)}</div>
+                  <div>↓ {formatSpeed(speed.down)}</div>
+                </div>
+              }
+            >
+              <div className="inbound-speed-stack">
+                <span className="inbound-speed-line inbound-speed-up">
+                  ↑ {formatSpeed(speed.up)}
+                </span>
+                <span className="inbound-speed-line inbound-speed-down">
+                  ↓ {formatSpeed(speed.down)}
+                </span>
+              </div>
+            </Tooltip>
           );
         },
       },
