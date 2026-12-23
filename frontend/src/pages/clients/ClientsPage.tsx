@@ -20,7 +20,6 @@ import {
   Select,
   Spin,
   Statistic,
-  Switch,
   Table,
   Tag,
   Tooltip,
@@ -34,14 +33,11 @@ import {
   DeleteOutlined,
   DisconnectOutlined,
   DownloadOutlined,
-  CopyOutlined,
-  EditOutlined,
   FilterOutlined,
   InfoCircleOutlined,
   LinkOutlined,
   MoreOutlined,
   PlusOutlined,
-  QrcodeOutlined,
   RestOutlined,
   RetweetOutlined,
   SearchOutlined,
@@ -71,7 +67,6 @@ import type {
   ExternalLinkInput,
 } from '@/hooks/useClients';
 import ClientTrafficCell from '@/components/clients/ClientTrafficCell';
-import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import ClientCardComment from '@/components/clients/ClientCardComment';
 import AppSidebar from '@/layouts/AppSidebar';
 import { IntlUtil, SizeFormatter } from '@/utils';
@@ -89,6 +84,8 @@ const BulkAttachInboundsModal = lazy(() => import('./BulkAttachInboundsModal'));
 const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
+import ClientCard from './ClientCard';
+import type { Bucket } from './ClientCard';
 import { ClientInboundChips, ClientRowActions, ClientStatusSpeedCell } from './RowCells';
 import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
@@ -198,8 +195,6 @@ function SummaryStat({ title, value, prefix, emails, selected, onSelect }: Summa
     </Popover>
   );
 }
-
-type Bucket = 'active' | 'deactive' | 'depleted' | 'expiring';
 
 interface PersistedFilterState {
   searchKey: string;
@@ -632,19 +627,6 @@ export default function ClientsPage() {
     },
     [expireDiff, trafficDiff],
   );
-
-  function bucketBadgeStatus(bucket: Bucket | null): 'success' | 'warning' | 'error' | 'default' {
-    switch (bucket) {
-      case 'depleted':
-        return 'error';
-      case 'expiring':
-        return 'warning';
-      case 'active':
-        return 'success';
-      default:
-        return 'default';
-    }
-  }
 
   // The list page renders rows the server already sorted, filtered, and
   // paginated. Local filtering is gone — keep the variable name so the rest
@@ -1518,14 +1500,17 @@ export default function ClientsPage() {
     [t],
   );
 
-  function toggleSelect(email: string, checked: boolean) {
-    setSelectedRowKeys((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(email);
-      else next.delete(email);
-      return Array.from(next);
-    });
-  }
+  const toggleSelect = useCallback(
+    (email: string, checked: boolean) => {
+      setSelectedRowKeys((prev) => {
+        const next = new Set(prev);
+        if (checked) next.add(email);
+        else next.delete(email);
+        return Array.from(next);
+      });
+    },
+    [setSelectedRowKeys],
+  );
 
   const isOnlyBucket = (bucket: string) =>
     filters.buckets.length === 1 && filters.buckets[0] === bucket;
@@ -2021,150 +2006,26 @@ export default function ClientsPage() {
                                 />
                               </div>
                             )}
-                            {filteredClients.map((row) => {
-                              const bucket = clientBucket(row);
-                              const cardClass = ['client-card'];
-                              if (selectedRowKeys.includes(row.email))
-                                cardClass.push('is-selected');
-                              if (bucket === 'depleted' || bucket === 'expiring')
-                                cardClass.push(`is-${bucket}`);
-                              return (
-                                // Mouse shortcut only: the card's info button stays the keyboard path.
-                                // oxlint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
-                                <div
-                                  key={row.email}
-                                  className={cardClass.join(' ')}
-                                  onClick={(e) => {
-                                    if (isRowInfoClick(e)) onShowInfo(row.email);
-                                  }}
-                                >
-                                  <div className="card-head">
-                                    <Checkbox
-                                      checked={selectedRowKeys.includes(row.email)}
-                                      onChange={(e) => toggleSelect(row.email, e.target.checked)}
-                                    />
-                                    {row.enable && bucket !== 'depleted' && isOnline(row.email) ? (
-                                      <span className="online-dot" style={{ marginInlineEnd: 0 }} />
-                                    ) : (
-                                      <Badge status={bucketBadgeStatus(bucket)} />
-                                    )}
-                                    <span className="tag-name">{row.email}</span>
-                                    {bucket === 'depleted' && (
-                                      <Tag color="red" className="status-tag">
-                                        {t('depleted')}
-                                      </Tag>
-                                    )}
-                                    {bucket === 'expiring' && (
-                                      <Tag color="orange" className="status-tag">
-                                        {t('depletingSoon')}
-                                      </Tag>
-                                    )}
-                                    <div className="card-actions">
-                                      <Tooltip title={t('pages.clients.clientInfo')}>
-                                        <Button
-                                          type="text"
-                                          size="small"
-                                          className="row-action-trigger"
-                                          icon={<InfoCircleOutlined aria-hidden />}
-                                          aria-label={t('pages.clients.clientInfo')}
-                                          onClick={() => onShowInfo(row.email)}
-                                        />
-                                      </Tooltip>
-                                      <Switch
-                                        checked={!!row.enable}
-                                        size="small"
-                                        loading={togglingEmail === row.email}
-                                        aria-label={t('pages.clients.enabled')}
-                                        onChange={(next) => onToggleEnable(row, next)}
-                                      />
-                                      <Dropdown
-                                        trigger={['click']}
-                                        placement="bottomRight"
-                                        menu={{
-                                          items: [
-                                            {
-                                              key: 'qr',
-                                              label: (
-                                                <>
-                                                  <QrcodeOutlined aria-hidden />{' '}
-                                                  {t('pages.clients.qrCode')}
-                                                </>
-                                              ),
-                                              onClick: () => onShowQr(row.email),
-                                            },
-                                            {
-                                              key: 'reset',
-                                              label: (
-                                                <>
-                                                  <RetweetOutlined aria-hidden />{' '}
-                                                  {t('pages.inbounds.resetTraffic')}
-                                                </>
-                                              ),
-                                              onClick: () => onResetTraffic(row.email),
-                                            },
-                                            {
-                                              key: 'edit',
-                                              label: (
-                                                <>
-                                                  <EditOutlined aria-hidden /> {t('edit')}
-                                                </>
-                                              ),
-                                              onClick: () => onEdit(row.email),
-                                            },
-                                            {
-                                              key: 'clone',
-                                              label: (
-                                                <>
-                                                  <CopyOutlined aria-hidden />{' '}
-                                                  {t('pages.inbounds.clone')}
-                                                </>
-                                              ),
-                                              onClick: () => onClone(row.email),
-                                            },
-                                            {
-                                              key: 'delete',
-                                              danger: true,
-                                              label: (
-                                                <>
-                                                  <DeleteOutlined aria-hidden /> {t('delete')}
-                                                </>
-                                              ),
-                                              onClick: () => onDelete(row.email),
-                                            },
-                                          ],
-                                        }}
-                                      >
-                                        <Button
-                                          type="text"
-                                          size="small"
-                                          className="row-action-trigger"
-                                          icon={<MoreOutlined aria-hidden />}
-                                          aria-label={t('more')}
-                                        />
-                                      </Dropdown>
-                                    </div>
-                                  </div>
-                                  <ClientCardComment comment={row.comment} />
-                                  <ClientTrafficCell
-                                    compact
-                                    up={row.traffic?.up}
-                                    down={row.traffic?.down}
-                                    total={row.totalGB}
-                                    enabled={row.enable}
-                                    trafficDiff={trafficDiff}
-                                  />
-                                  {(() => {
-                                    const speed = clientSpeed[row.email];
-                                    if (!isActiveSpeed(speed)) return null;
-                                    return (
-                                      <div className="client-card-speed">
-                                        <ClientSpeedTag speed={speed} />
-                                      </div>
-                                    );
-                                  })()}
-                                </div>
-                              );
-                            })}
+                            {filteredClients.map((row) => (
+                              <ClientCard
+                                key={row.email}
+                                row={row}
+                                bucket={clientBucket(row)}
+                                online={isOnline(row.email)}
+                                selected={selectedRowKeys.includes(row.email)}
+                                toggling={togglingEmail === row.email}
+                                trafficDiff={trafficDiff}
+                                speedStore={speedStore}
+                                onSelect={toggleSelect}
+                                onToggleEnable={onToggleEnable}
+                                onShowInfo={onShowInfo}
+                                onShowQr={onShowQr}
+                                onResetTraffic={onResetTraffic}
+                                onEdit={onEdit}
+                                onClone={onClone}
+                                onDelete={onDelete}
+                              />
+                            ))}
                           </div>
                         </Spin>
                       )}
