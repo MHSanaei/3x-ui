@@ -5,6 +5,7 @@ package middleware
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,7 +34,9 @@ func DomainValidatorMiddleware(domain, trustedProxyCIDRs string) gin.HandlerFunc
 	limiter := newLogLimiter(hostMismatchLogInterval)
 	return func(c *gin.Context) {
 		host := c.Request.Host
-		if colonIndex := strings.LastIndex(host, ":"); colonIndex != -1 {
+		if literal, ok := bracketedIPv6(host); ok {
+			host = literal
+		} else if colonIndex := strings.LastIndex(host, ":"); colonIndex != -1 {
 			host, _, _ = net.SplitHostPort(c.Request.Host)
 		}
 
@@ -47,6 +50,17 @@ func DomainValidatorMiddleware(domain, trustedProxyCIDRs string) gin.HandlerFunc
 
 		c.Next()
 	}
+}
+
+// bracketedIPv6 unwraps "[2001:db8::1]", the Host a browser sends for an IPv6
+// literal on the scheme's default port. Brackets around anything else are refused.
+func bracketedIPv6(host string) (string, bool) {
+	if !strings.HasPrefix(host, "[") || !strings.HasSuffix(host, "]") {
+		return "", false
+	}
+	literal := host[1 : len(host)-1]
+	addr, err := netip.ParseAddr(literal)
+	return literal, err == nil && addr.Is6()
 }
 
 // logLimiter lets at most one event through per interval. It measures time on
