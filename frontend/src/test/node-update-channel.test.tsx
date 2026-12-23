@@ -47,9 +47,9 @@ const STABLE = 'Latest stable release';
 const DEV = 'Dev channel';
 
 it.each([
-  [NODE, { ids: [7], dev: undefined }, null],
-  [STABLE, { ids: [7], dev: false }, /older version/],
-  [DEV, { ids: [7], dev: true }, /no automatic downgrade/],
+  [NODE, { ids: [7], channel: 'node' }, null],
+  [STABLE, { ids: [7], channel: 'stable' }, /older version/],
+  [DEV, { ids: [7], channel: 'dev' }, /no automatic downgrade/],
 ])('sends the chosen channel: %s', async (choice, body, warning) => {
   renderWithProviders(
     <ConfigProvider theme={{ token: { motion: false } }}>

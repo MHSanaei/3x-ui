@@ -90,10 +90,12 @@ _openapi:
     - depth: 2
       title: 'Trigger the official panel self-updater on each given node (downloads
         the latest release and restarts). Only enabled, online nodes are
-        updated; offline/disabled ones are reported as skipped. Set "dev": true
-        to move the nodes to the rolling per-commit dev channel instead of the
-        latest stable release. Returns a per-node result list.'
-      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list'
+        updated; offline/disabled ones are reported as skipped. "channel"
+        applies to this run only: "node" (the default) follows each node''s own
+        channel setting, "stable" installs the latest stable release and "dev"
+        the rolling per-commit dev build. The older "dev": true still means
+        "dev"; "dev": false means "node". Returns a per-node result list.'
+      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-channel-applies-to-this-run-only-node-the-default-follows-each-nodes-own-channel-setting-stable-installs-the-latest-stable-release-and-dev-the-rolling-per-commit-dev-build-the-older-dev-true-still-means-dev-dev-false-means-node-returns-a-per-node-result-list'
     - depth: 2
       title: 'Read the shared routing rules this panel keeps on its selected nodes.
         rules is the list as edited, including disabled rules and comments. hash
@@ -181,10 +183,13 @@ _openapi:
         id: request-a-restart-of-the-panel-and-subscription-services-on-one-enabled-directly-configured-node-requires-admin-or-node-admin-credentials-on-the-node-mtls-requires-an-explicit-node-admin-bearer-token-success-acknowledges-scheduling-before-the-three-second-restart-delay-a-stale-heartbeat-does-not-prevent-the-request-older-nodes-may-reject-node-admin-access-until-upgraded
       - content: 'Trigger the official panel self-updater on each given node (downloads
           the latest release and restarts). Only enabled, online nodes are
-          updated; offline/disabled ones are reported as skipped. Set "dev":
-          true to move the nodes to the rolling per-commit dev channel instead
-          of the latest stable release. Returns a per-node result list.'
-        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list
+          updated; offline/disabled ones are reported as skipped. "channel"
+          applies to this run only: "node" (the default) follows each node''s
+          own channel setting, "stable" installs the latest stable release and
+          "dev" the rolling per-commit dev build. The older "dev": true still
+          means "dev"; "dev": false means "node". Returns a per-node result
+          list.'
+        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-channel-applies-to-this-run-only-node-the-default-follows-each-nodes-own-channel-setting-stable-installs-the-latest-stable-release-and-dev-the-rolling-per-commit-dev-build-the-older-dev-true-still-means-dev-dev-false-means-node-returns-a-per-node-result-list
       - content: 'Read the shared routing rules this panel keeps on its selected nodes.
           rules is the list as edited, including disabled rules and comments.
           hash names the enabled rules: a node is in sync when its routingHash

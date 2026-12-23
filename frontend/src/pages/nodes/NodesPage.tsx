@@ -20,7 +20,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { useNodeMutations } from '@/api/queries/useNodeMutations';
+import { useNodeMutations, type NodeUpdateChannel } from '@/api/queries/useNodeMutations';
 import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeSummary from './NodeSummary';
@@ -30,20 +30,11 @@ import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
-type UpdateChannel = 'node' | 'stable' | 'dev';
-
-// Leaving dev out makes each node follow its own channel setting.
-const CHANNEL_DEV: Record<UpdateChannel, boolean | undefined> = {
-  node: undefined,
-  stable: false,
-  dev: true,
-};
-
 // Confirm-dialog body for a node panel update. Reports changes via onChange so
 // the imperative modal.confirm onOk can read the latest choice through a ref.
-function UpdateChannelChoice({ onChange }: { onChange: (channel: UpdateChannel) => void }) {
+function UpdateChannelChoice({ onChange }: { onChange: (channel: NodeUpdateChannel) => void }) {
   const { t } = useTranslation();
-  const [channel, setChannel] = useState<UpdateChannel>('node');
+  const [channel, setChannel] = useState<NodeUpdateChannel>('node');
   return (
     <div>
       <p>{t('pages.nodes.updateConfirmContent')}</p>
@@ -269,11 +260,11 @@ export default function NodesPage() {
     [setEnable],
   );
 
-  const channelRef = useRef<UpdateChannel>('node');
+  const channelRef = useRef<NodeUpdateChannel>('node');
 
   const runUpdate = useCallback(
-    async (ids: number[], channel: UpdateChannel) => {
-      const msg = await updatePanels(ids, CHANNEL_DEV[channel]);
+    async (ids: number[], channel: NodeUpdateChannel) => {
+      const msg = await updatePanels(ids, channel);
       if (!msg?.success) {
         messageApi.error(msg?.msg || t('somethingWentWrong'));
         return;

@@ -46,12 +46,16 @@ func TestNodeUpdatePanelForwardsTheChannel(t *testing.T) {
 		body map[string]any
 		want string
 	}{
-		{"omitted", map[string]any{"ids": []int{node.Id}}, ""},
-		{"stable", map[string]any{"ids": []int{node.Id}, "dev": false}, "dev=false"},
-		{"dev", map[string]any{"ids": []int{node.Id}, "dev": true}, "dev=true"},
+		{"omitted", map[string]any{}, ""},
+		{"node", map[string]any{"channel": "node"}, ""},
+		{"stable", map[string]any{"channel": "stable"}, "dev=false"},
+		{"dev", map[string]any{"channel": "dev"}, "dev=true"},
+		{"older caller, dev off", map[string]any{"dev": false}, ""},
+		{"older caller, dev on", map[string]any{"dev": true}, "dev=true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			form = url.Values{"untouched": {"1"}}
+			tc.body["ids"] = []int{node.Id}
 			if env := doHostReq(t, engine, http.MethodPost, "/panel/api/nodes/updatePanel", tc.body); !env.Success {
 				t.Fatalf("update refused: %s", env.Msg)
 			}
@@ -59,5 +63,11 @@ func TestNodeUpdatePanelForwardsTheChannel(t *testing.T) {
 				t.Errorf("node received %q, want %q", got, tc.want)
 			}
 		})
+	}
+
+	form = nil
+	body := map[string]any{"ids": []int{node.Id}, "channel": "beta"}
+	if env := doHostReq(t, engine, http.MethodPost, "/panel/api/nodes/updatePanel", body); env.Success || form != nil {
+		t.Errorf("unknown channel: success = %v, node received %v", env.Success, form)
 	}
 }
