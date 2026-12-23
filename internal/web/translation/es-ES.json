@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ No se pudo comprobar la compatibilidad del flujo para todos los inbounds adjuntos.",
       "flow_cleared": "Flujo borrado: no queda ningún inbound VLESS compatible adjunto.",
       "flow_not_supported": "El flujo seleccionado no es compatible con ningún inbound adjunto.",
+      "flow_saved_mismatch": "⚠️ El cliente {{ .ClientEmail }} se guardó, pero no se pudo aplicar el flujo solicitado {{ .Requested }} (actual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ El cliente {{ .ClientEmail }} se guardó, pero falló la verificación del flujo: {{ .Error }}",
       "incorrect_input": "Tu entrada no es válida.\nLas frases deben ser continuas sin espacios.\nEjemplo correcto: aaaaaa\nEjemplo incorrecto: aaa aaa 🚫",
       "broadcastAskText": "📤 Difusión: envíame el mensaje para entregarlo a tus clientes — texto, foto, vídeo, archivo o un álbum completo.",
       "broadcastAlreadyRunning": "❗ Ya hay una difusión en curso, espera a que termine.",

@@ -140,19 +140,32 @@ func (t *Tgbot) describeAttachedInbounds(ids []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// submitAddClient sends the in-progress client to ClientService.Create once
-// with the chosen Flow and selected inbound ids.
+type draftSubmitValidationError struct {
+	err error
+}
+
+func (e draftSubmitValidationError) Error() string { return e.err.Error() }
+
+func (e draftSubmitValidationError) Unwrap() error { return e.err }
+
+func isDraftSubmitValidationError(err error) bool {
+	var validationErr draftSubmitValidationError
+	return errors.As(err, &validationErr)
+}
+
+// submitAddClient sends the client once; preflight is not atomic against a
+// simultaneous inbound edit, and Create remains the write-time Flow gate.
 func (t *Tgbot) submitAddClient(draft *clientDraft, snap draftFlowSnapshot) (bool, error) {
 	if err := t.validateDraftInbounds(draft, snap); err != nil {
-		return false, err
+		return false, draftSubmitValidationError{err: err}
 	}
 	if !validDraftFlow(draft.flow) {
 		draft.flow = draftFlowNone
-		return false, errors.New(t.I18nBot("tgbot.messages.flow_not_supported"))
+		return false, draftSubmitValidationError{err: errors.New(t.I18nBot("tgbot.messages.flow_not_supported"))}
 	}
 	if draft.flow != draftFlowNone && !snap.hasCapable() {
 		draft.flow = draftFlowNone
-		return false, errors.New(t.I18nBot("tgbot.messages.flow_cleared"))
+		return false, draftSubmitValidationError{err: errors.New(t.I18nBot("tgbot.messages.flow_cleared"))}
 	}
 
 	inboundIDs := slices.Clone(draft.receiverInboundIDs)
@@ -174,6 +187,54 @@ func (t *Tgbot) submitAddClient(draft *clientDraft, snap draftFlowSnapshot) (boo
 		Client:     client,
 		InboundIds: inboundIDs,
 	})
+}
+
+func (t *Tgbot) handleDraftSubmit(q *telego.CallbackQuery, actor chatUser, draft *clientDraft, snap draftFlowSnapshot) {
+	chatID := q.Message.GetChat().ID
+	draft.enable = q.Data == "add_client_submit_enable"
+	requested := draft.flow
+	email := draft.email
+	if _, err := t.submitAddClient(draft, snap); err != nil {
+		t.sendNotice(chatID, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
+		t.sendCallbackAnswerTgBot(q.ID, t.I18nBot("tgbot.answers.errorOperation"))
+		if len(draft.receiverInboundIDs) > 0 && isDraftSubmitValidationError(err) {
+			t.addClientWithSnapshot(chatID, draft, "", snap, q.Message.GetMessageID())
+		}
+		return
+	}
+	addClientDrafts.reset(actor)
+	warning := ""
+	if requested != draftFlowNone {
+		warning = t.verifyDraftFlow(email, requested)
+	}
+	t.searchClientScreen(chatID, email)
+	if warning != "" {
+		t.sendNotice(chatID, warning)
+		t.sendCallbackAnswerTgBot(q.ID, warning)
+		return
+	}
+	t.sendCallbackAnswerTgBot(q.ID, t.I18nBot("tgbot.answers.successfulOperation"))
+}
+
+func (t *Tgbot) verifyDraftFlow(email, requested string) string {
+	rec, err := t.clientService.GetRecordByEmail(nil, email)
+	if err == nil && rec != nil {
+		var actual string
+		actual, err = t.clientService.EffectiveFlow(nil, rec.Id)
+		if err == nil {
+			if actual == requested {
+				return ""
+			}
+			return t.I18nBot("tgbot.messages.flow_saved_mismatch",
+				"ClientEmail=="+email,
+				"Requested=="+t.draftFlowLabel(requested),
+				"Actual=="+t.draftFlowLabel(actual))
+		}
+	}
+	if err == nil {
+		err = errors.New("client record not found")
+	}
+	return t.I18nBot("tgbot.messages.flow_verify_failed", "ClientEmail=="+email, "Error=="+err.Error())
 }
 
 // buildSubscriptionURLs builds the HTML sub page URL and JSON subscription URL for a client email

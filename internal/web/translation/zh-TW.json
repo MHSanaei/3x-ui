@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ 無法檢查所有已附加入站的流控相容性。",
       "flow_cleared": "已清除流控：不再有相容的 VLESS 入站附加。",
       "flow_not_supported": "所選流控不受任何已附加入站支援。",
+      "flow_saved_mismatch": "⚠️ 用戶端 {{ .ClientEmail }} 已儲存，但無法套用要求的流控 {{ .Requested }}（實際：{{ .Actual }}）。",
+      "flow_verify_failed": "⚠️ 用戶端 {{ .ClientEmail }} 已儲存，但流控驗證失敗：{{ .Error }}",
       "incorrect_input": "您的輸入無效。\n短語應連續輸入，不能有空格。\n正確示例: aaaaaa\n錯誤示例: aaa aaa 🚫",
       "broadcastAskText": "📤 群發：請把要發給客戶的訊息傳給我 — 文字、照片、影片、檔案或整個相簿都可以。",
       "broadcastAlreadyRunning": "❗ 已有群發正在進行，請等待其完成。",

@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ Nepodarilo sa skontrolovať kompatibilitu toku pre všetky pripojené inboundy.",
       "flow_cleared": "Tok vymazaný: nezostal pripojený žiadny kompatibilný inbound VLESS.",
       "flow_not_supported": "Vybraný tok nie je podporovaný žiadnym pripojeným inboundom.",
+      "flow_saved_mismatch": "⚠️ Klient {{ .ClientEmail }} bol uložený, ale požadovaný tok {{ .Requested }} sa nepodarilo použiť (skutočný: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Klient {{ .ClientEmail }} bol uložený, ale overenie toku zlyhalo: {{ .Error }}",
       "incorrect_input": "Zadaná hodnota nie je platná.\nText musí byť súvislý, bez medzier.\nSprávne: aaaaaa\nNesprávne: aaa aaa 🚫",
       "broadcastAskText": "📤 Hromadná správa: pošlite obsah pre klientov — text, fotografiu, video, súbor alebo celý album.",
       "broadcastAlreadyRunning": "❗ Hromadné odosielanie už prebieha. Počkajte na jeho dokončenie.",

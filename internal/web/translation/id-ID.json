@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ Tidak dapat memeriksa kompatibilitas Flow untuk semua inbound terpasang.",
       "flow_cleared": "Flow dihapus: tidak ada lagi inbound VLESS kompatibel yang terpasang.",
       "flow_not_supported": "Flow yang dipilih tidak didukung oleh inbound terpasang mana pun.",
+      "flow_saved_mismatch": "⚠️ Klien {{ .ClientEmail }} tersimpan, tetapi Flow yang diminta {{ .Requested }} tidak dapat diterapkan (aktual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Klien {{ .ClientEmail }} tersimpan, tetapi verifikasi Flow gagal: {{ .Error }}",
       "incorrect_input": "Masukan Anda tidak valid.\nFrasa harus berlanjut tanpa spasi.\nContoh benar: aaaaaa\nContoh salah: aaa aaa 🚫",
       "broadcastAskText": "📡 Siaran: kirimkan pesan untuk dikirimkan ke klien Anda — teks, foto, video, file, atau satu album lengkap.",
       "broadcastAlreadyRunning": "❗ Siaran sedang berjalan, tunggu hingga selesai.",

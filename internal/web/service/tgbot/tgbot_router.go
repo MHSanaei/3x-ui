@@ -390,6 +390,10 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		draft = addClientDrafts.forActor(actor)
 		draft.Lock()
 		defer draft.Unlock()
+		if !addClientDrafts.isCurrent(actor, draft) {
+			t.answerSilent(callbackQuery.ID)
+			return
+		}
 	}
 
 	if isAdmin {
@@ -1178,23 +1182,8 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 	case "add_client_attach_done":
 		t.finishDraftAttach(callbackQuery, draft, chatId)
 	case "add_client_submit_disable", "add_client_submit_enable":
-		// Both submits land here and differ only in the enable flag; the data is
-		// short enough never to be hashed, so its raw form is the discriminator.
-		draft.enable = callbackQuery.Data == "add_client_submit_enable"
 		snap := t.resolveDraftFlow(draft.receiverInboundIDs)
-		if _, err := t.submitAddClient(draft, snap); err != nil {
-			t.sendNotice(chatId, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
-			if len(draft.receiverInboundIDs) > 0 {
-				t.addClientWithSnapshot(chatId, draft, "", snap, callbackQuery.Message.GetMessageID())
-			}
-			return
-		}
-		email := draft.email
-		addClientDrafts.reset(actor)
-		// The new client's card is the screen: the links and the QR hang off it,
-		// so nobody has to go looking for the client they just created.
-		t.searchClientScreen(chatId, email)
-		t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.successfulOperation"))
+		t.handleDraftSubmit(callbackQuery, actor, draft, snap)
 	case "reset_all_traffics_cancel":
 		t.renderScreen(chatId, t.newScreen("main", t.I18nBot("tgbot.messages.cancel"), t.homeRows()...))
 	case "reset_all_traffics_c":

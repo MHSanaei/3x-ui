@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ Bağlı tüm girişler için Akış uyumluluğu denetlenemedi.",
       "flow_cleared": "Akış temizlendi: bağlı uyumlu VLESS girişi kalmadı.",
       "flow_not_supported": "Seçilen Akış bağlı hiçbir giriş tarafından desteklenmiyor.",
+      "flow_saved_mismatch": "⚠️ İstemci {{ .ClientEmail }} kaydedildi ancak istenen Akış {{ .Requested }} uygulanamadı (gerçek: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ İstemci {{ .ClientEmail }} kaydedildi ancak Akış doğrulaması başarısız: {{ .Error }}",
       "incorrect_input": "Geçersiz değer girdiniz.\nİfadeler arasında boşluk olmamalıdır.\nDoğru örnek: aaaaaa\nYanlış örnek: aaa aaa 🚫",
       "broadcastAskText": "📤 Toplu gönderim: istemcilerinize iletmek istediğiniz mesajı bana gönderin — metin, fotoğraf, video, dosya veya bir albüm.",
       "broadcastAlreadyRunning": "❗ Zaten devam eden bir toplu gönderim var, bitmesini bekleyin.",

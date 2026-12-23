@@ -3,14 +3,21 @@ package tgbot
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mymmrac/telego"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -287,7 +294,14 @@ func TestAddClientFlowSelectorLifecycleAndMixedInboundSubmission(t *testing.T) {
 	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
 		t.Fatalf("after submit screen = %#v, want the client card", sc)
 	}
+	if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.successfulOperation")) {
+		t.Errorf("successful submit answer = %q, want successfulOperation", got)
+	}
+	beforeSecondAnswers := countMethod(calls(), "answerCallbackQuery")
 	tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
+	if got := countMethod(calls(), "answerCallbackQuery"); got != beforeSecondAnswers+1 {
+		t.Errorf("sequential second submit answers = %d, want 1", got-beforeSecondAnswers)
+	}
 	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
 		t.Errorf("second submit tap replaced the client card with %#v", sc)
 	}
@@ -697,7 +711,7 @@ func TestAddClientFlowSubmitNoneVisionAndDisabled(t *testing.T) {
 		{name: "vision disabled", flow: draftFlowVision, disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tb, _ := newFlowWizard(t)
+			tb, calls := newFlowWizard(t)
 			chatID := int64(8900 + i)
 			userID := int64(1)
 			reality := seedRealityInbound(t, fmt.Sprintf("submit-%d", i), "Reality", 4463+i)
@@ -716,6 +730,9 @@ func TestAddClientFlowSubmitNoneVisionAndDisabled(t *testing.T) {
 				submit = "add_client_submit_disable"
 			}
 			tapFlowAdmin(tb, chatID, userID, submit)
+			if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.successfulOperation")) {
+				t.Errorf("submit answer = %q, want successfulOperation", got)
+			}
 
 			var rec model.ClientRecord
 			if err := database.GetDB().Where("email = ?", email).First(&rec).Error; err != nil {
@@ -742,5 +759,284 @@ func TestAddClientFlowSubmitNoneVisionAndDisabled(t *testing.T) {
 				t.Errorf("generated link flow = %q, want %q", got, tc.flow)
 			}
 		})
+	}
+}
+
+func TestAddClientFlowPostCreateMismatchWarnsAfterWriteGate(t *testing.T) {
+	tb, calls := newFlowWizard(t)
+	const (
+		chatID = int64(9001)
+		userID = int64(1)
+	)
+	reality := seedRealityInbound(t, "stale-write", "Reality", 4470)
+	tb.startAddClientForInbound(chatID, userID, reality.Id)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlow)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlowVision)
+	draft := draftFor(chatID, userID)
+	email := draft.email
+	snap := tb.resolveDraftFlow(draft.receiverInboundIDs)
+	if !snap.hasCapable() {
+		t.Fatal("setup snapshot lacks a capable inbound")
+	}
+	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", reality.Id).
+		Update("disable_flow", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	beforeAnswers := countMethod(calls(), "answerCallbackQuery")
+	actor := chatUser{chatID: chatID, userID: userID}
+	q := &telego.CallbackQuery{
+		ID: "q-submit", From: telego.User{ID: userID}, Data: "add_client_submit_enable",
+		Message: &telego.Message{MessageID: 7, Chat: telego.Chat{ID: chatID}},
+	}
+	draft.Lock()
+	tb.handleDraftSubmit(q, actor, draft, snap)
+	draft.Unlock()
+
+	var rec model.ClientRecord
+	if err := database.GetDB().Where("email = ?", email).First(&rec).Error; err != nil {
+		t.Fatalf("client was not saved: %v", err)
+	}
+	actual, err := (&service.ClientService{}).EffectiveFlow(nil, rec.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual != "" {
+		t.Errorf("EffectiveFlow = %q, want empty from Create write gate", actual)
+	}
+	if flow, found := clientFlowInInbound(t, reality.Id, email); !found || flow != "" {
+		t.Errorf("stored client Flow = %q (found=%v), want empty", flow, found)
+	}
+	service.RegisterSubLinkProvider(sub.NewLinkProvider())
+	t.Cleanup(func() { service.RegisterSubLinkProvider(nil) })
+	links, err := (&service.InboundService{}).GetAllClientLinks("panel.test", email)
+	if err != nil || len(links) != 1 {
+		t.Fatalf("links = %v, err = %v, want one", links, err)
+	}
+	u, err := url.Parse(links[0])
+	if err != nil {
+		t.Fatalf("parse link %q: %v", links[0], err)
+	}
+	if got := u.Query().Get("flow"); got != "" {
+		t.Errorf("link flow = %q, want empty after write gate", got)
+	}
+
+	want := tb.I18nBot("tgbot.messages.flow_saved_mismatch",
+		"ClientEmail=="+email,
+		"Requested=="+draftFlowVision,
+		"Actual=="+tb.I18nBot("tgbot.messages.flow_none"))
+	noticeFound := false
+	for _, call := range calls() {
+		if call.Method == "sendMessage" && call.text() == want {
+			noticeFound = true
+		}
+	}
+	if !noticeFound {
+		t.Errorf("missing saved-but-changed notice %q", want)
+	}
+	if got := lastCallbackAnswer(t, calls()); got != want {
+		t.Errorf("callback answer = %q, want warning %q", got, want)
+	}
+	if got := countMethod(calls(), "answerCallbackQuery"); got != beforeAnswers+1 {
+		t.Errorf("answers = %d, want %d (one callback answer)", got, beforeAnswers+1)
+	}
+	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
+		t.Errorf("screen after saved-but-changed = %#v, want client card", sc)
+	}
+	if addClientDrafts.isCurrent(actor, draft) {
+		t.Error("draft remained current after successful create")
+	}
+}
+
+func TestAddClientFlowVerificationFailureWarnsSaved(t *testing.T) {
+	tb, calls := newFlowWizard(t)
+	const (
+		chatID = int64(9002)
+		userID = int64(1)
+	)
+	reality := seedRealityInbound(t, "verify-fail", "Reality", 4471)
+	tb.startAddClientForInbound(chatID, userID, reality.Id)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlow)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlowVision)
+	draft := draftFor(chatID, userID)
+	email := draft.email
+	actor := chatUser{chatID: chatID, userID: userID}
+
+	bomb := errors.New("verification read failed")
+	const hook = "test:fail_tgbot_flow_verification"
+	if err := database.GetDB().Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table != "client_inbounds" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*[]string); ok {
+			_ = tx.AddError(bomb)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.GetDB().Callback().Query().Remove(hook) })
+	beforeAnswers := countMethod(calls(), "answerCallbackQuery")
+	tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
+	_ = database.GetDB().Callback().Query().Remove(hook)
+
+	want := tb.I18nBot("tgbot.messages.flow_verify_failed", "ClientEmail=="+email, "Error=="+bomb.Error())
+	noticeFound := false
+	for _, call := range calls() {
+		if call.Method == "sendMessage" && call.text() == want {
+			noticeFound = true
+		}
+	}
+	if !noticeFound {
+		t.Errorf("missing verification-failed notice %q", want)
+	}
+	if got := lastCallbackAnswer(t, calls()); got != want {
+		t.Errorf("callback answer = %q, want warning %q", got, want)
+	}
+	if got := countMethod(calls(), "answerCallbackQuery"); got != beforeAnswers+1 {
+		t.Errorf("answers = %d, want %d", got, beforeAnswers+1)
+	}
+	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
+		t.Errorf("screen after verification failure = %#v, want client card", sc)
+	}
+	if addClientDrafts.isCurrent(actor, draft) {
+		t.Error("draft remained current after successful create")
+	}
+	var rec model.ClientRecord
+	if err := database.GetDB().Where("email = ?", email).First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := (&service.ClientService{}).EffectiveFlow(nil, rec.Id); err != nil || actual != draftFlowVision {
+		t.Errorf("EffectiveFlow = %q, err=%v; want persisted %q", actual, err, draftFlowVision)
+	}
+}
+
+func waitForMutexBlock(t *testing.T, marker string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		for _, block := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(block, marker) && strings.Contains(block, "sync.(*Mutex).Lock") {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine %s did not block on the draft lock", marker)
+		}
+		runtime.Gosched()
+	}
+}
+
+func waitChannel(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func TestAddClientFlowQueuedSubmitStopsAfterDraftReset(t *testing.T) {
+	tb, calls := newFlowWizard(t)
+	const (
+		chatID = int64(9003)
+		userID = int64(1)
+	)
+	reality := seedRealityInbound(t, "queued-submit", "Reality", 4472)
+	tb.startAddClientForInbound(chatID, userID, reality.Id)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlow)
+	tapFlowAdmin(tb, chatID, userID, cbAddClientFlowVision)
+	draft := draftFor(chatID, userID)
+	email := draft.email
+	db := database.GetDB()
+
+	var creates atomic.Int32
+	createEntered := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	var releaseCreateOnce sync.Once
+	releaseCreateFn := func() { releaseCreateOnce.Do(func() { close(releaseCreate) }) }
+	t.Cleanup(releaseCreateFn)
+	const createHook = "test:block_tgbot_flow_submit_create"
+	if err := db.Callback().Create().Before("gorm:create").Register(createHook, func(tx *gorm.DB) {
+		if tx.Statement.Table != "clients" {
+			return
+		}
+		if creates.Add(1) == 1 {
+			close(createEntered)
+			<-releaseCreate
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Create().Remove(createHook) })
+
+	verifyStarted := make(chan struct{})
+	releaseVerify := make(chan struct{})
+	var releaseVerifyOnce sync.Once
+	releaseVerifyFn := func() { releaseVerifyOnce.Do(func() { close(releaseVerify) }) }
+	t.Cleanup(releaseVerifyFn)
+	var verifyHookOnce sync.Once
+	const verifyHook = "test:block_tgbot_flow_verify"
+	if err := db.Callback().Query().After("gorm:query").Register(verifyHook, func(tx *gorm.DB) {
+		if tx.Error != nil || tx.Statement == nil || tx.Statement.Table != "client_inbounds" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*[]string); !ok {
+			return
+		}
+		verifyHookOnce.Do(func() {
+			close(verifyStarted)
+			<-releaseVerify
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(verifyHook) })
+
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
+	}()
+	waitChannel(t, createEntered, "first submit create")
+
+	secondTap := func() {
+		tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
+	}
+	marker := runtime.FuncForPC(reflect.ValueOf(secondTap).Pointer()).Name()
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		secondTap()
+	}()
+	waitForMutexBlock(t, marker)
+	releaseCreateFn()
+
+	waitChannel(t, verifyStarted, "post-create verification")
+	if err := db.Exec("ALTER TABLE inbounds RENAME TO inbounds_offline").Error; err != nil {
+		t.Fatal(err)
+	}
+	releaseVerifyFn()
+	waitChannel(t, firstDone, "first submit completion")
+	waitChannel(t, secondDone, "queued submit completion")
+	if err := db.Exec("ALTER TABLE inbounds_offline RENAME TO inbounds").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if got := creates.Load(); got != 1 {
+		t.Fatalf("client create attempts = %d, want 1", got)
+	}
+	var clients int64
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&clients).Error; err != nil {
+		t.Fatal(err)
+	}
+	if clients != 1 {
+		t.Fatalf("saved clients = %d, want 1", clients)
+	}
+	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
+		t.Fatalf("screen = %#v, want the saved client card preserved", sc)
+	}
+	if got := countMethod(calls(), "sendMessage"); got != 0 {
+		t.Errorf("queued stale submit posted %d notice(s), want none", got)
 	}
 }

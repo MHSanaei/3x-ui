@@ -3039,6 +3039,8 @@
       "flow_check_failed": "⚠️ Không thể kiểm tra tính tương thích Luồng cho tất cả inbound đã gắn.",
       "flow_cleared": "Đã xóa Luồng: không còn inbound VLESS tương thích nào được gắn.",
       "flow_not_supported": "Luồng đã chọn không được inbound đã gắn nào hỗ trợ.",
+      "flow_saved_mismatch": "⚠️ Máy khách {{ .ClientEmail }} đã được lưu, nhưng không thể áp dụng Luồng yêu cầu {{ .Requested }} (thực tế: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Máy khách {{ .ClientEmail }} đã được lưu, nhưng xác minh Luồng thất bại: {{ .Error }}",
       "incorrect_input": "Dữ liệu bạn nhập không hợp lệ.\nCác chuỗi phải liền mạch và không có dấu cách.\nVí dụ đúng: aaaaaa\nVí dụ sai: aaa aaa 🚫",
       "broadcastAskText": "📤 Phát tin: gửi cho tôi tin nhắn để chuyển tới khách hàng của bạn — văn bản, ảnh, video, tệp hoặc cả bộ ảnh.",
       "broadcastAlreadyRunning": "❗ Một bản phát đang chạy, hãy đợi nó hoàn tất.",

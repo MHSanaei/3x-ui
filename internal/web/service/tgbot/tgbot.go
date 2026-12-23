@@ -145,6 +145,12 @@ func (s *clientDrafts) reset(actor chatUser) {
 	delete(s.drafts, actor)
 }
 
+func (s *clientDrafts) isCurrent(actor chatUser, draft *clientDraft) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.drafts[actor] == draft
+}
+
 // isAddClientStep reports whether callback data belongs to the add-client
 // wizard, the only flow that reads or writes a draft.
 func isAddClientStep(data string) bool {
