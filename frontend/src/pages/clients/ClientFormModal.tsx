@@ -239,6 +239,18 @@ export function resolveTotalBytes(
   return gbToBytes(displayedGB);
 }
 
+const DAY_MS = 86_400_000;
+
+// Eight decimals are off by less than half a millisecond, which delayedExpiry rounds away.
+function delayedDaysFromExpiry(expiryTime: number): number {
+  return Number((expiryTime / -DAY_MS).toFixed(8));
+}
+
+// 0 means never expires, so a period that rounds to nothing becomes one millisecond.
+function delayedExpiry(days: number): number {
+  return days > 0 ? Math.min(-1, Math.round(-DAY_MS * days)) : 0;
+}
+
 const MTPROTO_AD_TAG = /^[0-9a-fA-F]{32}$/;
 
 function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
@@ -263,7 +275,7 @@ function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
     comment: source.comment || '',
     enable: !!source.enable,
     delayedStart: et < 0,
-    delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
+    delayedDays: et < 0 ? delayedDaysFromExpiry(et) : 0,
     expiryDate: et > 0 ? et : 0,
     inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
     clientHostRuleIds: [
@@ -820,7 +832,7 @@ export default function ClientFormModal({
       return;
     }
     const expiryTime = values.delayedStart
-      ? -86400000 * (Number(values.delayedDays) || 0)
+      ? delayedExpiry(Number(values.delayedDays))
       : values.expiryDate || 0;
     const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
     const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
@@ -1226,7 +1238,7 @@ export default function ClientFormModal({
                       <ClientRenewalFields
                         active={open}
                         delayedStart={delayedStart}
-                        expiryTime={delayedStart ? -86400000 * (delayedDays || 0) : expiryDate || 0}
+                        expiryTime={delayedStart ? delayedExpiry(delayedDays) : expiryDate || 0}
                         resetCount={client?.traffic?.resetCount || 0}
                         setExpiry={(expiry) => methods.setValue('expiryDate', expiry)}
                       />
