@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,11 +39,14 @@ type onlineUsersSource interface {
 // API; no access log is involved. On a core too old to expose that API the job
 // simply skips the run (the bundled core always supports it).
 type CheckClientIpJob struct {
-	bannedSeen  map[string]int64
-	onlineUsers onlineUsersSource
-	mtprotoIPs  func() map[string]map[string]int64
-	allowlist   ipLimitAllowlist
-	lastIpPrune int64
+	bannedSeen              map[string]int64
+	onlineUsers             onlineUsersSource
+	mtprotoIPs              func() map[string]map[string]int64
+	allowlist               ipLimitAllowlist
+	lastIpPrune             int64
+	missingInbounds         map[string]int64
+	missingInboundsGen      uint64
+	missingInboundRevisions []ipScanInboundRevision
 }
 
 const defaultXrayAPIPort = 62789
@@ -219,10 +223,9 @@ func (j *CheckClientIpJob) loadClientLimits(emails []string) map[string]int {
 	return out
 }
 
-// loadInboundsByEmails resolves each email's owning inbound through the
-// clients/client_inbounds relation in chunked queries. Like the old per-email
-// First() it keeps the lowest inbound id when a client spans several inbounds.
-func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) map[string]*model.Inbound {
+// Keep the lowest inbound ID when a client spans several inbounds, matching
+// the single-email lookup.
+func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) (map[string]*model.Inbound, error) {
 	db := database.GetDB()
 	minInboundByEmail := make(map[string]int, len(emails))
 	for _, batch := range chunkEmails(emails, ipScanChunk) {
@@ -235,8 +238,7 @@ func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) map[string]*mod
 			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
 			Where("clients.email IN ?", batch).
 			Scan(&pairs).Error; err != nil {
-			j.checkError(err)
-			return nil
+			return nil, err
 		}
 		for _, p := range pairs {
 			if cur, ok := minInboundByEmail[p.Email]; !ok || p.InboundId < cur {
@@ -245,7 +247,7 @@ func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) map[string]*mod
 		}
 	}
 	if len(minInboundByEmail) == 0 {
-		return nil
+		return map[string]*model.Inbound{}, nil
 	}
 
 	idSet := make(map[int]struct{}, len(minInboundByEmail))
@@ -262,8 +264,7 @@ func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) map[string]*mod
 		hi := min(lo+ipScanChunk, len(ids))
 		var page []*model.Inbound
 		if err := db.Model(&model.Inbound{}).Where("id IN ?", ids[lo:hi]).Find(&page).Error; err != nil {
-			j.checkError(err)
-			return nil
+			return nil, err
 		}
 		for _, ib := range page {
 			inboundsById[ib.Id] = ib
@@ -276,7 +277,7 @@ func (j *CheckClientIpJob) loadInboundsByEmails(emails []string) map[string]*mod
 			out[email] = ib
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (j *CheckClientIpJob) loadClientIpRows(emails []string) map[string]*model.InboundClientIps {
@@ -295,17 +296,81 @@ func (j *CheckClientIpJob) loadClientIpRows(emails []string) map[string]*model.I
 	return out
 }
 
-// processObserved runs collection + enforcement for one scan's observations
-// (email -> ip -> last-seen unix seconds). observedAreLive marks the
-// observations as live connections, which bypass the stale cutoff: a connection
-// that opened hours ago is still live even though its timestamp is old. The
-// online-stats API always reports live connections, so the job passes true.
-// Lookups are batched up front and all inbound_client_ips writes share one
-// transaction, so a scan costs a handful of queries and one fsync instead of
-// several per observed email.
+func (j *CheckClientIpJob) prepareMissingInboundCache(observed map[string]map[string]int64, now int64) {
+	gen := database.ConnectionGeneration()
+	if j.missingInboundsGen != gen {
+		j.missingInbounds = nil
+		j.missingInboundRevisions = nil
+		j.missingInboundsGen = gen
+		return
+	}
+	for email, checkedAt := range j.missingInbounds {
+		if _, active := observed[email]; !active || now-checkedAt >= ipPruneIntervalSeconds {
+			delete(j.missingInbounds, email)
+		}
+	}
+}
+
+type ipScanInboundRevision struct {
+	ID               int
+	SnapshotRevision string
+}
+
+func (j *CheckClientIpJob) resolveLegacyInbounds(emails []string, inbounds map[string]*model.Inbound, ipRows map[string]*model.InboundClientIps, now int64) map[string]struct{} {
+	var revisions []ipScanInboundRevision
+	cacheable := false
+	if err := database.GetDB().Model(&model.Inbound{}).
+		Select("id", "snapshot_revision").Order("id").Find(&revisions).Error; err != nil {
+		j.checkError(err)
+		j.missingInbounds = nil
+		j.missingInboundRevisions = nil
+	} else {
+		// Take the revision snapshot before probing so a later settings change
+		// invalidates any misses from this tick.
+		if !slices.Equal(j.missingInboundRevisions, revisions) {
+			j.missingInbounds = nil
+			j.missingInboundRevisions = revisions
+		}
+		cacheable = !slices.ContainsFunc(revisions, func(row ipScanInboundRevision) bool { return row.SnapshotRevision == "" })
+	}
+	var unresolved map[string]struct{}
+	for _, email := range emails {
+		if inbounds[email] != nil {
+			continue
+		}
+		// Deleting a tracking row requires a fresh ownership check.
+		if _, cached := j.missingInbounds[email]; cacheable && cached && ipRows[email] == nil {
+			continue
+		}
+		inbound, err := j.findInboundBySettingsFallback(email)
+		switch {
+		case err == nil:
+			inbounds[email] = inbound
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			if cacheable {
+				if j.missingInbounds == nil {
+					j.missingInbounds = make(map[string]int64)
+				}
+				j.missingInbounds[email] = now
+			}
+		default:
+			j.checkError(err)
+			delete(j.missingInbounds, email)
+			if unresolved == nil {
+				unresolved = make(map[string]struct{})
+			}
+			unresolved[email] = struct{}{}
+		}
+	}
+	return unresolved
+}
+
+// Batch lookups and writes to avoid a transaction per client. Old timestamps
+// on live connections do not make those connections stale.
 func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64, enforce, observedAreLive bool) bool {
 	shouldCleanLog := false
 	now := time.Now().Unix()
+	j.prepareMissingInboundCache(observed, now)
 
 	emails := make([]string, 0, len(observed))
 	for email := range observed {
@@ -314,8 +379,16 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	sort.Strings(emails)
 
 	limitByEmail := j.loadClientLimits(emails)
-	inboundByEmail := j.loadInboundsByEmails(emails)
+	inboundByEmail, err := j.loadInboundsByEmails(emails)
+	if err != nil {
+		j.checkError(err)
+		return false
+	}
 	ipRowByEmail := j.loadClientIpRows(emails)
+	var unresolved map[string]struct{}
+	if len(inboundByEmail) < len(emails) {
+		unresolved = j.resolveLegacyInbounds(emails, inboundByEmail, ipRowByEmail, now)
+	}
 
 	// attribution accumulates this scan's local observations per email so they can
 	// be recorded under this panel's own guid for cross-node IP attribution.
@@ -337,28 +410,21 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	}()
 
 	for _, email := range emails {
+		if _, failed := unresolved[email]; failed {
+			continue
+		}
 		ipTimestamps := observed[email]
 
-		// The observations can still reference a client that was just renamed
-		// or deleted; its email no longer matches any inbound. Skip it (and
-		// drop any orphaned tracking row) instead of recreating a row and
-		// logging an ERROR every run (#4963). The batch map resolves through
-		// the clients relation; the per-email fallback keeps its settings LIKE
-		// net for clients not yet present there.
-		inbound, ok := inboundByEmail[email]
-		if !ok {
-			var err error
-			inbound, err = j.getInboundByEmail(email)
-			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					logger.Debugf("[LimitIP] skipping stale observed email %q (renamed or deleted)", email)
-					j.delInboundClientIps(tx, email)
-				} else {
-					j.checkError(err)
-				}
-				continue
+		// A live observation can outlast a rename or deletion (#4963).
+		inbound := inboundByEmail[email]
+		if inbound == nil {
+			logger.Debugf("[LimitIP] skipping stale observed email %q (renamed or deleted)", email)
+			if _, hasRow := ipRowByEmail[email]; hasRow {
+				j.delInboundClientIps(tx, email)
 			}
+			continue
 		}
+		delete(j.missingInbounds, email)
 
 		ipsWithTime := make([]model.ClientIpEntry, 0, len(ipTimestamps))
 		attrEntries := make([]model.ClientIpEntry, 0, len(ipTimestamps))
@@ -416,14 +482,10 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	// Xray disconnects run after the commit so their network round-trips never
 	// extend the scan's write transaction (node syncs upsert the same table).
 	shouldCleanLog = shouldCleanLog || len(published) > 0
-	clientsCache := make(map[int][]model.Client)
+	clientsCache := make(map[int]disconnectInbound)
 	for _, d := range published {
-		clients, cached := clientsCache[d.inbound.Id]
-		if !cached {
-			clients, _ = service.ParseInboundSettingsClients(d.inbound.Settings)
-			clientsCache[d.inbound.Id] = clients
-		}
-		j.disconnectClientTemporarily(d.inbound, d.email, clients)
+		entry := cachedDisconnectInbound(clientsCache, d.inbound)
+		j.disconnectClientTemporarily(d.inbound, d.email, entry.clients, entry.testseed)
 	}
 
 	j.recordLocalAttribution(attribution)
@@ -671,7 +733,7 @@ func (j *CheckClientIpJob) sourceCanBeForged(email string, resolved *model.Inbou
 		j.checkError(err)
 		return true
 	}
-	// A client not yet in the relation was resolved by getInboundByEmail's fallback.
+	// A client not yet in the relation was resolved by findInboundBySettingsFallback.
 	if len(inbounds) == 0 && resolved != nil {
 		inbounds = append(inbounds, resolved)
 	}
@@ -758,9 +820,26 @@ func (j *CheckClientIpJob) recordBannedSeen(email string, banned, published []mo
 	}
 }
 
+// disconnectInbound is what the IP-limit re-add needs from an inbound's settings,
+// read once per inbound and scan instead of once per disconnected client.
+type disconnectInbound struct {
+	clients  []model.Client
+	testseed []uint32
+}
+
+func cachedDisconnectInbound(cache map[int]disconnectInbound, inbound *model.Inbound) disconnectInbound {
+	entry, cached := cache[inbound.Id]
+	if !cached {
+		entry.clients, _ = service.ParseInboundSettingsClients(inbound.Settings)
+		entry.testseed = xray.InboundTestseed(string(inbound.Protocol), inbound.Settings)
+		cache[inbound.Id] = entry
+	}
+	return entry
+}
+
 // disconnectClientTemporarily drops a client's credential for a moment, so new
 // handshakes are refused; the fail2ban ban is what ends live traffic.
-func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, clientEmail string, clients []model.Client) {
+func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, clientEmail string, clients []model.Client, testseed []uint32) {
 	var xrayAPI xray.XrayAPI
 	apiPort := j.resolveXrayAPIPort()
 	process := service.XrayCredentialEndpoint(apiPort)
@@ -788,6 +867,7 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	if clientConfig == nil {
 		return
 	}
+	clientConfig = xray.WithTestseed(clientConfig, testseed)
 
 	// Protocols XrayAPI can remove and re-add from a marshaled model.Client.
 	// wireguard stays out: keepAlive marshals as a number, AddUser wants a string.
@@ -820,8 +900,8 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 		}
 	}
 
-	// The core's RemoveUser clears its validator: a session already up keeps
-	// running, except a reverse vless client, which is skipped above.
+	// From xray-core 26.12.22 (#7545) on this also closes the client's live sessions;
+	// an older core only refuses new ones.
 	err = xrayAPI.RemoveUser(inbound.Tag, clientEmail)
 	if err != nil {
 		logger.Warningf("[LIMIT_IP] Failed to remove user %s: %v", clientEmail, err)
@@ -938,28 +1018,17 @@ func getAPIPortFromConfigData(configData []byte) (int, error) {
 	return 0, errors.New("api inbound port not found")
 }
 
-// getInboundByEmail resolves the inbound that owns a client email. It prefers
-// the exact clients/client_inbounds relation; a substring "settings LIKE
-// %email%" can match the wrong inbound (an email that is a substring of another,
-// or text that merely appears elsewhere in the settings JSON). The LIKE + JSON
-// scan stays only as a fallback for clients not yet present in the relation, so
-// nothing regresses when the join finds no row.
-func (j *CheckClientIpJob) getInboundByEmail(clientEmail string) (*model.Inbound, error) {
-	db := database.GetDB()
-	inbound := &model.Inbound{}
-
-	err := db.Model(&model.Inbound{}).
-		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Where("clients.email = ?", clientEmail).
-		First(inbound).Error
-	if err == nil {
-		return inbound, nil
-	}
-
+func (j *CheckClientIpJob) findInboundBySettingsFallback(clientEmail string) (*model.Inbound, error) {
 	var candidates []model.Inbound
-	if listErr := db.Model(&model.Inbound{}).Where("settings LIKE ?", "%"+clientEmail+"%").Find(&candidates).Error; listErr != nil {
-		return nil, listErr
+	probe := service.SettingsEmailProbe(clientEmail)
+	prefix := `%"`
+	// A leading quote inside the JSON value is preceded by a backslash.
+	if strings.HasPrefix(probe, `"`) {
+		prefix = "%"
+	}
+	pattern := prefix + service.EscapeLikeLiteral(probe) + "%"
+	if err := database.GetDB().Where(`settings LIKE ? ESCAPE '\'`, pattern).Find(&candidates).Error; err != nil {
+		return nil, err
 	}
 	for i := range candidates {
 		clients, jsonErr := service.ParseInboundSettingsClients(candidates[i].Settings)
@@ -973,7 +1042,7 @@ func (j *CheckClientIpJob) getInboundByEmail(clientEmail string) (*model.Inbound
 		}
 	}
 
-	return nil, err
+	return nil, gorm.ErrRecordNotFound
 }
 
 // Runs before the apiMode gate: retention must hold for stored rows even

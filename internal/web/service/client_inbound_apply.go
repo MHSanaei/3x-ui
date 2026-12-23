@@ -23,7 +23,7 @@ import (
 )
 
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
-// client: it drops the credential only, so the restart is queued here, not left to a config diff.
+// client: a core before 26.12.22 drops the credential only, so the restart is queued here.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
 	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
 		xrayState.noteConfigChange()
@@ -555,6 +555,9 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	if err != nil {
 		return false, err
 	}
+	if err := validateVlessTestseed(string(oldInbound.Protocol), data.Settings); err != nil {
+		return false, err
+	}
 	existingClients, err := inboundSvc.GetClients(oldInbound)
 	if err != nil {
 		return false, err
@@ -896,6 +899,9 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
+		return false, err
+	}
+	if err := validateVlessTestseed(string(oldInbound.Protocol), data.Settings); err != nil {
 		return false, err
 	}
 	var settings map[string]any

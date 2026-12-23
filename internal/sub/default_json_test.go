@@ -72,8 +72,11 @@ func TestJSONSubscriptionLoadsInCoreWithoutDeprecationWarning(t *testing.T) {
 	if _, err := config.Build(); err != nil {
 		t.Fatalf("core rejected the document: %v\n%s", err, body)
 	}
+	// The "block" outbound stays a blackhole: its replacement, freedom with "firewall" (26.12.22,
+	// #7281), is an unfiltered freedom on every client whose core predates that key.
+	const blackholeWarning = `This feature "blackhole" outbound is deprecated`
 	for _, msg := range warnings.msgs {
-		if strings.Contains(msg, "deprecated") {
+		if strings.Contains(msg, "deprecated") && !strings.Contains(msg, blackholeWarning) {
 			t.Errorf("core warning: %s", msg)
 		}
 	}

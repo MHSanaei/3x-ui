@@ -123,10 +123,10 @@ export function toRuleRow(rule: RoutingRule, key: number): RuleRow {
   row.enabled = rule.enabled !== false;
   row.domain = arrJoin(resolveEffectiveRuleDomain(rule));
   row.ip = arrJoin(rule.ip);
-  row.port = rule.port;
-  row.sourcePort = rule.sourcePort;
-  row.vlessRoute = rule.vlessRoute;
-  row.network = rule.network;
+  row.port = rule.port != null ? String(rule.port) : undefined;
+  row.sourcePort = rule.sourcePort != null ? String(rule.sourcePort) : undefined;
+  row.vlessRoute = rule.vlessRoute != null ? String(rule.vlessRoute) : undefined;
+  row.network = arrJoin(rule.network);
   row.sourceIP = arrJoin(resolveEffectiveRuleSource(rule));
   row.user = arrJoin(rule.user);
   row.inboundTag = arrJoin(rule.inboundTag);
@@ -134,6 +134,12 @@ export function toRuleRow(rule: RoutingRule, key: number): RuleRow {
   if (rule.attrs && typeof rule.attrs === 'object' && !Array.isArray(rule.attrs)) {
     row.attrs = JSON.stringify(rule.attrs, null, 2);
   }
+  row.localIP = arrJoin(rule.localIP);
+  row.localPort = rule.localPort != null ? String(rule.localPort) : undefined;
+  row.process = arrJoin(rule.process);
+  row.localOS = arrJoin(rule.localOS);
+  row.ruleTag = rule.ruleTag || undefined;
+  row.webhook = rule.webhook?.url || undefined;
   row.comment = rule.comment || undefined;
   row.outboundTag = rule.outboundTag;
   row.balancerTag = rule.balancerTag;
@@ -158,5 +164,11 @@ export function ruleCriteriaChips(rule: RuleRow) {
   if (rule.protocol) chips.push({ label: 'Protocol', value: rule.protocol });
   if (rule.user) chips.push({ label: 'User', value: rule.user });
   if (rule.vlessRoute) chips.push({ label: 'VLESS', value: rule.vlessRoute });
+  if (rule.localIP) chips.push({ label: 'Local IP', value: rule.localIP });
+  if (rule.localPort) chips.push({ label: 'Local Port', value: rule.localPort });
+  if (rule.process) chips.push({ label: 'Process', value: rule.process });
+  if (rule.localOS) chips.push({ label: 'OS', value: rule.localOS });
+  if (rule.ruleTag) chips.push({ label: 'Tag', value: rule.ruleTag });
+  if (rule.webhook) chips.push({ label: 'Webhook', value: rule.webhook });
   return chips;
 }

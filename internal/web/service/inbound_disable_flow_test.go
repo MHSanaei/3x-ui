@@ -106,8 +106,8 @@ func TestAddInbound_DisableFlowClampsClientFlow(t *testing.T) {
 
 	in := &model.Inbound{
 		Tag: "dis-add", Enable: true, Port: 52001, Protocol: model.VLESS,
-		StreamSettings: `{"network":"tcp","security":"reality"}`,
-		Settings:       `{"clients":[{"id":"u1","email":"a@x","flow":"` + visionTest + `","subId":"s1","enable":true}]}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"example.com:443","serverNames":["example.com"],"privateKey":"uP0jDRHlN2lkWl8KF6GkyG8vDcRSoKgBvJqKLkm7vVo","shortIds":[""]}}`,
+		Settings:       `{"decryption":"none","clients":[{"id":"u1","email":"a@x","flow":"` + visionTest + `","subId":"s1","enable":true}]}`,
 		DisableFlow:    true,
 	}
 	if _, _, err := ibSvc.AddInbound(in); err != nil {

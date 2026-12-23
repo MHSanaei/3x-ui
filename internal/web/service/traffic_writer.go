@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	trafficWriterQueueSize           = 256
-	trafficWriterSubmitTimeout       = 5 * time.Second
-	trafficWriterPresenceAdminBudget = 2
+	trafficWriterQueueSize             = 256
+	trafficWriterPresenceAdminBudget   = 2
+	trafficWriterAccountingAdminBudget = 4
 )
+
+var trafficWriterSubmitTimeout = 5 * time.Second
 
 type trafficWriteLane uint8
 
@@ -52,6 +54,7 @@ var (
 	twDone          chan struct{}
 	twApplyMu       sync.Mutex
 	twAdmission     *trafficWriterAdmission
+	nodePushReceipt sync.Map
 )
 
 // StartTrafficWriter spins up the serial writer goroutine. Safe to call again
@@ -139,8 +142,8 @@ func trafficWriterQueueLen() int {
 	return len(twAdminQueue) + len(twBgQueue) + len(twPresenceQueue)
 }
 
-// One goroutine serializes all writes (#6035). Presence gets bounded turns
-// without changing which of an eligible fetch or accounting write goes first.
+// One goroutine serializes all writes (#6035). Presence and accounting each get
+// bounded turns under admin pressure while keeping presence ahead of accounting.
 func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
 	defer func() {
@@ -148,34 +151,49 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 		_ = safeApply(fetches.flush)
 	}()
 	preferAccounting, presenceTurn := false, true
-	adminStreak := 0
+	presenceAdminStreak, accountingAdminStreak := 0, 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if adminStreak >= trafficWriterPresenceAdminBudget && servePresenceTurn(presence, nil) {
-			adminStreak, presenceTurn = 0, false
-			continue
+		if presenceAdminStreak >= trafficWriterPresenceAdminBudget {
+			if serveLaneTurn(presence, nil) {
+				presenceAdminStreak, presenceTurn = 0, false
+				continue
+			}
+			presenceAdminStreak = 0
+		}
+		if accountingAdminStreak >= trafficWriterAccountingAdminBudget {
+			if serveLaneTurn(bgQueue, nil) {
+				accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
+				continue
+			}
+			accountingAdminStreak = 0
 		}
 		if serveQueuedTrafficWrite(adminQueue) {
 			if len(presence) > 0 {
-				adminStreak++
+				presenceAdminStreak++
 			} else {
-				adminStreak = 0
+				presenceAdminStreak = 0
+			}
+			if len(bgQueue) > 0 {
+				accountingAdminStreak++
+			} else {
+				accountingAdminStreak = 0
 			}
 			continue
 		}
-		adminStreak = 0
+		presenceAdminStreak, accountingAdminStreak = 0, 0
 		if !preferAccounting && flushQueuedSubscriptionFetch(fetches) {
 			preferAccounting, presenceTurn = true, true
 			continue
 		}
-		if presenceTurn && servePresenceTurn(presence, nil) {
+		if presenceTurn && serveLaneTurn(presence, nil) {
 			presenceTurn = false
 			continue
 		}
 		if serveQueuedTrafficWrite(bgQueue) {
-			preferAccounting, presenceTurn = false, true
+			accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
 			continue
 		}
 		if flushQueuedSubscriptionFetch(fetches) {
@@ -188,15 +206,18 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
 			if len(presence) > 0 {
-				adminStreak++
+				presenceAdminStreak++
+			}
+			if len(bgQueue) > 0 {
+				accountingAdminStreak++
 			}
 		case req := <-presence:
-			if servePresenceTurn(presence, req) {
-				presenceTurn = false
+			if serveLaneTurn(presence, req) {
+				presenceAdminStreak, presenceTurn = 0, false
 			}
 		case req := <-bgQueue:
 			req.done <- safeApply(req.apply)
-			preferAccounting, presenceTurn = false, true
+			accountingAdminStreak, preferAccounting, presenceTurn = 0, false, true
 		case <-fetches.wake:
 			_ = safeApply(fetches.flush)
 			preferAccounting, presenceTurn = true, true
@@ -206,7 +227,7 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 
 // Only entry into a callback spends a turn. Skip canceled requests from this
 // backlog without chasing refills. Shutdown instead counts every dequeue.
-func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
+func serveLaneTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
 	backlog := len(queue)
 	if first != nil && first.run() {
 		return true
@@ -278,7 +299,14 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 }
 
 func runSerializedTxContextThen(ctx context.Context, fn func(tx *gorm.DB) error, afterCommit func()) error {
+	return runSerializedTxAdmitted(ctx, false, fn, afterCommit)
+}
+
+func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWriteContext(ctx, func() error {
+		if detachOnAdmit {
+			ctx = context.WithoutCancel(ctx)
+		}
 		db := database.GetDB()
 		state := &serializedTx{}
 		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -352,14 +380,14 @@ func safeApply(fn func() error) (err error) {
 	return fn()
 }
 
-// submitTrafficWrite runs fn on the serial writer's admin lane, ahead of any
-// queued periodic work (the traffic poll, the node sync merges).
+// submitTrafficWrite runs fn on the serial writer's admin lane, prioritized over
+// periodic work subject to bounded presence and accounting turns.
 func submitTrafficWrite(fn func() error) error {
 	return submitTrafficWriteLane(fn, false)
 }
 
-// submitTrafficWriteBackground runs fn on the periodic lane (the 5s traffic poll
-// and node snapshot merges), served only when no admin-lane write is queued.
+// submitTrafficWriteBackground runs fn on the periodic accounting lane, which
+// runs when admin is idle or after every trafficWriterAccountingAdminBudget admin writes.
 func submitTrafficWriteBackground(fn func() error) error {
 	return submitTrafficWriteLane(fn, true)
 }

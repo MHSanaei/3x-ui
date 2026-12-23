@@ -131,3 +131,36 @@ describe('supportsTcpTlsCertProbe', () => {
     expect(supportsTcpTlsCertProbe('vless', 'unknown')).toBe(false);
   });
 });
+
+describe('canEnableTlsFlow RAW/TCP parity', () => {
+  const vless = (network: string | undefined, security: string | undefined, encryption = 'none') =>
+    canEnableTlsFlow({
+      protocol: 'vless',
+      settings: { encryption, decryption: 'none' },
+      streamSettings: { network, security },
+    });
+  const enc = 'mlkem768x25519plus.native.0rtt.key';
+
+  it.each([
+    ['VLESS TCP + TLS', vless('tcp', 'tls'), true],
+    ['VLESS TCP + REALITY', vless('tcp', 'reality'), true],
+    ['VLESS RAW + TLS', vless('raw', 'tls'), true],
+    ['VLESS RAW + REALITY', vless('raw', 'reality'), true],
+    ['VLESS RAW without security or encryption', vless('raw', 'none'), false],
+    ['VLESS uppercase RAW + TLS', vless('RAW', 'tls'), true],
+    ['VLESS uppercase TCP + TLS', vless('TCP', 'tls'), true],
+    ['VLESS XHTTP + VLESS encryption', vless('xhttp', 'none', enc), true],
+    ['VLESS XDRIVE + VLESS encryption', vless('xdrive', 'none', enc), false],
+    ['VLESS WS + TLS without encryption', vless('ws', 'tls'), false],
+    [
+      'non-VLESS protocol',
+      canEnableTlsFlow({
+        protocol: 'trojan',
+        streamSettings: { network: 'raw', security: 'tls' },
+      }),
+      false,
+    ],
+  ])('%s', (_name, actual, expected) => {
+    expect(actual).toBe(expected);
+  });
+});

@@ -186,6 +186,7 @@ export const AllSettingSchema = z.object({
   subJsonAlwaysArray: z.boolean(),
   subJsonAutoDetect: z.boolean(),
   subJsonDns: z.string(),
+  subJsonDomainStrategy: z.string(),
   subJsonEnable: z.boolean(),
   subJsonFinalMask: z.string(),
   subJsonMux: z.string(),
@@ -197,6 +198,7 @@ export const AllSettingSchema = z.object({
   subJsonUserAgentRegex: z.string(),
   subKeyFile: z.string(),
   subListen: z.string(),
+  subPageEnable: z.boolean().nullable().optional(),
   subPath: z.string(),
   subPort: z.number().int().min(1).max(65535),
   subProfileMode: z.string(),
@@ -407,6 +409,7 @@ export const AllSettingViewSchema = z.object({
   subJsonAlwaysArray: z.boolean(),
   subJsonAutoDetect: z.boolean(),
   subJsonDns: z.string(),
+  subJsonDomainStrategy: z.string(),
   subJsonEnable: z.boolean(),
   subJsonFinalMask: z.string(),
   subJsonMux: z.string(),
@@ -418,6 +421,7 @@ export const AllSettingViewSchema = z.object({
   subJsonUserAgentRegex: z.string(),
   subKeyFile: z.string(),
   subListen: z.string(),
+  subPageEnable: z.boolean().nullable().optional(),
   subPath: z.string(),
   subPort: z.number().int().min(1).max(65535),
   subProfileMode: z.string(),
@@ -1543,9 +1547,16 @@ export const NodeSnapshotAttachmentSchema = z.object({
 });
 export type NodeSnapshotAttachment = z.infer<typeof NodeSnapshotAttachmentSchema>;
 
+export const NodeSnapshotInboundRefSchema = z.object({
+  id: z.number().int(),
+  token: z.string(),
+});
+export type NodeSnapshotInboundRef = z.infer<typeof NodeSnapshotInboundRefSchema>;
+
 export const NodeSnapshotStructureSchema = z.object({
   attachments: z.array(z.lazy(() => NodeSnapshotAttachmentSchema)),
-  inbounds: z.array(z.lazy(() => InboundSchema).nullable()),
+  inboundRefs: z.array(z.lazy(() => NodeSnapshotInboundRefSchema)).optional(),
+  inbounds: z.array(z.lazy(() => InboundSchema)).nullable(),
 });
 export type NodeSnapshotStructure = z.infer<typeof NodeSnapshotStructureSchema>;
 
@@ -1891,12 +1902,20 @@ export const SubBalancerSchema = z.object({
   id: z.number().int(),
   inboundIds: z.array(z.number().int()),
   memberWeights: z.record(z.number().int(), z.number()).optional(),
+  observatory: z.lazy(() => SubBalancerObservatorySchema).nullable().optional(),
   remark: z.string().max(256),
   sortOrder: z.number().int().min(1),
   strategy: z.enum(['leastLoad', 'leastPing', 'random', 'roundRobin']),
   updatedAt: z.number().int(),
 });
 export type SubBalancer = z.infer<typeof SubBalancerSchema>;
+
+export const SubBalancerObservatorySchema = z.object({
+  destination: z.string().optional(),
+  interval: z.string().optional(),
+  sampling: z.number().int().min(1).max(1000).optional(),
+});
+export type SubBalancerObservatory = z.infer<typeof SubBalancerObservatorySchema>;
 
 export const SubBalancerProblemSchema = z.object({
   code: z.string(),
@@ -1911,6 +1930,7 @@ export const SubBalancerWithProblemsSchema = z.object({
   id: z.number().int(),
   inboundIds: z.array(z.number().int()),
   memberWeights: z.record(z.number().int(), z.number()).optional(),
+  observatory: z.lazy(() => SubBalancerObservatorySchema).nullable().optional(),
   problems: z.array(z.lazy(() => SubBalancerProblemSchema)),
   remark: z.string().max(256),
   sortOrder: z.number().int().min(1),

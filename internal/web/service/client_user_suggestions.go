@@ -17,7 +17,7 @@ type ClientEmailSuggestions struct {
 func (s *ClientService) ListUserSuggestions(ctx context.Context, search string) (ClientEmailSuggestions, error) {
 	query := database.GetDB().WithContext(ctx).Model(&model.ClientRecord{}).Where("email <> ''")
 	if search = strings.TrimSpace(search); search != "" {
-		like := func(value string) string { return "%" + escapeLikeLiteral(value) + "%" }
+		like := func(value string) string { return "%" + EscapeLikeLiteral(value) + "%" }
 		variants := caseVariants(search)
 		conditions := []string{"LOWER(email) LIKE ? ESCAPE '\\'"}
 		args := []any{like(variants[0])}

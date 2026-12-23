@@ -1,4 +1,4 @@
-import { Wireguard } from '@/utils';
+import { deriveWireguardPublicKey } from '@/utils';
 import { effectiveMtu } from '@/lib/xray/amneziawg-obfuscation';
 import { AmneziaWGKeepAliveRangeSchema } from '@/schemas/primitives/keepalive';
 
@@ -21,7 +21,7 @@ const SHARE_HOSTNAME_RE =
 // Format a host for interpolation into a URL authority. IPv6 literals are
 // wrapped in square brackets per RFC 3986; IPv4 and hostnames are left as-is.
 // Any brackets already present are first stripped so the helper is idempotent.
-function formatUrlHost(address: string): string {
+export function formatUrlHost(address: string): string {
   const bare = address.replace(/^\[|\]$/g, '');
   return bare.includes(':') ? `[${bare}]` : bare;
 }
@@ -108,12 +108,7 @@ export interface GenWireguardLinkInput {
 }
 
 export function wireguardServerPublicKey(secretKey: unknown): string {
-  if (typeof secretKey !== 'string' || !secretKey) return '';
-  try {
-    return Wireguard.generateKeypair(secretKey).publicKey;
-  } catch {
-    return '';
-  }
+  return deriveWireguardPublicKey(secretKey);
 }
 
 // Wireguard share link: wireguard://<peerPrivKey>@<host>:<port>
@@ -177,7 +172,7 @@ export function genWireguardConfig(input: GenWireguardLinkInput): string {
     `PublicKey = ${pubKey}`,
     peerAllowedIPsLine(settings.clientAllowedIPs),
   );
-  lines.push(`Endpoint = ${address}:${port}`);
+  lines.push(`Endpoint = ${formatUrlHost(address)}:${port}`);
   if (peer.preSharedKey && peer.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${peer.preSharedKey}`);
   }
@@ -279,7 +274,10 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
   if (client.preSharedKey && client.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${client.preSharedKey}`);
   }
-  lines.push(peerAllowedIPsLine(server.clientAllowedIPs), `Endpoint = ${address}:${port}`);
+  lines.push(
+    peerAllowedIPsLine(server.clientAllowedIPs),
+    `Endpoint = ${formatUrlHost(address)}:${port}`,
+  );
   if (typeof client.keepAlive === 'string') {
     if (!AmneziaWGKeepAliveRangeSchema.safeParse(client.keepAlive).success) return '';
     lines.push(`PersistentKeepalive = ${client.keepAlive}`);

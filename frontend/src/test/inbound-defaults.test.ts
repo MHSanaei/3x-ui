@@ -152,7 +152,7 @@ describe('createDefault*InboundSettings factories', () => {
     const s = createDefaultMixedInboundSettings();
     expect(s.auth).toBe('password');
     expect(s.udp).toBe(false);
-    expect(s.ip).toBe('127.0.0.1');
+    expect(s).not.toHaveProperty('ip');
     const accounts = s.accounts ?? [];
     expect(accounts).toHaveLength(1);
     expect(accounts[0].user.length).toBe(8);

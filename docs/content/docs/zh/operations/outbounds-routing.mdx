@@ -35,11 +35,15 @@ JSON，面板随后会重载 Xray。面板同时还提供**出站连通性测试
 ```
 
 **代理**出站（VLESS、VMess、Trojan、Shadowsocks）会转发到另一台
-服务器——便于进行链式代理或将部分流量发往境外。注意 3x-ui 所使用的各种线路
-结构：**VLESS 采用扁平形式**（`address`/`port`/`id`/`flow`/
-`encryption`），**VMess 使用 `settings.vnext[]`**，而 **Trojan/Shadowsocks 使用
-`settings.servers[]`**。`streamSettings` 必须与目标的
+服务器——便于进行链式代理或将部分流量发往境外。服务器信息**直接写在 `settings` 中**：
+`address`、`port` 与凭据（`id`、`password`、`method` 或 `user`/`pass`）并列。
+Xray-core 26.12.22 不再接受旧的嵌套列表 `settings.vnext[]` 和 `settings.servers[]`；
+面板会在升级和保存时自动改写。`streamSettings` 必须与目标的
 [传输方式和安全设置](/docs/config/transports)保持一致。
+
+**Multiplex** 在一条隧道连接中承载多个连接，仅适用于 VLESS 和 VMess，写在 `settings.multiplex`
+中（`maxInnerConns` 用于 TCP，`xudpMaxInnerConns` 用于 UDP）。Xray-core 26.12.22 会忽略旧的出站级
+`mux`；面板会把它移到 `settings.multiplex`，而 26.12.22 之前的核心不读取该字段。
 
 在下方组装任意出站，并将生成的 JSON 粘贴到 **Xray 设置 → Outbounds** 中：
 
@@ -150,6 +154,10 @@ Xray 配置中——而不会改动你已保存的模板。这是订阅一*池*�
 }
 ```
 
+每条规则至少需要一个条件和一个目标，并且两条规则不能使用相同的 `ruleTag`。面板会拒绝
+保存 Xray 不接受的规则，并指出是哪一条。规则还可以设置 **webhook**：对于每个匹配的连接，
+Xray 会将用户、地址和标签发送到该 URL，因此请仅使用您信任的服务器。
+
 ### 导入 AdGuard Home 拦截列表
 
 1. 打开**基本路由 → AdGuard Home 拦截列表**。
@@ -206,17 +214,11 @@ API 规则之后、用户规则之前执行。请保留 `blocked` 出站。要�
 
 此时服务器需要能够访问 GitHub。在 Docker 中这些文件不包含在镜像内，容器重建后会重新下载。
 
-### Lua 脚本
+### Lua DNS 脚本
 
-Xray 26.10.10 可以把路由和 DNS 交给 Lua 处理。**基础配置 → 路由脚本** 填写定义了
-`HandleRoute` 的 `.lua` 文件路径（绝对路径或相对于 Xray `bin` 目录）；**DNS → Lua
-脚本** 填写定义了 `HandleDNSQuery` 的文件，DNS 服务器的 **ID** 就是脚本选择它时使用的名称。
-
-<Callout type="warn">
-  路由脚本会取代**全部**路由规则，包括面板自带的 `api` 规则。请在脚本中把 `api` 入站
-  发往 `api` 出站，否则流量统计和客户端变更的实时生效都会停止。文件不存在或加载失败时
-  Xray 无法启动。
-</Callout>
+Xray 可以把 DNS 交给 Lua 处理。**DNS → Lua 脚本** 填写定义了 `HandleDNSQuery` 的 `.lua`
+文件路径（绝对路径或相对于 Xray `bin` 目录），DNS 服务器的 **ID** 就是脚本选择它时使用的名称。
+路由脚本不可用：Xray 不接受它与路由规则同时存在，而面板始终保留自己的 `api` 规则。
 
 ## 均衡器
 

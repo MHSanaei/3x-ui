@@ -179,6 +179,19 @@ func gateDatabaseJob(next cron.Job) cron.Job {
 	})
 }
 
+const maxRequestBodyBytes = 10 << 20 // 10 MiB
+
+// panelMaxBodyBytesMiddleware exempts streaming DB restores and 16 MiB
+// inbound-move staging routes from the 10 MiB global body cap.
+func panelMaxBodyBytesMiddleware() gin.HandlerFunc {
+	return middleware.MaxBodyBytes(
+		maxRequestBodyBytes,
+		"/panel/api/server/importDB",
+		runtime.InboundMovePeerPath+"/apply",
+		runtime.InboundMovePeerPath+"/preflight",
+	)
+}
+
 func (s *Server) initRouter() (*gin.Engine, error) {
 	if config.IsDebug() {
 		gin.SetMode(gin.DebugMode)
@@ -200,8 +213,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	// carry no body and are left untouched. Database restore legitimately accepts
 	// large backups and streams them to disk, so only its exact route suffix is
 	// exempt. Follow-up: make the limit a setting.
-	const maxRequestBodyBytes = 10 << 20 // 10 MiB
-	engine.Use(middleware.MaxBodyBytes(maxRequestBodyBytes, "/panel/api/server/importDB"))
+	engine.Use(panelMaxBodyBytesMiddleware())
 
 	webDomain, err := s.settingService.GetWebDomain()
 	if err != nil {
@@ -209,7 +221,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 
 	if webDomain != "" {
-		engine.Use(middleware.DomainValidatorMiddleware(webDomain))
+		trustedProxyCIDRs := service.DefaultTrustedProxyCIDRs
+		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+			trustedProxyCIDRs = value
+		}
+		engine.Use(middleware.DomainValidatorMiddleware(webDomain, trustedProxyCIDRs))
 	}
 
 	secret, err := s.settingService.GetSecret()
@@ -414,6 +430,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	remoteRoutingJob := job.NewRemoteRoutingJob()
 	_, _ = s.cron.AddJob(cadenceRemoteRouting, remoteRoutingJob)
 	common.GoRecover("remote-routing-warm", gateDatabaseJob(remoteRoutingJob).Run)
+	_, _ = s.cron.AddJob("@every "+job.PostgresClientsBloatCheckInterval.String(), job.NewPostgresClientsBloatJob(s.ctx))
 
 	// check client ips from log file every day
 	_, _ = s.cron.AddJob("@daily", job.NewClearLogsJob())

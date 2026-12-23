@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -83,6 +84,7 @@ type SUBController struct {
 	jsonAlwaysArray    bool
 	jsonEnabled        bool
 	clashEnabled       bool
+	pageDisabled       bool
 	subEncrypt         bool
 	updateInterval     string
 
@@ -113,6 +115,7 @@ type subControllerConfig struct {
 	subJsonAlwaysArray     bool
 	subJsonEnabled         bool
 	subClashEnabled        bool
+	subPageEnabled         bool
 
 	subEncrypt     bool
 	remarkTemplate string
@@ -120,6 +123,7 @@ type subControllerConfig struct {
 
 	subJsonMux            string
 	subJsonRules          string
+	subJsonDomainStrategy string
 	subJsonRoutingRules   string
 	subJsonDns            string
 	subJsonFinalMask      string
@@ -197,6 +201,11 @@ func WithSUBClashEnabled(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subClashEnabled = value }
 }
 
+// WithSUBPageEnabled turns the HTML subscription page on or off; it is on by default.
+func WithSUBPageEnabled(value bool) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subPageEnabled = value }
+}
+
 func WithSUBEncryption(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subEncrypt = value }
 }
@@ -215,6 +224,10 @@ func WithSUBJsonMux(value string) SUBControllerOption {
 
 func WithSUBJsonRules(value string) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subJsonRules = value }
+}
+
+func WithSUBJsonDomainStrategy(value string) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subJsonDomainStrategy = value }
 }
 
 func WithSUBJsonRoutingRules(value string) SUBControllerOption {
@@ -302,6 +315,7 @@ func defaultSUBControllerConfig() subControllerConfig {
 		remarkTemplate: service.DefaultRemarkTemplate,
 		updateInterval: "12",
 		subProfileMode: service.SubProfileModeNone,
+		subPageEnabled: true,
 	}
 }
 
@@ -322,6 +336,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 	subJsonSvc := NewSubJsonService(config.subJsonMux, config.subJsonRules, config.subJsonFinalMask, config.subJsonRoutingRules, sub)
 	subJsonSvc.SetObservatoryConfig(config.subJsonObservatory)
 	subJsonSvc.SetDnsConfig(config.subJsonDns)
+	subJsonSvc.SetDomainStrategy(config.subJsonDomainStrategy)
 	a := &SUBController{
 		subTitle:            config.subTitle,
 		subSupportUrl:       config.subSupportURL,
@@ -348,6 +363,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		jsonAlwaysArray:    config.subJsonAlwaysArray,
 		jsonEnabled:        config.subJsonEnabled,
 		clashEnabled:       config.subClashEnabled,
+		pageDisabled:       !config.subPageEnabled,
 		subEncrypt:         config.subEncrypt,
 		updateInterval:     config.updateInterval,
 
@@ -432,6 +448,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
+	}
 	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
@@ -444,6 +464,10 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
+	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
 	}
 	page, ok := a.buildSubPageData(c, false)
 	if !ok {
@@ -698,8 +722,9 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	// loads from `<basePath>assets/...` where the static handler is
 	// actually mounted.
 	if basePath != "/" && basePath != "" {
-		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+basePath+`assets/`))
-		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+basePath+`assets/`))
+		escapedAttrBase := html.EscapeString(basePath)
+		body = bytes.ReplaceAll(body, []byte(`src="/assets/`), []byte(`src="`+escapedAttrBase+`assets/`))
+		body = bytes.ReplaceAll(body, []byte(`href="/assets/`), []byte(`href="`+escapedAttrBase+`assets/`))
 	}
 
 	subData := a.subPageContext(page)
@@ -729,20 +754,11 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 		subDataJSON = []byte("{}")
 	}
 
-	// Defense-in-depth string-escape for the basePath embed — admin-
-	// controlled but cheap to harden.
-	jsEscape := strings.NewReplacer(
-		`\`, `\\`,
-		`"`, `\"`,
-		"\n", `\n`,
-		"\r", `\r`,
-		"<", `<`,
-		">", `>`,
-		"&", `&`,
-	)
-	escapedBase := jsEscape.Replace(basePath)
+	// Encode as a JSON string literal so <, >, &, and line separators cannot
+	// break out of the inline <script> tag.
+	escapedBase, _ := json.Marshal(basePath)
 
-	inject := []byte(`<script>window.X_UI_BASE_PATH="` + escapedBase + `";` +
+	inject := []byte(`<script>window.X_UI_BASE_PATH=` + string(escapedBase) + `;` +
 		`window.__SUB_PAGE_DATA__=` + string(subDataJSON) + `;</script></head>`)
 	out := bytes.Replace(body, []byte("</head>"), inject, 1)
 

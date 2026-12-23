@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -150,71 +151,74 @@ func TestStartXrayTrafficSchedulesImmediatelyAndDrainsOnStop(t *testing.T) {
 		}
 	})
 
-	t.Run("stop waits for real cron-invoked traffic job to drain", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		c := newTestCron()
-		s := &Server{cron: c, ctx: ctx, cancel: cancel}
+	t.Run("stop waits for a cron-invoked traffic job to drain", func(t *testing.T) {
+		// A fake clock reaches the first 5s tick without spending 5s on it.
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			c := newTestCron()
+			s := &Server{cron: c, ctx: ctx, cancel: cancel}
 
-		entered := make(chan struct{}, 1)
-		release := make(chan struct{})
-		var releaseOnce sync.Once
-		releaseJob := func() { releaseOnce.Do(func() { close(release) }) }
-		stopDone := make(chan error, 1)
-		stopStarted := false
-		t.Cleanup(func() {
-			releaseJob()
-			cancel()
-			if stopStarted {
-				select {
-				case <-stopDone:
-				case <-time.After(2 * time.Second):
+			entered := make(chan struct{}, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			releaseJob := func() { releaseOnce.Do(func() { close(release) }) }
+			stopDone := make(chan error, 1)
+			stopStarted := false
+			t.Cleanup(func() {
+				releaseJob()
+				cancel()
+				if stopStarted {
+					select {
+					case <-stopDone:
+					case <-time.After(2 * time.Second):
+					}
 				}
-			}
-			<-c.Stop().Done()
-		})
+				<-c.Stop().Done()
+			})
 
-		var runs atomic.Int32
-		s.startXrayTraffic(cron.FuncJob(func() {
-			runs.Add(1)
+			var runs atomic.Int32
+			s.startXrayTraffic(cron.FuncJob(func() {
+				runs.Add(1)
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+			}))
+
 			select {
-			case entered <- struct{}{}:
-			default:
+			case <-entered:
+			case <-time.After(8 * time.Second):
+				t.Fatal("scheduled traffic job was not invoked by cron within cadence")
 			}
-			<-release
-		}))
 
-		select {
-		case <-entered:
-		case <-time.After(8 * time.Second):
-			t.Fatal("scheduled traffic job was not invoked by cron within cadence")
-		}
-
-		stopStarted = true
-		go func() {
-			stopDone <- s.stop(context.Background(), false, false)
-		}()
-		select {
-		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
-			t.Fatal("stop did not start shutdown")
-		}
-		select {
-		case err := <-stopDone:
-			t.Fatalf("stop completed while scheduled job was still blocked: %v", err)
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		releaseJob()
-		select {
-		case err := <-stopDone:
-			if err != nil {
-				t.Fatalf("stop failed after releasing scheduled job: %v", err)
+			stopStarted = true
+			go func() {
+				stopDone <- s.stop(context.Background(), false, false)
+			}()
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("stop did not start shutdown")
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("stop did not complete after releasing scheduled job")
-		}
-		if got := runs.Load(); got != 1 {
-			t.Fatalf("scheduled runs = %d, want 1", got)
-		}
+			select {
+			case err := <-stopDone:
+				t.Fatalf("stop completed while scheduled job was still blocked: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+
+			releaseJob()
+			select {
+			case err := <-stopDone:
+				if err != nil {
+					t.Fatalf("stop failed after releasing scheduled job: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stop did not complete after releasing scheduled job")
+			}
+			if got := runs.Load(); got != 1 {
+				t.Fatalf("scheduled runs = %d, want 1", got)
+			}
+		})
 	})
 }

@@ -263,27 +263,6 @@ func TestBulkAdjust_FlowOnly_NoEnableChange(t *testing.T) {
 	}
 }
 
-func TestBulkAdjust_UnlimitedExpiry_QuotaCleared_Reenables(t *testing.T) {
-	setupBulkDB(t)
-	svc := &ClientService{}
-	inboundSvc := &InboundService{}
-
-	email := "u@x"
-	ib := seedLocalDisabledClient(t, svc, 52008, "", email, 100, 0, 100, 0)
-
-	res, _, err := svc.BulkAdjust(inboundSvc, []string{email}, 0, 200, "", nil, "")
-	if err != nil {
-		t.Fatalf("BulkAdjust: %v", err)
-	}
-	if res.Adjusted != 1 {
-		t.Fatalf("expected 1 adjusted, got %d (skipped=%v)", res.Adjusted, res.Skipped)
-	}
-	assertEnableEverywhere(t, svc, inboundSvc, ib.Id, email, true)
-	if got := trafficOf(t, email).Total; got != 300 {
-		t.Fatalf("%s: total = %d, want 300", email, got)
-	}
-}
-
 func TestBulkAdjust_NodeInbound_ReenablesDBLocations(t *testing.T) {
 	setupBulkDB(t)
 	svc := &ClientService{}

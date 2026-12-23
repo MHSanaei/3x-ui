@@ -133,6 +133,18 @@ func TestParseLink_UpgradesLegacyXdnsFinalMask(t *testing.T) {
 	}
 }
 
+// xray-core 26.12.22 (#7564) refuses "brutal" on XHTTP; a link from an older panel still says so.
+func TestParseLink_ReplacesBrutalOnXhttp(t *testing.T) {
+	res, err := ParseLink("vless://uuid@1.2.3.4:443?type=xhttp&security=none&fm=" + url.QueryEscape(`{"quicParams":{"congestion":"brutal"}}`) + "#h3")
+	if err != nil {
+		t.Fatalf("ParseLink: %v", err)
+	}
+	stream, _ := res.Outbound["streamSettings"].(map[string]any)
+	if got, _ := json.Marshal(stream["finalmask"]); string(got) != `{"quicParams":{"congestion":"bbr"}}` {
+		t.Fatalf("finalmask = %s, want bbr congestion", got)
+	}
+}
+
 func TestSanitizeFinalMaskQuicParams_ClampsAndRejects(t *testing.T) {
 	cases := []struct {
 		name string
@@ -281,7 +293,7 @@ func TestParseLinkReadsEscapedCredentials(t *testing.T) {
 				case "hysteria":
 					got = streamSub(t, res, "hysteriaSettings")["auth"]
 				case "trojan":
-					got = settings["servers"].([]any)[0].(map[string]any)["password"]
+					got = settings["password"]
 				case "vless":
 					got = settings["id"]
 				}
@@ -530,7 +542,7 @@ func TestParseShadowsocks(t *testing.T) {
 			if res.Outbound["protocol"] != "shadowsocks" {
 				t.Fatalf("protocol = %v, want shadowsocks", res.Outbound["protocol"])
 			}
-			srv := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+			srv := res.Outbound["settings"].(map[string]any)
 			if srv["address"] != c.host {
 				t.Errorf("address = %v, want %v", srv["address"], c.host)
 			}
@@ -554,7 +566,7 @@ func TestParseShadowsocksTLSQueryRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ss tls: %v", err)
 	}
-	srv := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	srv := res.Outbound["settings"].(map[string]any)
 	if srv["address"] != "example.com" || srv["port"] != 443 {
 		t.Fatalf("server = %v", srv)
 	}
@@ -660,7 +672,7 @@ func TestParseShadowsocksEndpoints(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+				server := res.Outbound["settings"].(map[string]any)
 				if server["address"] != c.address || server["port"] != 8388 || server["password"] != "p@ss" {
 					t.Errorf("server = %v, want %s:8388 with password p@ss", server, c.address)
 				}
@@ -703,7 +715,7 @@ func TestParseShadowsocksRefusesEndpointSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	server := res.Outbound["settings"].(map[string]any)
 	network := res.Outbound["streamSettings"].(map[string]any)["network"]
 	if server["address"] != "1.2.3.4" || server["port"] != 8388 || network != "ws" {
 		t.Errorf("server = %v over %v, want 1.2.3.4:8388 over ws", server, network)

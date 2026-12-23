@@ -169,6 +169,43 @@ func TestBuildProxy_VLESSRealityFieldsForClash(t *testing.T) {
 	}
 }
 
+// Mihomo knows browsers and not Xray's pinned builds: it refuses REALITY under a name it does
+// not know and drops the disguise from plain TLS.
+func TestClashNamesTheBrowserOfAPinnedFingerprint(t *testing.T) {
+	fingerprintOf := map[string]func(name string) any{
+		"tls": func(name string) any {
+			proxy := map[string]any{}
+			(&SubClashService{}).applySecurity(proxy, "tls", map[string]any{"tlsSettings": map[string]any{"fingerprint": name}})
+			return proxy["client-fingerprint"]
+		},
+		"reality": func(name string) any {
+			proxy := map[string]any{}
+			(&SubClashService{}).applySecurity(proxy, "reality", map[string]any{"realitySettings": map[string]any{"publicKey": "pbk", "fingerprint": name}})
+			return proxy["client-fingerprint"]
+		},
+		"hysteria": func(name string) any {
+			proxy := map[string]any{}
+			applyHysteriaTLS(proxy, nil, map[string]any{"fingerprint": name})
+			return proxy["client-fingerprint"]
+		},
+		"xhttp download": func(name string) any {
+			return xhttpClashDownload(map[string]any{"security": "tls", "tlsSettings": map[string]any{"fingerprint": name}})["client-fingerprint"]
+		},
+	}
+	for path, get := range fingerprintOf {
+		t.Run(path, func(t *testing.T) {
+			for name, want := range map[string]string{
+				"hellochrome_155": "chrome", "hellofirefox_148": "firefox", "hellosafari_26_3": "safari",
+				"randomized": "randomized",
+			} {
+				if got := get(name); got != want {
+					t.Errorf("client-fingerprint for %s = %v, want %s", name, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestClashRealityMLKEMAcrossSources(t *testing.T) {
 	svc := NewSubClashService(false, "", false, &SubService{})
 	for _, security := range []string{"reality", "tls", "none"} {
@@ -1778,8 +1815,15 @@ func TestWrappedXhttpDownloadExports(t *testing.T) {
 		t.Fatalf("subscription stream: %#v", xh)
 	}
 	ds := buildXhttpClashOpts(xh)["download-settings"].(map[string]any)
-	if ds["server"] != "down.test" || ds["port"] != float64(9443) || ds["path"] != "/down" || ds["tls"] != true || ds["servername"] != "download.test" || ds["reality-opts"].(map[string]any)["public-key"] != "client-key" || ds["reuse-settings"].(map[string]any)["max-connections"] != "2" {
+	if ds["server"] != "down.test" || ds["port"] != 9443 || ds["path"] != "/down" || ds["tls"] != true || ds["servername"] != "download.test" || ds["reality-opts"].(map[string]any)["public-key"] != "client-key" || ds["reuse-settings"].(map[string]any)["max-connections"] != "2" {
 		t.Fatalf("download-settings: %#v", ds)
+	}
+	yamlBytes, err := marshalClashYAML(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(yamlBytes), "port: 9443\n") {
+		t.Fatalf("download-settings port was not emitted as an integer:\n%s", yamlBytes)
 	}
 	listener, _ := model.StripInboundXhttpClientFields(raw)
 	if strings.Contains(listener, "downloadSettings") || strings.Contains(listener, "ignored") {

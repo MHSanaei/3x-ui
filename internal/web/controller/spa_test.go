@@ -27,6 +27,7 @@ func newSPAFallbackTestEngineWithBasePath(t *testing.T, basePath string) *gin.En
 	oldDistFS := distFS
 	SetDistFS(fstest.MapFS{
 		"dist/index.html": {Data: []byte(`<!doctype html><html><head></head><body>spa shell</body></html>`)},
+		"dist/login.html": {Data: []byte(`<!doctype html><html><head></head><body>login page</body></html>`)},
 	})
 	t.Cleanup(func() { SetDistFS(oldDistFS) })
 
@@ -99,20 +100,30 @@ func TestPanelSPAFallbackServesAuthenticatedClientRoutes(t *testing.T) {
 func TestPanelSPAFallbackPreservesAuthSemantics(t *testing.T) {
 	engine := newSPAFallbackTestEngine(t)
 
-	t.Run("browser redirects to login", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/admin-random/panel/hosts", nil)
-		req.Header.Set("Accept", "text/html")
-		w := httptest.NewRecorder()
+	// A redirect would drop the requested page, and an error status lets a reverse
+	// proxy that intercepts upstream errors swap the login page for its own.
+	for name, target := range map[string]string{
+		"registered page":  "/admin-random/panel/nodes",
+		"client-side page": "/admin-random/panel/hosts",
+	} {
+		t.Run("browser logs in at the requested "+name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Accept", "text/html")
+			w := httptest.NewRecorder()
 
-		engine.ServeHTTP(w, req)
+			engine.ServeHTTP(w, req)
 
-		if w.Code != http.StatusTemporaryRedirect {
-			t.Fatalf("status = %d, want 307", w.Code)
-		}
-		if loc := w.Header().Get("Location"); loc != "/admin-random/" {
-			t.Fatalf("Location = %q, want /admin-random/", loc)
-		}
-	})
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", w.Code)
+			}
+			if body := w.Body.String(); !strings.Contains(body, "login page") || strings.Contains(body, "spa shell") {
+				t.Fatalf("body is not the login page alone: %s", body)
+			}
+			if cc := w.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+				t.Fatalf("Cache-Control = %q, want no-store", cc)
+			}
+		})
+	}
 
 	t.Run("ajax gets json unauthorized", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/admin-random/panel/hosts", nil)

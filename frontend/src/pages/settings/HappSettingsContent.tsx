@@ -10,7 +10,12 @@ import {
 } from '@ant-design/icons';
 import type { AllSetting } from '@/models/setting';
 import { SettingListItem } from '@/components/ui';
-import { buildHappPresetDeeplink } from './happPresets';
+import {
+  buildHappPresetDeeplink,
+  findAppliedHappPreset,
+  HAPP_PRESETS,
+  type HappPreset,
+} from './happPresets';
 import HappRoutingEditorModal from './HappRoutingEditorModal';
 import { catTabLabel } from './catTabLabel';
 
@@ -29,17 +34,30 @@ export default function HappSettingsContent({
 }: HappSettingsContentProps) {
   const { t } = useTranslation();
   const [messageApi, messageContextHolder] = message.useMessage();
-  // Generator choices stay local until Apply updates the draft; page Save persists it.
-  const [selectedPreset, setSelectedPreset] = useState<string>('iran-bypass');
-  const [includeAdblock, setIncludeAdblock] = useState(false);
+  // Generator choices stay local until Apply; any change of the rules replaces them with its match.
+  const [choice, setChoice] = useState(() => findAppliedHappPreset(allSetting.subRoutingRules));
+  const [syncedRules, setSyncedRules] = useState(allSetting.subRoutingRules);
+  if (allSetting.subRoutingRules !== syncedRules) {
+    setSyncedRules(allSetting.subRoutingRules);
+    setChoice(findAppliedHappPreset(allSetting.subRoutingRules));
+  }
   const [isModalOpen, setIsModalOpen] = useState(false);
 
+  const presetLabels: Record<HappPreset, string> = {
+    'iran-bypass': t('pages.settings.subHappPresetIran'),
+    'china-direct': t('pages.settings.subHappPresetChina'),
+    'russia-bypass': t('pages.settings.subHappPresetRussia'),
+    global: t('pages.settings.subHappPresetGlobal'),
+    'lan-bypass': t('pages.settings.subHappPresetLocal'),
+    off: t('pages.settings.subHappPresetOff'),
+  };
+
   const applyPreset = () => {
-    const payload = buildHappPresetDeeplink(selectedPreset, includeAdblock);
-    if (payload) {
-      updateSetting({ subRoutingRules: payload });
-      messageApi.success(t('pages.settings.subHappPresetApplied'));
-    }
+    if (!choice.preset) return;
+    updateSetting({
+      subRoutingRules: buildHappPresetDeeplink(choice.preset, choice.includeAdblock),
+    });
+    messageApi.success(t('pages.settings.subHappPresetApplied'));
   };
 
   const handleBuildDeeplink = (deeplink: string) => {
@@ -105,28 +123,27 @@ export default function HappSettingsContent({
                   <Space orientation="horizontal" wrap style={{ width: '100%' }}>
                     <Select
                       aria-label={t('pages.settings.subHappPresets')}
-                      value={selectedPreset}
+                      value={choice.preset}
+                      placeholder={t('commandPalette.select')}
                       style={{ minWidth: 170 }}
-                      onChange={setSelectedPreset}
-                      options={[
-                        { value: 'iran-bypass', label: t('pages.settings.subHappPresetIran') },
-                        { value: 'china-direct', label: t('pages.settings.subHappPresetChina') },
-                        { value: 'russia-bypass', label: t('pages.settings.subHappPresetRussia') },
-                        { value: 'global', label: t('pages.settings.subHappPresetGlobal') },
-                        { value: 'lan-bypass', label: t('pages.settings.subHappPresetLocal') },
-                        { value: 'off', label: t('pages.settings.subHappPresetOff') },
-                      ]}
+                      onChange={(preset) => setChoice((prev) => ({ ...prev, preset }))}
+                      options={HAPP_PRESETS.map((value) => ({
+                        value,
+                        label: presetLabels[value],
+                      }))}
                     />
                     <Space size="small">
                       <Switch
                         aria-label={t('pages.settings.subHappIncludeAdblock')}
-                        checked={includeAdblock}
-                        disabled={selectedPreset === 'off'}
-                        onChange={setIncludeAdblock}
+                        checked={choice.includeAdblock}
+                        disabled={choice.preset === 'off'}
+                        onChange={(includeAdblock) =>
+                          setChoice((prev) => ({ ...prev, includeAdblock }))
+                        }
                       />
                       <span>{t('pages.settings.subHappIncludeAdblock')}</span>
                     </Space>
-                    <Button type="primary" onClick={applyPreset}>
+                    <Button type="primary" disabled={!choice.preset} onClick={applyPreset}>
                       {t('pages.settings.subHappApplyPreset')}
                     </Button>
                   </Space>
@@ -359,10 +376,11 @@ export default function HappSettingsContent({
                   description={t('pages.settings.subHappTunTypeDesc')}
                 >
                   <Select
-                    value={allSetting.subHappTunType || 'default'}
+                    value={allSetting.subHappTunType}
                     style={{ width: '100%' }}
                     onChange={(v) => updateSetting({ subHappTunType: v })}
                     options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
                       { value: 'singbox', label: t('pages.settings.subHappTunTypeSingbox') },
                       { value: 'tun2proxy', label: t('pages.settings.subHappTunTypeTun2proxy') },
                       { value: 'default', label: t('pages.settings.subHappTunTypeDefault') },
@@ -400,10 +418,11 @@ export default function HappSettingsContent({
                   description={t('pages.settings.subHappPingTypeDesc')}
                 >
                   <Select
-                    value={allSetting.subHappPingType || 'proxy'}
+                    value={allSetting.subHappPingType}
                     style={{ width: '100%' }}
                     onChange={(v) => updateSetting({ subHappPingType: v })}
                     options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
                       { value: 'proxy', label: t('pages.settings.subHappPingProxy') },
                       { value: 'proxy-head', label: t('pages.settings.subHappPingProxyHead') },
                       { value: 'tcp', label: t('pages.settings.subHappPingTcp') },

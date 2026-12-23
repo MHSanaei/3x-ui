@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Dropdown, Modal, Space, Table, Tabs, message } from 'antd';
+import { Button, Dropdown, Modal, Space, Table, Tabs, message } from 'antd';
 import {
   AimOutlined,
   ControlOutlined,
@@ -22,7 +22,7 @@ import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import { originalRuleIndex, toRuleRow } from './helpers';
+import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
 import type { AdGuardStats } from '@/schemas/xray';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
@@ -57,7 +57,6 @@ export default function RoutingTab({
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const rulesContainerRef = useRef<HTMLDivElement>(null);
 
-  const routingScript = templateSettings?.routing?.script ?? '';
   const rules = useMemo(
     () => (templateSettings?.routing?.rules || []) as RoutingRule[],
     [templateSettings?.routing?.rules],
@@ -68,8 +67,7 @@ export default function RoutingTab({
   const rows: RuleRow[] = useMemo(
     () =>
       rules.map(toRuleRow).filter((r) => {
-        const inboundTags = (rules[r.key]?.inboundTag || []) as string[];
-        return !inboundTags.some(isBalancerLoopbackTag);
+        return !toMatcherEntries(rules[r.key]?.inboundTag).some(isBalancerLoopbackTag);
       }),
     [rules],
   );
@@ -266,7 +264,7 @@ export default function RoutingTab({
   const draggedIndex = drag?.from ?? null;
   const dropTargetIndex = drag?.to ?? null;
 
-  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute);
+  const hasSource = rows.some((r) => r.sourceIP || r.sourcePort || r.vlessRoute || r.process);
   const hasBalancer = rows.some((r) => r.balancerTag);
 
   const desktopColumns = useRoutingColumns({
@@ -291,14 +289,6 @@ export default function RoutingTab({
     <>
       {modalContextHolder}
       {messageContextHolder}
-      {routingScript.trim() !== '' && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title={t('pages.xray.routingScriptActive', { section: t('pages.xray.basicTemplate') })}
-        />
-      )}
       <Tabs
         defaultActiveKey="basic"
         items={[
@@ -407,6 +397,9 @@ export default function RoutingTab({
         inboundTags={inboundTagOptions}
         outboundTags={outboundTagOptions}
         balancerTags={balancerTagOptions}
+        takenRuleTags={rules.flatMap((rule, i) =>
+          rule.ruleTag && i !== editingIndex ? [rule.ruleTag] : [],
+        )}
         onClose={() => setRuleModalOpen(false)}
         onConfirm={onRuleConfirm}
       />

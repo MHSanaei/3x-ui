@@ -181,6 +181,13 @@ const subBalancerBodyParams: EndpointParam[] = [
     optional: true,
   },
   {
+    name: 'observatory',
+    in: 'body (form)',
+    type: 'object',
+    desc: 'leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {"destination":"https://www.google.com/generate_204","interval":"1m","sampling":3}. Omitted or empty members keep the panel value; rejected for other strategies.',
+    optional: true,
+  },
+  {
     name: 'sortOrder',
     in: 'body (form)',
     type: 'integer',
@@ -377,24 +384,136 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/inbounds/trafficSnapshot',
         summary:
-          'Internal node sync v1: complete raw local counters and online state on every poll. Send the last validated revision to omit unchanged structure. Omitted structure requires a matching cached catalog; a present structure with empty arrays is authoritative. Uses admin, node-admin or node-sync authorization.',
+          'Internal node sync v1: complete raw local counters and online state on every poll, or one revision-bound inbound structure part.',
+        description:
+          'Supports two mutually exclusive query modes using admin, node-admin or node-sync authorization:\n\n' +
+          '1. **Snapshot mode** (`revision`, `structureRevision`, `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`. Omit `revision` when no catalog is cached; a matching `structureRevision` permits omitting unchanged `structure`; `structureMode=parts-v1` returns a refs-only manifest (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for nonempty peers.\n' +
+          '2. **Structure part mode** (`structurePart` + `partToken`, mutually exclusive with snapshot parameters): returns one stored `Inbound` (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`, never carrying nonempty stats), sets `Cache-Control: no-store`, and echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed parameters and `409` with `code: "SNAPSHOT_PART_STALE"` when the inbound changed, was deleted, or the peer restarted.',
         params: [
           {
             name: 'revision',
             in: 'query',
             type: 'string',
             optional: true,
-            desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
+            desc: 'Snapshot mode: opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
           {
             name: 'structureRevision',
             in: 'query',
             type: 'string',
             optional: true,
-            desc: 'Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.',
+            desc: 'Snapshot mode: structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog.',
+          },
+          {
+            name: 'omitLastOnline',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            enum: ['1'],
+            desc: 'Snapshot mode: set to 1 to omit the duplicate top-level lastOnlineMap.',
+          },
+          {
+            name: 'structureMode',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            enum: ['parts-v1'],
+            desc: 'Snapshot mode: set to parts-v1 on capable peers to receive inboundRefs instead of inline inbound settings.',
+          },
+          {
+            name: 'structurePart',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            desc: 'Part mode (mutually exclusive with snapshot params): positive inbound ID from structure.inboundRefs. Requires partToken.',
+          },
+          {
+            name: 'partToken',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            pattern: '^[0-9a-f]{64}$',
+            desc: 'Part mode (mutually exclusive with snapshot params): 64-char lowercase hex token issued in structure.inboundRefs for structurePart.',
           },
         ],
-        responseSchema: 'NodeTrafficSnapshotV1',
+        responses: {
+          '200': {
+            description:
+              'Snapshot envelope (`NodeTrafficSnapshotV1`) in snapshot mode, or single stored inbound (`NodeSnapshotInboundPart`, `clientStats: null`, no nonempty stats) in part mode.',
+            headers: {
+              'Cache-Control': {
+                description: 'Set to `no-store` on structure part responses.',
+                schema: { type: 'string' },
+              },
+              'X-3x-Snapshot-Part-Token': {
+                description: 'Echoes the validated `partToken` on structure part responses.',
+                schema: { type: 'string' },
+              },
+            },
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean' },
+                    msg: { type: 'string' },
+                    obj: {
+                      oneOf: [
+                        { $ref: '#/components/schemas/NodeTrafficSnapshotV1' },
+                        { $ref: '#/components/schemas/NodeSnapshotInboundPart' },
+                      ],
+                    },
+                  },
+                },
+                example: {
+                  success: true,
+                  msg: '',
+                  obj: {
+                    version: 1,
+                    revision: '0000000000000000000000000000000000000000000000000000000000000001',
+                    structure: { inbounds: [], attachments: [] },
+                    inboundTraffic: [],
+                    clients: [],
+                    onlineEmails: [],
+                    onlineTree: {},
+                    activeInboundTree: {},
+                    lastOnlineMap: {},
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description:
+              'Invalid structureMode, malformed structurePart/partToken, or mixed snapshot and part parameters.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', example: false },
+                    msg: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          '409': {
+            description: 'Requested structurePart token is stale (`code: "SNAPSHOT_PART_STALE"`).',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', example: false },
+                    code: { type: 'string', example: 'SNAPSHOT_PART_STALE' },
+                    msg: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       {
         method: 'GET',
@@ -517,7 +636,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/:id/mixedLinks',
         summary: 'List the proxy links of an owned Mixed inbound.',
         description:
-          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.',
+          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. Behind TLS only http is set, as an https:// link, and an endpoint behind REALITY has no links. The response holds the passwords and is sent with Cache-Control: no-store.',
         params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
         responseSchema: 'MixedProxyLinks',
       },
@@ -3513,7 +3632,7 @@ export const sections: readonly Section[] = [
         body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
         responseObjectSchema: { type: 'object', additionalProperties: true },
         response:
-          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "address": "example.com", "port": 443, "password": "secret" },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',
@@ -3922,7 +4041,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/sub-balancers',
         summary: 'List all subscription balancers in sort order, with problems[] advisories.',
         description:
-          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
+          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
         responseSchema: 'SubBalancerWithProblems',
         responseSchemaArray: true,
       },
@@ -3938,7 +4057,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/sub-balancers/:id',
         summary:
-          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights clears stored weights, while omitting enabled keeps its current value.',
+          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights or observatory clears their stored values, while omitting enabled keeps its current value.',
         params: [
           { name: 'id', in: 'path', type: 'integer', desc: 'Balancer id.' },
           ...subBalancerBodyParams,

@@ -69,9 +69,8 @@ func TestServerTCPConnectE2E(t *testing.T) {
 func testServerTCPConnectE2E(t *testing.T, controller string) {
 	certPEM, keyPEM := generateTestCert(t)
 
-	// Start mock SOCKS5 server on loopback
-	socksAddr, socksCleanup := startMockSocks5Server(t, "alice@example.com", "mock-socks-pass")
-	defer socksCleanup()
+	// Stand in for Xray on loopback
+	relayAddr := startFakeRelay(t, "alice@example.com").addr()
 
 	testUUID := uuid.New()
 	testPassword := "secret-client-password"
@@ -96,10 +95,7 @@ func testServerTCPConnectE2E(t *testing.T, controller string) {
 		},
 	}
 
-	relay := &SocksRelay{
-		Addr:     socksAddr,
-		Password: "mock-socks-pass",
-	}
+	relay := &Relay{Addr: relayAddr}
 
 	server, err := NewServer(inst, relay)
 	if err != nil {
@@ -177,7 +173,7 @@ func testServerTCPConnectE2E(t *testing.T, controller string) {
 		t.Fatalf("write connect cmd failed: %v", err)
 	}
 
-	// 3. Send test data and read echo response back through SOCKS5 bridge
+	// 3. Send test data and read echo response back through the relay
 	testMsg := []byte("ping pong over native go tuic!")
 	if _, err := biStream.Write(testMsg); err != nil {
 		t.Fatalf("write test message failed: %v", err)
@@ -257,8 +253,7 @@ func TestServerUDPDatagramE2E(t *testing.T) {
 func testServerUDPDatagramE2E(t *testing.T, controller string) {
 	certPEM, keyPEM := generateTestCert(t)
 
-	socksAddr, socksCleanup := startMockSocks5Server(t, "bob@example.com", "mock-socks-pass")
-	defer socksCleanup()
+	relayAddr := startFakeRelay(t, "bob@example.com").addr()
 
 	testUUID := uuid.New()
 	testPassword := "secret-bob-password"
@@ -283,10 +278,7 @@ func testServerUDPDatagramE2E(t *testing.T, controller string) {
 		},
 	}
 
-	relay := &SocksRelay{
-		Addr:     socksAddr,
-		Password: "mock-socks-pass",
-	}
+	relay := &Relay{Addr: relayAddr}
 
 	server, err := NewServer(inst, relay)
 	if err != nil {
@@ -410,8 +402,7 @@ func TestServerUDPStreamE2E(t *testing.T) {
 
 func testServerUDPStreamE2E(t *testing.T, controller string) {
 	certPEM, keyPEM := generateTestCert(t)
-	socksAddr, socksCleanup := startMockSocks5ServerWithUDPLoopback(t, udpEchoLoopback(t), "stream@example.com", "mock-socks-pass")
-	defer socksCleanup()
+	relayAddr := startFakeRelay(t, "stream@example.com").addr()
 
 	testUUID := uuid.New()
 	testPassword := "secret-stream-password"
@@ -431,7 +422,7 @@ func testServerUDPStreamE2E(t *testing.T, controller string) {
 			Password: testPassword,
 			Email:    "stream@example.com",
 		}},
-	}, &SocksRelay{Addr: socksAddr, Password: "mock-socks-pass"})
+	}, &Relay{Addr: relayAddr})
 	if err != nil {
 		t.Fatalf("NewServer failed: %v", err)
 	}
@@ -471,11 +462,12 @@ func testServerUDPStreamE2E(t *testing.T, controller string) {
 	closeUniStream(t, authStream)
 
 	target := &Address{Type: AddrTypeIPv4, IP: net.ParseIP("8.8.8.8"), Port: 53}
-	udpMsg := bytes.Repeat([]byte("s"), 8500)
-	fragmentTotal := (len(udpMsg) + maxStreamFragmentSize - 1) / maxStreamFragmentSize
+	udpMsg := bytes.Repeat([]byte("s"), 8000)
+	const fragmentSize = 5000
+	fragmentTotal := (len(udpMsg) + fragmentSize - 1) / fragmentSize
 	for i := 0; i < fragmentTotal; i++ {
-		start := i * maxStreamFragmentSize
-		end := min(start+maxStreamFragmentSize, len(udpMsg))
+		start := i * fragmentSize
+		end := min(start+fragmentSize, len(udpMsg))
 		addr := (*Address)(nil)
 		if i == 0 {
 			addr = target
@@ -534,7 +526,7 @@ func TestNewServerRejectsOversizedMaxUdpRelayPacketSize(t *testing.T) {
 		Certificate:           string(certPEM),
 		PrivateKey:            string(keyPEM),
 		MaxUdpRelayPacketSize: maxLegacyUdpRelayPacketSize + 1,
-	}, &SocksRelay{Addr: "127.0.0.1:1"})
+	}, &Relay{Addr: "127.0.0.1:1"})
 	if err == nil {
 		t.Fatal("expected oversized max UDP relay packet size to be rejected")
 	}
@@ -548,7 +540,7 @@ func TestNewServerClampsLegacyUdpPayloadLimit(t *testing.T) {
 		Certificate:           string(certPEM),
 		PrivateKey:            string(keyPEM),
 		MaxUdpRelayPacketSize: maxLegacyUdpRelayPacketSize,
-	}, &SocksRelay{})
+	}, &Relay{})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -749,7 +741,7 @@ func TestAuthenticationTimeoutClosesUnauthenticatedConnections(t *testing.T) {
 				ALPN:                  []string{"h3"},
 				MaxIdleTime:           5,
 				AuthenticationTimeout: 1,
-			}, &SocksRelay{})
+			}, &Relay{})
 			if err != nil {
 				t.Fatalf("NewServer: %v", err)
 			}

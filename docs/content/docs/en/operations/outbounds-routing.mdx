@@ -38,11 +38,18 @@ inbound's transport and security. Two outbounds are almost always present:
 ```
 
 A **proxy** outbound (VLESS, VMess, Trojan, Shadowsocks) forwards to another
-server — handy for chaining or sending select traffic abroad. Mind the wire
-shapes 3x-ui uses: **VLESS is the flat form** (`address`/`port`/`id`/`flow`/
-`encryption`), **VMess uses `settings.vnext[]`**, and **Trojan/Shadowsocks use
-`settings.servers[]`**. The `streamSettings` must mirror the destination's
-[transport and security](/docs/config/transports).
+server — handy for chaining or sending select traffic abroad. The server goes
+**flat into `settings`**: `address` and `port` beside the credentials (`id`,
+`password`, `method`, or `user`/`pass`). Xray-core 26.12.22 refuses the older
+nested `settings.vnext[]` and `settings.servers[]` lists; the panel rewrites them
+when it upgrades and when you save. The `streamSettings` must mirror the
+destination's [transport and security](/docs/config/transports).
+
+**Multiplex** carries several connections inside one tunnel connection. It is
+available for VLESS and VMess only and lives in `settings.multiplex`
+(`maxInnerConns` for TCP, `xudpMaxInnerConns` for UDP). Xray-core 26.12.22 ignores
+the older outbound-level `mux`; the panel moves it into `settings.multiplex`, which
+cores before 26.12.22 do not read.
 
 Assemble any outbound below and paste the JSON into **Xray Settings → Outbounds**:
 
@@ -166,6 +173,11 @@ put specific rules above general ones.
 }
 ```
 
+Every rule needs at least one condition and a target, and no two rules may share a
+`ruleTag`. The panel refuses to save a rule Xray would reject, and says which one. A
+rule can also have a **webhook**: for each connection it matches, Xray sends the user,
+the addresses and the tags to that URL, so use only a server you trust.
+
 ### Import AdGuard Home blocklists
 
 1. Open **Routing → Basic Routing → AdGuard Home blocklists**.
@@ -238,19 +250,12 @@ the status page says that the download is in progress; a failed download is retr
 The server has to reach GitHub at that moment. In Docker these files are not part of the
 image, so they are downloaded again after the container is recreated.
 
-### Lua scripts
+### Lua DNS script
 
-Xray 26.10.10 can hand routing and DNS to Lua. **Basics → Routing Script** takes the
-path of a `.lua` file that defines `HandleRoute` (absolute, or relative to the Xray
-`bin` folder); **DNS → Lua Script** takes one that defines `HandleDNSQuery`, and a
-DNS server's **ID** is the name such a script picks it by.
-
-<Callout type="warn">
-  A routing script replaces **every** routing rule, the panel's own `api` rule
-  included. Send the `api` inbound to the `api` outbound in your script, or traffic
-  statistics and live client changes stop. Xray does not start if the file is missing
-  or fails to load.
-</Callout>
+Xray can hand DNS to Lua. **DNS → Lua Script** takes the path of a `.lua` file that
+defines `HandleDNSQuery` (absolute, or relative to the Xray `bin` folder), and a DNS
+server's **ID** is the name the script picks it by. A routing script is not available:
+Xray refuses one beside routing rules, and the panel always keeps its own `api` rule.
 
 ## Balancers
 

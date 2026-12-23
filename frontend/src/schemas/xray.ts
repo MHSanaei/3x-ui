@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DnsObjectSchema } from './dns';
+import { DnsObjectSchema, renameToKnownKeys } from './dns';
 import {
   BalancerObjectSchema,
   BalancerStrategySettingsSchema,
@@ -7,7 +7,7 @@ import {
   RuleObjectSchema,
 } from './routing';
 
-export const XraySettingsValueSchema = z
+const XraySettingsInnerSchema = z
   .object({
     adGuardLists: z.array(z.string()).optional(),
     inbounds: z.array(z.unknown()).optional(),
@@ -28,7 +28,6 @@ export const XraySettingsValueSchema = z
         rules: z.array(RuleObjectSchema).optional(),
         balancers: z.array(BalancerObjectSchema).optional(),
         domainStrategy: z.string().optional(),
-        script: z.string().optional(),
       })
       .loose()
       .optional(),
@@ -43,9 +42,20 @@ export const XraySettingsValueSchema = z
       .optional(),
     observatory: z.unknown().optional(),
     burstObservatory: z.unknown().optional(),
-    fakedns: z.unknown().optional(),
+    // The core takes one pool as an object; the DNS tab edits a list.
+    fakedns: z
+      .preprocess(
+        (val) => (val && typeof val === 'object' && !Array.isArray(val) ? [val] : val),
+        z.unknown(),
+      )
+      .optional(),
   })
   .loose();
+
+export const XraySettingsValueSchema = z.preprocess(
+  (val) => renameToKnownKeys(val, Object.keys(XraySettingsInnerSchema.shape)),
+  XraySettingsInnerSchema,
+);
 
 const OpenVPNStatusSchema = z.object({
   state: z.enum(['connecting', 'connected', 'reconnecting', 'error']),
@@ -144,8 +154,16 @@ export const RuleFormSchema = z.object({
   inboundTag: z.array(z.string()),
   protocol: z.array(z.string()),
   attrs: z.array(z.tuple([z.string(), z.string()])),
+  localIP: z.string(),
+  localPort: z.string(),
+  process: z.array(z.string()),
+  localOS: z.array(z.string()),
   outboundTag: z.string(),
   balancerTag: z.string(),
+  ruleTag: z.string(),
+  webhookUrl: z.string(),
+  webhookDeduplication: z.number().int().min(0).nullable(),
+  webhookHeaders: z.record(z.string(), z.string()),
 });
 
 export const BalancerFormSchema = z.object({

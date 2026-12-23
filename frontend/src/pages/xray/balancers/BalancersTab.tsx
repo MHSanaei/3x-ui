@@ -42,10 +42,11 @@ import ObservatorySettingsTab from './ObservatorySettingsTab';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import { HttpUtil } from '@/utils';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
-import type {
-  BalancerObject,
-  BalancerStrategySettings,
-  BalancerStrategyType,
+import {
+  normalizeStrategyType,
+  type BalancerObject,
+  type BalancerStrategySettings,
+  type BalancerStrategyType,
 } from '@/schemas/routing';
 
 // Live state of one balancer inside the running core, as reported by the
@@ -108,7 +109,7 @@ export default function BalancersTab({
     return list.map((b, idx) => ({
       key: idx,
       tag: b.tag || '',
-      strategy: (b.strategy?.type ?? 'random') as BalancerStrategyType,
+      strategy: normalizeStrategyType(b.strategy?.type ?? '') as BalancerStrategyType,
       selector: b.selector || [],
       fallbackTag: b.fallbackTag || '',
       displayFallbackTag: resolveLoopbackFallback(templateSettings!, b.fallbackTag || ''),

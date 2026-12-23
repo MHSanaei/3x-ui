@@ -445,12 +445,6 @@ describe('OutboundFormModal', () => {
     expect(messageText).not.toContain('SUPER_SECRET');
   });
 
-  it('renders add mode without crashing', () => {
-    renderModal(null);
-    expect(document.querySelector('.ant-modal')).toBeTruthy();
-    expect(fieldLabels().length).toBeGreaterThan(0);
-  });
-
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal(null);
     const protocols = listSelectOptions('protocol');
@@ -527,13 +521,10 @@ describe('OutboundFormModal', () => {
           protocol: 'vless',
           tag: 'reverse-out',
           settings: {
-            vnext: [
-              {
-                address: 'example.com',
-                port: 443,
-                users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-              },
-            ],
+            address: 'example.com',
+            port: 443,
+            id: 'c9f0c2d0-0000-4000-8000-000000000000',
+            encryption: 'none',
             reverse: { tag: 'r1', sniffing: {} },
           },
           streamSettings: { network: 'tcp', security: 'none' },
@@ -572,13 +563,10 @@ describe('OutboundFormModal', () => {
       protocol: 'vless',
       tag: 'dns-tunnel',
       settings: {
-        vnext: [
-          {
-            address: 'example.com',
-            port: 53,
-            users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-          },
-        ],
+        address: 'example.com',
+        port: 53,
+        id: 'c9f0c2d0-0000-4000-8000-000000000000',
+        encryption: 'none',
       },
       streamSettings: {
         network: 'kcp',
@@ -650,13 +638,10 @@ describe('OutboundFormModal', () => {
       protocol: 'vless',
       tag: 'tls-out',
       settings: {
-        vnext: [
-          {
-            address: 'example.com',
-            port: 443,
-            users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-          },
-        ],
+        address: 'example.com',
+        port: 443,
+        id: 'c9f0c2d0-0000-4000-8000-000000000000',
+        encryption: 'none',
       },
       streamSettings: {
         network: 'tcp',
@@ -704,7 +689,7 @@ describe('OutboundFormModal', () => {
 
   // xray-core reads Google Drive's three secrets by position (ClientID, ClientSecret,
   // RefreshToken); a misordered list fails OAuth only when the tunnel first dials.
-  it('gates Flow and Mux on the flow the transport can actually carry', async () => {
+  it('gates Flow and Multiplex on the flow the transport can actually carry', async () => {
     const vless = (encryption: string, streamSettings: Record<string, unknown>) => ({
       protocol: 'vless',
       tag: 'flow-out',
@@ -745,7 +730,7 @@ describe('OutboundFormModal', () => {
     );
     expect(formItemByLabel('Transmission')?.textContent).toContain('WebSocket');
     expect(formItemByLabel('Flow')).toBeUndefined();
-    expect(formItemByLabel('Mux')).toBeDefined();
+    expect(formItemByLabel('Multiplex')).toBeDefined();
     ws.unmount();
 
     const xhttp = await openModal(
@@ -778,13 +763,10 @@ describe('OutboundFormModal', () => {
         protocol,
         tag: 'out',
         settings: {
-          vnext: [
-            {
-              address: 'example.com',
-              port: 443,
-              users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-            },
-          ],
+          address: 'example.com',
+          port: 443,
+          id: 'c9f0c2d0-0000-4000-8000-000000000000',
+          encryption: 'none',
         },
         streamSettings: { network: 'tcp', security: 'none' },
       };
@@ -827,13 +809,17 @@ describe('OutboundFormModal', () => {
       protocol: 'vless',
       tag: 'drive-out',
       settings: {
-        vnext: [
-          {
-            address: 'example.com',
-            port: 443,
-            users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-          },
-        ],
+        address: 'example.com',
+        port: 443,
+        id: 'c9f0c2d0-0000-4000-8000-000000000000',
+        encryption: 'none',
+        multiplex: {
+          maxInnerConns: 32,
+          xudpMaxInnerConns: 16,
+          xudpProxyUDP443: 'skip',
+          maxReuseTimes: 256,
+          xudpMaxReuseTimes: 512,
+        },
       },
       streamSettings: { network: 'tcp', security: 'none' },
     };
@@ -878,8 +864,8 @@ describe('OutboundFormModal', () => {
 
     expect(onConfirm).toHaveBeenCalledTimes(1);
     const payload = onConfirm.mock.calls[0][0] as {
+      settings: Record<string, unknown>;
       streamSettings: Record<string, unknown>;
-      mux?: Record<string, unknown>;
     };
     expect(payload.streamSettings).toMatchObject({
       network: 'xdrive',
@@ -889,8 +875,149 @@ describe('OutboundFormModal', () => {
         secrets: ['id.apps.googleusercontent.com', 'client-secret', 'refresh-token'],
       },
     });
-    // xray-core 26.10.17 (#7182) refuses an XDRIVE client without Mux.
-    expect(payload.mux).toMatchObject({ enabled: true });
+    // The core refuses "skip" on XDRIVE (validateXDrive), so choosing the transport drops it.
+    expect(payload.settings.multiplex).toEqual({
+      maxInnerConns: 32,
+      xudpMaxInnerConns: 16,
+      xudpProxyUDP443: 'reject',
+      maxReuseTimes: 256,
+      xudpMaxReuseTimes: 512,
+    });
+  });
+});
+
+// Each finalRules key needs a registered field, or the save drops it and the rule changes meaning.
+describe('OutboundFormModal freedom firewall', () => {
+  it('opens a pasted firewall and saves its replies', async () => {
+    const onConfirm = vi.fn();
+    const outbound = {
+      protocol: 'freedom',
+      tag: 'direct',
+      settings: {
+        firewall: [
+          { action: 'block', ip: ['geoip:private'], logLevel: 'info', reply: { type: 'http' } },
+          {
+            action: 'block',
+            port: '25',
+            reply: { type: 'custom', customResponseData: 'SFRUUA==' },
+          },
+        ],
+      },
+    };
+    const queryClient = makeTestQueryClient();
+    const tree = (open: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <OutboundFormModal
+            open={open}
+            outbound={outbound}
+            existingTags={[]}
+            onClose={() => {}}
+            onConfirm={onConfirm}
+          />
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(false));
+    rerender(tree(true));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    fireEvent.change(screen.getByLabelText('Custom response (base64)'), {
+      target: { value: 'T0s=' },
+    });
+    await act(async () => {
+      fireEvent.click(document.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].settings).toEqual({
+      finalRules: [
+        { action: 'block', ip: ['geoip:private'], logLevel: 'info', reply: { type: 'http' } },
+        { action: 'block', port: '25', reply: { type: 'custom', customResponseData: 'T0s=' } },
+      ],
+    });
+  });
+});
+
+// xray-core 26.12.22 (#7532, #7281) runs a direct outbound's sockets through finalmask: "turn"
+// relays its UDP and "proxy-protocol" replaces settings.proxyProtocol on its TCP.
+describe('OutboundFormModal freedom finalmask', () => {
+  it('keeps every turn and proxy-protocol key across an edit', async () => {
+    const onConfirm = vi.fn();
+    const turn = {
+      servers: [
+        { server: 'turn-a.test:3478', username: 'u1', password: 'p1' },
+        { server: 'turn-b.test:3478', username: 'u2', password: 'p2' },
+      ],
+      timeout: 5000,
+      lifetime: 600,
+      idle: 300,
+      noChannelBind: true,
+    };
+    const outbound = {
+      protocol: 'freedom',
+      tag: 'direct',
+      settings: {},
+      streamSettings: {
+        finalmask: {
+          tcp: [{ type: 'proxy-protocol', settings: { version: 1 } }],
+          udp: [{ type: 'turn', settings: turn }],
+        },
+      },
+    };
+    const queryClient = makeTestQueryClient();
+    const tree = (open: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <OutboundFormModal
+            open={open}
+            outbound={outbound}
+            existingTags={[]}
+            onClose={() => {}}
+            onConfirm={onConfirm}
+          />
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(false));
+    rerender(tree(true));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    fireEvent.change(document.getElementById('finalmask_udp_0_settings_servers_1_username')!, {
+      target: { value: 'u3' },
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await act(async () => {
+      fireEvent.click(document.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].streamSettings).toEqual({
+      finalmask: {
+        tcp: [{ type: 'proxy-protocol', settings: { version: 1 } }],
+        udp: [
+          {
+            type: 'turn',
+            settings: {
+              ...turn,
+              servers: [turn.servers[0], { ...turn.servers[1], username: 'u3' }],
+            },
+          },
+        ],
+      },
+    });
   });
 });
 
@@ -909,7 +1036,6 @@ describe('OutboundFormModal XDRIVE service name', () => {
         id: 'c9f0c2d0-0000-4000-8000-000000000000',
         encryption: 'mlkem768x25519plus.native.0rtt.key',
       },
-      mux: { enabled: true, concurrency: 8 },
       streamSettings: {
         network: 'xdrive',
         security: 'none',
@@ -982,7 +1108,6 @@ describe('OutboundFormModal XDRIVE S3 storage', () => {
         id: 'c9f0c2d0-0000-4000-8000-000000000000',
         encryption: 'mlkem768x25519plus.native.0rtt.key',
       },
-      mux: { enabled: true, concurrency: 8 },
       streamSettings: { network: 'xdrive', security: 'none', xdriveSettings },
     };
     const tree = (open: boolean) => (
@@ -1030,13 +1155,10 @@ describe('OutboundFormModal XDRIVE TLS', () => {
       protocol: 'vless',
       tag: 'drive-out',
       settings: {
-        vnext: [
-          {
-            address: 'www.google.com',
-            port: 443,
-            users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-          },
-        ],
+        address: 'www.google.com',
+        port: 443,
+        id: 'c9f0c2d0-0000-4000-8000-000000000000',
+        encryption: 'none',
       },
       streamSettings: {
         network: 'tcp',
@@ -1238,13 +1360,10 @@ describe('OutboundFormModal finalmask variables', () => {
       protocol: 'vless',
       tag: 'masked',
       settings: {
-        vnext: [
-          {
-            address: 'example.com',
-            port: 443,
-            users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
-          },
-        ],
+        address: 'example.com',
+        port: 443,
+        id: 'c9f0c2d0-0000-4000-8000-000000000000',
+        encryption: 'none',
       },
       streamSettings: {
         network: 'xhttp',
@@ -1391,7 +1510,7 @@ describe('OutboundFormModal finalmask variables', () => {
   });
 });
 
-describe('OutboundFormModal JSON tab tag handling', () => {
+describe('OutboundFormModal JSON tab', () => {
   const WIREGUARD_WITHOUT_TAG = {
     protocol: 'wireguard',
     settings: {
@@ -1458,6 +1577,88 @@ describe('OutboundFormModal JSON tab tag handling', () => {
     });
     await flushMicrotasks();
   }
+
+  it('keeps unsupported JSON for repair and accepts mixed-case protocols', async () => {
+    const { onConfirm } = openModal({ tag: 'keep', protocol: 'freedom' });
+    clickTab('JSON');
+    await flushMicrotasks();
+    const invalid = JSON.stringify({ protocol: 'naive', tag: 'bad' });
+    await replaceJsonEditor(invalid);
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickTab('Basics');
+    expect(screen.getByRole('tab', { name: 'JSON' }).getAttribute('aria-selected')).toBe('true');
+    expect(getJsonEditorView().state.doc.toString()).toBe(invalid);
+    await replaceJsonEditor(JSON.stringify({ protocol: 'Freedom' }));
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ protocol: 'freedom', tag: 'keep' }),
+    );
+  });
+
+  it.each([{ listenPort: -1 }, { s4: 33 }])(
+    'blocks invalid AWG JSON %j until repaired',
+    async (settings) => {
+      const { onConfirm } = openModal();
+      clickTab('JSON');
+      await flushMicrotasks();
+      const row = { tag: 'awg', protocol: 'amneziawg', settings };
+      const invalid = JSON.stringify(row);
+      await replaceJsonEditor(invalid);
+      await clickSubmit();
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(getJsonEditorView().state.doc.toString()).toBe(invalid);
+      expect(document.querySelector('.ant-message-error')?.textContent).toContain(
+        Object.keys(settings)[0],
+      );
+      await replaceJsonEditor(JSON.stringify({ ...row, settings: { listenPort: 51820, s4: 32 } }));
+      await clickSubmit();
+      expect(onConfirm.mock.calls[0][0]).toMatchObject({
+        protocol: 'amneziawg',
+        settings: { listenPort: 51820, s4: 32 },
+      });
+    },
+  );
+
+  it('treats cleared optional AWG port and MTU as unset in Basics', async () => {
+    const { onConfirm } = openModal({
+      tag: 'awg',
+      protocol: 'amneziawg',
+      settings: { listenPort: 51820, mtu: 1380, address: ['10.0.0.2/32'] },
+    });
+    for (const value of ['51820', '1380']) {
+      const input = screen.getByDisplayValue(value);
+      fireEvent.change(input, { target: { value: '' } });
+      fireEvent.blur(input);
+    }
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].settings.listenPort).toBeUndefined();
+    expect(onConfirm.mock.calls[0][0].settings.mtu).toBeUndefined();
+  });
+
+  it('keeps an invalid saved AWG port visible across tabs and allows repair in Basics', async () => {
+    const { onConfirm } = openModal({
+      tag: 'legacy',
+      protocol: 'amneziawg',
+      settings: { listenPort: -1, address: ['10.0.0.2/32'] },
+    });
+    const port = () => screen.getByLabelText('Listen Port (optional)') as HTMLInputElement;
+    expect(port().value).toBe('-1');
+    await clickSubmit();
+    expect(onConfirm).not.toHaveBeenCalled();
+    clickTab('JSON');
+    await flushMicrotasks();
+    expect(JSON.parse(getJsonEditorView().state.doc.toString()).settings.listenPort).toBe(-1);
+    clickTab('Basics');
+    fireEvent.change(port(), { target: { value: '0' } });
+    await clickSubmit();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved.protocol).toBe('amneziawg');
+    expect(saved.settings.listenPort).toBeUndefined();
+    expect(saved.settings.mtu).toBeUndefined();
+  });
 
   it('includes an empty "tag" key first when opening the JSON tab in add mode', async () => {
     openModal();

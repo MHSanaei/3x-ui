@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -23,6 +24,7 @@ func TestXrayTrafficBatchSurvivesFullQueueAndWriterRestartPostgres(t *testing.T)
 
 func testXrayTrafficBatchSurvivesFullQueueAndWriterRestart(t *testing.T) {
 	t.Helper()
+	shortenTimeout(t, &trafficWriterSubmitTimeout, time.Second)
 	db := initTrafficTestDB(t)
 	resetTrafficWriterForTest(t)
 	ib := model.Inbound{Tag: "queue-retry", Protocol: model.VLESS, Enable: true, Settings: "{}"}

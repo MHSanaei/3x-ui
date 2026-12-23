@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -51,6 +52,10 @@ func loonRealityNode(raw string) (name, node string, ok bool) {
 	if q.Get("security") != "reality" || q.Get("support-x25519mlkem768") != "true" ||
 		q.Get("pqv") != "" || (q.Get("encryption") != "" && q.Get("encryption") != "none") ||
 		(q.Get("headerType") != "" && q.Get("headerType") != "none") {
+		return "", "", false
+	}
+	var finalmask map[string]any
+	if fm := q.Get("fm"); fm != "" && (json.Unmarshal([]byte(fm), &finalmask) != nil || needsPeerMask(finalmask, "tcp")) {
 		return "", "", false
 	}
 	host, key, serverName, shortID, flow := u.Hostname(), q.Get("pbk"), q.Get("sni"), q.Get("sid"), q.Get("flow")

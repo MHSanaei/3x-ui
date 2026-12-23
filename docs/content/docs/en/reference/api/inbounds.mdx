@@ -68,11 +68,8 @@ _openapi:
       url: '#internal-node-protocol-read-authenticated-epoch-and-recovery-evidence'
     - depth: 2
       title: 'Internal node sync v1: complete raw local counters and online state on
-        every poll. Send the last validated revision to omit unchanged
-        structure. Omitted structure requires a matching cached catalog; a
-        present structure with empty arrays is authoritative. Uses admin,
-        node-admin or node-sync authorization.'
-      url: '#internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-send-the-last-validated-revision-to-omit-unchanged-structure-omitted-structure-requires-a-matching-cached-catalog-a-present-structure-with-empty-arrays-is-authoritative-uses-admin-node-admin-or-node-sync-authorization'
+        every poll, or one revision-bound inbound structure part.'
+      url: '#internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-or-one-revision-bound-inbound-structure-part'
     - depth: 2
       title: Same shape as /list but with settings.clients[] stripped down to {email,
         enable, comment} and ClientStats not enriched with UUID/SubId. Use this
@@ -260,11 +257,8 @@ _openapi:
       - content: Internal node protocol. Read authenticated epoch and recovery evidence.
         id: internal-node-protocol-read-authenticated-epoch-and-recovery-evidence
       - content: 'Internal node sync v1: complete raw local counters and online state on
-          every poll. Send the last validated revision to omit unchanged
-          structure. Omitted structure requires a matching cached catalog; a
-          present structure with empty arrays is authoritative. Uses admin,
-          node-admin or node-sync authorization.'
-        id: internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-send-the-last-validated-revision-to-omit-unchanged-structure-omitted-structure-requires-a-matching-cached-catalog-a-present-structure-with-empty-arrays-is-authoritative-uses-admin-node-admin-or-node-sync-authorization
+          every poll, or one revision-bound inbound structure part.'
+        id: internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-or-one-revision-bound-inbound-structure-part
       - content: Same shape as /list but with settings.clients[] stripped down to
           {email, enable, comment} and ClientStats not enriched with UUID/SubId.
           Use this for list pages; fetch /get/:id when you need the full
@@ -383,6 +377,27 @@ _openapi:
           inbound. Triggers an Xray restart.
         id: replace-the-entire-fallback-list-for-a-master-inbound-body-is-json-nonempty-lists-require-tcp-with-tlsreality-and-no-active-vless-server-decryption-an-empty-list-can-remove-rules-even-from-an-incompatible-inbound-triggers-an-xray-restart
     contents:
+      - content: >-
+          Supports two mutually exclusive query modes using admin, node-admin or
+          node-sync authorization:
+
+
+          1. **Snapshot mode** (`revision`, `structureRevision`,
+          `omitLastOnline`, `structureMode`): returns `NodeTrafficSnapshotV1`.
+          Omit `revision` when no catalog is cached; a matching
+          `structureRevision` permits omitting unchanged `structure`;
+          `structureMode=parts-v1` returns a refs-only manifest
+          (`structure.inbounds: null`, `structure.inboundRefs: [...]`) for
+          nonempty peers.
+
+          2. **Structure part mode** (`structurePart` + `partToken`, mutually
+          exclusive with snapshot parameters): returns one stored `Inbound`
+          (`NodeSnapshotInboundPart`: `up`/`down` zeroed, `clientStats: null`,
+          never carrying nonempty stats), sets `Cache-Control: no-store`, and
+          echoes `X-3x-Snapshot-Part-Token`. Returns `400` on malformed or mixed
+          parameters and `409` with `code: "SNAPSHOT_PART_STALE"` when the
+          inbound changed, was deleted, or the peer restarted.
+        heading: internal-node-sync-v1-complete-raw-local-counters-and-online-state-on-every-poll-or-one-revision-bound-inbound-structure-part
       - content: Returns no per-client data. Protocols outside the client badge
           projection, such as Mixed/SOCKS, do not have meaningful client counts.
           A null online count indicates unavailable or partial coverage. A
@@ -428,8 +443,9 @@ _openapi:
           numbered by its position in settings.accounts, or a single anonymous
           entry with account 0 for noauth. Credentials are percent-encoded on
           their own; plain is empty when the host or a credential contains a
-          colon. The response holds the passwords and is sent with
-          Cache-Control: no-store.'
+          colon. Behind TLS only http is set, as an https:// link, and an
+          endpoint behind REALITY has no links. The response holds the passwords
+          and is sent with Cache-Control: no-store.'
         heading: list-the-proxy-links-of-an-owned-mixed-inbound
       - content: Returns newline-delimited InboundInfoPage objects from one stored
           snapshot. Each contains at most 50 peers. Export consumers must check

@@ -2,6 +2,7 @@ package service
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,12 +41,12 @@ func TestClientRenewalWriteValidation(t *testing.T) {
 				beforeSettings := inbound.Settings
 				client.Reset, client.ResetDay, client.ResetWeekday = schedule.reset, schedule.day, schedule.weekday
 				update := *inbound
-				update.Settings = clientsSettings(t, []model.Client{client})
+				update.Settings = vlessClientsSettings(t, []model.Client{client})
 				switch operation {
 				case "add inbound", "import stat":
 					update.Id, update.Port, update.Tag = 0, 41760, "renewal-boundary-new"
 					if operation == "import stat" {
-						update.Settings = beforeSettings
+						update.Settings = strings.Replace(beforeSettings, "{", `{"decryption": "none",`, 1)
 						update.ClientStats = []xray.ClientTraffic{{Email: "invalid-import-stat", Reset: schedule.reset, ResetDay: schedule.day, ResetWeekday: schedule.weekday}}
 					}
 					_, _, err = inboundSvc.AddInbound(&update)
@@ -110,7 +111,7 @@ func TestInboundRenewalModesRemainEditable(t *testing.T) {
 			if weekly {
 				client.Reset, client.ResetDay, client.ResetWeekday = 0, 0, 3
 			}
-			inbound := &model.Inbound{Tag: "renewal-editable", NodeID: &nodeID, Port: 41761, Protocol: model.VLESS, Enable: true, Settings: clientsSettings(t, []model.Client{client})}
+			inbound := &model.Inbound{Tag: "renewal-editable", NodeID: &nodeID, Port: 41761, Protocol: model.VLESS, Enable: true, Settings: vlessClientsSettings(t, []model.Client{client})}
 			if _, _, err := inboundSvc.AddInbound(inbound); err != nil {
 				t.Fatal(err)
 			}

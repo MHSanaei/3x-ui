@@ -62,6 +62,14 @@ func InboundToProto(ib *model.Inbound) *nodepb.Inbound {
 	return inboundToProto(ib, true)
 }
 
+func InboundPartToProto(ib *model.Inbound) *nodepb.Inbound {
+	return inboundToProto(ib, false)
+}
+
+func InboundPartFromProto(pb *nodepb.Inbound) *model.Inbound {
+	return inboundFromProto(pb, false)
+}
+
 func inboundToProto(ib *model.Inbound, includeStats bool) *nodepb.Inbound {
 	if ib == nil {
 		return nil
@@ -209,7 +217,7 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 		Listen:                ib.Listen,
 		Port:                  int32(ib.Port),
 		Protocol:              string(ib.Protocol),
-		Settings:              compactConfigJSON(ib.Settings),
+		Settings:              compactConfigJSON(sanitizeSettingsForRemote(ib.Protocol, ib.Settings)),
 		StreamSettings:        compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)),
 		Tag:                   tag,
 		Sniffing:              compactConfigJSON(ib.Sniffing),
@@ -384,6 +392,18 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 				st.Inbounds[i] = inboundToProto(ib, false)
 			}
 		}
+		if s.Structure.InboundRefs != nil {
+			st.InboundRefsPresent = true
+			backing := make([]nodepb.NodeSnapshotInboundRef, len(s.Structure.InboundRefs))
+			st.InboundRefs = make([]*nodepb.NodeSnapshotInboundRef, len(s.Structure.InboundRefs))
+			for i, ref := range s.Structure.InboundRefs {
+				backing[i] = nodepb.NodeSnapshotInboundRef{
+					Id:    int64(ref.ID),
+					Token: ref.Token,
+				}
+				st.InboundRefs[i] = &backing[i]
+			}
+		}
 		if s.Structure.Attachments != nil {
 			st.AttachmentsPresent = true
 			backing := make([]nodepb.NodeSnapshotAttachment, len(s.Structure.Attachments))
@@ -456,6 +476,17 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 			st.Inbounds = make([]*model.Inbound, len(pb.Structure.Inbounds))
 			for i, ib := range pb.Structure.Inbounds {
 				st.Inbounds[i] = inboundFromProto(ib, false)
+			}
+		}
+		if pb.Structure.InboundRefsPresent || len(pb.Structure.InboundRefs) > 0 {
+			st.InboundRefs = make([]NodeSnapshotInboundRef, len(pb.Structure.InboundRefs))
+			for i, ref := range pb.Structure.InboundRefs {
+				if ref != nil {
+					st.InboundRefs[i] = NodeSnapshotInboundRef{
+						ID:    int(ref.Id),
+						Token: ref.Token,
+					}
+				}
 			}
 		}
 		if pb.Structure.AttachmentsPresent || len(pb.Structure.Attachments) > 0 {

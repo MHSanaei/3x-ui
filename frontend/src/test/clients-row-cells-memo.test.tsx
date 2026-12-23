@@ -1,10 +1,16 @@
 import { useState } from 'react';
+import { Profiler } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ClientInboundChips, ClientRowActions } from '@/pages/clients/RowCells';
-import type { InboundOption } from '@/hooks/useClients';
+import {
+  ClientInboundChips,
+  ClientRowActions,
+  ClientStatusSpeedCell,
+} from '@/pages/clients/RowCells';
+import type { ClientSpeedStore } from '@/pages/clients/RowCells';
+import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
 
 const PROTOCOL_COLORS = { vless: 'blue', trojan: 'volcano' };
 
@@ -121,13 +127,58 @@ describe('clients table row cells', () => {
 
     // Queried by position rather than label: the suite loads the real en-US
     // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, reset traffic, edit, clone, delete.
+    // QR, info, clone (top row), reset traffic, edit, delete (bottom row).
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(6);
     await userEvent.click(buttons[0]);
-    await userEvent.click(buttons[3]);
+    await userEvent.click(buttons[4]);
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');
+  });
+
+  it('re-renders only the ClientStatusSpeedCell whose client speed actually changed', () => {
+    let speeds: Record<string, ClientSpeedEntry> = {};
+    const listeners = new Set<() => void>();
+    const store: ClientSpeedStore = {
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSpeed: (email) => speeds[email],
+    };
+
+    const onAliceRender = vi.fn();
+    const onBobRender = vi.fn();
+    const badge = <span>Online</span>;
+    render(
+      <>
+        <div data-testid="alice">
+          <Profiler id="alice" onRender={onAliceRender}>
+            <ClientStatusSpeedCell email="alice@x" statusBadge={badge} speedStore={store} />
+          </Profiler>
+        </div>
+        <div data-testid="bob">
+          <Profiler id="bob" onRender={onBobRender}>
+            <ClientStatusSpeedCell email="bob@x" statusBadge={badge} speedStore={store} />
+          </Profiler>
+        </div>
+      </>,
+    );
+
+    expect(onAliceRender).toHaveBeenCalledTimes(1);
+    expect(onBobRender).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('alice').textContent).toContain('—');
+    expect(screen.getByTestId('bob').textContent).toContain('—');
+
+    act(() => {
+      speeds = { 'alice@x': { up: 1024, down: 4096 } };
+      for (const listener of listeners) listener();
+    });
+
+    expect(onAliceRender).toHaveBeenCalledTimes(2);
+    expect(onBobRender).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('alice').textContent).toContain('↑');
+    expect(screen.getByTestId('bob').textContent).toContain('—');
   });
 });

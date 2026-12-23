@@ -162,6 +162,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -173,6 +174,7 @@ export interface AllSetting {
   subJsonUserAgentRegex: string;
   subKeyFile: string;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;
@@ -382,6 +384,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -393,6 +396,7 @@ export interface AllSettingView {
   subJsonUserAgentRegex: string;
   subKeyFile: string;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPort: number;
   subProfileMode: string;
@@ -1422,9 +1426,15 @@ export interface NodeSnapshotAttachment {
   inboundId: number;
 }
 
+export interface NodeSnapshotInboundRef {
+  id: number;
+  token: string;
+}
+
 export interface NodeSnapshotStructure {
   attachments: NodeSnapshotAttachment[];
-  inbounds: Inbound | null[];
+  inboundRefs?: NodeSnapshotInboundRef[];
+  inbounds: Inbound[] | null;
 }
 
 export interface NodeTelemetry {
@@ -1747,10 +1757,17 @@ export interface SubBalancer {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   remark: string;
   sortOrder: number;
   strategy: string;
   updatedAt: number;
+}
+
+export interface SubBalancerObservatory {
+  destination?: string;
+  interval?: string;
+  sampling?: number;
 }
 
 export interface SubBalancerProblem {
@@ -1765,6 +1782,7 @@ export interface SubBalancerWithProblems {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   problems: SubBalancerProblem[];
   remark: string;
   sortOrder: number;

@@ -8,9 +8,15 @@ import (
 	"testing"
 
 	"github.com/mymmrac/telego"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-const testXrayConfig = `{"log":{}}`
+const (
+	testXrayConfig  = `{"log":{}}`
+	testPanelDomain = "panel.example"
+)
 
 // backupFixture gives GetDb and the config read real files in a throwaway folder.
 func backupFixture(t *testing.T) (*Tgbot, func() []apiCall) {
@@ -23,6 +29,10 @@ func backupFixture(t *testing.T) (*Tgbot, func() []apiCall) {
 		t.Fatal(err)
 	}
 	tb := initReportDB(t)
+	// Without a domain the backup name comes from a real public IP lookup.
+	if err := database.GetDB().Create(&model.Setting{Key: "webDomain", Value: testPanelDomain}).Error; err != nil {
+		t.Fatal(err)
+	}
 	setTestAdmins(t, 1)
 	tb.resolveScreenArt()
 	return tb, calls
@@ -62,8 +72,8 @@ func TestBackupFilesCarryNoHideButton(t *testing.T) {
 				t.Fatalf("documents = %d, want the database and config.json (calls: %v)", len(documents), methods(calls()))
 			}
 			dbName, _ := documents[0].Payload["filename"].(string)
-			if !strings.HasSuffix(dbName, ".db") || documents[1].Payload["filename"] != "config.json" {
-				t.Errorf("files = %q, %v; want a .db then config.json", dbName, documents[1].Payload["filename"])
+			if !strings.HasPrefix(dbName, testPanelDomain+"_") || !strings.HasSuffix(dbName, ".db") || documents[1].Payload["filename"] != "config.json" {
+				t.Errorf("files = %q, %v; want %s_<date>.db then config.json", dbName, documents[1].Payload["filename"], testPanelDomain)
 			}
 			for _, document := range documents {
 				if markup, ok := document.Payload["reply_markup"]; ok {

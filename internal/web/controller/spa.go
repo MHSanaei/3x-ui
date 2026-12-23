@@ -68,18 +68,10 @@ func (a *XUIController) HandleNoRoutePanelSPA(c *gin.Context) bool {
 		return false
 	}
 
-	if !session.IsLogin(c) {
-		if isAjax(c) {
-			pureJsonMsg(c, http.StatusUnauthorized, false, I18nWeb(c, "pages.login.loginAgain"))
-		} else {
-			c.Header("Cache-Control", "no-store")
-			c.Redirect(http.StatusTemporaryRedirect, c.GetString("base_path"))
-		}
-		c.Abort()
-		return true
+	a.checkLogin(c)
+	if !c.IsAborted() {
+		a.panelSPA(c)
 	}
-
-	a.panelSPA(c)
 	return true
 }
 
@@ -138,9 +130,8 @@ func acceptsHTML(accept string) bool {
 	return strings.Contains(accept, "text/html") || strings.Contains(accept, "*/*")
 }
 
-// csrfToken returns the session CSRF token to authenticated SPA clients.
-// The endpoint is GET (a safe method) so it bypasses CSRFMiddleware itself,
-// but checkLogin still gates the response — anonymous callers get 401/redirect.
+// csrfToken hands the session CSRF token to the SPA. GET skips CSRFMiddleware, and
+// checkLogin still gates it: an anonymous XHR caller gets 401.
 func (a *XUIController) csrfToken(c *gin.Context) {
 	token, err := session.EnsureCSRFToken(c)
 	if err != nil {
