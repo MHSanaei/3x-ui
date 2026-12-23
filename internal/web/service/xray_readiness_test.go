@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -700,11 +701,22 @@ func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
 
 // The core opens a v6only wildcard as [::], whether the inbound says 0.0.0.0 or "::".
 func TestReadinessAcceptsTheIPv6SocketOfAV6OnlyWildcard(t *testing.T) {
-	ln, err := net.Listen("tcp6", "[::]:0")
+	tcp, err := net.Listen("tcp6", "[::]:0")
 	if err != nil {
+		if ipv6FamilyUnavailable(err) {
+			t.Skipf("IPv6 family unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(func() { _ = tcp.Close() })
+	udp, err := net.ListenPacket("udp6", "[::]:0")
+	if err != nil {
+		if ipv6FamilyUnavailable(err) {
+			t.Skipf("IPv6 family unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp.Close() })
 	owned, err := xray.ProcessListeningSockets(os.Getpid())
 	if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
 		t.Skip(err)
@@ -712,20 +724,36 @@ func TestReadinessAcceptsTheIPv6SocketOfAV6OnlyWildcard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	for _, listen := range []string{"", "0.0.0.0", "::"} {
-		for _, flag := range []string{"v6only", "V6Only"} {
-			t.Run(listen+" "+flag, func(t *testing.T) {
-				cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{
-					Tag: "v6", Listen: []byte(strconv.Quote(listen)), Port: port, Protocol: "vless",
-					StreamSettings: []byte(`{"network":"tcp","sockopt":{"` + flag + `":true}}`),
-				}}}
-				if missing := missingExpectedListener(owned, expectedXrayListeners(cfg)); missing != "" {
-					t.Fatal(missing)
-				}
-			})
+	tcpPort, udpPort := tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port
+	for _, transport := range []struct {
+		name, network string
+		port          int
+	}{
+		{"tcp", "tcp", tcpPort},
+		{"udp", "kcp", udpPort},
+	} {
+		for _, listen := range []string{"", "0.0.0.0", "::"} {
+			for _, flag := range []string{"v6only", "V6Only"} {
+				t.Run(transport.name+" "+listen+" "+flag, func(t *testing.T) {
+					cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{
+						Tag: "v6", Listen: []byte(strconv.Quote(listen)), Port: transport.port, Protocol: "vless",
+						StreamSettings: []byte(`{"network":"` + transport.network + `","sockopt":{"` + flag + `":true}}`),
+					}}}
+					if missing := missingExpectedListener(owned, expectedXrayListeners(cfg)); missing != "" {
+						t.Fatal(missing)
+					}
+				})
+			}
 		}
 	}
+}
+
+func ipv6FamilyUnavailable(err error) bool {
+	if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) {
+		return true
+	}
+	return runtime.GOOS == "windows" &&
+		(errors.Is(err, syscall.Errno(10047)) || errors.Is(err, syscall.Errno(10043)))
 }
 
 func TestAtomicPromotionBarriersBeforePublishAndDuringRecoveryRead(t *testing.T) {

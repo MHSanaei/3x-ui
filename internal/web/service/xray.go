@@ -2545,6 +2545,9 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		// start exits the core, and the watchdog would then loop on it forever.
 		conflicts := bindConflicts(xrayConfig, process.GetConfig())
 		if len(conflicts) == 0 {
+			conflicts = v6OnlyPairConflicts(xrayConfig)
+		}
+		if len(conflicts) == 0 {
 			conflicts = unbindableSockets(xrayConfig, process.GetConfig())
 		}
 		if len(conflicts) > 0 {
@@ -2633,6 +2636,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	} else if conflicts := bindConflicts(xrayConfig, nil); len(conflicts) > 0 {
 		// Nothing is running to protect and the core is the authority on what it
 		// can bind: start it and let its own error name the port it lost.
+		logger.Warning("xray config may not start:", conflicts[0].String())
+	} else if conflicts := v6OnlyPairConflicts(xrayConfig); len(conflicts) > 0 {
 		logger.Warning("xray config may not start:", conflicts[0].String())
 	}
 

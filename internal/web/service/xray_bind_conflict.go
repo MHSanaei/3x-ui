@@ -71,7 +71,7 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 			if wanted&transport == 0 {
 				continue
 			}
-			if refusal := bindRefusal(bind, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
+			if refusal := bindRefusal(bind, ib.StreamSettings, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
 				conflict.shared |= transport
 				conflict.refusal = refusal
 			}
@@ -88,30 +88,54 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 
 // bindRefusal binds the socket the way the core will and lets it go again. It names the
 // failures the core, as the panel's child, is sure to share; any other is the core's to report.
-func bindRefusal(bind bindAddr, port int, transport transportBits, transparent bool) string {
+func bindRefusal(bind bindAddr, streamSettings []byte, port int, transport transportBits, transparent bool) string {
+	if bind.v6only && isAnyListen(bind.listen) {
+		return v6OnlyBindRefusal(bind.listen, streamSettings, port, transport, transparent)
+	}
 	host := bind.listen
 	if host == "" {
 		host = "0.0.0.0"
-	}
-	suffix := ""
-	// The core opens 0.0.0.0 with v6only as [::]; Go refuses "tcp6" on any IPv4 address.
-	if bind.v6only && isAnyListen(bind.listen) {
-		host, suffix = "::", "6"
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	listen := net.ListenConfig{Control: coreListenControl}
 	var err error
 	if transport == transportUDP {
 		var conn net.PacketConn
-		if conn, err = listen.ListenPacket(context.Background(), "udp"+suffix, address); err == nil {
+		if conn, err = listen.ListenPacket(context.Background(), "udp", address); err == nil {
 			_ = conn.Close()
 		}
 	} else {
 		var listener net.Listener
-		if listener, err = listen.Listen(context.Background(), "tcp"+suffix, address); err == nil {
+		if listener, err = listen.Listen(context.Background(), "tcp", address); err == nil {
 			_ = listener.Close()
 		}
 	}
+	return bindErrorRefusal(err, transparent)
+}
+
+// v6OnlyBindRefusal binds through the core's listener and socket options; a bind
+// that succeeds still needs the effective IPV6_V6ONLY bit the sharing rule assumed.
+func v6OnlyBindRefusal(listen string, streamSettings []byte, port int, transport transportBits, transparent bool) string {
+	sockopt, err := coreInboundSocketConfig(streamSettings)
+	if err != nil {
+		return fmt.Sprintf("sockopt.v6only cannot be built: %v", err)
+	}
+	socket, err := openCoreProbeSocket(context.Background(), listen, port, transport, sockopt)
+	if err != nil {
+		return bindErrorRefusal(err, transparent)
+	}
+	defer socket.Close()
+	effective, err := probeSocketV6Only(socket)
+	if err != nil {
+		return fmt.Sprintf("sockopt.v6only cannot be verified: %v", err)
+	}
+	if !effective {
+		return "sockopt.v6only is not effective"
+	}
+	return ""
+}
+
+func bindErrorRefusal(err error, transparent bool) string {
 	switch {
 	case errors.Is(err, syscall.EADDRINUSE):
 		return "another process holds it"
