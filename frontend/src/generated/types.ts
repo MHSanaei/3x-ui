@@ -63,6 +63,8 @@ export interface AllSetting {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -284,6 +286,9 @@ export interface AllSettingView {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceStatus: string;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;

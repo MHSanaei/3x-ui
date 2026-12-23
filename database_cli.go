@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -36,6 +37,9 @@ func recoverPendingPostgresRestore(db *gorm.DB) error {
 	}
 	if err := (&service.InboundService{}).MigrateDBOn(db); err != nil {
 		return fmt.Errorf("retry pending PostgreSQL restore migration: %w", err)
+	}
+	if err := service.DisablePostgresAutoMaintenanceOn(db); err != nil {
+		return fmt.Errorf("disable automatic maintenance after pending restore: %w", err)
 	}
 	return database.ClearPostgresRestorePending(db)
 }
@@ -113,6 +117,9 @@ func withSQLiteMaintenance(path string, exclusive bool, work func() error) error
 }
 
 func migrateDatabaseFile(src, dsn string) error {
+	if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
+		return fmt.Errorf("PostgreSQL maintenance is active or requires recovery: %w", err)
+	}
 	// MigrateData reads each source table independently; keep the source
 	// unchanged until the destination finishes importing the whole database.
 	return withSQLiteMaintenance(src, true, func() error {
@@ -123,6 +130,9 @@ func migrateDatabaseFile(src, dsn string) error {
 			return fmt.Errorf("lock migration target: %w", err)
 		}
 		defer lease.Close()
+		if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
+			return fmt.Errorf("PostgreSQL maintenance is active or requires recovery: %w", err)
+		}
 		return lease.MigrateData(src, dsn)
 	})
 }

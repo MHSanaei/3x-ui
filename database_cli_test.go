@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/op/go-logging"
@@ -16,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
@@ -37,6 +39,12 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Close()
+	if err := db.Exec(`DELETE FROM settings WHERE key = ?`, pgmaintenance.EnabledSettingKey).Error; err != nil {
+		t.Fatalf("clear automatic maintenance before pending restore: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO settings(key, value) VALUES (?, 'true')`, pgmaintenance.EnabledSettingKey).Error; err != nil {
+		t.Fatalf("enable automatic maintenance before pending restore: %v", err)
+	}
 	if err := lease.WithPostgresWork(db, database.MarkPostgresRestorePending); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +87,29 @@ func TestPostgresPendingRestoreRetriesBeforeServing(t *testing.T) {
 	if pending, err := database.PostgresRestorePending(database.GetDB()); err != nil || pending {
 		t.Fatalf("pending state after successful recovery = %t, %v", pending, err)
 	}
+	var maintenanceEnabled string
+	if err := database.GetDB().Raw(`SELECT value FROM settings WHERE key = ?`, pgmaintenance.EnabledSettingKey).Scan(&maintenanceEnabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if maintenanceEnabled != "false" {
+		t.Fatalf("automatic maintenance after pending restore recovery = %q, want false", maintenanceEnabled)
+	}
 	if err := lease.SetExclusive(wait, false); err != nil {
 		t.Fatalf("cannot resume runtime after repair: %v", err)
+	}
+}
+
+func TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv(pgmaintenance.StateDirEnv, stateDir)
+	t.Setenv(pgmaintenance.BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
+	if err := os.WriteFile(pgmaintenance.CompactionMarkerPath(),
+		[]byte(`{"version":1,"kind":"compaction","operation_id":"blocked-migration"}`), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	err := migrateDatabaseFile(filepath.Join(t.TempDir(), "source.db"), "postgres://postgres@127.0.0.1:5432/unused")
+	if err == nil || !strings.Contains(err.Error(), "maintenance is active") {
+		t.Fatalf("migration with compaction marker error = %v, want marker refusal", err)
 	}
 }
 

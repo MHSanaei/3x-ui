@@ -7,10 +7,13 @@ import GeneralTab from '@/pages/settings/GeneralTab';
 import { renderWithProviders } from './test-utils';
 
 // Mounting fetches inbound options with no visible change; settle it inside act().
-async function renderGeneralTab(updateSetting: (patch: Partial<AllSetting>) => void) {
+async function renderGeneralTab(
+  updateSetting: (patch: Partial<AllSetting>) => void,
+  setting = new AllSetting({ pageSize: 25 }),
+) {
   renderWithProviders(
     <MemoryRouter initialEntries={['/settings']}>
-      <GeneralTab allSetting={new AllSetting({ pageSize: 25 })} updateSetting={updateSetting} />
+      <GeneralTab allSetting={setting} updateSetting={updateSetting} />
     </MemoryRouter>,
   );
   await act(async () => {});
@@ -38,5 +41,23 @@ describe('GeneralTab', () => {
     fireEvent.change(screen.getByDisplayValue('25'), { target: { value: '0' } });
 
     expect(updateSetting).toHaveBeenCalledWith({ pageSize: 0 });
+  });
+
+  it('edits the PostgreSQL maintenance switch and local schedule time', async () => {
+    const updateSetting = vi.fn();
+    const setting = new AllSetting({
+      pageSize: 25,
+      postgresAutoMaintenanceEnabled: true,
+      postgresAutoMaintenanceTime: '03:00',
+      postgresAutoMaintenanceStatus: 'recovery_required',
+    });
+
+    await renderGeneralTab(updateSetting, setting);
+
+    expect(screen.getByText('Recovery required').textContent).toBe('Recovery required');
+    fireEvent.change(screen.getByLabelText('Maintenance time'), { target: { value: '04:30' } });
+    expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceTime: '04:30' });
+    fireEvent.click(screen.getByRole('switch', { name: 'PostgreSQL Maintenance' }));
+    expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceEnabled: false });
   });
 });

@@ -2177,7 +2177,24 @@
       "wechatReportTime": "报告时间",
       "wechatReportTimeDesc": "使用 Cron 表达式或 @daily 等预设。",
       "wechatEvents": "事件告警",
-      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。"
+      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。",
+      "postgresMaintenance": {
+        "title": "PostgreSQL Maintenance",
+        "description": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "time": "Maintenance time",
+        "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
+        "status": {
+          "disabled": "Disabled",
+          "ready": "Ready",
+          "not_configured": "Not configured",
+          "unsupported": "Unsupported",
+          "running": "Running",
+          "skipped": "Skipped",
+          "last_run_successful": "Last run successful",
+          "recovery_required": "Recovery required"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
     },
     "xray": {
       "openvpnImport": {

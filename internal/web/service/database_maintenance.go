@@ -10,6 +10,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 )
 
 var ErrDatabaseRestoring = errors.New("database restore in progress")
@@ -150,6 +151,9 @@ func pauseDatabaseWork(ctx context.Context) error {
 }
 
 func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
+	if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
+		return nil, nil, errors.Join(ErrDatabaseRestoring, err)
+	}
 	// An in-progress node poll already has its own network deadlines.
 	drain, cancelDrain := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelDrain()
@@ -158,18 +162,26 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 	}
 	lock, cancelLock := context.WithTimeout(context.Background(), database.MaintenanceWait)
 	defer cancelLock()
-	lease, release, err := database.AcquireRestoreMaintenance(lock)
+	lease, releaseLease, err := database.AcquireRestoreMaintenance(lock)
 	if err != nil {
 		resumeDatabaseWork()
 		return nil, nil, err
 	}
 	started := time.Now()
-	return lease, sync.OnceValue(func() error {
-		err := release()
-		logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), err == nil)
-		if err == nil {
-			resumeDatabaseWork()
-		}
-		return err
-	}), nil
+	var once sync.Once
+	var releaseErr error
+	release := func() error {
+		once.Do(func() {
+			releaseErr = releaseLease()
+			logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), releaseErr == nil)
+			if releaseErr == nil {
+				resumeDatabaseWork()
+			}
+		})
+		return releaseErr
+	}
+	if err := pgmaintenance.CheckNoActiveMarkers(); err != nil {
+		return nil, nil, errors.Join(ErrDatabaseRestoring, err, release())
+	}
+	return lease, release, nil
 }

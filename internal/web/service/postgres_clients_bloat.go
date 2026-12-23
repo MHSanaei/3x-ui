@@ -5,15 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 )
 
 const (
@@ -242,16 +240,16 @@ func (d *postgresClientsBloatDetector) run(parent context.Context) PostgresClien
 }
 
 func (d *postgresClientsBloatDetector) classifyApprox(relationBytes int64, approx postgresClientsBloatApprox) (string, string) {
-	if relationBytes < d.minRelationBytes {
-		return PostgresClientsBloatHealthy, "below_relation_size_threshold"
-	}
-	if approx.freePercent < d.minFreePercent {
-		return PostgresClientsBloatHealthy, "below_free_percent_threshold"
-	}
-	if approx.freeBytes < d.minFreeBytes {
-		return PostgresClientsBloatHealthy, "below_free_bytes_threshold"
-	}
-	return PostgresClientsBloatDetected, "bloat_threshold_exceeded"
+	return pgmaintenance.ClassifyBloat(relationBytes, pgmaintenance.BloatApprox{
+		TableBytes:   approx.tableBytes,
+		TuplePercent: approx.tuplePercent,
+		FreeBytes:    approx.freeBytes,
+		FreePercent:  approx.freePercent,
+	}, pgmaintenance.Thresholds{
+		MinRelationBytes: d.minRelationBytes,
+		MinFreePercent:   d.minFreePercent,
+		MinFreeBytes:     d.minFreeBytes,
+	})
 }
 
 func (d *postgresClientsBloatDetector) finishSQLFailure(
@@ -264,14 +262,14 @@ func (d *postgresClientsBloatDetector) finishSQLFailure(
 	if reason := d.interruptedReason(ctx, generation); reason != "" {
 		return finish(bloatInterruptedOutcome(reason), reason)
 	}
-	if isPostgresSQLState(err, "55P03") {
+	if pgmaintenance.IsPostgresSQLState(err, "55P03") {
 		return finish(PostgresClientsBloatSkipped, "lock_timeout")
 	}
-	if isPostgresSQLState(err, "57014") {
+	if pgmaintenance.IsPostgresSQLState(err, "57014") {
 		return finish(PostgresClientsBloatFailed, "timeout")
 	}
 	if fallbackReason == "pgstattuple_approx_failed" {
-		if isPostgresSQLState(err, "42501") {
+		if pgmaintenance.IsPostgresSQLState(err, "42501") {
 			return finish(PostgresClientsBloatUnverified, "pgstattuple_permission_denied")
 		}
 		return finish(PostgresClientsBloatUnverified, fallbackReason)
@@ -304,106 +302,37 @@ func bloatInterruptedOutcome(reason string) string {
 }
 
 func applyPostgresReadOnlyTimeouts(ctx context.Context, tx *sql.Tx, lockTimeout, stmtTimeout time.Duration) error {
-	if lockTimeout <= 0 {
-		lockTimeout = postgresClientsBloatLockTimeout
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining > 0 && remaining < stmtTimeout {
-			stmtTimeout = remaining
-		}
-	}
-	lockMs := max(lockTimeout.Milliseconds(), int64(1))
-	stmtMs := max(stmtTimeout.Milliseconds(), int64(1))
-	_, err := tx.ExecContext(ctx,
-		`SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
-		strconv.FormatInt(lockMs, 10)+"ms",
-		strconv.FormatInt(stmtMs, 10)+"ms",
-	)
-	return err
+	return pgmaintenance.ApplyReadOnlyTimeouts(ctx, tx, lockTimeout, stmtTimeout)
 }
 
 func inspectPostgresClientsBloatStats(ctx context.Context, tx *sql.Tx) (postgresClientsBloatStats, bool, error) {
-	var stats postgresClientsBloatStats
-	var statsReset sql.NullTime
-	err := tx.QueryRowContext(ctx, `SELECT
-		c.relkind::text,
-		pg_total_relation_size(c.oid)::bigint,
-		pg_relation_size(c.oid)::bigint,
-		pg_indexes_size(c.oid)::bigint,
-		COALESCE(s.n_live_tup, 0)::bigint,
-		COALESCE(s.n_dead_tup, 0)::bigint,
-		COALESCE(s.n_tup_upd, 0)::bigint,
-		COALESCE(s.n_tup_del, 0)::bigint,
-		COALESCE(s.n_tup_hot_upd, 0)::bigint,
-		(SELECT d.stats_reset FROM pg_stat_database d WHERE d.datname = current_database())
-	FROM pg_class c
-	JOIN pg_namespace n ON n.oid = c.relnamespace
-	LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
-	WHERE n.nspname = 'public' AND c.relname = 'clients'`).Scan(
-		&stats.relkind,
-		&stats.relationBytes,
-		&stats.heapBytes,
-		&stats.indexesBytes,
-		&stats.liveTuples,
-		&stats.deadTuples,
-		&stats.updatedTuples,
-		&stats.deletedTuples,
-		&stats.hotUpdatedTuples,
-		&statsReset,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return stats, false, nil
+	stats, found, err := pgmaintenance.InspectBloatStats(ctx, tx)
+	if err != nil || !found {
+		return postgresClientsBloatStats{}, found, err
 	}
-	if err != nil {
-		return stats, false, err
-	}
-	stats.statsResetPresent = statsReset.Valid
-	return stats, true, nil
+	return postgresClientsBloatStats{
+		relkind:           stats.Relkind,
+		relationBytes:     stats.RelationBytes,
+		heapBytes:         stats.HeapBytes,
+		indexesBytes:      stats.IndexesBytes,
+		liveTuples:        stats.LiveTuples,
+		deadTuples:        stats.DeadTuples,
+		updatedTuples:     stats.UpdatedTuples,
+		deletedTuples:     stats.DeletedTuples,
+		hotUpdatedTuples:  stats.HotUpdatedTuples,
+		statsResetPresent: stats.StatsResetPresent,
+	}, true, nil
 }
 
 func inspectPostgresClientsApprox(ctx context.Context, tx *sql.Tx) (postgresClientsBloatApprox, string, error) {
-	var schema string
-	var hasFunction, canUseSchema, canExecute bool
-	err := tx.QueryRowContext(ctx, `SELECT
-		n.nspname, d.objid IS NOT NULL,
-		pg_catalog.has_schema_privilege(n.oid, 'USAGE'),
-		COALESCE(pg_catalog.has_function_privilege(d.objid, 'EXECUTE'), false)
-	FROM pg_catalog.pg_extension e
-	JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-	LEFT JOIN pg_catalog.pg_proc p ON p.pronamespace = n.oid
-		AND p.proname = 'pgstattuple_approx' AND p.prokind = 'f'
-		AND p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.regclass'::pg_catalog.regtype
-	LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-		AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-		AND d.refobjid = e.oid AND d.deptype = 'e'
-	WHERE e.extname = 'pgstattuple'`).Scan(&schema, &hasFunction, &canUseSchema, &canExecute)
-	if errors.Is(err, sql.ErrNoRows) {
-		return postgresClientsBloatApprox{}, "pgstattuple_not_installed", nil
+	approx, reason, err := pgmaintenance.InspectBloatApprox(ctx, tx)
+	if err != nil || reason != "" {
+		return postgresClientsBloatApprox{}, reason, err
 	}
-	if err != nil {
-		return postgresClientsBloatApprox{}, "", err
-	}
-	if !hasFunction {
-		return postgresClientsBloatApprox{}, "pgstattuple_approx_unavailable", nil
-	}
-	if !canUseSchema || !canExecute {
-		return postgresClientsBloatApprox{}, "pgstattuple_permission_denied", nil
-	}
-
-	// Uses pgstattuple_approx only (VM/FSM-assisted); never runs exact pgstattuple().
-	var out postgresClientsBloatApprox
-	query := fmt.Sprintf("SELECT table_len, approx_tuple_percent, approx_free_space, approx_free_percent FROM %s.pgstattuple_approx(pg_catalog.to_regclass($1))",
-		pgx.Identifier{schema}.Sanitize())
-	if err := tx.QueryRowContext(ctx, query, postgresClientsBloatTable).Scan(
-		&out.tableBytes, &out.tuplePercent, &out.freeBytes, &out.freePercent,
-	); err != nil {
-		return postgresClientsBloatApprox{}, "", err
-	}
-	return out, "", nil
-}
-
-func isPostgresSQLState(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
+	return postgresClientsBloatApprox{
+		tableBytes:   approx.TableBytes,
+		tuplePercent: approx.TuplePercent,
+		freeBytes:    approx.FreeBytes,
+		freePercent:  approx.FreePercent,
+	}, "", nil
 }

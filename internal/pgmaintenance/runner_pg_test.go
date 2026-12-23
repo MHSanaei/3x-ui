@@ -1,0 +1,1096 @@
+package pgmaintenance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+)
+
+var pgMaintenanceTestSeq atomic.Uint64
+
+type maintenanceTestDB struct {
+	dsn     string
+	conn    *pgx.Conn
+	baseCfg *pgx.ConnConfig
+	dbname  string
+}
+
+func newMaintenanceTestDB(t *testing.T) *maintenanceTestDB {
+	t.Helper()
+	baseURL := strings.TrimSpace(os.Getenv("XUI_TEST_PG_DSN"))
+	if baseURL == "" {
+		t.Skip("set XUI_TEST_PG_DSN to run PostgreSQL maintenance integration tests")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse XUI_TEST_PG_DSN: %v", err)
+	}
+	cfg, err := pgx.ParseConfig(baseURL)
+	if err != nil {
+		t.Fatalf("parse admin config: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect admin PostgreSQL: %v", err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	seq := pgMaintenanceTestSeq.Add(1)
+	dbname := fmt.Sprintf("xui_maint_%d_%d", os.Getpid(), seq)
+	quoted := pgx.Identifier{dbname}.Sanitize()
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
+		t.Fatalf("create disposable database: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cleanupConn, err := pgx.ConnectConfig(cleanupCtx, cfg)
+		if err != nil {
+			t.Errorf("cleanup connect: %v", err)
+			return
+		}
+		defer cleanupConn.Close(cleanupCtx)
+		if _, err := cleanupConn.Exec(cleanupCtx, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop disposable database: %v", err)
+		}
+	})
+	u.Path = "/" + dbname
+	dsn := u.String()
+	dbCfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, dbCfg)
+	if err != nil {
+		t.Fatalf("connect disposable database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return &maintenanceTestDB{dsn: dsn, conn: conn, baseCfg: cfg, dbname: dbname}
+}
+
+func pgRepackPathForTest(t *testing.T) string {
+	t.Helper()
+	if configured := strings.TrimSpace(os.Getenv(PGRepackEnv)); configured != "" {
+		return configured
+	}
+	if path, err := exec.LookPath("pg_repack"); err == nil {
+		return path
+	}
+	if _, err := os.Stat("/usr/bin/pg_repack"); err == nil {
+		return "/usr/bin/pg_repack"
+	}
+	t.Skip("pg_repack executable is not installed")
+	return ""
+}
+
+func seedMaintenanceFixture(t *testing.T, conn *pgx.Conn, relationBytes int64) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE EXTENSION IF NOT EXISTS pgstattuple`,
+		`CREATE EXTENSION IF NOT EXISTS pg_repack`,
+		`CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL)`,
+		`CREATE TABLE public.groups (id bigserial PRIMARY KEY, name text NOT NULL UNIQUE)`,
+		`CREATE TABLE public.clients (
+			id bigserial PRIMARY KEY,
+			email text NOT NULL UNIQUE,
+			sub_id text NOT NULL,
+			uuid text NOT NULL,
+			comment text NOT NULL,
+			enable boolean NOT NULL DEFAULT true,
+			group_id bigint REFERENCES public.groups(id)
+		)`,
+		`CREATE INDEX clients_sub_id_idx ON public.clients(sub_id)`,
+		`CREATE TABLE public.clients_control AS TABLE public.clients`,
+		`INSERT INTO public.groups(name) VALUES ('g1'), ('g2'), ('g3')`,
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("fixture schema: %v", err)
+		}
+	}
+	// ~1.6 KB inline rows stay in the main heap (not TOAST), so the main heap
+	// and total relation exceed 64 MiB while pgstattuple_approx sees the retained bloat.
+	const rows = int64(52000)
+	if _, err := conn.Exec(ctx, `INSERT INTO public.clients(email, sub_id, uuid, comment, group_id)
+		SELECT 'client-' || i || '@example.test', 'sub-' || i,
+		       '00000000-0000-4000-8000-' || lpad(i::text, 12, '0'),
+		       (SELECT string_agg(md5(i::text || ':' || g::text), '')
+		        FROM generate_series(1, 48) AS g),
+		       1 + (i % 3)
+		FROM generate_series(1, $1) AS i`, rows); err != nil {
+		t.Fatalf("seed clients: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `DELETE FROM public.clients WHERE id <= (SELECT max(id) * 95 / 100 FROM public.clients)`); err != nil {
+		t.Fatalf("delete clients: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `TRUNCATE public.clients_control;
+		INSERT INTO public.clients_control SELECT * FROM public.clients`); err != nil {
+		t.Fatalf("copy control: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `VACUUM (ANALYZE) public.clients`); err != nil {
+		t.Fatalf("vacuum fixture: %v", err)
+	}
+	var relationSize int64
+	if err := conn.QueryRow(ctx, `SELECT pg_total_relation_size('public.clients')`).Scan(&relationSize); err != nil {
+		t.Fatal(err)
+	}
+	if relationSize < AutoMinRelationBytes {
+		t.Fatalf("fixture relation size %d below 64 MiB threshold", relationSize)
+	}
+}
+
+func setMaintenanceSettings(t *testing.T, conn *pgx.Conn, enabled bool, schedule string) {
+	t.Helper()
+	enabledText := "false"
+	if enabled {
+		enabledText = "true"
+	}
+	if _, err := conn.Exec(context.Background(), `DELETE FROM public.settings WHERE key IN ($1,$2)`, EnabledSettingKey, TimeSettingKey); err != nil {
+		t.Fatalf("clear maintenance settings: %v", err)
+	}
+	if _, err := conn.Exec(context.Background(), `INSERT INTO public.settings(key,value) VALUES ($1,$3), ($2,$4)`,
+		EnabledSettingKey, TimeSettingKey, enabledText, schedule); err != nil {
+		t.Fatalf("set maintenance settings: %v", err)
+	}
+}
+
+func prepareMaintenanceRunner(t *testing.T, db *maintenanceTestDB, fixedNow time.Time) (*Runner, *RunnerConfig) {
+	t.Helper()
+	stateDir := t.TempDir()
+	t.Setenv(StateDirEnv, stateDir)
+	t.Setenv(BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
+	t.Setenv(DSNEnv, db.dsn)
+	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
+	cfg, err := LoadRunnerConfig()
+	if err != nil {
+		t.Fatalf("load runner config: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, _, err := Enroll(ctx, cfg); err != nil {
+		t.Fatalf("enroll runner: %v", err)
+	}
+	setMaintenanceSettings(t, db.conn, true, fixedNow.Format("15:04"))
+	return &Runner{Now: func() time.Time { return fixedNow }, LoadConfig: LoadRunnerConfig}, cfg
+}
+
+func verifyClientsParity(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	ctx := context.Background()
+	var forward, reverse int64
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM (SELECT * FROM public.clients EXCEPT SELECT * FROM public.clients_control) AS d`).Scan(&forward); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM (SELECT * FROM public.clients_control EXCEPT SELECT * FROM public.clients) AS d`).Scan(&reverse); err != nil {
+		t.Fatal(err)
+	}
+	if forward != 0 || reverse != 0 {
+		t.Fatalf("clients parity mismatch: forward=%d reverse=%d", forward, reverse)
+	}
+	var invalidIndexes, invalidConstraints, residueTriggers, residueTables int64
+	if err := conn.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM pg_index WHERE indrelid = 'public.clients'::regclass AND (NOT indisvalid OR NOT indisready)),
+		(SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.clients'::regclass AND NOT convalidated),
+		(SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.clients'::regclass AND NOT tgisinternal AND tgname LIKE 'repack\_%' ESCAPE '\'),
+		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='repack' AND c.relname ~ '^(table|log)_[0-9]+$')`).
+		Scan(&invalidIndexes, &invalidConstraints, &residueTriggers, &residueTables); err != nil {
+		t.Fatal(err)
+	}
+	if invalidIndexes != 0 || invalidConstraints != 0 || residueTriggers != 0 || residueTables != 0 {
+		t.Fatalf("post-compaction integrity: invalidIndexes=%d invalidConstraints=%d residueTriggers=%d residueTables=%d",
+			invalidIndexes, invalidConstraints, residueTriggers, residueTables)
+	}
+}
+
+func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	ctx := context.Background()
+	var pgstattupleVersion string
+	if err := db.conn.QueryRow(ctx, `SELECT extversion FROM pg_extension WHERE extname='pgstattuple'`).Scan(&pgstattupleVersion); err != nil {
+		t.Fatal(err)
+	}
+	baseNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, baseNow)
+
+	// Disabling before launch prevents any work and leaves the attempt unspent.
+	setMaintenanceSettings(t, db.conn, false, baseNow.Format("15:04"))
+	var filenodeBeforeDisabled int64
+	if err := db.conn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeBeforeDisabled); err != nil {
+		t.Fatal(err)
+	}
+	disabledState, err := runner.Run(ctx)
+	if err != nil || disabledState.Outcome != OutcomeDisabled || disabledState.Reason != "disabled" || disabledState.LastAttemptLocalDate != "" {
+		t.Fatalf("disabled run = %+v, err=%v", disabledState, err)
+	}
+	var filenodeAfterDisabled int64
+	if err := db.conn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeAfterDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if filenodeAfterDisabled != filenodeBeforeDisabled {
+		t.Fatalf("disabled run rewrote relation filenode %d -> %d", filenodeBeforeDisabled, filenodeAfterDisabled)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("disabled run left marker: %+v", status)
+	}
+	setMaintenanceSettings(t, db.conn, true, baseNow.Format("15:04"))
+
+	// A pending restore shared through xui_maintenance blocks the day's attempt.
+	if _, err := db.conn.Exec(ctx, `CREATE SCHEMA xui_maintenance;
+		CREATE TABLE xui_maintenance.restore_pending (id int PRIMARY KEY);
+		INSERT INTO xui_maintenance.restore_pending VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	restoreBlocked, err := runner.Run(ctx)
+	if err != nil || restoreBlocked.Outcome != OutcomePreflightFailed || restoreBlocked.Reason != "restore_pending" {
+		t.Fatalf("restore pending run = %+v, err=%v", restoreBlocked, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("restore-pending skip left marker: %+v", status)
+	}
+	if _, err := db.conn.Exec(ctx, `DROP SCHEMA xui_maintenance CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+
+	// An external maintenance session already connected also blocks one attempt.
+	externalCfg, err := pgx.ParseConfig(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalCfg.RuntimeParams["application_name"] = "3x-ui-pg-repack"
+	external, err := pgx.ConnectConfig(ctx, externalCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDayRunner := &Runner{Now: func() time.Time { return baseNow.Add(24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	externalBlocked, err := secondDayRunner.Run(ctx)
+	if err != nil || externalBlocked.Outcome != OutcomeCleanSkip || externalBlocked.Reason != "external_maintenance_active" {
+		t.Fatalf("external session run = %+v, err=%v", externalBlocked, err)
+	}
+	if err := external.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("external-session skip left marker: %+v", status)
+	}
+
+	// Unknown disk/tablespace prerequisites also fail closed.
+	databaseIdent := pgx.Identifier{db.dbname}.Sanitize()
+	if _, err := db.conn.Exec(ctx, `ALTER DATABASE `+databaseIdent+` SET temp_tablespaces = 'missing_maintenance_tablespace'`); err != nil {
+		t.Fatal(err)
+	}
+	thirdDayRunner := &Runner{Now: func() time.Time { return baseNow.Add(48 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	diskBlocked, err := thirdDayRunner.Run(ctx)
+	if _, resetErr := db.conn.Exec(ctx, `ALTER DATABASE `+databaseIdent+` RESET temp_tablespaces`); resetErr != nil {
+		t.Fatal(resetErr)
+	}
+	if err != nil || diskBlocked.Outcome != OutcomePreflightFailed || diskBlocked.Reason != "disk_location_unverified" {
+		t.Fatalf("unverified disk run = %+v, err=%v", diskBlocked, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("disk-unverified skip left marker: %+v", status)
+	}
+
+	runNow := baseNow.Add(72 * time.Hour)
+	runner = &Runner{Now: func() time.Time { return runNow }, LoadConfig: LoadRunnerConfig}
+	var seqBefore int64
+	if err := db.conn.QueryRow(ctx, `SELECT last_value FROM public.clients_id_seq`).Scan(&seqBefore); err != nil {
+		t.Fatal(err)
+	}
+	state, err := runner.Run(ctx)
+	if err != nil {
+		t.Fatalf("runner.Run: %v (state=%+v)", err, state)
+	}
+	if state.Outcome != OutcomeCompletedVerified || state.Reason != "" {
+		t.Fatalf("outcome=%s reason=%s relation=%d approxFreeBytes=%d approxFreePercent=%.2f, want completed_verified",
+			state.Outcome, state.Reason, state.RelationBytesBefore, state.ApproxFreeBytesBefore, state.ApproxFreePercentBefore)
+	}
+	if state.RelationBytesBefore < AutoMinRelationBytes || state.RelationBytesAfter <= 0 || state.RelationBytesAfter >= state.RelationBytesBefore {
+		t.Fatalf("sizes before=%d after=%d, want after < before", state.RelationBytesBefore, state.RelationBytesAfter)
+	}
+	if state.ApproxFreeBytesBefore < AutoMinFreeBytes || state.ApproxFreePercentBefore < AutoMinFreePercent {
+		t.Fatalf("before approx free bytes=%d percent=%.2f below thresholds", state.ApproxFreeBytesBefore, state.ApproxFreePercentBefore)
+	}
+	if state.LastSuccessUTC.IsZero() || !state.LastSuccessUTC.Equal(runNow.UTC()) {
+		t.Fatalf("last success = %v, want %v", state.LastSuccessUTC, runNow.UTC())
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("compaction marker after verified success = %+v", status)
+	}
+	verifyClientsParity(t, db.conn)
+	var pluggableVersion string
+	if err := db.conn.QueryRow(ctx, `SELECT extversion FROM pg_extension WHERE extname='pgstattuple'`).Scan(&pluggableVersion); err != nil || pluggableVersion != pgstattupleVersion {
+		t.Fatalf("pgstattuple version after = %q (%v), want %q", pluggableVersion, err, pgstattupleVersion)
+	}
+	// Sequence and defaults must remain usable after pg_repack swapped the table.
+	var nextID int64
+	if err := db.conn.QueryRow(ctx, `INSERT INTO public.clients(email, sub_id, uuid, comment, group_id)
+		VALUES ('after@example.test','after','uuid-after','ok',1) RETURNING id`).Scan(&nextID); err != nil {
+		t.Fatalf("insert after compaction: %v", err)
+	}
+	if nextID <= seqBefore {
+		t.Fatalf("sequence went backwards: next id %d <= %d", nextID, seqBefore)
+	}
+	if _, err := db.conn.Exec(ctx, `DELETE FROM public.clients WHERE email = 'after@example.test'`); err != nil {
+		t.Fatalf("delete after compaction: %v", err)
+	}
+
+	// Same local day: no second substantive attempt.
+	again, err := runner.Run(ctx)
+	if err != nil || again.LastAttemptUTC != state.LastAttemptUTC || again.LastSuccessUTC != state.LastSuccessUTC {
+		t.Fatalf("same-day rerun changed state: %+v err=%v", again, err)
+	}
+	// Inside the seven-day cooldown.
+	cooldownRunner := &Runner{Now: func() time.Time { return runNow.Add(24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	afterCooldown, err := cooldownRunner.Run(ctx)
+	if err != nil || afterCooldown.LastSuccessUTC != state.LastSuccessUTC || afterCooldown.UpdatedUTC != state.UpdatedUTC {
+		t.Fatalf("cooldown rerun changed state: %+v err=%v", afterCooldown, err)
+	}
+	// Past cooldown, now healthy: substantive check records healthy without rewriting.
+	healthyRunner := &Runner{Now: func() time.Time { return runNow.Add(8 * 24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	healthy, err := healthyRunner.Run(ctx)
+	if err != nil {
+		t.Fatalf("healthy rerun: %v", err)
+	}
+	if healthy.Outcome != OutcomeHealthy && healthy.Outcome != OutcomeCompletedVerified {
+		t.Fatalf("healthy rerun outcome = %s reason=%s", healthy.Outcome, healthy.Reason)
+	}
+	if healthy.LastAttemptLocalDate == state.LastAttemptLocalDate {
+		t.Fatalf("healthy rerun did not advance attempt date: %+v", healthy)
+	}
+	verifyClientsParity(t, db.conn)
+}
+
+func TestRunnerSkipsContendedAndUnenrolledHosts(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		t.Setenv(StateDirEnv, t.TempDir())
+		state, err := NewRunner().Run(context.Background())
+		if err != nil || state.Outcome != OutcomeNotConfigured {
+			t.Fatalf("unenrolled = %+v, %v", state, err)
+		}
+	})
+	t.Run("lock contention", func(t *testing.T) {
+		if _, err := exec.LookPath("pg_repack"); err != nil {
+			if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+				t.Skip("requires pg_repack executable")
+			}
+		}
+		db := newMaintenanceTestDB(t)
+		seedMaintenanceFixture(t, db.conn, 0)
+		fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+		runner, cfg := prepareMaintenanceRunner(t, db, fixedNow)
+		// Hold the shared backup lock to block exclusive compaction acquisition.
+		coord, err := database.AcquirePostgresCoordination(context.Background(), cfg.DSN, false)
+		if err != nil {
+			t.Fatalf("hold backup coordination: %v", err)
+		}
+		state, runErr := runner.Run(context.Background())
+		_ = coord.Close()
+		if runErr != nil {
+			t.Fatalf("contended run: %v", runErr)
+		}
+		if state.Outcome != OutcomeCleanSkip || state.Reason != "lock_contention" {
+			t.Fatalf("contended run = %+v, want clean_skip/lock_contention", state)
+		}
+		if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+			t.Fatalf("contended run left marker: %+v", status)
+		}
+	})
+}
+
+func TestRunnerRecoveryRequiredBlocksAutomaticRetryAndRecoversExplicitly(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, cfg := prepareMaintenanceRunner(t, db, fixedNow)
+	// Simulate a coordinator that died after starting external work.
+	marker, err := BeginMarker(CompactionMarkerPath(), "compaction", "crashed-op", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := marker.File().Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err := runner.Run(context.Background())
+	if err == nil || state.Outcome != OutcomeRecoveryRequired || !state.RecoveryRequired {
+		t.Fatalf("stale marker run = %+v, err=%v; want recovery_required", state, err)
+	}
+	// Automatic recovery is blocked until the explicit host-admin verifier runs.
+	if _, err := runner.Run(context.Background()); !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("second automatic run error = %v, want ErrRecoveryRequired", err)
+	}
+
+	// Unexpected work objects are never deleted by recovery.
+	if _, err := db.conn.Exec(context.Background(), `CREATE TABLE repack.table_999 (id bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Recover(context.Background(), cfg); err == nil {
+		t.Fatal("recovery cleared a stale marker while repack residue existed")
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerStale {
+		t.Fatalf("failed recovery changed marker: %+v", status)
+	}
+	if _, err := db.conn.Exec(context.Background(), `DROP TABLE repack.table_999`); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := Recover(context.Background(), cfg)
+	if err != nil || recovered.RecoveryRequired || recovered.Outcome != OutcomeReady {
+		t.Fatalf("explicit recovery = %+v, err=%v", recovered, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("recovered marker state = %+v", status)
+	}
+}
+
+func TestRunnerSkipsInsufficientDiskHeadroom(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	old := diskSafetyReserveBytes
+	t.Cleanup(func() { diskSafetyReserveBytes = old })
+	diskSafetyReserveBytes = 1 << 60
+	state, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Outcome != OutcomePreflightFailed || state.Reason != "insufficient_disk_headroom" {
+		t.Fatalf("insufficient headroom = %s/%s, want preflight_failed/insufficient_disk_headroom", state.Outcome, state.Reason)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("disk-skipped run left marker: %+v", status)
+	}
+	var filenode int64
+	_ = db.conn.QueryRow(context.Background(), `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenode)
+	if filenode == 0 {
+		t.Fatal("disk-skipped run damaged target relation")
+	}
+}
+
+func TestPostgresCoordinationLocksAndSessionLoss(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	shared, err := database.AcquirePostgresCoordination(ctx, db.dsn, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Close()
+	shared2, err := database.AcquirePostgresCoordination(ctx, db.dsn, false)
+	if err != nil {
+		t.Fatalf("second shared coordination: %v", err)
+	}
+	_ = shared2.Close()
+
+	tryCtx, cancelTry := context.WithTimeout(ctx, 250*time.Millisecond)
+	_, err = database.AcquirePostgresCoordination(tryCtx, db.dsn, true)
+	cancelTry()
+	if !errors.Is(err, database.ErrBackupCompactionBusy) {
+		t.Fatalf("exclusive beside shared = %v, want ErrBackupCompactionBusy", err)
+	}
+	tryCtx, cancelTry = context.WithTimeout(ctx, 250*time.Millisecond)
+	_, err = database.AcquirePostgresMaintenance(tryCtx, db.dsn, true)
+	cancelTry()
+	if err == nil {
+		t.Fatal("restore/maintenance exclusive acquired beside shared coordination")
+	}
+	// Normal panel writes keep working while a backup holds shared coordination.
+	gdb, err := gorm.Open(postgres.Open(db.dsn), &gorm.Config{Logger: gormlogger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Transaction(func(tx *gorm.DB) error { return database.LockPostgresWriter(tx) }); err != nil {
+		t.Fatalf("normal write fence beside shared coordination: %v", err)
+	}
+	sqlDB, _ := gdb.DB()
+	_ = sqlDB.Close()
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	compaction, err := database.AcquirePostgresCoordination(ctx, db.dsn, true)
+	if err != nil {
+		t.Fatalf("exclusive after shared release: %v", err)
+	}
+	tryCtx, cancelTry = context.WithTimeout(ctx, 250*time.Millisecond)
+	_, err = database.AcquirePostgresCoordination(tryCtx, db.dsn, false)
+	cancelTry()
+	if !errors.Is(err, database.ErrBackupCompactionBusy) {
+		t.Fatalf("backup beside compaction = %v, want ErrBackupCompactionBusy", err)
+	}
+	gdb, err = gorm.Open(postgres.Open(db.dsn), &gorm.Config{Logger: gormlogger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Transaction(func(tx *gorm.DB) error { return database.LockPostgresWriter(tx) }); err != nil {
+		t.Fatalf("normal write fence beside compaction: %v", err)
+	}
+	sqlDB, _ = gdb.DB()
+	_ = sqlDB.Close()
+
+	// Coordinator session loss releases the advisory lock; a new holder must
+	// be able to acquire, and keepalive checks report the loss.
+	var pid int32
+	if err := db.conn.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+		WHERE datname = $1 AND application_name = '3x-ui-maintenance' AND pid <> pg_backend_pid()
+		LIMIT 1`, db.dbname).Scan(&pid); err != nil {
+		t.Fatalf("find coordination backend: %v", err)
+	}
+	var killed bool
+	if err := db.conn.QueryRow(ctx, `SELECT pg_terminate_backend($1)`, pid).Scan(&killed); err != nil || !killed {
+		t.Fatalf("terminate coordination backend: killed=%t err=%v", killed, err)
+	}
+	if err := compaction.Check(ctx); err == nil {
+		t.Fatal("lost coordination session still reported healthy")
+	}
+	_ = compaction.Close()
+	replacement, err := database.AcquirePostgresCoordination(ctx, db.dsn, true)
+	if err != nil {
+		t.Fatalf("acquire after coordinator session loss: %v", err)
+	}
+	if err := replacement.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunnerCompactsUnderConcurrentClientWrites(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	ctx := context.Background()
+	var probeID int64
+	if err := db.conn.QueryRow(ctx, `SELECT min(id) FROM public.clients`).Scan(&probeID); err != nil {
+		t.Fatal(err)
+	}
+	var beforeCount int64
+	if err := db.conn.QueryRow(ctx, `SELECT count(*) FROM public.clients`).Scan(&beforeCount); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pgx.Connect(ctx, db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close(ctx)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	const operations = 60
+	go func() {
+		close(started)
+		for i := 1; i <= operations; i++ {
+			comment := fmt.Sprintf("concurrent-%d", i)
+			if _, err := writer.Exec(ctx, `UPDATE public.clients SET comment = $1 WHERE id = $2`, comment, probeID); err != nil {
+				done <- err
+				return
+			}
+			email := fmt.Sprintf("concurrent-%d@example.test", i)
+			if _, err := writer.Exec(ctx, `INSERT INTO public.clients(email, sub_id, uuid, comment, group_id)
+				VALUES ($1, $2, $3, $4, 1)`, email, fmt.Sprintf("csub-%d", i),
+				fmt.Sprintf("00000000-0000-4000-9000-%012d", i), comment); err != nil {
+				done <- err
+				return
+			}
+			if i > 1 {
+				prev := fmt.Sprintf("concurrent-%d@example.test", i-1)
+				if _, err := writer.Exec(ctx, `DELETE FROM public.clients WHERE email = $1`, prev); err != nil {
+					done <- err
+					return
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		done <- nil
+	}()
+	<-started
+	state, runErr := runner.Run(ctx)
+	writeErr := <-done
+	if runErr != nil || writeErr != nil {
+		t.Fatalf("compaction/writes error: run=%v write=%v state=%+v", runErr, writeErr, state)
+	}
+	if state.Outcome != OutcomeCompletedVerified || state.RelationBytesAfter >= state.RelationBytesBefore {
+		t.Fatalf("concurrent compaction outcome=%s sizes before=%d after=%d", state.Outcome, state.RelationBytesBefore, state.RelationBytesAfter)
+	}
+	var afterCount int64
+	var probeComment string
+	if err := db.conn.QueryRow(ctx, `SELECT count(*) FROM public.clients`).Scan(&afterCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.conn.QueryRow(ctx, `SELECT comment FROM public.clients WHERE id = $1`, probeID).Scan(&probeComment); err != nil {
+		t.Fatal(err)
+	}
+	if afterCount != beforeCount+1 {
+		t.Fatalf("clients after concurrent writes = %d, want %d", afterCount, beforeCount+1)
+	}
+	if probeComment != fmt.Sprintf("concurrent-%d", operations) {
+		t.Fatalf("probe comment = %q, want final concurrent write", probeComment)
+	}
+	var lastExists, previousExists bool
+	if err := db.conn.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM public.clients WHERE email = $1),
+		EXISTS (SELECT 1 FROM public.clients WHERE email = $2)`,
+		fmt.Sprintf("concurrent-%d@example.test", operations),
+		fmt.Sprintf("concurrent-%d@example.test", operations-1)).Scan(&lastExists, &previousExists); err != nil {
+		t.Fatal(err)
+	}
+	if !lastExists || previousExists {
+		t.Fatalf("concurrent insert/delete parity: last=%t previous=%t", lastExists, previousExists)
+	}
+	lastEmail := fmt.Sprintf("concurrent-%d@example.test", operations)
+	verifyClientsParityAgainstControl(t, db.conn, probeID, lastEmail)
+}
+
+func verifyClientsParityAgainstControl(t *testing.T, conn *pgx.Conn, probeID int64, lastEmail string) {
+	t.Helper()
+	ctx := context.Background()
+	var forward, reverse int64
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM (
+		SELECT id,email,sub_id,uuid,comment,enable,group_id FROM public.clients WHERE id <> $1 AND email <> $2 EXCEPT
+		SELECT id,email,sub_id,uuid,comment,enable,group_id FROM public.clients_control WHERE id <> $1
+	) AS d`, probeID, lastEmail).Scan(&forward); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM (
+		SELECT id,email,sub_id,uuid,comment,enable,group_id FROM public.clients_control WHERE id <> $1 EXCEPT
+		SELECT id,email,sub_id,uuid,comment,enable,group_id FROM public.clients WHERE id <> $1 AND email <> $2
+	) AS d`, probeID, lastEmail).Scan(&reverse); err != nil {
+		t.Fatal(err)
+	}
+	if forward != 0 || reverse != 0 {
+		t.Fatalf("concurrent clients parity mismatch: forward=%d reverse=%d", forward, reverse)
+	}
+}
+
+func TestRunnerCleanFailureLeavesVerifiedCleanup(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	tx, err := db.conn.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), "LOCK TABLE public.clients IN ACCESS SHARE MODE"); err != nil {
+		_ = tx.Rollback(context.Background())
+		t.Fatal(err)
+	}
+	state, runErr := runner.Run(context.Background())
+	_ = tx.Rollback(context.Background())
+	if runErr != nil {
+		t.Fatalf("runner error = %v (state=%+v)", runErr, state)
+	}
+	if state.Outcome != OutcomeFailedCleanupVerified || state.Reason == "" {
+		t.Fatalf("contended repack outcome = %s reason=%s, want failed_cleanup_verified", state.Outcome, state.Reason)
+	}
+	if state.LastSuccessUTC.IsZero() == false {
+		t.Fatal("failed compaction recorded a successful compaction timestamp")
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("clean failure left compaction marker: %+v", status)
+	}
+	if state.RelationBytesAfter != state.RelationBytesBefore {
+		t.Fatalf("skipped compaction changed sizes before=%d after=%d", state.RelationBytesBefore, state.RelationBytesAfter)
+	}
+	verifyClientsParity(t, db.conn)
+}
+
+func TestRunnerCrashHelper(t *testing.T) {
+	if os.Getenv("XUI_TEST_RUNNER_HELPER") != "1" {
+		return
+	}
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner := &Runner{Now: func() time.Time { return fixedNow }, LoadConfig: LoadRunnerConfig}
+	state, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("helper runner: %v state=%+v", err, state)
+	}
+}
+
+func TestRunnerCoordinatorDeathLeavesDurableMarkerForExplicitRecovery(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	_, cfg := prepareMaintenanceRunner(t, db, fixedNow)
+	dir := t.TempDir()
+	readyPath := filepath.Join(dir, "ready")
+	var repackVersion string
+	if err := db.conn.QueryRow(context.Background(), `SELECT extversion FROM pg_extension WHERE extname='pg_repack'`).Scan(&repackVersion); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(dir, "pg_repack_wrapper.sh")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pg_repack %s'; exit 0; fi\ntouch %q\nsleep 6\nexit 0\n", repackVersion, readyPath)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PGRepackEnv, wrapper)
+	ctx := context.Background()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunnerCrashHelper$")
+	child.Env = append(os.Environ(), "XUI_TEST_RUNNER_HELPER=1")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if child.ProcessState == nil {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pg_repack wrapper never became active")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	state, err := ReadState(StatePath())
+	if err != nil || state.Outcome != OutcomeRunning {
+		t.Fatalf("state during external execution = %+v, err=%v", state, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerActive {
+		t.Fatalf("marker during execution = %+v, want active", status)
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	if status := InspectMarker(CompactionMarkerPath()); status.State == MarkerAbsent {
+		t.Fatal("coordinator death removed the durable compaction marker")
+	}
+	if _, err := (&Runner{Now: func() time.Time { return fixedNow }}).Run(ctx); !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("restart after coordinator death = %v, want ErrRecoveryRequired", err)
+	}
+	// Wait for the orphaned child to finish so explicit recovery can verify.
+	time.Sleep(6500 * time.Millisecond)
+	recovered, err := Recover(ctx, cfg)
+	if err != nil || recovered.RecoveryRequired || recovered.Outcome != OutcomeReady {
+		t.Fatalf("explicit recovery = %+v, err=%v", recovered, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("marker after recovery = %+v", status)
+	}
+	verifyClientsParity(t, db.conn)
+}
+
+func TestRunnerRefusesReplacedTargetRelation(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE EXTENSION IF NOT EXISTS pgstattuple`,
+		`CREATE EXTENSION IF NOT EXISTS pg_repack`,
+		`CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL)`,
+		`CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE)`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	if _, err := db.conn.Exec(ctx, `DROP TABLE public.clients;
+		CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE)`); err != nil {
+		t.Fatal(err)
+	}
+	state, err := runner.Run(ctx)
+	if err != nil {
+		t.Fatalf("runner on replaced relation: %v", err)
+	}
+	if state.Outcome != OutcomePreflightFailed || state.Reason != "target_identity_mismatch" {
+		t.Fatalf("replaced relation outcome=%s reason=%s", state.Outcome, state.Reason)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("replaced relation left marker: %+v", status)
+	}
+}
+
+func TestEnrollRejectsNonSuperuserRole(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE EXTENSION IF NOT EXISTS pgstattuple`,
+		`CREATE EXTENSION IF NOT EXISTS pg_repack`,
+		`CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL)`,
+		`CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE)`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin, err := pgx.ConnectConfig(ctx, db.baseCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := fmt.Sprintf("pgmaint_nonsuper_%d_%d", os.Getpid(), time.Now().UnixNano())
+	roleIdent := pgx.Identifier{role}.Sanitize()
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+roleIdent+" LOGIN PASSWORD 'testpass' NOSUPERUSER"); err != nil {
+		_ = admin.Close(context.Background())
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanupCtx, "DROP ROLE IF EXISTS "+roleIdent)
+		_ = admin.Close(context.Background())
+	})
+	u, err := url.Parse(db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, "testpass")
+	roleDSN := u.String()
+	cfg, err := ParseTrustedDSN(roleDSN)
+	if err != nil {
+		t.Fatalf("parse non-superuser DSN: %v", err)
+	}
+	t.Setenv(StateDirEnv, t.TempDir())
+	t.Setenv(BackupMarkerEnv, filepath.Join(t.TempDir(), "backup.operation"))
+	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
+	_, _, err = Enroll(ctx, cfg)
+	if err == nil || !strings.Contains(err.Error(), "postgres_role_not_authorized") {
+		t.Fatalf("enroll non-superuser error = %v, want postgres_role_not_authorized", err)
+	}
+	if _, statErr := os.Stat(EnrollmentPath()); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("non-superuser enrollment wrote enrollment file: %v", statErr)
+	}
+}
+
+func TestRunnerCoordinatorSessionLossDuringExecutionRequiresRecovery(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, cfg := prepareMaintenanceRunner(t, db, fixedNow)
+	var repackVersion string
+	if err := db.conn.QueryRow(context.Background(), `SELECT extversion FROM pg_extension WHERE extname='pg_repack'`).Scan(&repackVersion); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "pg_repack_wrapper.sh")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pg_repack %s'; exit 0; fi\nsleep 3\nexit 0\n", repackVersion)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PGRepackEnv, wrapper)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	type runResult struct {
+		state State
+		err   error
+	}
+	resultCh := make(chan runResult, 1)
+	go func() {
+		state, err := runner.Run(ctx)
+		resultCh <- runResult{state: state, err: err}
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		status := InspectMarker(CompactionMarkerPath())
+		state, readErr := ReadState(StatePath())
+		if status.State == MarkerActive && readErr == nil && state.Outcome == OutcomeRunning {
+			break
+		}
+		select {
+		case result := <-resultCh:
+			t.Fatalf("runner finished before coordination loss test: state=%+v err=%v", result.state, result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("runner never entered running state")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	var pid int32
+	for attempt := 0; attempt < 100; attempt++ {
+		err := db.conn.QueryRow(ctx, `SELECT pid FROM pg_stat_activity
+			WHERE datname = $1 AND application_name = '3x-ui-maintenance' AND pid <> pg_backend_pid()
+			LIMIT 1`, db.dbname).Scan(&pid)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("coordination backend not found")
+	}
+	var terminated bool
+	if err := db.conn.QueryRow(ctx, `SELECT pg_terminate_backend($1)`, pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate coordination backend: terminated=%t err=%v", terminated, err)
+	}
+	result := <-resultCh
+	if !errors.Is(result.err, ErrRecoveryRequired) || result.state.Outcome != OutcomeRecoveryRequired || result.state.Reason != "coordination_lost" {
+		t.Fatalf("lost coordination run = %+v, err=%v; want recovery_required/coordination_lost", result.state, result.err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerStale {
+		t.Fatalf("marker after lost coordination = %+v, want stale", status)
+	}
+	if _, err := (&Runner{Now: func() time.Time { return fixedNow }}).Run(ctx); !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("automatic retry after coordination loss = %v, want ErrRecoveryRequired", err)
+	}
+	recovered, err := Recover(ctx, cfg)
+	if err != nil || recovered.Outcome != OutcomeReady || recovered.RecoveryRequired {
+		t.Fatalf("explicit recovery = %+v, err=%v", recovered, err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("marker after recovery = %+v", status)
+	}
+}
+
+func TestRunnerCancellationLeavesBlockerSessionAlive(t *testing.T) {
+	if _, err := exec.LookPath("pg_repack"); err != nil {
+		if _, statErr := os.Stat("/usr/bin/pg_repack"); statErr != nil {
+			t.Skip("requires pg_repack executable")
+		}
+	}
+	db := newMaintenanceTestDB(t)
+	seedMaintenanceFixture(t, db.conn, 0)
+	fixedNow := time.Date(2026, 12, 23, 3, 2, 0, 0, time.Local)
+	runner, _ := prepareMaintenanceRunner(t, db, fixedNow)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lockTx, err := db.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockTx.Exec(ctx, "LOCK TABLE public.clients IN ACCESS SHARE MODE"); err != nil {
+		_ = lockTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	var blockerPID int32
+	if err := lockTx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&blockerPID); err != nil {
+		_ = lockTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	type runResult struct {
+		state State
+		err   error
+	}
+	resultCh := make(chan runResult, 1)
+	go func() {
+		state, err := runner.Run(ctx)
+		resultCh <- runResult{state: state, err: err}
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		status := InspectMarker(CompactionMarkerPath())
+		state, readErr := ReadState(StatePath())
+		if status.State == MarkerActive && readErr == nil && state.Outcome == OutcomeRunning {
+			break
+		}
+		select {
+		case result := <-resultCh:
+			_ = lockTx.Rollback(context.Background())
+			t.Fatalf("runner finished before cancellation: state=%+v err=%v", result.state, result.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			_ = lockTx.Rollback(context.Background())
+			t.Fatal("runner never entered running state")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	var result runResult
+	select {
+	case result = <-resultCh:
+	case <-time.After(30 * time.Second):
+		_ = lockTx.Rollback(context.Background())
+		t.Fatal("cancelled runner did not return")
+	}
+	var alive bool
+	if err := db.conn.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)`, blockerPID).Scan(&alive); err != nil {
+		t.Fatal(err)
+	}
+	_ = lockTx.Rollback(context.Background())
+	if !alive {
+		t.Fatalf("blocking session %d was terminated", blockerPID)
+	}
+	if result.err != nil || result.state.Outcome != OutcomeFailedCleanupVerified || result.state.Reason != "pg_repack_cancelled" {
+		t.Fatalf("cancelled run = %+v, err=%v; want failed_cleanup_verified/pg_repack_cancelled", result.state, result.err)
+	}
+	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
+		t.Fatalf("cancelled run left marker: %+v", status)
+	}
+	verifyClientsParity(t, db.conn)
+}
+
+func TestRunnerRefusesUnsupportedExtensionsAndBadTargets(t *testing.T) {
+	db := newMaintenanceTestDB(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL)`,
+		`CREATE TABLE public.clients (id bigserial PRIMARY KEY, val text NOT NULL)`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stateDir := t.TempDir()
+	t.Setenv(StateDirEnv, stateDir)
+	t.Setenv(BackupMarkerEnv, filepath.Join(stateDir, "backup.operation"))
+	t.Setenv(DSNEnv, db.dsn)
+	t.Setenv(PGRepackEnv, pgRepackPathForTest(t))
+	cfg, err := LoadRunnerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Enroll(ctx, cfg); err == nil {
+		t.Fatal("enroll accepted missing pgstattuple/pg_repack extensions")
+	}
+	// Once extensions exist, the target must expose a primary key or non-null unique btree key.
+	for _, statement := range []string{
+		`CREATE EXTENSION pgstattuple`,
+		`CREATE EXTENSION pg_repack`,
+		`DROP TABLE public.clients`,
+		`CREATE TABLE public.clients (id bigint, val text)`,
+	} {
+		if _, err := db.conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := Enroll(ctx, cfg); err == nil || !strings.Contains(err.Error(), "no_supported_primary_key_or_unique_index") {
+		t.Fatalf("enroll table without key error = %v, want unsupported key refusal", err)
+	}
+}

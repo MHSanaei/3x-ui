@@ -99,6 +99,11 @@ export const AllSettingFieldsSchema = z
     restartXrayOnClientDisable: z.boolean().optional(),
     restartXrayOnClientDepleted: z.boolean().optional(),
     nodeTrafficFetchTimeout: z.number().int().min(1).max(30).optional(),
+    postgresAutoMaintenanceEnabled: z.boolean().optional(),
+    postgresAutoMaintenanceTime: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'pages.settings.postgresMaintenanceInvalidTime')
+      .optional(),
     mcpEnable: z.boolean().optional(),
     subCertFile: z.string().optional(),
     subKeyFile: z.string().optional(),
@@ -248,6 +253,18 @@ export type AllSettingInput = z.infer<typeof AllSettingSchema>;
 export const AllSettingResponseSchema = AllSettingFieldsSchema.extend({
   subJsonUserAgentRegex: z.string().optional(),
   subClashUserAgentRegex: z.string().optional(),
+  postgresAutoMaintenanceStatus: z
+    .enum([
+      'disabled',
+      'ready',
+      'not_configured',
+      'unsupported',
+      'running',
+      'skipped',
+      'last_run_successful',
+      'recovery_required',
+    ])
+    .optional(),
 });
 
 export const FactoryDefaultsSchema = z.record(z.string(), z.string());

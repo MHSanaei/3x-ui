@@ -41,6 +41,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
@@ -1868,7 +1869,10 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 		tmp.Close()
 		defer os.Remove(tmpPath)
 
-		if err := database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath); err != nil {
+		err = s.withPostgresBackupProtection(func(marker *pgmaintenance.Marker) error {
+			return database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath)
+		})
+		if err != nil {
 			return nil, "", err
 		}
 		data, err := os.ReadFile(tmpPath)
@@ -2147,6 +2151,9 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 		dbReopened = false
 		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
 	}
+	if err := saveSettingOn(database.GetDB(), pgmaintenance.EnabledSettingKey, "false"); err != nil {
+		return common.NewErrorf("Imported DB but failed to disable automatic maintenance: %v", err)
+	}
 
 	if err := releaseRestore(); err != nil {
 		return err
@@ -2212,21 +2219,31 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 	if err != nil {
 		return nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
-	cmd.Env = env
-	// Stop waiting for the output pipes shortly after pg_dump is killed.
-	cmd.WaitDelay = 10 * time.Second
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+	var out bytes.Buffer
+	err = s.withPostgresBackupProtection(func(marker *pgmaintenance.Marker) error {
+		ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
+			"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
+		cmd.Env = env
+		if marker != nil {
+			cmd.ExtraFiles = []*os.File{marker.File()}
 		}
-		return nil, common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		// Stop waiting for the output pipes shortly after pg_dump is killed.
+		cmd.WaitDelay = 10 * time.Second
+		var stderr bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+			}
+			return common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out.Bytes(), nil
 }
@@ -2320,6 +2337,47 @@ func checkRestrictedRestoreSQL(path string) error {
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
+// writePgRestoreListWithoutExtensions removes host-managed extensions from the
+// restore TOC so the panel's non-superuser role never needs DROP/CREATE EXTENSION.
+func writePgRestoreListWithoutExtensions(ctx context.Context, bin, dumpPath, listPath string) error {
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	list, err := cmd.Output()
+	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return fmt.Errorf("read PostgreSQL restore list: %w", contextErr)
+		}
+		return fmt.Errorf("read PostgreSQL restore list: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	filtered := filterPgRestoreList(list)
+	if err := os.WriteFile(listPath, filtered, 0o600); err != nil {
+		return fmt.Errorf("write PostgreSQL restore list: %w", err)
+	}
+	return nil
+}
+
+func filterPgRestoreList(list []byte) []byte {
+	var out strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, ";") {
+			_, after, hasSemi := strings.Cut(line, ";")
+			if hasSemi {
+				fields := strings.Fields(after)
+				isExtension := len(fields) >= 3 && fields[2] == "EXTENSION"
+				isExtensionMetadata := len(fields) >= 5 && fields[4] == "EXTENSION"
+				if isExtension || isExtensionMetadata {
+					continue
+				}
+			}
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return []byte(out.String())
+}
+
 const (
 	importKindUnknown = iota
 	importKindPgDump
@@ -2400,6 +2458,9 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 		if migrationErr != nil {
 			return migrationErr
 		}
+		if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
+			return err
+		}
 		return database.ClearPostgresRestorePending(db)
 	})
 	if migrationErr != nil {
@@ -2465,10 +2526,23 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 	if err := sqlFile.Close(); err != nil {
 		return err
 	}
+	listFile, err := os.CreateTemp("", "x-ui-pg-restore-*.list")
+	if err != nil {
+		return fmt.Errorf("stage PostgreSQL restore list: %w", err)
+	}
+	listPath := listFile.Name()
+	if err := listFile.Close(); err != nil {
+		_ = os.Remove(listPath)
+		return err
+	}
+	defer os.Remove(listPath)
+	if err := writePgRestoreListWithoutExtensions(prepare, bin, tempPath, listPath); err != nil {
+		return err
+	}
 	// Render completely before opening a transaction. If archive decoding fails,
 	// no partly emitted SQL can reach the destination.
 	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--use-list="+listPath, "--file", sqlFile.Name(), tempPath)
 	var stderr bytes.Buffer
 	render.Stderr = &stderr
 	if err := render.Run(); err != nil {
