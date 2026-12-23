@@ -173,13 +173,13 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = coerceJsonObject(row.settings);
+  const rawSettings = structuredClone(coerceJsonObject(row.settings));
   const settings = (
     protocol === 'tuic'
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  const rawStream = coerceJsonObject(row.streamSettings);
+  const rawStream = structuredClone(coerceJsonObject(row.streamSettings));
   const streamSettings =
     Object.keys(rawStream).length > 0 ? (rawStream as StreamSettings) : undefined;
   if (streamSettings) {
@@ -213,7 +213,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       }
     }
   }
-  const sniffing = coerceJsonObject(row.sniffing) as unknown as Sniffing;
+  const sniffing = structuredClone(coerceJsonObject(row.sniffing)) as unknown as Sniffing;
 
   return {
     remark: row.remark ?? '',
