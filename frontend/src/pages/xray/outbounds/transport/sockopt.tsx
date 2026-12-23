@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AutoComplete, Form, Input, InputNumber, Select, Switch, Typography } from 'antd';
-import { Controller, useFormContext, useWatch } from 'react-hook-form';
+import { useFormContext, useWatch } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
 import { SockoptCustomField } from '@/lib/xray/forms/fields';
@@ -228,13 +228,9 @@ export default function SockoptForm({
               </FormField>
             </>
           )}
-          <Controller
-            control={control}
-            name="streamSettings.sockopt.customSockopt"
-            render={({ field }) => (
-              <SockoptCustomField value={field.value} onChange={field.onChange} />
-            )}
-          />
+          <FormField name={['streamSettings', 'sockopt', 'customSockopt']} noStyle>
+            <SockoptCustomField />
+          </FormField>
         </>
       )}
     </>
