@@ -83,12 +83,8 @@ type Inbound struct {
 	ShareAddrStrategy string   `json:"shareAddrStrategy" form:"shareAddrStrategy" gorm:"column:share_addr_strategy;default:node" validate:"omitempty,oneof=node listen custom"`
 	ShareAddr         string   `json:"shareAddr" form:"shareAddr" gorm:"column:share_addr"`
 
-	// NodeDeliveredFp is the wire fingerprint of the payload last known to be
-	// applied on this inbound's node (#7762). Alias adoption compares the row
-	// against it: a match — or an empty value, e.g. right after an upgrade —
-	// may be stamped as delivered, but a differing row holds an unsent master
-	// edit that must still be pushed. Internal bookkeeping, never user-edited.
-	NodeDeliveredFp string `json:"-" form:"-" gorm:"column:node_delivered_fp;default:''"`
+	// Last confirmed wire payload SHA-256 on this inbound's node (#7762); empty means unknown.
+	NodeDeliveredFp string `json:"-" form:"-" gorm:"->;column:node_delivered_fp;not null;default:''"`
 
 	DisableFlow bool `json:"disableFlow" form:"disableFlow" gorm:"column:disable_flow;default:false" example:"false"`
 

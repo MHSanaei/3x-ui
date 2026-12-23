@@ -272,6 +272,24 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 		if pushed, err := rt.ReconcileInbound(pushCtx, runtimeIb, existsOnNode); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
 		} else if pushed {
+			if recheck != nil {
+				if stale := recheck(); stale != nil {
+					rt.ForgetPushedInbound(runtimeIb.Tag)
+					saveCursor(ib.Id)
+					return errors.Join(append(errs, stale)...)
+				}
+			}
+			fp := runtime.InboundWireFingerprint(runtimeIb, nodeID)
+			if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
+				inboundID:  ib.Id,
+				nodeID:     nodeID,
+				generation: dbGen,
+				nodeGuid:   n.Guid,
+			}, fp); pErr != nil {
+				rt.ForgetPushedInbound(runtimeIb.Tag)
+				errs = append(errs, fmt.Errorf("persist delivered baseline for inbound %d: %w", ib.Id, pErr))
+				continue
+			}
 			rearmDeferredInboundDepletion(pushCtx, nodeID, ib.Id, dbGen)
 		}
 	}
@@ -1022,6 +1040,16 @@ func adoptedWireInbound(c, snapIb *model.Inbound, adoptedSettings string) *model
 		a.PreserveClientTraffic = snapIb.PreserveClientTraffic
 	}
 	return &a
+}
+
+// adoptedWireInboundForRow matches the persisted row after adoption, including
+// GORM's traffic_reset default on newly inserted inbounds.
+func adoptedWireInboundForRow(c, snapIb *model.Inbound, adoptedSettings string, isNew bool) *model.Inbound {
+	a := adoptedWireInbound(c, snapIb, adoptedSettings)
+	if isNew && a.TrafficReset == "" {
+		a.TrafficReset = "never"
+	}
+	return a
 }
 
 // snapshotDropsEveryHubClient reports a node that lists no clients where the hub
@@ -2208,13 +2236,32 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				updates["settings"] = adoptedSettings
 			}
 			var linkResult nodeInboundSyncResult
+			wireChanged := liftChanged || c.Settings != p.wireSettings || adoptedWireConfigChanged(c, snapIb)
+			var seededFP string
+			var wireForMemory *model.Inbound
 			rejected, err := withClientSyncSavepoint(tx, func() error {
 				if len(updates) > 0 {
 					if err := tx.Model(model.Inbound{}).Where("id = ?", c.Id).Updates(updates).Error; err != nil {
 						return err
 					}
 				}
-				return s.clientService.syncInboundClients(tx, c.Id, filtered, nil, true, &linkResult)
+				if err := s.clientService.syncInboundClients(tx, c.Id, filtered, nil, true, &linkResult); err != nil {
+					return err
+				}
+				if adopt && !dirty && !justPushed && (isNew || c.NodeDeliveredFp == "" || wireChanged) {
+					wireIb := adoptedWireInboundForRow(c, snapIb, p.wireSettings, isNew)
+					if built, bErr := s.buildInboundForNodePush(tx, wireIb); bErr == nil {
+						wireForMemory = built
+						fp := runtime.InboundWireFingerprint(built, nodeID)
+						if fp != "" && fp != c.NodeDeliveredFp {
+							if err := setInboundDeliveredFingerprintTx(tx, c.Id, nodeID, fp); err != nil {
+								return err
+							}
+							seededFP = fp
+						}
+					}
+				}
+				return nil
 			})
 			if err != nil {
 				return false, err
@@ -2227,9 +2274,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				syncFailedInbounds[c.Id] = struct{}{}
 				// The row holds what the node reported: pushing it back gets refused there and keeps the node dirty.
 				if isNew {
-					adoptedInbounds = append(adoptedInbounds, adoptedWireInbound(c, snapIb, p.wireSettings))
+					adoptedInbounds = append(adoptedInbounds, adoptedWireInboundForRow(c, snapIb, p.wireSettings, true))
 				}
 				continue
+			}
+			if seededFP != "" {
+				c.NodeDeliveredFp = seededFP
 			}
 			if len(updates) > 0 {
 				structuralChange = true
@@ -2240,8 +2290,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			storedSettingsChanged = storedSettingsChanged || settingsChanged
 			lifecycleLifted = lifecycleLifted || liftChanged
 			// Stamp the un-lifted wire blob so reconciliation can push lifecycle lifts.
-			if adopt && !isNew && (liftChanged || c.Settings != p.wireSettings || adoptedWireConfigChanged(c, snapIb)) {
-				adoptedInbounds = append(adoptedInbounds, adoptedWireInbound(c, snapIb, p.wireSettings))
+			if adopt && (isNew || wireChanged) {
+				if wireForMemory == nil {
+					wireForMemory = adoptedWireInboundForRow(c, snapIb, p.wireSettings, isNew)
+				}
+				adoptedInbounds = append(adoptedInbounds, wireForMemory)
 			}
 		}
 

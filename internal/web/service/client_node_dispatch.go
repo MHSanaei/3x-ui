@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -172,8 +173,9 @@ func (q *nodeConfigQueue) releaseLive() {
 }
 
 type inboundClientMutation struct {
-	lock *inboundMutationLock
-	turn *nodeConfigTurn
+	lock  *inboundMutationLock
+	turn  *nodeConfigTurn
+	dbGen uint64
 }
 
 func beginInboundClientMutation(inboundID int) *inboundClientMutation {
@@ -226,6 +228,7 @@ func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConf
 		}
 		return (&NodeService{}).MarkNodeDirtyTx(tx, nodeID)
 	}, func() {
+		m.dbGen = database.ConnectionGeneration()
 		m.turn = reserveNodeConfigTurn(nodeID, inbound.Id, work)
 		if afterCommit != nil {
 			afterCommit()
@@ -239,8 +242,10 @@ func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConf
 }
 
 type nodeClientBatch struct {
-	result runtime.ClientApplyResult
-	err    error
+	result     runtime.ClientApplyResult
+	err        error
+	generation uint64
+	nodeGuid   string
 }
 
 func (b *nodeClientBatch) acknowledge(result runtime.ClientApplyResult, err error) bool {
@@ -281,7 +286,10 @@ func (m *inboundClientMutation) push(s *ClientService, rt runtime.Runtime, inbou
 		}
 	}()
 	started := time.Now()
-	var batch nodeClientBatch
+	batch := nodeClientBatch{
+		generation: m.dbGen,
+		nodeGuid:   loadNodeGuid(nodeID),
+	}
 	complete = apply(ctx, &batch)
 	s.recordClientNodePush(nodeID, complete || batch.err != nil || batch.result.DownstreamPending, batch.result, batch.err)
 	if batch.err != nil {

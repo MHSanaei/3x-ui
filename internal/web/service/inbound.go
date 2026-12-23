@@ -2270,8 +2270,23 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	// settings/client history and just flips the enable flag.
 	if inbound.NodeID != nil {
 		if push {
+			dbGen := database.ConnectionGeneration()
+			nodeID := *inbound.NodeID
+			nodeGuid := loadNodeGuid(nodeID)
 			if err := rt.UpdateInbound(context.Background(), inbound, inbound); err != nil {
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
+			} else if rem, ok := rt.(*runtime.Remote); ok {
+				fp := runtime.InboundWireFingerprint(inbound, nodeID)
+				if pErr := persistInboundDeliveredFingerprint(context.Background(), deliveredFingerprintGuard{
+					inboundID:  inbound.Id,
+					nodeID:     nodeID,
+					generation: dbGen,
+					nodeGuid:   nodeGuid,
+				}, fp); pErr != nil {
+					rem.ForgetPushedInbound(inbound.Tag)
+					_ = (&NodeService{}).MarkNodeDirty(nodeID)
+					logger.Warningf("SetInboundEnable: persist delivered baseline for node %d inbound %d failed: %v", nodeID, inbound.Id, pErr)
+				}
 			}
 		}
 		return false, nil

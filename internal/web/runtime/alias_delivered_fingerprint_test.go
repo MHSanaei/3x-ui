@@ -7,11 +7,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// TestAdoptInboundAliasPushesRowEditedAfterLastDelivery: after a master restart
-// the alias association is rediscovered, but an edit made on the master since
-// the last delivered push must still reach the node (#7762). Stamping such a
-// row as delivered used to swallow the edit and let the next clean sync copy
-// the node's old config back over the master.
+// After restart, an alias whose row differs from its durable baseline stays
+// unstamped so reconcile pushes the unsent master edit (#7762).
 func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 	srv, counts := newCountingNodeServer(t, `{"success":true}`)
 
@@ -45,9 +42,7 @@ func TestAdoptInboundAliasPushesRowEditedAfterLastDelivery(t *testing.T) {
 	}
 }
 
-// TestAdoptInboundAliasStampsRowMatchingLastDelivery: a row identical to the
-// last delivered payload is already on the node; adoption keeps the skip stamp
-// so an unedited aliased inbound is not pushed (the #6197 guarantee).
+// A row matching its durable baseline keeps the #6197 skip stamp on adoption.
 func TestAdoptInboundAliasStampsRowMatchingLastDelivery(t *testing.T) {
 	srv, counts := newCountingNodeServer(t, `{"success":true}`)
 
@@ -65,9 +60,8 @@ func TestAdoptInboundAliasStampsRowMatchingLastDelivery(t *testing.T) {
 	}
 }
 
-// TestAdoptInboundAliasKeepsStampWithoutDeliveredFingerprint: with nothing
-// stored (e.g. right after an upgrade) adoption keeps the pre-#7762 behavior
-// of accepting the node's deployed payload as delivered.
+// Without a durable baseline (upgraded row), adoption keeps legacy skip behavior
+// in memory without mutating persisted state.
 func TestAdoptInboundAliasKeepsStampWithoutDeliveredFingerprint(t *testing.T) {
 	srv, counts := newCountingNodeServer(t, `{"success":true}`)
 
@@ -84,9 +78,7 @@ func TestAdoptInboundAliasKeepsStampWithoutDeliveredFingerprint(t *testing.T) {
 	}
 }
 
-// TestAdoptInboundAliasStillRoutesEstablishedAlias: an established alias must
-// keep routing to the deployed remote id even when its row carries an unsent
-// edit, so the push lands on the node's inbound rather than creating a new one.
+// An established alias keeps routing to the deployed remote ID without restamping.
 func TestAdoptInboundAliasStillRoutesEstablishedAlias(t *testing.T) {
 	srv, counts := newCountingNodeServer(t, `{"success":true}`)
 

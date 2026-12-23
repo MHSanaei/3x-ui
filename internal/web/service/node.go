@@ -1016,6 +1016,39 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				return false, nil
 			}
 			// CAS the preceding transition fields so side effects compare against the exact predecessor.
+			peerSwapped := old.Guid != "" && p.Guid != "" && old.Guid != p.Guid
+			if peerSwapped {
+				var rows int64
+				err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+					q := nodeBindingWhere(tx, old, storedToken).Where(
+						"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
+						old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+					)
+					if requireEnabled {
+						q = q.Where("enable = ?", true)
+					}
+					if p.LastHeartbeat > 0 {
+						q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
+					}
+					res := q.Updates(updates)
+					if res.Error != nil {
+						return res.Error
+					}
+					rows = res.RowsAffected
+					if rows == 0 {
+						return nil
+					}
+					return clearNodeDeliveredFingerprintsTx(tx, id)
+				}, nil)
+				if err != nil {
+					return false, err
+				}
+				if rows != 0 {
+					updated = true
+					break
+				}
+				continue
+			}
 			q := nodeBindingWhere(db, old, storedToken).Where(
 				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
 				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
@@ -1044,7 +1077,16 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				return false, err
 			}
 		}
-		if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		if old.Guid != "" && p.Guid != "" && old.Guid != p.Guid {
+			if err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+				if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+					return err
+				}
+				return clearNodeDeliveredFingerprintsTx(tx, id)
+			}, nil); err != nil {
+				return false, err
+			}
+		} else if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return false, err
 		}
 	}
