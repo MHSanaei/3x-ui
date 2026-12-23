@@ -205,3 +205,23 @@ describe('RuleFormModal webhook', () => {
     expect(onConfirm.mock.calls[0][0]).not.toHaveProperty('webhook');
   });
 });
+
+// The pattern check asks the panel, and until it answers the dialog is still on screen.
+describe('RuleFormModal while an attribute pattern is being checked', () => {
+  it('adds the rule once when confirm is pressed twice', async () => {
+    const answers: ((msg: Msg<unknown>) => void)[] = [];
+    vi.spyOn(HttpUtil, 'post').mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const onConfirm = openRule({
+      type: 'field',
+      attrs: { ':path': '^/api' },
+      outboundTag: 'direct',
+    });
+    const confirm = document.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement;
+    await act(async () => fireEvent.click(confirm));
+    await act(async () => fireEvent.click(confirm));
+    await act(async () => answers.forEach((answer) => answer(new Msg(true, ''))));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+});

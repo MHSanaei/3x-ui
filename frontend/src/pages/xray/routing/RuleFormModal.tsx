@@ -224,6 +224,7 @@ export default function RuleFormModal({
   const initialMatchersRef = useRef<MatcherSnapshot | null>(null);
   const [formError, setFormError] = useState('');
   const [attrErrors, setAttrErrors] = useState<string[]>([]);
+  const [checkingAttrs, setCheckingAttrs] = useState(false);
 
   const openRule = open ? rule : undefined;
   const [checkedRule, setCheckedRule] = useState<typeof openRule>(undefined);
@@ -408,9 +409,12 @@ export default function RuleFormModal({
       });
       if (problems.length > 0) return;
       if (v.attrs.length > 0) {
+        // Until the panel answers the dialog takes no second confirm and does not close.
+        setCheckingAttrs(true);
         const errors = await Promise.all(
           v.attrs.map(([name, pattern]) => (name ? validateGoRegex(pattern) : '')),
         );
+        setCheckingAttrs(false);
         setAttrErrors(errors);
         if (errors.some(Boolean)) return;
       }
@@ -431,6 +435,7 @@ export default function RuleFormModal({
       cancelText={t('close')}
       mask={{ closable: false }}
       width={640}
+      confirmLoading={checkingAttrs}
       onOk={submit}
       onCancel={onClose}
     >
