@@ -44,6 +44,13 @@ it.each([
   },
 );
 
+it.each([
+  { label: 'never expires', expiryTime: 0 },
+  { label: 'an unchanged positive absolute timestamp', expiryTime: 946_684_800_000 },
+])('keeps $label expiryTime $expiryTime when saved unchanged', async ({ expiryTime }) => {
+  expect(await savedExpiry(renderEdit(expiryTime))).toBe(expiryTime);
+});
+
 it('does not turn a typed period under a millisecond into never expires', async () => {
   const save = renderEdit(-86_400_000);
   fireEvent.change(await screen.findByRole('spinbutton', { name: 'Duration (days)' }), {
