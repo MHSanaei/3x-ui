@@ -733,3 +733,65 @@ describe('stream keys in the spelling of the core', () => {
     });
   });
 });
+
+function savedSettings(protocol: string, settings: Record<string, unknown>) {
+  const form = rawInboundToFormValues({ port: 1080, protocol, settings });
+  return JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).settings);
+}
+
+describe('Mixed UDP address', () => {
+  it('leaves the key out when the field is blank, the core crashes on an empty one', () => {
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true, ip: ' ' })).toEqual({
+      auth: 'noauth',
+      udp: true,
+    });
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true })).not.toHaveProperty('ip');
+  });
+
+  it('keeps a stored loopback address', () => {
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true, ip: '127.0.0.1' }).ip).toBe(
+      '127.0.0.1',
+    );
+  });
+});
+
+describe('settings.users, the name upstream examples use', () => {
+  const users = [{ user: 'alice', pass: 'secret' }];
+
+  it('keeps the accounts of a pasted HTTP or Mixed config', () => {
+    for (const protocol of ['http', 'mixed']) {
+      const pasted = InboundFormSchema.parse({ port: 1080, protocol, settings: { users } });
+      const saved = JSON.parse(formValuesToWirePayload(pasted).settings);
+      expect(saved.accounts).toEqual(users);
+      expect(saved).not.toHaveProperty('users');
+    }
+  });
+
+  it('lets accounts win, as the core does', () => {
+    const accounts = [{ user: 'bob', pass: 'other' }];
+    expect(savedSettings('http', { accounts, users }).accounts).toEqual(accounts);
+  });
+
+  it('shows the clients of an imported VLESS inbound', () => {
+    const client = (vlessRow.settings as { clients: { email: string }[] }).clients[0];
+    const form = rawInboundToFormValues({
+      ...vlessRow,
+      settings: { decryption: 'none', users: [client] },
+    });
+    expect((form.settings as { clients: unknown }).clients).toEqual([client]);
+  });
+});
+
+it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
+  expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
+  expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
+});
+
+// The core needs four numbers or more and divides by the second and fourth only.
+it('takes every VLESS testseed the core takes', () => {
+  const save = (testseed: number[]) =>
+    savedSettings('vless', { clients: [], decryption: 'none', testseed }).testseed;
+  expect(save([0, 1, 0, 1, 7])).toEqual([0, 1, 0, 1, 7]);
+  expect(() => save([900, 0, 900, 256])).toThrow();
+  expect(() => save([900, 500, 900])).toThrow();
+});

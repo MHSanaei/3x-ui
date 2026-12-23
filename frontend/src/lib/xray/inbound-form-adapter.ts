@@ -16,6 +16,7 @@ import {
   VlessClientSchema,
   VmessClientSchema,
   WireguardClientSchema,
+  foldUsersAlias,
 } from '@/schemas/protocols/inbound';
 import type { StreamSettings } from '@/schemas/api/inbound';
 import type { Sniffing } from '@/schemas/primitives';
@@ -24,7 +25,7 @@ import {
   dropEmptyFinalMask,
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
-import { canEnableSniffing } from '@/lib/xray/protocol-capabilities';
+import { canEnableSniffing, isProxyInbound } from '@/lib/xray/protocol-capabilities';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
 import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
 import {
@@ -175,13 +176,19 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = coerceJsonObject(row.settings);
+  const rawSettings = foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<
+    string,
+    unknown
+  >;
   const settings = (
     protocol === 'tuic'
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  const rawStream = coerceJsonObject(row.streamSettings);
+  let rawStream = coerceJsonObject(row.streamSettings);
+  // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
+  if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
+    rawStream = { network: 'tcp', security: 'none' };
   const streamSettings =
     Object.keys(rawStream).length > 0 ? (rawStream as StreamSettings) : undefined;
   if (streamSettings) {

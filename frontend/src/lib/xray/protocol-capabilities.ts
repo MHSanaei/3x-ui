@@ -124,6 +124,11 @@ export function canEnableTlsFlow(values: CapabilityProtocolSlice): boolean {
   return hasVlessEncryption(values.settings);
 }
 
+// An HTTP or Mixed inbound takes TLS and socket options over plain TCP, no other transport or security.
+export function isProxyInbound(protocol: string): boolean {
+  return protocol === 'http' || protocol === 'mixed';
+}
+
 export function canEnableStream(values: { protocol: string }): boolean {
   return STREAM_PROTOCOLS.includes(values.protocol);
 }

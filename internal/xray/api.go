@@ -523,6 +523,31 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 	return validateHandlerSettings(built.ProxySettings)
 }
 
+// ValidateInboundConfig is ValidateOutboundConfig for an inbound JSON object. Files are not judged; hosted
+// tells whether this host is the one running the inbound.
+func ValidateInboundConfig(inbound []byte, hosted bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = common.NewErrorf("xray-core config loader panicked: %v", r)
+		}
+	}()
+
+	checked, err := inboundCheckInput(inbound, hosted)
+	if err != nil {
+		return err
+	}
+	detour := new(conf.InboundDetourConfig)
+	if err := json.Unmarshal(checked, detour); err != nil {
+		return err
+	}
+	if err := checkUntrustedBuildInput(detour.StreamSetting, checked); err != nil {
+		return err
+	}
+	localizeNoiseScripts(detour.StreamSetting)
+	_, err = detour.Build()
+	return err
+}
+
 // ValidateXMCMask builds an "xmc" finalmask's settings through the vendored loader, which owns the
 // profile, password, padding, channel and Yggdrasil rules (#6487, #7402, #7416, #7456).
 func ValidateXMCMask(settings []byte) error {

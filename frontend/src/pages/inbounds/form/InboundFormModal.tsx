@@ -40,6 +40,8 @@ import {
   canEnableSniffing,
   canEnableStream,
   canEnableTls,
+  canEnableTlsFlow,
+  isProxyInbound,
   isSS2022,
 } from '@/lib/xray/protocol-capabilities';
 import {
@@ -307,7 +309,8 @@ export default function InboundFormModal({
   const mixedUdpOn = (useWatch({ control, name: 'settings.udp' }) ?? false) as boolean;
   const network = (useWatch({ control, name: 'streamSettings.network' }) ?? '') as string;
   const security = (useWatch({ control, name: 'streamSettings.security' }) ?? 'none') as string;
-  const streamEnabled = canEnableStream({ protocol });
+  const proxyInbound = isProxyInbound(protocol);
+  const streamEnabled = proxyInbound || canEnableStream({ protocol });
   const sniffingSupported = canEnableSniffing({ protocol });
   /*
    * Wireguard (always a UDP listener) and Tunnel (dokodemo-door) expose no
@@ -317,6 +320,7 @@ export default function InboundFormModal({
    * picker and the per-network sub-forms are hidden.
    */
   const hasSelectableTransport =
+    !proxyInbound &&
     protocol !== Protocols.HYSTERIA &&
     protocol !== Protocols.MASQUE &&
     protocol !== Protocols.WIREGUARD &&
@@ -589,6 +593,8 @@ export default function InboundFormModal({
         });
       } else if (next === Protocols.WIREGUARD || next === Protocols.TUNNEL) {
         setV('streamSettings', { security: 'none' });
+      } else if (isProxyInbound(next)) {
+        setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
       } else {
         const current = getV('streamSettings') as { network?: string } | undefined;
         if (current?.network === 'hysteria' || current?.network === 'masque' || !current?.network) {
@@ -939,8 +945,11 @@ export default function InboundFormModal({
           saving={saving}
           selectedVlessAuth={selectedVlessAuth}
           vlessAuthKind={vlessAuthKind}
-          network={network}
-          security={security}
+          visionCapable={canEnableTlsFlow({
+            protocol,
+            settings: { decryption: vlessDecryption, encryption: vlessEncryption },
+            streamSettings: { network, security },
+          })}
           getNewVlessEnc={getNewVlessEnc}
           clearVlessEnc={clearVlessEnc}
         />
@@ -1093,8 +1102,8 @@ export default function InboundFormModal({
       <SockoptForm toggleSockopt={toggleSockopt} network={network} />
 
       {/* Transport masks don't apply to tunnel (a transparent forwarder), so
-          its stream tab is just sockopt + TProxy. */}
-      {protocol !== Protocols.TUNNEL && (
+          its stream tab is just sockopt + TProxy. No proxy client applies one either. */}
+      {protocol !== Protocols.TUNNEL && !proxyInbound && (
         <Controller
           control={control}
           name="streamSettings.finalmask"
@@ -1114,12 +1123,14 @@ export default function InboundFormModal({
     </>
   );
 
-  const tlsOk = canEnableTls({ protocol, streamSettings: { network, security } });
-  const realityOk = canEnableReality({
-    protocol,
-    settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
-    streamSettings: { network, security },
-  });
+  const tlsOk = proxyInbound || canEnableTls({ protocol, streamSettings: { network, security } });
+  const realityOk =
+    !proxyInbound &&
+    canEnableReality({
+      protocol,
+      settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+      streamSettings: { network, security },
+    });
   const tlsOnly = protocol === Protocols.HYSTERIA || protocol === Protocols.MASQUE;
 
   const securityTab = (

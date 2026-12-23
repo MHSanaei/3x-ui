@@ -440,6 +440,54 @@ describe('InboundFormModal', () => {
     });
   });
 
+  // The core's HTTP and Mixed servers speak HTTP/1.1 only, so a client that negotiates h2 with the
+  // default ALPN gets no proxy.
+  it.each(['http', 'mixed'])('puts a new or stored %s inbound behind TLS', async (protocol) => {
+    const post = vi.mocked(HttpUtil.post);
+    for (const mode of ['add', 'edit']) {
+      post.mockClear();
+      if (mode === 'add') {
+        renderModal();
+        chooseProtocol(protocol);
+      } else {
+        await renderCloneLikeEdit(
+          new DBInbound({
+            id: 43,
+            port: 41235,
+            protocol,
+            settings: { auth: 'password', accounts: [{ user: 'u', pass: 'p' }] },
+            streamSettings: '',
+          }),
+        );
+      }
+      fireEvent.click(await screen.findByRole('tab', { name: 'Stream' }));
+      expect(screen.queryByRole('combobox', { name: 'Transmission' })).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+      expect(screen.queryByRole('radio', { name: 'Reality' })).toBeNull();
+      fireEvent.click(screen.getByRole('radio', { name: 'TLS' }));
+      fireEvent.change(await screen.findByLabelText('Public Key'), {
+        target: { value: '/etc/ssl/certs/p.crt' },
+      });
+      fireEvent.change(screen.getByLabelText('Private Key'), {
+        target: { value: '/etc/ssl/private/p.key' },
+      });
+      fireEvent.click(primaryButton());
+
+      const isSave = ([url]: unknown[]) => /inbounds\/(add|update)/.test(String(url));
+      await waitFor(() => expect(post.mock.calls.some(isSave)).toBe(true));
+      const payload = post.mock.calls.find(isSave)![1] as { streamSettings: string };
+      expect(JSON.parse(payload.streamSettings)).toMatchObject({
+        network: 'tcp',
+        security: 'tls',
+        tlsSettings: {
+          alpn: ['http/1.1'],
+          certificates: [{ certificateFile: '/etc/ssl/certs/p.crt' }],
+        },
+      });
+      cleanup();
+    }
+  });
+
   // xray-core refuses a udphop mask on a listener ("client only"), so an inbound keeps its
   // advertised hop range in quicParams.udpHop: the client-side lift must not run here.
   it('keeps an inbound hop range in quicParams.udpHop on save', async () => {
@@ -797,6 +845,20 @@ describe('VLESS fallback safety', () => {
       screen.getByText(/Remove and save fallback rules before enabling VLESS decryption/),
     ).toBeTruthy();
   });
+  // The core runs Vision inside VLESS encryption on any transport, and the seed with it.
+  it.each([
+    ['mlkem768x25519plus.native.600s.key', true],
+    ['none', false],
+  ])('offers the Vision seed over WebSocket with decryption %s: %s', async (decryption, shown) => {
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], decryption, encryption: 'none' };
+    inbound.streamSettings = { network: 'ws', security: 'none', wsSettings: { path: '/' } };
+    await renderCloneLikeEdit(inbound);
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await screen.findByLabelText('Decryption');
+    expect(screen.queryAllByRole('spinbutton', { name: /testseed/i })).toHaveLength(shown ? 4 : 0);
+  });
+
   it('uses server decryption rather than outbound encryption for eligibility', async () => {
     const inbound = cloneLikeVlessInbound('example.com:443');
     inbound.settings = { clients: [], decryption: 'none', encryption: 'link-only-key' };
