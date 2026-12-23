@@ -90,7 +90,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 		m.mu.RUnlock()
 		return rt, nil
 	}
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		m.mu.RUnlock()
 		return rt, nil
 	}
@@ -98,7 +98,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		return rt, nil
 	}
 	n, err := loadNode(*nodeID)
@@ -130,7 +130,8 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 		return nil, errors.New("node is nil")
 	}
 	matches := func(rt *Remote) bool {
-		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+		return rt.dbGeneration == database.ConnectionGeneration() &&
+			sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
 	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
@@ -158,7 +159,7 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if previous := m.remotes[node.Id]; previous != nil {
 		previous.invalidateSnapshotIdentity()
 	}
-	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
+	rt := NewRemote(node, m.egressResolver)
 	m.remotes[node.Id] = rt
 	return rt, nil
 }
