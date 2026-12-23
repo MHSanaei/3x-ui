@@ -3,8 +3,7 @@ import { InputNumber, Select, Switch } from 'antd';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
-
-import { isMultiplexAllowed } from '../outbound-form-helpers';
+import { multiplexScope } from '@/lib/xray/multiplex';
 
 interface MultiplexFormProps {
   protocol: string;
@@ -16,7 +15,8 @@ export default function MultiplexForm({ protocol, network, flow = '' }: Multiple
   const { t } = useTranslation();
   const { control } = useFormContext();
   const enabled = !!useWatch({ control, name: 'multiplex.enabled' });
-  if (!isMultiplexAllowed(protocol, flow, network)) return null;
+  const scope = multiplexScope(protocol, flow, network);
+  if (!scope) return null;
   // The core refuses "skip" on XDRIVE, which has no connection outside the multiplexed one.
   const udp443 = network === 'xdrive' ? ['reject', 'allow'] : ['reject', 'allow', 'skip'];
   return (
@@ -31,19 +31,23 @@ export default function MultiplexForm({ protocol, network, flow = '' }: Multiple
       </FormField>
       {enabled && (
         <>
-          <FormField
-            label={t('pages.xray.outboundForm.maxInnerConns')}
-            tooltip={t('pages.xray.outboundForm.maxInnerConnsHint')}
-            name={['multiplex', 'maxInnerConns']}
-          >
-            <InputNumber min={0} max={32767} precision={0} />
-          </FormField>
-          <FormField
-            label={t('pages.xray.outboundForm.maxReuseTimes')}
-            name={['multiplex', 'maxReuseTimes']}
-          >
-            <InputNumber min={0} precision={0} placeholder="1024" />
-          </FormField>
+          {scope === 'all' && (
+            <>
+              <FormField
+                label={t('pages.xray.outboundForm.maxInnerConns')}
+                tooltip={t('pages.xray.outboundForm.maxInnerConnsHint')}
+                name={['multiplex', 'maxInnerConns']}
+              >
+                <InputNumber min={0} max={32767} precision={0} />
+              </FormField>
+              <FormField
+                label={t('pages.xray.outboundForm.maxReuseTimes')}
+                name={['multiplex', 'maxReuseTimes']}
+              >
+                <InputNumber min={0} precision={0} placeholder="1024" />
+              </FormField>
+            </>
+          )}
           <FormField
             label={t('pages.xray.outboundForm.xudpMaxInnerConns')}
             name={['multiplex', 'xudpMaxInnerConns']}

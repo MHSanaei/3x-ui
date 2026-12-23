@@ -1,5 +1,6 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import { freedomDomainStrategyFromWire } from '@/lib/xray/outbound-form-adapter';
+import { toMatcherEntries } from '../routing/helpers';
 import { blockedSettings, directSettings } from './constants';
 
 // Freedom resolves through the socket layer, so the outbound root and its own
@@ -61,25 +62,28 @@ export function setDirectFreedomStrategy(t: XraySettingsValue, next: string): vo
   else ob.streamSettings = stream;
 }
 
+type Rule = Record<string, unknown>;
+
+// Basic Routing speaks for all traffic, so a rule narrowed by any other key, switched off or
+// named by someone belongs to its author.
+function isBasicRule(rule: Rule | null | undefined, outboundTag: string, property: string) {
+  if (!rule || rule.outboundTag !== outboundTag || rule.enabled === false) return false;
+  if (rule[property] == null) return false;
+  const basicKeys = ['type', 'enabled', 'outboundTag', property];
+  return Object.entries(rule).every(
+    ([key, value]) => basicKeys.includes(key) || value == null || value === '',
+  );
+}
+
 export function ruleGetter(
   t: XraySettingsValue | null,
   outboundTag: string,
   property: string,
 ): string[] {
-  if (!t?.routing?.rules) return [];
-  const out: string[] = [];
-  for (const rule of t.routing.rules) {
-    if (
-      rule &&
-      Object.prototype.hasOwnProperty.call(rule, property) &&
-      Object.prototype.hasOwnProperty.call(rule, 'outboundTag') &&
-      rule.outboundTag === outboundTag
-    ) {
-      const v = (rule as Record<string, unknown>)[property];
-      if (Array.isArray(v)) out.push(...(v as string[]));
-    }
-  }
-  return out;
+  const rules = (t?.routing?.rules ?? []) as Rule[];
+  return rules
+    .filter((rule) => isBasicRule(rule, outboundTag, property))
+    .flatMap((rule) => toMatcherEntries(rule[property]));
 }
 
 export function ruleSetter(
@@ -89,31 +93,13 @@ export function ruleSetter(
   data: string[],
 ): void {
   if (!t.routing) return;
-  if (!Array.isArray(t.routing.rules)) t.routing.rules = [];
-  const current = ruleGetter(t, outboundTag, property);
-  if (current.length === 0) {
-    t.routing.rules.push({ type: 'field', outboundTag, [property]: data });
-    return;
-  }
-  const next: typeof t.routing.rules = [];
-  let inserted = false;
-  for (const rule of t.routing.rules) {
-    const matches =
-      rule &&
-      Object.prototype.hasOwnProperty.call(rule, property) &&
-      Object.prototype.hasOwnProperty.call(rule, 'outboundTag') &&
-      rule.outboundTag === outboundTag;
-    if (matches) {
-      if (!inserted && data.length > 0) {
-        (rule as Record<string, unknown>)[property] = data;
-        next.push(rule);
-        inserted = true;
-      }
-    } else {
-      next.push(rule);
-    }
-  }
-  t.routing.rules = next;
+  const rules = (t.routing.rules ?? []) as Rule[];
+  const own = rules.find((rule) => isBasicRule(rule, outboundTag, property));
+  const next = rules.filter((rule) => rule === own || !isBasicRule(rule, outboundTag, property));
+  if (own && data.length > 0) own[property] = data;
+  else if (own) next.splice(next.indexOf(own), 1);
+  else if (data.length > 0) next.push({ type: 'field', outboundTag, [property]: data });
+  t.routing.rules = next as typeof t.routing.rules;
 }
 
 export function syncOutbound(t: XraySettingsValue, tag: string, settings: Record<string, unknown>) {

@@ -522,6 +522,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -554,6 +557,10 @@
           },
           "subListen": {
             "type": "string"
+          },
+          "subPageEnable": {
+            "nullable": true,
+            "type": "boolean"
           },
           "subPath": {
             "type": "string"
@@ -865,6 +872,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",
@@ -1452,6 +1460,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -1484,6 +1495,10 @@
           },
           "subListen": {
             "type": "string"
+          },
+          "subPageEnable": {
+            "nullable": true,
+            "type": "boolean"
           },
           "subPath": {
             "type": "string"
@@ -1805,6 +1820,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",
@@ -5406,7 +5422,7 @@
         "type": "object"
       },
       "MixedProxyLink": {
-        "description": "MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous\nset of a noauth inbound, and Plain is \"\" when a colon would make it ambiguous.",
+        "description": "MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous\nset of a noauth inbound. Plain is \"\" when a colon would make it ambiguous; behind TLS only HTTP is set.",
         "properties": {
           "account": {
             "example": 1,
@@ -10034,7 +10050,7 @@
         ],
         "summary": "List the proxy links of an owned Mixed inbound.",
         "operationId": "get_panel_api_inbounds_id_mixedLinks",
-        "description": "Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.",
+        "description": "Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. Behind TLS only http is set, as an https:// link, and an endpoint behind REALITY has no links. The response holds the passwords and is sent with Cache-Control: no-store.",
         "parameters": [
           {
             "name": "id",

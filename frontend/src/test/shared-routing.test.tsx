@@ -126,13 +126,21 @@ describe('SharedRoutingModal', () => {
     expect(within(form).queryByText('Inbound tags')).toBeNull();
     const outbound = within(form).getAllByRole('combobox').at(-2) as HTMLInputElement;
     fireEvent.change(outbound, { target: { value: 'warp' } });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Port' }), {
+      target: { value: '443' },
+    });
     fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     const sent = post.mock.calls[0][1] as { rules: Record<string, unknown>[] };
     expect(sent.rules).toHaveLength(2);
-    expect(sent.rules[1]).toEqual({ type: 'field', enabled: true, outboundTag: 'warp' });
+    expect(sent.rules[1]).toEqual({
+      type: 'field',
+      enabled: true,
+      port: '443',
+      outboundTag: 'warp',
+    });
   });
 });
 

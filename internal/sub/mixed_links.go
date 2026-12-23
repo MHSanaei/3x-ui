@@ -33,17 +33,33 @@ func (s *SubService) mixedProxyLinks(source *model.Inbound) service.MixedProxyLi
 		target = &clone
 	}
 	anonymous := settings["auth"] == "noauth"
+	security, _ := unmarshalStreamSettings(inbound.StreamSettings)["security"].(string)
 	for _, e := range s.advertisedEndpoints(target) {
+		applied := security
+		if e.ForceTls != "same" {
+			applied = e.ForceTls
+		}
 		host := strings.Trim(e.Address, "[]")
 		endpoint := service.MixedProxyEndpoint{
 			Address: net.JoinHostPort(host, strconv.Itoa(e.Port)),
 			Links:   []service.MixedProxyLink{},
 		}
+		accounts := make([]*service.MixedProxyAccount, 0, len(out.Accounts)+1)
 		if anonymous {
-			endpoint.Links = append(endpoint.Links, mixedProxyLink(host, e.Port, endpoint.Address, nil))
+			accounts = append(accounts, nil)
 		}
 		for i := range out.Accounts {
-			endpoint.Links = append(endpoint.Links, mixedProxyLink(host, e.Port, endpoint.Address, &out.Accounts[i]))
+			accounts = append(accounts, &out.Accounts[i])
+		}
+		for _, account := range accounts {
+			switch strings.ToLower(applied) {
+			case "tls":
+				endpoint.Links = append(endpoint.Links, mixedTLSProxyLink(endpoint.Address, account))
+			case "reality":
+				// No proxy client speaks REALITY, so such an endpoint has nothing to copy.
+			default:
+				endpoint.Links = append(endpoint.Links, mixedProxyLink(host, e.Port, endpoint.Address, account))
+			}
 		}
 		out.Endpoints = append(out.Endpoints, endpoint)
 	}
@@ -65,6 +81,18 @@ func mixedProxyAccounts(settings map[string]any) []service.MixedProxyAccount {
 		}
 	}
 	return accounts
+}
+
+// mixedTLSProxyLink leaves the other formats empty: neither a SOCKS link nor Telegram's can say that
+// the proxy is behind TLS.
+func mixedTLSProxyLink(address string, account *service.MixedProxyAccount) service.MixedProxyLink {
+	if account == nil {
+		return service.MixedProxyLink{HTTP: "https://" + address}
+	}
+	return service.MixedProxyLink{
+		Account: account.Number,
+		HTTP:    "https://" + encodeURIComponent(account.User) + ":" + encodeURIComponent(account.Pass) + "@" + address,
+	}
 }
 
 // mixedProxyLink escapes each credential on its own, so an @, : or # in it cannot move the

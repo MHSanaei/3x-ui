@@ -194,7 +194,14 @@ export function useRoutingColumns({
                 title={`VLESS route: ${record.vlessRoute}`}
               />
             )}
-            {!record.sourceIP && !record.sourcePort && !record.vlessRoute && (
+            {record.process && (
+              <CriterionRow
+                label="Process"
+                value={record.process}
+                title={`Process: ${record.process}`}
+              />
+            )}
+            {!record.sourceIP && !record.sourcePort && !record.vlessRoute && !record.process && (
               <span className="criterion-empty">—</span>
             )}
           </div>
@@ -205,14 +212,32 @@ export function useRoutingColumns({
         align: 'left',
         width: 150,
         key: 'comment',
-        render: (_v, record) =>
-          record.comment ? (
-            <Tooltip title={record.comment}>
-              <span className="rule-comment-cell">{record.comment}</span>
-            </Tooltip>
-          ) : (
-            <span className="criterion-empty">—</span>
-          ),
+        render: (_v, record) => (
+          <div className="criterion-flow">
+            {record.comment && (
+              <Tooltip title={record.comment}>
+                <span className="rule-comment-cell">{record.comment}</span>
+              </Tooltip>
+            )}
+            {record.ruleTag && (
+              <CriterionRow
+                label="Tag"
+                value={record.ruleTag}
+                title={`Rule tag: ${record.ruleTag}`}
+              />
+            )}
+            {record.webhook && (
+              <CriterionRow
+                label="Webhook"
+                value={record.webhook}
+                title={`Webhook: ${record.webhook}`}
+              />
+            )}
+            {!record.comment && !record.ruleTag && !record.webhook && (
+              <span className="criterion-empty">—</span>
+            )}
+          </div>
+        ),
       },
       {
         title: t('pages.inbounds.network'),
@@ -293,9 +318,28 @@ export function useRoutingColumns({
               {record.user && (
                 <CriterionRow label="User" value={record.user} title={`User: ${record.user}`} />
               )}
-              {inboundParts.length === 0 && !record.user && (
-                <span className="criterion-empty">—</span>
+              {record.localIP && (
+                <CriterionRow
+                  label="Local IP"
+                  value={record.localIP}
+                  title={`Local IP: ${record.localIP}`}
+                />
               )}
+              {record.localPort && (
+                <CriterionRow
+                  label="Local Port"
+                  value={record.localPort}
+                  title={`Local port: ${record.localPort}`}
+                />
+              )}
+              {record.localOS && (
+                <CriterionRow label="OS" value={record.localOS} title={`OS: ${record.localOS}`} />
+              )}
+              {inboundParts.length === 0 &&
+                !record.user &&
+                !record.localIP &&
+                !record.localPort &&
+                !record.localOS && <span className="criterion-empty">—</span>}
             </div>
           );
         },

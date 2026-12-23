@@ -34,7 +34,7 @@ const nodeBulkPushThreshold = 32
 
 // nodeClientPushTimeout bounds the synchronous per-client push: the change is
 // committed and the node flagged dirty, so a slow node defers to the reconcile.
-const nodeClientPushTimeout = 4 * time.Second
+var nodeClientPushTimeout = 4 * time.Second
 
 // nodeFanoutConcurrency bounds an operation that calls every node, as the heartbeat
 // does: one at a time, a few hanging nodes outlast the request's write timeout.

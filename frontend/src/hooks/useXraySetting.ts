@@ -266,8 +266,10 @@ export function useXraySetting(): UseXraySettingResult {
     if (syncingRef.current) return;
     try {
       const parsed = JSON.parse(next);
+      // The tabs get the shapes a load gives them, not every one the core accepts.
+      const known = XraySettingsValueSchema.safeParse(parsed);
       syncingRef.current = true;
-      setTemplateSettingsState(parsed);
+      setTemplateSettingsState(known.success ? known.data : parsed);
       syncingRef.current = false;
     } catch {
       /* ignore — wait for user to finish */

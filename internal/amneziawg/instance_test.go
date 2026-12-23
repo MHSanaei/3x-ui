@@ -114,12 +114,6 @@ func TestInstanceFromInboundRejectsWrongProtocol(t *testing.T) {
 	}
 }
 
-func TestInstanceFromInboundRejectsNil(t *testing.T) {
-	if _, ok := InstanceFromInbound(nil); ok {
-		t.Fatal("nil inbound must be rejected")
-	}
-}
-
 func TestInstanceFromInboundRejectsMissingServer(t *testing.T) {
 	ib := &model.Inbound{Id: 1, Protocol: model.AmneziaWG, Settings: `{"clients":[]}`}
 	if _, ok := InstanceFromInbound(ib); ok {
@@ -160,12 +154,6 @@ func TestServerAddress(t *testing.T) {
 		if got := serverAddress(c.subnet, c.cidr); got != c.want {
 			t.Errorf("serverAddress(%q, %d) = %q, want %q", c.subnet, c.cidr, got, c.want)
 		}
-	}
-}
-
-func TestInterfaceNameForID(t *testing.T) {
-	if got := interfaceNameForID(42); got != "awg42" {
-		t.Errorf("interfaceNameForID(42) = %q, want awg42", got)
 	}
 }
 

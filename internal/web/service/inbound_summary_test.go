@@ -257,8 +257,14 @@ func TestInboundSummaryUsesEffectiveHostingGUID(t *testing.T) {
 	}
 	chained := legacy
 	chained.Tag, chained.OriginNodeGuid = "chained", "leaf"
-	if err := db.Create(&[]model.Inbound{legacy, chained}).Error; err != nil {
+	inbounds := []model.Inbound{legacy, chained}
+	if err := db.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
+	}
+	for _, ib := range inbounds {
+		if err := (&ClientService{}).SyncInbound(nil, ib.Id, []model.Client{{Email: "client", Enable: true}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	guid := synthNodeGuid(nodeID)
 	svc := &InboundService{}
@@ -276,7 +282,7 @@ func TestInboundSummaryUsesEffectiveHostingGUID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().Add(-tc.age)
-			tree := map[string][]string{guid: {"client"}, "leaf": {"client"}}
+			tree := map[string][]string{guid: {"client", "client"}, "leaf": {"client", "CLIENT", "unrelated"}}
 			tags := map[string][]string{guid: tc.legacyTags, "leaf": {"chained"}}
 			proc.BeginNodeOnlinePoll(nodeID).Publish(proc, tree, tags, guid, 1, now, "")
 			rows, err := svc.GetInboundSummaries(t.Context(), 1)

@@ -97,6 +97,7 @@ func (p *groupedCreatePeer) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestGroupedCreateRecoversIndeterminateDelivery(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	for _, tc := range []struct {
 		name   string
 		reason string

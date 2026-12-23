@@ -95,6 +95,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 
+	subPageEnable, err := s.settingService.GetSubPageEnable()
+	if err != nil {
+		subPageEnable = true
+	}
+
 	subClashAutoDetect, err := s.settingService.GetSubClashAutoDetect()
 	if err != nil {
 		subClashAutoDetect = false
@@ -173,6 +178,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	SubJsonRules, err := s.settingService.GetSubJsonRules()
 	if err != nil {
 		SubJsonRules = ""
+	}
+
+	SubJsonDomainStrategy, err := s.settingService.GetSubJsonDomainStrategy()
+	if err != nil {
+		SubJsonDomainStrategy = ""
 	}
 
 	SubJsonRoutingRules, err := s.settingService.GetSubJsonRoutingRules()
@@ -380,11 +390,13 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBJsonAlwaysArray(subJsonAlwaysArray),
 		WithSUBJsonEnabled(subJsonEnable),
 		WithSUBClashEnabled(subClashEnable),
+		WithSUBPageEnabled(subPageEnable),
 		WithSUBEncryption(Encrypt),
 		WithSUBRemarkTemplate(RemarkTemplate),
 		WithSUBUpdateInterval(SubUpdates),
 		WithSUBJsonMux(SubJsonMux),
 		WithSUBJsonRules(SubJsonRules),
+		WithSUBJsonDomainStrategy(SubJsonDomainStrategy),
 		WithSUBJsonRoutingRules(SubJsonRoutingRules),
 		WithSUBJsonDns(SubJsonDns),
 		WithSUBJsonFinalMask(SubJsonFinalMask),
