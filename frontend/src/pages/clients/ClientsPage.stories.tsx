@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
@@ -7,6 +7,7 @@ import { expect, fireEvent, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
+import { FullbleedHost, MOBILE_VIEWPORTS } from '@/test/storybook-mobile';
 import { SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
 import ruRU from '../../../../internal/web/translation/ru-RU.json';
@@ -35,20 +36,6 @@ function Fixture({
   fullBleed?: boolean;
   retry?: boolean;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!fullBleed) return;
-    const parent = ref.current?.parentElement;
-    if (!parent) return;
-    const prevPadding = parent.style.padding;
-    const prevMinWidth = parent.style.minWidth;
-    parent.style.padding = '0';
-    parent.style.minWidth = '0';
-    return () => {
-      parent.style.padding = prevPadding;
-      parent.style.minWidth = prevMinWidth;
-    };
-  }, [fullBleed]);
   const [query] = useState(() => new QueryClient({ defaultOptions: { queries: { retry } } }));
   const content = (
     <QueryClientProvider client={query}>
@@ -59,16 +46,16 @@ function Fixture({
       </MemoryRouter>
     </QueryClientProvider>
   );
-  return (
+  const shell = (
     <div
-      ref={ref}
       data-testid="clients-layout-shell"
       dir={rtl ? 'rtl' : 'ltr'}
       style={fullBleed ? { width: '100%' } : width ? { width } : undefined}
     >
-      {rtl ? <ConfigProvider direction="rtl">{content}</ConfigProvider> : content}
+      {!fullBleed && rtl ? <ConfigProvider direction="rtl">{content}</ConfigProvider> : content}
     </div>
   );
+  return fullBleed ? <FullbleedHost rtl={rtl}>{shell}</FullbleedHost> : shell;
 }
 
 function response(obj: unknown, success = true) {
@@ -1079,13 +1066,6 @@ const MOBILE_STRIP_CLIENTS: StoryClient[] = Array.from({ length: 12 }, (_, index
   };
 });
 
-const STRIP_VIEWPORTS = {
-  mobile320: { name: 'Mobile 320', styles: { width: '320px', height: '720px' } },
-  mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } },
-  mobile768: { name: 'Mobile 768', styles: { width: '768px', height: '900px' } },
-  desktop769: { name: 'Desktop 769', styles: { width: '769px', height: '900px' } },
-} as const;
-
 type StripTheme = 'light' | 'dark' | 'ultra';
 
 const THEME_STORAGE_KEYS = ['theme-mode', 'dark-mode', 'isUltraDarkThemeEnabled'] as const;
@@ -1212,6 +1192,75 @@ async function scrollCardIntoStrip(canvasElement: HTMLElement) {
   return { card: card!, filterBar: filterBar!, x };
 }
 
+function cardFocusableControls(card: HTMLElement) {
+  return Array.from(
+    card.querySelectorAll<HTMLElement>('input[type="checkbox"], button:not([disabled])'),
+  ).filter((element) => element.tabIndex >= 0);
+}
+
+async function arrangeObscuredCardFocus(canvasElement: HTMLElement) {
+  const cards = Array.from(canvasElement.querySelectorAll<HTMLElement>('.client-card'));
+  expect(cards.length).toBeGreaterThan(1);
+  const targetControls = cardFocusableControls(cards[0]!);
+  const target = targetControls[targetControls.length - 1]!;
+  const source = cardFocusableControls(cards[1]!)[0]!;
+  expect(target).toBeDefined();
+  expect(source).toBeDefined();
+  const docTop = target.getBoundingClientRect().top + window.scrollY;
+  window.scrollTo(0, Math.max(0, docTop - 20));
+  const filterBar = canvasElement.querySelector<HTMLElement>('.filter-bar.mobile')!;
+  expect(filterBar).not.toBeNull();
+  await waitFor(() => {
+    expect(window.scrollY).toBeGreaterThan(0);
+    expect(Math.round(filterBar.getBoundingClientRect().top)).toBe(60);
+    const targetRect = target.getBoundingClientRect();
+    expect(targetRect.top).toBeGreaterThanOrEqual(0);
+    expect(targetRect.bottom).toBeLessThanOrEqual(60);
+    const sourceRect = source.getBoundingClientRect();
+    expect(sourceRect.top).toBeGreaterThan(filterBar.getBoundingClientRect().bottom);
+    expect(sourceRect.bottom).toBeLessThan(window.innerHeight);
+  });
+  return { target, source, filterBar };
+}
+
+async function assertKeyboardRevealsObscuredCardControl(
+  canvasElement: HTMLElement,
+  tab: (options?: { shift?: boolean }) => Promise<void>,
+) {
+  const { target, source, filterBar } = await arrangeObscuredCardFocus(canvasElement);
+  const filterHeight = filterBar.getBoundingClientRect().height;
+  expect(filterHeight).toBeGreaterThan(40);
+  source.focus();
+  expect(document.activeElement).toBe(source);
+  const obscuredScroll = window.scrollY;
+  await tab({ shift: true });
+  await waitFor(() => {
+    expect(document.activeElement).toBe(target);
+    const rect = target.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(filterBar.getBoundingClientRect().bottom + 1);
+    expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
+  });
+  const targetRect = target.getBoundingClientRect();
+  const hit = document.elementFromPoint(
+    targetRect.left + targetRect.width / 2,
+    targetRect.top + targetRect.height / 2,
+  );
+  expect(hit).not.toBeNull();
+  expect(target === hit || target.contains(hit)).toBe(true);
+  expect(window.scrollY).toBeLessThan(obscuredScroll);
+
+  const visibleScroll = window.scrollY;
+  await tab();
+  await waitFor(() => {
+    expect(document.activeElement).toBe(source);
+    expect(source.matches(':focus-visible')).toBe(true);
+  });
+  const sourceRect = source.getBoundingClientRect();
+  expect(sourceRect.top).toBeGreaterThan(filterBar.getBoundingClientRect().bottom);
+  expect(sourceRect.bottom).toBeLessThan(window.innerHeight);
+  expect(window.scrollY).toBe(visibleScroll);
+}
+
 async function expectScrolledStripCover(canvasElement: HTMLElement, theme: StripTheme) {
   const { contentArea } = await assertStripTop(canvasElement, theme);
   const { card, filterBar, x } = await scrollCardIntoStrip(canvasElement);
@@ -1230,7 +1279,7 @@ export const MobileStickyStrip390: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1277,6 +1326,9 @@ export const MobileStickyStrip390: Story = {
     await expectOnlyDialog(infoTitle(MOBILE_STRIP_CLIENTS[1]!.email));
     await closeDialogs();
     await waitFor(() => expect(Math.round(filterBar.getBoundingClientRect().top)).toBe(60));
+    await assertKeyboardRevealsObscuredCardControl(canvasElement, (options) =>
+      userEvent.tab(options),
+    );
 
     const filterButton = within(filterBar).getByRole('button', { name: 'Filter' });
     await userEvent.click(filterButton);
@@ -1352,19 +1404,24 @@ export const MobileStickyStrip320: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile320', isRotated: false } },
   render: () => <Fixture fullBleed />,
   beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS }),
-  play: ({ canvasElement }) => expectScrolledStripCover(canvasElement, 'light'),
+  play: async ({ canvasElement, userEvent }) => {
+    await expectScrolledStripCover(canvasElement, 'light');
+    await assertKeyboardRevealsObscuredCardControl(canvasElement, (options) =>
+      userEvent.tab(options),
+    );
+  },
 };
 
 export const MobileStickyStrip768: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile768', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1376,7 +1433,7 @@ export const MobileStickyStrip390RTLDark: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false }, theme: 'dark' },
   render: () => <Fixture fullBleed rtl />,
@@ -1388,7 +1445,7 @@ export const MobileStickyStrip390UltraDark: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false }, theme: 'dark' },
   render: () => <Fixture fullBleed />,
@@ -1400,7 +1457,7 @@ export const DesktopStickyStrip769NoCover: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'desktop769', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1425,7 +1482,7 @@ export const MobileStickyStripEmptyState: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1445,7 +1502,7 @@ export const MobileStickyStripShortList: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1472,7 +1529,7 @@ export const MobileStickyStripLoadingState: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   render: () => <Fixture fullBleed />,
@@ -1495,7 +1552,7 @@ export const MobileStickyStripErrorState: Story = {
   parameters: {
     a11y: { disable: true },
     layout: 'fullscreen',
-    viewport: { options: STRIP_VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   render: () => <Fixture fullBleed retry={false} />,
