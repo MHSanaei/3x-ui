@@ -447,6 +447,13 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		if converted, ok := MasqueClientsToCore(settings); ok {
 			settings = converted
 		}
+	case Mixed:
+		if healed, ok := xray.DropUnusableSocksIP([]byte(settings)); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping \"ip\", it is not an IP address and Xray-core crashes on it", i.Tag)
+			}
+			settings = string(healed)
+		}
 	}
 	streamSettings := i.StreamSettings
 	if stripped, ok := StripInboundXhttpClientFields(streamSettings); ok {

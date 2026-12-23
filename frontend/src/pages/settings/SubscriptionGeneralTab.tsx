@@ -81,6 +81,16 @@ export default function SubscriptionGeneralTab({
                   onChange={(v) => updateSetting({ subClashEnable: v })}
                 />
               </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.subPageEnable')}
+                description={t('pages.settings.subPageEnableDesc')}
+              >
+                <Switch
+                  checked={allSetting.subPageEnable}
+                  onChange={(v) => updateSetting({ subPageEnable: v })}
+                />
+              </SettingListItem>
               {(allSetting.subJsonEnable || allSetting.subClashEnable) && (
                 <Alert
                   type="info"

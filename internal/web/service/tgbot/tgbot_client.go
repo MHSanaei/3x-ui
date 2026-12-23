@@ -168,12 +168,8 @@ func (t *Tgbot) buildSubscriptionURLs(email string) (string, string, error) {
 		}
 	}
 
-	host := subDomain
-	if (subPort == 443 && tls) || (subPort == 80 && !tls) {
-		// standard ports: no port in host
-	} else {
-		host = fmt.Sprintf("%s:%d", subDomain, subPort)
-	}
+	omitPort := (subPort == 443 && tls) || (subPort == 80 && !tls)
+	host := common.FormatAuthority(subDomain, subPort, !omitPort)
 
 	// Ensure paths
 	if !strings.HasPrefix(subPath, "/") {

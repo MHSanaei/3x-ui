@@ -360,7 +360,10 @@ export function useSecurityActions({
     delete cleaned.realitySettings;
     if (next === 'tls') {
       const network = (current.network as string | undefined) ?? '';
-      cleaned.tlsSettings = createTlsSettingsWithDefaultCert(network);
+      cleaned.tlsSettings = createTlsSettingsWithDefaultCert(
+        network,
+        getValues('protocol') as string,
+      );
     }
     if (next === 'reality') {
       const reality = RealityStreamSettingsSchema.parse({}) as Record<string, unknown>;

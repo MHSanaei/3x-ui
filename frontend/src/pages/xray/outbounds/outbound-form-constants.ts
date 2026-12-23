@@ -3,6 +3,7 @@ import {
   Address_Port_Strategy,
   MODE_OPTION,
   OutboundProtocols as Protocols,
+  REALITY_FINGERPRINTS,
   TLS_FLOW_CONTROL,
   USERS_SECURITY,
   UTLS_FINGERPRINT,
@@ -16,6 +17,10 @@ export const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL).map((v) => ({ value:
 export const SS_METHOD_OPTIONS = SSMethodSchema.options.map((v) => ({ value: v, label: v }));
 export const MODE_OPTIONS = Object.values(MODE_OPTION).map((v) => ({ value: v, label: v }));
 export const UTLS_OPTIONS = Object.values(UTLS_FINGERPRINT).map((v) => ({ value: v, label: v }));
+export const REALITY_FINGERPRINT_OPTIONS = REALITY_FINGERPRINTS.map((v) => ({
+  value: v,
+  label: v,
+}));
 export const ALPN_OPTIONS = Object.values(ALPN_OPTION).map((v) => ({ value: v, label: v }));
 export const ADDRESS_PORT_STRATEGY_OPTIONS = Object.values(Address_Port_Strategy).map((v) => ({
   value: v,

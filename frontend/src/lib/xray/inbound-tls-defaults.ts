@@ -1,3 +1,4 @@
+import { isProxyInbound } from '@/lib/xray/protocol-capabilities';
 import { TlsStreamSettingsSchema } from '@/schemas/protocols/security/tls';
 
 function defaultCertificate(): Record<string, unknown> {
@@ -14,7 +15,10 @@ function defaultCertificate(): Record<string, unknown> {
   };
 }
 
-export function createTlsSettingsWithDefaultCert(network?: string): Record<string, unknown> {
+export function createTlsSettingsWithDefaultCert(
+  network?: string,
+  protocol = '',
+): Record<string, unknown> {
   const tls = TlsStreamSettingsSchema.parse({}) as Record<string, unknown>;
   tls.certificates = [defaultCertificate()];
   const settings =
@@ -23,9 +27,9 @@ export function createTlsSettingsWithDefaultCert(network?: string): Record<strin
       : {};
   settings.fingerprint = 'chrome';
   tls.settings = settings;
-  /* WebSocket bootstraps over HTTP/1.1: the schema default ALPN
+  /* WebSocket and the core's HTTP proxy speak HTTP/1.1 only: the schema default ALPN
    * ['h2','http/1.1'] makes the server negotiate h2 (see issue #6782). */
-  if (network === 'ws') {
+  if (network === 'ws' || isProxyInbound(protocol)) {
     tls.alpn = ['http/1.1'];
   }
   return tls;

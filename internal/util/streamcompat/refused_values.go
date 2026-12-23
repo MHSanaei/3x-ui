@@ -5,17 +5,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// ReplaceRefusedValues rewrites what xray-core 26.12.22 (#7564) began to refuse: the Hysteria-only
-// "brutal" congestion on XHTTP and XDNS, and an XHTTP scMaxEachPostBytes range that starts below 1.
+// ReplaceRefusedValues rewrites values xray-core refuses to load: "brutal" off Hysteria and an XHTTP
+// post range from 0 (#7564), a mask's allowInsecure, a REALITY client without uTLS.
 func ReplaceRefusedValues(stream map[string]any) bool {
 	finalmask, _ := stream["finalmask"].(map[string]any)
-	changed := replaceXdnsBrutal(finalmask)
-	if isXhttp(stream) && replaceBrutal(finalmask, "quicParams") {
+	changed := replaceMaskValues(finalmask)
+	if replaceRealityWithoutUTLS(stream) {
 		changed = true
+	}
+	switch network := networkOf(stream); {
+	case network == "xhttp" || network == "splithttp":
+		changed = replaceCongestion(finalmask, "quicParams", "brutal") || changed
+	case network == "xdrive" && isH3Only(stream):
+		changed = replaceCongestion(finalmask, "quicParams", "brutal", "force-brutal") || changed
+		changed = dropMasksGoogleDriveRefuses(stream, finalmask) || changed
 	}
 	for _, key := range []string{"xhttpSettings", "splithttpSettings"} {
 		xhttp, _ := stream[key].(map[string]any)
@@ -33,39 +41,100 @@ func ReplaceRefusedValues(stream map[string]any) bool {
 	return changed
 }
 
-// isXhttp reads "method" over "network", the precedence the core uses.
-func isXhttp(stream map[string]any) bool {
+// networkOf reads "method" over "network", the precedence the core uses.
+func networkOf(stream map[string]any) string {
 	network, _ := stream["method"].(string)
 	if network == "" {
 		network, _ = stream["network"].(string)
 	}
-	return strings.EqualFold(network, "xhttp") || strings.EqualFold(network, "splithttp")
+	return strings.ToLower(network)
 }
 
-func replaceXdnsBrutal(finalmask map[string]any) bool {
+// isH3Only is the core's test for an XDRIVE stream over QUIC.
+func isH3Only(stream map[string]any) bool {
+	security, _ := stream["security"].(string)
+	tls, _ := stream["tlsSettings"].(map[string]any)
+	alpn, _ := tls["alpn"].([]any)
+	return strings.EqualFold(security, "tls") && len(alpn) == 1 && alpn[0] == "h3"
+}
+
+// dropMasksGoogleDriveRefuses keeps noise, the one mask that leaves the QUIC packets readable.
+func dropMasksGoogleDriveRefuses(stream, finalmask map[string]any) bool {
+	xdrive, _ := stream["xdriveSettings"].(map[string]any)
+	if service := xdrive["service"]; service != "google-drive" && service != "Google Drive" {
+		return false
+	}
+	masks, _ := finalmask["udp"].([]any)
+	kept := slices.DeleteFunc(slices.Clone(masks), func(entry any) bool {
+		mask, _ := entry.(map[string]any)
+		maskType, _ := mask["type"].(string)
+		return !strings.EqualFold(maskType, "noise")
+	})
+	if len(kept) == len(masks) {
+		return false
+	}
+	finalmask["udp"] = kept
+	return true
+}
+
+// replaceRealityWithoutUTLS picks chrome, what the core runs for an empty fingerprint. An inbound
+// keeps its clients' half one level down, in "settings".
+func replaceRealityWithoutUTLS(stream map[string]any) bool {
+	if security, _ := stream["security"].(string); !strings.EqualFold(security, "reality") {
+		return false
+	}
+	reality, _ := stream["realitySettings"].(map[string]any)
+	client, _ := reality["settings"].(map[string]any)
+	changed := false
+	for _, settings := range []map[string]any{reality, client} {
+		switch name, _ := settings["fingerprint"].(string); strings.ToLower(name) {
+		case "unsafe", "hellogolang":
+			settings["fingerprint"] = "chrome"
+			changed = true
+		}
+	}
+	return changed
+}
+
+func replaceMaskValues(finalmask map[string]any) bool {
 	masks, _ := finalmask["udp"].([]any)
 	changed := false
 	for _, entry := range masks {
 		mask, _ := entry.(map[string]any)
-		if maskType, _ := mask["type"].(string); !strings.EqualFold(maskType, "xdns") {
-			continue
-		}
 		settings, _ := mask["settings"].(map[string]any)
-		resolvers, _ := settings["resolvers"].([]any)
-		for _, entry := range resolvers {
-			if resolver, ok := entry.(map[string]any); ok && replaceBrutal(resolver, "quicConfig") {
-				changed = true
+		switch maskType, _ := mask["type"].(string); strings.ToLower(maskType) {
+		case "realm":
+			changed = dropAllowInsecure(settings) || changed
+		case "xdns":
+			resolvers, _ := settings["resolvers"].([]any)
+			for _, entry := range resolvers {
+				resolver, _ := entry.(map[string]any)
+				changed = replaceCongestion(resolver, "quicConfig", "brutal") || changed
+				changed = dropAllowInsecure(resolver) || changed
 			}
 		}
 	}
 	return changed
 }
 
-// replaceBrutal picks bbr: the older core never ran "brutal" here, it panicked on the first QUIC
+// dropAllowInsecure leaves verification on: the core has no insecure mode left, only certificate pins.
+func dropAllowInsecure(parent map[string]any) bool {
+	tlsConfig, _ := parent["tlsConfig"].(map[string]any)
+	if insecure, _ := tlsConfig["allowInsecure"].(bool); !insecure {
+		return false
+	}
+	verified := maps.Clone(tlsConfig)
+	delete(verified, "allowInsecure")
+	parent["tlsConfig"] = verified
+	return true
+}
+
+// replaceCongestion picks bbr: the older core never ran "brutal" here, it panicked on the first QUIC
 // connection. The object is cloned because merged finalmasks share it.
-func replaceBrutal(parent map[string]any, key string) bool {
+func replaceCongestion(parent map[string]any, key string, refused ...string) bool {
 	quicParams, _ := parent[key].(map[string]any)
-	if congestion, _ := quicParams["congestion"].(string); !strings.EqualFold(congestion, "brutal") {
+	congestion, _ := quicParams["congestion"].(string)
+	if !slices.Contains(refused, strings.ToLower(congestion)) {
 		return false
 	}
 	replaced := maps.Clone(quicParams)

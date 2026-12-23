@@ -216,6 +216,55 @@ describe('transportless streamSettings (wireguard / tunnel)', () => {
   });
 });
 
+describe('core transport names in a stored inbound', () => {
+  const save = (streamSettings: unknown) => {
+    const values = rawInboundToFormValues({ ...vlessRow, streamSettings });
+    const parsed = InboundFormSchema.parse(values);
+    return {
+      form: values.streamSettings as Record<string, unknown>,
+      wire: JSON.parse(formValuesToWirePayload(parsed).streamSettings) as Record<string, unknown>,
+    };
+  };
+
+  it('opens and saves a raw inbound as the panel tcp transport', () => {
+    const { form, wire } = save({
+      network: 'raw',
+      security: 'none',
+      rawSettings: { acceptProxyProtocol: true },
+    });
+    expect(form.network).toBe('tcp');
+    expect(wire).toEqual({
+      network: 'tcp',
+      security: 'none',
+      tcpSettings: { acceptProxyProtocol: true },
+    });
+  });
+
+  it('reads splithttp names on the separate download leg too', () => {
+    const { form } = save({
+      network: 'xhttp',
+      security: 'none',
+      splithttpSettings: {
+        path: '/up',
+        mode: 'packet-up',
+        downloadSettings: {
+          address: 'cdn.example.com',
+          port: 443,
+          method: 'splithttp',
+          splithttpSettings: { path: '/down' },
+        },
+      },
+    });
+    expect((form.xhttpSettings as Record<string, unknown>).path).toBe('/up');
+    expect((form.xhttpSettings as Record<string, unknown>).downloadSettings).toEqual({
+      address: 'cdn.example.com',
+      port: 443,
+      network: 'xhttp',
+      xhttpSettings: { path: '/down' },
+    });
+  });
+});
+
 describe('formValuesToWirePayload', () => {
   it('stringifies settings/streamSettings/sniffing with empty-array/default pruning', () => {
     const values = rawInboundToFormValues(vlessRow);
@@ -647,3 +696,102 @@ it.each([true, false])(
     expect(saved.xhttpSettings.xPaddingBytes).toBe('200-300');
   },
 );
+
+// A config written by hand or through the API may use the spellings xray-core documents.
+describe('stream keys in the spelling of the core', () => {
+  function load(streamSettings: Record<string, unknown>) {
+    return rawInboundToFormValues({ ...vlessRow, streamSettings });
+  }
+  function save(streamSettings: Record<string, unknown>) {
+    const values = InboundFormSchema.parse(load(streamSettings));
+    return JSON.parse(formValuesToWirePayload(values).streamSettings);
+  }
+
+  it('shows and saves a REALITY target, clock tolerance and fingerprint', () => {
+    const reality = {
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: {
+        dest: 8443,
+        maxTimeDiff: 60000,
+        serverNames: ['a.example'],
+        privateKey: 'k',
+        settings: { publicKey: 'p', fingerprint: 'unsafe' },
+      },
+    };
+    const shown = { target: '8443', maxTimediff: 60000, settings: { fingerprint: 'chrome' } };
+    expect(load(reality).streamSettings).toMatchObject({ realitySettings: shown });
+    expect(save(reality)).toMatchObject({ realitySettings: shown });
+  });
+
+  it('saves a socket block without adding or changing its congestion algorithm', () => {
+    const tcp = { network: 'tcp', security: 'none', tcpSettings: {} };
+    expect(save({ ...tcp, sockopt: { mark: 255 } }).sockopt).toEqual({ mark: 255 });
+    expect(save({ ...tcp, sockopt: { mark: 255, tcpCongestion: 'htcp' } }).sockopt).toEqual({
+      mark: 255,
+      tcpcongestion: 'htcp',
+    });
+  });
+});
+
+function savedSettings(protocol: string, settings: Record<string, unknown>) {
+  const form = rawInboundToFormValues({ port: 1080, protocol, settings });
+  return JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).settings);
+}
+
+describe('Mixed UDP address', () => {
+  it('leaves the key out when the field is blank, the core crashes on an empty one', () => {
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true, ip: ' ' })).toEqual({
+      auth: 'noauth',
+      udp: true,
+    });
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true })).not.toHaveProperty('ip');
+  });
+
+  it('keeps a stored loopback address', () => {
+    expect(savedSettings('mixed', { auth: 'noauth', udp: true, ip: '127.0.0.1' }).ip).toBe(
+      '127.0.0.1',
+    );
+  });
+});
+
+describe('settings.users, the name upstream examples use', () => {
+  const users = [{ user: 'alice', pass: 'secret' }];
+
+  it('keeps the accounts of a pasted HTTP or Mixed config', () => {
+    for (const protocol of ['http', 'mixed']) {
+      const pasted = InboundFormSchema.parse({ port: 1080, protocol, settings: { users } });
+      const saved = JSON.parse(formValuesToWirePayload(pasted).settings);
+      expect(saved.accounts).toEqual(users);
+      expect(saved).not.toHaveProperty('users');
+    }
+  });
+
+  it('lets accounts win, as the core does', () => {
+    const accounts = [{ user: 'bob', pass: 'other' }];
+    expect(savedSettings('http', { accounts, users }).accounts).toEqual(accounts);
+  });
+
+  it('shows the clients of an imported VLESS inbound', () => {
+    const client = (vlessRow.settings as { clients: { email: string }[] }).clients[0];
+    const form = rawInboundToFormValues({
+      ...vlessRow,
+      settings: { decryption: 'none', users: [client] },
+    });
+    expect((form.settings as { clients: unknown }).clients).toEqual([client]);
+  });
+});
+
+it.each(['http', 'mixed', 'tunnel'])('keeps the policy level of a %s inbound', (protocol) => {
+  expect(savedSettings(protocol, { userLevel: 3 }).userLevel).toBe(3);
+  expect(savedSettings(protocol, { userLevel: null })).not.toHaveProperty('userLevel');
+});
+
+// The core needs four numbers or more and divides by the second and fourth only.
+it('takes every VLESS testseed the core takes', () => {
+  const save = (testseed: number[]) =>
+    savedSettings('vless', { clients: [], decryption: 'none', testseed }).testseed;
+  expect(save([0, 1, 0, 1, 7])).toEqual([0, 1, 0, 1, 7]);
+  expect(() => save([900, 0, 900, 256])).toThrow();
+  expect(() => save([900, 500, 900])).toThrow();
+});

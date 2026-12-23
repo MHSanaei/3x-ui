@@ -7,6 +7,7 @@ import {
   WsStreamSettingsSchema,
   XDriveStreamSettingsSchema,
   XHttpStreamSettingsSchema,
+  canonicalizeStreamNames,
 } from '@/schemas/protocols/stream';
 import { RealityStreamSettingsSchema, TlsStreamSettingsSchema } from '@/schemas/protocols/security';
 
@@ -65,9 +66,12 @@ function securitySchemaFor(security: string): { key: string; schema: SchemaWithP
 }
 
 export function fillStreamDefaults(stream: Record<string, unknown>): Record<string, unknown> {
-  const network = (stream.network as string | undefined) ?? 'tcp';
-  const security = (stream.security as string | undefined) ?? 'none';
-  const out: Record<string, unknown> = { ...stream, network, security };
+  const out: Record<string, unknown> = { ...stream };
+  canonicalizeStreamNames(out);
+  const network = (out.network as string | undefined) ?? 'tcp';
+  const security = (out.security as string | undefined) ?? 'none';
+  out.network = network;
+  out.security = security;
   const subKey = NETWORK_KEY_MAP[network as keyof typeof NETWORK_KEY_MAP];
   const netSchema = networkSchemaFor(network);
   if (subKey && netSchema) {

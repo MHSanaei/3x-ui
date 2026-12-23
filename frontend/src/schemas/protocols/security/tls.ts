@@ -21,6 +21,11 @@ export const UtlsFingerprintSchema = z.enum([
   'randomized',
   'randomizednoalpn',
   'unsafe',
+  'hellofirefox_148',
+  'hellochrome_131',
+  'hellochrome_133',
+  'hellochrome_155',
+  'hellosafari_26_3',
 ]);
 export type UtlsFingerprint = z.infer<typeof UtlsFingerprintSchema>;
 

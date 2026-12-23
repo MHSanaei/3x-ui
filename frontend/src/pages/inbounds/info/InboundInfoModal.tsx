@@ -944,14 +944,6 @@ export default function InboundInfoModal({
                 <Tag>{inbound.settings.mtu as number}</Tag>
               </dd>
             </div>
-            <div className="info-row">
-              <dt>{t('pages.inbounds.info.noKernelTun')}</dt>
-              <dd>
-                <Tag color={inbound.settings.noKernelTun ? 'green' : 'default'}>
-                  {String(inbound.settings.noKernelTun)}
-                </Tag>
-              </dd>
-            </div>
           </dl>
           {(Array.isArray(inbound.settings.clients) && inbound.settings.clients.length
             ? inbound.settings.clients
