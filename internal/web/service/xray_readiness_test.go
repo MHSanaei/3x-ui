@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -693,6 +694,36 @@ func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
 	for _, tag := range []string{"unix-perm", "unix-abs", "unix-pad"} {
 		if !hasOwnedUnixListener(owned, byTag[tag]) {
 			t.Fatalf("unix listener %s (%+v) did not match /proc/net/unix entry", tag, byTag[tag])
+		}
+	}
+}
+
+// The core opens a v6only wildcard as [::], whether the inbound says 0.0.0.0 or "::".
+func TestReadinessAcceptsTheIPv6SocketOfAV6OnlyWildcard(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	owned, err := xray.ProcessListeningSockets(os.Getpid())
+	if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	for _, listen := range []string{"", "0.0.0.0", "::"} {
+		for _, flag := range []string{"v6only", "V6Only"} {
+			t.Run(listen+" "+flag, func(t *testing.T) {
+				cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{
+					Tag: "v6", Listen: []byte(strconv.Quote(listen)), Port: port, Protocol: "vless",
+					StreamSettings: []byte(`{"network":"tcp","sockopt":{"` + flag + `":true}}`),
+				}}}
+				if missing := missingExpectedListener(owned, expectedXrayListeners(cfg)); missing != "" {
+					t.Fatal(missing)
+				}
+			})
 		}
 	}
 }

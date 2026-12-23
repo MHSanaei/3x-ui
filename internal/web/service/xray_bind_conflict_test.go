@@ -849,6 +849,15 @@ func TestUnbindableSockets(t *testing.T) {
 			want: `inbound "held-udp" cannot bind *:` + strconv.Itoa(udpPort) + ` (udp): another process holds it`,
 		},
 		{name: "an IPv6-only inbound beside an IPv4 holder", wanted: inbound("v6-only", "::", tcp4Port, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`)},
+		{name: "an IPv6-only inbound from the form beside an IPv4 holder", wanted: inbound("v6-form", "0.0.0.0", tcp4Port, "vless", `{"network":"tcp","sockopt":{"V6Only":true}}`)},
+		{
+			name: "an IPv6-only 0.0.0.0 inbound on a dual-stack holder's port", wanted: inbound("v6-held", "0.0.0.0", tcpPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
+			want: `inbound "v6-held" cannot bind *:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`,
+		},
+		{
+			name: "v6only on an IPv4 address another process holds", wanted: inbound("v4-held", "127.0.0.1", tcpPort, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`),
+			want: `inbound "v4-held" cannot bind 127.0.0.1:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`, unixOnly: true,
+		},
 		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
 		{
 			name: "a listen address this host does not have", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`),

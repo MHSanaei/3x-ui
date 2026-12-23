@@ -94,8 +94,9 @@ func bindRefusal(bind bindAddr, port int, transport transportBits, transparent b
 		host = "0.0.0.0"
 	}
 	suffix := ""
-	if bind.v6only {
-		suffix = "6"
+	// The core opens 0.0.0.0 with v6only as [::]; Go refuses "tcp6" on any IPv4 address.
+	if bind.v6only && isAnyListen(bind.listen) {
+		host, suffix = "::", "6"
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	listen := net.ListenConfig{Control: coreListenControl}
