@@ -42,7 +42,9 @@ func yamlScalarIsAmbiguous(s string) bool {
 	if s == "" {
 		return false
 	}
-	return yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
+	// A leading "? " opens a complex key, which makes the whole profile unreadable.
+	return s == "?" || strings.HasPrefix(s, "? ") ||
+		yamlNonStringWords[s] || yamlNonStringNumber.MatchString(s) || yamlReadsAsGoNumber(s)
 }
 
 // yamlReadsAsGoNumber covers mihomo's decoder, which drops underscores and then accepts any

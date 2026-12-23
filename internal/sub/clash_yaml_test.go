@@ -29,6 +29,8 @@ func TestAmbiguousScalarsAreQuoted(t *testing.T) {
 		{"binary form", "0B11", true},
 		{"underscore inside an exponent form", "1e_1", true},
 		{"merge key", "<<", true},
+		{"complex-key indicator", "? node", true},
+		{"question mark inside a word", "?node", false},
 		{"plain hex with letters", "6ba7b8", false},
 		{"letters only", "abcdef", false},
 		{"hostname", "example.com", false},
