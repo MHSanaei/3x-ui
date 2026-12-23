@@ -17,6 +17,6 @@ func statPathSpace(path string) (string, int64, error) {
 	if err := unix.Statfs(path, &fs); err != nil {
 		return "", 0, err
 	}
-	avail := int64(fs.Bavail) * int64(fs.Bsize)
+	avail := int64(fs.Bavail) * fs.Bsize
 	return fmt.Sprintf("%d", st.Dev), avail, nil
 }

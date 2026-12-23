@@ -817,7 +817,7 @@ jobs:
           sudo pg_ctlcluster "${pg_major}" main stop || true
           pg_data="${RUNNER_TEMP}/pgdata-${pg_major}"
           rm -rf "$pg_data"
-          "${pg_bin}/initdb" -D "$pg_data" -A trust --no-locale -E UTF8
+          "${pg_bin}/initdb" -D "$pg_data" -U postgres -A trust --no-locale -E UTF8
           "${pg_bin}/pg_ctl" -D "$pg_data" -l "${RUNNER_TEMP}/postgres-${pg_major}.log" \
             -o "-p 5432 -h 127.0.0.1 -k ${RUNNER_TEMP}" start
           for _ in $(seq 1 30); do
