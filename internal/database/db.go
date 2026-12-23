@@ -1701,7 +1701,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "OutboundFlatServerFix", "OutboundMultiplexFix", "RefusedStreamValuesFix", "OutboundProtocolAliasFix", "DnsAllowRuleTagFix", "TunnelRenamedKeysFix", "RoutingScriptRemoved"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1899,6 +1899,12 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if !slices.Contains(seedersHistory, "TunnelRenamedKeysFix") {
 		if err := migrateTunnelRenamedKeys(); err != nil {
+			return err
+		}
+	}
+
+	if !slices.Contains(seedersHistory, "RoutingScriptRemoved") {
+		if err := removeStoredRoutingScript(); err != nil {
 			return err
 		}
 	}
@@ -3057,14 +3063,44 @@ func RewriteDNSOutboundQTypeZero(raw string) (string, bool, error) {
 // splitDuplicateDnsAllowTags repairs templates in which the panel gave its private-DNS rules
 // for several ports one ruleTag, which the core refuses to start with.
 func splitDuplicateDnsAllowTags() error {
-	const seederName = "DnsAllowRuleTagFix"
+	return rewriteStoredTemplate("DnsAllowRuleTagFix", rewriteDuplicateDnsAllowTags)
+}
+
+// removeStoredRoutingScript drops the routing script v3.10.0 could store. The core refuses one beside
+// rules, so the panel already ignored it at every start and refused each save of the template.
+func removeStoredRoutingScript() error {
+	return rewriteStoredTemplate("RoutingScriptRemoved", func(raw string) (string, bool, error) {
+		if strings.TrimSpace(raw) == "" {
+			return raw, false, nil
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return raw, false, err
+		}
+		routing, _ := cfg["routing"].(map[string]any)
+		script, ok := routing["script"]
+		if !ok {
+			return raw, false, nil
+		}
+		delete(routing, "script")
+		out, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return raw, false, err
+		}
+		log.Printf("RoutingScriptRemoved: dropped routing script %v, xray-core refuses it beside routing rules", script)
+		return string(out), true, nil
+	})
+}
+
+// rewriteStoredTemplate runs a one-time repair on the saved Xray template and records the seeder.
+func rewriteStoredTemplate(seederName string, rewrite func(raw string) (string, bool, error)) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var setting model.Setting
 		err := tx.Where("key = ?", "xrayTemplateConfig").First(&setting).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		updated, changed, rErr := rewriteDuplicateDnsAllowTags(setting.Value)
+		updated, changed, rErr := rewrite(setting.Value)
 		if rErr != nil {
 			log.Printf("%s: skip (invalid xrayTemplateConfig json): %v", seederName, rErr)
 		}
