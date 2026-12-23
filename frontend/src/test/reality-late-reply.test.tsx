@@ -1,0 +1,207 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ThemeProvider } from '@/hooks/useTheme';
+import { AntdRootConfig } from '@/i18n/AntdRootConfig';
+import { DBInbound } from '@/models/dbinbound';
+import InboundFormModal from '@/pages/inbounds/form/InboundFormModal';
+import { HttpUtil, Msg } from '@/utils';
+
+import { makeTestQueryClient } from './test-utils';
+
+const realityInbound = (id: number, name: string) =>
+  new DBInbound({
+    id,
+    port: 41000 + id,
+    listen: '',
+    protocol: 'vless',
+    remark: name,
+    enable: true,
+    settings: { clients: [], decryption: 'none', encryption: 'none' },
+    streamSettings: {
+      network: 'tcp',
+      security: 'reality',
+      tcpSettings: { header: { type: 'none' } },
+      realitySettings: {
+        target: `${name}.test:443`,
+        serverNames: [`${name}.test`],
+        privateKey: 'key',
+        shortIds: ['ab'],
+        settings: { publicKey: 'pub', fingerprint: 'chrome', spiderX: '/' },
+      },
+    },
+    sniffing: { enabled: false },
+    nodeId: null,
+  } as never);
+
+const first = realityInbound(1, 'first');
+const second = realityInbound(2, 'second');
+
+const plain = new DBInbound({
+  ...first,
+  streamSettings: { network: 'tcp', security: 'none', tcpSettings: {} },
+} as never);
+const tuicInbound = (id: number) =>
+  new DBInbound({
+    id,
+    port: 42000 + id,
+    listen: '',
+    protocol: 'tuic',
+    remark: `tuic-${id}`,
+    enable: true,
+    settings: { server: { sni: 'own.test', certificate: '/own.pem', private_key: '/own.key' } },
+    streamSettings: {},
+    sniffing: { enabled: false },
+    nodeId: null,
+  } as never);
+
+const watch = (id: number, target: string, spares: string[]) =>
+  new Msg(true, '', {
+    inboundId: id,
+    target: `${target}.test:443`,
+    serverNames: [`${target}.test`],
+    spares,
+    auto: false,
+    checkedAt: 0,
+    ok: false,
+    fails: 0,
+    reason: '',
+    latencyMs: 0,
+    events: [],
+  });
+
+let reply: (msg: unknown) => void;
+
+const deferred = () =>
+  new Promise<Msg>((resolve) => {
+    reply = resolve as typeof reply;
+  });
+
+beforeEach(() => {
+  vi.spyOn(HttpUtil, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/realityWatch/status/1')) return watch(1, 'first', ['spare.test:443']);
+    if (url.endsWith('/realityWatch/status/2')) return watch(2, 'second', []);
+    if (url.endsWith('/getNewX25519Cert')) return deferred();
+    return new Msg(true, '', null);
+  });
+  vi.spyOn(HttpUtil, 'post').mockImplementation((url) =>
+    /realityWatch\/switch|scanRealityTarget$|setting\/all$/.test(url)
+      ? deferred()
+      : Promise.resolve(new Msg(true, '', null)),
+  );
+});
+
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const target = () => document.querySelector<HTMLInputElement>('input[value$=".test:443"]')?.value;
+
+async function openForm(opened = first, tab = 'Security') {
+  const queryClient = makeTestQueryClient();
+  const ui = (dbInbound: DBInbound, open: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <AntdRootConfig>
+        <ThemeProvider>
+          <InboundFormModal
+            open={open}
+            mode="edit"
+            dbInbound={dbInbound}
+            dbInbounds={[first, second]}
+            availableNodes={[]}
+            onClose={() => {}}
+            onSaved={() => {}}
+          />
+        </ThemeProvider>
+      </AntdRootConfig>
+    </QueryClientProvider>
+  );
+  const { rerender } = render(ui(opened, true));
+  const security = async () => {
+    fireEvent.click(await screen.findByRole('tab', { name: tab }));
+    await settle();
+  };
+  await security();
+  return async (next: DBInbound) => {
+    rerender(ui(opened, false));
+    await settle();
+    rerender(ui(next, true));
+    await security();
+  };
+}
+
+describe('a reply that arrives after its inbound dialog was closed', () => {
+  it('does not put the switched target into another inbound', async () => {
+    const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
+    await reopen(second);
+    expect(target()).toBe('second.test:443');
+
+    await act(async () => reply(watch(1, 'spare', ['first.test:443'])));
+
+    expect(target()).toBe('second.test:443');
+  });
+
+  // Its form was loaded before the switch, so saving it would put the old target back.
+  it('still puts the switched target into the same inbound opened again', async () => {
+    const reopen = await openForm();
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to this now' }));
+    await reopen(first);
+    expect(target()).toBe('first.test:443');
+
+    await act(async () => reply(watch(1, 'spare', ['first.test:443'])));
+
+    await waitFor(() => expect(target()).toBe('spare.test:443'));
+  });
+
+  it('does not put a scanned target into another inbound', async () => {
+    const reopen = await openForm();
+    const scanButton = () => screen.getByRole('button', { name: /Scan$/ });
+    fireEvent.click(scanButton());
+    await settle();
+    expect(scanButton().className).toContain('ant-btn-loading');
+    await reopen(second);
+    expect(target()).toBe('second.test:443');
+    expect(scanButton().className).not.toContain('ant-btn-loading');
+
+    await act(async () =>
+      reply(
+        new Msg(true, '', {
+          target: 'first.test:443',
+          serverNames: ['first.test'],
+          feasible: true,
+          certValid: true,
+        }),
+      ),
+    );
+
+    expect(target()).toBe('second.test:443');
+  });
+
+  it('does not put the keys generated on choosing REALITY into another inbound', async () => {
+    const reopen = await openForm(plain);
+    fireEvent.click(screen.getByRole('radio', { name: 'Reality' }));
+    await reopen(second);
+
+    await act(async () => reply(new Msg(true, '', { privateKey: 'late', publicKey: 'late' })));
+
+    expect(screen.queryAllByDisplayValue('late')).toHaveLength(0);
+    expect(screen.getByDisplayValue('key')).toBeTruthy();
+  });
+
+  it('does not put the panel certificate into another TUIC inbound', async () => {
+    const certificate = new Msg(true, '', { webCertFile: '/late.pem', webKeyFile: '/late.key' });
+    const reopen = await openForm(tuicInbound(1), 'Protocol');
+    const load = () => screen.getByRole('button', { name: /Set Cert from Panel$/ });
+    fireEvent.click(load());
+    await settle();
+    await reopen(tuicInbound(2));
+    expect(load().className).not.toContain('ant-btn-loading');
+
+    await act(async () => reply(certificate));
+    await settle();
+    expect(screen.queryAllByDisplayValue('/late.pem')).toHaveLength(0);
+
+    fireEvent.click(load());
+    await act(async () => reply(certificate));
+    await waitFor(() => expect(screen.getByDisplayValue('/late.pem')).toBeTruthy());
+  });
+});
