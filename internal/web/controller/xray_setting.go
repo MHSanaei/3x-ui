@@ -142,14 +142,14 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 	// - show them as read-only items in the Outbounds tab
 	// - let users pick them in balancers and routing rules
 	// These are not part of the editable template; they are injected at runtime.
-	if outbounds, items, prepended, disabledTags, err := a.OutboundSubscriptionService.PanelOutbounds(); err == nil {
-		if len(outbounds) > 0 {
-			xrayResponse["subscriptionOutbounds"] = outbounds
-			xrayResponse["subscriptionOutboundItems"] = items
-			xrayResponse["subscriptionPrependCount"] = prepended
+	if panel, err := a.OutboundSubscriptionService.PanelOutbounds(); err == nil {
+		if len(panel.Outbounds) > 0 {
+			xrayResponse["subscriptionOutbounds"] = panel.Outbounds
+			xrayResponse["subscriptionOutboundItems"] = panel.Items
+			xrayResponse["subscriptionPrependCount"] = panel.Prepended
 		}
-		if len(disabledTags) > 0 {
-			xrayResponse["subscriptionDisabledTags"] = disabledTags
+		if len(panel.Unlisted) > 0 {
+			xrayResponse["subscriptionUnlistedItems"] = panel.Unlisted
 		}
 	}
 	if subTags, err := a.OutboundSubscriptionService.AllActiveOutboundTags(); err == nil && len(subTags) > 0 {

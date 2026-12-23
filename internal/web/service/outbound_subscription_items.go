@@ -1,9 +1,11 @@
 package service
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -25,6 +27,13 @@ type SubscriptionItem struct {
 	SubscriptionId int    `json:"subscriptionId"`
 	Key            string `json:"key,omitempty"`
 	Issue          string `json:"issue,omitempty"`
+}
+
+// UnlistedItem is a disabled outbound that the provider does not list now. Its tag stays reserved
+// until it is enabled.
+type UnlistedItem struct {
+	SubscriptionItem
+	Tag string `json:"tag"`
 }
 
 const (
@@ -125,9 +134,8 @@ type subscribedOutbounds struct {
 	// items says which item each outbound of prepend and then appended is.
 	items []SubscriptionItem
 	// owners tells the items behind the tags apart, the held ones included.
-	owners map[string]string
-	// disabled are tags of disabled items the provider does not list now.
-	disabled []string
+	owners   map[string]string
+	unlisted []UnlistedItem
 	// missing are tags that only a pin still depends on.
 	missing []string
 }
@@ -135,7 +143,7 @@ type subscribedOutbounds struct {
 func (s subscribedOutbounds) all() []any { return slices.Concat(s.prepend, s.appended) }
 
 func (s subscribedOutbounds) hasDisabled() bool {
-	return len(s.disabled) > 0 || slices.ContainsFunc(s.all(), func(item any) bool {
+	return len(s.unlisted) > 0 || slices.ContainsFunc(s.all(), func(item any) bool {
 		ob, _ := item.(map[string]any)
 		return ob["enabled"] == false
 	})
@@ -151,14 +159,14 @@ func (s subscribedOutbounds) mergeInto(cfg *xray.Config, disabled map[string]boo
 	all := map[string]bool{}
 	maps.Copy(all, disabled)
 	maps.Copy(all, dropDisabledOutbounds(cfg))
-	for _, tag := range s.disabled {
-		all[tag] = true
+	for _, item := range s.unlisted {
+		all[item.Tag] = true
 	}
 	return all
 }
 
 // markItems switches the disabled outbounds of one subscription off and returns every item in
-// the order of outbounds. What is held but not listed goes to disabled or missing.
+// the order of outbounds. What is held but not listed goes to unlisted or missing.
 func (s *subscribedOutbounds) markItems(sub *model.OutboundSubscription, stored, outbounds []any) ([]SubscriptionItem, []string, error) {
 	held, err := readHeldItems(sub.HeldItems)
 	if err != nil {
@@ -192,7 +200,7 @@ func (s *subscribedOutbounds) markItems(sub *model.OutboundSubscription, stored,
 			continue
 		}
 		if held[key].Disabled && sub.Enabled {
-			s.disabled = append(s.disabled, held[key].Tag)
+			s.unlisted = append(s.unlisted, UnlistedItem{SubscriptionItem{SubscriptionId: sub.Id, Key: key}, held[key].Tag})
 		} else {
 			s.missing = append(s.missing, held[key].Tag)
 		}
@@ -274,6 +282,8 @@ type egressPin struct {
 	enabled       bool
 }
 
+const panelTraffic = "the panel's own traffic"
+
 func egressPins(db *gorm.DB) ([]egressPin, error) {
 	var pins []egressPin
 	panelTag, err := getStringSetting(db, "panelOutbound")
@@ -281,7 +291,7 @@ func egressPins(db *gorm.DB) ([]egressPin, error) {
 		return nil, err
 	}
 	if panelTag != "" {
-		pins = append(pins, egressPin{panelTag, "the panel's own traffic", true})
+		pins = append(pins, egressPin{panelTag, panelTraffic, true})
 	}
 	var nodes []*model.Node
 	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {
@@ -360,21 +370,24 @@ func (r templateReach) importedWithout(other templateReach) []string {
 	return tags
 }
 
-func (r templateReach) lostConsumers(pins []egressPin) []string {
-	var lost []string
+func (r templateReach) lostPins(pins []egressPin) []egressPin {
+	var lost []egressPin
 	for _, pin := range pins {
 		if r.gone.pinLost(pin.tag, r.balancers) {
-			lost = append(lost, fmt.Sprintf("%s (%q)", pin.consumer, pin.tag))
+			lost = append(lost, pin)
 		}
 	}
 	if r.geodata != "" && r.gone.outbounds[r.geodata] {
-		lost = append(lost, fmt.Sprintf("geodata updates (%q)", r.geodata))
+		lost = append(lost, egressPin{r.geodata, "geodata updates", true})
 	}
 	return lost
 }
 
-// storeRefresh runs store, which writes what a fetch brought, and holds the items that this took
-// from a pinned egress for as long as a pin needs them: it is refused instead of dialing directly.
+// errPanelCutOff refuses a refresh the panel could not undo, since it fetches through its own pin.
+var errPanelCutOff = errors.New("refresh not applied")
+
+// storeRefresh runs store, which writes a fetch without the missing items, and holds those a pinned
+// egress still needs: it is refused instead of dialing directly.
 func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]heldItem, store func() error) error {
 	template, err := getStringSetting(tx, "xrayTemplateConfig")
 	if err != nil {
@@ -388,43 +401,60 @@ func storeRefresh(tx *gorm.DB, sub *model.OutboundSubscription, held map[string]
 		logger.Warning("cannot check what the subscription refresh takes away:", beforeErr)
 		return nil
 	}
-	pins, err := egressPins(tx)
-	if err != nil {
-		return err
-	}
 	after, err := reachOfTemplate(tx, template)
 	if err != nil {
 		return err
 	}
-	lost := after.lostConsumers(pins)
-	if left := before.importedWithout(after); len(left) > 0 {
-		without, err := reachOfTemplate(tx, template, left...)
-		if err != nil {
-			return err
+	left := before.importedWithout(after)
+	if len(left) == 0 {
+		return nil
+	}
+	without, err := reachOfTemplate(tx, template, left...)
+	if err != nil {
+		return err
+	}
+	pins, err := egressPins(tx)
+	if err != nil {
+		return err
+	}
+	lostAnyway := after.lostPins(pins)
+	var carried []string
+	for _, pin := range without.lostPins(pins) {
+		if slices.Contains(lostAnyway, pin) {
+			continue
 		}
-		if now := without.lostConsumers(pins); len(now) > len(lost) {
-			var stored []any
-			_ = json.Unmarshal([]byte(sub.LastFetchedOutbounds), &stored)
-			known := itemIdentities(sub, stored)
-			for _, tag := range left {
-				key := known[tag].key
-				if key == "" {
-					key = "tag:" + tag
-				}
-				held[key] = heldItem{Tag: tag}
-			}
-			lost = now
+		if pin.consumer == panelTraffic {
+			return fmt.Errorf("%w: %w", errPanelCutOff, pinnedEgressError(fmt.Sprintf("it leaves %q unavailable", pin.tag), pin.consumer))
 		}
+		carried = append(carried, fmt.Sprintf("%s (%q)", pin.consumer, pin.tag))
 	}
-	if len(lost) == 0 {
-		maps.DeleteFunc(held, func(_ string, item heldItem) bool { return !item.Disabled })
+	if len(carried) == 0 {
+		return nil
 	}
-	updates := map[string]any{"held_items": encodeHeldItems(held)}
-	if hasMissingItem(held) {
-		updates["last_error"] = common.TruncateStatusText("an outbound that left the subscription carried " +
-			strings.Join(lost, ", ") + "; those connections are refused until another outbound is selected")
+	var stored []any
+	_ = json.Unmarshal([]byte(sub.LastFetchedOutbounds), &stored)
+	keys := map[string]string{}
+	for tag, identity := range itemIdentities(sub, stored) {
+		keys[tag] = identity.key
 	}
-	return tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(updates).Error
+	for key, item := range held {
+		keys[item.Tag] = key
+	}
+	holding := disabledItems(held)
+	for _, tag := range left {
+		holding[cmp.Or(keys[tag], "tag:"+tag)] = heldItem{Tag: tag}
+	}
+	return tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(map[string]any{
+		"held_items": encodeHeldItems(holding),
+		"last_error": common.TruncateStatusText("an outbound that left the subscription carried " +
+			strings.Join(carried, ", ") + "; those connections are refused until another outbound is selected"),
+	}).Error
+}
+
+func disabledItems(held map[string]heldItem) map[string]heldItem {
+	disabled := maps.Clone(held)
+	maps.DeleteFunc(disabled, func(_ string, item heldItem) bool { return !item.Disabled })
+	return disabled
 }
 
 func hasMissingItem(held map[string]heldItem) bool {
@@ -471,15 +501,12 @@ func (f fetchTags) constrain(links []link.Outbound, identities []string, prev ma
 // settle returns what stays held once every link has its tag.
 func (f fetchTags) settle(identities, assigned []string) map[string]heldItem {
 	held := maps.Clone(f.held)
-	taken := map[string]bool{}
 	for i, identity := range identities {
-		taken[assigned[i]] = true
 		base, repeated := link.SplitRepeatedIdentity(identity)
 		if item, ok := held[itemKey(base)]; ok && item.Disabled && !repeated {
 			held[itemKey(base)] = heldItem{Tag: assigned[i], Disabled: true}
 		}
 	}
-	maps.DeleteFunc(held, func(_ string, item heldItem) bool { return !item.Disabled && taken[item.Tag] })
 	return held
 }
 

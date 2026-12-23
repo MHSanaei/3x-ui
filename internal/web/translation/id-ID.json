@@ -2541,6 +2541,8 @@
         "fromSubsDesc": "Diimpor dari langganan aktif Anda. Kelola di panel Langganan di atas.",
         "switchRepeated": "Penyedia mencantumkan server ini lebih dari sekali, sehingga tidak dapat dinonaktifkan sendiri.",
         "switchUnknown": "Outbound ini belum memiliki identitas tersimpan. Segarkan langganannya terlebih dahulu.",
+        "unlisted": "Tidak ada di langganan",
+        "unlistedHint": "Penyedia saat ini tidak mencantumkan server ini. Server tetap nonaktif jika kembali, dan tag-nya tetap dicadangkan, sampai Anda mengaktifkannya.",
         "toastLoadFailed": "Gagal memuat langganan",
         "toastUrlRequired": "URL langganan wajib diisi",
         "toastAdded": "Langganan ditambahkan",

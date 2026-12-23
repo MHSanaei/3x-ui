@@ -26,6 +26,7 @@ import {
   type OutboundTestResult,
   type OutboundTrafficRow,
   type SubscriptionItem,
+  type UnlistedItem,
 } from '@/schemas/xray';
 
 const DEFAULT_TEST_URL = 'https://www.google.com/generate_204';
@@ -135,6 +136,8 @@ export interface UseXraySettingResult {
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
   subscriptionOutboundItems: SubscriptionItem[];
+  subscriptionUnlistedItems: UnlistedItem[];
+  pendingSubscriptionSwitches: SubscriptionSwitches;
   setSubscriptionOutboundEnabled: (item: SubscriptionItem, enabled: boolean) => void;
   openvpnEnabled: boolean;
   openvpnStatuses: XrayConfigPayload['openvpnStatuses'];
@@ -242,6 +245,10 @@ export function useXraySetting(): UseXraySettingResult {
   );
   const subscriptionOutboundItems = useMemo(
     () => config?.subscriptionOutboundItems || [],
+    [config],
+  );
+  const subscriptionUnlistedItems = useMemo(
+    () => config?.subscriptionUnlistedItems || [],
     [config],
   );
   const subscriptionOutboundTags = useMemo(() => config?.subscriptionOutboundTags || [], [config]);
@@ -552,6 +559,8 @@ export function useXraySetting(): UseXraySettingResult {
       subscriptionOutbounds,
       subscriptionOutboundTags,
       subscriptionOutboundItems,
+      subscriptionUnlistedItems,
+      pendingSubscriptionSwitches: pendingSwitches,
       setSubscriptionOutboundEnabled,
       openvpnEnabled: config?.openvpnEnabled ?? false,
       openvpnStatuses: !openvpnStatusActive
@@ -588,6 +597,8 @@ export function useXraySetting(): UseXraySettingResult {
       subscriptionOutbounds,
       subscriptionOutboundTags,
       subscriptionOutboundItems,
+      subscriptionUnlistedItems,
+      pendingSwitches,
       setSubscriptionOutboundEnabled,
       config,
       configQuery.dataUpdatedAt,

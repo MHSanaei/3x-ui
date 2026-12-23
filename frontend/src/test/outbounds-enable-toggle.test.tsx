@@ -84,6 +84,8 @@ function Panel({ isMobile = false, tab = 'outbounds' }: { isMobile?: boolean; ta
       externalOutbounds={xs.externalOutbounds}
       subscriptionOutbounds={xs.subscriptionOutbounds}
       subscriptionOutboundItems={xs.subscriptionOutboundItems}
+      subscriptionUnlistedItems={xs.subscriptionUnlistedItems}
+      pendingSubscriptionSwitches={xs.pendingSubscriptionSwitches}
       onToggleSubscriptionOutbound={xs.setSubscriptionOutboundEnabled}
       subscriptionOutboundTags={xs.subscriptionOutboundTags}
       isMobile={isMobile}
@@ -361,10 +363,53 @@ describe('switch of an imported outbound', () => {
     expect(await toggle('legacy')).toHaveProperty('disabled', true);
     expect(await toggle('held')).toHaveProperty('disabled', false);
 
+    // The lock guards what is stored, so an unsaved switch can still be taken back.
+    fireEvent.click(await toggle('held'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    expect(await toggle('held')).toHaveProperty('disabled', false);
+    fireEvent.click(await toggle('held'));
+    await waitFor(() => expect(panel.dirty).toBe(false));
+
     fireEvent.mouseEnter((await toggle('twin')).parentElement!);
     expect(await screen.findByText(/lists this server more than once/)).toBeTruthy();
     fireEvent.mouseEnter((await toggle('legacy')).parentElement!);
     expect(await screen.findByText(/has no stored identity yet/)).toBeTruthy();
+  });
+});
+
+describe('a disabled outbound the provider no longer lists', () => {
+  const routing = { rules: [{ type: 'field', outboundTag: 'sub-old' }], balancers: [] };
+  const template = { outbounds: [socks('a'), socks('c', through('sub-old'))], routing };
+  const subscriptionUnlistedItems = [{ subscriptionId: 7, key: 'k9', tag: 'sub-old' }];
+
+  it.each([false, true])('can be enabled, which frees its tag (mobile: %s)', async (isMobile) => {
+    mockPanel(template, { subscriptionUnlistedItems });
+    renderWithProviders(<Panel isMobile={isMobile} />);
+    const row = await container('sub-old');
+    expect(within(row).getByText('Disabled')).toBeTruthy();
+    expect(within(row).getByText('Not in the subscription')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Check' })).toBeNull();
+    expect(within(await container('c')).getByText('Unavailable')).toBeTruthy();
+
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    expect((await toggle('sub-old')).getAttribute('aria-checked')).toBe('true');
+    expect(within(await container('c')).queryByText('Unavailable')).toBeNull();
+
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(false));
+    fireEvent.click(await toggle('sub-old'));
+    await waitFor(() => expect(panel.dirty).toBe(true));
+    mockPanel(template);
+    await act(() => panel.save());
+    expect(HttpUtil.post).toHaveBeenCalledWith(
+      '/panel/api/xray/update',
+      expect.objectContaining({
+        subscriptionSwitches: JSON.stringify([{ subscriptionId: 7, key: 'k9', enabled: true }]),
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText('sub-old')).toBeNull());
+    expect(panel.dirty).toBe(false);
   });
 });
 

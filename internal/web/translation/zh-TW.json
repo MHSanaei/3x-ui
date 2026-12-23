@@ -2541,6 +2541,8 @@
         "fromSubsDesc": "從您啟用中的訂閱匯入。請於上方的「訂閱」面板中管理。",
         "switchRepeated": "供應商多次列出了此伺服器，因此無法單獨停用它。",
         "switchUnknown": "此出站尚未儲存識別資訊。請先重新整理其訂閱。",
+        "unlisted": "不在訂閱中",
+        "unlistedHint": "提供商目前未列出此伺服器。在您啟用之前，它重新出現時仍保持停用，其標籤也會一直保留。",
         "toastLoadFailed": "載入訂閱失敗",
         "toastUrlRequired": "訂閱 URL 為必填",
         "toastAdded": "訂閱已新增",

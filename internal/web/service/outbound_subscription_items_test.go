@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -67,16 +70,16 @@ func vlessLink(user int, host, remark string) string {
 // importedItem finds the panel's item for the outbound with this tag, and whether it is enabled.
 func importedItem(t *testing.T, tag string) (SubscriptionItem, bool) {
 	t.Helper()
-	outbounds, items, _, _, err := (&OutboundSubscriptionService{}).PanelOutbounds()
+	panel, err := (&OutboundSubscriptionService{}).PanelOutbounds()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, ob := range outbounds {
+	for i, ob := range panel.Outbounds {
 		if stringField(ob, "tag") == tag {
-			return items[i], ob.(map[string]any)["enabled"] != false
+			return panel.Items[i], ob.(map[string]any)["enabled"] != false
 		}
 	}
-	t.Fatalf("no imported outbound %q in %v", tag, outbounds)
+	t.Fatalf("no imported outbound %q in %v", tag, panel.Outbounds)
 	return SubscriptionItem{}, false
 }
 
@@ -291,16 +294,36 @@ func TestPinToAnImportedOutboundThatGoesAwayIsNeverDialedDirectly(t *testing.T) 
 				"disable": func() error { return svc.Update(p.sub.Id, "", p.sub.Url, "s-", "", false, 600, true, false, false) },
 				"prefix":  func() error { return svc.Update(p.sub.Id, "", p.sub.Url, "x-", "", true, 600, true, false, false) },
 			}
-			refused := func(when string) {
+			refused := func(when, consumer string) {
 				t.Helper()
 				for name, edit := range edits {
-					if err := edit(); err == nil || !strings.Contains(err.Error(), "the panel's own traffic") {
-						t.Errorf("%s: %s = %v, want a refusal that names the pin", when, name, err)
+					if err := edit(); err == nil || !strings.Contains(err.Error(), consumer) {
+						t.Errorf("%s: %s = %v, want a refusal that names %s", when, name, err, consumer)
 					}
 				}
 			}
-			refused("listed")
+			refused("listed", "the panel's own traffic")
 
+			// The panel reaches the provider through its own pin, so it could never undo this refresh.
+			p.links = nil
+			if _, err := svc.Refresh(p.sub.Id); err == nil || !strings.Contains(err.Error(), "the panel's own traffic") {
+				t.Errorf("a refresh that cuts the panel off = %v, want a refusal", err)
+			}
+			if _, enabled := importedItem(t, "s-hk"); !enabled || !strings.Contains(p.reload(t).LastError, pin) {
+				t.Errorf("enabled = %t, last error = %q; want the old list and the reason", enabled, p.reload(t).LastError)
+			}
+			if err := refuseLostEgress(pin); err != nil {
+				t.Errorf("the refused refresh took the panel's egress: %v", err)
+			}
+			p.fetch(t, link, vlessLink(2, "8.8.8.8", "JP"))
+			if sub := p.reload(t); sub.LastError != "" || !strings.Contains(sub.LinkIdentities, "s-jp") {
+				t.Errorf("the provider recovered, but last error = %q", sub.LastError)
+			}
+
+			if err := (&SettingService{}).SetPanelOutbound("direct"); err != nil {
+				t.Fatal(err)
+			}
+			delete(requests, "panel request")
 			p.fetch(t)
 			wantRefused(t, "left the subscription", requests, hits)
 			if msg := p.reload(t).LastError; !strings.Contains(msg, pin) || !strings.Contains(msg, `node "tokyo"`) {
@@ -310,12 +333,12 @@ func TestPinToAnImportedOutboundThatGoesAwayIsNeverDialedDirectly(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !cfg.LostTargets[pin] || slices.ContainsFunc(cfg.InboundConfigs, func(in xray.InboundConfig) bool { return in.Tag == PanelEgressInboundTag }) {
-				t.Errorf("lost targets = %v, want %q without an egress bridge", cfg.LostTargets, pin)
+			if !cfg.LostTargets[pin] {
+				t.Errorf("lost targets = %v, want %q", cfg.LostTargets, pin)
 			}
 			delete(edits, "disable")
 			delete(edits, "prefix")
-			refused("missing")
+			refused("missing", `node "tokyo"`)
 			if err := svc.Update(p.sub.Id, "", p.sub.Url, "s-", "", false, 600, true, false, false); err != nil {
 				t.Fatalf("switch the subscription off while its item is missing: %v", err)
 			}
@@ -324,14 +347,6 @@ func TestPinToAnImportedOutboundThatGoesAwayIsNeverDialedDirectly(t *testing.T) 
 			if err := svc.Update(p.sub.Id, "", p.sub.Url, "s-", "", true, 600, true, false, false); err != nil {
 				t.Fatal(err)
 			}
-			// The panel fetches the subscription through its own pin, so only the admin can end this.
-			if _, err := svc.Refresh(p.sub.Id); err == nil || !strings.Contains(err.Error(), "refused") {
-				t.Errorf("a refresh through the missing outbound = %v, want a refusal", err)
-			}
-			if err := (&SettingService{}).SetPanelOutbound("direct"); err != nil {
-				t.Fatal(err)
-			}
-			delete(requests, "panel request")
 			p.fetch(t)
 			wantRefused(t, "missing for a second refresh", requests, hits)
 
@@ -391,10 +406,15 @@ func TestPinToATagThatNeverExistedKeepsWorking(t *testing.T) {
 }
 
 func TestPinnedTagIsNotHandedToAnUnrelatedServer(t *testing.T) {
+	awg := func(key, remark string) string {
+		return "vpn://" + base64.RawURLEncoding.EncodeToString([]byte("[Interface]\nPrivateKey = "+key+
+			"\nAddress = 10.8.0.2/32\n\n# "+remark+"\n[Peer]\nPublicKey = Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M=\nAllowedIPs = 0.0.0.0/0\nEndpoint = 1.1.1.1:51820\n"))
+	}
 	tests := []struct {
-		name, replacement string
-		refused           bool
+		name, original, replacement string
+		refused                     bool
 	}{
+		{name: "rotated AmneziaWG key of the same server", original: awg("YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=", "HK"), replacement: awg("YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=", "Other")},
 		{name: "rotated credentials of the same server", replacement: vlessLink(9, "1.1.1.1", "Other")},
 		{name: "another address under the same remark", replacement: vlessLink(9, "9.9.9.9", "HK")},
 		{name: "another server in the same place", replacement: vlessLink(9, "9.9.9.9", "Other"), refused: true},
@@ -404,7 +424,8 @@ func TestPinnedTagIsNotHandedToAnUnrelatedServer(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, geodata %t", tt.name, geodata), func(t *testing.T) {
 				initDisabledOutboundsDB(t)
 				storeTemplate(t, directOut, "")
-				p := newProvider(t, "s-", vlessLink(1, "1.1.1.1", "HK"))
+				target, _ := egressTarget(t)
+				p := newProvider(t, "s-", cmp.Or(tt.original, vlessLink(1, "1.1.1.1", "HK")))
 				if geodata {
 					template, err := (&SettingService{}).GetXrayConfigTemplate()
 					if err != nil {
@@ -413,8 +434,8 @@ func TestPinnedTagIsNotHandedToAnUnrelatedServer(t *testing.T) {
 					if err := (&SettingService{}).saveSetting("xrayTemplateConfig", strings.Replace(template, "{", `{"geodata":{"outbound":"s-hk"},`, 1)); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := (&SettingService{}).SetPanelOutbound("s-hk"); err != nil {
-					t.Fatal(err)
+				} else {
+					egressNode(t, target, "s-hk")
 				}
 				p.fetch(t, tt.replacement)
 				want := []string{"s-hk"}
@@ -451,6 +472,86 @@ func TestSwitchMadeDuringAFetchWins(t *testing.T) {
 	}
 }
 
+func TestSwitchMadeDuringAPrefixEditWins(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	storeTemplate(t, directOut, "")
+	p := newProvider(t, "s-", vlessLink(1, "1.1.1.1", "HK"))
+	item, _ := importedItem(t, "s-hk")
+	switched := false
+	if err := database.GetDB().Callback().Query().After("gorm:query").Register("test:switch_after_read", func(tx *gorm.DB) {
+		if tx.Statement.Table != "outbound_subscriptions" || switched {
+			return
+		}
+		switched = true
+		if err := switchItem(t, item, false); err != nil {
+			t.Errorf("switch: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &OutboundSubscriptionService{}
+	edit := func() error { return svc.Update(p.sub.Id, "", p.sub.Url, "x-", "", true, 600, true, false, false) }
+	if err := edit(); err == nil || !strings.Contains(err.Error(), "changed meanwhile") {
+		t.Fatalf("an edit older than the switch = %v, want a refusal", err)
+	}
+	if err := edit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, enabled := importedItem(t, "x-hk"); enabled {
+		t.Fatal("the edit undid the switch")
+	}
+}
+
+func TestHeldItemEndsThoughAnUnrelatedPinIsLost(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	target, _ := egressTarget(t)
+	storeTemplate(t, directOut+","+proxyOff, "")
+	jp := vlessLink(2, "8.8.8.8", "JP")
+	p := newProvider(t, "s-", vlessLink(1, "1.1.1.1", "HK"), jp)
+	mustSwitch(t, "s-jp", false)
+	unrelated := egressNode(t, target, "proxy")
+	if err := database.GetDB().Model(unrelated).Updates(map[string]any{"name": "osaka", "enable": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pinned := egressNode(t, target, "s-hk")
+	p.fetch(t, jp)
+	if _, enabled := importedItem(t, "s-jp"); enabled {
+		t.Error("holding the missing item forgot the disabled one")
+	}
+	if msg := p.reload(t).LastError; !strings.Contains(msg, `node "tokyo"`) || strings.Contains(msg, `node "osaka"`) {
+		t.Errorf("last error = %q, want only the node this subscription served", msg)
+	}
+	if err := database.GetDB().Model(pinned).Update("outbound_tag", "direct").Error; err != nil {
+		t.Fatal(err)
+	}
+	p.fetch(t, jp)
+	if sub := p.reload(t); strings.Contains(sub.HeldItems, "s-hk") || sub.LastError != "" {
+		t.Errorf("held = %q, last error = %q; want neither for s-hk once its pin moved", sub.HeldItems, sub.LastError)
+	}
+}
+
+func TestDisabledItemThatLeftTheListCanBeEnabled(t *testing.T) {
+	initDisabledOutboundsDB(t)
+	template := templateWithRules(`{"ruleTag":"to-hk","outboundTag":"s-hk"}`)
+	storeTemplate(t, directOut, "")
+	jp := vlessLink(2, "8.8.8.8", "JP")
+	p := newProvider(t, "s-", vlessLink(1, "1.1.1.1", "HK"), jp)
+	mustSwitch(t, "s-hk", false)
+	p.fetch(t, jp)
+	panel, err := (&OutboundSubscriptionService{}).PanelOutbounds()
+	if err != nil || len(panel.Unlisted) != 1 || panel.Unlisted[0].Tag != "s-hk" {
+		t.Fatalf("unlisted = %+v, %v; want s-hk", panel.Unlisted, err)
+	}
+	wantTargets(t, "held", template, []string{"direct", "s-jp"}, nil)
+	storeTemplate(t, directOut, "")
+	if err := switchItem(t, panel.Unlisted[0].SubscriptionItem, true); err != nil {
+		t.Fatal(err)
+	}
+	wantTargets(t, "released", template, []string{"direct", "s-jp"}, []string{"to-hk"})
+	p.fetch(t, vlessLink(3, "9.9.9.9", "HK"), jp)
+	wantTargets(t, "tag free again", template, []string{"direct", "s-hk", "s-jp"}, []string{"to-hk"})
+}
+
 func TestPanelOutboundsKeepItemsBesideTheirOutbounds(t *testing.T) {
 	initDisabledOutboundsDB(t)
 	storeTemplate(t, directOut, "")
@@ -462,17 +563,18 @@ func TestPanelOutboundsKeepItemsBesideTheirOutbounds(t *testing.T) {
 	}
 	mustSwitch(t, "a-hk", false)
 	last.fetch(t, jp)
-	outbounds, items, prepended, disabled, err := (&OutboundSubscriptionService{}).PanelOutbounds()
+	panel, err := (&OutboundSubscriptionService{}).PanelOutbounds()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var tags []string
-	for _, ob := range outbounds {
+	for _, ob := range panel.Outbounds {
 		tags = append(tags, stringField(ob, "tag"))
 	}
-	if !slices.Equal(tags, []string{"b-jp", "a-jp"}) || prepended != 1 || !slices.Equal(disabled, []string{"a-hk"}) {
-		t.Fatalf("tags = %v, prepended = %d, disabled = %v", tags, prepended, disabled)
+	if !slices.Equal(tags, []string{"b-jp", "a-jp"}) || panel.Prepended != 1 {
+		t.Fatalf("tags = %v, prepended = %d", tags, panel.Prepended)
 	}
+	items := panel.Items
 	if items[0].SubscriptionId != first.sub.Id || items[1].SubscriptionId != last.sub.Id || items[0].Key != items[1].Key {
 		t.Fatalf("items = %+v, want the same link in both subscriptions, in order", items)
 	}
@@ -544,8 +646,25 @@ func TestImportedEgressAcrossRefreshAndSwitchOnARealCore(t *testing.T) {
 
 		sub := p.reload(t)
 		p.links = nil
+		if _, err := (&OutboundSubscriptionService{}).Refresh(p.sub.Id); err == nil || !strings.Contains(err.Error(), "the panel's own traffic") {
+			t.Fatalf("%s: a refresh through the imported server that drops it = %v, want a refusal", pin, err)
+		}
+		apply("refresh refused")
+		arrives("refresh refused, pinned to " + pin)
+
+		// Only a node was pinned when the item left; the panel is moved to the missing tag afterwards.
+		if err := (&SettingService{}).SetPanelOutbound(""); err != nil {
+			t.Fatal(err)
+		}
+		node := egressNode(t, direct, pin)
 		if _, err := (&OutboundSubscriptionService{}).Refresh(p.sub.Id); err != nil {
-			t.Fatalf("%s: refresh through the imported server: %v", pin, err)
+			t.Fatalf("%s: refresh: %v", pin, err)
+		}
+		if err := (&SettingService{}).SetPanelOutbound(pin); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Delete(node).Error; err != nil {
+			t.Fatal(err)
 		}
 		service.SetToNeedRestart()
 		get := func(when string) {

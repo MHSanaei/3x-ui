@@ -31,7 +31,7 @@ export function externalOutboundsOf(
     reverseTags: config?.runningReverseTags ?? [],
     before: subscribed.slice(0, prepended),
     after: subscribed.slice(prepended),
-    disabledTags: config?.subscriptionDisabledTags ?? [],
+    disabledTags: (config?.subscriptionUnlistedItems ?? []).map((item) => item.tag),
   };
 }
 
@@ -55,10 +55,13 @@ export function withSubscriptionSwitches<T extends Partial<XrayConfigPayload>>(
     const { enabled: _stored, ...rest } = outbound as Raw;
     return enabled ? rest : { ...rest, enabled: false };
   });
-  return { ...config, subscriptionOutbounds };
+  const subscriptionUnlistedItems = config.subscriptionUnlistedItems?.filter(
+    (item) => !switches.get(subscriptionItemId(item)),
+  );
+  return { ...config, subscriptionOutbounds, subscriptionUnlistedItems };
 }
 
-/** The switches that still differ from what the panel has stored for a listed item. */
+/** The switches that still differ from what the panel has stored. */
 export function pendingSubscriptionSwitches(
   config: Partial<XrayConfigPayload>,
   switches: SubscriptionSwitches,
@@ -68,6 +71,10 @@ export function pendingSubscriptionSwitches(
     const id = subscriptionItemId(config.subscriptionOutboundItems?.[i]);
     const enabled = switches.get(id);
     if (enabled !== undefined && enabled === isOutboundDisabled(outbound)) pending.set(id, enabled);
+  });
+  config.subscriptionUnlistedItems?.forEach((item) => {
+    const id = subscriptionItemId(item);
+    if (switches.get(id)) pending.set(id, true);
   });
   return pending;
 }

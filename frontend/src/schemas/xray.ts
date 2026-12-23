@@ -73,6 +73,10 @@ export const SubscriptionItemSchema = z.object({
 
 export type SubscriptionItem = z.infer<typeof SubscriptionItemSchema>;
 
+const UnlistedItemSchema = SubscriptionItemSchema.extend({ tag: z.string() });
+
+export type UnlistedItem = z.infer<typeof UnlistedItemSchema>;
+
 export const XrayConfigPayloadSchema = z
   .object({
     xraySetting: XraySettingsValueSchema,
@@ -90,7 +94,8 @@ export const XrayConfigPayloadSchema = z
     subscriptionOutboundTags: z.array(z.string()).optional(),
     // Says which subscription item each of subscriptionOutbounds is, in the same order.
     subscriptionOutboundItems: z.array(SubscriptionItemSchema).optional(),
-    subscriptionDisabledTags: z.array(z.string()).optional(),
+    // Disabled items the provider does not list now; each keeps its tag until it is enabled.
+    subscriptionUnlistedItems: z.array(UnlistedItemSchema).optional(),
     // How many of subscriptionOutbounds the core places before the template's outbounds.
     subscriptionPrependCount: z.number().optional(),
     geodataSources: z.array(z.object({ url: z.string(), file: z.string() })).optional(),

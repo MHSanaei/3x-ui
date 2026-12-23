@@ -570,7 +570,10 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &xray.Config{OutboundConfigs: json_util.RawMessage(tt.Outbounds), RouterConfig: router}
-			subscribed := subscribedOutbounds{prepend: tt.Prepend, appended: tt.Append, disabled: tt.DisabledTags}
+			subscribed := subscribedOutbounds{prepend: tt.Prepend, appended: tt.Append}
+			for _, tag := range tt.DisabledTags {
+				subscribed.unlisted = append(subscribed.unlisted, UnlistedItem{Tag: tag})
+			}
 			disabled := subscribed.mergeInto(cfg, dropDisabledOutbounds(cfg))
 			gone, err := suppressUnavailableTargets(cfg, disabled, tt.ReverseTags)
 			if err != nil {

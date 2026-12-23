@@ -288,12 +288,29 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		"tag_prefix":      prefix,
 		"update_interval": updateInterval,
 	}
-	if oldEffective != newEffective {
+	rewritten := oldEffective != newEffective
+	if rewritten {
 		s.rewriteStoredPrefix(sub, oldEffective, newEffective, updates)
 	}
 	return changeSubscriptions(func(tx *gorm.DB) error {
-		return tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(updates).Error
+		query := tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id)
+		if rewritten {
+			query = whereStateUnchanged(query, sub)
+		}
+		res := query.Updates(updates)
+		if res.Error == nil && res.RowsAffected == 0 && rewritten {
+			return common.NewErrorf("subscription %q was changed meanwhile; try again", sub.Remark)
+		}
+		return res.Error
 	})
+}
+
+// whereStateUnchanged keeps a write that was built from sub from undoing a refresh or a switch.
+// COALESCE: legacy rows hold NULL until something stores the column.
+func whereStateUnchanged(query *gorm.DB, sub *model.OutboundSubscription) *gorm.DB {
+	return query.
+		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
+		Where("COALESCE(held_items,'') = ?", sub.HeldItems)
 }
 
 // rewriteStoredPrefix moves the stored tags and identities to the new prefix at edit time,
@@ -498,7 +515,7 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
 		updates["link_identities"] = fetched.identities
 	}
-	held := encodeHeldItems(fetched.held)
+	held := encodeHeldItems(disabledItems(fetched.held))
 	if held != sub.HeldItems {
 		updates["held_items"] = held
 	}
@@ -506,13 +523,10 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
 	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
 		store := func() error {
-			res := tx.Model(&model.OutboundSubscription{}).
+			res := whereStateUnchanged(tx.Model(&model.OutboundSubscription{}), sub).
 				Where("id = ? AND url = ?", sub.Id, readURL).
-				// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
-				Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
 				Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
 				Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
-				Where("COALESCE(held_items,'') = ?", sub.HeldItems).
 				Updates(updates)
 			if res.Error != nil {
 				return res.Error
@@ -529,11 +543,14 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		if err != nil {
 			return err
 		}
-		if len(pinned) == 0 && !hasMissingItem(fetched.held) {
+		if len(pinned) == 0 {
 			return store()
 		}
 		return storeRefresh(tx, sub, fetched.held, store)
 	})
+	if errors.Is(err, errPanelCutOff) {
+		s.recordError(sub, err)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -1007,12 +1024,20 @@ func (s *OutboundSubscriptionService) ActiveOutboundsSplit() (prepend []any, app
 	return subscribed.prepend, subscribed.appended, err
 }
 
-// PanelOutbounds returns the subscribed outbounds in the core's order with the item behind each.
-// The first prepended ones precede the template's; disabledTags are off and not listed now.
-func (s *OutboundSubscriptionService) PanelOutbounds() (outbounds []any, items []SubscriptionItem, prepended int, disabledTags []string, err error) {
+// PanelOutbounds is what the panel shows of the active subscriptions, in the core's order.
+type PanelOutbounds struct {
+	Outbounds []any
+	// Items says which item each of Outbounds is.
+	Items []SubscriptionItem
+	// Prepended is how many of Outbounds precede the template's own.
+	Prepended int
+	Unlisted  []UnlistedItem
+}
+
+func (s *OutboundSubscriptionService) PanelOutbounds() (PanelOutbounds, error) {
 	template, _ := s.settingService.GetXrayConfigTemplate()
 	subscribed, err := subscribedOutboundsOn(database.GetDB(), template)
-	return subscribed.all(), subscribed.items, len(subscribed.prepend), subscribed.disabled, err
+	return PanelOutbounds{subscribed.all(), subscribed.items, len(subscribed.prepend), subscribed.unlisted}, err
 }
 
 func subscribedOutboundsOn(db *gorm.DB, template string) (subscribedOutbounds, error) {
@@ -1181,7 +1206,8 @@ Consequences for balancers / routing:
 - When a panel, node, MTProto or geodata egress is pinned to a tag, a server that
   only took the old one's place in the list does not inherit it. One with the
   same address does, and one with the same remark still gets the same tag. The
-  pin is refused while its target is missing.
+  pin is refused while its target is missing. A refresh that would take the
+  panel's own target is not applied: the panel fetches through it.
 - If the provider rotates credentials/UUIDs/hosts for a server, the identity
   changes → we treat it as a brand new outbound and give it a new tag. Any
   balancer/rule that referenced the *old* tag will no longer see it. This is

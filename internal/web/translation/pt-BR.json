@@ -2541,6 +2541,8 @@
         "fromSubsDesc": "Importadas das suas assinaturas ativas. Gerencie-as no painel de Assinaturas acima.",
         "switchRepeated": "O provedor lista este servidor mais de uma vez, por isso ele não pode ser desativado separadamente.",
         "switchUnknown": "Esta saída ainda não tem uma identidade salva. Atualize primeiro a assinatura dela.",
+        "unlisted": "Fora da assinatura",
+        "unlistedHint": "O provedor não lista este servidor agora. Ele continua desativado se voltar, e sua tag continua reservada, até você ativá-lo.",
         "toastLoadFailed": "Falha ao carregar as assinaturas",
         "toastUrlRequired": "A URL da assinatura é obrigatória",
         "toastAdded": "Assinatura adicionada",

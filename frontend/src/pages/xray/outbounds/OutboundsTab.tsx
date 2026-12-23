@@ -46,7 +46,7 @@ import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 
 import OutboundFormModal from './OutboundFormModal';
-import type { OpenVPNStatus, SubscriptionItem } from '@/schemas/xray';
+import type { OpenVPNStatus, SubscriptionItem, UnlistedItem } from '@/schemas/xray';
 import { propagateOutboundTagRename } from '../basics/helpers';
 import {
   planOutboundDeletion,
@@ -67,6 +67,7 @@ import {
   resolveOutboundAvailability,
   subscriptionItemId,
   withSubscriptionSwitches,
+  type SubscriptionSwitches,
   type ExternalOutbounds,
   type OutboundDisableImpact,
 } from '@/lib/xray/outbound-availability';
@@ -177,6 +178,8 @@ interface OutboundsTabProps {
   externalOutbounds?: ExternalOutbounds;
   subscriptionOutbounds?: unknown[];
   subscriptionOutboundItems?: SubscriptionItem[];
+  subscriptionUnlistedItems?: UnlistedItem[];
+  pendingSubscriptionSwitches?: SubscriptionSwitches;
   onToggleSubscriptionOutbound?: (item: SubscriptionItem, enabled: boolean) => void;
   subscriptionOutboundTags?: string[];
   openvpnEnabled?: boolean;
@@ -201,6 +204,8 @@ export default function OutboundsTab({
   externalOutbounds,
   subscriptionOutbounds,
   subscriptionOutboundItems,
+  subscriptionUnlistedItems,
+  pendingSubscriptionSwitches,
   onToggleSubscriptionOutbound,
   subscriptionOutboundTags,
   openvpnEnabled,
@@ -1067,19 +1072,20 @@ export default function OutboundsTab({
         />
 
         {/* Subscription outbounds (merged at runtime; only their switch can change) */}
-        {Array.isArray(subscriptionOutbounds) && subscriptionOutbounds.length > 0 && (
-          <SubscriptionOutbounds
-            subscriptionOutbounds={subscriptionOutbounds}
-            items={subscriptionOutboundItems}
-            onToggle={toggleSubscriptionOutbound}
-            availability={availability}
-            outboundsTraffic={outboundsTraffic}
-            outboundTestStates={outboundTestStates}
-            testMode={testMode}
-            isMobile={isMobile}
-            onTest={onTest}
-          />
-        )}
+        <SubscriptionOutbounds
+          subscriptionOutbounds={subscriptionOutbounds ?? []}
+          items={subscriptionOutboundItems}
+          unlisted={subscriptionUnlistedItems}
+          pendingSwitches={pendingSubscriptionSwitches}
+          onToggle={toggleSubscriptionOutbound}
+          onToggleUnlisted={onToggleSubscriptionOutbound}
+          availability={availability}
+          outboundsTraffic={outboundsTraffic}
+          outboundTestStates={outboundTestStates}
+          testMode={testMode}
+          isMobile={isMobile}
+          onTest={onTest}
+        />
       </Space>
 
       <Modal

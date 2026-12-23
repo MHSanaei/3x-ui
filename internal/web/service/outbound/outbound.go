@@ -281,7 +281,7 @@ func Endpoints(ob map[string]any) []string {
 	switch protocol {
 	case "vmess", "vless", "trojan", "shadowsocks", "http", "socks", "hysteria", "masque":
 		addServer(settings["address"], settings["port"])
-	case "wireguard":
+	case "wireguard", "amneziawg":
 		if peers, ok := settings["peers"].([]any); ok {
 			for _, p := range peers {
 				if pm, ok := p.(map[string]any); ok {

@@ -2541,6 +2541,8 @@
         "fromSubsDesc": "Importadas desde tus suscripciones activas. Gestiónalas en el panel de Suscripciones de arriba.",
         "switchRepeated": "El proveedor incluye este servidor más de una vez, por lo que no se puede desactivar por separado.",
         "switchUnknown": "Esta salida aún no tiene una identidad guardada. Actualiza primero su suscripción.",
+        "unlisted": "No está en la suscripción",
+        "unlistedHint": "El proveedor no incluye ahora este servidor. Seguirá deshabilitado si vuelve, y su etiqueta seguirá reservada, hasta que lo habilites.",
         "toastLoadFailed": "No se pudieron cargar las suscripciones",
         "toastUrlRequired": "La URL de suscripción es obligatoria",
         "toastAdded": "Suscripción añadida",

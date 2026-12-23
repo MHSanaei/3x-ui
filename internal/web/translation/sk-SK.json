@@ -2671,6 +2671,8 @@
         "fromSubsDesc": "Importované z aktívnych odberov. Spravujte ich vyššie v časti Odbery konfigurácií.",
         "switchRepeated": "Poskytovateľ uvádza tento server viackrát, preto ho nemožno zakázať samostatne.",
         "switchUnknown": "Toto odchádzajúce pripojenie ešte nemá uloženú identitu. Najprv obnovte jeho odber.",
+        "unlisted": "Nie je v odbere",
+        "unlistedHint": "Poskytovateľ teraz tento server neuvádza. Kým ho nepovolíte, zostane po návrate vypnutý a jeho značka zostane vyhradená.",
         "toastLoadFailed": "Nepodarilo sa načítať odbery",
         "toastUrlRequired": "Zadajte URL odberu",
         "toastAdded": "Odber bol pridaný",
