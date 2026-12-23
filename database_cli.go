@@ -48,7 +48,7 @@ func openPanelDatabaseForStartup(finish func(*gorm.DB) error) (*database.Mainten
 	for {
 		lease, err := openPanelDatabase(finish)
 		if err == nil || config.GetDBKind() != database.DialectPostgres ||
-			!(errors.Is(err, database.ErrMaintenanceBusy) || errors.Is(err, pgmaintenance.ErrMaintenanceActive)) ||
+			(!errors.Is(err, database.ErrMaintenanceBusy) && !errors.Is(err, pgmaintenance.ErrMaintenanceActive)) ||
 			!pgmaintenance.ActivePanelCompaction(config.GetDBDSN()) || time.Now().After(deadline) {
 			return lease, err
 		}

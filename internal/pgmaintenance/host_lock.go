@@ -75,7 +75,7 @@ func acquireHostLock(ctx context.Context, path string, exclusive bool) (*os.File
 // a child that outlives the panel.
 func AcquirePanelHostGuard(ctx context.Context, dsn string) (*os.File, error) {
 	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil || !(IsSocketHost(cfg.Host) || isLocalPostgresHost(cfg.Host)) {
+	if err != nil || (!IsSocketHost(cfg.Host) && !isLocalPostgresHost(cfg.Host)) {
 		return nil, nil
 	}
 	e, enrolled := ReadEnrollment(EnrollmentPath())

@@ -221,5 +221,4 @@ func TestMaintenanceRepresentativeWorkload(t *testing.T) {
 	}
 	t.Logf("maintenance-regrowth rows=%d relation_before=%d relation_after=%d wal_delta_bytes=%d updates=%d hot=%d",
 		liveRows, state.RelationBytesAfter, grownBytes, grownWAL, updated-updatedBefore, hot-hotBefore)
-
 }

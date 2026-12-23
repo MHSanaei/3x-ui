@@ -1214,8 +1214,10 @@ func TestHostGuardSurvivesBackupChildAndScopesTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := Enrollment{Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, DatabaseOID: 1, RelationOID: 2,
-		SystemIdentifier: "fixture", PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5"}
+	e := Enrollment{
+		Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, DatabaseOID: 1, RelationOID: 2,
+		SystemIdentifier: "fixture", PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5",
+	}
 	if err := WriteEnrollment(EnrollmentPath(), e); err != nil {
 		t.Fatal(err)
 	}

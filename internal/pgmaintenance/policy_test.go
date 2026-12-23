@@ -257,8 +257,10 @@ func TestPanelStatusAndSettingsMap(t *testing.T) {
 	if got := PanelStatus(true, true, "postgres://panel@127.0.0.1:5432/other"); got != StatusNotConfigured {
 		t.Fatalf("unrelated database status = %q", got)
 	}
-	if err := WriteState(StatePath(), State{Version: StateVersion, EnrolledTarget: TargetKey(enrollment),
-		Outcome: OutcomeRunning, UpdatedUTC: time.Now().Add(-time.Hour)}); err != nil {
+	if err := WriteState(StatePath(), State{
+		Version: StateVersion, EnrolledTarget: TargetKey(enrollment),
+		Outcome: OutcomeRunning, UpdatedUTC: time.Now().Add(-time.Hour),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := PanelStatus(false, true, dsn); got != StatusRecoveryRequired {

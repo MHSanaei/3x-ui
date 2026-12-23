@@ -95,7 +95,6 @@ func readTargetIdentity(ctx context.Context, q *sql.Conn, cfg *RunnerConfig) (Ta
 		if id.ServerAddress != "" || id.ServerPort != 0 {
 			return id, "database_endpoint_mismatch", nil
 		}
-
 	} else {
 		if id.ServerAddress == "" || !isLocalPostgresHost(id.ServerAddress) {
 			return id, "local_endpoint_unverified", nil
