@@ -946,6 +946,7 @@ export default function ClientFormModal({
         title={isEdit ? t('pages.clients.editClient') : t('pages.clients.addClient')}
         destroyOnHidden
         className="client-form-modal"
+        classNames={{ body: 'client-form-body' }}
         width={640}
         zIndex={CLIENT_FORM_MODAL_Z_INDEX}
         onCancel={close}
@@ -1004,7 +1005,7 @@ export default function ClientFormModal({
                   children: (
                     <>
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             label={t('pages.clients.email')}
                             required
@@ -1030,7 +1031,7 @@ export default function ClientFormModal({
                             </Space.Compact>
                           </Form.Item>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="totalGB"
                             label={t('pages.clients.totalGB')}
@@ -1040,7 +1041,7 @@ export default function ClientFormModal({
                             <InputNumber min={0} step={1} style={{ width: '100%' }} />
                           </FormField>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             htmlFor={`${uid}-limit-ip`}
                             label={t('pages.clients.limitIp')}
@@ -1081,7 +1082,7 @@ export default function ClientFormModal({
                             </span>
                           </Form.Item>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             htmlFor={`${uid}-limit-hwid`}
                             label={t('pages.clients.limitHwid')}
@@ -1115,7 +1116,7 @@ export default function ClientFormModal({
                           </Form.Item>
                         </Col>
                         {showWireguard && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="wgDeviceLimit"
                               label={`WireGuard · ${t('pages.clients.wgDevices.limit')}`}
@@ -1140,8 +1141,8 @@ export default function ClientFormModal({
                         )}
                       </Row>
 
-                      <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                      <Row gutter={16} align="bottom">
+                        <Col xs={24} sm={12}>
                           {delayedStart ? (
                             <FormField
                               name="delayedDays"
@@ -1165,8 +1166,9 @@ export default function ClientFormModal({
                             </Form.Item>
                           )}
                         </Col>
-                        <Col xs={12} md={6}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
+                            className="client-form-switch-item"
                             label={t('pages.clients.delayedStart')}
                             htmlFor={`${uid}-delayed-start`}
                           >
@@ -1184,7 +1186,7 @@ export default function ClientFormModal({
                       </Row>
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="trafficReset"
                             label={t('pages.inbounds.periodicTrafficResetTitle')}
@@ -1198,7 +1200,7 @@ export default function ClientFormModal({
                           </FormField>
                         </Col>
                         {trafficReset === 'monthly' && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="trafficResetDay"
                               label={t('pages.inbounds.periodicTrafficResetDay')}
@@ -1219,12 +1221,12 @@ export default function ClientFormModal({
                       />
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField name="comment" label={t('pages.clients.comment')}>
                             <Input />
                           </FormField>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="group"
                             label={t('pages.clients.group')}
@@ -1241,7 +1243,7 @@ export default function ClientFormModal({
                       </Row>
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             label={t('pages.clients.hostRuleOverride')}
                             htmlFor={`${uid}-host-rule-override`}
@@ -1267,7 +1269,7 @@ export default function ClientFormModal({
                           </Form.Item>
                         </Col>
                         {showReverseTag && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField name="reverseTag" label={t('pages.clients.reverseTag')}>
                               <Input placeholder={t('pages.clients.reverseTagPlaceholder')} />
                             </FormField>
@@ -1277,7 +1279,7 @@ export default function ClientFormModal({
 
                       {tgBotEnable && (
                         <Row gutter={16}>
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="tgId"
                               label={t('pages.clients.telegramId')}
@@ -1295,6 +1297,7 @@ export default function ClientFormModal({
                       )}
 
                       <Form.Item
+                        className="client-form-inbounds"
                         label={t('pages.clients.attachedInbounds')}
                         required={!isEdit}
                         htmlFor={`${uid}-inbounds`}
