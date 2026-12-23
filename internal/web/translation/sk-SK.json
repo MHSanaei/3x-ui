@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Pri vykonávaní nastala chyba.",
       "getInboundsFailed": "❌ Nepodarilo sa načítať vstupy.",
       "inboundUnavailable": "❌ Tento inbound už nie je dostupný.",
+      "inboundCannotHostClients": "❌ Tento inbound nemôže mať klientov.",
       "getClientsFailed": "❌ Nepodarilo sa načítať klientov.",
       "canceled": "❌ {{ .Email }}: Akcia bola zrušená.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Údaje klienta boli obnovené.",

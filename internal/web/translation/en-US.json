@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Error in operation.",
       "getInboundsFailed": "❌ Failed to get inbounds.",
       "inboundUnavailable": "❌ This inbound is no longer available.",
+      "inboundCannotHostClients": "❌ This inbound cannot have clients.",
       "getClientsFailed": "❌ Failed to get clients.",
       "canceled": "❌ {{ .Email }}: Operation canceled.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Client refreshed successfully.",

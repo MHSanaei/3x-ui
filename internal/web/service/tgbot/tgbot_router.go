@@ -1184,7 +1184,9 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		snap := t.resolveDraftFlow(draft.receiverInboundIDs)
 		if _, err := t.submitAddClient(draft, snap); err != nil {
 			t.sendNotice(chatId, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
-			t.addClientWithSnapshot(chatId, draft, "", snap, callbackQuery.Message.GetMessageID())
+			if len(draft.receiverInboundIDs) > 0 {
+				t.addClientWithSnapshot(chatId, draft, "", snap, callbackQuery.Message.GetMessageID())
+			}
 			return
 		}
 		email := draft.email

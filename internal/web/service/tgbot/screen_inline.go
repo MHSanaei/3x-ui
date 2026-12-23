@@ -286,6 +286,9 @@ func (t *Tgbot) inboundResults(search, action string) []telego.InlineQueryResult
 	needle := strings.ToLower(strings.TrimSpace(search))
 	results := make([]telego.InlineQueryResult, 0, len(inbounds))
 	for _, ib := range inbounds {
+		if action == "add" && addClientExcludedProtocols[ib.Protocol] {
+			continue
+		}
 		remark := ib.Remark
 		if remark == "" {
 			remark = "#" + strconv.Itoa(ib.Id)

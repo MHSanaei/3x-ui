@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ İşlemde hata.",
       "getInboundsFailed": "❌ Gelen Bağlantılar alınamadı.",
       "inboundUnavailable": "❌ Bu giriş artık kullanılamıyor.",
+      "inboundCannotHostClients": "❌ Bu giriş istemcilere sahip olamaz.",
       "getClientsFailed": "❌ Kullanıcılar alınamadı.",
       "canceled": "❌ {{ .Email }}: İşlem iptal edildi.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Kullanıcı başarıyla yenilendi.",

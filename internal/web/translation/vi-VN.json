@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Lỗi Trong Quá Trình Thực Hiện.",
       "getInboundsFailed": "❌ Không Thể Lấy Được Inbounds",
       "inboundUnavailable": "❌ Inbound này không còn khả dụng.",
+      "inboundCannotHostClients": "❌ Inbound này không thể có máy khách.",
       "getClientsFailed": "❌ Không thể lấy khách hàng.",
       "canceled": "❌ {{ .Email }} : Thao Tác Đã Bị Hủy.",
       "clientRefreshSuccess": "✅ {{ .Email }} : Cập Nhật Thành Công Cho Khách Hàng.",

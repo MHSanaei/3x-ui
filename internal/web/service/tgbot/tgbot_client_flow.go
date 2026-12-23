@@ -84,11 +84,15 @@ func (t *Tgbot) validateDraftInboundIDs(ids []int, snap draftFlowSnapshot) error
 	for _, id := range ids {
 		target, err := snap.target(id)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s (#%d): %w", t.I18nBot("tgbot.answers.inboundUnavailable"), id, err))
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				errs = append(errs, fmt.Errorf("%s (#%d): %w", t.I18nBot("tgbot.answers.inboundUnavailable"), id, err))
+			} else {
+				errs = append(errs, fmt.Errorf("%s (#%d): %w", t.I18nBot("tgbot.answers.getInboundsFailed"), id, err))
+			}
 			continue
 		}
 		if addClientExcludedProtocols[target.Protocol] {
-			errs = append(errs, fmt.Errorf("%s (#%d)", t.I18nBot("tgbot.answers.inboundUnavailable"), id))
+			errs = append(errs, fmt.Errorf("%s (#%d)", t.I18nBot("tgbot.answers.inboundCannotHostClients"), id))
 		}
 	}
 	return errors.Join(errs...)

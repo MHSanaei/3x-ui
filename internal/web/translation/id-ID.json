@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Kesalahan dalam operasi.",
       "getInboundsFailed": "❌ Gagal mendapatkan inbounds.",
       "inboundUnavailable": "❌ Inbound ini tidak lagi tersedia.",
+      "inboundCannotHostClients": "❌ Inbound ini tidak dapat memiliki klien.",
       "getClientsFailed": "❌ Gagal mendapatkan klien.",
       "canceled": "❌ {{ .Email }}: Operasi dibatalkan.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Klien diperbarui dengan berhasil.",

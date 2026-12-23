@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"sort"
 
 	"gorm.io/gorm"
 
@@ -37,7 +36,7 @@ func inboundFlowTargets(db *gorm.DB, ids []int) (map[int]InboundFlowTarget, map[
 		return out, errs
 	}
 
-	rows := make(map[int]inboundOptionRow, len(unique))
+	byID := make(map[int]inboundOptionRow, len(unique))
 	for _, batch := range chunkInts(unique, sqlInChunk) {
 		var chunk []inboundOptionRow
 		err := db.Table("inbounds").
@@ -51,24 +50,16 @@ func inboundFlowTargets(db *gorm.DB, ids []int) (map[int]InboundFlowTarget, map[
 			continue
 		}
 		for _, r := range chunk {
-			rows[r.Id] = r
+			byID[r.Id] = r
 		}
 	}
-
-	hints := make(map[int]inboundOptionHints, len(rows))
-	var missing []int
-	for id, r := range rows {
-		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
-			hints[id] = cached
-		} else {
-			missing = append(missing, id)
+	rows := make([]inboundOptionRow, 0, len(byID))
+	for _, id := range unique {
+		if r, ok := byID[id]; ok {
+			rows = append(rows, r)
 		}
 	}
-	sort.Ints(missing)
-
-	// A miss rereads the row so metadata and hints share one revision.
-	reread := make(map[int]inboundOptionRow, len(missing))
-	for _, batch := range chunkInts(missing, sqlInChunk) {
+	fresh, hints, err := resolveInboundOptionRows(db, rows, func(batch []int) ([]inboundOptionRow, error) {
 		var full []inboundOptionRow
 		err := db.Table("inbounds").
 			Select("inbounds.id, inbounds.remark, inbounds.protocol, inbounds.disable_flow, inbounds.snapshot_revision, inbounds.stream_settings, inbounds.settings").
@@ -78,39 +69,38 @@ func inboundFlowTargets(db *gorm.DB, ids []int) (map[int]InboundFlowTarget, map[
 			for _, id := range batch {
 				errs[id] = err
 			}
-			continue
+			return nil, nil
 		}
-		for _, r := range full {
-			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
-			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
-			hints[r.Id] = derived
-			r.StreamSettings, r.Settings = "", ""
-			reread[r.Id] = r
+		return full, nil
+	})
+	if err != nil {
+		for _, id := range unique {
+			if errs[id] == nil {
+				errs[id] = err
+			}
 		}
+		return out, errs
 	}
 
 	for _, id := range unique {
 		if errs[id] != nil {
 			continue
 		}
-		if _, ok := rows[id]; !ok {
+		r, ok := fresh[id]
+		if !ok {
 			errs[id] = fmt.Errorf("%w: inbound %d", gorm.ErrRecordNotFound, id)
 			continue
-		}
-		if fresh, ok := reread[id]; ok {
-			rows[id] = fresh
 		}
 		h, ok := hints[id]
 		if !ok {
 			errs[id] = fmt.Errorf("%w: inbound %d", gorm.ErrRecordNotFound, id)
 			continue
 		}
-		r := rows[id]
 		out[id] = InboundFlowTarget{
 			Id:          id,
 			Remark:      r.Remark,
 			Protocol:    model.Protocol(r.Protocol),
-			FlowCapable: !r.DisableFlow && h.tlsFlowCapable,
+			FlowCapable: inboundOptionRowFlowCapable(r, h),
 		}
 	}
 	return out, errs

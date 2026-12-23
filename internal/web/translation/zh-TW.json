@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ 操作錯誤。",
       "getInboundsFailed": "❌ 獲取入站資訊失敗。",
       "inboundUnavailable": "❌ 此入站已不可用。",
+      "inboundCannotHostClients": "❌ 此入站不能包含用戶端。",
       "getClientsFailed": "❌ 獲取客戶失敗。",
       "canceled": "❌ {{ .Email }}：操作已取消。",
       "clientRefreshSuccess": "✅ {{ .Email }}：客戶端重新整理成功。",

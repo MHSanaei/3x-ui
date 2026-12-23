@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ حصل خطأ في العملية.",
       "getInboundsFailed": "❌ فشل الحصول على الإدخالات.",
       "inboundUnavailable": "❌ هذا الوارد لم يعد متاحًا.",
+      "inboundCannotHostClients": "❌ لا يمكن أن يحتوي هذا الوارد على عملاء.",
       "getClientsFailed": "❌ فشل الحصول على العملاء.",
       "canceled": "❌ {{ .Email }}: العملية اتلغت.",
       "clientRefreshSuccess": "✅ {{ .Email }}: العميل اتحدث بنجاح.",

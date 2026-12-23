@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Помилка в роботі.",
       "getInboundsFailed": "❌ Не вдалося отримати вхідні повідомлення.",
       "inboundUnavailable": "❌ Це вхідне більше недоступне.",
+      "inboundCannotHostClients": "❌ Це вхідне не може містити клієнтів.",
       "getClientsFailed": "❌ Не вдалося отримати клієнтів.",
       "canceled": "❌ {{ .Email }}: Операцію скасовано.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Клієнт успішно оновлено.",

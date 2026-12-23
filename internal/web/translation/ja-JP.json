@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ 操作エラー。",
       "getInboundsFailed": "❌ インバウンド情報の取得に失敗しました。",
       "inboundUnavailable": "❌ このインバウンドは利用できなくなりました。",
+      "inboundCannotHostClients": "❌ このインバウンドにはクライアントを追加できません。",
       "getClientsFailed": "❌ クライアントの取得に失敗しました。",
       "canceled": "❌ {{ .Email }}：操作がキャンセルされました。",
       "clientRefreshSuccess": "✅ {{ .Email }}：クライアントが正常に更新されました。",

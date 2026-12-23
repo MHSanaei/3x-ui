@@ -52,12 +52,8 @@ var addClientExcludedProtocols = map[model.Protocol]bool{
 	model.HTTP:   true,
 }
 
-// getInboundsAttachPicker builds the toggle picker for attaching more inbounds;
-// rows fire add_client_toggle_attach and Done returns to the draft card.
-func (t *Tgbot) getInboundsAttachPicker(draft *clientDraft) (*telego.InlineKeyboardMarkup, error) {
-	return t.getInboundsAttachPickerWithSnapshot(draft, t.resolveDraftFlow(draft.receiverInboundIDs))
-}
-
+// getInboundsAttachPickerWithSnapshot builds the toggle picker; rows fire
+// add_client_toggle_attach and Done returns to the draft card.
 func (t *Tgbot) getInboundsAttachPickerWithSnapshot(draft *clientDraft, snap draftFlowSnapshot) (*telego.InlineKeyboardMarkup, error) {
 	inbounds, err := t.inboundService.GetAllInbounds()
 	if err != nil {

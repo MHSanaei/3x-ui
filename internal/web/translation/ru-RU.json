@@ -3165,6 +3165,7 @@
       "errorOperation": "❗ Ошибка в операции.",
       "getInboundsFailed": "❌ Не удалось получить входящие подключения.",
       "inboundUnavailable": "❌ Это входящее подключение больше недоступно.",
+      "inboundCannotHostClients": "❌ Это входящее подключение не может содержать клиентов.",
       "getClientsFailed": "❌ Не удалось получить клиентов.",
       "canceled": "❌ {{ .Email }}: Операция отменена.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Клиент успешно обновлен.",

@@ -287,6 +287,10 @@ func TestAddClientFlowSelectorLifecycleAndMixedInboundSubmission(t *testing.T) {
 	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
 		t.Fatalf("after submit screen = %#v, want the client card", sc)
 	}
+	tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
+	if sc, ok := tb.screens().get(chatID); !ok || sc.kind != "client" {
+		t.Errorf("second submit tap replaced the client card with %#v", sc)
+	}
 	var rec model.ClientRecord
 	if err := database.GetDB().Where("email = ?", email).First(&rec).Error; err != nil {
 		t.Fatalf("submitted client %q not found: %v", email, err)
@@ -475,7 +479,7 @@ func TestAddClientFlowRejectsDeletedTargetAndLookupFailure(t *testing.T) {
 	})
 
 	t.Run("lookup failure", func(t *testing.T) {
-		tb, _ := newFlowWizard(t)
+		tb, calls := newFlowWizard(t)
 		const (
 			chatID = int64(8502)
 			userID = int64(1)
@@ -492,6 +496,12 @@ func TestAddClientFlowRejectsDeletedTargetAndLookupFailure(t *testing.T) {
 		db := database.GetDB()
 		if err := db.Exec("ALTER TABLE inbounds RENAME TO inbounds_offline").Error; err != nil {
 			t.Fatal(err)
+		}
+		tapFlowAdmin(tb, chatID, userID, cbAddClientFlow)
+		answer := lastCallbackAnswer(t, calls())
+		if !strings.Contains(answer, tb.I18nBot("tgbot.answers.getInboundsFailed")) ||
+			strings.Contains(answer, tb.I18nBot("tgbot.answers.inboundUnavailable")) {
+			t.Errorf("lookup failure answer = %q, want failed-to-get-inbounds without unavailable claim", answer)
 		}
 		tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
 		if err := db.Exec("ALTER TABLE inbounds_offline RENAME TO inbounds").Error; err != nil {
@@ -602,17 +612,22 @@ func TestAddClientFlowRejectsNewlyExcludedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	mixed := seedFlowInbound(t, "excluded-extra", "Mixed", 4462, model.Mixed, ``, `{"clients":[]}`)
+	for _, result := range tb.inboundResults("", "add") {
+		if article, ok := result.(*telego.InlineQueryResultArticle); ok && article.ID == fmt.Sprintf("add:%d", mixed.Id) {
+			t.Error("inline add list still offers an inbound protocol without clients")
+		}
+	}
 	before := append([]int(nil), draft.receiverInboundIDs...)
 	tapFlowAdmin(tb, chatID, userID, fmt.Sprintf("add_client_toggle_attach %d", mixed.Id))
 	if !slices.Equal(draft.receiverInboundIDs, before) {
 		t.Fatalf("toggling newly excluded inbound changed selection to %v, want %v", draft.receiverInboundIDs, before)
 	}
-	if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.inboundUnavailable")) {
-		t.Errorf("excluded target answer = %q, want inbound-unavailable", got)
+	if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.inboundCannotHostClients")) {
+		t.Errorf("excluded target answer = %q, want cannot-have-clients", got)
 	}
 	tapFlowAdmin(tb, chatID, userID, "add_client_attach_done")
-	if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.inboundUnavailable")) {
-		t.Errorf("attach done on newly excluded target answer = %q, want inbound-unavailable", got)
+	if got := lastCallbackAnswer(t, calls()); !strings.Contains(got, tb.I18nBot("tgbot.answers.inboundCannotHostClients")) {
+		t.Errorf("attach done on newly excluded target answer = %q, want cannot-have-clients", got)
 	}
 	tapFlowAdmin(tb, chatID, userID, "add_client_submit_enable")
 	var count int64

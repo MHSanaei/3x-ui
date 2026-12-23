@@ -20,12 +20,6 @@ import (
 	tu "github.com/mymmrac/telego/telegoutil"
 )
 
-// BuildClientDraftMessage builds the draft card; Flow is chosen here and
-// per-protocol credentials are filled on submit.
-func (t *Tgbot) BuildClientDraftMessage(draft *clientDraft) string {
-	return t.buildClientDraftMessage(draft, t.resolveDraftFlow(draft.receiverInboundIDs))
-}
-
 func (t *Tgbot) buildClientDraftMessage(draft *clientDraft, snap draftFlowSnapshot) string {
 	now := time.Now().UnixMilli()
 
@@ -146,13 +140,8 @@ func (t *Tgbot) describeAttachedInbounds(ids []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// SubmitAddClient sends the in-progress client to ClientService.Create once
+// submitAddClient sends the in-progress client to ClientService.Create once
 // with the chosen Flow and selected inbound ids.
-func (t *Tgbot) SubmitAddClient(draft *clientDraft) (bool, error) {
-	snap := t.resolveDraftFlow(draft.receiverInboundIDs)
-	return t.submitAddClient(draft, snap)
-}
-
 func (t *Tgbot) submitAddClient(draft *clientDraft, snap draftFlowSnapshot) (bool, error) {
 	if err := t.validateDraftInbounds(draft, snap); err != nil {
 		return false, err
@@ -521,12 +510,8 @@ func (t *Tgbot) getClientUsage(chatId int64, tgUserID int64, delivery screenDeli
 	t.renderScreen(chatId, t.newScreen("client", output, rows...), delivery)
 }
 
-// getCommonClientButtons returns the draft keyboard, showing Flow only when a
-// selected inbound supports it.
-func (t *Tgbot) getCommonClientButtons(draft *clientDraft) [][]telego.InlineKeyboardButton {
-	return t.getCommonClientButtonsWithSnapshot(draft, t.resolveDraftFlow(draft.receiverInboundIDs))
-}
-
+// getCommonClientButtonsWithSnapshot returns the draft keyboard, showing Flow
+// only when a selected inbound supports it.
 func (t *Tgbot) getCommonClientButtonsWithSnapshot(draft *clientDraft, snap draftFlowSnapshot) [][]telego.InlineKeyboardButton {
 	attachLabel := t.I18nBot("tgbot.buttons.attachInbound",
 		"Count=="+strconv.Itoa(len(draft.receiverInboundIDs)))
