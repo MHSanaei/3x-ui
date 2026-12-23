@@ -149,13 +149,15 @@ async function assertMinResizeContainment(canvasElement: HTMLElement, rtl: boole
     expect(saved.expiryTime).toBe(INBOUND_COLUMN_SIZING.expiryTime.minWidth);
   });
 
-  const rows = Array.from(canvasElement.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+  const rows = Array.from(
+    canvasElement.querySelectorAll<HTMLTableRowElement>('tbody tr.ant-table-row'),
+  );
   expect(rows.length).toBeGreaterThan(0);
 
   for (const row of rows) {
     const actionsInner = row.querySelector<HTMLElement>('.inbound-row-actions');
     const actionsTd = actionsInner?.closest('td');
-    expect(actionsTd).not.toBeNull();
+    expect(actionsTd).toBeTruthy();
     const actionsRect = actionsTd!.getBoundingClientRect();
     for (const control of actionsInner!.querySelectorAll<HTMLElement>('button')) {
       const r = control.getBoundingClientRect();
