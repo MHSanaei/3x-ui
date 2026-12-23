@@ -1,10 +1,14 @@
 package panel
 
 import (
-	"crypto/rand"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,18 +107,43 @@ func (s *UserService) Passkeys(id int) ([]model.Passkey, error) {
 	return keys, err
 }
 
+func (s *UserService) passkeyHandle(userID int, rpID string, keys []model.Passkey) (string, error) {
+	// Older credentials have random handles. Keep the oldest one for this RP across ports.
+	for _, key := range keys {
+		u, err := url.Parse(key.Origin)
+		if err == nil && strings.EqualFold(u.Hostname(), rpID) && key.Handle != "" {
+			return key.Handle, nil
+		}
+	}
+
+	// Overlapping first registrations must agree before either has a stored credential.
+	secret, err := s.settingService.GetSecret()
+	if err != nil {
+		return "", err
+	}
+	if len(secret) == 0 {
+		return "", errPasskey
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte("3x-ui:webauthn:user-handle:v1\x00" + strings.ToLower(rpID) + "\x00" + strconv.Itoa(userID)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
 func (s *UserService) BeginPasskey(w *webauthn.WebAuthn, user *model.User, origin, name string) (any, PasskeyFlow, error) {
 	keys, err := s.Passkeys(user.Id)
 	if err != nil || len(keys) >= maxPasskeys {
 		return nil, PasskeyFlow{}, errPasskey
 	}
-	u := passkeyUser{User: user, handle: rand.Text()}
+	handle, err := s.passkeyHandle(user.Id, w.Config.RPID, keys)
+	if err != nil {
+		return nil, PasskeyFlow{}, err
+	}
+	u := passkeyUser{User: user, handle: handle}
 	var exclude []protocol.CredentialDescriptor
 	for _, key := range keys {
 		if key.Origin != origin {
 			continue
 		}
-		u.handle = key.Handle
 		var cred webauthn.Credential
 		if err = json.Unmarshal([]byte(key.Credential), &cred); err != nil {
 			return nil, PasskeyFlow{}, err
