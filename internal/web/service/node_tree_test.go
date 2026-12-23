@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -105,5 +106,53 @@ func TestNodeTreeViewReportsMasterRelativeHeartbeatAge(t *testing.T) {
 	}
 	if unprobed.HeartbeatAgeMillis != nil {
 		t.Fatal("unprobed node has a heartbeat age")
+	}
+}
+
+// #7782: the Nodes page rejects the whole overview when an enum field is "".
+func TestNodeOverviewOmitsUnknownModesOfTransitiveNode(t *testing.T) {
+	setupConflictDB(t)
+	direct := &model.Node{
+		Name: "direct", Address: "10.0.0.2", Port: 2053, ApiToken: "t", Guid: "direct-guid",
+		Enable: true, Status: "online", TlsVerifyMode: "pin", InboundSyncMode: "selected",
+	}
+	if err := database.GetDB().Create(direct).Error; err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	nodeDescendantsMu.Lock()
+	nodeDescendantsCache[direct.Id] = []model.NodeSummary{{
+		Guid: "sub-guid", ParentGuid: "direct-guid", Name: "sub", Address: "10.0.0.3", Status: "online",
+	}}
+	nodeDescendantsMu.Unlock()
+	t.Cleanup(func() {
+		nodeDescendantsMu.Lock()
+		nodeDescendantsCache = map[int][]model.NodeSummary{}
+		nodeDescendantsMu.Unlock()
+	})
+
+	overview, err := (&NodeService{}).GetNodeOverview(nil)
+	if err != nil {
+		t.Fatalf("GetNodeOverview: %v", err)
+	}
+	payload, err := json.Marshal(overview)
+	if err != nil {
+		t.Fatalf("marshal overview: %v", err)
+	}
+	var wire struct {
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		t.Fatalf("unmarshal overview: %v", err)
+	}
+	if len(wire.Nodes) != 2 || wire.Nodes[1]["guid"] != "sub-guid" || wire.Nodes[1]["transitive"] != true {
+		t.Fatalf("want the direct node followed by its transitive sub-node, got %s", payload)
+	}
+	for field, want := range map[string]string{"tlsVerifyMode": "pin", "inboundSyncMode": "selected"} {
+		if got := wire.Nodes[0][field]; got != want {
+			t.Errorf("direct node %s = %v, want %q", field, got, want)
+		}
+		if got, present := wire.Nodes[1][field]; present {
+			t.Errorf("transitive node sends %s = %q, want the field omitted", field, got)
+		}
 	}
 }

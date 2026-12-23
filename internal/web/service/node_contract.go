@@ -22,9 +22,9 @@ type NodeView struct {
 	HasApiToken         bool                 `json:"hasApiToken" example:"true"`
 	Enable              bool                 `json:"enable" example:"true"`
 	AllowPrivateAddress bool                 `json:"allowPrivateAddress" example:"false"`
-	TlsVerifyMode       string               `json:"tlsVerifyMode" example:"verify"`
+	TlsVerifyMode       string               `json:"tlsVerifyMode,omitempty" example:"verify"`
 	PinnedCertSha256    string               `json:"pinnedCertSha256" example:""`
-	InboundSyncMode     string               `json:"inboundSyncMode" example:"all"`
+	InboundSyncMode     string               `json:"inboundSyncMode,omitempty" example:"all"`
 	InboundTags         []string             `json:"inboundTags" example:"[\"in-443-tcp\"]"`
 	OutboundTag         string               `json:"outboundTag" example:"direct"`
 	Guid                string               `json:"guid" example:"node-guid"`

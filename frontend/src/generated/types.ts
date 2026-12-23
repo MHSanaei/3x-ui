@@ -1494,7 +1494,7 @@ export interface NodeView {
   heartbeatAgeMillis?: number | null;
   id: number;
   inboundCount: number;
-  inboundSyncMode: string;
+  inboundSyncMode?: string;
   inboundTags: string[];
   lastError: string;
   lastHeartbeat: number;
@@ -1518,7 +1518,7 @@ export interface NodeView {
   sharedRouting: boolean;
   status: string;
   telemetry?: NodeTelemetry | null;
-  tlsVerifyMode: string;
+  tlsVerifyMode?: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
   updatedAt: number;
