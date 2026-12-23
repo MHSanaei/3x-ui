@@ -179,9 +179,11 @@ export const Desktop: Story = {
     label.style.fontSize = '14px';
     const textRange = label.ownerDocument.createRange();
     textRange.selectNodeContents(label);
+    // What the app leaves the list: the pinned sidebar, the content padding and a classic scrollbar.
+    const appChrome = 220 + 2 * 24 + 17;
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
-      container.style.width = `${viewport - 260}px`;
+      container.style.width = `${viewport - appChrome}px`;
       await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
       await expect(textRange.getClientRects().length).toBe(1);
       const table = container.querySelector('.ant-table-content') as HTMLElement;
