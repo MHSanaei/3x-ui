@@ -322,7 +322,7 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	}
 
 	runNow := baseNow.Add(72 * time.Hour)
-	completedAt := runNow.Add(4 * time.Minute)
+	completedAt := runNow.Add(4 * time.Minute).In(time.FixedZone("completion-offset", 5*3600+30*60))
 	clock := runNow
 	runner = &Runner{Now: func() time.Time {
 		now := clock
@@ -347,8 +347,13 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	if state.ApproxFreeBytesBefore < AutoMinFreeBytes || state.ApproxFreePercentBefore < AutoMinFreePercent {
 		t.Fatalf("before approx free bytes=%d percent=%.2f below thresholds", state.ApproxFreeBytesBefore, state.ApproxFreePercentBefore)
 	}
-	if !state.LastAttemptUTC.Equal(runNow) || !state.LastSuccessUTC.Equal(completedAt) {
+	if !state.LastAttemptUTC.Equal(runNow) || !state.LastSuccessUTC.Equal(completedAt) || state.LastSuccessUTC.Location() != time.UTC {
 		t.Fatalf("attempt=%v completion=%v, want %v and %v", state.LastAttemptUTC, state.LastSuccessUTC, runNow, completedAt)
+	}
+	saved, err := ReadState(StatePath())
+	if err != nil || !saved.LastAttemptUTC.Equal(runNow) || !saved.LastSuccessUTC.Equal(completedAt) ||
+		!saved.UpdatedUTC.Equal(completedAt) || !saved.LastObservedUTC.Equal(completedAt) {
+		t.Fatalf("persisted completion = %+v, err=%v", saved, err)
 	}
 	if status := InspectMarker(CompactionMarkerPath()); status.State != MarkerAbsent {
 		t.Fatalf("compaction marker after verified success = %+v", status)
@@ -372,15 +377,19 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	}
 
 	// Same local day: no second substantive attempt.
-	again, err := runner.Run(ctx)
-	if err != nil || again.LastAttemptUTC != state.LastAttemptUTC || again.LastSuccessUTC != state.LastSuccessUTC {
+	sameDay := &Runner{Now: func() time.Time { return runNow.Add(4 * time.Minute) }, LoadConfig: LoadRunnerConfig}
+	again, err := sameDay.Run(ctx)
+	if err != nil || again.Reason != "daily_attempt_complete" ||
+		!again.LastAttemptUTC.Equal(state.LastAttemptUTC) || !again.LastSuccessUTC.Equal(state.LastSuccessUTC) {
 		t.Fatalf("same-day rerun changed state: %+v err=%v", again, err)
 	}
 	// This tick would be eligible if cooldown started when the attempt began.
 	cooldownTick := runNow.Add(SuccessCooldownDuration + time.Minute)
 	cooldownRunner := &Runner{Now: func() time.Time { return cooldownTick }, LoadConfig: LoadRunnerConfig}
 	afterCooldown, err := cooldownRunner.Run(ctx)
-	if err != nil || afterCooldown.Outcome != OutcomeCooldownActive || afterCooldown.LastSuccessUTC != state.LastSuccessUTC || afterCooldown.UpdatedUTC != state.UpdatedUTC {
+	if err != nil || afterCooldown.Outcome != OutcomeCooldownActive ||
+		!afterCooldown.LastSuccessUTC.Equal(state.LastSuccessUTC) || !afterCooldown.LastAttemptUTC.Equal(state.LastAttemptUTC) ||
+		!afterCooldown.UpdatedUTC.Equal(state.UpdatedUTC) {
 		t.Fatalf("cooldown rerun changed state: %+v err=%v", afterCooldown, err)
 	}
 	setMaintenanceSettings(t, db.conn, false, baseNow.Format("15:04"))
@@ -388,12 +397,13 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 		t.Fatalf("disabled timer run = %+v, err=%v", idle, err)
 	}
 	if persisted, err := ReadState(StatePath()); err != nil || persisted.Outcome != OutcomeCompletedVerified ||
-		persisted.UpdatedUTC != state.UpdatedUTC || !persisted.LastObservedUTC.Equal(cooldownTick) {
+		!persisted.UpdatedUTC.Equal(state.UpdatedUTC) || !persisted.LastObservedUTC.Equal(cooldownTick) {
 		t.Fatalf("idle observation overwrote the last result: %+v, err=%v", persisted, err)
 	}
 	setMaintenanceSettings(t, db.conn, true, baseNow.Format("15:04"))
-	// Past cooldown, now healthy: substantive check records healthy without rewriting.
-	healthyRunner := &Runner{Now: func() time.Time { return runNow.Add(8 * 24 * time.Hour) }, LoadConfig: LoadRunnerConfig}
+	// At the exact cooldown boundary a new attempt can check the healthy table.
+	eligibleAt := completedAt.In(runNow.Location()).Add(SuccessCooldownDuration)
+	healthyRunner := &Runner{Now: func() time.Time { return eligibleAt }, LoadConfig: LoadRunnerConfig}
 	healthy, err := healthyRunner.Run(ctx)
 	if err != nil {
 		t.Fatalf("healthy rerun: %v", err)
@@ -401,7 +411,7 @@ func TestRunnerCompactsBloatedClientsAndVerifiesCleanup(t *testing.T) {
 	if healthy.Outcome != OutcomeHealthy && healthy.Outcome != OutcomeCompletedVerified {
 		t.Fatalf("healthy rerun outcome = %s reason=%s", healthy.Outcome, healthy.Reason)
 	}
-	if healthy.LastAttemptLocalDate == state.LastAttemptLocalDate {
+	if !healthy.LastAttemptUTC.Equal(eligibleAt) || healthy.LastAttemptLocalDate == state.LastAttemptLocalDate {
 		t.Fatalf("healthy rerun did not advance attempt date: %+v", healthy)
 	}
 	verifyClientsParity(t, db.conn)

@@ -371,7 +371,7 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	}
 	completedAt := r.now()
 	if execRes.Ok {
-		state.LastSuccessUTC = completedAt
+		state.LastSuccessUTC = completedAt.UTC()
 	}
 	state, err = writeRunnerState(statePath, state, outcome, reason, completedAt)
 	log.Printf("postgres maintenance: outcome=%s reason=%s exec_reason=%s relation_bytes_before=%d relation_bytes_after=%d duration_ms=%d",
