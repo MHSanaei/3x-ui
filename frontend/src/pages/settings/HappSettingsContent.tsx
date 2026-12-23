@@ -359,10 +359,11 @@ export default function HappSettingsContent({
                   description={t('pages.settings.subHappTunTypeDesc')}
                 >
                   <Select
-                    value={allSetting.subHappTunType || 'default'}
+                    value={allSetting.subHappTunType}
                     style={{ width: '100%' }}
                     onChange={(v) => updateSetting({ subHappTunType: v })}
                     options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
                       { value: 'singbox', label: t('pages.settings.subHappTunTypeSingbox') },
                       { value: 'tun2proxy', label: t('pages.settings.subHappTunTypeTun2proxy') },
                       { value: 'default', label: t('pages.settings.subHappTunTypeDefault') },
@@ -400,10 +401,11 @@ export default function HappSettingsContent({
                   description={t('pages.settings.subHappPingTypeDesc')}
                 >
                   <Select
-                    value={allSetting.subHappPingType || 'proxy'}
+                    value={allSetting.subHappPingType}
                     style={{ width: '100%' }}
                     onChange={(v) => updateSetting({ subHappPingType: v })}
                     options={[
+                      { value: '', label: t('pages.settings.subHappLocalProxyAuthUnset') },
                       { value: 'proxy', label: t('pages.settings.subHappPingProxy') },
                       { value: 'proxy-head', label: t('pages.settings.subHappPingProxyHead') },
                       { value: 'tcp', label: t('pages.settings.subHappPingTcp') },
