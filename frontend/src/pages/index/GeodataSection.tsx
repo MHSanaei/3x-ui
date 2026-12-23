@@ -5,6 +5,7 @@ import { Alert, Button, Form, Input, Modal, Select, Space, Spin, Typography, mes
 import { PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 
 import { XrayConfigPayloadSchema } from '@/schemas/xray';
+import { externalOutboundsOf, resolveOutboundAvailability } from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import { HttpUtil } from '@/utils';
 
@@ -91,6 +92,7 @@ export default function GeodataSection({ active, onBusy, onClose }: GeodataSecti
 
         // Download outbound candidates: template outbounds + subscription outbounds.
         // Skip blackhole outbounds — routing a download through one just drops it.
+        const lost = resolveOutboundAvailability(payload.xraySetting, externalOutboundsOf(payload));
         const tags = new Set<string>();
         const outbounds = Array.isArray(next.outbounds) ? next.outbounds : [];
         for (const o of outbounds) {
@@ -98,13 +100,13 @@ export default function GeodataSection({ active, onBusy, onClose }: GeodataSecti
           const rec = o as Record<string, unknown>;
           if (isOutboundProtocol(rec, 'blackhole')) continue;
           const tag = rec.tag;
-          if (typeof tag === 'string' && tag) tags.add(tag);
+          if (typeof tag === 'string' && tag && !lost.outbounds.has(tag)) tags.add(tag);
         }
         const subTags = Array.isArray(payload.subscriptionOutboundTags)
           ? payload.subscriptionOutboundTags
           : [];
         for (const tag of subTags) {
-          if (typeof tag === 'string' && tag) tags.add(tag);
+          if (typeof tag === 'string' && tag && !lost.outbounds.has(tag)) tags.add(tag);
         }
         setOutboundTags([...tags]);
       } finally {

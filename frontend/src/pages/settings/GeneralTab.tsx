@@ -11,6 +11,12 @@ import {
 } from '@ant-design/icons';
 import { selectTagRender } from '@/components/form';
 import type { AllSetting } from '@/models/setting';
+import {
+  externalOutboundsOf,
+  isPinnableOutbound,
+  resolveOutboundAvailability,
+} from '@/lib/xray/outbound-availability';
+import type { XrayConfigPayload, XraySettingsValue } from '@/schemas/xray';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import type { InboundListOrder } from '@/schemas/setting';
 import { HttpUtil, LanguageManager } from '@/utils';
@@ -85,6 +91,10 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
       try {
         const payload = JSON.parse(msg.obj) as Record<string, unknown>;
         const template = (payload.xraySetting || {}) as Record<string, unknown>;
+        const lost = resolveOutboundAvailability(
+          template as XraySettingsValue,
+          externalOutboundsOf(payload as Partial<XrayConfigPayload>),
+        );
         const tags = new Set<string>();
         const outbounds = Array.isArray(template.outbounds) ? template.outbounds : [];
         for (const o of outbounds) {
@@ -92,13 +102,13 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
           const rec = o as Record<string, unknown>;
           if (isOutboundProtocol(rec, 'blackhole')) continue; // never a useful egress
           const tag = rec.tag;
-          if (typeof tag === 'string' && tag) tags.add(tag);
+          if (typeof tag === 'string' && tag && isPinnableOutbound(tag, lost)) tags.add(tag);
         }
         const subTags = Array.isArray(payload.subscriptionOutboundTags)
           ? payload.subscriptionOutboundTags
           : [];
         for (const tag of subTags) {
-          if (typeof tag === 'string' && tag) tags.add(tag);
+          if (typeof tag === 'string' && tag && isPinnableOutbound(tag, lost)) tags.add(tag);
         }
         const balancerTags: string[] = [];
         const routing = (template.routing || {}) as Record<string, unknown>;
@@ -106,7 +116,8 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
         for (const b of balancers) {
           if (!b || typeof b !== 'object') continue;
           const tag = (b as Record<string, unknown>).tag;
-          if (typeof tag === 'string' && tag && !tags.has(tag)) balancerTags.push(tag);
+          if (typeof tag !== 'string' || !tag || tags.has(tag)) continue;
+          if (!lost.balancers.has(tag)) balancerTags.push(tag);
         }
         setOutboundTagList([...tags]);
         setBalancerTagList(balancerTags);

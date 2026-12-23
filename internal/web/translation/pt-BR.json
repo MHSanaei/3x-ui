@@ -2321,7 +2321,8 @@
         "dest": "Destino",
         "inbound": "Entrada",
         "balancer": "Balanceador",
-        "useComma": "Itens separados por vírgula"
+        "useComma": "Itens separados por vírgula",
+        "targetUnavailable": "Ignorada enquanto {tag} estiver desativado ou indisponível."
       },
       "routing": {
         "dragToReorder": "Arraste para reordenar"
@@ -2487,7 +2488,19 @@
         "server": "Servidor",
         "city": "Cidade",
         "allCities": "Todas as Cidades",
-        "moveToTop": "Mover para o topo"
+        "moveToTop": "Mover para o topo",
+        "disableTitle": "Desativar {tag}?",
+        "disableHeader": "Até você ativá-la novamente:",
+        "disableRule": "A regra {label} é ignorada",
+        "disableMasterRules": "Regras de um painel mestre ignoradas: {n}",
+        "disableBalancer": "O balanceador {tag} fica fora de uso (sem destinos restantes)",
+        "disableChained": "A saída {tag} fica fora de uso (ela se conecta por esta)",
+        "disableDefault": "A saída padrão passa a ser {tag}",
+        "disableDefaultUntagged": "A saída padrão passa a ser uma saída {protocol} sem tag",
+        "disableFallThrough": "O tráfego de uma regra ignorada segue para a próxima regra correspondente ou para a saída padrão.",
+        "lastEnabled": "Pelo menos uma saída deve permanecer ativada.",
+        "unavailable": "Indisponível",
+        "unavailableVia": "Conecta-se por {tag}, que está desativada ou indisponível."
       },
       "outboundSub": {
         "manage": "Assinaturas",
@@ -2811,7 +2824,9 @@
         "poolSize": "Tamanho do Pool"
       },
       "defaultOutbound": "Saída padrão",
-      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista)."
+      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista).",
+      "defaultOutboundSubscribed": "A saída padrão vem de uma assinatura, porque a saída dela é a primeira ativa da lista. Você pode mudar isso na página de saídas.",
+      "untaggedOutbound": "Sem tag · {protocol}"
     },
     "hosts": {
       "addressActions": {

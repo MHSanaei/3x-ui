@@ -467,7 +467,9 @@ func TestGroupedCreateRepairsDeferredTargets(t *testing.T) {
 
 type panickingCreateEgress struct{}
 
-func (panickingCreateEgress) NodeEgressProxyURL(int) string { panic("fixture egress failure") }
+func (panickingCreateEgress) NodeEgressProxyURL(int, string) (string, error) {
+	panic("fixture egress failure")
+}
 
 func TestGroupedCreatePreservesProtocolCredentials(t *testing.T) {
 	for _, tc := range []struct {

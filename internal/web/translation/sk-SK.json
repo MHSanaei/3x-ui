@@ -2451,7 +2451,8 @@
         "dest": "Cieľ",
         "inbound": "Vstup",
         "balancer": "Vyvažovanie",
-        "useComma": "Zoznam oddelený čiarkou"
+        "useComma": "Zoznam oddelený čiarkou",
+        "targetUnavailable": "Preskočené, kým je {tag} zakázané alebo nedostupné."
       },
       "routing": {
         "dragToReorder": "Potiahnutím zmeníte poradie"
@@ -2617,7 +2618,19 @@
         "server": "Server",
         "city": "Mesto",
         "allCities": "Všetky mestá",
-        "moveToTop": "Presunúť na začiatok"
+        "moveToTop": "Presunúť na začiatok",
+        "disableTitle": "Zakázať {tag}?",
+        "disableHeader": "Kým ho znova nepovolíte:",
+        "disableRule": "Pravidlo {label} sa preskočí",
+        "disableMasterRules": "Preskočené pravidlá z hlavného panela: {n}",
+        "disableBalancer": "Vyvažovač {tag} je mimo prevádzky (nezostali žiadne ciele)",
+        "disableChained": "Odchádzajúce {tag} je mimo prevádzky (pripája sa cez toto)",
+        "disableDefault": "Predvoleným odchádzajúcim sa stane {tag}",
+        "disableDefaultUntagged": "Predvoleným odchádzajúcim sa stane {protocol} bez značky",
+        "disableFallThrough": "Prenos preskočeného pravidla pokračuje na ďalšie zodpovedajúce pravidlo alebo na predvolené odchádzajúce.",
+        "lastEnabled": "Aspoň jedno odchádzajúce pripojenie musí zostať povolené.",
+        "unavailable": "Nedostupné",
+        "unavailableVia": "Pripája sa cez {tag}, ktoré je zakázané alebo nedostupné."
       },
       "outboundSub": {
         "manage": "Odbery konfigurácií",
@@ -2941,7 +2954,9 @@
         "poolSize": "Veľkosť fondu"
       },
       "defaultOutbound": "Predvolený výstup",
-      "defaultOutboundDesc": "Prevádzka bez zhody s pravidlom smerovania použije tento výstup. Xray používa prvý výstup v zozname."
+      "defaultOutboundDesc": "Prevádzka bez zhody s pravidlom smerovania použije tento výstup. Xray používa prvý výstup v zozname.",
+      "defaultOutboundSubscribed": "Predvolený výstup pochádza z odberu, pretože jeho výstup je prvý aktívny v zozname. Môžete to zmeniť na stránke výstupov.",
+      "untaggedOutbound": "Bez značky · {protocol}"
     },
     "sponsors": {
       "title": "Sponzori",
