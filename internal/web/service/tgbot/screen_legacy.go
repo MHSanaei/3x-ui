@@ -92,7 +92,7 @@ func (t *Tgbot) screenAddClientStart(chatID, userID int64) {
 	draft.Lock()
 	defer draft.Unlock()
 	t.resetDraft(draft)
-	t.addClient(chatID, draft, t.BuildClientDraftMessage(draft))
+	t.addClient(chatID, draft, "")
 }
 
 // restartXrayFromScreen restarts Xray and reports the outcome as a toast, so
