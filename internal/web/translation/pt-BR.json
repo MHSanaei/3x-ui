@@ -2180,13 +2180,13 @@
       "wechatReportTimeDesc": "Use uma expressão cron ou uma opção como @daily.",
       "wechatEvents": "Alertas de eventos",
       "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta.",
-      "subLeakAlertEnable": "Subscription leak alert",
-      "subLeakAlertEnableDesc": "Emit a best-effort notification when one subscription ID is fetched from more distinct client addresses than allowed within the in-memory window. Trusted proxy CIDRs decide the client IP; state resets on restart or eviction. Alerts include a short opaque fingerprint, client emails and sampled IPv4 or IPv6 /64 prefixes; enable each notification channel separately.",
-      "subLeakAlertMaxIPs": "Max distinct addresses",
-      "subLeakAlertMaxIPsDesc": "Alert once a subscription ID is fetched from more than this many distinct client addresses within the window. Counts near capacity may be lower bounds.",
-      "subLeakAlertWindowHours": "Detection window (hours)",
-      "subLeakAlertWindowHoursDesc": "In-memory sliding window in hours over which distinct client addresses are counted per subscription ID. Eviction, reload or restart loses history; IPv6 is grouped by /64.",
-      "eventSubLeakDetected": "Subscription leak detected"
+      "subLeakAlertEnable": "Possível compartilhamento da assinatura",
+      "subLeakAlertEnableDesc": "O envio de alertas não é garantido. Provedores externos recebem amostras de e-mails e IPs de clientes ou prefixos IPv6 /64. Vários endereços podem ser legítimos.",
+      "subLeakAlertMaxIPs": "Máximo de endereços distintos",
+      "subLeakAlertMaxIPsDesc": "A contagem pode ser um limite inferior quando a capacidade é atingida.",
+      "subLeakAlertWindowHours": "Janela de detecção (horas)",
+      "subLeakAlertWindowHoursDesc": "O histórico em memória é perdido ao recarregar, reiniciar ou remover entradas. O IPv6 é agrupado por /64.",
+      "eventSubLeakDetected": "Possível compartilhamento da assinatura"
     },
     "xray": {
       "openvpnImport": {
@@ -3090,7 +3090,7 @@
       "guideWindows": "🪟 <b>Windows</b>\n1. Instale <b>Hiddify</b> ou <b>v2rayN</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideMacos": "💻 <b>macOS</b>\n1. Instale <b>Hiddify</b> ou <b>V2Box</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideLinux": "🐧 <b>Linux</b>\n1. Instale <b>Hiddify</b> (AppImage) ou <b>Nekoray</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
-      "subLeakDetected": "Subscription fetched from {{ .Count }} distinct IPs (limit {{ .Limit }}) within {{ .Hours }} hours"
+      "subLeakDetected": "Possível compartilhamento: {{ .Count }} endereços distintos (limite {{ .Limit }}) em {{ .Hours }} horas"
     },
     "buttons": {
       "closeKeyboard": "❌ Fechar teclado",

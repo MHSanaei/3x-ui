@@ -173,7 +173,7 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
-  subLeakAlertEnable: boolean;
+  subLeakAlertEnable?: boolean | null;
   subLeakAlertMaxIPs: number;
   subLeakAlertWindowHours: number;
   subListen: string;
@@ -398,7 +398,7 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
-  subLeakAlertEnable: boolean;
+  subLeakAlertEnable?: boolean | null;
   subLeakAlertMaxIPs: number;
   subLeakAlertWindowHours: number;
   subListen: string;

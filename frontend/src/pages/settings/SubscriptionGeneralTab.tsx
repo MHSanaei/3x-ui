@@ -339,7 +339,7 @@ export default function SubscriptionGeneralTab({
                 description={t('pages.settings.subLeakAlertEnableDesc')}
               >
                 <Switch
-                  checked={allSetting.subLeakAlertEnable}
+                  checked={allSetting.subLeakAlertEnable ?? false}
                   onChange={(v) => updateSetting({ subLeakAlertEnable: v })}
                 />
               </SettingListItem>

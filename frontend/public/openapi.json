@@ -556,6 +556,7 @@
             "type": "string"
           },
           "subLeakAlertEnable": {
+            "nullable": true,
             "type": "boolean"
           },
           "subLeakAlertMaxIPs": {
@@ -896,7 +897,6 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
-          "subLeakAlertEnable",
           "subLeakAlertMaxIPs",
           "subLeakAlertWindowHours",
           "subListen",
@@ -1510,6 +1510,7 @@
             "type": "string"
           },
           "subLeakAlertEnable": {
+            "nullable": true,
             "type": "boolean"
           },
           "subLeakAlertMaxIPs": {
@@ -1860,7 +1861,6 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
-          "subLeakAlertEnable",
           "subLeakAlertMaxIPs",
           "subLeakAlertWindowHours",
           "subListen",

@@ -2180,13 +2180,13 @@
       "wechatReportTimeDesc": "Використовуйте вираз cron або шаблон, наприклад @daily.",
       "wechatEvents": "Сповіщення про події",
       "wechatEventsDesc": "Виберіть події для сповіщень і порогові значення.",
-      "subLeakAlertEnable": "Subscription leak alert",
-      "subLeakAlertEnableDesc": "Emit a best-effort notification when one subscription ID is fetched from more distinct client addresses than allowed within the in-memory window. Trusted proxy CIDRs decide the client IP; state resets on restart or eviction. Alerts include a short opaque fingerprint, client emails and sampled IPv4 or IPv6 /64 prefixes; enable each notification channel separately.",
-      "subLeakAlertMaxIPs": "Max distinct addresses",
-      "subLeakAlertMaxIPsDesc": "Alert once a subscription ID is fetched from more than this many distinct client addresses within the window. Counts near capacity may be lower bounds.",
-      "subLeakAlertWindowHours": "Detection window (hours)",
-      "subLeakAlertWindowHoursDesc": "In-memory sliding window in hours over which distinct client addresses are counted per subscription ID. Eviction, reload or restart loses history; IPv6 is grouped by /64.",
-      "eventSubLeakDetected": "Subscription leak detected"
+      "subLeakAlertEnable": "Можливе спільне використання підписки",
+      "subLeakAlertEnableDesc": "Доставку сповіщень не гарантовано. Зовнішні сервіси отримують зразки електронних адрес та IP клієнтів або префіксів IPv6 /64. Кілька адрес можуть бути нормою.",
+      "subLeakAlertMaxIPs": "Максимум різних адрес",
+      "subLeakAlertMaxIPsDesc": "За вичерпання місткості лічильник може показувати лише нижню межу.",
+      "subLeakAlertWindowHours": "Вікно виявлення (години)",
+      "subLeakAlertWindowHoursDesc": "Історія в пам’яті втрачається після перезавантаження налаштувань, перезапуску або витіснення записів. IPv6 групується за /64.",
+      "eventSubLeakDetected": "Можливе спільне використання підписки"
     },
     "xray": {
       "openvpnImport": {
@@ -3090,7 +3090,7 @@
       "guideWindows": "🪟 <b>Windows</b>\n1. Встановіть <b>Hiddify</b> або <b>v2rayN</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
       "guideMacos": "💻 <b>macOS</b>\n1. Встановіть <b>Hiddify</b> або <b>V2Box</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
       "guideLinux": "🐧 <b>Linux</b>\n1. Встановіть <b>Hiddify</b> (AppImage) або <b>Nekoray</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
-      "subLeakDetected": "Subscription fetched from {{ .Count }} distinct IPs (limit {{ .Limit }}) within {{ .Hours }} hours"
+      "subLeakDetected": "Можливе спільне використання: {{ .Count }} різних адрес (межа {{ .Limit }}) за {{ .Hours }} год."
     },
     "buttons": {
       "closeKeyboard": "❌ Закрити клавіатуру",

@@ -149,7 +149,7 @@ type AllSetting struct {
 	SubUpdates                  int    `json:"subUpdates" form:"subUpdates" validate:"gte=0,lte=525600"`
 	SubRateLimitEnable          bool   `json:"subRateLimitEnable" form:"subRateLimitEnable"`
 	SubRateLimit                int    `json:"subRateLimit" form:"subRateLimit" validate:"gte=1,lte=1000"`
-	SubLeakAlertEnable          bool   `json:"subLeakAlertEnable" form:"subLeakAlertEnable"`
+	SubLeakAlertEnable          *bool  `json:"subLeakAlertEnable,omitempty" form:"subLeakAlertEnable"`
 	SubLeakAlertMaxIPs          int    `json:"subLeakAlertMaxIPs" form:"subLeakAlertMaxIPs" validate:"omitempty,gte=2,lte=100"`
 	SubLeakAlertWindowHours     int    `json:"subLeakAlertWindowHours" form:"subLeakAlertWindowHours" validate:"omitempty,gte=1,lte=168"`
 	ExternalTrafficInformEnable bool   `json:"externalTrafficInformEnable" form:"externalTrafficInformEnable"`

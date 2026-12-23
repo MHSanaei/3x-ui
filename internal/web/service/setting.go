@@ -2043,6 +2043,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
+				(key == "subLeakAlertEnable" && allSetting.SubLeakAlertEnable == nil) ||
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
 				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
 				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
@@ -2050,7 +2051,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey || key == subPageEnableKey {
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

@@ -288,8 +288,10 @@ func TestSubLeakDetectorAdmissionBurstAndCriticalEvent(t *testing.T) {
 	bus := eventbus.New(0)
 	defer bus.Stop()
 	release := make(chan struct{})
-	defer close(release)
+	open := sync.OnceFunc(func() { close(release) })
+	defer open()
 	slowEntered := make(chan struct{}, 1)
+	slowReceived := make(chan eventbus.EventType, 256)
 	bus.Subscribe("slow-leak", func(e eventbus.Event) {
 		if e.Type == eventbus.EventSubLeakDetected {
 			select {
@@ -298,26 +300,55 @@ func TestSubLeakDetectorAdmissionBurstAndCriticalEvent(t *testing.T) {
 			}
 			<-release
 		}
+		slowReceived <- e.Type
 	})
-	critical := make(chan struct{}, 1)
-	bus.Subscribe("critical", func(e eventbus.Event) {
-		if e.Type == eventbus.EventXrayCrash {
-			critical <- struct{}{}
+	dispatched := make(chan eventbus.EventType, 256)
+	bus.Subscribe("fast", func(e eventbus.Event) { dispatched <- e.Type })
+	publish := func(kind eventbus.EventType) {
+		t.Helper()
+		bus.Publish(eventbus.Event{Type: kind})
+		select {
+		case got := <-dispatched:
+			if got != kind {
+				t.Fatalf("fast subscriber got %s, want %s", got, kind)
+			}
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for fast subscriber")
 		}
-	})
-	for i := 0; i < hits; i++ {
-		bus.Publish(eventbus.Event{Type: eventbus.EventSubLeakDetected, Source: "fp"})
 	}
+	publish(eventbus.EventSubLeakDetected)
 	select {
 	case <-slowEntered:
-	case <-time.After(time.Second):
-		t.Fatal("slow subscriber did not receive leak event")
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow subscriber did not receive first leak event")
 	}
-	bus.Publish(eventbus.Event{Type: eventbus.EventXrayCrash})
-	select {
-	case <-critical:
-	case <-time.After(time.Second):
-		t.Fatal("critical event was blocked behind slow leak subscriber")
+	for i := range 70 {
+		now = now.Add(2 * time.Second)
+		key := leakTestKey(fmt.Sprintf("queued-leak-%d", i))
+		d.observe(key, "198.51.100.1")
+		d.observe(key, "198.51.100.2")
+		if _, hit := d.observe(key, "198.51.100.3"); !hit {
+			t.Fatal("expected an admitted leak alert on each tick")
+		}
+		publish(eventbus.EventSubLeakDetected)
+	}
+	publish(eventbus.EventXrayCrash)
+	publish(eventbus.EventNodeDown)
+	open()
+	for _, want := range []eventbus.EventType{
+		eventbus.EventSubLeakDetected, eventbus.EventSubLeakDetected, eventbus.EventSubLeakDetected,
+		eventbus.EventXrayCrash, eventbus.EventNodeDown,
+	} {
+		select {
+		case got := <-slowReceived:
+			if got != want {
+				t.Fatalf("slow subscriber got %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("slow subscriber missed %s", want)
+		}
 	}
 }
 
@@ -332,8 +363,16 @@ func TestSUBControllerCheckSubscriptionLeakPublishesOpaqueData(t *testing.T) {
 	}
 	const subID = "abcde"
 	key := subscriptionFetchKey(subID)
-	if another := subLeakFingerprint(subscriptionFetchKey("abcdf")); another == subLeakFingerprint(key) {
+	if another := d.fingerprint(subscriptionFetchKey("abcdf")); another == d.fingerprint(key) {
 		t.Fatal("distinct subscriptions collided on fingerprint")
+	}
+	label := d.fingerprint(key)
+	if label != d.fingerprint(key) || label == fmt.Sprintf("%x", key[:8]) {
+		t.Fatal("external fingerprint is unstable or exposes the internal digest")
+	}
+	other := newSubLeakDetector(2, 12*time.Hour)
+	if label == other.fingerprint(key) {
+		t.Fatal("different detector lifetimes used the same fingerprint")
 	}
 	obs := &subscriptionFetchObservation{
 		key: key,
@@ -358,7 +397,7 @@ func TestSUBControllerCheckSubscriptionLeakPublishesOpaqueData(t *testing.T) {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
 	e := events[0]
-	wantFingerprint := subLeakFingerprint(key)
+	wantFingerprint := d.fingerprint(key)
 	if e.Source != wantFingerprint || strings.Contains(e.Source, subID) {
 		t.Fatalf("Source = %q, want opaque %q", e.Source, wantFingerprint)
 	}

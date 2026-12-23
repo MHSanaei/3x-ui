@@ -478,7 +478,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
-	if len(page.Result) > 0 {
+	if a.leakDetector != nil && a.leakPublish != nil && len(page.Result) > 0 {
 		a.checkSubscriptionLeakFor(c, subscriptionFetchKey(c.Param("subid")), func() []string { return page.Emails }, 0)
 	}
 	return true
@@ -672,7 +672,7 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 }
 
 func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
-	if observation == nil {
+	if a.leakDetector == nil || a.leakPublish == nil || observation == nil {
 		return
 	}
 	a.checkSubscriptionLeakFor(c, observation.key, func() []string {
@@ -695,7 +695,7 @@ func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Siz
 		return
 	}
 	cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
-	fingerprint := subLeakFingerprint(key)
+	fingerprint := a.leakDetector.fingerprint(key)
 	a.leakPublish(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
 		Source: fingerprint,

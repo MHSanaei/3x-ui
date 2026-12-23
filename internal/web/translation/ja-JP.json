@@ -2180,13 +2180,13 @@
       "wechatReportTimeDesc": "Cron 式または @daily などのプリセットを使用します。",
       "wechatEvents": "イベントアラート",
       "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。",
-      "subLeakAlertEnable": "Subscription leak alert",
-      "subLeakAlertEnableDesc": "Emit a best-effort notification when one subscription ID is fetched from more distinct client addresses than allowed within the in-memory window. Trusted proxy CIDRs decide the client IP; state resets on restart or eviction. Alerts include a short opaque fingerprint, client emails and sampled IPv4 or IPv6 /64 prefixes; enable each notification channel separately.",
-      "subLeakAlertMaxIPs": "Max distinct addresses",
-      "subLeakAlertMaxIPsDesc": "Alert once a subscription ID is fetched from more than this many distinct client addresses within the window. Counts near capacity may be lower bounds.",
-      "subLeakAlertWindowHours": "Detection window (hours)",
-      "subLeakAlertWindowHoursDesc": "In-memory sliding window in hours over which distinct client addresses are counted per subscription ID. Eviction, reload or restart loses history; IPv6 is grouped by /64.",
-      "eventSubLeakDetected": "Subscription leak detected"
+      "subLeakAlertEnable": "サブスクリプション共有の疑い",
+      "subLeakAlertEnableDesc": "通知の配信は保証されません。外部通知サービスには、クライアントのメールアドレスと IP アドレスまたは IPv6 /64 プレフィックスのサンプルが送信されます。複数のアドレスは正当な利用でも発生します。",
+      "subLeakAlertMaxIPs": "異なるアドレスの上限",
+      "subLeakAlertMaxIPsDesc": "容量に達した場合、件数は下限値になることがあります。",
+      "subLeakAlertWindowHours": "検知期間（時間）",
+      "subLeakAlertWindowHoursDesc": "履歴はメモリ内にあり、再読み込み、再起動、または追い出し時に失われます。IPv6 は /64 単位で集計します。",
+      "eventSubLeakDetected": "サブスクリプション共有の疑い"
     },
     "xray": {
       "openvpnImport": {
@@ -3090,7 +3090,7 @@
       "guideWindows": "🪟 <b>Windows</b>\n1. <b>Hiddify</b> または <b>v2rayN</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideMacos": "💻 <b>macOS</b>\n1. <b>Hiddify</b> または <b>V2Box</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) または <b>Nekoray</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
-      "subLeakDetected": "Subscription fetched from {{ .Count }} distinct IPs (limit {{ .Limit }}) within {{ .Hours }} hours"
+      "subLeakDetected": "サブスクリプション共有の疑い：{{ .Hours }} 時間以内に {{ .Count }} 個の異なるアドレス（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ キーボードを閉じる",

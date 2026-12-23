@@ -41,7 +41,7 @@ func TestFormatMessageSubLeakDetectedEscapesAndHidesSource(t *testing.T) {
 		t.Fatal("email disclosed raw event Source")
 	}
 	for _, want := range []string{
-		"Subscription fetched from 7+ distinct IPs (limit 5) within 24 hours",
+		"Suspected subscription sharing: 7+ distinct addresses (limit 5) within 24 hours",
 		"<b>Fingerprint:</b> 0123456789abcdef",
 		"alice&lt;b&gt;, bob, yyy",
 		"(+2 approx)",

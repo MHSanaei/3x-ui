@@ -530,6 +530,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "subLeakAlertEnable": {
+        "nullable": true,
         "type": "boolean"
       },
       "subLeakAlertMaxIPs": {
@@ -870,7 +871,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
-      "subLeakAlertEnable",
       "subLeakAlertMaxIPs",
       "subLeakAlertWindowHours",
       "subListen",
@@ -1484,6 +1484,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "subLeakAlertEnable": {
+        "nullable": true,
         "type": "boolean"
       },
       "subLeakAlertMaxIPs": {
@@ -1834,7 +1835,6 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
-      "subLeakAlertEnable",
       "subLeakAlertMaxIPs",
       "subLeakAlertWindowHours",
       "subListen",

@@ -1,8 +1,15 @@
 package service
 
 import (
+	"encoding/json"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin/binding"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
 
 func TestSubLeakAlertSettingsDefaultsRoundtripAndOlderPayload(t *testing.T) {
@@ -23,7 +30,7 @@ func TestSubLeakAlertSettingsDefaultsRoundtripAndOlderPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.SubLeakAlertEnable = true
+	settings.SubLeakAlertEnable = new(true)
 	settings.SubLeakAlertMaxIPs = 9
 	settings.SubLeakAlertWindowHours = 48
 	if err := s.UpdateAllSetting(settings, SecretClears{}); err != nil {
@@ -33,24 +40,81 @@ func TestSubLeakAlertSettingsDefaultsRoundtripAndOlderPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reloaded.SubLeakAlertEnable || reloaded.SubLeakAlertMaxIPs != 9 || reloaded.SubLeakAlertWindowHours != 48 {
+	if reloaded.SubLeakAlertEnable == nil || !*reloaded.SubLeakAlertEnable || reloaded.SubLeakAlertMaxIPs != 9 || reloaded.SubLeakAlertWindowHours != 48 {
 		t.Fatalf("reloaded leak settings = %v/%d/%d", reloaded.SubLeakAlertEnable, reloaded.SubLeakAlertMaxIPs, reloaded.SubLeakAlertWindowHours)
 	}
 
-	// Older settings payloads omit the new numeric fields; preserve stored values.
-	reloaded.SubLeakAlertMaxIPs = 0
-	reloaded.SubLeakAlertWindowHours = 0
-	reloaded.PageSize = 51
-	if err := s.UpdateAllSetting(reloaded, SecretClears{}); err != nil {
-		t.Fatalf("older payload save: %v", err)
-	}
-	after, err := s.GetAllSetting()
+	encoded, err := json.Marshal(reloaded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.SubLeakAlertMaxIPs != 9 || after.SubLeakAlertWindowHours != 48 || after.PageSize != 51 {
-		t.Fatalf("older payload changed stored settings: max=%d hours=%d page=%d", after.SubLeakAlertMaxIPs, after.SubLeakAlertWindowHours, after.PageSize)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
 	}
+	delete(fields, "subLeakAlertEnable")
+	delete(fields, "subLeakAlertMaxIPs")
+	delete(fields, "subLeakAlertWindowHours")
+	fields["pageSize"] = json.RawMessage("51")
+	save := func() {
+		t.Helper()
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded entity.AllSetting
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateAllSetting(&decoded, SecretClears{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertSettings := func(want bool) {
+		t.Helper()
+		after, err := s.GetAllSetting()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.SubLeakAlertEnable == nil || *after.SubLeakAlertEnable != want ||
+			after.SubLeakAlertMaxIPs != 9 || after.SubLeakAlertWindowHours != 48 || after.PageSize != 51 {
+			t.Fatalf("save did not preserve leak settings and update page size, want enable=%t/max=9/hours=48/page=51", want)
+		}
+	}
+	save()
+	assertSettings(true)
+	form := make(url.Values, len(fields))
+	for key, raw := range fields {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			value = string(raw)
+		}
+		form.Set(key, value)
+	}
+	form.Set("pageSize", "52")
+	request := httptest.NewRequest("POST", "/settings", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	var legacyForm entity.AllSetting
+	if err := binding.Form.Bind(request, &legacyForm); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateAllSetting(&legacyForm, SecretClears{}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.GetAllSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.PageSize != 52 || updated.SubLeakAlertEnable == nil || !*updated.SubLeakAlertEnable ||
+		updated.SubLeakAlertMaxIPs != 9 || updated.SubLeakAlertWindowHours != 48 {
+		t.Fatal("legacy form did not retain leak settings and save page size")
+	}
+	fields["subLeakAlertEnable"] = json.RawMessage("false")
+	save()
+	assertSettings(false)
+	fields["subLeakAlertEnable"] = json.RawMessage("true")
+	save()
+	assertSettings(true)
 }
 
 func TestSubLeakDetectedChannelSelectionDoesNotAutoEnableAlert(t *testing.T) {
@@ -77,7 +141,7 @@ func TestSubLeakDetectedChannelSelectionDoesNotAutoEnableAlert(t *testing.T) {
 		after.WechatEnabledEvents != "login.attempt,sub.leak.detected" {
 		t.Fatalf("channel selections did not roundtrip: %+v", after)
 	}
-	if after.SubLeakAlertEnable {
+	if after.SubLeakAlertEnable != nil && *after.SubLeakAlertEnable {
 		t.Fatal("selecting the event channel auto-enabled leak detection")
 	}
 

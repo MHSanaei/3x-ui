@@ -213,7 +213,7 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 	})
 	if len(texts) != 1 || strings.Contains(texts[0], "raw-secret-subid-123") ||
 		!strings.Contains(texts[0], "Fingerprint: sub-fp") ||
-		!strings.Contains(texts[0], "4+ distinct IPs (limit 3) within 12 hours") ||
+		!strings.Contains(texts[0], "Suspected subscription sharing: 4+ distinct addresses (limit 3) within 12 hours") ||
 		!strings.Contains(texts[0], "alice x, bob, zzz") ||
 		strings.Contains(texts[0], strings.Repeat("z", 129)) ||
 		!strings.Contains(texts[0], "(+1 approx)") {

@@ -2,9 +2,12 @@ package sub
 
 import (
 	"container/list"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"net/netip"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +52,7 @@ type subLeakDetector struct {
 	lastKeyWarn time.Time
 	lastIPWarn  time.Time
 	totalIPs    int
+	labelKey    [sha256.Size]byte
 	admission   leakTokenBucket
 	buckets     map[[sha256.Size]byte]*subLeakBucket
 	lru         *list.List
@@ -82,8 +86,13 @@ func (b *leakTokenBucket) allow(now time.Time) bool {
 	return true
 }
 
+type subLeakAddress struct {
+	ip   netip.Addr
+	seen time.Time
+}
+
 type subLeakBucket struct {
-	ips       map[netip.Addr]time.Time
+	ips       []subLeakAddress
 	lastSeen  time.Time
 	lastSent  time.Time
 	pending   bool
@@ -101,7 +110,7 @@ func newSubLeakDetector(limitIPs int, window time.Duration) *subLeakDetector {
 	if window <= 0 {
 		window = time.Duration(subLeakDefaultWindowHours) * time.Hour
 	}
-	return &subLeakDetector{
+	d := &subLeakDetector{
 		limitIPs: limitIPs,
 		window:   window,
 		capacity: subLeakMaxKeys,
@@ -116,6 +125,9 @@ func newSubLeakDetector(limitIPs int, window time.Duration) *subLeakDetector {
 		buckets: make(map[[sha256.Size]byte]*subLeakBucket),
 		lru:     list.New(),
 	}
+	// crypto/rand.Read terminates on a system RNG failure, so an unkeyed label is never used.
+	rand.Read(d.labelKey[:])
+	return d
 }
 
 func (d *subLeakDetector) windowHours() int {
@@ -146,14 +158,10 @@ func normalizeLeakClientKey(rawIP string) (netip.Addr, bool) {
 	return addr, true
 }
 
-func subLeakFingerprint(key [sha256.Size]byte) string {
-	const hexDigits = "0123456789abcdef"
-	out := make([]byte, 16)
-	for i := range 8 {
-		out[i*2] = hexDigits[key[i]>>4]
-		out[i*2+1] = hexDigits[key[i]&0x0f]
-	}
-	return string(out)
+func (d *subLeakDetector) fingerprint(key [sha256.Size]byte) string {
+	mac := hmac.New(sha256.New, d.labelKey[:])
+	_, _ = mac.Write(key[:])
+	return hex.EncodeToString(mac.Sum(nil)[:8])
 }
 
 func (d *subLeakDetector) observe(key [sha256.Size]byte, rawIP string) (subLeakReport, bool) {
@@ -184,7 +192,7 @@ func (d *subLeakDetector) observeLocked(key [sha256.Size]byte, ip netip.Addr) (s
 				warnings = append(warnings, "sub: leak detector reached "+strconv.Itoa(d.capacity)+" tracked subscriptions; evicting oldest window state")
 			}
 		}
-		b = &subLeakBucket{ips: make(map[netip.Addr]time.Time)}
+		b = &subLeakBucket{}
 		b.element = d.lru.PushBack(key)
 		d.buckets[key] = b
 	} else {
@@ -192,36 +200,49 @@ func (d *subLeakDetector) observeLocked(key [sha256.Size]byte, ip netip.Addr) (s
 	}
 
 	cutoff := now.Add(-d.window)
-	for seenIP, ts := range b.ips {
-		if ts.Before(cutoff) {
-			delete(b.ips, seenIP)
-			d.totalIPs--
-		}
-	}
+	before := len(b.ips)
+	b.ips = slices.DeleteFunc(b.ips, func(entry subLeakAddress) bool { return entry.seen.Before(cutoff) })
+	d.totalIPs -= before - len(b.ips)
 	if len(b.ips) == 0 {
+		b.ips = nil
 		b.truncated = false
+	} else if cap(b.ips) > 2*len(b.ips) {
+		b.ips = append(make([]subLeakAddress, 0, len(b.ips)), b.ips...)
 	}
 
-	_, alreadySeen := b.ips[ip]
-	newIP := !alreadySeen
-	if newIP {
-		maxBucketIPs := d.limitIPs + 1
-		if len(b.ips) >= maxBucketIPs && dropOldestIP(b.ips) {
-			d.totalIPs--
-			b.truncated = true
+	match, oldest := -1, 0
+	for i, entry := range b.ips {
+		if entry.ip == ip {
+			match = i
+			break
 		}
-		if d.totalIPs >= d.maxIPs {
-			b.truncated = true
-			if d.lastIPWarn.IsZero() || now.Sub(d.lastIPWarn) >= subLeakWarnEvery {
-				d.lastIPWarn = now
-				warnings = append(warnings, "sub: leak detector retained-address budget "+strconv.Itoa(d.maxIPs)+" reached; new addresses are not tracked until expiry")
-			}
-		} else {
-			b.ips[ip] = now
-			d.totalIPs++
+		prior := b.ips[oldest]
+		if entry.seen.Before(prior.seen) || entry.seen.Equal(prior.seen) && entry.ip.Less(prior.ip) {
+			oldest = i
 		}
-	} else {
-		b.ips[ip] = now
+	}
+	maxBucketIPs := d.limitIPs + 1
+	newIP := match < 0
+	entry := subLeakAddress{ip: ip, seen: now}
+	switch {
+	case !newIP:
+		b.ips[match] = entry
+	case len(b.ips) >= maxBucketIPs:
+		b.ips[oldest] = entry
+		b.truncated = true
+	case d.totalIPs >= d.maxIPs:
+		b.truncated = true
+		if d.lastIPWarn.IsZero() || now.Sub(d.lastIPWarn) >= subLeakWarnEvery {
+			d.lastIPWarn = now
+			warnings = append(warnings, "sub: leak detector retained-address budget "+strconv.Itoa(d.maxIPs)+" reached; new addresses are not tracked until expiry")
+		}
+	default:
+		if len(b.ips) == cap(b.ips) {
+			next := make([]subLeakAddress, 0, min(maxBucketIPs, max(1, 2*cap(b.ips))))
+			b.ips = append(next, b.ips...)
+		}
+		b.ips = append(b.ips, entry)
+		d.totalIPs++
 	}
 	b.lastSeen = now
 
@@ -276,42 +297,17 @@ func (d *subLeakDetector) evictOldestBucketLocked() {
 	delete(d.buckets, key)
 }
 
-func dropOldestIP(ips map[netip.Addr]time.Time) bool {
-	var oldestIP netip.Addr
-	var oldestTS time.Time
-	found := false
-	for ip, ts := range ips {
-		if !found || ts.Before(oldestTS) || (ts.Equal(oldestTS) && ip.Less(oldestIP)) {
-			oldestIP, oldestTS, found = ip, ts, true
+func recentSampleIPs(ips []subLeakAddress, limit int) []string {
+	entries := slices.Clone(ips)
+	slices.SortFunc(entries, func(a, b subLeakAddress) int {
+		if order := b.seen.Compare(a.seen); order != 0 {
+			return order
 		}
-	}
-	if found {
-		delete(ips, oldestIP)
-	}
-	return found
-}
-
-func recentSampleIPs(ips map[netip.Addr]time.Time, capN int) []string {
-	type entry struct {
-		ip netip.Addr
-		ts time.Time
-	}
-	entries := make([]entry, 0, len(ips))
-	for ip, ts := range ips {
-		entries = append(entries, entry{ip: ip, ts: ts})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if !entries[i].ts.Equal(entries[j].ts) {
-			return entries[i].ts.After(entries[j].ts)
-		}
-		return entries[i].ip.Less(entries[j].ip)
+		return a.ip.Compare(b.ip)
 	})
-	if len(entries) > capN {
-		entries = entries[:capN]
-	}
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = e.ip.String()
+	out := make([]string, min(limit, len(entries)))
+	for i := range out {
+		out[i] = entries[i].ip.String()
 	}
 	return out
 }

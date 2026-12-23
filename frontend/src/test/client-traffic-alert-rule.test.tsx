@@ -40,7 +40,7 @@ it.each([
     />,
   );
 
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Subscription leak detected' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Suspected subscription sharing' }));
 
   expect(updateSetting).toHaveBeenCalledWith({
     [eventsKey]: 'cpu.high,sub.leak.detected',

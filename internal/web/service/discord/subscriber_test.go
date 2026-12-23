@@ -347,7 +347,7 @@ func TestFormatEmbed_SubLeakDetected(t *testing.T) {
 	if !ok {
 		t.Fatal("expected embed for sub.leak.detected")
 	}
-	if embed.Title != "Subscription fetched from 6+ distinct IPs (limit 5) within 24 hours" || embed.Color != ColorRed {
+	if embed.Title != "Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours" || embed.Color != ColorRed {
 		t.Errorf("title = %q color = 0x%X", embed.Title, embed.Color)
 	}
 	if len(embed.Fields) != 3 || embed.Fields[0].Name != "Fingerprint" || embed.Fields[0].Value != "sub-leaked" {

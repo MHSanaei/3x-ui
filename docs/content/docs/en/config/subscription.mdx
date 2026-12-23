@@ -35,27 +35,29 @@ panel's subscription settings:
 Leak alerts are opt-in per panel (`subLeakAlertEnable`, off by default) and
 best-effort. They count successful HTTP GET `200` fetches from a known
 subscription and ignore malformed client addresses. Raw, JSON and Clash bodies
-count; HTML pages count only when the response exposes at least one allowed
-config, so metadata-only or HWID-limited pages that show no configs do not
-count. Info, status, HEAD, 404, 429, 5xx and rejected HWID responses do not
-count.
+count. HTML counts when the successful page model has an allowed config.
+A custom template may choose which of those configs to display. Metadata-only
+and HWID-limited pages with no allowed configs do not count. Info, status, HEAD,
+404, 429, 5xx and rejected HWID responses do not count.
 
 The detector keeps at most **32,768** subscription buckets and a global budget
 of **65,536** retained addresses, with LRU eviction of the oldest buckets and
-addresses (the saturated benchmark retains about 23 MiB of heap on amd64).
+addresses. An address removed from the retained set may count again if observed
+later, and counts after per-subscription or global saturation can be lower bounds.
 IPv6 addresses are grouped by `/64`; CGNAT, roaming, VPNs and
 proxies can still produce false positives, and distinct addresses are not proof
-of sharing. History is in memory only: panel restart, settings reload, LRU
-eviction and saturation lose or shorten history, and counts near saturation are
-lower bounds. Counts of additional clients beyond the observation cap are
-approximate row counts.
+of sharing. Panel restart, settings reload and eviction can remove history.
+Counts of additional clients beyond the observation cap are approximate row
+counts.
 
 Each alert is published through the event bus only after a small process-wide
 admission burst/rate limit; throttled alerts stay pending and retry after the
-per-subscription cooldown. Enable `sub.leak.detected` separately in each
-notification channel you use. External providers receive a short opaque
-fingerprint (not the raw subscription ID), up to five cleaned/truncated client
-emails, up to five IPv4 addresses or IPv6 `/64` prefixes, and aggregate counts.
+per-subscription cooldown. The cooldown starts at admission. Busy event queues
+can drop leak notices. Enable `sub.leak.detected` separately in each notification
+channel you use. External providers receive a short opaque
+keyed fingerprint, up to five cleaned and truncated client emails, up to five
+IPv4 addresses or IPv6 `/64` prefixes, and aggregate counts. The key is local to
+the detector and rotates when it is recreated on reload or restart.
 Send test alerts only to destinations you trust with that data.
 
 Before downgrading to an older release, remove only `sub.leak.detected` from the

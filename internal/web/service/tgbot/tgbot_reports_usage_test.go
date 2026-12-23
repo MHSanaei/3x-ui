@@ -438,7 +438,7 @@ func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
 		t.Fatalf("message disclosed raw Source: %s", got)
 	}
 	for _, want := range []string{
-		"Subscription fetched from 6+ distinct IPs (limit 5) within 24 hours",
+		"Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours",
 		"Fingerprint: <code>0123456789abcdef</code>",
 		"👤 a&lt;b&gt;, evil person, zzz",
 		"(+1 approx)",

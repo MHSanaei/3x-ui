@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/binary"
 	"fmt"
 	"runtime"
 	"testing"
@@ -46,6 +47,58 @@ func TestSubLeakDetectorRetainedHeapBudget(t *testing.T) {
 	runtime.KeepAlive(d)
 	if retained > 32<<20 {
 		t.Fatalf("retained heap = %d bytes, want <= 32 MiB", retained)
+	}
+}
+
+func TestSubLeakDetectorAgedHeapBudget(t *testing.T) {
+	now := time.Unix(1, 0)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	d := newUnthrottledLeakDetector(100, time.Hour)
+	d.now = func() time.Time { return now }
+	keyFor := func(i int) (key [32]byte) {
+		binary.LittleEndian.PutUint64(key[:], uint64(i+1))
+		return key
+	}
+	refresh := func() {
+		for i := range d.capacity {
+			d.observe(keyFor(i), "198.51.100.1")
+		}
+	}
+	var addresses [100]string
+	for i := range addresses {
+		addresses[i] = fmt.Sprintf("203.0.113.%d", i+1)
+	}
+	refresh()
+	const cohortSize = 256
+	for start := 0; start < d.capacity; start += cohortSize {
+		for i := start; i < start+cohortSize; i++ {
+			for _, ip := range addresses {
+				d.observe(keyFor(i), ip)
+			}
+		}
+		assertLeakAccounting(t, d)
+		now = now.Add(30 * time.Minute)
+		refresh()
+		now = now.Add(30*time.Minute + time.Second)
+		refresh()
+		assertLeakAccounting(t, d)
+		if d.totalIPs != d.capacity {
+			t.Fatalf("aged cohort retained %d addresses, want %d", d.totalIPs, d.capacity)
+		}
+		for _, bucket := range d.buckets {
+			if cap(bucket.ips) > 2*len(bucket.ips) {
+				t.Fatalf("aged bucket length=%d capacity=%d", len(bucket.ips), cap(bucket.ips))
+			}
+		}
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	t.Logf("aged detector retained heap: %.2f MiB for %d buckets", float64(int64(after.HeapAlloc)-int64(before.HeapAlloc))/(1<<20), len(d.buckets))
+	runtime.KeepAlive(d)
+	if retained := int64(after.HeapAlloc) - int64(before.HeapAlloc); retained > 32<<20 {
+		t.Fatalf("aged detector retained %d bytes, want <= 32 MiB", retained)
 	}
 }
 
