@@ -270,4 +270,52 @@ describe('inbound editors after an Advanced tab edit', () => {
     expect(within(panel('Sniffing')).queryByText('excluded.test')).toBeNull();
     expect(inboundJson().sniffing).not.toHaveProperty('domainsExcluded');
   });
+
+  it('keeps the sniffing choices while the JSON has it switched off', async () => {
+    openInbound(maskStream('old'), {
+      enabled: true,
+      destOverride: ['http', 'tls'],
+      domainsExcluded: ['excluded.test'],
+    });
+    await settle();
+    openTab('Sniffing');
+    await settle();
+    const toggle = () => within(panel('Sniffing')).getAllByRole('switch', { hidden: true })[0];
+    fireEvent.click(toggle());
+    await settle();
+    await editInboundJson((text) => text.replace('"old"', '"new"'));
+    expect(inboundJson().sniffing).toEqual({ enabled: false });
+    openTab('Sniffing');
+    fireEvent.click(toggle());
+    await settle();
+    expect(inboundJson().sniffing).toEqual({
+      enabled: true,
+      destOverride: ['http', 'tls'],
+      domainsExcluded: ['excluded.test'],
+    });
+  });
+
+  it('keeps an exclusion the JSON removed gone after sniffing is switched off and on', async () => {
+    openInbound(maskStream('old'), {
+      enabled: true,
+      destOverride: ['http'],
+      domainsExcluded: ['excluded.test'],
+    });
+    await settle();
+    await editInboundJson((text) => {
+      const parsed = JSON.parse(text) as { sniffing: Json };
+      delete parsed.sniffing.domainsExcluded;
+      return JSON.stringify(parsed);
+    });
+    await editInboundJson((text) => {
+      const parsed = JSON.parse(text) as { sniffing: Json };
+      parsed.sniffing = { enabled: false };
+      return JSON.stringify(parsed);
+    });
+    openTab('Sniffing');
+    await settle();
+    fireEvent.click(within(panel('Sniffing')).getAllByRole('switch', { hidden: true })[0]);
+    await settle();
+    expect(inboundJson().sniffing).toEqual({ enabled: true, destOverride: ['http'] });
+  });
 });
