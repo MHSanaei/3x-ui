@@ -255,6 +255,16 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			wantFail: true, wantMsg: "XUI_ALLOW_UNVERIFIED_UPDATE=true", wantOldBin: true,
 		},
 		{
+			name: "latest tag is read from a compact API response (#7755)",
+			tag:  "", mode: "latest",
+			wantMsg: "Got x-ui latest version: v3.8.0,", wantStopped: true,
+		},
+		{
+			name: "latest tag that is not a version fails before download",
+			tag:  "", mode: "bad_tag",
+			wantFail: true, wantMsg: "unexpected x-ui version: ../v3.8.0", wantOldBin: true,
+		},
+		{
 			name: "v3.7.0 HTTP 404 checksum warns and updates",
 			tag:  "v3.7.0", mode: "sha_404",
 			wantMsg: "pre-v3.8.0", wantStopped: true,
@@ -427,7 +437,11 @@ systemctl() { printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"; }
 fake_curl() {
     case "$*" in
         *releases/latest*)
-            printf '{"tag_name": "v3.8.0"}\n' ;;
+            if [[ "$TEST_MODE" == bad_tag ]]; then
+                printf '{"tag_name":"../v3.8.0","mentions_count":3}'
+            else
+                printf '{"url":"x","tag_name":"v3.8.0","body":"y","mentions_count":3}'
+            fi ;;
         *.sha256)
             if [[ "$TEST_MODE" == sha_404 ]]; then
                 printf 404
@@ -913,6 +927,24 @@ esac
 				t.Errorf("install stage leaked: %v (%v)", stages, err)
 			}
 		})
+	}
+}
+
+func TestResolveLatestTagFallsBackToCompactAPIResponse(t *testing.T) {
+	bash := requireBash(t)
+	driver := `curl() {
+    case "$*" in
+        *-I*) printf 'https://github.com/MHSanaei/3x-ui/releases/latest' ;;
+        *api.github.com*) printf '{"url":"x","tag_name":"v3.13.0","body":"y","mentions_count":3}' ;;
+    esac
+}
+` + scriptFunction(t, "install.sh", "resolve_latest_tag") + `printf '%s' "$(resolve_latest_tag)"` + "\n"
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bash, "-c", driver).CombinedOutput()
+	if err != nil || string(out) != "v3.13.0" {
+		t.Fatalf("resolve_latest_tag = %q (err=%v), want %q", out, err, "v3.13.0")
 	}
 }
 
