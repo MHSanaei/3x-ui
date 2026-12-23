@@ -383,7 +383,7 @@ export function useSecurityActions({
       randomizeSpiderX();
       try {
         const msg = await HttpUtil.get('/panel/api/server/getNewX25519Cert');
-        if (msg?.success) {
+        if (sessionRef.current === sessionKey && msg?.success) {
           const obj = msg.obj as { privateKey: string; publicKey: string };
           setValue('streamSettings.realitySettings.privateKey', obj.privateKey);
           setValue('streamSettings.realitySettings.settings.publicKey', obj.publicKey);
