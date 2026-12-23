@@ -49,17 +49,15 @@ export default function DynamicEchHelper({
     pairPresetOptions(t).flatMap((group) => group.options.map((o) => o.value)),
   );
 
-  const [preset, setPreset] = useState<string>(() => {
-    const current = value.trim();
-    if (presetValues.has(current)) return current;
-    if (!current || !parsed) return DEFAULT_ECH_PAIR;
-    return ADVANCED;
-  });
-  const [domainChoice, setDomainChoice] = useState<string>(
-    () => parsed?.domain ?? DEFAULT_ECH_DOMAIN,
-  );
-  const [domainInput, setDomainInput] = useState<string>(() => parsed?.domain ?? '');
-  const [dohChoice, setDohChoice] = useState<string>(() => parsed?.dohUrl ?? DEFAULT_DOH_ENDPOINT);
+  const current = value.trim();
+  const currentPreset = presetValues.has(current) ? current : parsed ? ADVANCED : DEFAULT_ECH_PAIR;
+  const currentDomain = parsed?.domain ?? DEFAULT_ECH_DOMAIN;
+  const currentDoh = parsed?.dohUrl ?? DEFAULT_DOH_ENDPOINT;
+
+  const [preset, setPreset] = useState<string>(currentPreset);
+  const [domainChoice, setDomainChoice] = useState<string>(currentDomain);
+  const [domainInput, setDomainInput] = useState<string>(parsed?.domain ?? '');
+  const [dohChoice, setDohChoice] = useState<string>(currentDoh);
   const [dohInput, setDohInput] = useState<string>(parsed?.dohUrl ?? '');
   const [preview, setPreview] = useState<string | null>(null);
 
@@ -68,6 +66,20 @@ export default function DynamicEchHelper({
   const doh = dohChoice === CUSTOM ? dohInput : dohChoice;
   const advancedBuilt = formatDynamicEch(domain, doh);
   const built = preset === ADVANCED ? advancedBuilt : preset;
+
+  // The helper's own Apply also changes value; re-seeding then would drop the "from SNI" choice.
+  const [seenValue, setSeenValue] = useState(value);
+  if (value !== seenValue) {
+    setSeenValue(value);
+    if (current !== built) {
+      setPreset(currentPreset);
+      setDomainChoice(currentDomain);
+      setDomainInput(parsed?.domain ?? '');
+      setDohChoice(currentDoh);
+      setDohInput(parsed?.dohUrl ?? '');
+      setPreview(null);
+    }
+  }
 
   const apply = () => {
     if (!built) return;
