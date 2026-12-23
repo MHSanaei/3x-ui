@@ -25,8 +25,12 @@ type subscriptionFetchObservation struct {
 	omitted    int
 }
 
+func subscriptionFetchKey(subID string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(subID))
+}
+
 func (c *subscriptionFetchCursors) observe(subID string) *subscriptionFetchObservation {
-	key := sha256.Sum256([]byte(subID))
+	key := subscriptionFetchKey(subID)
 	c.mu.Lock()
 	after := c.entries[key]
 	c.mu.Unlock()

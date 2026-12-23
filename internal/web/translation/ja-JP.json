@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "標準サブスクリプション URL で Xray JSON 形式を自動選択するため、クライアントの User-Agent と照合する Go RE2 正規表現です。既定では空欄のため、対象とするクライアント向けのパターンを設定するまで自動判別は無効のままです。その他のクライアントには従来の raw/Base64 応答を返します。変更後にパネルを再起動してください。",
       "subJsonRoutingRules": "JSON サブスクリプションのルーティングプロファイル",
       "subJsonRoutingRulesDesc": "ルーティング JSON、happ:// または incy:// のディープリンク、もしくは https:// URL。設定すると JSON サブスクリプションの DNS とルーティングルールを置き換えます（ヘッダーを無視するクライアント、例えばクライアントサイドバランサーを使う Happ や INCY 向けに設定へ組み込まれます）。Happ のルーティングヘッダー設定が空の場合、同じプロファイルが自動的に Routing ヘッダーとして送信され（JSON と URL は happ:// ディープリンクに変換）、クライアントは対応する geo ファイルを取得します。",
+      "subJsonDomainStrategy": "ルーティングドメイン戦略設定",
+      "subJsonDomainStrategyDesc": "ルーティングプロファイルが設定されていない JSON サブスクリプション用のルーティング戦略です。設定されたプロファイルが優先され、それをクリアするとパネル再起動後に保存済みの選択が復元されます。AsIs はルーティングのためにドメインを解決しません。IPOnDemand は評価される IP ルールが必要とする場合にドメインを解決し、DNS コストが増加します。IPIfNonMatch は一致しないドメインを必要時に DNS で再試行します。スタンドアロン構成にのみ適用され、バランサー構成では AsIs が使用されます。明示的なキャッチオールルールは 2 回目の処理を防ぐことがあります。変更後はパネルを再起動してください。",
       "subJsonDns": "DNSサーバー",
       "subJsonDnsDesc": "JSONサブスクリプションの各設定に埋め込まれる dns ブロックを置き換えます。完全な dns オブジェクトか servers 配列のみを指定できます。設定内のルーティングプロファイルのDNSも置き換えますが、Routing ヘッダーを適用するクライアントはプロファイルのリゾルバーを使います。空欄の場合は組み込みのリゾルバーを使用します。",
       "subClashAutoDetect": "Clash/Mihomo クライアントを自動検出",
@@ -2194,7 +2196,14 @@
           "recovery_required": "Recovery required"
         }
       },
-      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "サブスクリプション共有の疑い",
+      "subLeakAlertEnableDesc": "通知の配信は保証されません。外部通知サービスには、クライアントのメールアドレスと IP アドレスまたは IPv6 /64 プレフィックスのサンプルが送信されます。複数のアドレスは正当な利用でも発生します。",
+      "subLeakAlertMaxIPs": "異なるアドレスの上限",
+      "subLeakAlertMaxIPsDesc": "容量に達した場合、件数は下限値になることがあります。",
+      "subLeakAlertWindowHours": "検知期間（時間）",
+      "subLeakAlertWindowHoursDesc": "履歴はメモリ内にあり、再読み込み、再起動、または追い出し時に失われます。IPv6 は /64 単位で集計します。",
+      "eventSubLeakDetected": "サブスクリプション共有の疑い"
     },
     "xray": {
       "openvpnImport": {
@@ -2329,7 +2338,8 @@
         "dest": "宛先アドレス",
         "inbound": "インバウンド",
         "balancer": "負荷分散",
-        "useComma": "カンマ区切りの項目"
+        "useComma": "カンマ区切りの項目",
+        "targetUnavailable": "{tag} が無効または利用不可の間はスキップされます。"
       },
       "routing": {
         "dragToReorder": "ドラッグして並べ替え"
@@ -2495,7 +2505,19 @@
         "server": "サーバー",
         "city": "都市",
         "allCities": "すべての都市",
-        "moveToTop": "先頭に移動"
+        "moveToTop": "先頭に移動",
+        "disableTitle": "{tag} を無効にしますか？",
+        "disableHeader": "再度有効にするまで：",
+        "disableRule": "ルール {label} はスキップされます",
+        "disableMasterRules": "スキップされるマスターパネルのルール: {n}",
+        "disableBalancer": "バランサー {tag} は使用できません（対象が残っていません）",
+        "disableChained": "アウトバウンド {tag} は使用できません（このアウトバウンド経由で接続しています）",
+        "disableDefault": "デフォルトのアウトバウンドは {tag} になります",
+        "disableDefaultUntagged": "デフォルトのアウトバウンドがタグなしの {protocol} アウトバウンドになります",
+        "disableFallThrough": "スキップされたルールのトラフィックは、次に一致するルールまたはデフォルトのアウトバウンドに渡されます。",
+        "lastEnabled": "少なくとも 1 つのアウトバウンドを有効にしておく必要があります。",
+        "unavailable": "利用不可",
+        "unavailableVia": "無効または利用不可の {tag} 経由で接続しています。"
       },
       "outboundSub": {
         "manage": "サブスクリプション",
@@ -2819,7 +2841,9 @@
         "poolSize": "プールサイズ"
       },
       "defaultOutbound": "デフォルトアウトバウンド",
-      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。"
+      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。",
+      "defaultOutboundSubscribed": "サブスクリプションのアウトバウンドが一覧で最初の有効なものであるため、それがデフォルトになっています。アウトバウンドページで変更できます。",
+      "untaggedOutbound": "タグなし · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3097,7 +3121,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Google Play から <b>v2rayNG</b> または <b>Hiddify</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで <b>+</b> → <b>Import from clipboard</b> をタップします。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideWindows": "🪟 <b>Windows</b>\n1. <b>Hiddify</b> または <b>v2rayN</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideMacos": "💻 <b>macOS</b>\n1. <b>Hiddify</b> または <b>V2Box</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) または <b>Nekoray</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) または <b>Nekoray</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
+      "subLeakDetected": "サブスクリプション共有の疑い：{{ .Hours }} 時間以内に {{ .Count }} 個の異なるアドレス（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ キーボードを閉じる",

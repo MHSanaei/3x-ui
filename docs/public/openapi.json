@@ -530,6 +530,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -559,6 +562,20 @@
           },
           "subKeyFile": {
             "type": "string"
+          },
+          "subLeakAlertEnable": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "subLeakAlertMaxIPs": {
+            "maximum": 100,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "subLeakAlertWindowHours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
           },
           "subListen": {
             "type": "string"
@@ -877,6 +894,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",
@@ -887,6 +905,8 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
+          "subLeakAlertMaxIPs",
+          "subLeakAlertWindowHours",
           "subListen",
           "subPath",
           "subPort",
@@ -1476,6 +1496,9 @@
           "subJsonDns": {
             "type": "string"
           },
+          "subJsonDomainStrategy": {
+            "type": "string"
+          },
           "subJsonEnable": {
             "type": "boolean"
           },
@@ -1505,6 +1528,20 @@
           },
           "subKeyFile": {
             "type": "string"
+          },
+          "subLeakAlertEnable": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "subLeakAlertMaxIPs": {
+            "maximum": 100,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "subLeakAlertWindowHours": {
+            "maximum": 168,
+            "minimum": 1,
+            "type": "integer"
           },
           "subListen": {
             "type": "string"
@@ -1834,6 +1871,7 @@
           "subJsonAlwaysArray",
           "subJsonAutoDetect",
           "subJsonDns",
+          "subJsonDomainStrategy",
           "subJsonEnable",
           "subJsonFinalMask",
           "subJsonMux",
@@ -1844,6 +1882,8 @@
           "subJsonURI",
           "subJsonUserAgentRegex",
           "subKeyFile",
+          "subLeakAlertMaxIPs",
+          "subLeakAlertWindowHours",
           "subListen",
           "subPath",
           "subPort",

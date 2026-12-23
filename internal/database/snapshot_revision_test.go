@@ -81,6 +81,12 @@ func TestSnapshotRevisionsDirectWritesAndRollback(t *testing.T) {
 			if got := read(); got != original {
 				t.Fatal("usage invalidated structure")
 			}
+			if err := db.Exec("UPDATE inbounds SET node_delivered_fp = ? WHERE id = ?", strings.Repeat("a", 64), ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got := read(); got != original {
+				t.Fatal("node_delivered_fp metadata write invalidated structure")
+			}
 			if err := db.Exec("UPDATE inbounds SET up = up + 5, down = down + 7 WHERE tag = ? AND node_id IS NULL", ib.Tag).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -229,7 +235,7 @@ func TestSnapshotRevisionInboundsTriggerScopedColumns(t *testing.T) {
 			}
 			expectedCols := make(map[string]bool)
 			for _, col := range stmt.Schema.DBNames {
-				if col == "up" || col == "down" {
+				if col == "up" || col == "down" || col == "node_delivered_fp" {
 					continue
 				}
 				if col == "snapshot_revision" && dialect != DialectPostgres {
@@ -245,8 +251,8 @@ func TestSnapshotRevisionInboundsTriggerScopedColumns(t *testing.T) {
 					t.Fatalf("missing expected trigger column %q in %q", col, colPart)
 				}
 			}
-			if actualCols["up"] || actualCols["down"] {
-				t.Fatalf("counter columns must not appear in trigger OF list: %q", colPart)
+			if actualCols["up"] || actualCols["down"] || actualCols["node_delivered_fp"] {
+				t.Fatalf("ignored metadata/counter columns must not appear in trigger OF list: %q", colPart)
 			}
 		})
 	}

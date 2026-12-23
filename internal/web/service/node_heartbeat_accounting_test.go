@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,7 +230,7 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 	})
 
 	t.Run("concurrent_cas_transition_race_and_sql_stale_rejection", func(t *testing.T) {
-		db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "hb-cas-race.db"))
+		db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "hb-cas-race.db"))
 		process := useOnlineTestProcess(t)
 		baseTS := time.Now().Unix()
 		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
@@ -244,6 +245,25 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		}
 		poll := process.BeginNodeOnlinePoll(sampled.Id)
 		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+
+		const baseline = "last-delivered"
+		for _, inbound := range inbounds {
+			if err := setInboundDeliveredFingerprintTx(db, inbound.Id, node.Id, baseline); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertBaseline := func(want string) {
+			t.Helper()
+			for _, inbound := range inbounds {
+				var row model.Inbound
+				if err := db.Select("node_delivered_fp").Take(&row, inbound.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				if row.NodeDeliveredFp != want {
+					t.Fatalf("inbound %d baseline = %q, want %q", inbound.Id, row.NodeDeliveredFp, want)
+				}
+			}
+		}
 
 		type pauseKey struct{}
 		paused, release := make(chan struct{}), make(chan struct{})
@@ -260,10 +280,13 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() {
+		bExited := make(chan struct{})
+		closeUpdateHook := sync.OnceFunc(func() {
 			unblock()
+			<-bExited
 			_ = db.Callback().Update().Remove(hook)
 		})
+		t.Cleanup(closeUpdateHook)
 
 		// Case 1: newer reboot B (uptime 150) reads 100 and pauses; older A (uptime 200) commits first.
 		// CAS misses once, re-reads 200, commits 150, and detects the reboot (150 < 200).
@@ -273,12 +296,17 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		}
 		bDone := make(chan res, 1)
 		go func() {
+			defer close(bExited)
 			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
 				Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 10, UptimeSecs: 150,
 			})
 			bDone <- res{u, e}
 		}()
-		<-paused
+		select {
+		case <-paused:
+		case <-time.After(5 * time.Second):
+			t.Fatal("probe B did not reach the update hook")
+		}
 		updatedA, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
 			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 5, UptimeSecs: 200,
 		})
@@ -286,41 +314,61 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatalf("earlier probe A failed: updated=%t err=%v", updatedA, err)
 		}
 		unblock()
-		gotB := <-bDone
-		if gotB.err != nil || !gotB.updated {
-			t.Fatalf("newer reboot probe B failed CAS retry: %+v", gotB)
+		select {
+		case gotB := <-bDone:
+			if gotB.err != nil || !gotB.updated {
+				t.Fatalf("newer reboot probe B failed CAS retry: %+v", gotB)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("newer reboot probe B did not finish")
 		}
 		if got := process.GetOnlineClients(); len(got) != 0 {
 			t.Fatalf("CAS retry missed reboot relative to concurrent probe A (150 < 200): %v", got)
 		}
 
-		// Case 2: truly stale probe reads old row before UPDATE, newer probe commits meanwhile -> SQL CAS rejects.
-		_ = db.Callback().Update().Remove(hook)
+		// Case 2: a stale probe reads the old row, then loses the SQL CAS to a newer probe.
+		closeUpdateHook()
 		poll2 := process.BeginNodeOnlinePoll(sampled.Id)
 		poll2.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
-		paused2, release2 := make(chan struct{}), make(chan struct{})
+		paused2, release2 := make(chan bool, 1), make(chan struct{})
 		unblock2 := sync.OnceFunc(func() { close(release2) })
 		var pauseOnce2 sync.Once
-		if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		const queryHook = "test:hb_cas_pause_after_select"
+		if err := db.Callback().Query().After("gorm:after_query").Register(queryHook, func(tx *gorm.DB) {
 			if tx.Statement.Table == "nodes" && tx.Statement.Context.Value(pauseKey{}) != nil {
 				pauseOnce2.Do(func() {
-					close(paused2)
+					_, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+					paused2 <- inTransaction
 					<-release2
 				})
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(unblock2)
+
+		exited := make(chan struct{})
+		t.Cleanup(func() {
+			unblock2()
+			<-exited
+			_ = db.Callback().Query().Remove(queryHook)
+		})
 
 		staleDone := make(chan res, 1)
 		go func() {
+			defer close(exited)
 			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
 				Status: "offline", Guid: "stale-guid", LastHeartbeat: baseTS + 12, UptimeSecs: 5,
 			})
 			staleDone <- res{u, e}
 		}()
-		<-paused2
+		select {
+		case inTransaction := <-paused2:
+			if inTransaction {
+				t.Fatal("stale probe holds a transaction at the pause")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("stale probe did not read its predecessor")
+		}
 		updatedNewer, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
 			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 250,
 		})
@@ -328,9 +376,13 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatalf("newer probe failed: updated=%t err=%v", updatedNewer, err)
 		}
 		unblock2()
-		gotStale := <-staleDone
-		if gotStale.err != nil || gotStale.updated {
-			t.Fatalf("stale probe bypassed SQL CAS guard: %+v", gotStale)
+		select {
+		case gotStale := <-staleDone:
+			if gotStale.err != nil || gotStale.updated {
+				t.Fatalf("stale probe bypassed SQL CAS guard: %+v", gotStale)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("stale probe did not finish")
 		}
 		var after model.Node
 		if err := db.Take(&after, sampled.Id).Error; err != nil {
@@ -343,8 +395,9 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatalf("rejected stale probe invalidated online polls: %v", process.GetOnlineClients())
 		}
 
+		assertBaseline(baseline)
+
 		// Case 3: equal-second observation with lower uptime succeeds and detects reboot against exact predecessor.
-		_ = db.Callback().Update().Remove(hook)
 		updatedEq, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
 			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 10,
 		})
@@ -353,6 +406,49 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		}
 		if got := process.GetOnlineClients(); len(got) != 0 {
 			t.Fatalf("equal-second reboot did not invalidate online polls: %v", got)
+		}
+		assertBaseline(baseline)
+
+		// A real swap clears only this enrollment's baseline and is atomic on error.
+		other := model.Node{Name: "unrelated", Address: "127.0.0.1", Port: 2098, Enable: true}
+		if err := db.Create(&other).Error; err != nil {
+			t.Fatal(err)
+		}
+		otherInbound := model.Inbound{Tag: "unrelated-baseline", NodeID: &other.Id, Protocol: model.VLESS}
+		if err := db.Create(&otherInbound).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := setInboundDeliveredFingerprintTx(db, otherInbound.Id, other.Id, baseline); err != nil {
+			t.Fatal(err)
+		}
+		swap := HeartbeatPatch{Status: "online", Guid: "replacement-guid", LastHeartbeat: baseTS + 21, UptimeSecs: 20}
+		clearErr := errors.New("injected baseline clear failure")
+		const clearHook = "test:heartbeat_baseline_clear_failure"
+		if err := db.Callback().Raw().Before("gorm:raw").Register(clearHook, func(tx *gorm.DB) {
+			if strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE inbounds SET node_delivered_fp = ''") {
+				_ = tx.AddError(clearErr)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		removeClearHook := sync.OnceFunc(func() { _ = db.Callback().Raw().Remove(clearHook) })
+		t.Cleanup(removeClearHook)
+		nodeSvc := &NodeService{}
+		if updated, err := nodeSvc.UpdateHeartbeatForEnrollment(t.Context(), sampled, swap); updated || !errors.Is(err, clearErr) {
+			t.Fatalf("failed swap = %t, %v", updated, err)
+		}
+		assertBaseline(baseline)
+		current, err := nodeSvc.GetById(node.Id)
+		if err != nil || current.Guid != sampled.Guid {
+			t.Fatalf("failed clear changed peer GUID: %v", err)
+		}
+		removeClearHook()
+		if updated, err := nodeSvc.UpdateHeartbeatForEnrollment(t.Context(), sampled, swap); !updated || err != nil {
+			t.Fatalf("accepted swap = %t, %v", updated, err)
+		}
+		assertBaseline("")
+		if err := db.Take(&otherInbound, otherInbound.Id).Error; err != nil || otherInbound.NodeDeliveredFp != baseline {
+			t.Fatalf("accepted swap touched unrelated baseline: %v", err)
 		}
 	})
 }

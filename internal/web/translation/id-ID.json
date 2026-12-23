@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "Ekspresi reguler Go RE2 yang dicocokkan dengan User-Agent klien untuk memilih format Xray JSON secara otomatis pada URL langganan standar. Kosong secara bawaan, sehingga deteksi otomatis tetap nonaktif hingga Anda menetapkan pola untuk klien yang ingin dilayani. Klien lain tetap menerima respons mentah/Base64. Mulai ulang panel setelah mengubahnya.",
       "subJsonRoutingRules": "Profil routing langganan JSON",
       "subJsonRoutingRulesDesc": "JSON routing, deeplink happ:// atau incy://, atau URL https://. Jika diisi, menggantikan DNS dan aturan routing langganan JSON (dibake ke dalam konfigurasi untuk klien yang mengabaikan header, mis. Happ dan INCY dengan balancer sisi klien). Jika pengaturan header Happ kosong, profil yang sama otomatis dikirim sebagai header Routing (JSON dan URL sebagai deeplink happ://) agar klien mengunduh berkas geo yang cocok.",
+      "subJsonDomainStrategy": "Strategi Pengalihan Keseluruhan",
+      "subJsonDomainStrategyDesc": "Strategi perutean untuk langganan JSON tanpa profil perutean yang dikonfigurasi. Profil yang dikonfigurasi diutamakan; menghapusnya memulihkan pilihan tersimpan setelah panel dimulai ulang. AsIs tidak menyelesaikan domain untuk perutean. IPOnDemand dapat menyelesaikan domain saat aturan IP yang dievaluasi memerlukannya, sehingga menambah biaya DNS. IPIfNonMatch mencoba ulang domain yang tidak cocok dengan DNS saat diperlukan; hanya berlaku untuk konfigurasi mandiri, sedangkan konfigurasi balancer menggunakan AsIs. Aturan catch-all eksplisit dapat mencegah proses kedua. Mulai ulang panel setelah perubahan.",
       "subJsonDns": "Server DNS",
       "subJsonDnsDesc": "Mengganti blok dns di semua konfigurasi langganan JSON: objek dns lengkap atau hanya array servers. Juga menggantikan DNS profil perutean di konfigurasi tersebut; klien yang menerapkan header Routing tetap memakai resolver profil. Kosongkan untuk memakai resolver bawaan.",
       "subClashAutoDetect": "Deteksi otomatis klien Clash/Mihomo",
@@ -2194,7 +2196,14 @@
           "recovery_required": "Recovery required"
         }
       },
-      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "Dugaan berbagi langganan",
+      "subLeakAlertEnableDesc": "Pengiriman peringatan tidak dijamin. Penyedia notifikasi eksternal menerima sampel email dan alamat IP klien atau prefiks IPv6 /64. Beberapa alamat bisa sah.",
+      "subLeakAlertMaxIPs": "Maksimum alamat berbeda",
+      "subLeakAlertMaxIPsDesc": "Hitungan dapat berupa batas bawah saat kapasitas tercapai.",
+      "subLeakAlertWindowHours": "Jendela deteksi (jam)",
+      "subLeakAlertWindowHoursDesc": "Riwayat dalam memori hilang saat pemuatan ulang, mulai ulang, atau entri dikeluarkan. IPv6 dikelompokkan per /64.",
+      "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
       "openvpnImport": {
@@ -2329,7 +2338,8 @@
         "dest": "Tujuan",
         "inbound": "Masuk",
         "balancer": "Pengimbang",
-        "useComma": "Item yang dipisahkan koma"
+        "useComma": "Item yang dipisahkan koma",
+        "targetUnavailable": "Dilewati selama {tag} nonaktif atau tidak tersedia."
       },
       "routing": {
         "dragToReorder": "Seret untuk mengurutkan ulang"
@@ -2495,7 +2505,19 @@
         "server": "Server",
         "city": "Kota",
         "allCities": "Semua Kota",
-        "moveToTop": "Pindahkan ke atas"
+        "moveToTop": "Pindahkan ke atas",
+        "disableTitle": "Nonaktifkan {tag}?",
+        "disableHeader": "Sampai Anda mengaktifkannya lagi:",
+        "disableRule": "Aturan {label} dilewati",
+        "disableMasterRules": "Aturan dari panel master yang dilewati: {n}",
+        "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
+        "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
+        "disableDefault": "Outbound default menjadi {tag}",
+        "disableDefaultUntagged": "Outbound default menjadi outbound {protocol} tanpa tag",
+        "disableFallThrough": "Lalu lintas aturan yang dilewati diteruskan ke aturan cocok berikutnya atau ke outbound default.",
+        "lastEnabled": "Setidaknya satu outbound harus tetap aktif.",
+        "unavailable": "Tidak tersedia",
+        "unavailableVia": "Terhubung melalui {tag}, yang nonaktif atau tidak tersedia."
       },
       "outboundSub": {
         "manage": "Langganan",
@@ -2819,7 +2841,9 @@
         "poolSize": "Ukuran Kolam"
       },
       "defaultOutbound": "Outbound default",
-      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar)."
+      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar).",
+      "defaultOutboundSubscribed": "Outbound default berasal dari langganan karena outbound-nya adalah yang aktif pertama dalam daftar. Anda dapat mengubahnya di halaman Outbound.",
+      "untaggedOutbound": "Tanpa tag · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3097,7 +3121,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Pasang <b>v2rayNG</b> atau <b>Hiddify</b> dari Google Play.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, ketuk <b>+</b> → <b>Import from clipboard</b>.\n4. Segarkan langganan, pilih server, lalu sambungkan.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Pasang <b>Hiddify</b> atau <b>v2rayN</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
       "guideMacos": "💻 <b>macOS</b>\n1. Pasang <b>Hiddify</b> atau <b>V2Box</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
+      "subLeakDetected": "Dugaan berbagi langganan: {{ .Count }} alamat berbeda (batas {{ .Limit }}) dalam {{ .Hours }} jam"
     },
     "buttons": {
       "closeKeyboard": "❌ Tutup Papan Ketik",

@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "Biểu thức chính quy Go RE2 được so khớp với User-Agent của ứng dụng để tự động chọn định dạng Xray JSON trên URL đăng ký tiêu chuẩn. Mặc định để trống, nên tính năng tự động nhận diện vẫn tắt cho đến khi bạn đặt mẫu cho các ứng dụng muốn phục vụ. Các ứng dụng khác tiếp tục nhận phản hồi thô/Base64. Khởi động lại bảng điều khiển sau khi thay đổi.",
       "subJsonRoutingRules": "Hồ sơ định tuyến cho đăng ký JSON",
       "subJsonRoutingRulesDesc": "JSON định tuyến, deeplink happ:// hoặc incy://, hoặc URL https://. Khi được đặt, nó thay thế DNS và quy tắc định tuyến của đăng ký JSON (được nhúng vào cấu hình cho các client bỏ qua header, ví dụ Happ và INCY với bộ cân bằng phía client). Nếu cài đặt header của Happ để trống, chính hồ sơ đó sẽ được tự động gửi dưới dạng header Routing (JSON và URL thành deeplink happ://) để client tải các tệp geo khớp.",
+      "subJsonDomainStrategy": "Cấu hình Chiến lược Định tuyến Tên miền",
+      "subJsonDomainStrategyDesc": "Chiến lược định tuyến cho đăng ký JSON không có hồ sơ định tuyến được cấu hình. Hồ sơ đã cấu hình được ưu tiên; xóa nó sẽ khôi phục lựa chọn đã lưu sau khi khởi động lại bảng điều khiển. AsIs không phân giải tên miền để định tuyến. IPOnDemand có thể phân giải tên miền khi các quy tắc IP được đánh giá yêu cầu, làm tăng chi phí DNS. IPIfNonMatch thử lại các tên miền không khớp bằng DNS khi cần; chỉ áp dụng cho cấu hình độc lập, trong khi cấu hình bộ cân bằng tải dùng AsIs. Các quy tắc catch-all rõ ràng có thể ngăn lượt thứ hai. Khởi động lại bảng điều khiển sau khi thay đổi.",
       "subJsonDns": "Máy chủ DNS",
       "subJsonDnsDesc": "Thay thế khối dns trong mọi cấu hình đăng ký JSON: đối tượng dns đầy đủ hoặc chỉ mảng servers. Cũng thay thế DNS của hồ sơ định tuyến trong các cấu hình đó; ứng dụng áp dụng tiêu đề Routing vẫn dùng bộ phân giải của hồ sơ. Để trống sẽ giữ trình phân giải tích hợp.",
       "subClashAutoDetect": "Tự động nhận diện ứng dụng Clash/Mihomo",
@@ -2194,7 +2196,14 @@
           "recovery_required": "Recovery required"
         }
       },
-      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "Nghi ngờ chia sẻ đăng ký",
+      "subLeakAlertEnableDesc": "Không bảo đảm chuyển được cảnh báo. Nhà cung cấp thông báo bên ngoài nhận mẫu email và địa chỉ IP của khách hoặc tiền tố IPv6 /64. Dùng nhiều địa chỉ có thể hợp lệ.",
+      "subLeakAlertMaxIPs": "Số địa chỉ khác nhau tối đa",
+      "subLeakAlertMaxIPsDesc": "Số đếm có thể chỉ là mức tối thiểu khi hết dung lượng.",
+      "subLeakAlertWindowHours": "Khoảng thời gian phát hiện (giờ)",
+      "subLeakAlertWindowHoursDesc": "Lịch sử trong bộ nhớ bị mất khi tải lại, khởi động lại hoặc loại bỏ mục. IPv6 được nhóm theo /64.",
+      "eventSubLeakDetected": "Nghi ngờ chia sẻ đăng ký"
     },
     "xray": {
       "openvpnImport": {
@@ -2329,7 +2338,8 @@
         "dest": "Đích",
         "inbound": "Vào",
         "balancer": "Cân bằng",
-        "useComma": "Các mục được phân tách bằng dấu phẩy"
+        "useComma": "Các mục được phân tách bằng dấu phẩy",
+        "targetUnavailable": "Bị bỏ qua khi {tag} đang tắt hoặc không khả dụng."
       },
       "routing": {
         "dragToReorder": "Kéo để sắp xếp lại"
@@ -2495,7 +2505,19 @@
         "server": "Máy chủ",
         "city": "Thành phố",
         "allCities": "Tất cả thành phố",
-        "moveToTop": "Chuyển lên đầu"
+        "moveToTop": "Chuyển lên đầu",
+        "disableTitle": "Tắt {tag}?",
+        "disableHeader": "Cho đến khi bạn bật lại:",
+        "disableRule": "Quy tắc {label} bị bỏ qua",
+        "disableMasterRules": "Quy tắc từ bảng điều khiển chính bị bỏ qua: {n}",
+        "disableBalancer": "Bộ cân bằng {tag} ngừng hoạt động (không còn đích)",
+        "disableChained": "Outbound {tag} ngừng hoạt động (kết nối qua outbound này)",
+        "disableDefault": "Outbound mặc định trở thành {tag}",
+        "disableDefaultUntagged": "Outbound mặc định trở thành outbound {protocol} không có thẻ",
+        "disableFallThrough": "Lưu lượng của quy tắc bị bỏ qua sẽ chuyển sang quy tắc khớp tiếp theo hoặc outbound mặc định.",
+        "lastEnabled": "Phải có ít nhất một outbound được bật.",
+        "unavailable": "Không khả dụng",
+        "unavailableVia": "Kết nối qua {tag}, hiện đang tắt hoặc không khả dụng."
       },
       "outboundSub": {
         "manage": "Đăng ký",
@@ -2819,7 +2841,9 @@
         "poolSize": "Kích thước bể bơi"
       },
       "defaultOutbound": "Outbound mặc định",
-      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách)."
+      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách).",
+      "defaultOutboundSubscribed": "Outbound mặc định đến từ một đăng ký vì outbound của đăng ký đó là mục đang bật đầu tiên trong danh sách. Bạn có thể thay đổi điều này ở trang Outbound.",
+      "untaggedOutbound": "Không có thẻ · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3097,7 +3121,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Cài <b>v2rayNG</b> hoặc <b>Hiddify</b> từ Google Play.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, nhấn <b>+</b> → <b>Import from clipboard</b>.\n4. Làm mới đăng ký, chọn máy chủ rồi kết nối.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Cài <b>Hiddify</b> hoặc <b>v2rayN</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
       "guideMacos": "💻 <b>macOS</b>\n1. Cài <b>Hiddify</b> hoặc <b>V2Box</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Cài <b>Hiddify</b> (AppImage) hoặc <b>Nekoray</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Cài <b>Hiddify</b> (AppImage) hoặc <b>Nekoray</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
+      "subLeakDetected": "Nghi ngờ chia sẻ đăng ký: {{ .Count }} địa chỉ khác nhau (giới hạn {{ .Limit }}) trong {{ .Hours }} giờ"
     },
     "buttons": {
       "closeKeyboard": "❌ Đóng Bàn Phím",

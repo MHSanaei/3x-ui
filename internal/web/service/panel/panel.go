@@ -235,6 +235,10 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		return 0, fmt.Errorf("bash is required to run the panel updater: %w", err)
 	}
 
+	egressProxy, err := (&service.SettingService{}).PanelEgressProxyURL()
+	if err != nil {
+		return 0, err
+	}
 	scriptPath, err := downloadPanelUpdater()
 	if err != nil {
 		return 0, err
@@ -252,7 +256,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	statusFileEnv := "XUI_UPDATE_STATUS_FILE=" + statusFile
 	// update.sh sends its curl downloads through the panel egress bridge. With socks5h the
 	// proxy resolves GitHub's hostnames, since this server's own DNS may be filtered.
-	egressEnv := "XUI_UPDATE_PROXY=" + strings.Replace((&service.SettingService{}).PanelEgressProxyURL(), "socks5://", "socks5h://", 1)
+	egressEnv := "XUI_UPDATE_PROXY=" + strings.Replace(egressProxy, "socks5://", "socks5h://", 1)
 	proxyEnv := updateProxyEnvVars()
 
 	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {

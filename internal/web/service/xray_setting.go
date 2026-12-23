@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -79,6 +80,9 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
 	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
+		return err
+	}
+	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
@@ -458,9 +462,16 @@ func EnsureStatsRouting(raw string) (string, error) {
 		return raw, err
 	}
 
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	_ = json.Unmarshal([]byte(raw), &sections)
+	normalized := normalizeRoutingTargets(sections.Routing)
+	routingChanged := !bytes.Equal(normalized, sections.Routing)
+	routingChanged = normalizeTargetField(cfg, "routing", json.RawMessage(normalized)) || routingChanged
 	var routing map[string]json.RawMessage
-	if r, ok := cfg["routing"]; ok && len(r) > 0 {
-		if err := json.Unmarshal(r, &routing); err != nil {
+	if len(normalized) > 0 {
+		if err := json.Unmarshal(normalized, &routing); err != nil {
 			return raw, err
 		}
 	}
@@ -477,7 +488,15 @@ func EnsureStatsRouting(raw string) (string, error) {
 
 	apiIdx := findApiRule(rules)
 	if apiIdx == 0 {
-		return raw, nil // already correct, don't churn the JSON
+		if !routingChanged {
+			return raw, nil
+		}
+		cfg["routing"] = json.RawMessage(normalized)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return raw, err
+		}
+		return string(out), nil
 	}
 
 	var apiRule map[string]any

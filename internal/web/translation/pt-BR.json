@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "Expressão regular Go RE2 comparada com o User-Agent do cliente para selecionar automaticamente o formato Xray JSON na URL de assinatura padrão. Vazia por padrão, então a detecção automática permanece desativada até você definir um padrão para os clientes que deseja atender. Os outros clientes mantêm a resposta bruta/Base64. Reinicie o painel após alterá-la.",
       "subJsonRoutingRules": "Perfil de roteamento da assinatura JSON",
       "subJsonRoutingRulesDesc": "JSON de roteamento, deeplink happ:// ou incy://, ou URL https://. Quando definido, substitui o DNS e as regras de roteamento da assinatura JSON (embutidos na configuração para clientes que ignoram cabeçalhos, ex.: Happ e INCY com balanceadores no lado do cliente). Se a configuração de cabeçalho do Happ estiver vazia, o mesmo perfil é enviado automaticamente como cabeçalho Routing (JSON e URLs como deeplink happ://) para que os clientes baixem os arquivos geo correspondentes.",
+      "subJsonDomainStrategy": "Estratégia Geral de Roteamento",
+      "subJsonDomainStrategyDesc": "Estratégia de roteamento para assinaturas JSON sem um perfil de roteamento configurado. O perfil configurado tem prioridade; limpá-lo restaura a seleção salva após reiniciar o painel. AsIs não resolve domínios para roteamento. IPOnDemand pode resolver domínios quando as regras de IP avaliadas exigirem, adicionando custo de DNS. IPIfNonMatch tenta novamente com DNS os domínios sem correspondência quando necessário; aplica-se apenas a configurações independentes, enquanto configurações de balanceador usam AsIs. Regras explícitas de captura total podem impedir a segunda passagem. Reinicie o painel após as alterações.",
       "subJsonDns": "Servidores DNS",
       "subJsonDnsDesc": "Substitui o bloco dns de todas as configurações da assinatura JSON: um objeto dns completo ou apenas o array servers. Também substitui o DNS do perfil de roteamento nessas configurações; clientes que aplicam o cabeçalho Routing mantêm os resolvedores do perfil. Vazio mantém o resolvedor integrado.",
       "subClashAutoDetect": "Detectar clientes Clash/Mihomo automaticamente",
@@ -2194,7 +2196,14 @@
           "recovery_required": "Recovery required"
         }
       },
-      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "Possível compartilhamento da assinatura",
+      "subLeakAlertEnableDesc": "O envio de alertas não é garantido. Provedores externos recebem amostras de e-mails e IPs de clientes ou prefixos IPv6 /64. Vários endereços podem ser legítimos.",
+      "subLeakAlertMaxIPs": "Máximo de endereços distintos",
+      "subLeakAlertMaxIPsDesc": "A contagem pode ser um limite inferior quando a capacidade é atingida.",
+      "subLeakAlertWindowHours": "Janela de detecção (horas)",
+      "subLeakAlertWindowHoursDesc": "O histórico em memória é perdido ao recarregar, reiniciar ou remover entradas. O IPv6 é agrupado por /64.",
+      "eventSubLeakDetected": "Possível compartilhamento da assinatura"
     },
     "xray": {
       "openvpnImport": {
@@ -2329,7 +2338,8 @@
         "dest": "Destino",
         "inbound": "Entrada",
         "balancer": "Balanceador",
-        "useComma": "Itens separados por vírgula"
+        "useComma": "Itens separados por vírgula",
+        "targetUnavailable": "Ignorada enquanto {tag} estiver desativado ou indisponível."
       },
       "routing": {
         "dragToReorder": "Arraste para reordenar"
@@ -2495,7 +2505,19 @@
         "server": "Servidor",
         "city": "Cidade",
         "allCities": "Todas as Cidades",
-        "moveToTop": "Mover para o topo"
+        "moveToTop": "Mover para o topo",
+        "disableTitle": "Desativar {tag}?",
+        "disableHeader": "Até você ativá-la novamente:",
+        "disableRule": "A regra {label} é ignorada",
+        "disableMasterRules": "Regras de um painel mestre ignoradas: {n}",
+        "disableBalancer": "O balanceador {tag} fica fora de uso (sem destinos restantes)",
+        "disableChained": "A saída {tag} fica fora de uso (ela se conecta por esta)",
+        "disableDefault": "A saída padrão passa a ser {tag}",
+        "disableDefaultUntagged": "A saída padrão passa a ser uma saída {protocol} sem tag",
+        "disableFallThrough": "O tráfego de uma regra ignorada segue para a próxima regra correspondente ou para a saída padrão.",
+        "lastEnabled": "Pelo menos uma saída deve permanecer ativada.",
+        "unavailable": "Indisponível",
+        "unavailableVia": "Conecta-se por {tag}, que está desativada ou indisponível."
       },
       "outboundSub": {
         "manage": "Assinaturas",
@@ -2819,7 +2841,9 @@
         "poolSize": "Tamanho do Pool"
       },
       "defaultOutbound": "Saída padrão",
-      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista)."
+      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista).",
+      "defaultOutboundSubscribed": "A saída padrão vem de uma assinatura, porque a saída dela é a primeira ativa da lista. Você pode mudar isso na página de saídas.",
+      "untaggedOutbound": "Sem tag · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3097,7 +3121,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Instale <b>v2rayNG</b> ou <b>Hiddify</b> pelo Google Play.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, toque em <b>+</b> → <b>Import from clipboard</b>.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Instale <b>Hiddify</b> ou <b>v2rayN</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideMacos": "💻 <b>macOS</b>\n1. Instale <b>Hiddify</b> ou <b>V2Box</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Instale <b>Hiddify</b> (AppImage) ou <b>Nekoray</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Instale <b>Hiddify</b> (AppImage) ou <b>Nekoray</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
+      "subLeakDetected": "Possível compartilhamento: {{ .Count }} endereços distintos (limite {{ .Limit }}) em {{ .Hours }} horas"
     },
     "buttons": {
       "closeKeyboard": "❌ Fechar teclado",

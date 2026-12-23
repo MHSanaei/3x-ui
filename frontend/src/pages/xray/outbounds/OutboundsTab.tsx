@@ -56,6 +56,15 @@ import {
 } from '../reference-cleanup';
 import type { DeletionImpact } from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
+import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
+import OutboundDisableImpactList from './OutboundDisableImpactList';
+import {
+  keepOutboundSwitch,
+  outboundLostVia,
+  planOutboundDisable,
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
@@ -160,6 +169,7 @@ interface OutboundsTabProps {
   outboundTestStates: Record<string, OutboundTestState>;
   testingAll: boolean;
   inboundTags: string[];
+  externalOutbounds?: ExternalOutbounds;
   subscriptionOutbounds?: unknown[];
   subscriptionOutboundTags?: string[];
   openvpnEnabled?: boolean;
@@ -181,6 +191,7 @@ export default function OutboundsTab({
   outboundTestStates,
   testingAll,
   inboundTags: _inboundTags,
+  externalOutbounds,
   subscriptionOutbounds,
   subscriptionOutboundTags,
   openvpnEnabled,
@@ -247,14 +258,25 @@ export default function OutboundsTab({
     [templateSettings?.outbounds],
   );
 
+  const { data: masterRouting = [] } = useMasterRouting();
+  const availability = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
+  const disabledTags = useMemo(
+    () => new Set(availability.outbounds.keys()),
+    [availability.outbounds],
+  );
+
   const rows = useMemo(
     () =>
       outbounds
         .map((outbound, key) => {
-          const row = { ...outbound, key, testKey: outboundTestKey(outbound) };
+          const row: OutboundRow = { ...outbound, key, testKey: outboundTestKey(outbound) };
+          row.lostVia = outboundLostVia(outbound, availability);
           if (row.protocol?.toLowerCase() === 'openvpn') {
             row.openvpnStatus =
-              !openvpnEnabled || row.settings?.disabled === true
+              !openvpnEnabled || row.settings?.disabled === true || row.lostVia !== undefined
                 ? { state: 'disabled' }
                 : ((row.tag ? openvpnStatuses?.[row.tag] : undefined) ?? { state: 'notApplied' });
           }
@@ -264,10 +286,13 @@ export default function OutboundsTab({
           const tag = outboundTagValue(row);
           return tag === null || !isBalancerLoopbackTag(tag);
         }),
-    [outbounds, openvpnEnabled, openvpnStatuses],
+    [outbounds, availability, openvpnEnabled, openvpnStatuses],
   );
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
+  // The memoized columns keep an older toggle, which must still see rules that load after the rows.
+  const masterRulesRef = useRef<MasterRules['rules']>([]);
+  masterRulesRef.current = masterRouting.flatMap((master) => master.rules);
 
   const tagCounts = useMemo(
     () => outboundTagCounts(templateSettings?.outbounds),
@@ -368,8 +393,9 @@ export default function OutboundsTab({
         if (!newTag) return;
         tt.outbounds.push(outbound as never);
       } else {
-        const oldTag = tt.outbounds[editingIndex]?.tag;
-        tt.outbounds[editingIndex] = outbound as never;
+        const previous = tt.outbounds[editingIndex];
+        const oldTag = previous?.tag;
+        tt.outbounds[editingIndex] = keepOutboundSwitch(previous, outbound) as never;
         if (oldTag && newTag && oldTag !== newTag) {
           propagateOutboundTagRename(tt, oldTag, newTag);
         }
@@ -432,6 +458,48 @@ export default function OutboundsTab({
     });
     setBulkConfirmation(null);
     setSelection(null);
+  }
+  function toggleOutbound(idx: number, enabled: boolean) {
+    if (!templateSettings) return;
+    const target = originalOutboundIndex(rowsRef.current, idx);
+    const apply = () =>
+      mutateKeepingSelection((tt) => {
+        const outbound = tt.outbounds?.[target];
+        if (!outbound) return;
+        if (enabled) delete outbound.enabled;
+        else outbound.enabled = false;
+      });
+    if (enabled) {
+      apply();
+      return;
+    }
+    const impact = planOutboundDisable(
+      templateSettings,
+      target,
+      externalOutbounds,
+      masterRulesRef.current,
+    );
+    if (impact.last) {
+      messageApi.warning(t('pages.xray.outbound.lastEnabled'));
+      return;
+    }
+    const used =
+      impact.rules.length + impact.masterRules + impact.balancers.length + impact.outbounds.length >
+        0 || impact.nextDefault !== null;
+    if (!used) {
+      apply();
+      return;
+    }
+    modal.confirm({
+      title: t('pages.xray.outbound.disableTitle', {
+        tag: outbounds[target]?.tag || outbounds[target]?.protocol,
+      }),
+      content: <OutboundDisableImpactList impact={impact} />,
+      okText: t('pages.clients.disable'),
+      okType: 'danger',
+      cancelText: t('cancel'),
+      onOk: apply,
+    });
   }
   function setFirst(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
@@ -729,6 +797,7 @@ export default function OutboundsTab({
     moveUp,
     moveDown,
     confirmDelete,
+    toggleOutbound,
     onResetTraffic,
     onTest: testOutboundAt,
     reconnectOpenVPN,
@@ -742,7 +811,12 @@ export default function OutboundsTab({
         <Row gutter={[12, 12]} align="middle" justify="space-between">
           <Col xs={24} sm={12}>
             <Space size="small" wrap>
-              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => openAdd()}>
+              <Button
+                type="primary"
+                icon={<PlusOutlined aria-hidden />}
+                aria-label={t('pages.xray.Outbounds')}
+                onClick={() => openAdd()}
+              >
                 {!isMobile && t('pages.xray.Outbounds')}
               </Button>
               <Button icon={<CloudOutlined aria-hidden />} onClick={openSubManager}>
@@ -825,6 +899,7 @@ export default function OutboundsTab({
                 type="primary"
                 loading={testingAll}
                 icon={<PlayCircleOutlined aria-hidden />}
+                aria-label={t('pages.xray.outbound.testAll')}
                 onClick={() => onTestAll(testMode)}
               >
                 {!isMobile && t('pages.xray.outbound.testAll')}
@@ -855,6 +930,7 @@ export default function OutboundsTab({
             openEdit={openEdit}
             onResetTraffic={onResetTraffic}
             confirmDelete={confirmDelete}
+            toggleOutbound={toggleOutbound}
             onTest={testOutboundAt}
             reconnectOpenVPN={reconnectOpenVPN}
           />
@@ -863,6 +939,7 @@ export default function OutboundsTab({
             columns={columns}
             dataSource={rows}
             rowKey={(r) => r.key}
+            rowClassName={(r) => (r.lostVia !== undefined ? 'outbound-lost' : '')}
             rowSelection={{
               selectedRowKeys: selectedRows.map((r) => r.key),
               onChange: (_keys, picked) => {
@@ -922,6 +999,7 @@ export default function OutboundsTab({
           outbound={editingOutbound}
           existingTags={existingTags}
           dialerProxyTags={dialerProxyTags}
+          disabledTags={disabledTags}
           onClose={() => setModalOpen(false)}
           onConfirm={onConfirm}
           initialProtocol={initialProtocol}
@@ -949,6 +1027,7 @@ export default function OutboundsTab({
         {Array.isArray(subscriptionOutbounds) && subscriptionOutbounds.length > 0 && (
           <SubscriptionOutbounds
             subscriptionOutbounds={subscriptionOutbounds}
+            availability={availability}
             outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
             testMode={testMode}

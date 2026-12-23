@@ -152,6 +152,9 @@ type AllSetting struct {
 	SubUpdates                  int    `json:"subUpdates" form:"subUpdates" validate:"gte=0,lte=525600"`
 	SubRateLimitEnable          bool   `json:"subRateLimitEnable" form:"subRateLimitEnable"`
 	SubRateLimit                int    `json:"subRateLimit" form:"subRateLimit" validate:"gte=1,lte=1000"`
+	SubLeakAlertEnable          *bool  `json:"subLeakAlertEnable,omitempty" form:"subLeakAlertEnable"`
+	SubLeakAlertMaxIPs          int    `json:"subLeakAlertMaxIPs" form:"subLeakAlertMaxIPs" validate:"omitempty,gte=2,lte=100"`
+	SubLeakAlertWindowHours     int    `json:"subLeakAlertWindowHours" form:"subLeakAlertWindowHours" validate:"omitempty,gte=1,lte=168"`
 	ExternalTrafficInformEnable bool   `json:"externalTrafficInformEnable" form:"externalTrafficInformEnable"`
 	ExternalTrafficInformURI    string `json:"externalTrafficInformURI" form:"externalTrafficInformURI"`
 	TrafficInformInterval       int    `json:"externalTrafficInformInterval" form:"externalTrafficInformInterval" example:"5"`
@@ -173,6 +176,7 @@ type AllSetting struct {
 	SubClashRemoteDNS     bool   `json:"subClashRemoteDNS" form:"subClashRemoteDNS"`
 	SubJsonMux            string `json:"subJsonMux" form:"subJsonMux"`
 	SubJsonRules          string `json:"subJsonRules" form:"subJsonRules"`
+	SubJsonDomainStrategy string `json:"subJsonDomainStrategy" form:"subJsonDomainStrategy"`
 	SubJsonRoutingRules   string `json:"subJsonRoutingRules" form:"subJsonRoutingRules"`
 	SubJsonDns            string `json:"subJsonDns" form:"subJsonDns"`
 	SubJsonFinalMask      string `json:"subJsonFinalMask" form:"subJsonFinalMask"`
@@ -382,6 +386,12 @@ func (s *AllSetting) CheckValid() error {
 
 	if (s.SubPort == s.WebPort) && listenAddressesConflict(s.WebListen, s.SubListen) {
 		return common.NewError("Sub and Web could not use same ip:port, ", s.SubListen, ":", s.SubPort, " & ", s.WebListen, ":", s.WebPort)
+	}
+
+	switch s.SubJsonDomainStrategy {
+	case "", "AsIs", "IPIfNonMatch", "IPOnDemand":
+	default:
+		return common.NewError("subscription JSON domain strategy is not valid:", s.SubJsonDomainStrategy)
 	}
 
 	if s.WebCertFile != "" || s.WebKeyFile != "" {

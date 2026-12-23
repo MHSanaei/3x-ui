@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "Expresión regular Go RE2 que se compara con el User-Agent del cliente para seleccionar automáticamente el formato Xray JSON en la URL de suscripción estándar. Vacía de forma predeterminada, por lo que la detección automática permanece desactivada hasta que definas un patrón para los clientes que quieras atender. Los demás clientes conservan la respuesta sin procesar/Base64. Reinicia el panel después de cambiarla.",
       "subJsonRoutingRules": "Perfil de enrutamiento para la suscripción JSON",
       "subJsonRoutingRulesDesc": "JSON de enrutamiento, deeplink happ:// o incy://, o URL https://. Si se establece, reemplaza el DNS y las reglas de enrutamiento de la suscripción JSON (integrados en la configuración para clientes que ignoran cabeceras, p. ej. Happ e INCY con balanceadores del lado cliente). Si el ajuste de cabecera de Happ está vacío, el mismo perfil se envía automáticamente como cabecera Routing (el JSON y las URL como deeplink happ://) para que los clientes descarguen los archivos geo coincidentes.",
+      "subJsonDomainStrategy": "Configurar Estrategia de Enrutamiento de Dominios",
+      "subJsonDomainStrategyDesc": "Estrategia de enrutamiento para suscripciones JSON sin un perfil de enrutamiento configurado. El perfil configurado tiene prioridad; al borrarlo se restaura la selección guardada tras reiniciar el panel. AsIs no resuelve dominios para el enrutamiento. IPOnDemand puede resolver dominios cuando las reglas IP evaluadas lo requieren, lo que añade costo de DNS. IPIfNonMatch reintenta con DNS los dominios sin coincidencia cuando es necesario; solo se aplica a configuraciones independientes, mientras que las configuraciones de balanceador usan AsIs. Las reglas explícitas que capturan todo el tráfico pueden impedir la segunda pasada. Reinicie el panel después de los cambios.",
       "subJsonDns": "Servidores DNS",
       "subJsonDnsDesc": "Reemplaza el bloque dns de todas las configuraciones de la suscripción JSON: un objeto dns completo o solo el array servers. También reemplaza el DNS del perfil de enrutamiento en esas configuraciones; los clientes que aplican la cabecera Routing conservan sus resolutores. Vacío mantiene el resolutor integrado.",
       "subClashAutoDetect": "Detectar automáticamente clientes Clash/Mihomo",
@@ -2194,7 +2196,14 @@
           "recovery_required": "Recovery required"
         }
       },
-      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format."
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "Posible uso compartido de la suscripción",
+      "subLeakAlertEnableDesc": "Las alertas no se garantizan. Los proveedores externos reciben muestras de correos e IP o prefijos IPv6 /64. El uso de varias direcciones puede ser legítimo.",
+      "subLeakAlertMaxIPs": "Máximo de direcciones distintas",
+      "subLeakAlertMaxIPsDesc": "Los recuentos pueden ser mínimos cuando se agota la capacidad.",
+      "subLeakAlertWindowHours": "Ventana de detección (horas)",
+      "subLeakAlertWindowHoursDesc": "El historial en memoria se pierde al recargar, reiniciar o desalojar entradas. IPv6 se agrupa por /64.",
+      "eventSubLeakDetected": "Posible uso compartido de la suscripción"
     },
     "xray": {
       "openvpnImport": {
@@ -2329,7 +2338,8 @@
         "dest": "Destino",
         "inbound": "Entrante",
         "balancer": "Equilibrador",
-        "useComma": "Elementos separados por comas"
+        "useComma": "Elementos separados por comas",
+        "targetUnavailable": "Se omite mientras {tag} esté desactivado o no disponible."
       },
       "routing": {
         "dragToReorder": "Arrastra para reordenar"
@@ -2495,7 +2505,19 @@
         "server": "Servidor",
         "city": "Ciudad",
         "allCities": "Todas las ciudades",
-        "moveToTop": "Mover al principio"
+        "moveToTop": "Mover al principio",
+        "disableTitle": "¿Desactivar {tag}?",
+        "disableHeader": "Hasta que lo vuelvas a activar:",
+        "disableRule": "Se omite la regla {label}",
+        "disableMasterRules": "Reglas de un panel maestro omitidas: {n}",
+        "disableBalancer": "El balanceador {tag} queda fuera de uso (sin destinos)",
+        "disableChained": "La salida {tag} queda fuera de uso (se conecta a través de esta)",
+        "disableDefault": "La salida predeterminada pasa a ser {tag}",
+        "disableDefaultUntagged": "La salida predeterminada pasa a ser una salida {protocol} sin etiqueta",
+        "disableFallThrough": "El tráfico de una regla omitida pasa a la siguiente regla coincidente o a la salida predeterminada.",
+        "lastEnabled": "Al menos una salida debe permanecer activada.",
+        "unavailable": "No disponible",
+        "unavailableVia": "Se conecta a través de {tag}, que está desactivada o no disponible."
       },
       "outboundSub": {
         "manage": "Suscripciones",
@@ -2819,7 +2841,9 @@
         "poolSize": "Tamaño del grupo"
       },
       "defaultOutbound": "Salida predeterminada",
-      "defaultOutboundDesc": "El tráfico que no coincide con ninguna regla de enrutamiento usa esta salida (la primera de la lista)."
+      "defaultOutboundDesc": "El tráfico que no coincide con ninguna regla de enrutamiento usa esta salida (la primera de la lista).",
+      "defaultOutboundSubscribed": "La salida predeterminada proviene de una suscripción, porque su salida es la primera activa de la lista. Puedes cambiarlo en la página de salidas.",
+      "untaggedOutbound": "Sin etiqueta · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3097,7 +3121,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Instala <b>v2rayNG</b> o <b>Hiddify</b> desde Google Play.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, pulsa <b>+</b> → <b>Import from clipboard</b>.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Instala <b>Hiddify</b> o <b>v2rayN</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
       "guideMacos": "💻 <b>macOS</b>\n1. Instala <b>Hiddify</b> o <b>V2Box</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Instala <b>Hiddify</b> (AppImage) o <b>Nekoray</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Instala <b>Hiddify</b> (AppImage) o <b>Nekoray</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
+      "subLeakDetected": "Posible suscripción compartida: {{ .Count }} direcciones distintas (límite {{ .Limit }}) en {{ .Hours }} horas"
     },
     "buttons": {
       "closeKeyboard": "❌ Cerrar Teclado",

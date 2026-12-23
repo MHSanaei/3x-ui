@@ -812,6 +812,7 @@ var remoteMethodsOutsideContract = map[string]string{
 	"PreparePushedInboundAdvance": "local fingerprint bookkeeping",
 	"ForgetPushedInbound":         "local fingerprint bookkeeping",
 	"ForgetInbound":               "local bookkeeping for an inbound the node no longer has",
+	"MatchesDeliveryEnrollment":   "local enrollment and database generation verification",
 	"UpdatePanel":                 "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 

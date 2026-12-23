@@ -2195,6 +2195,7 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	defer InvalidateSubData()
+	dbGen := database.ConnectionGeneration()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, err
@@ -2211,7 +2212,16 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 
 	db := database.GetDB()
 	changed := false
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	var turn *nodeConfigTurn
+	defer func() {
+		if turn != nil {
+			turn.release()
+		}
+	}()
+	if err := runSerializedTxThen(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != dbGen {
+			return ErrDatabaseRestoring
+		}
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
 			return err
@@ -2246,6 +2256,10 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
+	}, func() {
+		if changed && inbound.NodeID != nil {
+			turn = reserveNodeConfigTurn(*inbound.NodeID, id, nodeClientDelta)
+		}
 	}); err != nil {
 		return false, err
 	}
@@ -2256,6 +2270,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		xrayState.noteConfigChange()
 	}
 	inbound.Enable = enable
+	if inbound.NodeID != nil && turn == nil {
+		return false, nil
+	}
 
 	needRestart := false
 	rt, push, _, perr := s.nodePushPlan(inbound)
@@ -2270,8 +2287,35 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	// settings/client history and just flips the enable flag.
 	if inbound.NodeID != nil {
 		if push {
-			if err := rt.UpdateInbound(context.Background(), inbound, inbound); err != nil {
+			ctx, cancel := nodePushContext()
+			defer cancel()
+			if !turn.wait(ctx) || !turn.queue.acquireLive() {
+				return false, nil
+			}
+			defer turn.queue.releaseLive()
+			nodeID := *inbound.NodeID
+			if err := checkNodeDeliveryPeer(ctx, db, rt, nodeID, dbGen); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
+				return false, nil
+			}
+			if err := rt.UpdateInbound(ctx, inbound, inbound); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
+			} else if rem, ok := rt.(*runtime.Remote); ok {
+				fp := runtime.InboundWireFingerprint(inbound, nodeID)
+				if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
+					inboundID:  inbound.Id,
+					nodeID:     nodeID,
+					generation: dbGen,
+					remote:     rem,
+				}, fp); pErr != nil {
+					rem.ForgetPushedInbound(inbound.Tag)
+					logger.Warningf("SetInboundEnable: persist delivered baseline for node %d inbound %d failed: %v", nodeID, inbound.Id, pErr)
+				}
 			}
 		}
 		return false, nil
