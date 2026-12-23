@@ -265,6 +265,13 @@ export const AllSevenPagesAndStickyFilter390: Story = {
         expect(sticky.getBoundingClientRect().top).toBeGreaterThanOrEqual(
           drawerHandle.getBoundingClientRect().bottom - 1,
         );
+        const cover = getComputedStyle(contentArea, '::before');
+        expect(cover.content).not.toBe('none');
+        expect(cover.position).toBe('fixed');
+        expect(cover.height).toBe('60px');
+        expect(cover.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+      } else {
+        expect(getComputedStyle(contentArea, '::before').content).toBe('none');
       }
     }
   },

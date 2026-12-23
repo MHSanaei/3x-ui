@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
@@ -24,8 +24,32 @@ let copied = '';
 const lookedUp: string[][] = [];
 const viewedPages: number[] = [];
 
-function Fixture({ width, rtl = false }: { width?: number; rtl?: boolean }) {
-  const [query] = useState(() => new QueryClient());
+function Fixture({
+  width,
+  rtl = false,
+  fullBleed = false,
+  retry = true,
+}: {
+  width?: number;
+  rtl?: boolean;
+  fullBleed?: boolean;
+  retry?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!fullBleed) return;
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    const prevPadding = parent.style.padding;
+    const prevMinWidth = parent.style.minWidth;
+    parent.style.padding = '0';
+    parent.style.minWidth = '0';
+    return () => {
+      parent.style.padding = prevPadding;
+      parent.style.minWidth = prevMinWidth;
+    };
+  }, [fullBleed]);
+  const [query] = useState(() => new QueryClient({ defaultOptions: { queries: { retry } } }));
   const content = (
     <QueryClientProvider client={query}>
       <MemoryRouter initialEntries={['/panel/clients']}>
@@ -37,9 +61,10 @@ function Fixture({ width, rtl = false }: { width?: number; rtl?: boolean }) {
   );
   return (
     <div
+      ref={ref}
       data-testid="clients-layout-shell"
       dir={rtl ? 'rtl' : 'ltr'}
-      style={width ? { width } : undefined}
+      style={fullBleed ? { width: '100%' } : width ? { width } : undefined}
     >
       {rtl ? <ConfigProvider direction="rtl">{content}</ConfigProvider> : content}
     </div>
@@ -234,7 +259,15 @@ const WORST_CASE_CLIENTS = [
   },
 ];
 
-function mockWorstCaseClientsApi(pinned: boolean) {
+type StoryClient = (typeof WORST_CASE_CLIENTS)[number];
+
+interface MockClientsApiOptions {
+  items?: StoryClient[];
+  listResponse?: () => Promise<Response>;
+}
+
+function mockWorstCaseClientsApi(pinned: boolean, options: MockClientsApiOptions = {}) {
+  const items = options.items ?? WORST_CASE_CLIENTS;
   const originalFetch = window.fetch;
   const originalFilters = localStorage.getItem('clientsFilterState');
   const originalPinned = localStorage.getItem('sidebar-pinned');
@@ -248,10 +281,11 @@ function mockWorstCaseClientsApi(pinned: boolean) {
   window.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (url.pathname === api + '/list/paged') {
+      if (options.listResponse) return options.listResponse();
       return response({
-        items: WORST_CASE_CLIENTS,
-        total: WORST_CASE_CLIENTS.length,
-        filtered: WORST_CASE_CLIENTS.length,
+        items,
+        total: items.length,
+        filtered: items.length,
         page: 1,
         pageSize: 25,
         groups: WORST_CASE_GROUPS,
@@ -261,7 +295,7 @@ function mockWorstCaseClientsApi(pinned: boolean) {
       return response(WORST_CASE_INBOUNDS);
     }
     if (url.pathname === api + '/onlines') {
-      return response([WORST_CASE_CLIENTS[0]!.email]);
+      return response(items[0] ? [items[0].email] : []);
     }
     if (url.pathname === '/panel/api/setting/defaultSettings') {
       return response({
@@ -663,8 +697,13 @@ const [ACTIVE, EXPIRING, DEPLETED, DISABLED] = WORST_CASE_CLIENTS.map((client) =
 
 // Detail requests stay pending until the play releases them, so the order the
 // server answers in is the test's to choose.
-function mockRowClickApi(mobile: boolean, hiddenColumns: string[] = []) {
-  const cleanupApi = mockWorstCaseClientsApi(true);
+function mockRowClickApi(
+  mobile: boolean,
+  hiddenColumns: string[] = [],
+  options: MockClientsApiOptions = {},
+) {
+  const items = options.items ?? WORST_CASE_CLIENTS;
+  const cleanupApi = mockWorstCaseClientsApi(true, options);
   localStorage.setItem('clientsHiddenColumns', JSON.stringify(hiddenColumns));
   detailRequests.length = 0;
   const listFetch = window.fetch;
@@ -672,7 +711,7 @@ function mockRowClickApi(mobile: boolean, hiddenColumns: string[] = []) {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (!url.pathname.startsWith(api + '/get/')) return listFetch(input, init);
     const email = decodeURIComponent(url.pathname.slice((api + '/get/').length));
-    const client = WORST_CASE_CLIENTS.find((record) => record.email === email)!;
+    const client = items.find((record) => record.email === email)!;
     return new Promise((resolve) => {
       detailRequests.push({
         email,
@@ -1027,5 +1066,452 @@ export const MobileCardClickOpensTheClickedClient: Story = {
     await expect(dialogTitles().some((title) => title.startsWith('Client Information'))).toBe(
       false,
     );
+  },
+};
+
+const MOBILE_STRIP_CLIENTS: StoryClient[] = Array.from({ length: 12 }, (_, index) => {
+  const template = WORST_CASE_CLIENTS[index % WORST_CASE_CLIENTS.length]!;
+  return {
+    ...template,
+    id: template.id + index * 10,
+    email: `strip-${index + 1}.${template.email}`,
+    subId: `${template.subId}-strip-${index + 1}`,
+  };
+});
+
+const STRIP_VIEWPORTS = {
+  mobile320: { name: 'Mobile 320', styles: { width: '320px', height: '720px' } },
+  mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } },
+  mobile768: { name: 'Mobile 768', styles: { width: '768px', height: '900px' } },
+  desktop769: { name: 'Desktop 769', styles: { width: '769px', height: '900px' } },
+} as const;
+
+type StripTheme = 'light' | 'dark' | 'ultra';
+
+const THEME_STORAGE_KEYS = ['theme-mode', 'dark-mode', 'isUltraDarkThemeEnabled'] as const;
+
+function applyStoryTheme(theme: StripTheme) {
+  const saved = THEME_STORAGE_KEYS.map((key) => [key, localStorage.getItem(key)] as const);
+  localStorage.setItem('theme-mode', theme === 'light' ? 'light' : 'dark');
+  localStorage.setItem('dark-mode', String(theme !== 'light'));
+  localStorage.setItem('isUltraDarkThemeEnabled', String(theme === 'ultra'));
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  };
+}
+
+function prepareStripStory(
+  theme: StripTheme,
+  options: MockClientsApiOptions = {},
+  rowClickMobile?: boolean,
+) {
+  const cleanupTheme = applyStoryTheme(theme);
+  const cleanupApi =
+    rowClickMobile === undefined
+      ? mockWorstCaseClientsApi(true, options)
+      : mockRowClickApi(rowClickMobile, [], options);
+  const originalScroll = window.scrollY;
+  window.scrollTo(0, 0);
+  return () => {
+    cleanupApi();
+    cleanupTheme();
+    window.scrollTo(0, originalScroll);
+  };
+}
+
+function centerOf(element: Element) {
+  const rect = element.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function expectStripCover(contentArea: HTMLElement, theme: StripTheme) {
+  const page = contentArea.closest<HTMLElement>('.clients-page');
+  expect(page).not.toBeNull();
+  const expected =
+    theme === 'light'
+      ? 'rgb(230, 232, 236)'
+      : theme === 'dark'
+        ? 'rgb(26, 27, 31)'
+        : 'rgb(0, 0, 0)';
+  expect(getComputedStyle(page!).backgroundColor).toBe(expected);
+  const cover = getComputedStyle(contentArea, '::before');
+  expect(cover.content).not.toBe('none');
+  expect(cover.position).toBe('fixed');
+  expect(cover.top).toBe('0px');
+  expect(cover.left).toBe('0px');
+  expect(cover.right).toBe('0px');
+  expect(cover.height).toBe('60px');
+  expect(cover.backgroundColor).toBe(expected);
+  expect(cover.opacity).toBe('1');
+  expect(cover.pointerEvents).toBe('auto');
+  expect(Number(cover.zIndex)).toBeGreaterThan(10);
+  if (theme === 'light') {
+    expect(page!.classList.contains('is-dark')).toBe(false);
+  } else {
+    expect(page!.classList.contains('is-dark')).toBe(true);
+  }
+  expect(page!.classList.contains('is-ultra')).toBe(theme === 'ultra');
+}
+
+async function assertStripShellTop(canvasElement: HTMLElement, theme: StripTheme) {
+  await waitFor(() => {
+    expect(window.scrollY).toBe(0);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+  });
+  const canvas = within(canvasElement);
+  const contentArea = canvasElement.querySelector<HTMLElement>('.content-area');
+  const summary = canvasElement.querySelector<HTMLElement>('.summary-card');
+  const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle');
+  expect(contentArea).not.toBeNull();
+  expect(summary).not.toBeNull();
+  expect(drawerHandle).not.toBeNull();
+  expect(getComputedStyle(contentArea!).paddingTop).toBe('60px');
+  expectStripCover(contentArea!, theme);
+  const summaryRect = summary!.getBoundingClientRect();
+  expect(drawerHandle!.getBoundingClientRect().bottom).toBeLessThanOrEqual(summaryRect.top + 1);
+  expect(summaryRect.top).toBeGreaterThanOrEqual(60);
+  const summaryHit = document.elementFromPoint(summaryRect.left + 16, summaryRect.top + 16);
+  expect(summaryHit).not.toBeNull();
+  expect(summary!.contains(summaryHit)).toBe(true);
+  const addButton = canvas.getByRole('button', { name: 'Add Clients' });
+  const addPoint = centerOf(addButton);
+  const addHit = document.elementFromPoint(addPoint.x, addPoint.y);
+  expect(addHit).not.toBeNull();
+  expect(addButton.contains(addHit)).toBe(true);
+  return { contentArea: contentArea!, summary: summary!, drawerHandle: drawerHandle! };
+}
+
+async function assertStripTop(canvasElement: HTMLElement, theme: StripTheme) {
+  await within(canvasElement).findByText(MOBILE_STRIP_CLIENTS[0]!.email);
+  return assertStripShellTop(canvasElement, theme);
+}
+
+async function scrollCardIntoStrip(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement);
+  const card = canvas
+    .getByText(MOBILE_STRIP_CLIENTS[0]!.email)
+    .closest<HTMLElement>('.client-card');
+  expect(card).not.toBeNull();
+  const filterBar = canvasElement.querySelector<HTMLElement>('.filter-bar.mobile');
+  expect(filterBar).not.toBeNull();
+  const x = Math.round(window.innerWidth * 0.6);
+  const cardTop = card!.getBoundingClientRect().top + window.scrollY;
+  window.scrollTo(0, Math.max(0, cardTop - 20));
+  await waitFor(() => {
+    expect(window.scrollY).toBeGreaterThan(0);
+    expect(Math.round(filterBar!.getBoundingClientRect().top)).toBe(60);
+    const rect = card!.getBoundingClientRect();
+    expect(rect.top).toBeLessThanOrEqual(30);
+    expect(rect.bottom).toBeGreaterThan(40);
+    expect(rect.left).toBeLessThanOrEqual(x);
+    expect(rect.right).toBeGreaterThanOrEqual(x);
+  });
+  return { card: card!, filterBar: filterBar!, x };
+}
+
+async function expectScrolledStripCover(canvasElement: HTMLElement, theme: StripTheme) {
+  const { contentArea } = await assertStripTop(canvasElement, theme);
+  const { card, filterBar, x } = await scrollCardIntoStrip(canvasElement);
+  const hit = document.elementFromPoint(x, 30);
+  expect(hit).toBe(contentArea);
+  expect(hit?.closest('.client-card')).toBeNull();
+  const barHit = document.elementFromPoint(x, filterBar.getBoundingClientRect().top + 10);
+  expect(barHit).not.toBeNull();
+  expect(filterBar.contains(barHit)).toBe(true);
+  expect(card.getBoundingClientRect().top).toBeLessThan(60);
+  window.scrollTo(0, 0);
+  await waitFor(() => expect(window.scrollY).toBe(0));
+}
+
+export const MobileStickyStrip390: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS }, true),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const { contentArea } = await assertStripTop(canvasElement, 'light');
+    const { card, filterBar, x } = await scrollCardIntoStrip(canvasElement);
+
+    const hit = document.elementFromPoint(x, 30);
+    expect(hit).toBe(contentArea);
+    expect(hit?.closest('.client-card')).toBeNull();
+    const checkbox = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const toggle = card.querySelector<HTMLElement>('[role="switch"]')!;
+    expect(checkbox).not.toBeNull();
+    expect(toggle).not.toBeNull();
+    const before = {
+      details: detailEmails().length,
+      checked: checkbox.checked,
+      enabled: toggle.getAttribute('aria-checked'),
+    };
+    await userEvent.click(hit!);
+    await settle();
+    expect(detailEmails()).toHaveLength(before.details);
+    expect(dialogTitles()).toEqual([]);
+    expect(checkbox.checked).toBe(before.checked);
+    expect(toggle.getAttribute('aria-checked')).toBe(before.enabled);
+
+    const cards = Array.from(canvasElement.querySelectorAll<HTMLElement>('.client-card'));
+    const visibleCard = cards[1]!;
+    expect(visibleCard.getBoundingClientRect().top).toBeGreaterThan(
+      filterBar.getBoundingClientRect().bottom,
+    );
+    const comment = visibleCard.querySelector<HTMLElement>('.client-card-comment')!;
+    expect(comment).not.toBeNull();
+    const commentPoint = centerOf(comment);
+    const commentHit = document.elementFromPoint(commentPoint.x, commentPoint.y);
+    expect(commentHit).not.toBeNull();
+    expect(visibleCard.contains(commentHit)).toBe(true);
+    await userEvent.click(commentHit!);
+    await waitFor(() => expect(detailEmails()).toEqual([MOBILE_STRIP_CLIENTS[1]!.email]));
+    releaseDetail(MOBILE_STRIP_CLIENTS[1]!.email);
+    await expectOnlyDialog(infoTitle(MOBILE_STRIP_CLIENTS[1]!.email));
+    await closeDialogs();
+    await waitFor(() => expect(Math.round(filterBar.getBoundingClientRect().top)).toBe(60));
+
+    const filterButton = within(filterBar).getByRole('button', { name: 'Filter' });
+    await userEvent.click(filterButton);
+    const filterTitle = await screen.findByText('Filter clients');
+    await waitFor(() => expect(filterTitle).toBeVisible());
+    const filterDrawer = filterTitle.closest<HTMLElement>('.ant-drawer-section');
+    expect(filterDrawer).not.toBeNull();
+    await userEvent.click(within(filterDrawer!).getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(within(document.body).queryByText('Filter clients')).not.toBeInTheDocument(),
+    );
+
+    const sortSelect = within(filterBar).getByRole('combobox', { name: 'Sort' });
+    const sortPoint = centerOf(sortSelect);
+    const sortHit = document.elementFromPoint(sortPoint.x, sortPoint.y);
+    expect(sortHit).not.toBeNull();
+    expect(filterBar.contains(sortHit)).toBe(true);
+    await userEvent.click(sortSelect);
+    const option = await within(document.body).findByText('Oldest first', {
+      selector: '.ant-select-item-option-content',
+    });
+    await waitFor(() => expect(option).toBeVisible());
+    await userEvent.click(option);
+    await waitFor(() => {
+      const dropdown = document.querySelector<HTMLElement>('.ant-select-dropdown');
+      expect(
+        !dropdown ||
+          dropdown.classList.contains('ant-select-dropdown-hidden') ||
+          getComputedStyle(dropdown).display === 'none',
+      ).toBe(true);
+    });
+
+    const handle = canvasElement.querySelector<HTMLElement>('.drawer-handle')!;
+    const handlePoint = centerOf(handle);
+    const handleHit = document.elementFromPoint(handlePoint.x, handlePoint.y);
+    expect(handleHit).not.toBeNull();
+    expect(handle.contains(handleHit)).toBe(true);
+    await userEvent.click(handleHit!);
+    const closeDrawer = await waitFor(() => {
+      const button = document.querySelector<HTMLElement>('.drawer-close');
+      expect(button).not.toBeNull();
+      expect(button!).toBeVisible();
+      return button!;
+    });
+    await userEvent.click(closeDrawer);
+    await waitFor(() => expect(document.querySelector('.drawer-handle')).toBeVisible());
+    await waitFor(() => {
+      const mask = document.querySelector<HTMLElement>('.ant-drawer-mask');
+      expect(!mask || getComputedStyle(mask).display === 'none').toBe(true);
+    });
+
+    const scrollBefore = window.scrollY;
+    window.scrollBy(0, 40);
+    await waitFor(() => expect(window.scrollY).toBeGreaterThan(scrollBefore));
+    window.scrollTo(0, 0);
+    await waitFor(() => {
+      expect(window.scrollY).toBe(0);
+      expect(filterBar.getBoundingClientRect().top).toBeGreaterThan(60);
+    });
+    const addButton = canvas.getByRole('button', { name: 'Add Clients' });
+    const addPoint = centerOf(addButton);
+    const addHit = document.elementFromPoint(addPoint.x, addPoint.y);
+    expect(addHit).not.toBeNull();
+    expect(addButton.contains(addHit)).toBe(true);
+    await userEvent.click(addButton);
+    await expectOnlyDialog('Add Client');
+    await closeDialogs();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+  },
+};
+
+export const MobileStickyStrip320: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile320', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS }),
+  play: ({ canvasElement }) => expectScrolledStripCover(canvasElement, 'light'),
+};
+
+export const MobileStickyStrip768: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile768', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS }),
+  play: ({ canvasElement }) => expectScrolledStripCover(canvasElement, 'light'),
+};
+
+export const MobileStickyStrip390RTLDark: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false }, theme: 'dark' },
+  render: () => <Fixture fullBleed rtl />,
+  beforeEach: () => prepareStripStory('dark', { items: MOBILE_STRIP_CLIENTS }),
+  play: ({ canvasElement }) => expectScrolledStripCover(canvasElement, 'dark'),
+};
+
+export const MobileStickyStrip390UltraDark: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false }, theme: 'dark' },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('ultra', { items: MOBILE_STRIP_CLIENTS }),
+  play: ({ canvasElement }) => expectScrolledStripCover(canvasElement, 'ultra'),
+};
+
+export const DesktopStickyStrip769NoCover: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'desktop769', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(MOBILE_STRIP_CLIENTS[0]!.email);
+    const contentArea = canvasElement.querySelector<HTMLElement>('.content-area')!;
+    expect(contentArea).not.toBeNull();
+    expect(getComputedStyle(contentArea).paddingTop).toBe('24px');
+    expect(getComputedStyle(contentArea, '::before').content).toBe('none');
+    expect(canvasElement.querySelector('.filter-bar.mobile')).toBeNull();
+    expect(canvasElement.querySelector('.filter-bar')).not.toBeNull();
+    const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle');
+    expect(drawerHandle).not.toBeNull();
+    expect(getComputedStyle(drawerHandle!).display).toBe('none');
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+  },
+};
+
+export const MobileStickyStripEmptyState: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: [] }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText('Nothing here yet');
+    const { contentArea } = await assertStripShellTop(canvasElement, 'light');
+    expect(canvasElement.querySelectorAll('.client-card')).toHaveLength(0);
+    const empty = canvasElement.querySelector<HTMLElement>('.card-empty')!;
+    expect(empty.getBoundingClientRect().top).toBeGreaterThan(60);
+    expect(getComputedStyle(contentArea, '::before').position).toBe('fixed');
+  },
+};
+
+export const MobileStickyStripShortList: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS.slice(0, 1) }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(MOBILE_STRIP_CLIENTS[0]!.email);
+    await assertStripShellTop(canvasElement, 'light');
+    const cards = canvasElement.querySelectorAll<HTMLElement>('.client-card');
+    expect(cards).toHaveLength(1);
+    const filterBar = canvasElement.querySelector<HTMLElement>('.filter-bar.mobile')!;
+    expect(cards[0]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      filterBar.getBoundingClientRect().bottom,
+    );
+    const comment = cards[0]!.querySelector<HTMLElement>('.client-card-comment')!;
+    const point = centerOf(comment);
+    const hit = document.elementFromPoint(point.x, point.y);
+    expect(hit).not.toBeNull();
+    expect(cards[0]!.contains(hit)).toBe(true);
+  },
+};
+
+export const MobileStickyStripLoadingState: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  render: () => <Fixture fullBleed />,
+  beforeEach: () =>
+    prepareStripStory('light', { listResponse: () => new Promise<Response>(() => {}) }),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => {
+      expect(canvasElement.querySelector('.loading-spacer')).not.toBeNull();
+    });
+    const contentArea = canvasElement.querySelector<HTMLElement>('.content-area')!;
+    expect(getComputedStyle(contentArea).paddingTop).toBe('60px');
+    expectStripCover(contentArea, 'light');
+    const spacer = canvasElement.querySelector<HTMLElement>('.loading-spacer')!;
+    expect(spacer.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+  },
+};
+
+export const MobileStickyStripErrorState: Story = {
+  parameters: {
+    a11y: { disable: true },
+    layout: 'fullscreen',
+    viewport: { options: STRIP_VIEWPORTS },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  render: () => <Fixture fullBleed retry={false} />,
+  beforeEach: () => prepareStripStory('light', { listResponse: () => response({}, false) }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const errorTitle = await canvas.findByText('Something went wrong');
+    const contentArea = canvasElement.querySelector<HTMLElement>('.content-area')!;
+    expect(getComputedStyle(contentArea).paddingTop).toBe('60px');
+    expectStripCover(contentArea, 'light');
+    expect(errorTitle.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
+    const refresh = canvas.getByRole('button', { name: 'Refresh' });
+    const point = centerOf(refresh);
+    const hit = document.elementFromPoint(point.x, point.y);
+    expect(hit).not.toBeNull();
+    expect(refresh.contains(hit)).toBe(true);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
   },
 };
