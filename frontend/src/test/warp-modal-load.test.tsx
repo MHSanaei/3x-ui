@@ -65,6 +65,40 @@ describe('WarpModal after a failed load', () => {
     );
   });
 
+  // JSON.parse threw before the interval request, so both fell back to "nothing stored".
+  it('treats unparsable account data as a failed load and still loads the interval', async () => {
+    let data = '{"device_id":';
+    const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+      if (url === '/panel/api/xray/warp/data') return new Msg(true, '', data);
+      if (url === '/panel/api/setting/all') return new Msg(true, '', { warpUpdateInterval: 14 });
+      return new Msg(true, '', '');
+    });
+    renderModal();
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Create WARP account/ })).toBeNull(),
+    );
+    expect(post).toHaveBeenCalledWith('/panel/api/setting/all');
+
+    data = account;
+    await retry();
+    fireEvent.click(await screen.findByText('Auto Update IP Address'));
+    expect((await screen.findByRole<HTMLInputElement>('spinbutton')).value).toBe('14');
+  });
+
+  it('shows no interval while the stored one is still loading', async () => {
+    vi.spyOn(HttpUtil, 'post').mockImplementation((url) =>
+      url === '/panel/api/setting/all'
+        ? new Promise(() => {})
+        : Promise.resolve(new Msg(true, '', account)),
+    );
+    renderModal();
+    fireEvent.click(await screen.findByText('Auto Update IP Address'));
+
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
   // "Create account" registers a new device over the stored one, WARP+ license included.
   it('does not offer to create an account while the stored one is unknown', async () => {
     mockApi('/panel/api/xray/warp/data');
