@@ -6,8 +6,10 @@ import { AllSetting } from '@/models/setting';
 import SubscriptionFormatsTab from '@/pages/settings/SubscriptionFormatsTab';
 import { chooseSelectOption, renderWithProviders } from './test-utils';
 
-function Harness() {
-  const [allSetting, setAllSetting] = useState(() => new AllSetting({ subJsonEnable: true }));
+function Harness({ initial }: { initial?: Partial<AllSetting> }) {
+  const [allSetting, setAllSetting] = useState(
+    () => new AllSetting({ subJsonEnable: true, ...initial }),
+  );
 
   return (
     <>
@@ -30,5 +32,21 @@ describe('SubscriptionFormatsTab', () => {
     chooseSelectOption('sub-json-domain-strategy', 'IPIfNonMatch');
 
     expect(screen.getByTestId('strategy').textContent).toBe('IPIfNonMatch');
+  });
+});
+
+describe('SubscriptionFormatsTab routing profile precedence', () => {
+  it('disables the strategy selector while a routing profile is configured without clearing its value', () => {
+    renderWithProviders(
+      <Harness
+        initial={{
+          subJsonRoutingRules: 'https://example.test/routing.json',
+          subJsonDomainStrategy: 'IPOnDemand',
+        }}
+      />,
+    );
+    const select = document.getElementById('sub-json-domain-strategy')?.closest('.ant-select');
+    expect(select?.classList.contains('ant-select-disabled')).toBe(true);
+    expect(screen.getByTestId('strategy').textContent).toBe('IPOnDemand');
   });
 });

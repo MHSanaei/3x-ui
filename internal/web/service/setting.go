@@ -47,6 +47,7 @@ const (
 	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
 	maxRegexLength                    = 2048
 	subPageEnableKey                  = "subPageEnable"
+	subJsonDomainStrategyKey          = "subJsonDomainStrategy"
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -218,7 +219,7 @@ var defaultValueMap = map[string]string{
 	"subClashRemoteDNS":           "false",
 	"subJsonMux":                  "",
 	"subJsonRules":                "",
-	"subJsonDomainStrategy":       "AsIs",
+	subJsonDomainStrategyKey:      "AsIs",
 	"subJsonRoutingRules":         "",
 	"subJsonDns":                  "",
 	"subJsonFinalMask":            "",
@@ -1510,7 +1511,7 @@ func (s *SettingService) GetSubJsonRules() (string, error) {
 }
 
 func (s *SettingService) GetSubJsonDomainStrategy() (string, error) {
-	return s.getString("subJsonDomainStrategy")
+	return s.getString(subJsonDomainStrategyKey)
 }
 
 func (s *SettingService) GetSubJsonRoutingRules() (string, error) {
@@ -2027,6 +2028,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
+				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}

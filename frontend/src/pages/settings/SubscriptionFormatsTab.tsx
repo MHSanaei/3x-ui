@@ -248,12 +248,13 @@ export default function SubscriptionFormatsTab({
                   </SettingListItem>
                   <SettingListItem
                     paddings="small"
-                    title={t('pages.xray.RoutingStrategy')}
-                    description={t('pages.xray.RoutingStrategyDesc')}
+                    title={t('pages.settings.subJsonDomainStrategy')}
+                    description={t('pages.settings.subJsonDomainStrategyDesc')}
                   >
                     <Select
                       id="sub-json-domain-strategy"
                       value={allSetting.subJsonDomainStrategy || 'AsIs'}
+                      disabled={allSetting.subJsonRoutingRules.trim() !== ''}
                       style={{ width: '100%' }}
                       onChange={(v) => updateSetting({ subJsonDomainStrategy: v })}
                       options={ROUTING_DOMAIN_STRATEGIES.map((s) => ({ value: s, label: s }))}
