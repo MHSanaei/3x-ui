@@ -1,5 +1,5 @@
 import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { FocusEvent, ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
@@ -1166,6 +1166,27 @@ export default function ClientsPage() {
     return classes.join(' ');
   }, [isDark, isUltra]);
 
+  const keepMobileFocusVisible = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      if (!isMobile) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)) return;
+      if (!target.matches(':focus-visible') || target.closest('.filter-bar.mobile')) return;
+      const filterRect = event.currentTarget
+        .querySelector<HTMLElement>('.filter-bar.mobile')
+        ?.getBoundingClientRect();
+      const boundary =
+        filterRect && filterRect.top <= 61 && filterRect.bottom > 60
+          ? Math.max(60, filterRect.bottom)
+          : 60;
+      const top = target.getBoundingClientRect().top;
+      if (top < boundary) {
+        window.scrollBy({ top: top - boundary - 4, behavior: 'instant' });
+      }
+    },
+    [isMobile],
+  );
+
   const onTableChange = useCallback<NonNullable<TableProps<ClientRecord>['onChange']>>((pag) => {
     if (pag?.current) setCurrentPage(pag.current);
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
@@ -1572,7 +1593,11 @@ export default function ClientsPage() {
         <AppSidebar />
 
         <Layout className="content-shell">
-          <Layout.Content id="content-layout" className="content-area">
+          <Layout.Content
+            id="content-layout"
+            className="content-area"
+            onFocusCapture={keepMobileFocusVisible}
+          >
             <Spin
               aria-live="off"
               spinning={!fetched || !hostsFetched}
