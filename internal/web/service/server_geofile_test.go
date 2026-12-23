@@ -549,6 +549,7 @@ func TestMissingGeofiles(t *testing.T) {
 		name       string
 		routingIP  string
 		sniffing   string
+		geodata    string
 		onDisk     []string
 		assetMoved bool
 		want       []string
@@ -556,6 +557,8 @@ func TestMissingGeofiles(t *testing.T) {
 		{name: "a routing rule names a database nobody downloaded", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", want: []string{"geoip_IR.dat"}},
 		{name: "a negated rule names it just the same", routingIP: "!ext:geoip_RU.dat:ru", sniffing: "example.com", want: []string{"geoip_RU.dat"}},
 		{name: "a sniffing exclusion names it", routingIP: "10.0.0.0/8", sniffing: "ext:geosite_IR.dat:ir", want: []string{"geosite_IR.dat"}},
+		{name: "the geodata schedule updates databases no rule names", routingIP: "ext:geosite_RU.dat:ru", sniffing: "example.com", geodata: `{"cron":"0 4 * * *","assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"},{"url":"https://example.com/b.dat","file":"geoip_RU.dat"}]}`, want: []string{"geoip_IR.dat", "geoip_RU.dat", "geosite_RU.dat"}},
+		{name: "the core ignores geodata assets without a schedule", routingIP: "10.0.0.0/8", sniffing: "example.com", geodata: `{"assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`},
 		{name: "a database on disk is not missing", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", onDisk: []string{"geoip_IR.dat"}},
 		{name: "a database the panel has no upstream for is the operator's", routingIP: "ext:custom.dat:corp", sniffing: "example.com"},
 		{name: "an asset folder the operator moved is theirs to fill", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", assetMoved: true},
@@ -573,11 +576,31 @@ func TestMissingGeofiles(t *testing.T) {
 				}
 			}
 
-			got := missingGeofiles(configNamingGeofiles(t, tc.routingIP, tc.sniffing))
+			cfg := configNamingGeofiles(t, tc.routingIP, tc.sniffing)
+			cfg.Geodata = []byte(tc.geodata)
+			got := missingGeofiles(cfg)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("missingGeofiles = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A rejected config is tried again once a file it names appears, so a database only the
+// geodata schedule names has to count as one of its dependencies.
+func TestCandidateDependenciesFollowScheduledGeodata(t *testing.T) {
+	binFolder := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", binFolder)
+	unsetXrayAssetLocation(t)
+	cfg := configNamingGeofiles(t, "10.0.0.0/8", "example.com")
+	cfg.Geodata = []byte(`{"cron":"0 4 * * *","assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`)
+
+	before := xrayCandidateDependencies(cfg)
+	if err := os.WriteFile(filepath.Join(binFolder, "geoip_IR.dat"), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if xrayCandidateDependencies(cfg) == before {
+		t.Fatal("placing a database only the geodata schedule names left the candidate unchanged")
 	}
 }
 

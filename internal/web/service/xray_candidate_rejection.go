@@ -328,7 +328,8 @@ func xrayCandidateDependencies(config *xray.Config) [32]byte {
 }
 
 // scanXrayConfigFiles walks every section of a config that can name a file on disk:
-// certificates go to paths, and each geo database a rule names goes to asset.
+// certificates go to paths, and each geo database a rule or the geodata schedule names
+// goes to asset.
 func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(string)) {
 	if config == nil {
 		return
@@ -346,6 +347,21 @@ func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset f
 		scan(inbound.StreamSettings)
 		// domainsExcluded and ipsExcluded take the same geo tokens as a routing rule.
 		scan(inbound.Sniffing)
+	}
+	// The core refuses to start without a file its geodata schedule updates, and skips
+	// that check when there is no schedule.
+	var geodata struct {
+		Cron   string `json:"cron"`
+		Assets []struct {
+			File string `json:"file"`
+		} `json:"assets"`
+	}
+	if json.Unmarshal(config.Geodata, &geodata) == nil && geodata.Cron != "" {
+		for _, entry := range geodata.Assets {
+			if entry.File != "" {
+				asset(entry.File)
+			}
+		}
 	}
 }
 
