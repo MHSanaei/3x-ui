@@ -1093,36 +1093,29 @@ func jsonStringValue(raw json.RawMessage) (string, error) {
 	return value, nil
 }
 
-// finalMaskRealityTcpMasks returns the stream's finalmask.tcp masks when the
-// stream uses REALITY security, or nil otherwise. A non-empty result means
-// this stream carries the finalmask+REALITY combination that panics
-// Xray-core (see https://github.com/XTLS/Xray-core/issues/6453): finalmask
-// wraps the connection before REALITY's handshake ever sees it, and
-// reality.Server() does an unchecked type assertion assuming a raw
-// *net.TCPConn, which panics once finalmask is in front of it.
-//
-// Only finalmask.tcp matters here — TcpmaskManager (the thing that wraps the
-// listener ahead of REALITY's handshake, in xray-core's own
-// transport/internet/memory_settings.go) is only constructed when tcp masks
-// are present; a finalmask.udp-only config never touches the TCP accept path
-// REALITY runs on, so it doesn't reproduce this panic and shouldn't be
-// rejected.
-func finalMaskRealityTcpMasks(stream map[string]any) []any {
-	if stream["security"] != "reality" {
-		return nil
+// splitRealityTCPMasks sorts a REALITY stream's finalmask.tcp into the masks the core runs there and
+// the types that would panic it on the first connection (XTLS/Xray-core#6453).
+func splitRealityTCPMasks(stream map[string]any) (kept []any, crashing []string) {
+	security, _ := stream["security"].(string)
+	if !strings.EqualFold(security, "reality") {
+		return nil, nil
 	}
-	finalmask, ok := stream["finalmask"].(map[string]any)
-	if !ok {
-		return nil
-	}
+	finalmask, _ := stream["finalmask"].(map[string]any)
 	tcp, _ := finalmask["tcp"].([]any)
-	return tcp
+	for _, entry := range tcp {
+		if maskcompat.RealityAcceptsTCPMask(entry) {
+			kept = append(kept, entry)
+			continue
+		}
+		mask, _ := entry.(map[string]any)
+		maskType, _ := mask["type"].(string)
+		crashing = append(crashing, fmt.Sprintf("%q", maskType))
+	}
+	return kept, crashing
 }
 
-// validateFinalMaskRealityCombo rejects finalmask.tcp configured together
-// with REALITY security at save time. Upstream has confirmed this
-// combination will be documented as unsupported rather than made graceful,
-// so the panel must not let it be saved.
+// validateFinalMaskRealityCombo refuses at save the TCP masks REALITY cannot sit under. Upstream
+// documents that combination as unsupported instead of making it fail gracefully.
 func validateFinalMaskRealityCombo(streamSettings string) error {
 	if streamSettings == "" {
 		return nil
@@ -1131,10 +1124,30 @@ func validateFinalMaskRealityCombo(streamSettings string) error {
 	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
 		return nil
 	}
-	if len(finalMaskRealityTcpMasks(stream)) == 0 {
+	_, crashing := splitRealityTCPMasks(stream)
+	if len(crashing) == 0 {
 		return nil
 	}
-	return common.NewError("Finalmask is not supported with REALITY security — it crashes Xray-core on the first connection (see XTLS/Xray-core#6453). Remove the finalmask configuration or switch security to tls/none.")
+	return common.NewErrorf("Finalmask TCP mask %s is not supported with REALITY security — it crashes Xray-core on the first connection (see XTLS/Xray-core#6453). Remove the mask or switch security to tls/none.", strings.Join(crashing, ", "))
+}
+
+// stripRealityCrashingMasks drops those masks from a stored stream that never met the save guard (an
+// upgrade, a node sync, a restored backup), leaving the rest of its finalmask in force.
+func stripRealityCrashingMasks(stream map[string]any) []string {
+	kept, crashing := splitRealityTCPMasks(stream)
+	if len(crashing) == 0 {
+		return nil
+	}
+	finalmask := stream["finalmask"].(map[string]any)
+	if len(kept) == 0 {
+		delete(finalmask, "tcp")
+	} else {
+		finalmask["tcp"] = kept
+	}
+	if len(finalmask) == 0 {
+		delete(stream, "finalmask")
+	}
+	return crashing
 }
 
 // xmcMaskRefusal reports why xray-core refuses a finalmask.tcp entry when it is an xmc mask,

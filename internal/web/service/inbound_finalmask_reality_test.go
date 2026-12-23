@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -35,6 +36,16 @@ func TestValidateFinalMaskRealityCombo(t *testing.T) {
 		{
 			name:           "reality with tcp fragment finalmask",
 			streamSettings: `{"security":"reality","finalmask":{"tcp":[{"type":"fragment","settings":{"packets":"tlshello"}}]}}`,
+			wantErr:        true,
+		},
+		{
+			name:           "reality with a source filter, which the core runs",
+			streamSettings: `{"security":"reality","finalmask":{"tcp":[{"type":"filter","settings":{"blockedSourceIPs":["192.0.2.1"]}}]}}`,
+			wantErr:        false,
+		},
+		{
+			name:           "reality with a crashing mask behind an allowed one",
+			streamSettings: `{"security":"reality","finalmask":{"tcp":[{"type":"filter","settings":{}},{"type":"header-custom","settings":{}}]}}`,
 			wantErr:        true,
 		},
 		{
@@ -236,4 +247,43 @@ func TestGetXrayConfig_HealsFinalMaskRealityCombo(t *testing.T) {
 		return
 	}
 	t.Fatalf("inbound in-44302-tcp not found in generated config")
+}
+
+// Healing takes out the crashing mask alone: the filter beside it screens source IPs, and the
+// QUIC tuning and UDP masks never meet REALITY.
+func TestGetXrayConfig_KeepsWhatRealityRunsBesideACrashingMask(t *testing.T) {
+	setupConflictDB(t)
+	seedInboundConflict(t, "in-44303-tcp", "0.0.0.0", 44303, model.VLESS,
+		`{"network":"tcp","security":"reality","realitySettings":{},"finalmask":{"tcp":[`+
+			`{"type":"filter","settings":{"blockedSourceIPs":["192.0.2.1"]}},`+
+			`{"type":"fragment","settings":{"packets":"tlshello"}},`+
+			`{"type":"proxy-protocol","settings":{"version":2}}],`+
+			`"udp":[{"type":"filter","settings":{"blockedSourceIPs":["192.0.2.1"]}}],"quicParams":{"congestion":"bbr"}}}`, `{"clients":[]}`)
+
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	for i := range cfg.InboundConfigs {
+		if cfg.InboundConfigs[i].Tag != "in-44303-tcp" {
+			continue
+		}
+		var stream struct {
+			Finalmask json.RawMessage `json:"finalmask"`
+		}
+		if err := json.Unmarshal(cfg.InboundConfigs[i].StreamSettings, &stream); err != nil {
+			t.Fatalf("unmarshal emitted streamSettings: %v", err)
+		}
+		var got bytes.Buffer
+		if err := json.Compact(&got, stream.Finalmask); err != nil {
+			t.Fatalf("emitted finalmask %q: %v", stream.Finalmask, err)
+		}
+		const want = `{"quicParams":{"congestion":"bbr"},"tcp":[{"settings":{"blockedSourceIPs":["192.0.2.1"]},"type":"filter"},` +
+			`{"settings":{"version":2},"type":"proxy-protocol"}],"udp":[{"settings":{"blockedSourceIPs":["192.0.2.1"]},"type":"filter"}]}`
+		if got.String() != want {
+			t.Fatalf("emitted finalmask\n got: %s\nwant: %s", got.String(), want)
+		}
+		return
+	}
+	t.Fatal("inbound in-44303-tcp not found in generated config")
 }
