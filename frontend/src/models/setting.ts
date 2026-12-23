@@ -100,6 +100,7 @@ export class AllSetting {
   subClashRemoteDNS = false;
   subJsonMux = '';
   subJsonRules = '';
+  subJsonDomainStrategy = 'AsIs';
   subJsonRoutingRules = '';
   subJsonDns = '';
   subJsonFinalMask = '';

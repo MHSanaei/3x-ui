@@ -1566,6 +1566,8 @@
       "subJsonUserAgentRegexDesc": "用於與用戶端 User-Agent 進行比對，以便在標準訂閱 URL 上自動選擇 Xray JSON 格式的 Go RE2 正規表示式。預設留空，因此在為要服務的用戶端設定規則之前，自動辨識會保持關閉。其他用戶端繼續取得原始/Base64 回應。變更後請重新啟動面板。",
       "subJsonRoutingRules": "JSON 訂閱路由設定檔",
       "subJsonRoutingRulesDesc": "路由 JSON、happ:// 或 incy:// 深層連結，或 https:// URL。設定後，將取代 JSON 訂閱的 DNS 與路由規則（為忽略回應標頭的用戶端直接內嵌至設定，例如使用用戶端負載平衡器的 Happ 與 INCY）。若 Happ 路由標頭設定為空，同一設定檔會自動作為 Routing 標頭傳送（內嵌 JSON 與 URL 轉換為 happ:// 深層連結），讓用戶端下載相符的 geo 檔案。",
+      "subJsonDomainStrategy": "配置路由域策略",
+      "subJsonDomainStrategyDesc": "未設定路由設定檔的 JSON 訂閱之路由策略。已設定的設定檔優先；清除它後，面板重新啟動時將恢復已儲存的選擇。AsIs 不會為路由解析網域。IPOnDemand 可在所評估的 IP 規則需要時解析網域，因而增加 DNS 開銷。IPIfNonMatch 會在需要時以 DNS 重試未比對的網域；僅適用於獨立設定，而負載平衡器設定使用 AsIs。明確的 catch-all 規則可能會阻止第二輪處理。變更後請重新啟動面板。",
       "subJsonDns": "DNS 伺服器",
       "subJsonDnsDesc": "替換寫入每個 JSON 訂閱設定的 dns 區塊：可以是完整的 dns 物件，也可以只是 servers 陣列。這些設定中路由設定檔的 DNS 也會被替換；但套用 Routing 標頭的用戶端仍使用設定檔中的解析器。留空則使用內建解析器。",
       "subClashAutoDetect": "自動識別 Clash/Mihomo 用戶端",

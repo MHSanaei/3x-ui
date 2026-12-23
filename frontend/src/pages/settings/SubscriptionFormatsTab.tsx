@@ -18,6 +18,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
 import { sanitizePath, normalizePath } from './uriPath';
 import { remoteSourceBadge } from './subscriptionShared';
+import { ROUTING_DOMAIN_STRATEGIES } from '@/pages/xray/basics/constants';
 import SubJsonFinalMaskForm from './SubJsonFinalMaskForm';
 import './SubscriptionFormatsTab.css';
 
@@ -243,6 +244,20 @@ export default function SubscriptionFormatsTab({
                       placeholder="happ://routing/onadd/... , routing JSON, or https://.../DEFAULT.JSON"
                       onChange={(e) => updateSetting({ subJsonRoutingRules: e.target.value })}
                       autoSize={{ minRows: 2, maxRows: 6 }}
+                    />
+                  </SettingListItem>
+                  <SettingListItem
+                    paddings="small"
+                    title={t('pages.settings.subJsonDomainStrategy')}
+                    description={t('pages.settings.subJsonDomainStrategyDesc')}
+                  >
+                    <Select
+                      id="sub-json-domain-strategy"
+                      value={allSetting.subJsonDomainStrategy || 'AsIs'}
+                      disabled={allSetting.subJsonRoutingRules !== ''}
+                      style={{ width: '100%' }}
+                      onChange={(v) => updateSetting({ subJsonDomainStrategy: v })}
+                      options={ROUTING_DOMAIN_STRATEGIES.map((s) => ({ value: s, label: s }))}
                     />
                   </SettingListItem>
                   <SettingListItem
