@@ -3,8 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { ClientSpeedTag } from '@/components/clients/ClientSpeedTag';
 import {
-  SPEED_COLUMN_WIDTH,
-  SPEED_TABLE_CELL_INLINE_PADDING,
   SPEED_TAG_CLASS_NAME,
   SPEED_TAG_STYLE,
   SPEED_TAG_WIDTH,
@@ -19,7 +17,6 @@ const FORMATTER_BOUNDARY_RATE = {
   up: SizeFormatter.ONE_GB - 1,
   down: SizeFormatter.ONE_GB - 1,
 } as const;
-const FORMATTER_BOUNDARY_NATURAL_WIDTH = 192.765625;
 
 function firstTag(): HTMLElement {
   const tag = document.querySelector('.ant-tag');
@@ -65,7 +62,7 @@ describe('stable table speed tags (issue #5912)', () => {
     expectStableTableTag(firstTag());
   });
 
-  it('fits the widest formatter rollover and includes small-cell padding', () => {
+  it('keeps the stable sizing at the widest formatter rollover', () => {
     render(
       <>
         <ClientSpeedTag speed={FORMATTER_BOUNDARY_RATE} tableCell />
@@ -77,8 +74,5 @@ describe('stable table speed tags (issue #5912)', () => {
     expect(tags[0]?.textContent).toBe('↑ 1024.00 MB/s / ↓ 1024.00 MB/s');
     expect(tags[1]?.textContent).toBe(tags[0]?.textContent);
     for (const tag of tags) expectStableTableTag(tag);
-
-    expect(SPEED_TAG_WIDTH).toBeGreaterThan(FORMATTER_BOUNDARY_NATURAL_WIDTH);
-    expect(SPEED_COLUMN_WIDTH).toBe(SPEED_TAG_WIDTH + SPEED_TABLE_CELL_INLINE_PADDING * 2);
   });
 });

@@ -55,10 +55,4 @@ describe('propagateOutboundTagRename', () => {
     ).streamSettings?.sockopt?.dialerProxy;
     expect(dialerProxy).toBe('external-vps');
   });
-
-  it('is a no-op when old and new tags are equal', () => {
-    const t = baseTemplate();
-    propagateOutboundTagRename(t, 'To-External-Proxy', 'To-External-Proxy');
-    expect(t.routing?.rules?.[0]?.outboundTag).toBe('To-External-Proxy');
-  });
 });

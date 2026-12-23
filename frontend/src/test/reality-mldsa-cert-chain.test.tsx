@@ -97,6 +97,6 @@ describe('ML-DSA-65 cert chain warning', () => {
         mldsa65Enabled
       />,
     );
-    expect(await findByText('3427 B')).toBeTruthy();
+    expect((await findByText('3427 B')).closest('.ant-tag-warning')).not.toBeNull();
   });
 });

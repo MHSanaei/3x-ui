@@ -26,6 +26,20 @@ describe('DnsServerModal', () => {
     expect(onConfirm).toHaveBeenCalledWith('1.1.1.1');
   });
 
+  it('offers the port for DoT, whose URL carries none', () => {
+    renderWithProviders(
+      <DnsServerModal
+        open
+        server="tls://dns.example.com"
+        isEdit
+        onClose={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect(screen.getByLabelText('Port')).toBeTruthy();
+  });
+
   it('retains the plain port across edits and saves only the URL port for DoH', async () => {
     const onConfirm = vi.fn();
     renderWithProviders(
