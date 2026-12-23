@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -34,7 +35,7 @@ func TestRealityWatchSaveRefusesAnUnreadableConfig(t *testing.T) {
 	stubRealityWatch(t, nil, nil)
 	ib := realityInbound(t, 4449, "a.example:443", "a.example")
 	breakRealityWatchConfig(t)
-	if err := (&RealityWatchService{}).SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err == nil {
+	if _, err := (&RealityWatchService{}).SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err == nil {
 		t.Error("SaveConfig succeeded over a config it could not read")
 	}
 	requireBrokenRealityWatchConfigKept(t)
@@ -63,7 +64,7 @@ func TestRealityWatchSwitchRefusesAnUnreadableConfig(t *testing.T) {
 			stubRealityWatch(t, works, works)
 			ib := realityInbound(t, 4450, "a.example:443", "a.example")
 			s := &RealityWatchService{}
-			if err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
+			if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
 				t.Fatal(err)
 			}
 			duringRealTest(t, func() { breakRealityWatchConfig(t) })
@@ -76,5 +77,29 @@ func TestRealityWatchSwitchRefusesAnUnreadableConfig(t *testing.T) {
 				t.Errorf("events = %+v, want none: nothing switched and the spare works", state.events)
 			}
 		})
+	}
+}
+
+// Reported as failed, a finished switch left the editor on the old target, and its Save put it back.
+func TestRealityWatchSwitchAnswersFromWhatItStored(t *testing.T) {
+	setupBulkDB(t)
+	works := map[string]bool{"b.example:443": true}
+	stubRealityWatch(t, works, works)
+	ib := realityInbound(t, 4451, "a.example:443", "a.example")
+	s := &RealityWatchService{}
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Exec(`CREATE TRIGGER break_reread AFTER UPDATE ON settings WHEN NEW.key = 'realityWatch'
+		BEGIN UPDATE settings SET value = '{' WHERE key = 'realityWatch'; END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.SwitchTo(context.Background(), ib.Id, "b.example:443")
+	if err != nil {
+		t.Fatalf("a finished switch answered as failed: %v", err)
+	}
+	if st.Target != "b.example:443" || !slices.Equal(st.ServerNames, []string{"b.example"}) ||
+		!st.Auto || !slices.Equal(st.Spares, []string{"a.example:443"}) || len(st.Events) != 1 {
+		t.Errorf("reply = %+v, want the new target and names, the old target as spare and one event", st)
 	}
 }

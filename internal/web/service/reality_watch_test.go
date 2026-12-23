@@ -88,7 +88,7 @@ func TestRealityWatchSwitchesAfterThreeFailedChecks(t *testing.T) {
 		map[string]bool{"b.example:443": false, "c.example:443": true})
 	ib := realityInbound(t, 4431, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example", "c.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example", "c.example:443"}}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestRealityWatchKeepsTheTargetWhenNoSpareWorks(t *testing.T) {
 	stubRealityWatch(t, map[string]bool{"b.example:443": true}, nil)
 	ib := realityInbound(t, 4432, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -151,7 +151,7 @@ func TestRealityWatchOnlySwitchesSustainedFailuresItOwns(t *testing.T) {
 	}
 	s := &RealityWatchService{}
 	for id, auto := range map[int]bool{ib.Id: true, manual.Id: false, node.Id: true} {
-		if err := s.SaveConfig(id, RealityWatchEntry{Auto: auto, Spares: []string{"b.example:443"}}); err != nil {
+		if _, err := s.SaveConfig(id, RealityWatchEntry{Auto: auto, Spares: []string{"b.example:443"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -191,7 +191,7 @@ func TestRealityWatchManualSwitchNeedsTheRealTest(t *testing.T) {
 		map[string]bool{"c.example:443": true})
 	ib := realityInbound(t, 4436, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443", "c.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443", "c.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SwitchTo(context.Background(), ib.Id, "b.example:443"); !errors.Is(err, errRealityWatchTargetFails) {
@@ -200,8 +200,8 @@ func TestRealityWatchManualSwitchNeedsTheRealTest(t *testing.T) {
 	if target, _ := realityTargetOf(t, ib.Id); target != "a.example:443" {
 		t.Fatalf("refused switch still changed the target to %s", target)
 	}
-	if ev, err := s.SwitchTo(context.Background(), ib.Id, "c.example:443"); err != nil || ev.To != "c.example:443" {
-		t.Fatalf("switch to c: %+v, %v", ev, err)
+	if st, err := s.SwitchTo(context.Background(), ib.Id, "c.example:443"); err != nil || st.Target != "c.example:443" {
+		t.Fatalf("switch to c: %+v, %v", st, err)
 	}
 	if target, _ := realityTargetOf(t, ib.Id); target != "c.example:443" {
 		t.Fatalf("target = %s, want c.example:443", target)
@@ -217,7 +217,7 @@ func TestRealityWatchSaveConfigNormalizesSpares(t *testing.T) {
 	stubRealityWatch(t, nil, nil)
 	ib := realityInbound(t, 4437, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{" B.example ", "b.example:443", "c.example:8443", "a.example:443"}})
+	_, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{" B.example ", "b.example:443", "c.example:8443", "a.example:443"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,12 +225,12 @@ func TestRealityWatchSaveConfigNormalizesSpares(t *testing.T) {
 		t.Errorf("spares = %v, want lower-cased, :443 added, repeats and the current target dropped", got)
 	}
 	for _, bad := range []string{"not a host", "a.example:99999", `x"; rm`} {
-		if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{bad}}); !errors.Is(err, errRealityWatchBadSpare) {
+		if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{bad}}); !errors.Is(err, errRealityWatchBadSpare) {
 			t.Errorf("spare %q: err = %v, want errRealityWatchBadSpare", bad, err)
 		}
 	}
 	plain := mkInboundStream(t, 4438, model.VLESS, `{"clients":[]}`, `{"network":"tcp","security":"tls"}`)
-	if err := s.SaveConfig(plain.Id, RealityWatchEntry{Auto: true}); !errors.Is(err, errRealityWatchNotReality) {
+	if _, err := s.SaveConfig(plain.Id, RealityWatchEntry{Auto: true}); !errors.Is(err, errRealityWatchNotReality) {
 		t.Errorf("watch on a TLS inbound: err = %v, want errRealityWatchNotReality", err)
 	}
 }
@@ -251,7 +251,7 @@ func TestRealityWatchLeavesLocalTargetsAlone(t *testing.T) {
 	var ids []int
 	for i, target := range []string{"127.0.0.1:8443", "8443", "/run/web.sock", "local.example:443"} {
 		ib := realityInbound(t, 4440+i, target, "a.example")
-		if err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
+		if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
 			t.Fatalf("SaveConfig(%s): %v", target, err)
 		}
 		ids = append(ids, ib.Id)
@@ -284,7 +284,7 @@ func TestRealityWatchSwitchKeepsAnEditSavedDuringTheCheck(t *testing.T) {
 	stubRealityWatch(t, map[string]bool{"b.example:443": true}, map[string]bool{"b.example:443": true})
 	ib := realityInbound(t, 4441, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	duringRealTest(t, func() {
@@ -313,7 +313,7 @@ func TestRealityWatchDoesNotSwitchATargetTheAdminJustChanged(t *testing.T) {
 	stubRealityWatch(t, map[string]bool{"b.example:443": true}, map[string]bool{"b.example:443": true})
 	ib := realityInbound(t, 4442, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	s.Tick(context.Background())
@@ -348,7 +348,7 @@ func TestRealityWatchApiAnswersDuringACheck(t *testing.T) {
 	stubRealityWatch(t, nil, nil)
 	ib := realityInbound(t, 4443, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	prev := realityWatchProbe
@@ -375,7 +375,7 @@ func TestRealityWatchTicksDoNotOverlap(t *testing.T) {
 	stubRealityWatch(t, nil, nil)
 	ib := realityInbound(t, 4444, "a.example:443", "a.example")
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	prev := realityWatchProbe
@@ -430,7 +430,7 @@ func TestRealityWatchRealTestJudgesATargetTheScannerDislikes(t *testing.T) {
 			}
 			ib := realityInbound(t, 4445, "a.example:443", "a.example")
 			s := &RealityWatchService{}
-			if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
+			if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
 				t.Fatal(err)
 			}
 			s.Tick(context.Background())
@@ -460,7 +460,7 @@ func TestRealityWatchSwitchMovesHostSnis(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &RealityWatchService{}
-	if err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
+	if _, err := s.SaveConfig(ib.Id, RealityWatchEntry{Spares: []string{"b.example:443"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SwitchTo(context.Background(), ib.Id, "b.example:443"); err != nil {

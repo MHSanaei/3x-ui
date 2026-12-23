@@ -42,10 +42,6 @@ func (a *RealityWatchController) status(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.failed"), err)
 		return
 	}
-	a.writeStatus(c, id)
-}
-
-func (a *RealityWatchController) writeStatus(c *gin.Context, id int) {
 	status, err := a.realityWatchService.Status(id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -65,11 +61,12 @@ func (a *RealityWatchController) save(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.failed"), err)
 		return
 	}
-	if err := a.realityWatchService.SaveConfig(id, entry); err != nil {
+	status, err := a.realityWatchService.SaveConfig(id, entry)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.failed"), err)
 		return
 	}
-	a.writeStatus(c, id)
+	jsonObj(c, status, nil)
 }
 
 // switchTarget answers with the status so the editor gets the saved target and SNIs in one step;
@@ -85,11 +82,12 @@ func (a *RealityWatchController) switchTarget(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.switchFailed"), err)
 		return
 	}
-	if _, err := a.realityWatchService.SwitchTo(c.Request.Context(), id, req.Target); err != nil {
+	status, err := a.realityWatchService.SwitchTo(c.Request.Context(), id, req.Target)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.realityWatch.toasts.switchFailed"), err)
 		return
 	}
-	a.writeStatus(c, id)
+	jsonObj(c, status, nil)
 }
 
 func (a *RealityWatchController) test(c *gin.Context) {
