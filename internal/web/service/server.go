@@ -2350,17 +2350,25 @@ func writePgRestoreListPreservingHostExtensions(ctx context.Context, bin, dumpPa
 		}
 		return fmt.Errorf("read PostgreSQL restore list: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	var installed []struct {
-		Name  string
-		Owned bool
-	}
-	if err := database.GetDB().WithContext(ctx).Raw(`SELECT extname AS name,
-		pg_catalog.pg_has_role(extowner, 'USAGE') AS owned FROM pg_catalog.pg_extension`).Scan(&installed).Error; err != nil {
+	var installed []restoreExtension
+	if err := database.GetDB().WithContext(ctx).Raw(`SELECT e.extname AS name,
+		pg_catalog.pg_has_role(e.extowner, 'USAGE') AS owned,
+		EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+			JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			WHERE d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass AND d.refobjid = e.oid
+			  AND d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.deptype = 'e'
+			  AND ((e.extname = 'pg_repack' AND n.nspname = 'repack' AND p.proname = 'repack_swap'
+			        AND p.proargtypes[0] = 'pg_catalog.oid'::pg_catalog.regtype AND p.pronargs = 1)
+			    OR (e.extname = 'pgstattuple' AND p.proname = 'pgstattuple_approx'
+			        AND p.proargtypes[0] = 'pg_catalog.regclass'::pg_catalog.regtype AND p.pronargs = 1))
+		) AS compatible
+		FROM pg_catalog.pg_extension e`).Scan(&installed).Error; err != nil {
 		return fmt.Errorf("inspect destination extensions: %w", err)
 	}
-	destination := make(map[string]bool, len(installed))
+	destination := make(map[string]restoreExtension, len(installed))
 	for _, e := range installed {
-		destination[e.Name] = e.Owned
+		destination[e.Name] = e
 	}
 	filtered, err := filterPgRestoreList(list, destination)
 	if err != nil {
@@ -2395,7 +2403,13 @@ func extensionRestoreEntry(line string) (name string, definition bool) {
 	return "", false
 }
 
-func filterPgRestoreList(list []byte, destination map[string]bool) ([]byte, error) {
+type restoreExtension struct {
+	Name       string
+	Owned      bool
+	Compatible bool
+}
+
+func filterPgRestoreList(list []byte, destination map[string]restoreExtension) ([]byte, error) {
 	var out strings.Builder
 	lines := strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n")
 	preserve := make(map[string]bool, 2)
@@ -2404,11 +2418,14 @@ func filterPgRestoreList(list []byte, destination map[string]bool) ([]byte, erro
 		if !definition {
 			continue
 		}
-		owned, installed := destination[name]
+		extension, installed := destination[name]
 		if !installed {
 			return nil, fmt.Errorf("restore requires PostgreSQL extension %q on the destination", name)
 		}
-		if !owned && (name == "pg_repack" || name == "pgstattuple") {
+		if !extension.Owned && (name == "pg_repack" || name == "pgstattuple") {
+			if !extension.Compatible {
+				return nil, fmt.Errorf("restore requires a compatible host-managed PostgreSQL extension %q", name)
+			}
 			preserve[name] = true
 		}
 	}
