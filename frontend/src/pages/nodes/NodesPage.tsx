@@ -4,12 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Button,
-  Checkbox,
   Col,
   ConfigProvider,
   Input,
   Layout,
   Modal,
+  Radio,
   Result,
   Row,
   Spin,
@@ -30,31 +30,50 @@ import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
-// Confirm-dialog body that lets the operator pick the stable or dev channel for
-// a node panel update. Reports changes via onChange so the imperative
-// modal.confirm onOk can read the latest choice through a ref.
-function UpdateChannelChoice({ onChange }: { onChange: (dev: boolean) => void }) {
+type UpdateChannel = 'node' | 'stable' | 'dev';
+
+// Leaving dev out makes each node follow its own channel setting.
+const CHANNEL_DEV: Record<UpdateChannel, boolean | undefined> = {
+  node: undefined,
+  stable: false,
+  dev: true,
+};
+
+// Confirm-dialog body for a node panel update. Reports changes via onChange so
+// the imperative modal.confirm onOk can read the latest choice through a ref.
+function UpdateChannelChoice({ onChange }: { onChange: (channel: UpdateChannel) => void }) {
   const { t } = useTranslation();
-  const [dev, setDev] = useState(false);
+  const [channel, setChannel] = useState<UpdateChannel>('node');
   return (
     <div>
       <p>{t('pages.nodes.updateConfirmContent')}</p>
-      <Checkbox
-        checked={dev}
+      <Radio.Group
+        vertical
+        value={channel}
         onChange={(e) => {
-          setDev(e.target.checked);
-          onChange(e.target.checked);
+          setChannel(e.target.value);
+          onChange(e.target.value);
         }}
-      >
-        {t('pages.nodes.updateDevChannel')}
-      </Checkbox>
-      {dev && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginTop: 8 }}
-          title={t('pages.index.devChannelWarning')}
-        />
+        options={[
+          { value: 'node', label: t('pages.nodes.updateChannelNode') },
+          { value: 'stable', label: t('pages.nodes.updateChannelStable') },
+          { value: 'dev', label: t('pages.index.devChannel') },
+        ]}
+      />
+      {channel !== 'node' && (
+        <>
+          <Alert
+            type={channel === 'stable' ? 'warning' : 'info'}
+            showIcon
+            style={{ marginBlock: 8 }}
+            title={
+              channel === 'stable'
+                ? t('pages.nodes.updateStableWarning')
+                : t('pages.index.devChannelWarning')
+            }
+          />
+          <Typography.Text type="secondary">{t('pages.nodes.updateChannelOnce')}</Typography.Text>
+        </>
       )}
     </div>
   );
@@ -250,11 +269,11 @@ export default function NodesPage() {
     [setEnable],
   );
 
-  const devRef = useRef(false);
+  const channelRef = useRef<UpdateChannel>('node');
 
   const runUpdate = useCallback(
-    async (ids: number[], dev: boolean) => {
-      const msg = await updatePanels(ids, dev);
+    async (ids: number[], channel: UpdateChannel) => {
+      const msg = await updatePanels(ids, CHANNEL_DEV[channel]);
       if (!msg?.success) {
         messageApi.error(msg?.msg || t('somethingWentWrong'));
         return;
@@ -276,19 +295,19 @@ export default function NodesPage() {
 
   const onUpdateNode = useCallback(
     (node: NodeRecord) => {
-      devRef.current = false;
+      channelRef.current = 'node';
       modal.confirm({
         title: t('pages.nodes.updateConfirmTitle', { count: 1 }),
         content: (
           <UpdateChannelChoice
             onChange={(v) => {
-              devRef.current = v;
+              channelRef.current = v;
             }}
           />
         ),
         okText: t('update'),
         cancelText: t('cancel'),
-        onOk: () => runUpdate([node.id], devRef.current),
+        onOk: () => runUpdate([node.id], channelRef.current),
       });
     },
     [modal, t, runUpdate],
@@ -302,19 +321,19 @@ export default function NodesPage() {
       messageApi.warning(t('pages.nodes.toasts.updateNoneEligible'));
       return;
     }
-    devRef.current = false;
+    channelRef.current = 'node';
     modal.confirm({
       title: t('pages.nodes.updateConfirmTitle', { count: eligible.length }),
       content: (
         <UpdateChannelChoice
           onChange={(v) => {
-            devRef.current = v;
+            channelRef.current = v;
           }}
         />
       ),
       okText: t('update'),
       cancelText: t('cancel'),
-      onOk: () => runUpdate(eligible, devRef.current),
+      onOk: () => runUpdate(eligible, channelRef.current),
     });
   }, [modal, t, nodes, selectedIds, runUpdate, messageApi]);
 

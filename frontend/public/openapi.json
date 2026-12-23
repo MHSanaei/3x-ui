@@ -19263,7 +19263,7 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set \"dev\": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.",
+        "summary": "Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Omit \"dev\" to let each node follow its own channel setting; true installs the rolling per-commit dev build and false the latest stable release, for this run only. Returns a per-node result list.",
         "operationId": "post_panel_api_nodes_updatePanel",
         "requestBody": {
           "required": true,
@@ -19277,8 +19277,7 @@
                   1,
                   2,
                   3
-                ],
-                "dev": false
+                ]
               }
             }
           }

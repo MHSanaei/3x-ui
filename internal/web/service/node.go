@@ -894,8 +894,8 @@ type NodeUpdateResult struct {
 
 // UpdatePanels triggers the official self-updater on each given node. Only
 // enabled, online nodes are eligible — an offline node can't be reached, so it
-// is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
+// is reported as skipped rather than silently dropped. See Remote.UpdatePanel for dev.
+func (s *NodeService) UpdatePanels(ids []int, dev *bool) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
