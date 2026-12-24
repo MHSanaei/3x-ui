@@ -1462,6 +1462,7 @@ export const NodeSchema = z.object({
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
+  updateChannel: z.string(),
   updatedAt: z.number().int(),
   uptimeSecs: z.number().int(),
   xrayError: z.string(),
@@ -1651,6 +1652,7 @@ export const NodeViewSchema = z.object({
   tlsVerifyMode: z.string(),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
+  updateChannel: z.string(),
   updatedAt: z.number().int(),
   uptimeSecs: z.number().int(),
   xrayError: z.string(),
@@ -1902,6 +1904,7 @@ export const StatusSchema = z.object({
   tcpCount: z.number().int(),
   udpCount: z.number().int(),
   unavailableMetrics: z.array(z.string()).optional(),
+  updateChannel: z.string(),
   uptime: z.number().int(),
   xray: z.unknown(),
 });

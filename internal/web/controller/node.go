@@ -356,8 +356,9 @@ func (a *NodeController) probe(c *gin.Context) {
 
 func (a *NodeController) updatePanel(c *gin.Context) {
 	var req struct {
-		Ids []int `json:"ids"`
-		Dev bool  `json:"dev"`
+		Ids     []int  `json:"ids"`
+		Channel string `json:"channel"`
+		Dev     bool   `json:"dev"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -367,7 +368,22 @@ func (a *NodeController) updatePanel(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("no nodes selected"))
 		return
 	}
-	results, err := a.nodeService.UpdatePanels(req.Ids, req.Dev)
+	// Older callers send dev:false without meaning stable, so only channel can ask for it.
+	var dev *bool
+	switch req.Channel {
+	case "":
+		if req.Dev {
+			dev = &req.Dev
+		}
+	case "node":
+	case "stable", "dev":
+		wantDev := req.Channel == "dev"
+		dev = &wantDev
+	default:
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("unknown update channel %q", req.Channel))
+		return
+	}
+	results, err := a.nodeService.UpdatePanels(req.Ids, dev)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.updateStarted"), results, err)
 }
 

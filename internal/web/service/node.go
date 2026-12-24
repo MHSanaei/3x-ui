@@ -45,6 +45,7 @@ type HeartbeatPatch struct {
 	LatencyMs          int
 	XrayVersion        string
 	PanelVersion       string
+	UpdateChannel      string
 	Guid               string
 	CpuPct             float64
 	MemPct             float64
@@ -898,8 +899,8 @@ type NodeUpdateResult struct {
 
 // UpdatePanels triggers the official self-updater on each given node. Only
 // enabled, online nodes are eligible — an offline node can't be reached, so it
-// is reported as skipped rather than silently dropped.
-func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
+// is reported as skipped rather than silently dropped. See Remote.UpdatePanel for dev.
+func (s *NodeService) UpdatePanels(ids []int, dev *bool) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
@@ -984,6 +985,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"latency_ms":          p.LatencyMs,
 		"xray_version":        p.XrayVersion,
 		"panel_version":       p.PanelVersion,
+		"update_channel":      p.UpdateChannel,
 		"cpu_pct":             p.CpuPct,
 		"mem_pct":             p.MemPct,
 		"uptime_secs":         p.UptimeSecs,
@@ -1540,6 +1542,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayState          string
 		xrayError          string
 		panelVersion       string
+		updateChannel      string
 		panelGuid          string
 	)
 	patch.SupportsOnline = resp.Header.Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion
@@ -1587,6 +1590,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayState = st.XrayState
 		xrayError = st.XrayErrorMsg
 		panelVersion = st.PanelVersion
+		updateChannel = st.UpdateChannel
 		panelGuid = st.PanelGuid
 	} else {
 		var envelope struct {
@@ -1600,8 +1604,9 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 					State    string `json:"state"`
 					ErrorMsg string `json:"errorMsg"`
 				} `json:"xray"`
-				PanelVersion string `json:"panelVersion"`
-				PanelGuid    string `json:"panelGuid"`
+				PanelVersion  string `json:"panelVersion"`
+				UpdateChannel string `json:"updateChannel"`
+				PanelGuid     string `json:"panelGuid"`
 			} `json:"obj"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
@@ -1641,6 +1646,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayState = o.Xray.State
 		xrayError = o.Xray.ErrorMsg
 		panelVersion = o.PanelVersion
+		updateChannel = o.UpdateChannel
 		panelGuid = o.PanelGuid
 	}
 	patch.UnavailableMetrics = unavailableMetrics
@@ -1655,6 +1661,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	patch.XrayState = xrayState
 	patch.XrayError = xrayError
 	patch.PanelVersion = panelVersion
+	patch.UpdateChannel = knownUpdateChannel(updateChannel)
 	if len(panelGuid) > maxPanelGuidLen {
 		patch.LastError = fmt.Sprintf("remote panel reported a %d-byte panelGuid", len(panelGuid))
 		return patch, errors.New(patch.LastError)
@@ -1677,6 +1684,14 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	patch.configLimitHeader = resp.Header.Get(wirecodec.ConfigLimitHeader)
 	patch.capsObserved = true
 	return patch, nil
+}
+
+// knownUpdateChannel drops any other value a node or its sub-node list may publish.
+func knownUpdateChannel(channel string) string {
+	if channel == "stable" || channel == "dev" {
+		return channel
+	}
+	return ""
 }
 
 type ProbeResultUI struct {

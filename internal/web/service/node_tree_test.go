@@ -38,7 +38,9 @@ func TestGetNodeTree_SurfacesTransitiveNodeNestedUnderParent(t *testing.T) {
 	// The heartbeat learned that Node2 manages Node3.
 	nodeDescendantsMu.Lock()
 	nodeDescendantsCache[1] = []model.NodeSummary{{
-		Guid: "node3-guid", ParentGuid: "node2-guid", Name: "Node3", Address: "10.0.0.3", Status: "online",
+		Guid: "node3-guid", ParentGuid: "node2-guid", Name: "Node3", Address: "10.0.0.3", Status: "online", UpdateChannel: "dev",
+	}, {
+		Guid: "node4-guid", ParentGuid: "node2-guid", Name: "Node4", Address: "10.0.0.4", Status: "online", UpdateChannel: "toString",
 	}}
 	nodeDescendantsMu.Unlock()
 	t.Cleanup(func() {
@@ -64,6 +66,14 @@ func TestGetNodeTree_SurfacesTransitiveNodeNestedUnderParent(t *testing.T) {
 	if node2 == nil || node3 == nil {
 		t.Fatalf("expected Node2 + transitive Node3, got %d nodes", len(tree))
 		return
+	}
+	for _, n := range tree {
+		if n.Guid == "node4-guid" && n.UpdateChannel != "" {
+			t.Errorf("unknown sub-node channel %q was relayed", n.UpdateChannel)
+		}
+	}
+	if node3.UpdateChannel != "dev" {
+		t.Errorf("Node3 update channel = %q, want dev", node3.UpdateChannel)
 	}
 	if node2.ParentGuid != selfGuid {
 		t.Errorf("Node2 parent = %q, want this panel's GUID %q", node2.ParentGuid, selfGuid)

@@ -962,6 +962,7 @@ type Node struct {
 	LatencyMs     int     `json:"latencyMs" example:"42"`
 	XrayVersion   string  `json:"xrayVersion" example:"25.10.31"`
 	PanelVersion  string  `json:"panelVersion" gorm:"column:panel_version" example:"v3.x.x"`
+	UpdateChannel string  `json:"updateChannel" gorm:"column:update_channel" example:"stable"` // stable|dev, empty = not reported
 	CpuPct        float64 `json:"cpuPct" example:"23.5"`
 	MemPct        float64 `json:"memPct" example:"45.1"`
 	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
@@ -1030,6 +1031,7 @@ type NodeSummary struct {
 	LastHeartbeat int64  `json:"lastHeartbeat"`
 	LatencyMs     int    `json:"latencyMs"`
 	PanelVersion  string `json:"panelVersion"`
+	UpdateChannel string `json:"updateChannel,omitempty"`
 	XrayVersion   string `json:"xrayVersion"`
 	// XrayState/XrayError forwarded so masters can surface xray failure on transitive sub-nodes too.
 	XrayState string         `json:"xrayState"`

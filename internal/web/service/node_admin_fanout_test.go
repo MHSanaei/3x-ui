@@ -144,7 +144,7 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 	var results []NodeUpdateResult
 	go func() {
 		defer close(done)
-		results, _ = (&NodeService{}).UpdatePanels(ids, false)
+		results, _ = (&NodeService{}).UpdatePanels(ids, nil)
 	}()
 	t.Cleanup(func() { gate.open(); <-done })
 	gate.waitAll(t, 3, "UpdatePanels")

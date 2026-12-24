@@ -1350,6 +1350,7 @@ export interface Node {
   tlsVerifyMode: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
+  updateChannel: string;
   updatedAt: number;
   uptimeSecs: number;
   xrayError: string;
@@ -1526,6 +1527,7 @@ export interface NodeView {
   tlsVerifyMode: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
+  updateChannel: string;
   updatedAt: number;
   uptimeSecs: number;
   xrayError: string;
@@ -1758,6 +1760,7 @@ export interface Status {
   tcpCount: number;
   udpCount: number;
   unavailableMetrics?: string[];
+  updateChannel: string;
   uptime: number;
   xray: unknown;
 }

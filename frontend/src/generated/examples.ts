@@ -1591,6 +1591,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "unavailableMetrics": [
       ""
     ],
+    "updateChannel": "stable",
     "updatedAt": 1700000000,
     "uptimeSecs": 86400,
     "xrayError": "",
@@ -1828,6 +1829,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "unavailableMetrics": [
       ""
     ],
+    "updateChannel": "stable",
     "updatedAt": 1700003600,
     "uptimeSecs": 86400,
     "xrayError": "",
@@ -2103,6 +2105,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "unavailableMetrics": [
       ""
     ],
+    "updateChannel": "",
     "uptime": 0,
     "xray": null
   },

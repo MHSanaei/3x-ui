@@ -5797,6 +5797,11 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "updateChannel": {
+        "description": "stable|dev, empty = not reported",
+        "example": "stable",
+        "type": "string"
+      },
       "updatedAt": {
         "example": 1700000000,
         "format": "int64",
@@ -5857,6 +5862,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "sharedRouting",
       "status",
       "tlsVerifyMode",
+      "updateChannel",
       "updatedAt",
       "uptimeSecs",
       "xrayError",
@@ -6654,6 +6660,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "updateChannel": {
+        "example": "stable",
+        "type": "string"
+      },
       "updatedAt": {
         "example": 1700003600,
         "format": "int64",
@@ -6715,6 +6725,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "sharedRouting",
       "status",
       "tlsVerifyMode",
+      "updateChannel",
       "updatedAt",
       "uptimeSecs",
       "xrayError",
@@ -7675,6 +7686,9 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "updateChannel": {
+        "type": "string"
+      },
       "uptime": {
         "format": "int64",
         "type": "integer"
@@ -7701,6 +7715,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "swap",
       "tcpCount",
       "udpCount",
+      "updateChannel",
       "uptime",
       "xray"
     ],

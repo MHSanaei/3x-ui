@@ -34,6 +34,7 @@ type NodeView struct {
 	LatencyMs           int                  `json:"latencyMs" example:"42"`
 	XrayVersion         string               `json:"xrayVersion" example:"25.10.31"`
 	PanelVersion        string               `json:"panelVersion" example:"v3.x.x"`
+	UpdateChannel       string               `json:"updateChannel" example:"stable"`
 	CpuPct              float64              `json:"cpuPct" example:"12.5"`
 	MemPct              float64              `json:"memPct" example:"45.2"`
 	UptimeSecs          uint64               `json:"uptimeSecs" example:"86400"`
@@ -90,6 +91,7 @@ func toNodeView(n *model.Node) *NodeView {
 		LatencyMs:           n.LatencyMs,
 		XrayVersion:         n.XrayVersion,
 		PanelVersion:        n.PanelVersion,
+		UpdateChannel:       n.UpdateChannel,
 		CpuPct:              n.CpuPct,
 		MemPct:              n.MemPct,
 		UptimeSecs:          n.UptimeSecs,

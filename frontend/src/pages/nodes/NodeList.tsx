@@ -71,6 +71,11 @@ interface NodeListProps {
   restartingIds?: ReadonlySet<number>;
 }
 
+const CHANNEL_LABELS: Record<NonNullable<NodeRecord['updateChannel']>, string> = {
+  stable: 'pages.nodes.stableChannel',
+  dev: 'pages.index.devChannel',
+};
+
 const noRestarts: ReadonlySet<number> = new Set();
 
 function isUpdateEligible(n: NodeRecord): boolean {
@@ -992,19 +997,23 @@ export default function NodeList({
         onCell: labelled(t('pages.nodes.panelVersion')),
         render: (_value, row) => {
           const managed = managedNode(row);
+          const channel = row.node.updateChannel && CHANNEL_LABELS[row.node.updateChannel];
           return (
-            <span className="node-panel-line">
-              <bdi>{row.node.panelVersion || '—'}</bdi>
-              {managed &&
-                isUpdateEligible(managed) &&
-                isPanelUpdateAvailable(latestVersion, managed.panelVersion || '') && (
-                  <RowAction
-                    label={t('pages.nodes.updateAvailable')}
-                    icon={<CloudDownloadOutlined aria-hidden />}
-                    onClick={() => onUpdateNode(managed)}
-                  />
-                )}
-            </span>
+            <>
+              <span className="node-panel-line">
+                <bdi>{row.node.panelVersion || '—'}</bdi>
+                {managed &&
+                  isUpdateEligible(managed) &&
+                  isPanelUpdateAvailable(latestVersion, managed.panelVersion || '') && (
+                    <RowAction
+                      label={t('pages.nodes.updateAvailable')}
+                      icon={<CloudDownloadOutlined aria-hidden />}
+                      onClick={() => onUpdateNode(managed)}
+                    />
+                  )}
+              </span>
+              {channel && <small className="node-update-channel">{t(channel)}</small>}
+            </>
           );
         },
       },

@@ -5823,6 +5823,11 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "description": "stable|dev, empty = not reported",
+            "example": "stable",
+            "type": "string"
+          },
           "updatedAt": {
             "example": 1700000000,
             "format": "int64",
@@ -5883,6 +5888,7 @@
           "sharedRouting",
           "status",
           "tlsVerifyMode",
+          "updateChannel",
           "updatedAt",
           "uptimeSecs",
           "xrayError",
@@ -6680,6 +6686,10 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "example": "stable",
+            "type": "string"
+          },
           "updatedAt": {
             "example": 1700003600,
             "format": "int64",
@@ -6741,6 +6751,7 @@
           "sharedRouting",
           "status",
           "tlsVerifyMode",
+          "updateChannel",
           "updatedAt",
           "uptimeSecs",
           "xrayError",
@@ -7701,6 +7712,9 @@
             },
             "type": "array"
           },
+          "updateChannel": {
+            "type": "string"
+          },
           "uptime": {
             "format": "int64",
             "type": "integer"
@@ -7727,6 +7741,7 @@
           "swap",
           "tcpCount",
           "udpCount",
+          "updateChannel",
           "uptime",
           "xray"
         ],
@@ -11203,6 +11218,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "",
                     "uptime": 0,
                     "xray": null
                   }
@@ -18413,6 +18429,7 @@
                       "unavailableMetrics": [
                         ""
                       ],
+                      "updateChannel": "stable",
                       "updatedAt": 1700003600,
                       "uptimeSecs": 86400,
                       "xrayError": "",
@@ -18689,6 +18706,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "stable",
                     "updatedAt": 1700003600,
                     "uptimeSecs": 86400,
                     "xrayError": "",
@@ -18849,6 +18867,7 @@
                     "unavailableMetrics": [
                       ""
                     ],
+                    "updateChannel": "stable",
                     "updatedAt": 1700003600,
                     "uptimeSecs": 86400,
                     "xrayError": "",
@@ -19324,7 +19343,7 @@
         "tags": [
           "Nodes"
         ],
-        "summary": "Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set \"dev\": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.",
+        "summary": "Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. \"channel\" applies to this run only: \"node\" (the default) follows each node's own channel setting, \"stable\" installs the latest stable release and \"dev\" the rolling per-commit dev build. The older \"dev\": true still means \"dev\"; \"dev\": false means \"node\". Returns a per-node result list.",
         "operationId": "post_panel_api_nodes_updatePanel",
         "requestBody": {
           "required": true,
@@ -19339,7 +19358,7 @@
                   2,
                   3
                 ],
-                "dev": false
+                "channel": "node"
               }
             }
           }
@@ -25293,6 +25312,7 @@
                   "unavailableMetrics": [
                     ""
                   ],
+                  "updateChannel": "stable",
                   "updatedAt": 1700003600,
                   "uptimeSecs": 86400,
                   "xrayError": "",

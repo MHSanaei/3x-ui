@@ -30,6 +30,7 @@ func TestServerStatusProtoRoundTripAndTelemetryParity(t *testing.T) {
 		LogicalPro:         8,
 		CpuSpeedMhz:        2400.25,
 		PanelVersion:       "3.9.0",
+		UpdateChannel:      "dev",
 		PanelGuid:          "node-guid-123",
 		Uptime:             86400,
 		Loads:              []float64{0.5, 1.25, 2.0},

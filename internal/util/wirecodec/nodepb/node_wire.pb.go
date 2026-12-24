@@ -4280,6 +4280,7 @@ type NodeSummary struct {
 	Enabled       *bool                  `protobuf:"varint,14,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
 	BasePath      string                 `protobuf:"bytes,15,opt,name=base_path,json=basePath,proto3" json:"base_path,omitempty"`
 	Telemetry     *NodeTelemetry         `protobuf:"bytes,16,opt,name=telemetry,proto3,oneof" json:"telemetry,omitempty"`
+	UpdateChannel string                 `protobuf:"bytes,17,opt,name=update_channel,json=updateChannel,proto3" json:"update_channel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4424,6 +4425,13 @@ func (x *NodeSummary) GetTelemetry() *NodeTelemetry {
 		return x.Telemetry
 	}
 	return nil
+}
+
+func (x *NodeSummary) GetUpdateChannel() string {
+	if x != nil {
+		return x.UpdateChannel
+	}
+	return ""
 }
 
 type NodeSummaryList struct {
@@ -4719,6 +4727,7 @@ type ServerStatus struct {
 	AppStatsThreads     uint32                   `protobuf:"varint,41,opt,name=app_stats_threads,json=appStatsThreads,proto3" json:"app_stats_threads,omitempty"`
 	AppStatsMem         uint64                   `protobuf:"varint,42,opt,name=app_stats_mem,json=appStatsMem,proto3" json:"app_stats_mem,omitempty"`
 	AppStatsUptime      uint64                   `protobuf:"varint,43,opt,name=app_stats_uptime,json=appStatsUptime,proto3" json:"app_stats_uptime,omitempty"`
+	UpdateChannel       string                   `protobuf:"bytes,44,opt,name=update_channel,json=updateChannel,proto3" json:"update_channel,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -5052,6 +5061,13 @@ func (x *ServerStatus) GetAppStatsUptime() uint64 {
 		return x.AppStatsUptime
 	}
 	return 0
+}
+
+func (x *ServerStatus) GetUpdateChannel() string {
+	if x != nil {
+		return x.UpdateChannel
+	}
+	return ""
 }
 
 type ServerStatusResponse struct {
@@ -6660,7 +6676,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\a_load15B\x0e\n" +
 	"\f_uptime_secsB\t\n" +
 	"\a_net_upB\v\n" +
-	"\t_net_down\"\x9d\x04\n" +
+	"\t_net_down\"\xc4\x04\n" +
 	"\vNodeSummary\x12\x12\n" +
 	"\x04guid\x18\x01 \x01(\tR\x04guid\x12\x1f\n" +
 	"\vparent_guid\x18\x02 \x01(\tR\n" +
@@ -6682,7 +6698,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"xray_error\x18\r \x01(\tR\txrayError\x12\x1d\n" +
 	"\aenabled\x18\x0e \x01(\bH\x00R\aenabled\x88\x01\x01\x12\x1b\n" +
 	"\tbase_path\x18\x0f \x01(\tR\bbasePath\x12E\n" +
-	"\ttelemetry\x18\x10 \x01(\v2\".wirecodec.nodepb.v1.NodeTelemetryH\x01R\ttelemetry\x88\x01\x01B\n" +
+	"\ttelemetry\x18\x10 \x01(\v2\".wirecodec.nodepb.v1.NodeTelemetryH\x01R\ttelemetry\x88\x01\x01\x12%\n" +
+	"\x0eupdate_channel\x18\x11 \x01(\tR\rupdateChannelB\n" +
 	"\n" +
 	"\b_enabledB\f\n" +
 	"\n" +
@@ -6707,7 +6724,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\n" +
 	"HostsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x129\n" +
-	"\x05value\x18\x02 \x01(\v2#.wirecodec.nodepb.v1.NodeOnlineHostR\x05value:\x028\x01\"\xa3\r\n" +
+	"\x05value\x18\x02 \x01(\v2#.wirecodec.nodepb.v1.NodeOnlineHostR\x05value:\x028\x01\"\xca\r\n" +
 	"\fServerStatus\x12^\n" +
 	"\x11network_interface\x18\x01 \x01(\v2,.wirecodec.nodepb.v1.NetworkTrafficSelectionH\x00R\x10networkInterface\x88\x01\x01\x12%\n" +
 	"\x0eresource_scope\x18\x02 \x01(\tR\rresourceScope\x12/\n" +
@@ -6762,7 +6779,8 @@ const file_node_wire_proto_rawDesc = "" +
 	"publicIpV6\x12*\n" +
 	"\x11app_stats_threads\x18) \x01(\rR\x0fappStatsThreads\x12\"\n" +
 	"\rapp_stats_mem\x18* \x01(\x04R\vappStatsMem\x12(\n" +
-	"\x10app_stats_uptime\x18+ \x01(\x04R\x0eappStatsUptimeB\x14\n" +
+	"\x10app_stats_uptime\x18+ \x01(\x04R\x0eappStatsUptime\x12%\n" +
+	"\x0eupdate_channel\x18, \x01(\tR\rupdateChannelB\x14\n" +
 	"\x12_network_interfaceB\x14\n" +
 	"\x12_sample_age_millisB\x10\n" +
 	"\x0e_mem_available\"\xbe\x01\n" +
