@@ -202,6 +202,29 @@ func TestTraverseACLOnDisposableDirectory(t *testing.T) {
 	}
 }
 
+func TestEnsureTraverseACLWithRealRunnerPermissions(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("requires root on a disposable Linux test host")
+	}
+	for _, tool := range []string{"runuser", "getfacl", "setfacl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is unavailable: %v", tool, err)
+		}
+	}
+	dir, err := os.MkdirTemp("/var/tmp", "xui-traverse-acl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(dir) })
+
+	host := &hostPrepHelper{}
+	for range 2 {
+		if err := host.ensureTraverseACL(t.Context(), "nobody", dir, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCLISettingEnablePostgresAutoMaintenanceRejectsSQLite(t *testing.T) {
 	t.Setenv("XUI_DB_TYPE", "sqlite")
 	t.Setenv("XUI_DB_DSN", "")

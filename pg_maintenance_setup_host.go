@@ -405,6 +405,10 @@ func (h *hostPrepHelper) ensureTraverseACL(ctx context.Context, runnerUser, targ
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("resolved path is not a directory: %s", realTarget)
 	}
+	// Check actual traversal as the runner, including named ACL entries.
+	canTraverse := func(dir string) bool {
+		return exec.CommandContext(ctx, "runuser", "-u", runnerUser, "--", "/bin/sh", "-c", "cd \"$1\"", "sh", dir).Run() == nil
+	}
 	parts := strings.Split(strings.TrimPrefix(realTarget, "/"), "/")
 	current := ""
 	for _, part := range parts {
@@ -412,7 +416,7 @@ func (h *hostPrepHelper) ensureTraverseACL(ctx context.Context, runnerUser, targ
 			continue
 		}
 		current += "/" + part
-		if exec.CommandContext(ctx, "runuser", "-u", runnerUser, "--", "test", "-x", current).Run() == nil {
+		if canTraverse(current) {
 			continue
 		}
 		if _, lookErr := exec.LookPath("setfacl"); lookErr != nil {
@@ -438,7 +442,7 @@ func (h *hostPrepHelper) ensureTraverseACL(ctx context.Context, runnerUser, targ
 		if out, err := setCmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("failed to apply minimal traversal ACL on %s: %s", current, strings.TrimSpace(string(out)))
 		}
-		if exec.CommandContext(ctx, "runuser", "-u", runnerUser, "--", "test", "-x", current).Run() != nil {
+		if !canTraverse(current) {
 			return fmt.Errorf("%s still cannot traverse %s after applying ACL", runnerUser, current)
 		}
 	}
