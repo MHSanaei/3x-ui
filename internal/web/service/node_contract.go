@@ -44,6 +44,9 @@ type NodeView struct {
 	LastError           string               `json:"lastError" example:""`
 	XrayState           string               `json:"xrayState" example:"running"`
 	XrayError           string               `json:"xrayError" example:""`
+	// Nil until the node declares capabilities.panelUpdate in its status response:
+	// false = it runs the official updater, true = it manages upgrades itself.
+	PanelUpdateDisabled *bool                `json:"panelUpdateDisabled,omitempty" example:"false"`
 	ConfigDirty         bool                 `json:"configDirty" example:"false"`
 	ConfigDirtyAt       int64                `json:"configDirtyAt" example:"0"`
 	SharedRouting       bool                 `json:"sharedRouting" example:"false"`
@@ -100,6 +103,7 @@ func toNodeView(n *model.Node) *NodeView {
 		LastError:           n.LastError,
 		XrayState:           n.XrayState,
 		XrayError:           n.XrayError,
+		PanelUpdateDisabled: n.PanelUpdateDisabled,
 		ConfigDirty:         n.ConfigDirty,
 		ConfigDirtyAt:       n.ConfigDirtyAt,
 		SharedRouting:       n.SharedRouting,

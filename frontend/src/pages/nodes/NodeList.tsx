@@ -78,7 +78,14 @@ interface NodeListProps {
 const noRestarts: ReadonlySet<number> = new Set();
 
 function isUpdateEligible(n: NodeRecord): boolean {
-  return !!n.enable && n.status === 'online' && supportsExplicitUpdateChannel(n.panelVersion);
+  return (
+    !!n.enable &&
+    n.status === 'online' &&
+    // A node that declares capabilities.panelUpdate:false manages its own
+    // upgrades; the controller must not offer it the official updater.
+    n.panelUpdateDisabled !== true &&
+    supportsExplicitUpdateChannel(n.panelVersion)
+  );
 }
 
 // A node also serves clients on inbounds this panel does not sync; when it reports

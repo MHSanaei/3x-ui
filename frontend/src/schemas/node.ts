@@ -32,6 +32,9 @@ export const NodeRecordSchema = z
     netUp: z.number().optional(),
     xrayVersion: z.string().optional(),
     panelVersion: z.string().optional(),
+    // The node's own capabilities.panelUpdate declaration (issue #7706): true =
+    // it cannot run the official panel updater. Absent/null = not declared.
+    panelUpdateDisabled: z.boolean().nullish(),
     uptimeSecs: z.number().optional(),
     unavailableMetrics: z.array(z.string()).optional(),
     telemetry: NodeTelemetrySchema.optional(),

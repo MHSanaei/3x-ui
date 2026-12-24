@@ -46,7 +46,11 @@ type HeartbeatPatch struct {
 	LatencyMs          int
 	XrayVersion        string
 	PanelVersion       string
-	Guid               string
+	// PanelUpdateDisabled is the node's capabilities.panelUpdate declaration.
+	// Only meaningful when panelUpdateObserved is set: an older node build sends
+	// no capabilities object, which must not erase a previously learned value.
+	PanelUpdateDisabled  *bool
+	Guid                 string
 	CpuPct             float64
 	MemPct             float64
 	UptimeSecs         uint64
@@ -63,10 +67,11 @@ type HeartbeatPatch struct {
 	XrayState string
 	XrayError string
 
-	capsHeader        string
-	capsObserved      bool
-	protoRejected     bool
-	configLimitHeader string
+	capsHeader           string
+	capsObserved         bool
+	protoRejected        bool
+	configLimitHeader    string
+	panelUpdateObserved  bool
 }
 
 type NodeService struct{}
@@ -964,6 +969,10 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 		switch {
 		case !n.Enable:
 			res.Error = "node is disabled"
+		case n.PanelUpdateDisabled != nil && *n.PanelUpdateDisabled:
+			// The node itself declared it has no official updater; a remote RPC
+			// would 404 there (issue #7706).
+			res.Error = "node does not support the official panel updater"
 		case n.Status != "online":
 			res.Error = "node is offline"
 		default:
@@ -1055,6 +1064,9 @@ func (s *NodeService) dispatchVerifiedPanelUpdate(
 		if !current.Enable || current.Status != "online" {
 			return nil, fmt.Errorf("node is no longer enabled and online")
 		}
+		if current.PanelUpdateDisabled != nil && *current.PanelUpdateDisabled {
+			return nil, fmt.Errorf("node does not support the official panel updater")
+		}
 		if !runtime.SameNodeEnrollment(&enrolled, current) {
 			return nil, fmt.Errorf("node enrollment changed during update preflight")
 		}
@@ -1079,6 +1091,11 @@ func (s *NodeService) dispatchVerifiedPanelUpdate(
 	reportedGUID := strings.TrimSpace(patch.Guid)
 	if knownGUID != "" && reportedGUID != "" && knownGUID != reportedGUID {
 		return fmt.Errorf("node identity changed during update preflight")
+	}
+	// The live status response outranks the stored flag: a node that just
+	// declared capabilities.panelUpdate:false is refused before any RPC.
+	if patch.panelUpdateObserved && patch.PanelUpdateDisabled != nil && *patch.PanelUpdateDisabled {
+		return fmt.Errorf("node does not support the official panel updater")
 	}
 
 	reported := strings.TrimSpace(patch.PanelVersion)
@@ -1204,6 +1221,11 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
+	}
+	// The panel-update capability is likewise only written when observed, so a
+	// node build without a capabilities object never erases a learned value.
+	if p.panelUpdateObserved && p.PanelUpdateDisabled != nil {
+		updates["panel_update_disabled"] = *p.PanelUpdateDisabled
 	}
 	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
 	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
@@ -1810,6 +1832,12 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 				} `json:"xray"`
 				PanelVersion string `json:"panelVersion"`
 				PanelGuid    string `json:"panelGuid"`
+				// capabilities.panelUpdate: an explicit false declares the node
+				// cannot run the official panel updater (issue #7706).
+				Capabilities *struct {
+					PanelUpdate *bool `json:"panelUpdate"`
+				} `json:"capabilities"`
+
 			} `json:"obj"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
@@ -1850,6 +1878,14 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 		xrayError = o.Xray.ErrorMsg
 		panelVersion = o.PanelVersion
 		panelGuid = o.PanelGuid
+		if o.Capabilities != nil && o.Capabilities.PanelUpdate != nil {
+			// The node declares whether the official updater runs there; the
+			// stored flag records the inverse (its "disabled" form) while
+			// keeping explicit values distinct from an absent field.
+			disabled := !*o.Capabilities.PanelUpdate
+			patch.PanelUpdateDisabled = &disabled
+			patch.panelUpdateObserved = true
+		}
 	}
 	patch.UnavailableMetrics = unavailableMetrics
 	patch.Telemetry = sample

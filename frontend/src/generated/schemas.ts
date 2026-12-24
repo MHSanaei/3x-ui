@@ -5721,6 +5721,11 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundTag": {
         "type": "string"
       },
+      "panelUpdateDisabled": {
+        "description": "PanelUpdateDisabled is the node's own declaration that it cannot run the\nofficial panel updater: its status response carries\n\"capabilities\": {\"panelUpdate\": false} (a third-party node managing its\nown upgrades). Nil = never declared; explicit true clears the flag.\nHeartbeat-observed, never user-edited.",
+        "nullable": true,
+        "type": "boolean"
+      },
       "panelVersion": {
         "example": "v3.x.x",
         "type": "string"
@@ -6589,6 +6594,12 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundTag": {
         "example": "direct",
         "type": "string"
+      },
+      "panelUpdateDisabled": {
+        "description": "Nil until the node declares capabilities.panelUpdate in its status response:\nfalse = it runs the official updater, true = it manages upgrades itself.",
+        "example": false,
+        "nullable": true,
+        "type": "boolean"
       },
       "panelVersion": {
         "example": "v3.x.x",
