@@ -52,7 +52,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.93.0",
-    "react-i18next": "^18.0.3",
+    "react-i18next": "^18.0.4",
     "react-router": "^8.5.5",
     "swagger-ui-react": "^5.36.0",
     "uplot": "^1.6.32",
