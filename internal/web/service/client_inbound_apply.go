@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -811,6 +812,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			inboundSvc.applyLocalAmneziaWG(oldInbound.Id)
 		} else if oldInbound.Protocol == model.TUIC {
 			inboundSvc.applyLocalTuic(oldInbound.Id)
+		} else if virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol) {
+			if err := virtualtunnel.ReconcileInbound(oldInbound.Id); err != nil {
+				return needRestart, err
+			}
 		} else {
 			cipher := ""
 			if oldInbound.Protocol == model.Shadowsocks {
@@ -1503,7 +1508,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 	// the email must not suppress removing the user from this inbound's Xray.
 	var rt runtime.Runtime
 	var push bool
-	if len(email) > 0 && (oldInbound.NodeID != nil || needApiDel) {
+	if len(email) > 0 && (oldInbound.NodeID != nil || needApiDel) && !virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol) {
 		r, p, _, perr := inboundSvc.nodePushPlan(oldInbound)
 		if perr != nil {
 			return false, perr
@@ -1571,6 +1576,10 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				inboundSvc.applyLocalAmneziaWG(oldInbound.Id)
 			} else if oldInbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(oldInbound.Id)
+			} else if virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol) {
+				if err := virtualtunnel.ReconcileInbound(oldInbound.Id, email); err != nil {
+					logger.Warningf("virtual tunnel %d reconcile failed: %v", oldInbound.Id, err)
+				}
 			} else if needApiDel {
 				// Local inbound: a disabled client isn't in the running Xray, so only
 				// a live one (needApiDel) needs an API removal.

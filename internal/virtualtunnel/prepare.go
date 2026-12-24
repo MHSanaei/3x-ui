@@ -229,6 +229,7 @@ exit 1
 		"persist-key",
 		"persist-tun",
 		"status "+filepath.Join(dir, "status.log")+" 10",
+		"management "+openVPNManagementSocketPath(dir)+" unix",
 		"verb 3",
 	)
 	conf := filepath.Join(dir, "server.conf")

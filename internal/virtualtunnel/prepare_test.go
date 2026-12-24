@@ -66,6 +66,22 @@ func TestPrepareOpenVPNCreatesPKI(t *testing.T) {
 	}
 }
 
+func TestPrepareOpenVPNAddsManagementSocket(t *testing.T) {
+	dir := t.TempDir()
+	tunnel := &model.VirtualTunnel{Id: 7, Protocol: ProtocolOpenVPN, Config: `{}`}
+	if _, err := prepareOpenVPN(tunnel, dir); err != nil {
+		t.Fatalf("prepareOpenVPN: %v", err)
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "server.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "management " + openVPNManagementSocketPath(dir) + " unix"
+	if !strings.Contains(string(conf), want) {
+		t.Fatalf("server.conf missing %q:\n%s", want, conf)
+	}
+}
+
 func TestPrepareRejectsBadSettings(t *testing.T) {
 	cases := []struct {
 		name   string

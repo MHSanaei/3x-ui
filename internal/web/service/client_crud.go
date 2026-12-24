@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -2000,6 +2001,12 @@ func (s *ClientService) updateBatchedNonTunnel(
 	var errs []error
 	outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
 		wp := activePlans[i]
+		if virtualtunnel.IsVirtualInboundProtocol(wp.inbound.Protocol) {
+			if err := virtualtunnel.ReconcileInbound(wp.inbound.Id); err != nil {
+				return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, err)}
+			}
+			return inboundApplyOutcome{}
+		}
 		revoking := clientEditRevokesAccess(&wp.oldClient, &wp.newClient)
 		rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
 		if perr != nil {

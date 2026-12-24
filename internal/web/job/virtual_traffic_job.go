@@ -32,6 +32,7 @@ func virtualInboundTraffics(usages []virtualtunnel.OpenVPNUsage) ([]*xray.Traffi
 }
 
 func (j *VirtualTrafficJob) Run() {
+	virtualtunnel.SyncEnabledInbounds()
 	usages, err := virtualtunnel.CollectOpenVPNUsage()
 	if err != nil {
 		logger.Warning("OpenVPN traffic collection:", err)
@@ -39,11 +40,9 @@ func (j *VirtualTrafficJob) Run() {
 	}
 	traffics, clients := virtualInboundTraffics(usages)
 	if len(traffics) > 0 {
-		_, clientsDisabled, err := j.inboundService.AddTraffic(traffics, clients)
+		_, _, err := j.inboundService.AddTraffic(traffics, clients)
 		if err != nil {
 			logger.Warning("OpenVPN traffic accounting:", err)
-		} else if clientsDisabled {
-			virtualtunnel.RestartEnabledInbounds()
 		}
 	}
 	emails, tags, err := virtualtunnel.OpenVPNOnline()

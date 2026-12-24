@@ -7,6 +7,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -189,6 +190,18 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		}
 		if plan.inbound.Protocol == model.TUIC {
 			s.applyLocalTuic(plan.inbound.Id)
+			continue
+		}
+		if virtualtunnel.IsVirtualInboundProtocol(plan.inbound.Protocol) {
+			if plan.action == trafficRemoveUser || plan.action == trafficAddUser {
+				var kick []string
+				if plan.action == trafficRemoveUser && plan.email != "" {
+					kick = append(kick, plan.email)
+				}
+				if err := virtualtunnel.ReconcileInbound(plan.inbound.Id, kick...); err != nil {
+					logger.Warningf("virtual tunnel %d reconcile failed: %v", plan.inbound.Id, err)
+				}
+			}
 			continue
 		}
 		rt, err := s.runtimeFor(&plan.inbound)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -90,7 +91,123 @@ func RefreshInbound(id int) error {
 	if !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
 		return nil
 	}
-	return RestartInbound(&inbound)
+	return reconcileInbound(&inbound)
+}
+
+var (
+	virtualInboundRunning = func(id int) bool { return InboundStatus(id).Running }
+	restartVirtualInbound = RestartInbound
+)
+
+// ReconcileInbound rewrites credentials and kills removed or rotated OpenVPN sessions.
+func ReconcileInbound(id int, forceKickEmails ...string) error {
+	var inbound model.Inbound
+	if err := database.GetDB().First(&inbound, id).Error; err != nil {
+		return err
+	}
+	if !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
+		return nil
+	}
+	return reconcileInbound(&inbound, forceKickEmails...)
+}
+
+func reconcileInbound(inbound *model.Inbound, forceKickEmails ...string) error {
+	if inbound == nil || !IsVirtualInboundProtocol(inbound.Protocol) || !inbound.Enable {
+		return nil
+	}
+	dir := inboundDir(inbound.Id)
+	oldUsers := readOpenVPNUsers(filepath.Join(dir, "users.tsv"))
+	if _, err := PrepareInbound(inbound); err != nil {
+		return err
+	}
+	newUsers := readOpenVPNUsers(filepath.Join(dir, "users.tsv"))
+	if !virtualInboundRunning(inbound.Id) {
+		return nil
+	}
+	targets := map[string]struct{}{}
+	for email, oldPassword := range oldUsers {
+		if newPassword, ok := newUsers[email]; !ok || newPassword != oldPassword {
+			targets[email] = struct{}{}
+		}
+	}
+	for _, email := range forceKickEmails {
+		if strings.TrimSpace(email) != "" {
+			targets[email] = struct{}{}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	var kickErrs []error
+	for email := range targets {
+		if err := killOpenVPNClient(dir, email); err != nil {
+			kickErrs = append(kickErrs, err)
+		}
+	}
+	if len(kickErrs) > 0 {
+		logger.Warningf("OpenVPN targeted kick failed on inbound %d; restarting it: %v", inbound.Id, errors.Join(kickErrs...))
+		if err := restartVirtualInbound(inbound); err != nil {
+			return errors.Join(errors.Join(kickErrs...), err)
+		}
+	}
+	return nil
+}
+
+func readOpenVPNUsers(path string) map[string]string {
+	users := map[string]string{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return users
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		email, password, ok := strings.Cut(line, "\t")
+		if !ok || email == "" {
+			continue
+		}
+		users[email] = password
+	}
+	return users
+}
+
+// SyncEnabledInbounds reconciles enabled OpenVPN inbounds whose credentials changed.
+func SyncEnabledInbounds() {
+	if database.GetDB() == nil {
+		return
+	}
+	var rows []model.Inbound
+	if err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&rows).Error; err != nil {
+		logger.Warning("OpenVPN credential reconcile:", err)
+		return
+	}
+	for i := range rows {
+		inbound := &rows[i]
+		clients, err := activeInboundClients(inbound.Id)
+		if err != nil {
+			logger.Warningf("OpenVPN reconcile inbound %d: %v", inbound.Id, err)
+			continue
+		}
+		if openVPNUsersMatch(clients, readOpenVPNUsers(filepath.Join(inboundDir(inbound.Id), "users.tsv"))) {
+			continue
+		}
+		if err := reconcileInbound(inbound); err != nil {
+			logger.Warningf("OpenVPN reconcile inbound %d: %v", inbound.Id, err)
+		}
+	}
+}
+
+func openVPNUsersMatch(clients []model.TunnelClient, stored map[string]string) bool {
+	if len(clients) != len(stored) {
+		return false
+	}
+	for _, client := range clients {
+		if stored[client.Email] != client.Password {
+			return false
+		}
+	}
+	return true
 }
 
 // PrepareInbound validates settings and writes the protocol config files.
@@ -117,6 +234,7 @@ func StartInbound(inbound *model.Inbound) error {
 	if err := ApplyNetworkRules(inbound); err != nil {
 		return err
 	}
+	_ = os.Remove(openVPNManagementSocketPath(inboundDir(inbound.Id)))
 	if err := manager.Start(&procman.Spec{
 		Id:      inbound.Id,
 		Name:    inbound.Tag,
@@ -189,23 +307,6 @@ func StartEnabledInbounds() {
 	for i := range inbounds {
 		if err := StartInbound(&inbounds[i]); err != nil {
 			logger.Warningf("virtual tunnel %q startup: %v", inbounds[i].Tag, err)
-		}
-	}
-}
-
-// RestartEnabledInbounds reapplies generated credentials after quota enforcement.
-func RestartEnabledInbounds() {
-	if database.GetDB() == nil {
-		return
-	}
-	inbounds := []model.Inbound{}
-	if err := database.GetDB().Where("enable = ? AND protocol = ?", true, model.OpenVPN).Find(&inbounds).Error; err != nil {
-		logger.Warning("virtual tunnel credential refresh:", err)
-		return
-	}
-	for i := range inbounds {
-		if err := RestartInbound(&inbounds[i]); err != nil {
-			logger.Warningf("virtual tunnel %q credential refresh: %v", inbounds[i].Tag, err)
 		}
 	}
 }
