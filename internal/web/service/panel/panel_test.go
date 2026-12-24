@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -351,5 +352,31 @@ func TestGetUpdateStatus(t *testing.T) {
 	writeStatusFile(t, path, 1, "some-unrecognized-state")
 	if got := svc.GetUpdateStatus(); got.State != updateStatePending {
 		t.Fatalf("unrecognized state normalizes to pending: State = %q, want %q", got.State, updateStatePending)
+	}
+}
+
+func TestStartDetachedUpdateRecordsPIDBeforeRelease(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("detached update launcher only runs on Linux")
+	}
+	resetUpdateSlot(t)
+	if !acquireUpdateSlot(1) {
+		t.Fatal("first acquire: got false, want true")
+	}
+	defer releaseUpdateSlot()
+
+	pid, err := startDetachedUpdate(exec.Command("sh", "-c", "exit 0"))
+	if err != nil {
+		t.Fatalf("startDetachedUpdate: %v", err)
+	}
+	if pid <= 0 {
+		t.Fatalf("startDetachedUpdate returned pid %d, want > 0", pid)
+	}
+
+	updateMu.Lock()
+	gotPID := updatePID
+	updateMu.Unlock()
+	if gotPID != pid {
+		t.Fatalf("recorded updatePID = %d, want %d", gotPID, pid)
 	}
 }

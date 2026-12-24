@@ -300,18 +300,28 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		statusFileEnv,
 		egressEnv,
 	)
-	setDetachedProcess(cmd)
-	if err := cmd.Start(); err != nil {
+	if _, err := startDetachedUpdate(cmd); err != nil {
 		_ = os.Remove(scriptPath)
 		return 0, fmt.Errorf("failed to start panel update job: %w", err)
 	}
+	launched = true
+	return runID, nil
+}
+
+// startDetachedUpdate starts cmd detached, capturing its PID before Release
+// clears cmd.Process.Pid to -1 on non-Windows platforms.
+func startDetachedUpdate(cmd *exec.Cmd) (int, error) {
+	setDetachedProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	pid := cmd.Process.Pid
 	if err := cmd.Process.Release(); err != nil {
 		logger.Warning("failed to release panel update process:", err)
 	}
-	logger.Infof("started panel update job with pid %d", cmd.Process.Pid)
-	recordUpdatePID(cmd.Process.Pid)
-	launched = true
-	return runID, nil
+	logger.Infof("started panel update job with pid %d", pid)
+	recordUpdatePID(pid)
+	return pid, nil
 }
 
 // updateProxyEnvVars forwards ambient proxy env vars to systemd-run's child,
