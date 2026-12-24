@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -84,9 +85,11 @@ func TestClashBalancerGroupsMapStrategiesAndMembers(t *testing.T) {
 	})
 	seedSubBalancer(t, &model.SubBalancer{
 		Remark: "rr", Strategy: "roundRobin", InboundIds: []int{ws.Id}, SortOrder: 3, Enabled: true,
+		Observatory: &model.SubBalancerObservatory{Destination: "http://ignored.example/204", Interval: "5m"},
 	})
 	seedSubBalancer(t, &model.SubBalancer{
 		Remark: "rnd", Strategy: "random", InboundIds: []int{tcp.Id}, SortOrder: 4, Enabled: true,
+		Observatory: &model.SubBalancerObservatory{Destination: "http://ignored.example/204", Interval: "5m"},
 	})
 	seedSubBalancer(t, &model.SubBalancer{
 		Remark: "off", Strategy: "random", InboundIds: []int{tcp.Id}, SortOrder: 5, Enabled: false,
@@ -140,7 +143,7 @@ func TestClashBalancerGroupsMapStrategiesAndMembers(t *testing.T) {
 	}
 
 	rnd := groups["rnd"]
-	if rnd == nil || rnd["type"] != "load-balance" || rnd["strategy"] != "round-robin" {
+	if rnd == nil || rnd["type"] != "load-balance" || rnd["strategy"] != "round-robin" || rnd["url"] != "https://panel.example/204" || clashIntValue(t, rnd["interval"]) != 90 {
 		t.Fatalf("rnd group = %#v", rnd)
 	}
 	if got := strings.Join(clashGroupProxies(t, rnd), ","); got != "tcpin" {
@@ -291,5 +294,124 @@ func TestClashBalancerGroupsSurviveCustomRouting(t *testing.T) {
 	rawRules, _ := asAnySlice(doc["rules"])
 	if len(rawRules) != 2 || rawRules[0] != "DOMAIN,example.com,fast" || rawRules[1] != "MATCH,fast" {
 		t.Fatalf("rules = %#v, want custom rules targeting the balancer group", rawRules)
+	}
+}
+
+func TestClashInvalidStrategyDoesNotLeakHiddenInbound(t *testing.T) {
+	for _, strategy := range []string{"", "fastest"} {
+		t.Run(strategy, func(t *testing.T) {
+			seedSubDB(t)
+			seedSubInbound(t, "s1", "shown", 4751, 1, tcpTLSStream)
+			hidden := seedSubInbound(t, "s1", "hidden", 4752, 2, wsTLSStream)
+			hideInbound(t, hidden)
+			seedSubBalancer(t, &model.SubBalancer{
+				Remark: "broken", Strategy: strategy, InboundIds: []int{hidden.Id}, SortOrder: 1, Enabled: true,
+			})
+
+			svc := NewSubClashService(false, "", false, NewSubService("{{INBOUND}}"))
+			out, _, err := svc.GetClash("s1", "req.example.com")
+			if err != nil {
+				t.Fatalf("GetClash: %v", err)
+			}
+			if strings.Contains(out, "hidden") {
+				t.Fatalf("hidden inbound leaked into Clash profile for unsupported strategy:\n%s", out)
+			}
+			groups := clashGroupsByName(t, decodeClashYAML(t, out))
+			if _, exists := groups["broken"]; exists {
+				t.Fatalf("unsupported strategy must not emit a group: %#v", groups)
+			}
+			if got := strings.Join(clashGroupProxies(t, groups["PROXY"]), ","); got != "shown,DIRECT" {
+				t.Fatalf("PROXY members = %q, want shown,DIRECT", got)
+			}
+		})
+	}
+}
+
+func TestClashHiddenBalancerMemberUnderHostsFirst(t *testing.T) {
+	seedSubDB(t)
+	setHostSortMode(t, "hosts-first")
+	hidden := seedSubInbound(t, "s1", "hidden", 4761, 1, tcpTLSStream)
+	seedSubInbound(t, "s1", "shown", 4762, 2, wsTLSStream)
+	hideInbound(t, hidden)
+	seedSubBalancer(t, &model.SubBalancer{
+		Remark: "auto", Strategy: "random", InboundIds: []int{hidden.Id}, SortOrder: 1, Enabled: true,
+	})
+
+	svc := NewSubClashService(false, "", false, NewSubService("{{INBOUND}}-{{EMAIL}}"))
+	out, _, err := svc.GetClash("s1", "req.example.com")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	doc := decodeClashYAML(t, out)
+	groups := clashGroupsByName(t, doc)
+	if got := strings.Join(clashGroupProxies(t, groups["auto"]), ","); got != "hidden-hidden@e" {
+		t.Fatalf("auto members = %q, want hidden-hidden@e", got)
+	}
+	if got := strings.Join(clashGroupProxies(t, groups["PROXY"]), ","); got != "auto,shown-shown@e,DIRECT" {
+		t.Fatalf("PROXY members = %q", got)
+	}
+}
+
+func TestClashBalancerObservatoryIntervalNormalization(t *testing.T) {
+	seedSubDB(t)
+	tcp := seedSubInbound(t, "s1", "tcpin", 4771, 1, tcpTLSStream)
+	seedSubBalancer(t, &model.SubBalancer{
+		Remark: "fast", Strategy: "leastPing", InboundIds: []int{tcp.Id}, SortOrder: 1, Enabled: true,
+	})
+	for _, tc := range []struct {
+		interval string
+		want     int
+	}{
+		{"0s", 60},
+		{"5s", 10},
+		{"-5s", 10},
+		{"2m", 120},
+	} {
+		t.Run(tc.interval, func(t *testing.T) {
+			svc := NewSubClashService(false, "", false, NewSubService("{{INBOUND}}"))
+			svc.SetObservatoryConfig(fmt.Sprintf(`{"interval":%q}`, tc.interval))
+			out, _, err := svc.GetClash("s1", "req.example.com")
+			if err != nil {
+				t.Fatalf("GetClash: %v", err)
+			}
+			fast := clashGroupsByName(t, decodeClashYAML(t, out))["fast"]
+			if fast == nil {
+				t.Fatalf("fast group missing")
+			}
+			if got := clashIntValue(t, fast["interval"]); got != tc.want {
+				t.Fatalf("interval = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClashBalancerGroupUsableFromRemoteRouting(t *testing.T) {
+	seedSubDB(t)
+	tcp := seedSubInbound(t, "s1", "tcpin", 4781, 1, tcpTLSStream)
+	seedSubBalancer(t, &model.SubBalancer{
+		Remark: "fast", Strategy: "leastPing", InboundIds: []int{tcp.Id}, SortOrder: 1, Enabled: true,
+	})
+	svc := NewSubClashService(false, "", false, NewSubService("{{INBOUND}}"))
+	out, _, err := svc.GetClash("s1", "req.example.com")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	doc := decodeClashYAML(t, out)
+	var remote map[string]any
+	if err := yaml.Unmarshal([]byte(`proxy-groups:
+  - name: Extra
+    type: select
+    proxies: [fast]
+rules:
+  - MATCH,fast
+`), &remote); err != nil {
+		t.Fatalf("decode remote routing: %v", err)
+	}
+	if err := mergeRemoteClashRules(doc, remote, false); err != nil {
+		t.Fatalf("remote routing referencing balancer group rejected: %v", err)
+	}
+	groups := clashGroupsByName(t, doc)
+	if groups["Extra"] == nil || groups["fast"] == nil {
+		t.Fatalf("groups after remote merge = %#v", groups)
 	}
 }

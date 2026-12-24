@@ -46,6 +46,28 @@ func (s *SubClashService) SetObservatoryConfig(cfg string) {
 	s.observatory = service.ParseSubBalancerObservatoryConfig(cfg)
 }
 
+func clashEligibleBalancers(balancers []model.SubBalancer) []model.SubBalancer {
+	if len(balancers) == 0 {
+		return nil
+	}
+	eligible := make([]model.SubBalancer, 0, len(balancers))
+	for _, balancer := range balancers {
+		if clashBalancerStrategySupported(balancer.Strategy) {
+			eligible = append(eligible, balancer)
+		}
+	}
+	return eligible
+}
+
+func clashBalancerStrategySupported(strategy string) bool {
+	switch strategy {
+	case "leastPing", "leastLoad", "roundRobin", "random":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildClashConfig(records []clashProxyRecord, allowDirect bool, balancers []model.SubBalancer, observatory subBalancerObservatoryConfig) map[string]any {
 	proxies := make([]map[string]any, 0, len(records))
 	for _, record := range records {
@@ -156,7 +178,10 @@ func clashBalancerGroup(balancer *model.SubBalancer, members []string, observato
 	default:
 		return nil
 	}
-	effective := service.ResolveSubBalancerObservatory(observatory, balancer.Observatory)
+	effective := observatory
+	if balancer.Strategy == "leastPing" || balancer.Strategy == "leastLoad" {
+		effective = service.ResolveSubBalancerObservatory(observatory, balancer.Observatory)
+	}
 	group := map[string]any{
 		"name":    "",
 		"type":    groupType,
@@ -174,12 +199,14 @@ func clashBalancerGroup(balancer *model.SubBalancer, members []string, observato
 
 func observatorySeconds(raw string) int {
 	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		return 0
+	if err != nil {
+		d = 0
 	}
-	seconds := int(d / time.Second)
-	if seconds < 1 {
-		return 1
+	// Mirror xray's observatory timing normalization for lax stored settings.
+	if d == 0 {
+		d = time.Minute
+	} else if d < 10*time.Second {
+		d = 10 * time.Second
 	}
-	return seconds
+	return int(d / time.Second)
 }

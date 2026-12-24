@@ -4162,14 +4162,14 @@ export const sections: readonly Section[] = [
     id: 'sub-balancers',
     title: 'Subscription Balancers',
     description:
-      'Client-side balancers for the JSON subscription: each enabled balancer is emitted as one extra config document whose members are the proxy outbounds of the selected inbounds (routing.balancers + burstObservatory). Managed in Settings → Sub Balancers.',
+      'Client-side balancers for the subscription: each enabled balancer is emitted as one extra config document in the JSON subscription (proxy outbounds of the selected inbounds with routing.balancers + burstObservatory) and as a url-test or load-balance proxy group in Clash/Mihomo profiles. Managed in Settings → Sub Balancers.',
     endpoints: [
       {
         method: 'GET',
         path: '/panel/api/sub-balancers',
         summary: 'List all subscription balancers in sort order, with problems[] advisories.',
         description:
-          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
+          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members, invalid_observatory_destination, invalid_observatory_interval, invalid_observatory_sampling, invalid_observatory_timing. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from JSON and Clash/Mihomo output. sort_order asc, id asc.',
         responseSchema: 'SubBalancerWithProblems',
         responseSchemaArray: true,
       },
@@ -4177,7 +4177,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/sub-balancers',
         summary:
-          'Create a subscription balancer. It appears in the JSON subscription of every client that sits on at least one selected inbound.',
+          'Create a subscription balancer. It appears in the JSON subscription and Clash/Mihomo proxy-groups of every client that sits on at least one selected inbound.',
         params: subBalancerBodyParams,
         responseSchema: 'SubBalancer',
       },
