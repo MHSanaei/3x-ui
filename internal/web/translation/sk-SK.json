@@ -2312,7 +2312,8 @@
       "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení.",
       "postgresMaintenance": {
         "title": "Údržba PostgreSQL",
-        "descriptionText": "Spustí sa iba vtedy, keď public.clients prekročí všetky prahové hodnoty nadmerného rastu a bezpečnostné kontroly hostiteľa prejdú. Používa miestne časové pásmo servera a vyžaduje výslovnú registráciu hostiteľa.",
+        "descriptionText": "Prepínač nastavuje požadovaný stav; odznak zobrazuje overenú pripravenosť hostiteľa. Spustí sa iba vtedy, keď public.clients prekročí všetky prahové hodnoty nadmerného rastu a bezpečnostné kontroly hostiteľa prejdú, s použitím miestneho časového pásma servera.",
+        "setupHint": "Ak chcete tohto hostiteľa pripraviť a zaregistrovať, spustite sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Čas údržby",
         "timeDesc": "Denné okno v miestnom čase servera HH:mm s 5-minútovou toleranciou. Zmeny sa použijú bez reštartu panela.",
         "status": {

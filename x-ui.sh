@@ -4364,6 +4364,52 @@ migrate_to_postgres() {
     fi
 }
 
+pg_setup_auto_maintenance() {
+    if [[ $EUID -ne 0 ]]; then
+        LOGE "Run this option as root (sudo x-ui)."
+        return 1
+    fi
+    if [[ ! -x "${xui_folder}/x-ui" ]]; then
+        LOGE "x-ui is not installed at ${xui_folder}/x-ui."
+        return 1
+    fi
+    local setup_script="${xui_folder}/scripts/install-postgres-maintenance.sh"
+    if [[ ! -f "$setup_script" ]]; then
+        local self_dir
+        self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+        if [[ -f "${self_dir}/scripts/install-postgres-maintenance.sh" ]]; then
+            setup_script="${self_dir}/scripts/install-postgres-maintenance.sh"
+        else
+            LOGE "Maintenance setup script not found at ${setup_script}. Update x-ui first."
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo -e "${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}"
+    bash "$setup_script" --status || true
+    echo ""
+    echo -e "${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}"
+    echo -e "${yellow}automatic public.clients compaction:${plain}"
+    echo "  - Verifies the active local PostgreSQL target and restricted owner role"
+    echo "  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing"
+    echo "  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs"
+    echo "  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,"
+    echo "    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)"
+    echo -e "${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}"
+    echo ""
+    confirm "Continue with PostgreSQL automatic maintenance setup?" "n" || return 0
+
+    if bash "$setup_script" --provision --enable-timer --enable-setting; then
+        echo ""
+        LOGI "PostgreSQL automatic maintenance is configured and enabled."
+        return 0
+    fi
+    echo ""
+    LOGE "PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced."
+    return 1
+}
+
 postgresql_menu() {
     echo -e "${green}\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)"
     echo -e "${green}\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL"
@@ -4375,6 +4421,7 @@ postgresql_menu() {
     echo -e "${green}\t8.${plain} View PostgreSQL Log"
     echo -e "${green}\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}"
     echo -e "${green}\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)"
+    echo -e "${green}\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance"
     echo -e "${green}\t0.${plain} Back to Main Menu"
     read -rp "Choose an option: " choice
     case "$choice" in
@@ -4420,6 +4467,10 @@ postgresql_menu() {
         10)
             read -rp "Required PostgreSQL major version (empty = any): " pg_client_ver
             pg_upgrade_client "$pg_client_ver"
+            postgresql_menu
+            ;;
+        11)
+            pg_setup_auto_maintenance
             postgresql_menu
             ;;
         *)

@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "Bildirim gönderecek olayları seçin ve uyarı eşiklerini ayarlayın.",
       "postgresMaintenance": {
         "title": "PostgreSQL Bakımı",
-        "descriptionText": "Yalnızca public.clients tüm bloat eşiklerini aştığında ve ana makine güvenlik kontrolleri geçtiğinde çalışır. Sunucunun yerel saat dilimini kullanır ve ana makinenin açıkça kaydedilmesini gerektirir.",
+        "descriptionText": "Anahtar istenen durumu ayarlar; rozet doğrulanmış ana makine hazırlığını gösterir. Yalnızca public.clients tüm bloat eşiklerini aştığında ve ana makine güvenlik kontrolleri geçtiğinde, sunucunun yerel saat dilimini kullanarak çalışır.",
+        "setupHint": "Bu ana makineyi hazırlamak ve kaydetmek için sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance komutunu çalıştırın.",
         "time": "Bakım saati",
         "timeDesc": "Sunucu yerel saatiyle günlük HH:mm penceresi, 5 dakika toleranslı. Değişiklikler panel yeniden başlatılmadan uygulanır.",
         "status": {

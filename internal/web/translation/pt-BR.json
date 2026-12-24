@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta.",
       "postgresMaintenance": {
         "title": "Manutenção do PostgreSQL",
-        "descriptionText": "É executado somente quando public.clients excede todos os limites de bloat e as verificações de segurança do host são aprovadas. Usa o fuso horário local do servidor e exige registro explícito do host.",
+        "descriptionText": "A chave define o estado desejado; o selo mostra a prontidão verificada do host. É executado somente quando public.clients excede todos os limites de bloat e as verificações de segurança do host são aprovadas, usando o fuso horário local do servidor.",
+        "setupHint": "Para provisionar e registrar este host, execute sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Horário de manutenção",
         "timeDesc": "Janela diária no horário local do servidor HH:mm com 5 minutos de tolerância. As alterações são aplicadas sem reiniciar o painel.",
         "status": {

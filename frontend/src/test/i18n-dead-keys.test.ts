@@ -109,6 +109,7 @@ describe('i18n keys', () => {
     const keyPaths = [
       'pages.settings.postgresMaintenance.title',
       'pages.settings.postgresMaintenance.descriptionText',
+      'pages.settings.postgresMaintenance.setupHint',
       'pages.settings.postgresMaintenance.time',
       'pages.settings.postgresMaintenance.timeDesc',
       'pages.settings.postgresMaintenance.status.disabled',

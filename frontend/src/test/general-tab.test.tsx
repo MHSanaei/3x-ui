@@ -64,6 +64,24 @@ describe('GeneralTab', () => {
     expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceEnabled: false });
   });
 
+  it('shows the SSH menu setup hint when PostgreSQL maintenance is not configured', async () => {
+    const updateSetting = vi.fn();
+    const setting = new AllSetting({
+      pageSize: 25,
+      postgresAutoMaintenanceEnabled: true,
+      postgresAutoMaintenanceTime: '03:00',
+      postgresAutoMaintenanceStatus: 'not_configured',
+    });
+
+    await renderGeneralTab(updateSetting, setting);
+
+    expect(screen.getByText('Not configured').textContent).toBe('Not configured');
+    expect(
+      screen.getByText(/sudo x-ui.*PostgreSQL Management.*Setup & Enable Automatic Maintenance/i)
+        .textContent,
+    ).toContain('sudo x-ui');
+  });
+
   it('renders the localized PostgreSQL maintenance controls and validation message in zh-CN', async () => {
     if (!i18next.hasResourceBundle('zh-CN', 'translation')) {
       i18next.addResourceBundle('zh-CN', 'translation', zhCN, true, true);
@@ -104,6 +122,39 @@ describe('GeneralTab', () => {
           '请输入 24 小时制的 HH:mm 格式维护时间。',
         );
       }
+    } finally {
+      await act(async () => {
+        await i18next.changeLanguage('en-US');
+      });
+    }
+  });
+
+  it('shows the localized desired-state description and setup hint in zh-CN when not configured', async () => {
+    if (!i18next.hasResourceBundle('zh-CN', 'translation')) {
+      i18next.addResourceBundle('zh-CN', 'translation', zhCN, true, true);
+    }
+    await act(async () => {
+      await i18next.changeLanguage('zh-CN');
+    });
+    try {
+      const updateSetting = vi.fn();
+      const setting = new AllSetting({
+        pageSize: 25,
+        postgresAutoMaintenanceEnabled: true,
+        postgresAutoMaintenanceTime: '03:00',
+        postgresAutoMaintenanceStatus: 'not_configured',
+      });
+      const description =
+        '开关设置期望状态，状态徽标显示经验证的主机就绪状态。仅当 public.clients 超过所有膨胀阈值且主机安全检查通过时，才按服务器本地时区运行。';
+      const setupHint =
+        '要配置并登记此主机，请运行 sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance。';
+
+      await renderGeneralTab(updateSetting, setting);
+
+      expect(screen.getByText('未配置').textContent).toBe('未配置');
+      expect(screen.getByText(`${description} ${setupHint}`).textContent).toBe(
+        `${description} ${setupHint}`,
+      );
     } finally {
       await act(async () => {
         await i18next.changeLanguage('en-US');

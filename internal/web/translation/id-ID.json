@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan.",
       "postgresMaintenance": {
         "title": "Pemeliharaan PostgreSQL",
-        "descriptionText": "Hanya berjalan saat public.clients melebihi semua ambang bloat dan pemeriksaan keamanan host lolos. Menggunakan zona waktu lokal server dan memerlukan pendaftaran host secara eksplisit.",
+        "descriptionText": "Sakelar menetapkan status yang diinginkan; lencana menunjukkan kesiapan host yang terverifikasi. Hanya berjalan saat public.clients melebihi semua ambang bloat dan pemeriksaan keamanan host lolos, menggunakan zona waktu lokal server.",
+        "setupHint": "Untuk menyediakan dan mendaftarkan host ini, jalankan sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Waktu pemeliharaan",
         "timeDesc": "Jendela harian waktu lokal server HH:mm dengan masa tenggang 5 menit. Perubahan berlaku tanpa memulai ulang panel.",
         "status": {

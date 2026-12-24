@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo.",
       "postgresMaintenance": {
         "title": "Bảo trì PostgreSQL",
-        "descriptionText": "Chỉ chạy khi public.clients vượt quá tất cả ngưỡng phình (bloat) và các kiểm tra an toàn máy chủ đều đạt. Dùng múi giờ địa phương của máy chủ và yêu cầu đăng ký máy chủ rõ ràng.",
+        "descriptionText": "Công tắc đặt trạng thái mong muốn; huy hiệu hiển thị mức độ sẵn sàng đã xác minh của máy chủ. Chỉ chạy khi public.clients vượt quá tất cả ngưỡng phình (bloat) và các kiểm tra an toàn máy chủ đều đạt, dùng múi giờ địa phương của máy chủ.",
+        "setupHint": "Để chuẩn bị và đăng ký máy chủ này, hãy chạy sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Thời gian bảo trì",
         "timeDesc": "Khung giờ hàng ngày theo giờ địa phương của máy chủ HH:mm với 5 phút ân hạn. Thay đổi có hiệu lực mà không cần khởi động lại bảng điều khiển.",
         "status": {

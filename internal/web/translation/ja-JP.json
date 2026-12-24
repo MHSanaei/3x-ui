@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。",
       "postgresMaintenance": {
         "title": "PostgreSQL メンテナンス",
-        "descriptionText": "public.clients がすべての bloat しきい値を超え、ホストの安全チェックに合格した場合にのみ実行されます。サーバーのローカルタイムゾーンを使用し、ホストの明示的な登録が必要です。",
+        "descriptionText": "スイッチは希望する状態を設定し、バッジは検証済みのホスト準備状況を示します。public.clients がすべての bloat しきい値を超え、ホストの安全チェックに合格した場合にのみ、サーバーのローカルタイムゾーンで実行されます。",
+        "setupHint": "このホストをプロビジョニングして登録するには、sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance を実行してください。",
         "time": "メンテナンス時刻",
         "timeDesc": "サーバーローカル時刻の毎日 HH:mm ウィンドウ、猶予は 5 分です。変更はパネルを再起動せずに反映されます。",
         "status": {

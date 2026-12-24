@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。",
       "postgresMaintenance": {
         "title": "PostgreSQL 維護",
-        "descriptionText": "僅在 public.clients 超過所有膨脹閾值且主機安全檢查通過時執行。使用伺服器本地時區，並要求明確登錄主機。",
+        "descriptionText": "開關設定期望狀態，狀態徽章顯示已驗證的主機就緒狀態。僅當 public.clients 超過所有膨脹閾值且主機安全檢查通過時，才依伺服器本地時區執行。",
+        "setupHint": "要配置並登錄此主機，請執行 sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance。",
         "time": "維護時間",
         "timeDesc": "依伺服器本地時間每日 HH:mm 執行，包含 5 分鐘寬限期。變更無需重新啟動面板即可生效。",
         "status": {
