@@ -108,9 +108,11 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 			return err
 		}
 		if updated.Email != rec.Email {
-			return renameClientHistoryTx(tx, rec.Email, updated.Email, clientChangeSourcePanel, true)
+			if err := renameClientHistoryTx(tx, rec.Email, updated.Email, clientChangeSourcePanel, true); err != nil {
+				return err
+			}
 		}
-		return nil
+		return (&InboundService{}).UpdateClientStat(tx, updated.Email, &updated)
 	}); err != nil {
 		return true, false, err
 	}

@@ -61,7 +61,15 @@ func (s *ClientService) createVirtualInboundClients(client model.Client, payload
 		})
 	}
 	if err := runSerializedTx(func(tx *gorm.DB) error {
-		return s.syncInboundDeltas(tx, deltas, false, nil)
+		if err := s.syncInboundDeltas(tx, deltas, false, nil); err != nil {
+			return err
+		}
+		for _, ibID := range payload.InboundIds {
+			if err := (&InboundService{}).AddClientStat(tx, ibID, &client); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return false, err
 	}
