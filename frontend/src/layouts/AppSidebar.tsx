@@ -31,8 +31,7 @@ import {
   WechatOutlined,
 } from '@ant-design/icons';
 
-import { endPanelSession } from '@/api/inboundInvalidation';
-import { HttpUtil } from '@/utils';
+import { logoutPanel } from '@/lib/logout';
 import { formatPanelVersion } from '@/lib/panel-version';
 import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
 import type { ThemeMode } from '@/hooks/useTheme';
@@ -341,11 +340,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const openLink = useCallback(
     (key: string) => {
       if (key === LOGOUT_KEY) {
-        const logout = async () => {
-          endPanelSession();
-          await HttpUtil.post('/logout');
-          window.location.href = window.X_UI_BASE_PATH || '/';
-        };
+        const logout = logoutPanel;
         if (confirmLeave) {
           confirmLeave(logout);
         } else {

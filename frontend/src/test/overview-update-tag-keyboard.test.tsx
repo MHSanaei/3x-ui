@@ -25,6 +25,7 @@ describe('OverviewActionBar update tag', () => {
         onHistoryRangeChange={() => undefined}
         onStopXray={noop}
         onRestartXray={noop}
+        onLogout={noop}
         onOpenLogs={noop}
         onOpenXrayLogs={noop}
         onOpenAmneziaWGLogs={noop}

@@ -13,7 +13,12 @@ function renderBar(
   {
     onStopXray = noop,
     onRestartXray = noop,
-  }: { onStopXray?: () => void; onRestartXray?: () => void } = {},
+    onLogout = noop,
+  }: {
+    onStopXray?: () => void;
+    onRestartXray?: () => void;
+    onLogout?: () => void | Promise<void>;
+  } = {},
 ) {
   const status = new Status();
   status.xray.state = state;
@@ -29,6 +34,7 @@ function renderBar(
       onHistoryRangeChange={() => undefined}
       onStopXray={onStopXray}
       onRestartXray={onRestartXray}
+      onLogout={onLogout}
       onOpenLogs={noop}
       onOpenXrayLogs={noop}
       onOpenAmneziaWGLogs={noop}
@@ -61,6 +67,17 @@ describe('OverviewActionBar stop confirmation', () => {
     );
     fireEvent.click(screen.getAllByRole('button', { name: 'Stop Xray' }).at(-1)!);
     await waitFor(() => expect(onStopXray).toHaveBeenCalledOnce());
+  });
+});
+
+describe('OverviewActionBar logout', () => {
+  it('logs out from the dashboard header action bar', () => {
+    const onLogout = vi.fn();
+    renderBar('running', { onLogout });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log Out' }));
+
+    expect(onLogout).toHaveBeenCalledOnce();
   });
 });
 

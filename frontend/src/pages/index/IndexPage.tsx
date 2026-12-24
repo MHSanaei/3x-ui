@@ -20,6 +20,7 @@ import {
 import { useTheme } from '@/hooks/useTheme';
 import { useStatusQuery } from '@/api/queries/useStatusQuery';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { logoutPanel } from '@/lib/logout';
 import AppSidebar from '@/layouts/AppSidebar';
 import { LazyMount } from '@/components/utility';
 import SponsorSlot from '@/components/sponsor/SponsorSlot';
@@ -236,6 +237,7 @@ export default function IndexPage() {
                     onHistoryRangeChange={changeHistoryRange}
                     onStopXray={stopXray}
                     onRestartXray={restartXray}
+                    onLogout={logoutPanel}
                     onOpenLogs={() => setLogsOpen(true)}
                     onOpenXrayLogs={() => setXrayLogsOpen(true)}
                     onOpenAmneziaWGLogs={() => setAmneziawgLogsOpen(true)}
