@@ -10,6 +10,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 var cachedHostname string
@@ -51,7 +52,7 @@ func (t *Tgbot) eventNoticeKind(e eventbus.Event) string {
 			return string(e.Type) + ":" + e.Source + ":" + data.Status
 		}
 	}
-	return string(e.Type) + ":" + e.Source
+	return string(e.Type) + ":" + e.NotificationSource()
 }
 
 func (t *Tgbot) isEventEnabled(eventType eventbus.EventType) bool {
@@ -131,6 +132,13 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 			msg += "\n" + t.I18nBot("tgbot.messages.eventDelayDetail", "Delay=="+fmt.Sprintf("%d", data.LatencyMs))
 		}
 		return msg
+
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
+		icon := "🔴 "
+		if e.Type == eventbus.EventNodeTrafficRecovered {
+			icon = "🟢 "
+		}
+		return header + icon + service.NodeTrafficTitle(e, t.I18nBot) + "\n" + html.EscapeString(oneLine(e.NotificationSource()))
 
 	case eventbus.EventCPUHigh:
 		if data, ok := e.Data.(*eventbus.SystemMetricData); ok {

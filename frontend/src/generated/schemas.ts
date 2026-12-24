@@ -5787,6 +5787,16 @@ export const SCHEMAS: Record<string, unknown> = {
         ],
         "type": "string"
       },
+      "trafficCheckInterval": {
+        "description": "A zero interval leaves traffic monitoring off for existing installations.",
+        "type": "integer"
+      },
+      "trafficFailureThreshold": {
+        "type": "integer"
+      },
+      "trafficProbeTag": {
+        "type": "string"
+      },
       "transitive": {
         "type": "boolean"
       },
@@ -5857,6 +5867,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "sharedRouting",
       "status",
       "tlsVerifyMode",
+      "trafficCheckInterval",
+      "trafficFailureThreshold",
+      "trafficProbeTag",
       "updatedAt",
       "uptimeSecs",
       "xrayError",
@@ -6115,6 +6128,25 @@ export const SCHEMAS: Record<string, unknown> = {
           "mtls"
         ],
         "type": "string"
+      },
+      "trafficCheckInterval": {
+        "example": 300,
+        "maximum": 3600,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
+      "trafficFailureThreshold": {
+        "example": 10,
+        "maximum": 10,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
+      "trafficProbeTag": {
+        "example": "edge-v6",
+        "nullable": true,
+        "type": "string"
       }
     },
     "required": [
@@ -6359,6 +6391,41 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "required": [
       "sampledAt"
+    ],
+    "type": "object"
+  },
+  "NodeTrafficCheck": {
+    "description": "NodeTrafficCheck reports the latest active probe of one proxy outbound.",
+    "properties": {
+      "failures": {
+        "example": 0,
+        "type": "integer"
+      },
+      "lastCheck": {
+        "example": 1700000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "lastSuccess": {
+        "example": 1700000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "status": {
+        "example": "healthy",
+        "type": "string"
+      },
+      "tag": {
+        "example": "edge-v6",
+        "type": "string"
+      }
+    },
+    "required": [
+      "failures",
+      "lastCheck",
+      "lastSuccess",
+      "status",
+      "tag"
     ],
     "type": "object"
   },
@@ -6644,6 +6711,32 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "verify",
         "type": "string"
       },
+      "trafficCheck": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/NodeTrafficCheck"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "trafficCheckInterval": {
+        "example": 300,
+        "type": "integer"
+      },
+      "trafficFailureThreshold": {
+        "example": 10,
+        "type": "integer"
+      },
+      "trafficProbeTag": {
+        "example": "edge-v6",
+        "type": "string"
+      },
       "transitive": {
         "example": false,
         "type": "boolean"
@@ -6715,6 +6808,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "sharedRouting",
       "status",
       "tlsVerifyMode",
+      "trafficCheckInterval",
+      "trafficFailureThreshold",
+      "trafficProbeTag",
       "updatedAt",
       "uptimeSecs",
       "xrayError",

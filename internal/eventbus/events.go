@@ -17,6 +17,10 @@ const (
 	EventNodeDown EventType = "node.down"
 	EventNodeUp   EventType = "node.up"
 
+	// Proxy transfer checks
+	EventNodeTrafficFailed    EventType = "node.traffic.failed"
+	EventNodeTrafficRecovered EventType = "node.traffic.recovered"
+
 	// System health
 	EventCPUHigh    EventType = "cpu.high"
 	EventMemoryHigh EventType = "memory.high"
@@ -53,6 +57,20 @@ type NodeHealthData struct {
 	MemPct    float64
 	XrayState string // "running", "stopped", etc.
 	XrayError string
+}
+
+// NodeTrafficData identifies the checked outbound and its consecutive failures.
+type NodeTrafficData struct {
+	Failures int
+	Tag      string
+}
+
+// NotificationSource keeps each outbound on a node in a separate alert cooldown and Telegram card.
+func (e Event) NotificationSource() string {
+	if data, ok := e.Data.(*NodeTrafficData); ok && data != nil && data.Tag != "" {
+		return e.Source + " → " + data.Tag
+	}
+	return e.Source
 }
 
 // LoginEventData carries login attempt details.

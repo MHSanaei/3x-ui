@@ -521,3 +521,18 @@ func TestUserLoginNotifyThrottlesOnlyFailures(t *testing.T) {
 		t.Fatalf("failed logins from two sources reported %d times, want 2", got)
 	}
 }
+
+func TestNodeTrafficNoticeKeepsNodeNameOnOneLineAsPlainText(t *testing.T) {
+	shippedBotLocalizer(t)
+	for kind, want := range map[eventbus.EventType]string{
+		eventbus.EventNodeTrafficFailed:    "🔴 The node panel is reachable, but the proxy transfer check failed (3 in a row).",
+		eventbus.EventNodeTrafficRecovered: "🟢 The proxy transfer check is passing again.",
+	} {
+		got := (&Tgbot{}).formatEventMessage(eventbus.Event{
+			Type: kind, Source: "a<b>\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<b>"},
+		})
+		if !strings.HasSuffix(got, want+"\na&lt;b&gt; team → v6&lt;b&gt;") {
+			t.Errorf("%s message = %q", kind, got)
+		}
+	}
+}

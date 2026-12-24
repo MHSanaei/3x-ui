@@ -42,19 +42,20 @@ func TestClientTrafficAlertRuleNeedsALimitAndAListeningNotifier(t *testing.T) {
 	}
 }
 
-func TestWechatSettingsAcceptTheClientTrafficEvent(t *testing.T) {
+func TestWechatSettingsAcceptClientAndNodeTrafficEvents(t *testing.T) {
 	setupSettingTestDB(t)
 	s := &SettingService{}
 	settings, err := s.GetAllSetting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings.WechatEnabledEvents = "login.attempt,client.traffic.high"
+	const events = "login.attempt,client.traffic.high,node.traffic.failed,node.traffic.recovered"
+	settings.WechatEnabledEvents = events
 	if err := s.UpdateAllSetting(settings, SecretClears{}); err != nil {
 		t.Fatalf("saving the WeChat event selection failed: %v", err)
 	}
 	stored, err := s.GetWechatEnabledEvents()
-	if err != nil || stored != "login.attempt,client.traffic.high" {
+	if err != nil || stored != events {
 		t.Fatalf("stored WeChat events = %q, %v", stored, err)
 	}
 }

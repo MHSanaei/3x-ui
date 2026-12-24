@@ -99,7 +99,7 @@ func TestLoginFailureDoesNotSuppressSuccessFromTheSameIP(t *testing.T) {
 func TestSubscriberSupportsAllNativeEventsWithoutFilesOrGlobalBotLocale(t *testing.T) {
 	settings := setupSettings(t, map[string]string{
 		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
-		"wechatEnabledEvents": "outbound.down,outbound.up,node.down,node.up,xray.crash,cpu.high,memory.high,login.attempt",
+		"wechatEnabledEvents": "outbound.down,outbound.up,node.down,node.up,node.traffic.failed,node.traffic.recovered,xray.crash,cpu.high,memory.high,login.attempt",
 		"wechatCpu":           "50", "wechatMemory": "50", "wechatLang": "en-US", "tgLang": "ru-RU",
 	})
 	var received []string
@@ -127,17 +127,25 @@ func TestSubscriberSupportsAllNativeEventsWithoutFilesOrGlobalBotLocale(t *testi
 		{Type: eventbus.EventCPUHigh, Data: eventbus.SystemMetricData{Percent: 90}},
 		{Type: eventbus.EventMemoryHigh, Data: eventbus.SystemMetricData{Percent: 90}},
 		{Type: eventbus.EventLoginAttempt, Source: "203.0.113.10", Data: eventbus.LoginEventData{Username: "test", IP: "203.0.113.10", Status: "success"}},
+		{Type: eventbus.EventNodeTrafficFailed, Source: "node-a", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6"}},
+		{Type: eventbus.EventNodeTrafficFailed, Source: "node-a", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v4"}},
+		{Type: eventbus.EventNodeTrafficRecovered, Source: "node-a", Data: &eventbus.NodeTrafficData{Tag: "v6"}},
 	}
 	for _, event := range events {
 		subscriber.HandleEvent(event)
 	}
-	if len(received) != 8 {
-		t.Fatalf("expected all eight event types, got %v", received)
+	if len(received) != len(events) {
+		t.Fatalf("expected all event types, got %v", received)
 	}
 	for i, event := range events {
 		if received[i] != string(event.Type) {
 			t.Fatalf("event %d became %q", i, received[i])
 		}
+	}
+	if !strings.Contains(texts[8], "The node panel is reachable, but the proxy transfer check failed (3 in a row).") || !strings.Contains(texts[8], "node-a → v6") ||
+		!strings.Contains(texts[9], "The node panel is reachable") || !strings.Contains(texts[9], "node-a → v4") ||
+		!strings.Contains(texts[10], "The proxy transfer check is passing again.") || !strings.Contains(texts[10], "node-a → v6") {
+		t.Fatalf("unexpected node traffic messages: %q", texts[8:])
 	}
 	if !strings.Contains(texts[4], "Xray Core Crashed") {
 		t.Fatalf("Telegram's global Russian locale changed WeChat text: %s", texts[4])

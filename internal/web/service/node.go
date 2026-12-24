@@ -286,6 +286,21 @@ func normalizeBasePath(p string) string {
 }
 
 func (s *NodeService) normalize(n *model.Node) error {
+	if n.TrafficCheckInterval != 0 && (n.TrafficCheckInterval < 60 || n.TrafficCheckInterval > 3600) {
+		return common.NewError("trafficCheckInterval must be 0 or 60–3600 seconds")
+	}
+	if n.TrafficFailureThreshold < 0 || n.TrafficFailureThreshold > 10 || (n.TrafficCheckInterval > 0 && n.TrafficFailureThreshold == 0) {
+		return common.NewError("trafficFailureThreshold must be 1–10 when traffic checks are enabled")
+	}
+	n.TrafficProbeTag = strings.TrimSpace(n.TrafficProbeTag)
+	if n.TrafficCheckInterval > 0 {
+		if n.TrafficProbeTag == "" {
+			return common.NewError("trafficProbeTag is required when traffic checks are enabled")
+		}
+		if err := validateTrafficProbeTag(n.TrafficProbeTag); err != nil {
+			return err
+		}
+	}
 	n.Name = strings.TrimSpace(n.Name)
 	n.ApiToken = strings.TrimSpace(n.ApiToken)
 	if n.Name == "" {
@@ -371,7 +386,7 @@ func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, er
 	if err := req.validateCredentials(true); err != nil {
 		return nil, err
 	}
-	n := req.toNode()
+	n := req.toNode(nil)
 	if err := s.Create(n); err != nil {
 		return nil, err
 	}
@@ -397,6 +412,12 @@ func nodeSelectionGrew(existing, in *model.Node) bool {
 		}
 	}
 	return false
+}
+
+func addNodeTrafficSettings(updates map[string]any, n *model.Node) {
+	updates["traffic_check_interval"] = n.TrafficCheckInterval
+	updates["traffic_failure_threshold"] = n.TrafficFailureThreshold
+	updates["traffic_probe_tag"] = n.TrafficProbeTag
 }
 
 func (s *NodeService) Update(id int, in *model.Node) error {
@@ -436,6 +457,7 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
+	addNodeTrafficSettings(updates, in)
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
@@ -456,17 +478,17 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if err := req.validateCredentials(false); err != nil {
 		return err
 	}
-	in := req.toNode()
+	db := database.GetDB()
+	existing := &model.Node{}
+	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
+		return err
+	}
+	in := req.toNode(existing)
 	if err := s.normalize(in); err != nil {
 		return err
 	}
 	inboundTagsJSON, err := json.Marshal(in.InboundTags)
 	if err != nil {
-		return err
-	}
-	db := database.GetDB()
-	existing := &model.Node{}
-	if err := db.Where("id = ?", id).First(existing).Error; err != nil {
 		return err
 	}
 	apiToken := existing.ApiToken
@@ -496,6 +518,9 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"inbound_sync_mode":     in.InboundSyncMode,
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
+	}
+	if req.TrafficCheckInterval != nil || req.TrafficFailureThreshold != nil || req.TrafficProbeTag != nil {
+		addNodeTrafficSettings(updates, in)
 	}
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
@@ -550,7 +575,7 @@ func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (
 	} else {
 		n = &model.Node{}
 	}
-	overlay := req.toNode()
+	overlay := req.toNode(n)
 	overlay.Id = id
 	if req.ApiToken == nil {
 		overlay.ApiToken = n.ApiToken
@@ -572,7 +597,7 @@ func (s *NodeService) NodeFromRequestForCertificate(req *NodeMutationRequest) (*
 	if req == nil {
 		return nil, common.NewError("node request is required")
 	}
-	n := req.toNode()
+	n := req.toNode(nil)
 	if n.Scheme == "" {
 		n.Scheme = "https"
 	}

@@ -26,7 +26,15 @@ function chooseStatusFilter(doc: Document, label: string) {
   fireEvent.click(option);
 }
 
-function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
+function Fixture({
+  rtl,
+  heldBack,
+  monitor,
+}: {
+  rtl?: boolean;
+  heldBack?: boolean;
+  monitor?: boolean;
+}) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [now] = useState(Date.now);
   const nodes: NodeRecord[] = [
@@ -103,6 +111,49 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
       telemetry: { sampledAt: now, cpuPct: 100, tcpCount: 9 },
     },
   ];
+  if (monitor) {
+    const checked = Math.floor(now / 1000) - 8;
+    const schedule = {
+      trafficCheckInterval: 300,
+      trafficFailureThreshold: 10,
+    };
+    const passed = { status: 'healthy', lastCheck: checked, lastSuccess: checked, failures: 0 };
+    nodes[0] = {
+      ...nodes[0],
+      ...schedule,
+      trafficProbeTag: 'Finland',
+      trafficCheck: { ...passed, tag: 'Finland' },
+    };
+    nodes[1] = {
+      ...nodes[1],
+      ...schedule,
+      trafficProbeTag: 'edge-v6',
+      trafficCheck: {
+        tag: 'edge-v6',
+        status: 'failed',
+        lastCheck: checked,
+        lastSuccess: checked - 3000,
+        failures: 10,
+      },
+      configDirty: false,
+      xrayState: 'running',
+      clientCount: 312,
+      telemetry: { ...nodes[1].telemetry!, netUp: 128, netDown: 512 },
+    };
+    nodes[2] = {
+      ...nodes[2],
+      ...schedule,
+      name: 'Stockholm',
+      trafficProbeTag: 'Stockholm',
+      trafficCheck: {
+        tag: 'Stockholm',
+        status: 'unknown',
+        lastSuccess: 0,
+        lastCheck: 0,
+        failures: 0,
+      },
+    };
+  }
   return (
     <ConfigProvider direction={rtl ? 'rtl' : 'ltr'}>
       <div dir={rtl ? 'rtl' : 'ltr'} className="nodes-story">
@@ -286,5 +337,26 @@ export const RussianDurations: Story = {
       name: /42 ms/,
     });
     await waitFor(() => expect(within(tooltip).getByText(/^2\s*мин$/)).toBeVisible());
+  },
+};
+
+export const ClientTraffic: Story = {
+  args: { monitor: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const frankfurt = within(canvas.getByRole('row', { name: /Frankfurt/ }));
+    await expect(frankfurt.getByRole('button', { name: 'Online' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Passed' })).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Unknown' })).toBeVisible();
+    await expect(
+      canvas.getByRole('button', { name: 'Transfer check · Monitor off' }),
+    ).toBeVisible();
+    const failed = frankfurt.getByRole('button', { name: 'Transfer check · Failed' });
+    failed.focus();
+    const details = await within(canvasElement.ownerDocument.body).findByRole('tooltip');
+    await expect(details).toHaveTextContent('edge-v6');
+    await expect(details).toHaveTextContent('Last successful check');
+    await expect(details).toHaveTextContent('Last check');
+    failed.blur();
   },
 };

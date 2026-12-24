@@ -84,6 +84,7 @@ type NodeTrafficSyncJob struct {
 	nextRouting                int
 	fences                     map[int]*service.NodeConfigFence
 	maintaining, publishing    bool
+	checkingTransfers          bool
 	hadNodes                   bool
 
 	structural       atomicBool
@@ -156,6 +157,11 @@ func (j *NodeTrafficSyncJob) Run() {
 	present := make(map[int]*model.Node, len(nodes))
 	for _, node := range nodes {
 		present[node.Id] = node
+	}
+	if service.NodeTransferChecksDue(present) {
+		j.startPeriodicWorker("node-transfer-checks", &j.checkingTransfers, func() {
+			service.RunNodeTransferChecks(j.ctx)
+		})
 	}
 	for id, poll := range j.polls {
 		node := present[id]

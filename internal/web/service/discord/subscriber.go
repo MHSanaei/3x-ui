@@ -47,7 +47,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 		return
 	}
 	if e.Type != eventbus.EventLoginAttempt {
-		if !s.limiter.Allow(e.Type, e.Source) {
+		if !s.limiter.Allow(e.Type, e.NotificationSource()) {
 			return
 		}
 	}
@@ -250,6 +250,19 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 			Color:     ColorGreen,
 			Timestamp: ts,
 			Fields:    fields,
+			Footer:    footer,
+		}, true
+
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
+		color := ColorRed
+		if e.Type == eventbus.EventNodeTrafficRecovered {
+			color = ColorGreen
+		}
+		return Embed{
+			Title:     service.NodeTrafficTitle(e, tr),
+			Color:     color,
+			Timestamp: ts,
+			Fields:    []EmbedField{cleanField(tr("discord.fields.node"), e.NotificationSource(), true)},
 			Footer:    footer,
 		}, true
 

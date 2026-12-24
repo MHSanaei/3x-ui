@@ -40,7 +40,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 		return
 	}
 	if e.Type != eventbus.EventLoginAttempt {
-		if !s.limiter.Allow(e.Type, e.Source) {
+		if !s.limiter.Allow(e.Type, e.NotificationSource()) {
 			return
 		}
 	}
@@ -139,6 +139,12 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 			content += kv(i18n("email.labelDelay"), fmt.Sprintf("%dms", data.LatencyMs))
 		}
 		body = wrap(i18n("tgbot.messages.eventNodeUp", "Name=="+e.Source), content)
+
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
+		title := service.NodeTrafficTitle(e, i18n)
+		name := strings.Join(strings.Fields(e.NotificationSource()), " ")
+		subject = host + " " + name + " — " + title
+		body = wrap(title, kv(i18n("email.labelNode"), html.EscapeString(name)))
 
 	case eventbus.EventCPUHigh:
 		if data, ok := e.Data.(*eventbus.SystemMetricData); ok {

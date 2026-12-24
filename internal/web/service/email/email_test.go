@@ -318,3 +318,20 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 		t.Errorf("mail body has no line %q\ngot:\n%s", body, strings.Join(lines, "\n"))
 	}
 }
+
+func TestNodeTrafficNoticeEscapesNodeNameInHTMLAndKeepsSubjectOnOneLine(t *testing.T) {
+	bundle := goi18n.NewBundle(language.MustParse("en-US"))
+	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
+	if _, err := bundle.LoadMessageFile(filepath.Join("..", "..", "translation", "en-US.json")); err != nil {
+		t.Fatal(err)
+	}
+	orig := locale.SwapBotLocalizer(goi18n.NewLocalizer(bundle, "en-US"))
+	t.Cleanup(func() { locale.SwapBotLocalizer(orig) })
+
+	subject, body := (&Subscriber{}).formatMessage(eventbus.Event{
+		Type: eventbus.EventNodeTrafficFailed, Source: "a<b>\r\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<hr>"},
+	})
+	if !strings.HasSuffix(subject, "a<b> team → v6<hr> — The node panel is reachable, but the proxy transfer check failed (3 in a row).") || !strings.Contains(body, "a&lt;b&gt; team → v6&lt;hr&gt;") {
+		t.Errorf("subject = %q, body = %q", subject, body)
+	}
+}

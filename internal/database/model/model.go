@@ -947,6 +947,11 @@ type Node struct {
 	InboundTags         []string `json:"inboundTags" form:"inboundTags" gorm:"serializer:json;column:inbound_tags"`
 	OutboundTag         string   `json:"outboundTag" form:"outboundTag" gorm:"column:outbound_tag"`
 
+	// A zero interval leaves traffic monitoring off for existing installations.
+	TrafficCheckInterval    int    `json:"trafficCheckInterval" form:"trafficCheckInterval" gorm:"column:traffic_check_interval;default:0"`
+	TrafficFailureThreshold int    `json:"trafficFailureThreshold" form:"trafficFailureThreshold" gorm:"column:traffic_failure_threshold;default:10"`
+	TrafficProbeTag         string `json:"trafficProbeTag" form:"trafficProbeTag" gorm:"column:traffic_probe_tag;default:''"`
+
 	// Guid is the remote panel's stable self-identifier (its panelGuid),
 	// learned from each heartbeat. It is the globally stable node identity used
 	// to attribute online clients/inbounds to the physical node across a chain

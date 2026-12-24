@@ -177,3 +177,75 @@ it('offers no selection for a single node: its own update action is enough', () 
   expect(screen.getAllByRole('checkbox')).toHaveLength(2);
   expect(screen.getByRole('button', { name: 'Select all' })).toBeTruthy();
 });
+
+it('shows a transfer check separately from panel availability and host speed', async () => {
+  const edge = {
+    enable: true,
+    status: 'online',
+    trafficCheckInterval: 300,
+    trafficFailureThreshold: 3,
+    trafficProbeTag: 'v6',
+    trafficCheck: {
+      tag: 'v6',
+      status: 'healthy',
+      lastCheck: 1798026732,
+      lastSuccess: 1798026732,
+      failures: 0,
+    },
+  };
+  const nodes: NodeRecord[] = [
+    {
+      ...edge,
+      id: 1,
+      name: 'Edge',
+      trafficCheck: {
+        ...edge.trafficCheck,
+        status: 'failed',
+        failures: 4,
+        lastSuccess: 1798025532,
+      },
+      telemetry: { sampledAt: Date.now(), netUp: 1024 },
+    },
+    {
+      ...edge,
+      id: 2,
+      name: 'Retry',
+      trafficCheck: { ...edge.trafficCheck, status: 'pending', failures: 1 },
+    },
+    { ...edge, id: 3, name: 'Offline', status: 'offline' },
+    { ...edge, id: 4, name: 'Paused', trafficCheckInterval: 0 },
+    { ...edge, id: 5, name: 'Child', transitive: true },
+    { ...edge, id: 6, name: 'New', trafficCheck: null },
+    { ...edge, id: 7, name: 'Healthy' },
+  ];
+  renderWithProviders(
+    <NodeList {...actions} nodes={nodes} selectedIds={[]} onSelectionChange={noop} />,
+  );
+  const row = within(screen.getByRole('row', { name: /Edge/ }));
+  expect(row.getByLabelText(/^upload .*1\.00 KB\/s$/i)).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: /Transfer check · / })).toHaveLength(6);
+  expect(screen.getAllByRole('button', { name: 'Transfer check · Unknown' })).toHaveLength(2);
+  for (const label of ['Retrying', 'Monitor off']) {
+    expect(screen.getByRole('button', { name: 'Transfer check · ' + label })).toBeTruthy();
+  }
+  expect(
+    screen
+      .getByRole('button', { name: 'Transfer check · Passed' })
+      .classList.contains('node-status-healthy'),
+  ).toBe(true);
+  const failed = row.getByRole('button', { name: 'Transfer check · Failed' });
+  expect(failed.classList.contains('node-status-failed')).toBe(true);
+  expect(failed.closest('td')).toBe(row.getByRole('button', { name: 'Online' }).closest('td'));
+  expect(failed.querySelector('.node-status-info')).toBeTruthy();
+  fireEvent.focus(failed);
+  const tooltip = await screen.findByRole('tooltip');
+  for (const label of ['Passed', 'Failed', 'Retrying', 'Unknown', 'Monitor off']) {
+    expect(within(tooltip).getByText(label)).toBeTruthy();
+  }
+  expect(tooltip.textContent).toContain('Transfer check · v6');
+  expect(tooltip.textContent).toContain('64 KiB');
+  expect(tooltip.textContent).toContain('Check interval (seconds)300');
+  expect(tooltip.textContent).toContain('Consecutive failures4 / 3');
+  expect(tooltip.textContent).toContain('Last check');
+  expect(tooltip.textContent).toContain('Last successful check');
+});

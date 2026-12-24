@@ -9,6 +9,15 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+// NodeTrafficCheck reports the latest active probe of one proxy outbound.
+type NodeTrafficCheck struct {
+	Tag         string `json:"tag" example:"edge-v6"`
+	Status      string `json:"status" example:"healthy"`
+	LastSuccess int64  `json:"lastSuccess" example:"1700000000"`
+	LastCheck   int64  `json:"lastCheck" example:"1700000000"`
+	Failures    int    `json:"failures" example:"0"`
+}
+
 // NodeView is the browser/API read contract for nodes. Credentials are
 // write-only: responses expose only whether a node has a token configured.
 type NodeView struct {
@@ -61,6 +70,11 @@ type NodeView struct {
 	CreatedAt           int64                `json:"createdAt" example:"1700000000"`
 	UpdatedAt           int64                `json:"updatedAt" example:"1700003600"`
 
+	TrafficCheckInterval    int               `json:"trafficCheckInterval" example:"300"`
+	TrafficFailureThreshold int               `json:"trafficFailureThreshold" example:"10"`
+	TrafficProbeTag         string            `json:"trafficProbeTag" example:"edge-v6"`
+	TrafficCheck            *NodeTrafficCheck `json:"trafficCheck"`
+
 	OnlineObservation *xray.NodeOnlineObservation `json:"onlineObservation,omitempty"`
 }
 
@@ -68,6 +82,7 @@ func toNodeView(n *model.Node) *NodeView {
 	if n == nil {
 		return nil
 	}
+	now := time.Now()
 	return &NodeView{
 		Id:                  n.Id,
 		Name:                n.Name,
@@ -94,7 +109,7 @@ func toNodeView(n *model.Node) *NodeView {
 		MemPct:              n.MemPct,
 		UptimeSecs:          n.UptimeSecs,
 		UnavailableMetrics:  n.UnavailableMetrics,
-		Telemetry:           liveNodeTelemetry(n, time.Now()),
+		Telemetry:           liveNodeTelemetry(n, now),
 		NetUp:               n.NetUp,
 		NetDown:             n.NetDown,
 		LastError:           n.LastError,
@@ -116,6 +131,11 @@ func toNodeView(n *model.Node) *NodeView {
 		Transitive:          n.Transitive,
 		CreatedAt:           n.CreatedAt,
 		UpdatedAt:           n.UpdatedAt,
+
+		TrafficCheckInterval:    n.TrafficCheckInterval,
+		TrafficFailureThreshold: n.TrafficFailureThreshold,
+		TrafficProbeTag:         n.TrafficProbeTag,
+		TrafficCheck:            nodeTrafficStatus(n, now),
 
 		OnlineObservation: n.OnlineObservation,
 	}
@@ -149,6 +169,10 @@ type NodeMutationRequest struct {
 	InboundSyncMode     string   `json:"inboundSyncMode" form:"inboundSyncMode" validate:"omitempty,oneof=all selected"`
 	InboundTags         []string `json:"inboundTags" form:"inboundTags"`
 	OutboundTag         string   `json:"outboundTag" form:"outboundTag"`
+
+	TrafficCheckInterval    *int    `json:"trafficCheckInterval,omitempty" form:"trafficCheckInterval" validate:"omitempty,gte=0,lte=3600" example:"300"`
+	TrafficFailureThreshold *int    `json:"trafficFailureThreshold,omitempty" form:"trafficFailureThreshold" validate:"omitempty,gte=0,lte=10" example:"10"`
+	TrafficProbeTag         *string `json:"trafficProbeTag,omitempty" form:"trafficProbeTag" example:"edge-v6"`
 }
 
 func (r *NodeMutationRequest) validateCredentials(create bool) error {
@@ -181,7 +205,7 @@ func (r *NodeMutationRequest) validateCredentials(create bool) error {
 	return nil
 }
 
-func (r *NodeMutationRequest) toNode() *model.Node {
+func (r *NodeMutationRequest) toNode(existing *model.Node) *model.Node {
 	n := &model.Node{
 		Id:                  r.Id,
 		Name:                r.Name,
@@ -197,6 +221,23 @@ func (r *NodeMutationRequest) toNode() *model.Node {
 		InboundSyncMode:     r.InboundSyncMode,
 		InboundTags:         r.InboundTags,
 		OutboundTag:         r.OutboundTag,
+	}
+	// Older clients omit these fields. Only an explicit zero interval turns monitoring off.
+	if existing != nil {
+		n.TrafficCheckInterval = existing.TrafficCheckInterval
+		n.TrafficFailureThreshold = existing.TrafficFailureThreshold
+		n.TrafficProbeTag = existing.TrafficProbeTag
+	}
+	if r.TrafficCheckInterval != nil {
+		n.TrafficCheckInterval = *r.TrafficCheckInterval
+	}
+	if r.TrafficFailureThreshold != nil {
+		n.TrafficFailureThreshold = *r.TrafficFailureThreshold
+	} else if n.TrafficFailureThreshold == 0 {
+		n.TrafficFailureThreshold = 10
+	}
+	if r.TrafficProbeTag != nil {
+		n.TrafficProbeTag = *r.TrafficProbeTag
 	}
 	if r.ApiToken != nil {
 		n.ApiToken = *r.ApiToken

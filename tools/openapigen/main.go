@@ -183,6 +183,7 @@ func run(root, outDir string) error {
 				"MLDSA65Response",
 				"MLKEM768Response",
 				"NodeMutationRequest",
+				"NodeTrafficCheck",
 				"NodeView",
 				"NodeOverview",
 				"NodeMasterView",

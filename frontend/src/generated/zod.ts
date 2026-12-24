@@ -1460,6 +1460,9 @@ export const NodeSchema = z.object({
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
+  trafficCheckInterval: z.number().int(),
+  trafficFailureThreshold: z.number().int(),
+  trafficProbeTag: z.string(),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
   updatedAt: z.number().int(),
@@ -1533,6 +1536,9 @@ export const NodeMutationRequestSchema = z.object({
   remark: z.string(),
   scheme: z.enum(['http', 'https']),
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
+  trafficCheckInterval: z.number().int().nullable().optional(),
+  trafficFailureThreshold: z.number().int().nullable().optional(),
+  trafficProbeTag: z.string().nullable().optional(),
 });
 export type NodeMutationRequest = z.infer<typeof NodeMutationRequestSchema>;
 
@@ -1592,6 +1598,15 @@ export const NodeTelemetrySchema = z.object({
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
+export const NodeTrafficCheckSchema = z.object({
+  failures: z.number().int(),
+  lastCheck: z.number().int(),
+  lastSuccess: z.number().int(),
+  status: z.string(),
+  tag: z.string(),
+});
+export type NodeTrafficCheck = z.infer<typeof NodeTrafficCheckSchema>;
+
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
@@ -1649,6 +1664,10 @@ export const NodeViewSchema = z.object({
   status: z.string(),
   telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.string(),
+  trafficCheck: z.lazy(() => NodeTrafficCheckSchema).nullable().optional(),
+  trafficCheckInterval: z.number().int(),
+  trafficFailureThreshold: z.number().int(),
+  trafficProbeTag: z.string(),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
   updatedAt: z.number().int(),

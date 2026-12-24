@@ -617,3 +617,22 @@ func TestFormatEmbed_ValueTypes(t *testing.T) {
 		t.Fatalf("expected green embed for Login success value type, got ok=%v", ok)
 	}
 }
+
+func TestNodeTransferEmbedsDistinguishFailureFromRecoveryAndEscapeNames(t *testing.T) {
+	sub := NewSubscriber(setupTestDB(t), nil)
+	for _, tc := range []struct {
+		kind  eventbus.EventType
+		title string
+		color int
+	}{
+		{eventbus.EventNodeTrafficFailed, "The node panel is reachable, but the proxy transfer check failed (3 in a row).", ColorRed},
+		{eventbus.EventNodeTrafficRecovered, "The proxy transfer check is passing again.", ColorGreen},
+	} {
+		embed, ok := sub.FormatEmbed(eventbus.Event{
+			Type: tc.kind, Source: "alpha_*", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6*"},
+		})
+		if !ok || embed.Title != tc.title || embed.Color != tc.color || len(embed.Fields) != 1 || embed.Fields[0].Value != "alpha\\_\\* → v6\\*" {
+			t.Errorf("%s embed = %+v", tc.kind, embed)
+		}
+	}
+}

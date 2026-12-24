@@ -187,6 +187,21 @@ func migrateNodeTelemetryColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.Node{}, "Telemetry")
 }
 
+func migrateNodeTrafficMonitorColumns(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.Node{}) {
+		return nil
+	}
+	for _, field := range []string{"TrafficCheckInterval", "TrafficFailureThreshold", "TrafficProbeTag"} {
+		if !migrator.HasColumn(&model.Node{}, field) {
+			if err := migrator.AddColumn(&model.Node{}, field); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func migrateClientKeepAliveRangeColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.ClientRecord{}) || migrator.HasColumn(&model.ClientRecord{}, "wg_keep_alive_range") {
@@ -236,6 +251,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeTelemetryColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeTrafficMonitorColumns(db); err != nil {
 		return err
 	}
 	models := allModels()

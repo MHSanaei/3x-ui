@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
+import { z } from 'zod';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -20,10 +22,68 @@ import { selectTagRender } from '@/components/form';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { RemoteInboundOption } from '@/api/queries/useNodeMutations';
 import type { Msg } from '@/utils';
-import { NodeFormSchema, type NodeFormValues, type ProbeResult } from '@/schemas/node';
+import {
+  NodeFormSchema,
+  transferDefaults,
+  type NodeFormValues,
+  type ProbeResult,
+} from '@/schemas/node';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useOutboundTagGroups } from '@/api/queries/useOutboundTags';
+import { keys } from '@/api/queryKeys';
+import { fetchXrayConfig } from '@/hooks/useXraySetting';
+import type { XrayConfigPayload } from '@/schemas/xray';
 import './NodeFormModal.css';
+
+// The transfer probe accepts only explicit proxy outbounds in the panel template.
+// It must never fall back to the management route, a subscription or a balancer.
+const probeProtocols = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'shadowsocks',
+  'http',
+  'socks',
+  'wireguard',
+  'hysteria',
+  'hysteria2',
+  'tuic',
+]);
+
+const ipv4 = z.ipv4();
+function literalIP(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const ip = value.trim();
+  if (ipv4.safeParse(ip).success) return ip;
+  const host = ip.startsWith('[') ? ip : '[' + ip + ']';
+  if (/^\[[0-9a-f:.]+\]$/i.test(host) && URL.canParse('http://' + host)) {
+    return new URL('http://' + host).hostname;
+  }
+}
+
+function probeTags({ xraySetting }: XrayConfigPayload) {
+  const reserved = new Set(xraySetting.routing?.balancers?.map((b) => b.tag));
+  const tags = new Map<string, string | undefined>();
+  for (const { tag, protocol, enabled, settings } of xraySetting.outbounds ?? []) {
+    if (!tag || tag.trim() !== tag) continue;
+    // The probe rejects ambiguous tags, including duplicates of a disabled outbound.
+    if (reserved.has(tag)) {
+      tags.delete(tag);
+      continue;
+    }
+    reserved.add(tag);
+    if (enabled !== false && probeProtocols.has(protocol?.toLowerCase() ?? '')) {
+      const target = settings as
+        | { address?: string; servers?: { address?: string }[]; vnext?: { address?: string }[] }
+        | undefined;
+      tags.set(
+        tag,
+        literalIP(target?.address ?? target?.servers?.[0]?.address ?? target?.vnext?.[0]?.address),
+      );
+    }
+  }
+  return tags;
+}
 
 type Mode = 'add' | 'edit';
 
@@ -56,6 +116,9 @@ function initialFormValues(node: NodeRecord | null): NodeFormValues {
     inboundSyncMode: 'all',
     inboundTags: [],
     outboundTag: '',
+    monitorTraffic: false,
+    ...transferDefaults,
+    trafficProbeTag: '',
   };
   if (!node) return defaults;
   return {
@@ -66,6 +129,10 @@ function initialFormValues(node: NodeRecord | null): NodeFormValues {
     tlsVerifyMode: node.scheme === 'http' ? 'skip' : node.tlsVerifyMode || 'verify',
     inboundSyncMode: node.inboundSyncMode === 'selected' ? 'selected' : 'all',
     inboundTags: node.inboundTags ?? [],
+    monitorTraffic: !!node.trafficCheckInterval,
+    trafficProbeTag: node.trafficProbeTag ?? '',
+    trafficCheckInterval: node.trafficCheckInterval || defaults.trafficCheckInterval,
+    trafficFailureThreshold: node.trafficFailureThreshold || defaults.trafficFailureThreshold,
     apiToken: '',
     hasStoredToken: node.hasApiToken ?? false,
   };
@@ -148,7 +215,33 @@ function NodeFormSession({
   const scheme = useWatch({ control: methods.control, name: 'scheme' }) ?? 'https';
   const tlsVerifyMode = useWatch({ control: methods.control, name: 'tlsVerifyMode' }) ?? 'verify';
   const inboundSyncMode = useWatch({ control: methods.control, name: 'inboundSyncMode' }) ?? 'all';
+  const monitorTraffic = useWatch({ control: methods.control, name: 'monitorTraffic' });
   const { data: outboundGroups } = useOutboundTagGroups({ excludeBlackhole: true });
+
+  const { data: supportedTags, isLoading: loadingTags } = useQuery({
+    queryKey: keys.xray.config(),
+    queryFn: fetchXrayConfig,
+    staleTime: Infinity,
+    enabled: monitorTraffic,
+    select: probeTags,
+  });
+  const probeOptions = (outboundGroups?.outbounds ?? [])
+    .filter((tag) => supportedTags?.has(tag))
+    .map((tag) => ({ label: tag, value: tag }));
+
+  useEffect(() => {
+    if (
+      !monitorTraffic ||
+      !supportedTags ||
+      !outboundGroups ||
+      methods.getValues('trafficProbeTag')
+    )
+      return;
+    const ip = literalIP(methods.getValues('address'));
+    if (!ip) return;
+    const matches = outboundGroups.outbounds.filter((tag) => supportedTags.get(tag) === ip);
+    if (matches.length === 1) methods.setValue('trafficProbeTag', matches[0]);
+  }, [monitorTraffic, supportedTags, outboundGroups, methods]);
 
   // Outbounds and balancers share one picker (like the panel-outbound selector);
   // when balancers exist they get a labeled group so it's clear the selection
@@ -197,6 +290,11 @@ function NodeFormSession({
       inboundSyncMode: values.inboundSyncMode,
       inboundTags: values.inboundSyncMode === 'selected' ? values.inboundTags : [],
       outboundTag: values.outboundTag || '',
+      trafficCheckInterval: values.monitorTraffic ? values.trafficCheckInterval : 0,
+      ...(values.monitorTraffic && {
+        trafficProbeTag: values.trafficProbeTag,
+        trafficFailureThreshold: values.trafficFailureThreshold,
+      }),
     };
     if (token) payload.apiToken = token;
     return payload;
@@ -508,6 +606,63 @@ function NodeFormSession({
                   }))}
                 />
               </FormField>
+            )}
+
+            <FormField
+              name="monitorTraffic"
+              label={t('pages.nodes.trafficMonitor.enable')}
+              valueProp="checked"
+              extra={monitorTraffic && t('pages.nodes.trafficMonitor.hint')}
+              onAfterChange={(enabled) => {
+                if (!enabled) {
+                  methods.resetField('trafficCheckInterval');
+                  methods.clearErrors('trafficProbeTag');
+                  methods.resetField('trafficFailureThreshold');
+                }
+              }}
+            >
+              <Switch />
+            </FormField>
+            {monitorTraffic && (
+              <>
+                <FormField
+                  label={t('pages.nodes.trafficMonitor.probeTag')}
+                  name="trafficProbeTag"
+                  required
+                  transform={{ input: (v) => v || undefined }}
+                  rules={{
+                    validate: (tag) =>
+                      probeOptions.some((option) => option.value === tag) ||
+                      'pages.nodes.trafficMonitor.invalidTag',
+                  }}
+                >
+                  <Select showSearch loading={loadingTags} options={probeOptions} />
+                </FormField>
+                <Row gutter={16}>
+                  <Col xs={24} md={12}>
+                    <FormField
+                      label={t('pages.nodes.trafficMonitor.interval')}
+                      name="trafficCheckInterval"
+                      rules={{
+                        validate: rhfZodValidate(NodeFormSchema.shape.trafficCheckInterval),
+                      }}
+                    >
+                      <InputNumber min={60} max={3600} precision={0} style={{ width: '100%' }} />
+                    </FormField>
+                  </Col>
+                  <Col xs={24} md={12}>
+                    <FormField
+                      label={t('pages.nodes.trafficMonitor.threshold')}
+                      name="trafficFailureThreshold"
+                      rules={{
+                        validate: rhfZodValidate(NodeFormSchema.shape.trafficFailureThreshold),
+                      }}
+                    >
+                      <InputNumber min={1} max={10} precision={0} style={{ width: '100%' }} />
+                    </FormField>
+                  </Col>
+                </Row>
+              </>
             )}
 
             <div className="test-row">
