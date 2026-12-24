@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "慎重に選択してください。古いバージョンは現在の設定と互換性がない可能性があります。",
       "updatePanel": "パネルを更新",
       "panelUpdateDesc": "これにより3X-UIが最新リリースに更新され、パネルサービスが再起動されます。",
+      "panelUpdateDockerNotice": "このパネルは Docker イメージで動作しているため、その場で自己更新できません。ホスト側で設定済みのイメージとタグを pull してコンテナを再作成するか、ビルド型 Compose の場合はソースコードを更新して再ビルドしてください。",
       "currentPanelVersion": "現在のパネルバージョン",
       "latestPanelVersion": "最新のパネルバージョン",
       "panelUpToDate": "パネルは最新です",

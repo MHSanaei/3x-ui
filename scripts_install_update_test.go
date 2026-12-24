@@ -180,6 +180,11 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 		scriptFunction(t, "update.sh", "_write_update_status") +
 		strings.NewReplacer(
 			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
+			"/.dockerenv", "$TEST_ROOT/.dockerenv",
+			"/run/.containerenv", "$TEST_ROOT/.containerenv",
+		).Replace(scriptFunction(t, "update.sh", "require_service_unit")) +
+		strings.NewReplacer(
+			"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 			"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
 			"/var/log/x-ui", "$TEST_ROOT/log",
 		).Replace(scriptFunction(t, "update.sh", "update_x-ui"))
@@ -298,6 +303,11 @@ func TestUpdateStagesArchiveAndEnforcesChecksumPolicy(t *testing.T) {
 			name: "BusyBox tar replaces colliding symlink without touching its target",
 			tag:  "v3.8.0", mode: "symlink_collision", tarImpl: "busybox",
 			wantMsg: "Checksum verified:", wantStopped: true,
+		},
+		{
+			name: "unit removed during staging refuses before stop, sidecar kill, or live replacement",
+			tag:  "v3.8.0", mode: "unit_removed_during_staging",
+			wantFail: true, wantMsg: "ERROR: x-ui service unit not installed.", wantOldBin: true,
 		},
 	}
 
@@ -437,7 +447,7 @@ config_after_update() { :; }
 _xui_service_write_paths_dropin() { :; }
 _xui_warn_unsupported_hardening() { :; }
 chown() { :; }
-pkill() { :; }
+pkill() { printf 'pkill %s\n' "$*" >> "$TEST_ROOT/events"; }
 systemctl() { printf 'systemctl %s\n' "$*" >> "$TEST_ROOT/events"; }
 fake_curl() {
     case "$*" in
@@ -465,6 +475,9 @@ fake_curl() {
                 corrupt) printf 'not-a-valid-gzip-archive' > "$2" ;;
                 interrupted) printf partial > "$2"; wait_for_interrupt ;;
                 missing_bin) tar -czf "$2" -C "$TEST_ROOT/empty" x-ui ;;
+                unit_removed_during_staging)
+                    rm -f "$TEST_ROOT/systemd/x-ui.service"
+                    tar -czf "$2" -C "$TEST_ROOT/release" x-ui ;;
                 *) tar -czf "$2" -C "$TEST_ROOT/release" x-ui ;;
             esac ;;
     esac
@@ -548,6 +561,9 @@ fi
 			events := readScriptState(t, dir, "events")
 			if tc.wantFail && strings.Contains(events, "systemctl start x-ui") {
 				t.Errorf("failed update restarted panel: %q", events)
+			}
+			if tc.mode == "unit_removed_during_staging" && (strings.Contains(events, "systemctl stop") || strings.Contains(events, "systemctl disable") || strings.Contains(events, "pkill")) {
+				t.Errorf("unit removal during staging still stopped service or killed sidecars: %q", events)
 			}
 			if stopped := strings.Contains(events, "systemctl stop x-ui"); stopped != tc.wantStopped {
 				t.Errorf("panel stopped = %t, want %t; events=%q", stopped, tc.wantStopped, events)
