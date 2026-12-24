@@ -63,6 +63,7 @@ import {
   outboundLostVia,
   planOutboundDisable,
   resolveOutboundAvailability,
+  switchOutboundOn,
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
@@ -466,8 +467,8 @@ export default function OutboundsTab({
       mutateKeepingSelection((tt) => {
         const outbound = tt.outbounds?.[target];
         if (!outbound) return;
-        if (enabled) delete outbound.enabled;
-        else outbound.enabled = false;
+        switchOutboundOn(outbound);
+        if (!enabled) outbound.enabled = false;
       });
     if (enabled) {
       apply();

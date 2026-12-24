@@ -56,9 +56,18 @@ const list = (value: unknown): Raw[] =>
 
 const isLoopback = (tag: string) => tag.startsWith(BALANCER_LOOPBACK_PREFIX);
 
+// The config builder reads the switch in any letter case, the last spelling winning.
+const switchKeys = (outbound: Raw) =>
+  Object.keys(outbound).filter((key) => key.toLowerCase() === 'enabled');
+
 export function isOutboundDisabled(outbound: unknown): boolean {
-  const { enabled, tag } = (outbound ?? {}) as Raw;
-  return enabled === false && !isLoopback(text(tag));
+  const raw = (outbound ?? {}) as Raw;
+  const key = switchKeys(raw).at(-1);
+  return key !== undefined && raw[key] === false && !isLoopback(text(raw.tag));
+}
+
+export function switchOutboundOn(outbound: object): void {
+  for (const key of switchKeys(outbound as Raw)) delete (outbound as Raw)[key];
 }
 
 /** An outbound that replaces another keeps its switch: only the switch itself turns it back on. */
@@ -210,6 +219,17 @@ export function effectiveDefaultOutbound(
     protocol: text(ordered[index]?.protocol),
     subscribed: ownIndex < 0 || ownIndex >= own.length,
   };
+}
+
+/** Whether the template outbound at this index is the one unmatched traffic leaves through. */
+export function isDefaultOutbound(
+  settings: XraySettingsValue,
+  index: number,
+  external: ExternalOutbounds = {},
+): boolean {
+  const ordered = inCoreOrder(settings.outbounds ?? [], external);
+  const running = defaultIndex(ordered, resolveOutboundAvailability(settings, external));
+  return running >= 0 && running === index + (external.before?.length ?? 0);
 }
 
 export function planOutboundDisable(
