@@ -383,13 +383,10 @@ function HealthStatus({
           <StatusText node={node} />
           {errors.length > 0 ? (
             <ExclamationCircleOutlined style={{ color: iconColor }} aria-hidden />
+          ) : config.syncAttention ? (
+            <ClockCircleOutlined className="node-status-sync" aria-hidden />
           ) : (
-            <InfoCircleOutlined
-              className={
-                config.syncAttention ? 'node-status-info node-status-sync' : 'node-status-info'
-              }
-              aria-hidden
-            />
+            <InfoCircleOutlined className="node-status-info" aria-hidden />
           )}
         </button>
       </Tooltip>

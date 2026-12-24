@@ -493,7 +493,7 @@ describe('NodeList configuration status', () => {
       row.label === 'Config sync paused' ||
       (row.label === 'Config sync pending' && row.statusButtonName === 'Online')
     ) {
-      expect(status.querySelector('.node-status-sync')).not.toBeNull();
+      expect(status.querySelector('[data-icon="clock-circle"]')).toBeInTheDocument();
     }
   });
 
@@ -515,6 +515,7 @@ describe('NodeList configuration status', () => {
     const status = screen.getByRole('button', { name: 'Disabled' });
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     expect(status).toHaveAccessibleDescription(configDescription(pausedSummary));
+    expect(status.querySelector('[data-icon="clock-circle"]')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enable' }));
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
@@ -522,11 +523,13 @@ describe('NodeList configuration status', () => {
     expect(screen.getByRole('button', { name: 'Online' })).toBe(status);
     expect(status).toHaveAccessibleDescription(configDescription(pendingSummary));
     expect(status.querySelector('.online-dot')).not.toBeNull();
+    expect(status.querySelector('[data-icon="clock-circle"]')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
     expect(status).toHaveAccessibleDescription(configDescription(clearSummary));
-    expect(status.querySelector('.node-status-sync')).toBeNull();
+    expect(status.querySelector('[data-icon="info-circle"]')).toBeInTheDocument();
+    expect(status.querySelector('[data-icon="clock-circle"]')).toBeNull();
   });
 
   it('keeps the online status affordance when the master sync queue is clear', () => {
@@ -554,6 +557,8 @@ describe('NodeList configuration status', () => {
     );
     expect(status.className).not.toContain('node-status-healthy');
     expect(status.querySelector('.xray-error-dot')).not.toBeNull();
+    expect(status.querySelector('[data-icon="exclamation-circle"]')).toBeInTheDocument();
+    expect(status.querySelector('[data-icon="clock-circle"]')).toBeNull();
   });
 
   it('does not advertise the reported Xray state while a sub-node is disabled', async () => {

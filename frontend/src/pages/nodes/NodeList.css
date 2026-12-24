@@ -103,7 +103,7 @@
 .node-status-info {
   color: var(--ant-color-text-tertiary);
 }
-.node-status-button .node-status-sync {
+.node-status-sync {
   color: var(--ant-color-warning-text);
 }
 .node-status-tooltip {
