@@ -147,9 +147,41 @@ func (s *PanelService) RestartPanel(delay time.Duration) error {
 // otherwise it compares versions against the latest stable tag.
 func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
 	if devChannelActive() {
-		return getDevUpdateInfo()
+		return getDevUpdateInfo(context.Background())
 	}
-	latest, err := fetchLatestPanelVersion()
+	return getStableUpdateInfo(context.Background())
+}
+
+// GetUpdateInfoForChannel returns fresh release metadata for an explicit stable or dev channel.
+func (s *PanelService) GetUpdateInfoForChannel(channel version.PanelChannel) (*PanelUpdateInfo, error) {
+	switch channel {
+	case version.ChannelStable:
+		return getStableUpdateInfo(context.Background())
+	case version.ChannelDev:
+		return getDevUpdateInfo(context.Background())
+	default:
+		return nil, fmt.Errorf("unsupported update channel %q", channel)
+	}
+}
+
+// LatestPublishedVersion resolves fresh release metadata for a channel within ctx.
+func (s *PanelService) LatestPublishedVersion(ctx context.Context, channel version.PanelChannel) (string, error) {
+	switch channel {
+	case version.ChannelStable:
+		return latestStableVersion(ctx)
+	case version.ChannelDev:
+		commit, err := latestDevCommit(ctx)
+		if err != nil {
+			return "", err
+		}
+		return "dev+" + shortCommit(commit), nil
+	default:
+		return "", fmt.Errorf("unsupported update channel %q", channel)
+	}
+}
+
+func getStableUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latest, err := latestStableVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -175,14 +207,10 @@ func devChannelActive() bool {
 
 // getDevUpdateInfo compares the running commit against the commit recorded in the
 // rolling dev release.
-func getDevUpdateInfo() (*PanelUpdateInfo, error) {
-	release, err := fetchPanelRelease(devReleaseTag)
+func getDevUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latestCommit, err := latestDevCommit(ctx)
 	if err != nil {
 		return nil, err
-	}
-	latestCommit := extractReleaseCommit(release)
-	if latestCommit == "" {
-		return nil, fmt.Errorf("dev release commit is unknown")
 	}
 	currentCommit := config.GetBuildCommit()
 	return &PanelUpdateInfo{
@@ -194,6 +222,29 @@ func getDevUpdateInfo() (*PanelUpdateInfo, error) {
 		UpdateAvailable: !commitsEqual(currentCommit, latestCommit),
 		DockerImage:     isDockerImage(),
 	}, nil
+}
+
+func latestStableVersion(ctx context.Context) (string, error) {
+	latest, err := fetchLatestPanelVersion(ctx)
+	if err != nil {
+		return "", err
+	}
+	if ch, _ := version.ClassifyPanelVersion(latest); ch != version.ChannelStable {
+		return "", fmt.Errorf("latest panel release tag %q is not a stable version", latest)
+	}
+	return latest, nil
+}
+
+func latestDevCommit(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, devReleaseTag)
+	if err != nil {
+		return "", err
+	}
+	commit := extractReleaseCommit(release)
+	if commit == "" {
+		return "", fmt.Errorf("dev release commit is unknown")
+	}
+	return commit, nil
 }
 
 // StartUpdate starts the official updater using this panel's own channel
@@ -466,8 +517,8 @@ func downloadPanelUpdater() (string, error) {
 	return path, nil
 }
 
-func fetchLatestPanelVersion() (string, error) {
-	release, err := fetchPanelRelease("")
+func fetchLatestPanelVersion(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, "")
 	if err != nil {
 		return "", err
 	}
@@ -479,13 +530,16 @@ func fetchLatestPanelVersion() (string, error) {
 
 // fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
 // latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
-func fetchPanelRelease(tag string) (*service.Release, error) {
+func fetchPanelRelease(ctx context.Context, tag string) (*service.Release, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := githubReleaseBaseURL + "/latest"
 	if tag != "" {
 		url = githubReleaseBaseURL + "/tags/" + tag
 	}
 	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return nil, reqErr
 	}
@@ -519,16 +573,7 @@ func extractReleaseCommit(release *service.Release) string {
 }
 
 func isCommitSHA(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) < 7 || len(s) > 40 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
-			return false
-		}
-	}
-	return true
+	return version.IsCommitSHA(s)
 }
 
 func shortCommit(sha string) string {
@@ -542,15 +587,7 @@ func shortCommit(sha string) string {
 // commitsEqual compares a short (injected) commit against a full release commit
 // by prefix, so an 8-char build stamp matches the 40-char release SHA.
 func commitsEqual(a, b string) bool {
-	a = strings.ToLower(strings.TrimSpace(a))
-	b = strings.ToLower(strings.TrimSpace(b))
-	if a == "" || b == "" {
-		return false
-	}
-	if len(a) > len(b) {
-		a, b = b, a
-	}
-	return strings.HasPrefix(b, a)
+	return version.CommitsEqual(a, b)
 }
 
 func resolveUpdateFolders() (string, string) {
