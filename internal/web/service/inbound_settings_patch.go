@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
@@ -1304,4 +1307,149 @@ func clientWithInboundFlowIdx(c model.Client, ib *model.Inbound, idx *fastSettin
 		c.Flow = ""
 	}
 	return c
+}
+
+// parseJSONInt64 reads an exact int64 JSON number, falling back to finite floats.
+func parseJSONInt64(raw json.RawMessage) (int64, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var n int64
+	if json.Unmarshal(trimmed, &n) == nil {
+		return n, true
+	}
+	var f float64
+	if json.Unmarshal(trimmed, &f) == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return int64(f), true
+	}
+	return 0, false
+}
+
+// inboundShadowsocksCipher extracts the top-level Shadowsocks method without decoding clients.
+func inboundShadowsocksCipher(raw string) string {
+	if method, _, ok := scanTopLevelStringFields(raw, "method", ""); ok {
+		return method
+	}
+	var top struct {
+		Method string `json:"method"`
+	}
+	if json.Unmarshal([]byte(raw), &top) != nil {
+		return ""
+	}
+	return top.Method
+}
+
+// patchSettingsClientsByEmail mutates only the named entries in raw settings,
+// splicing replacements in place to preserve untouched bystander bytes and formatting.
+func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mutate func(email string, fields map[string]json.RawMessage) (bool, error)) (string, bool, error) {
+	if len(emails) == 0 || raw == "" {
+		return raw, false, nil
+	}
+	var idx *fastSettingsIndex
+	if root := database.GetDB(); root != nil {
+		if cached := inboundSettingsIdxCache.getOne(root, inboundID); cached != nil && cached.raw == raw {
+			idx = cached
+		}
+	}
+	if idx == nil {
+		idx, _ = parseFastSettingsIndex(raw)
+	}
+	if idx != nil && idx.canSplice() {
+		var positions []int
+		seenPos := make(map[int]struct{}, len(emails))
+		for _, email := range emails {
+			for _, pos := range idx.findExactPositions(email) {
+				if _, dup := seenPos[pos]; dup {
+					continue
+				}
+				seenPos[pos] = struct{}{}
+				positions = append(positions, pos)
+			}
+		}
+		if len(positions) == 0 {
+			return raw, false, nil
+		}
+		slices.Sort(positions)
+		var replacements []clientReplacement
+		for _, pos := range positions {
+			sp := idx.spans[pos]
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw[sp.start:sp.end]), &fields); err != nil {
+				return "", false, err
+			}
+			changed, err := mutate(sp.email, fields)
+			if err != nil {
+				return "", false, err
+			}
+			if !changed {
+				continue
+			}
+			encoded, err := json.Marshal(fields)
+			if err != nil {
+				return "", false, err
+			}
+			newSp := sp
+			if rawEnable, ok := fields["enable"]; ok {
+				var en bool
+				if json.Unmarshal(rawEnable, &en) == nil {
+					newSp.enable = en
+				}
+			}
+			replacements = append(replacements, clientReplacement{pos: pos, encoded: encoded, span: newSp})
+		}
+		if len(replacements) == 0 {
+			return raw, false, nil
+		}
+		newRaw, _, ok := idx.spliceReplaceMany(replacements, false)
+		if ok {
+			return newRaw, true, nil
+		}
+	}
+
+	members, entries, ok := splitSettingsClients(raw)
+	if !ok || len(entries) == 0 {
+		return raw, false, nil
+	}
+	wanted := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		if email != "" {
+			wanted[email] = struct{}{}
+		}
+	}
+	changed := false
+	for i, entry := range entries {
+		c, ok := readSettingsClient(entry)
+		if !ok {
+			continue
+		}
+		if _, hit := wanted[c.Email]; !hit {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(entry, &fields) != nil {
+			continue
+		}
+		entryChanged, err := mutate(c.Email, fields)
+		if err != nil {
+			return "", false, err
+		}
+		if !entryChanged {
+			continue
+		}
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return "", false, err
+		}
+		entries[i] = encoded
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	joined, ok := joinSettingsClients(raw, members, entries)
+	if !ok {
+		return raw, false, nil
+	}
+	return joined, true, nil
 }
