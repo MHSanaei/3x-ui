@@ -141,7 +141,8 @@ HTTPUpgrade, and Shadowsocks 2022. If no compatible node exists, it returns an
 explicit `422` response instead of a YAML profile the client cannot import.
 To avoid Mihomo-only syntax entering the legacy profile, this endpoint always
 uses its minimal `PROXY` group and `MATCH,PROXY` rule and ignores custom Clash
-routing settings.
+routing settings; enabled subscription balancers still add groups for the
+compatible members that remain.
 
 If an administrator has already assigned `/mihomo/` or `/clash-legacy/` to a
 different configurable subscription path, that existing path is preserved and
@@ -202,6 +203,27 @@ routing, policy) plus a `proxy` outbound pointing at the inbound. 3x-ui emits a
 **single config object for one client and an array for several**, uses the flat
 outbound `settings` form (`address`/`port`/`id`, `level: 8`), and strips
 `sockopt` from `streamSettings`.
+
+### Subscription balancers in Clash/Mihomo
+
+Enabled **Sub Balancers** become `proxy-groups` in the Clash/Mihomo profile when
+at least one selected inbound produces a proxy for that subscriber:
+
+| Balancer strategy | Clash/Mihomo group |
+| ----------------- | ------------------ |
+| `leastPing`       | `url-test`         |
+| `leastLoad`       | `url-test` (static leastLoad weights have no Clash equivalent and are ignored) |
+| `roundRobin`      | `load-balance` with `strategy: round-robin` |
+| `random`          | `load-balance` with `strategy: round-robin` |
+
+`PROXY` remains a `select` group and lists the balancer groups first, then the
+individual proxies and `DIRECT`. A group uses the balancer remark as its name,
+with a suffix when it collides with a proxy or reserved name. Inbounds hidden
+from the subscription (`excludeFromSub`) still contribute members to a selected
+balancer group but are not listed directly. Health-check URL and interval come
+from the panel observatory setting plus any per-balancer override (for probing
+strategies); `sampling` and `timeout` have no Clash equivalent. Disabled
+balancers and balancers with no members in this subscription are omitted.
 
 ## Response headers
 

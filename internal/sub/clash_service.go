@@ -27,12 +27,19 @@ type SubClashService struct {
 	clashRules     string
 	clashRemoteDNS bool
 	SubService     *SubService
+	observatory    subBalancerObservatoryConfig
 }
 
 var errNoLegacyClashProxies = errors.New("no Clash for Windows-compatible proxies found; use the Mihomo subscription for modern proxy types")
 
 func NewSubClashService(enableRouting bool, clashRules string, clashRemoteDNS bool, subService *SubService) *SubClashService {
-	return &SubClashService{enableRouting: enableRouting, clashRules: clashRules, clashRemoteDNS: clashRemoteDNS, SubService: subService}
+	return &SubClashService{
+		enableRouting:  enableRouting,
+		clashRules:     clashRules,
+		clashRemoteDNS: clashRemoteDNS,
+		SubService:     subService,
+		observatory:    defaultSubBalancerObservatoryConfig(),
+	}
 }
 
 func (s *SubClashService) GetClash(subId string, host string) (string, string, error) {
@@ -73,13 +80,15 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 		return "", "", nil
 	}
 
-	var proxies []map[string]any
-	var ordered []orderedSubEntry[func() []map[string]any]
+	var records []clashProxyRecord
+	var ordered []orderedSubEntry[func() []clashProxyRecord]
 	var hasInactiveExternal bool
 	var hasBoundClosed bool
 	var hasEnabledClient bool
 
 	seenEmails := make(map[string]struct{})
+	balancers := getEnabledSubBalancers()
+	balancerInbounds := balancerInboundIds(balancers)
 	for _, inbound := range inbounds {
 		if err := subReq.requestErr(); err != nil {
 			return "", "", err
@@ -91,11 +100,15 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 		if len(clients) == 0 {
 			continue
 		}
+		hiddenMember := false
 		if inbound.ExcludeFromSub {
 			if countHiddenClients(clients, seenEmails) {
 				hasEnabledClient = true
 			}
-			continue
+			if !balancerInbounds[inbound.Id] {
+				continue
+			}
+			hiddenMember = true
 		}
 		subReq.projectThroughFallbackMaster(inbound)
 		if err := subReq.requestErr(); err != nil {
@@ -121,7 +134,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 			}
 			seenEmails[client.Email] = struct{}{}
 			if hostsClosed {
-				hasBoundClosed = true
+				hasBoundClosed = hasBoundClosed || !hiddenMember
 				continue
 			}
 			if subReq.hostsFirst {
@@ -129,12 +142,12 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 				if err := subReq.requestErr(); err != nil {
 					return "", "", err
 				}
-				hasBoundClosed = hasBoundClosed || closed
+				hasBoundClosed = hasBoundClosed || (closed && !hiddenMember)
 				for _, variant := range variants {
-					render := func() []map[string]any {
-						return s.budgetedProxies(subReq, variant.inbound(subReq, inbound), client, host)
+					render := func() []clashProxyRecord {
+						return s.clashInboundRecords(subReq, variant.inbound(subReq, inbound), client, host, hiddenMember)
 					}
-					ordered = append(ordered, orderedSubEntry[func() []map[string]any]{variant.order, render})
+					ordered = append(ordered, orderedSubEntry[func() []clashProxyRecord]{variant.order, render})
 				}
 				continue
 			}
@@ -144,7 +157,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 					return "", "", err
 				}
 				if len(effectiveEps) == 0 {
-					hasBoundClosed = true
+					hasBoundClosed = hasBoundClosed || !hiddenMember
 					continue
 				}
 				clone := *inbound
@@ -152,7 +165,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 				injectExternalProxy(&clone, effectiveEps)
 				effective = &clone
 			}
-			proxies = append(proxies, s.budgetedProxies(subReq, effective, client, host)...)
+			records = append(records, s.clashInboundRecords(subReq, effective, client, host, hiddenMember)...)
 			if err := subReq.requestErr(); err != nil {
 				return "", "", err
 			}
@@ -163,7 +176,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 			if err := subReq.requestErr(); err != nil {
 				return "", "", err
 			}
-			proxies = append(proxies, render()...)
+			records = append(records, render()...)
 			if err := subReq.requestErr(); err != nil {
 				return "", "", err
 			}
@@ -204,7 +217,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 						return "", "", ErrSubscriptionPayloadTooLarge
 					}
 				}
-				proxies = append(proxies, proxy)
+				records = append(records, clashProxyRecord{proxy: proxy})
 			}
 		}
 		if err := subReq.requestErr(); err != nil {
@@ -212,12 +225,19 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 		}
 	}
 
-	if len(proxies) == 0 && !hasInactiveExternal && !hasBoundClosed {
+	if len(records) == 0 && !hasInactiveExternal && !hasBoundClosed {
 		return "", "", subReq.requestErr()
 	}
 	if legacy {
-		proxies = legacyClashProxies(proxies)
-		if len(proxies) == 0 {
+		filtered := make([]clashProxyRecord, 0, len(records))
+		for _, record := range records {
+			if proxy := legacyClashProxy(record.proxy); proxy != nil {
+				record.proxy = proxy
+				filtered = append(filtered, record)
+			}
+		}
+		records = filtered
+		if len(records) == 0 {
 			return "", "", errNoLegacyClashProxies
 		}
 	}
@@ -234,20 +254,21 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 	traffic.Enable = hasEnabledClient
 	header := subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(proxies) > 0); mode != infoNodeNone {
+	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(records) > 0); mode != infoNodeNone {
 		dummyProxy := (statusNode{remark: remark}).clashProxy()
+		dummy := clashProxyRecord{proxy: dummyProxy}
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
-			proxies = []map[string]any{dummyProxy}
+			records = []clashProxyRecord{dummy}
 		} else {
-			proxies = append([]map[string]any{dummyProxy}, proxies...)
+			records = append([]clashProxyRecord{dummy}, records...)
 		}
 	}
 
-	if len(proxies) == 0 {
+	if len(records) == 0 {
 		return "", header, subReq.requestErr()
 	}
 
-	config := newClashConfig(proxies, true)
+	config := buildClashConfig(records, true, balancers, s.observatoryConfig())
 
 	// Custom Clash routing can inject Mihomo-only groups, rules, providers or a
 	// top-level proxies key — exactly what the legacy filter just removed.
@@ -288,44 +309,7 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 }
 
 func newClashConfig(proxies []map[string]any, allowDirect bool) map[string]any {
-	ensureUniqueProxyNames(proxies)
-	proxyNames := make([]string, 0, len(proxies)+1)
-	for _, proxy := range proxies {
-		if isDummyProxy(proxy) && len(proxies) > 1 {
-			continue
-		}
-		if name, ok := proxy["name"].(string); ok && name != "" {
-			proxyNames = append(proxyNames, name)
-		}
-	}
-	if allowDirect {
-		proxyNames = append(proxyNames, "DIRECT")
-	}
-
-	config := map[string]any{
-		"proxies": proxies,
-		"proxy-groups": []map[string]any{{
-			"name":    "PROXY",
-			"type":    "select",
-			"proxies": proxyNames,
-		}},
-		"rules": []string{"MATCH,PROXY"},
-	}
-
-	if !allowDirect {
-		config["mode"] = "rule"
-	}
-	return config
-}
-
-func legacyClashProxies(proxies []map[string]any) []map[string]any {
-	compatible := make([]map[string]any, 0, len(proxies))
-	for _, proxy := range proxies {
-		if filtered := legacyClashProxy(proxy); filtered != nil {
-			compatible = append(compatible, filtered)
-		}
-	}
-	return compatible
+	return buildClashConfig(clashProxyRecords(0, false, proxies), allowDirect, nil, defaultSubBalancerObservatoryConfig())
 }
 
 func legacyClashProxy(proxy map[string]any) map[string]any {
