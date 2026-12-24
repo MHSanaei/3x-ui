@@ -2182,7 +2182,8 @@
       "wechatEventsDesc": "Виберіть події для сповіщень і порогові значення.",
       "postgresMaintenance": {
         "title": "PostgreSQL Maintenance",
-        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "descriptionText": "The switch sets the desired state; the badge shows verified host readiness. Runs only when public.clients exceeds all bloat thresholds and host safety checks pass, using the server's local timezone.",
+        "setupHint": "To provision and enroll this host, run sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Maintenance time",
         "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
         "status": {

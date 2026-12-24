@@ -629,7 +629,7 @@ func loadServiceEnvFile() {
 // main is the entry point of the 3x-ui application.
 // It parses command-line arguments to run the web server, migrate database, or update settings.
 func main() {
-	if len(os.Args) < 2 || (os.Args[1] != "pg-maint" && os.Args[1] != "pg-maint-enroll" && os.Args[1] != "pg-maint-recover") {
+	if len(os.Args) < 2 || !strings.HasPrefix(os.Args[1], "pg-maint") {
 		loadServiceEnvFile()
 	}
 
@@ -668,6 +668,7 @@ func main() {
 	var tgbotchatid string
 	var enabletgbot bool
 	var tgbotRuntime string
+	var enablePgMaint bool
 	var reset bool
 	var show bool
 	var getCert bool
@@ -694,6 +695,7 @@ func main() {
 	settingCmd.StringVar(&tgbotRuntime, "tgbotRuntime", "", "Set cron time for Telegram bot notifications")
 	settingCmd.StringVar(&tgbotchatid, "tgbotchatid", "", "Set chat ID for Telegram bot notifications")
 	settingCmd.BoolVar(&enabletgbot, "enabletgbot", false, "Enable notifications via Telegram bot")
+	settingCmd.BoolVar(&enablePgMaint, "enablePostgresAutoMaintenance", false, "Enable automatic PostgreSQL clients maintenance (preserves schedule and other settings)")
 
 	oldUsage := flag.Usage
 	flag.Usage = func() {
@@ -727,6 +729,12 @@ func main() {
 		enrollPostgresMaintenance()
 	case "pg-maint-recover":
 		recoverPostgresMaintenance()
+	case "pg-maint-setup":
+		runPostgresMaintenanceSetup(os.Args[2:])
+	case "pg-maint-admin":
+		runPostgresMaintenanceAdmin(os.Args[2:])
+	case "pg-maint-status":
+		runPostgresMaintenanceStatus(os.Args[2:])
 	case "migrate-db":
 		if err := migrateDbCmd.Parse(os.Args[2:]); err != nil {
 			fmt.Println(err)
@@ -800,6 +808,11 @@ func main() {
 			}
 			if enabletgbot {
 				updateTgbotEnableSts(enabletgbot)
+			}
+			if enablePgMaint {
+				if err := enablePostgresAutoMaintenanceSetting(); err != nil {
+					return err
+				}
 			}
 			return nil
 		})
@@ -897,6 +910,8 @@ Commands:
                    verify host prerequisites and write protected runner enrollment
     pg-maint-recover
                    verify cleanup and clear Recovery required state explicitly
+    pg-maint-status
+                   report host PostgreSQL maintenance setup and readiness status
     setting        set settings
     install-awg-kernel
                    build and install the AmneziaWG kernel module (required for

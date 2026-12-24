@@ -515,6 +515,12 @@ func DisablePostgresAutoMaintenanceOn(db *gorm.DB) error {
 	return saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false")
 }
 
+// SetPostgresAutoMaintenanceEnabled updates only the maintenance enable switch,
+// preserving the configured schedule and all unrelated settings.
+func (s *SettingService) SetPostgresAutoMaintenanceEnabled(enabled bool) error {
+	return s.saveSetting(pgmaintenance.EnabledSettingKey, strconv.FormatBool(enabled))
+}
+
 func saveSettingOn(db *gorm.DB, key string, value string) error {
 	var setting model.Setting
 	err := db.Where("key = ?", key).First(&setting).Error

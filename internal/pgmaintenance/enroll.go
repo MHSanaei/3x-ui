@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
 
 // Enroll performs read-only prerequisites validation and writes the protected
@@ -141,6 +143,14 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 		return Enrollment{}, State{}, err
 	}
 	defer hostLock.Close()
+	// Coordinate with pre-existing backups, restores, or migrations started before enrollment.
+	coordCtx, cancelCoord := context.WithTimeout(ctx, time.Duration(RepackLockWaitSeconds)*time.Second)
+	coord, err := database.AcquirePostgresCoordination(coordCtx, cfg.DSN, true)
+	cancelCoord()
+	if err != nil {
+		return Enrollment{}, State{}, fmt.Errorf("coordinate PostgreSQL maintenance: %w", err)
+	}
+	defer func() { _ = coord.Close() }()
 	if err := CheckNoActiveMarkers(); err != nil {
 		return Enrollment{}, State{}, err
 	}
@@ -159,9 +169,23 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 			state.RelationBytesAfter = existing.RelationBytesAfter
 			state.ApproxFreeBytesBefore = existing.ApproxFreeBytesBefore
 			state.ApproxFreePercentBefore = existing.ApproxFreePercentBefore
+			state.ApproxFreeBytesAfter = existing.ApproxFreeBytesAfter
+			state.ApproxFreePercentAfter = existing.ApproxFreePercentAfter
+			state.DeadTuplesBefore = existing.DeadTuplesBefore
+			state.UpdatedTuplesBefore = existing.UpdatedTuplesBefore
+			state.HotUpdatedTuplesBefore = existing.HotUpdatedTuplesBefore
+			switch existing.Outcome {
+			case OutcomeCompletedVerified, OutcomeCooldownActive, OutcomeHealthy, OutcomeNotDue, OutcomeReady:
+				state.Outcome = existing.Outcome
+				state.Reason = existing.Reason
+				state.LastObservedUTC = existing.LastObservedUTC
+			}
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return Enrollment{}, State{}, errors.New("existing maintenance state is corrupt; explicit recovery is required")
+	}
+	if err := coord.Check(ctx); err != nil {
+		return Enrollment{}, State{}, fmt.Errorf("coordinate PostgreSQL maintenance: %w", err)
 	}
 	existed := false
 	if _, err := os.Lstat(EnrollmentPath()); err == nil {
