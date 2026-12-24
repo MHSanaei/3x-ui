@@ -787,8 +787,10 @@ install() {
 refuse_update_in_docker_image() {
     [[ "${XUI_IN_DOCKER:-}" == "true" ]] || return 1
     LOGE "This panel runs from a Docker image and cannot be updated in place."
-    LOGI "Update the image and recreate the container on the host, for example:"
+    LOGI "Update the image and recreate the container on the host:"
     LOGI "  docker compose pull && docker compose up -d"
+    LOGI "or, if you build the image from the repository:"
+    LOGI "  git pull && docker compose up -d --build"
     if [[ $# == 0 ]]; then
         before_show_menu
     fi

@@ -31,7 +31,11 @@ install_base() { echo "packages installed"; }
 update_x-ui() { echo "update started"; }
 ` + scriptFunction(t, "update.sh", "_fail") + scriptFunction(t, "update.sh", "prepare_update_environment") +
 		scriptFunction(t, "update.sh", "require_service_unit") + body
-	driver = strings.ReplaceAll(driver, "/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui")
+	driver = strings.NewReplacer(
+		"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
+		"/.dockerenv", "$TEST_ROOT/.dockerenv",
+		"/run/.containerenv", "$TEST_ROOT/.containerenv",
+	).Replace(driver)
 
 	for _, tc := range []struct {
 		name, release, unit, inDocker, want string

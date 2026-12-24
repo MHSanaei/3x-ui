@@ -70,7 +70,7 @@ type PanelUpdateStatus struct {
 }
 
 // errDockerImageUpdate refuses an in-place update of files the image owns; masters show it for a Docker node.
-var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, for example with 'docker compose pull && docker compose up -d'")
+var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository")
 
 var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 

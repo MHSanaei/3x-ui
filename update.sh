@@ -325,7 +325,7 @@ require_service_unit() {
     [[ $release == "alpine" ]] && unit="/etc/init.d/x-ui"
     [[ -f "${unit}" ]] && return 0
     if [[ "${XUI_IN_DOCKER:-}" == "true" || -f /.dockerenv || -f /run/.containerenv ]]; then
-        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host, for example: docker compose pull && docker compose up -d"
+        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository."
     fi
     _fail "ERROR: x-ui service unit not installed."
 }

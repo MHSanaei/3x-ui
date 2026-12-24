@@ -12,6 +12,8 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -148,5 +150,21 @@ func TestUpdatePanel_InvalidDevValueRejectedBeforeLaunch(t *testing.T) {
 	}
 	if len(env.Obj) != 0 && string(env.Obj) != "null" {
 		t.Fatalf("updatePanel error response must not carry an obj/runId: got %s", env.Obj)
+	}
+}
+
+func TestUpdatePanel_RefusalIsNotReportedAsStarted(t *testing.T) {
+	t.Setenv("XUI_IN_DOCKER", "true")
+	newHostTestDB(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+	})
+	engine.POST("/panel/api/server/updatePanel", (&ServerController{}).updatePanel)
+
+	env := doPanelUpdateReq(t, engine, http.MethodPost, "/panel/api/server/updatePanel")
+	if env.Success || !strings.HasPrefix(env.Msg, "pages.index.panelUpdateFailedTitle (this panel runs from a Docker image") {
+		t.Fatalf("success = %v, msg = %q; want a failure headed by panelUpdateFailedTitle", env.Success, env.Msg)
 	}
 }
