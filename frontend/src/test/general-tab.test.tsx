@@ -60,4 +60,22 @@ describe('GeneralTab', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'PostgreSQL Maintenance' }));
     expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceEnabled: false });
   });
+
+  it('shows the SSH menu setup hint when PostgreSQL maintenance is not configured', async () => {
+    const updateSetting = vi.fn();
+    const setting = new AllSetting({
+      pageSize: 25,
+      postgresAutoMaintenanceEnabled: true,
+      postgresAutoMaintenanceTime: '03:00',
+      postgresAutoMaintenanceStatus: 'not_configured',
+    });
+
+    await renderGeneralTab(updateSetting, setting);
+
+    expect(screen.getByText('Not configured').textContent).toBe('Not configured');
+    expect(
+      screen.getByText(/sudo x-ui.*PostgreSQL Management.*Setup & Enable Automatic Maintenance/i)
+        .textContent,
+    ).toContain('sudo x-ui');
+  });
 });
