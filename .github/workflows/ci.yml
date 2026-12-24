@@ -364,6 +364,10 @@ jobs:
             TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
             TestNodeFirstUseReachesLinkedInboundsPostgres
             TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestAdjustTrafficsScopedBystanderIsolationPostgres
+            TestAdjustTrafficsConcurrentActivationKeepsWinningDeadlinePostgres
+            TestAdjustTrafficsMovePhaseAndStalePositivePostgres
+            TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
             TestNodeCutOffReachesLinkedInboundsPostgres
             TestClientCutOffByNodeUsageComesBackPostgres
