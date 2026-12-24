@@ -170,6 +170,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var processCapable, capabilityChecked bool
+	var broadTargetedCutoff bool
 	var eligibleInbounds map[string]bool
 	removePlans := 0
 	removalsConfirmed := true
@@ -232,6 +233,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 					if !capabilityChecked {
 						capabilityChecked = true
 						processCapable = processSupportsTargetedCutoff(process)
+						broadTargetedCutoff = processHasBroadTargetedCutoff(process)
 					}
 					if processCapable {
 						supported, checked := eligibleInbounds[plan.inbound.Tag]
@@ -239,7 +241,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 							if eligibleInbounds == nil {
 								eligibleInbounds = make(map[string]bool)
 							}
-							supported = runningInboundSupportsTargetedCutoff(original, plan.inbound.Tag)
+							supported = runningInboundSupportsTargetedCutoffForCore(original, plan.inbound.Tag, broadTargetedCutoff)
 							eligibleInbounds[plan.inbound.Tag] = supported
 						}
 						proofRequested = supported

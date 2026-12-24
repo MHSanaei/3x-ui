@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
+	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -16,8 +18,56 @@ var processExecutableIdentity = func(process *xray.Process) string {
 	return process.ExecutableIdentity()
 }
 
+var processXrayVersion = func(process *xray.Process) string {
+	return process.GetXrayVersion()
+}
+
+// Xray 26.12.22 added account-context cancellation to RemoveUser across multi-user proxies.
+func xrayVersionSupportsBroadTargetedCutoff(version string) bool {
+	version = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(version), "v"))
+	if cut := strings.IndexAny(version, "-+ "); cut >= 0 {
+		version = version[:cut]
+	}
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	nums := make([]int, len(parts))
+	for i, part := range parts {
+		value, err := strconv.Atoi(part)
+		if err != nil {
+			return false
+		}
+		nums[i] = value
+	}
+	major, minor, patch := nums[0], nums[1], 0
+	if len(nums) > 2 {
+		patch = nums[2]
+	}
+	if major != 26 {
+		return major > 26
+	}
+	if minor != 12 {
+		return minor > 12
+	}
+	return patch >= 22
+}
+
+func processHasBroadTargetedCutoff(process *xray.Process) bool {
+	if process == nil || !process.IsRunning() || process.Retired() {
+		return false
+	}
+	return xrayVersionSupportsBroadTargetedCutoff(processXrayVersion(process))
+}
+
 func processSupportsTargetedCutoff(process *xray.Process) bool {
-	if len(verifiedTargetedCutoffDigests) == 0 || process == nil || !process.IsRunning() || process.Retired() {
+	if process == nil || !process.IsRunning() || process.Retired() {
+		return false
+	}
+	if processHasBroadTargetedCutoff(process) {
+		return true
+	}
+	if len(verifiedTargetedCutoffDigests) == 0 {
 		return false
 	}
 	identity := processExecutableIdentity(process)
@@ -44,16 +94,35 @@ func targetedCutoffAuthorityValidLocked(process *xray.Process, config *xray.Conf
 }
 
 func runningInboundSupportsTargetedCutoff(cfg *xray.Config, tag string) bool {
+	return runningInboundSupportsTargetedCutoffForCore(cfg, tag, false)
+}
+
+func runningInboundSupportsTargetedCutoffForCore(cfg *xray.Config, tag string, broad bool) bool {
 	if cfg == nil || tag == "" {
 		return false
 	}
 	for i := range cfg.InboundConfigs {
 		inbound := &cfg.InboundConfigs[i]
 		if inbound.Tag == tag {
+			if broad {
+				return inboundConfigSupportsBroadTargetedCutoff(inbound)
+			}
 			return inboundConfigSupportsTargetedCutoff(inbound)
 		}
 	}
 	return false
+}
+
+func inboundConfigSupportsBroadTargetedCutoff(inbound *xray.InboundConfig) bool {
+	if inbound == nil {
+		return false
+	}
+	switch model.Protocol(inbound.Protocol) {
+	case model.VMESS, model.VLESS, model.Trojan, model.Shadowsocks, model.WireGuard, model.Hysteria, model.MASQUE:
+		return true
+	default:
+		return false
+	}
 }
 
 func inboundConfigSupportsTargetedCutoff(inbound *xray.InboundConfig) bool {
