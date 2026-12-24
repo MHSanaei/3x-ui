@@ -316,6 +316,34 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 		t.Fatalf("active service refusal = %v, timer.active=%t", err, activeTimer.active)
 	}
 
+	t.Run("active_service_with_inherited_publication_guard", func(t *testing.T) {
+		retryStateDir := t.TempDir()
+		marker := filepath.Join(retryStateDir, SetupPublicationMarker)
+		const interrupted = "interrupted publication\n"
+		if err := os.WriteFile(marker, []byte(interrupted), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		timer := &fakeTimerController{enabled: true, active: true, serviceState: "active"}
+		_, err := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:    panelDSN,
+			MaintainDSN: panelDSN,
+			Paths: BundlePaths{
+				StateDir: retryStateDir, RunnerBin: runnerBin, UnitDir: unitDir,
+				PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2,
+			},
+			Timer: timer,
+		})
+		if !errors.Is(err, ErrMaintenanceActive) {
+			t.Fatalf("early service-state failure = %v, want ErrMaintenanceActive", err)
+		}
+		if timer.enabled || timer.active || timer.startCalls != 0 || timer.enableCalls != 0 || timer.disableCalls != 1 {
+			t.Fatalf("early failure did not keep the timer disabled: %+v", timer)
+		}
+		if got, err := os.ReadFile(marker); err != nil || string(got) != interrupted {
+			t.Fatalf("inherited publication marker changed: %q, %v", got, err)
+		}
+	})
+
 	// 5. Injected failure before EVERY publication step (including final lease check) must roll back v2 to coherent v1,
 	// clear the publication guard, preserve inode & cooldown, and restore prior enabled+active timer state.
 	publishSteps := []string{

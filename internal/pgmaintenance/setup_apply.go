@@ -172,6 +172,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	if err != nil {
 		return ApplySetupResult{}, err
 	}
+	pubMarkerPath := filepath.Join(req.Paths.StateDir, SetupPublicationMarker)
 	publishStarted := false
 	timerDisabledForPublish := false
 	inheritedPubGuard := false
@@ -181,7 +182,8 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 		}
 		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if inheritedPubGuard {
+		_, markerStatErr := os.Lstat(pubMarkerPath)
+		if inheritedPubGuard || !errors.Is(markerStatErr, os.ErrNotExist) {
 			if wasEnabled || wasActive {
 				if err := req.Timer.DisableAndStopTimer(bgCtx); err != nil {
 					retErr = errors.Join(retErr, fmt.Errorf("keep timer disabled for incomplete publication: %w", err))
@@ -253,7 +255,6 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	if err := revalidateSessionUnderLease(ctx, session, coord, req.ExpectedTarget); err != nil {
 		return ApplySetupResult{}, err
 	}
-	pubMarkerPath := filepath.Join(req.Paths.StateDir, SetupPublicationMarker)
 	if _, markerStatErr := os.Lstat(pubMarkerPath); markerStatErr == nil {
 		inheritedPubGuard = true
 	} else if !errors.Is(markerStatErr, os.ErrNotExist) {

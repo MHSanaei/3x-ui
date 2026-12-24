@@ -122,6 +122,38 @@ dump_safe_maintenance_diagnostics() {
   journalctl -u 3x-ui-pg-maintenance.service --no-pager -n 30 >&2 || true
 }
 
+assert_no_compaction_attempt() {
+  python3 - "$STATE_DIR" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+try:
+    state = json.loads((directory / "state.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit("cannot read maintenance state as JSON")
+if not isinstance(state, dict):
+    sys.exit("maintenance state must be a JSON object")
+
+zero_time = "0001-01-01T00:00:00Z"
+for field in ("last_attempt_utc", "last_success_utc"):
+    if state.get(field, zero_time) != zero_time:
+        sys.exit(f"maintenance state recorded {field}")
+if state.get("last_attempt_local_date", "") != "":
+    sys.exit("maintenance state recorded last_attempt_local_date")
+
+try:
+    (directory / "compaction.operation").lstat()
+except FileNotFoundError:
+    pass
+except OSError:
+    sys.exit("cannot inspect the compaction marker")
+else:
+    sys.exit("a compaction marker exists")
+PYTHON
+}
+
 wait_for_compaction() {
   local completed=false
   for _ in $(seq 1 75); do
@@ -204,7 +236,7 @@ if [[ "$filenode_disabled" != "$filenode_before" || "$toast_disabled" != "$toast
 fi
 grep -q '"outcome": "ready"' "$STATE_DIR/state.json" || { echo "disabled run overwrote enrollment state" >&2; exit 1; }
 grep -Eq '"last_observed_utc": "[1-9][0-9]{3}-' "$STATE_DIR/state.json" || { echo "disabled timer observation missing" >&2; exit 1; }
-if grep -Eq '"last_attempt_(utc|local_date)"|"last_success_utc"' "$STATE_DIR/state.json"; then
+if ! assert_no_compaction_attempt; then
   dump_safe_maintenance_diagnostics "phase1-disabled-attempt" "$phase1_before" "$phase1_disabled" "03:00"
   echo "disabled run recorded an attempt or success unexpectedly" >&2
   exit 1
@@ -295,7 +327,7 @@ if [[ "$auto_filenode_after_setup" != "$auto_filenode_before" || "$auto_toast_af
   echo "one-step setup altered clients filenode or size unexpectedly" >&2
   exit 1
 fi
-if grep -Eq '"last_attempt_(utc|local_date)"|"last_success_utc"' "$STATE_DIR/state.json" || [[ -e "$STATE_DIR/compaction.operation" ]]; then
+if ! assert_no_compaction_attempt; then
   dump_safe_maintenance_diagnostics "phase2-attempt-check" "$auto_before" "$auto_after_setup" "$custom_sched"
   echo "one-step setup recorded an unexpected compaction attempt or marker" >&2
   exit 1
@@ -321,6 +353,12 @@ IFS='|' read -r pre_compact_size _ _ pre_compact_filenode _ _ <<<"$auto_pre_comp
 if [[ "$pre_compact_filenode" != "$auto_filenode_before" ]]; then
   dump_safe_maintenance_diagnostics "phase2-repeat-setup" "$auto_before" "$auto_pre_compact" "$custom_sched"
   echo "repeat setup rewrote public.clients unexpectedly" >&2
+  exit 1
+fi
+
+if ! assert_no_compaction_attempt; then
+  dump_safe_maintenance_diagnostics "phase2-repeat-attempt-check" "$auto_before" "$auto_pre_compact" "$custom_sched"
+  echo "repeat setup recorded an unexpected compaction attempt or marker" >&2
   exit 1
 fi
 
