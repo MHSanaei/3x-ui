@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -562,5 +564,73 @@ func TestGetUpdateInfoDockerImage(t *testing.T) {
 				t.Fatalf("json = %s, want %s", raw, tc.wantJSON)
 			}
 		})
+	}
+}
+
+func TestGetUpdateInfoForChannelReadsFreshMetadataAndIsolatesErrors(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	t.Setenv("XUI_IN_DOCKER", "true")
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+
+	var stableTag, devBody atomic.Value
+	stableTag.Store("v9.8.7")
+	devBody.Store(`{"tag_name":"dev-latest","body":"no commit marker","target_commitish":"main"}`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/latest":
+			_, _ = fmt.Fprintf(w, `{"tag_name":%q}`, stableTag.Load().(string))
+		case "/tags/" + devReleaseTag:
+			_, _ = w.Write([]byte(devBody.Load().(string)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	origURL := githubReleaseBaseURL
+	githubReleaseBaseURL = srv.URL
+	t.Cleanup(func() { githubReleaseBaseURL = origURL })
+
+	svc := &PanelService{}
+
+	// Malformed dev release must fail without blocking stable lookup.
+	if _, err := svc.GetUpdateInfoForChannel(version.ChannelDev); err == nil {
+		t.Fatal("malformed dev release: got nil error, want error")
+	}
+	stableInfo, err := svc.GetUpdateInfoForChannel(version.ChannelStable)
+	if err != nil {
+		t.Fatalf("stable lookup while dev malformed: %v", err)
+	}
+	if stableInfo.Channel != "stable" || stableInfo.LatestVersion != "v9.8.7" || !stableInfo.DockerImage {
+		t.Fatalf("stable info = %+v, want stable v9.8.7 dockerImage=true", stableInfo)
+	}
+
+	// Newly published stable release is observed immediately (no stale Overview or dispatch cache).
+	stableTag.Store("v9.9.0")
+	overviewInfo, err := svc.GetUpdateInfo()
+	if err != nil || overviewInfo.LatestVersion != "v9.9.0" || !overviewInfo.DockerImage {
+		t.Fatalf("Overview GetUpdateInfo after new publication = %+v, %v; want v9.9.0 dockerImage=true", overviewInfo, err)
+	}
+	if ver, err := svc.LatestPublishedVersion(context.Background(), version.ChannelStable); err != nil || ver != "v9.9.0" {
+		t.Fatalf("LatestPublishedVersion(stable) = %q, %v; want v9.9.0", ver, err)
+	}
+
+	// Valid dev release succeeds and includes dockerImage.
+	devBody.Store(`{"tag_name":"dev-latest","body":"commit=a1b2c3d4e5f6a7b8c9d01234567890abcdef1234"}`)
+	devInfo, err := svc.GetUpdateInfoForChannel(version.ChannelDev)
+	if err != nil {
+		t.Fatalf("valid dev lookup: %v", err)
+	}
+	if devInfo.Channel != "dev" || devInfo.LatestCommit != "a1b2c3d4" || devInfo.LatestVersion != "dev+a1b2c3d4" || !devInfo.DockerImage {
+		t.Fatalf("dev info = %+v, want dev+a1b2c3d4 dockerImage=true", devInfo)
+	}
+	if ver, err := svc.LatestPublishedVersion(context.Background(), version.ChannelDev); err != nil || ver != "dev+a1b2c3d4" {
+		t.Fatalf("LatestPublishedVersion(dev) = %q, %v; want dev+a1b2c3d4", ver, err)
+	}
+	if _, err := svc.GetUpdateInfoForChannel(version.ChannelUnknown); err == nil {
+		t.Fatal("unknown channel should fail")
 	}
 }
