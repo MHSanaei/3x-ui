@@ -717,7 +717,25 @@ func (a *InboundController) importInbound(c *gin.Context) {
 // resolveHost mirrors SubService.ResolveRequest's host: trusted X-Forwarded-Host,
 // else the dialed request Host. X-Real-IP names the visitor, not the panel (#6589).
 func resolveHost(c *gin.Context) string {
-	if isTrustedForwardedRequest(c) {
+	return resolveRequestHost(c, isTrustedForwardedRequest(c))
+}
+
+func resolveHostWithContext(c *gin.Context, ctx context.Context) (string, error) {
+	if ctx == nil {
+		return resolveHost(c), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	host := resolveRequestHost(c, isTrustedForwardedRequestWithContext(c, ctx))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
+func resolveRequestHost(c *gin.Context, trustedForwarded bool) string {
+	if trustedForwarded {
 		if h := strings.TrimSpace(c.GetHeader("X-Forwarded-Host")); h != "" {
 			if i := strings.Index(h, ","); i >= 0 {
 				h = strings.TrimSpace(h[:i])

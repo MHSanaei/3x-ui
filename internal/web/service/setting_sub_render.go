@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -24,6 +25,23 @@ type SubscriptionRenderSettings struct {
 // GetSubscriptionRenderSettings loads the presentation settings for one preparation.
 // Fall back to single-key reads on query failure to preserve partial results.
 func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSettings {
+	settings, _ := s.getSubscriptionRenderSettings(context.Background())
+	return settings
+}
+
+// GetSubscriptionRenderSettingsWithContext is GetSubscriptionRenderSettings with a
+// request-local read so cancellation propagates instead of falling back to defaults.
+func (s *SettingService) GetSubscriptionRenderSettingsWithContext(ctx context.Context) (SubscriptionRenderSettings, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return SubscriptionRenderSettings{}, err
+	}
+	return s.getSubscriptionRenderSettings(ctx)
+}
+
+func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context) (SubscriptionRenderSettings, error) {
 	keys := []string{
 		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
@@ -31,7 +49,11 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	}
 	get := s.getString
 	var rows []model.Setting
-	if err := database.GetDB().Select("key", "value").Where("key IN ?", keys).Order("id").Find(&rows).Error; err == nil {
+	query := database.GetDB()
+	if ctx != nil {
+		query = query.WithContext(ctx)
+	}
+	if err := query.Select("key", "value").Where("key IN ?", keys).Order("id").Find(&rows).Error; err == nil {
 		values := make(map[string]string, len(keys))
 		for _, row := range rows {
 			// The single-key getters use First, so keep the lowest id for duplicate keys.
@@ -45,6 +67,8 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 			}
 			return defaultValueMap[key], nil
 		}
+	} else if ctx != nil && ctx.Err() != nil {
+		return SubscriptionRenderSettings{}, ctx.Err()
 	}
 
 	getBool := func(key string) bool {
@@ -72,5 +96,10 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	if settings.PublicHost == "" {
 		settings.PublicHost, _ = get("webDomain")
 	}
-	return settings
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return SubscriptionRenderSettings{}, err
+		}
+	}
+	return settings, nil
 }

@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"context"
 	"encoding/base64"
 	"net/url"
 	"strings"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/goccy/go-json"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
@@ -40,9 +40,12 @@ func (s *SubService) getClientExternalLinksBySubId(subId string) ([]externalLink
 	if strings.TrimSpace(subId) == "" {
 		return nil, nil
 	}
-	db := database.GetDB()
+	db := s.db()
 	var recs []model.ClientRecord
 	if err := db.Where("sub_id = ?", subId).Find(&recs).Error; err != nil {
+		if ctxErr := s.contextErr(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	if len(recs) == 0 {
@@ -62,6 +65,9 @@ func (s *SubService) getClientExternalLinksBySubId(subId string) ([]externalLink
 		Where("(expiry_time IS NULL OR expiry_time <= 0 OR expiry_time > ?)", now).
 		Order("client_id ASC, sort_index ASC, id ASC").
 		Find(&rows).Error; err != nil {
+		if ctxErr := s.contextErr(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -90,10 +96,14 @@ func (s *SubService) getClientExternalLinksBySubId(subId string) ([]externalLink
 // expandEntry turns one entry into the concrete share links it contributes.
 // Names are never blank, so Clash/JSON do not fall back to the client email.
 func expandEntry(e externalLinkEntry) []expandedLink {
+	return expandEntryContext(context.Background(), e)
+}
+
+func expandEntryContext(ctx context.Context, e externalLinkEntry) []expandedLink {
 	if e.Kind == model.ExternalLinkKindSubscription {
-		res := fetchSubscriptionLinks(e.Value)
+		res := fetchSubscriptionLinksContext(ctx, e.Value)
 		if res.fetched {
-			recordExternalSubscriptionFetch(e.Value, res.err)
+			recordExternalSubscriptionFetchContext(ctx, e.Value, res.err)
 		}
 		out := make([]expandedLink, 0, len(res.links))
 		for _, l := range res.links {

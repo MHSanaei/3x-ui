@@ -153,7 +153,10 @@ func TestServerRenderSubscriptionDownload_PublicOriginAndSubDomain(t *testing.T)
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	seedDownloadClient(t, "sub-origin-1", "origin1@e", 0)
 	srv, port := startTestSubServer(t, map[string]string{
-		"subDomain": "backend.internal.test",
+		"subDomain":   "backend.internal.test",
+		"subURI":      "https://public-sub.example.test:8443/prefix/sub/",
+		"subJsonURI":  "https://public-json.example.test:9443/prefix/json/",
+		"subClashURI": "https://[2001:db8::1]:8443/prefix/clash/",
 	})
 
 	// Public listener still enforces DomainValidatorMiddleware for subDomain.
@@ -168,20 +171,23 @@ func TestServerRenderSubscriptionDownload_PublicOriginAndSubDomain(t *testing.T)
 		t.Fatalf("public listener status = %d, want 403 for mismatched subDomain", resp.StatusCode)
 	}
 
-	// Internal download uses each format's advertised origin without dialing or hitting 403.
-	stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", "https://public-sub.example.test:8443/prefix/sub/")
+	// Explicit per-format URIs keep their last-resort advertised host exception without dialing.
+	const requestOrigin = "https://panel.example.test:2096"
+	stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", requestOrigin)
 	if err != nil || !strings.Contains(stdBody, "@public-sub.example.test:44301") {
 		t.Fatalf("standard origin render = (%q, %v)", stdBody, err)
 	}
-	jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "json", "https://public-json.example.test:9443/prefix/json/")
+	jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "json", requestOrigin)
 	if err != nil || !strings.Contains(jsonBody, "public-json.example.test") {
 		t.Fatalf("json origin render = (%q, %v)", jsonBody, err)
 	}
-	clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "clash", "https://[2001:db8::1]:8443/prefix/clash/")
+	clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "clash", requestOrigin)
 	if err != nil || !strings.Contains(clashBody, "2001:db8::1") {
 		t.Fatalf("ipv6 clash origin render = (%q, %v)", clashBody, err)
 	}
-	stdIPv6, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", "https://[2001:db8::1]:8443/prefix/sub/")
+	upsertSubSetting(t, "subURI", "https://[2001:db8::1]:8443/prefix/sub/")
+	service.InvalidateSettingsCache()
+	stdIPv6, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", requestOrigin)
 	if err != nil || !strings.Contains(stdIPv6, "@[2001:db8::1]:44301") {
 		t.Fatalf("ipv6 standard origin render = (%q, %v)", stdIPv6, err)
 	}
@@ -416,7 +422,7 @@ func TestServerRenderSubscriptionDownload_SizeBoundary(t *testing.T) {
 	srv.sub.maxDownloadBytes = n - 1
 	srv.mu.Unlock()
 	got, err = srv.RenderSubscriptionDownload(t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
-	if err == nil || got != "" || !strings.Contains(err.Error(), "exceeds") {
+	if err == nil || got != "" || !errors.Is(err, ErrSubscriptionPayloadTooLarge) || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("over-boundary render = (len=%d, %v), want fail-closed error", len(got), err)
 	}
 }

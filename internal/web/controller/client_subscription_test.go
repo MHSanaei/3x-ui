@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +21,7 @@ import (
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	yaml "github.com/goccy/go-yaml"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -220,8 +224,13 @@ func assertNoStoreHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
 
 func doDownloadRequest(t *testing.T, engine *gin.Engine, rawPath, token string, https bool) *httptest.ResponseRecorder {
 	t.Helper()
+	return doDownloadRequestWithHost(t, engine, rawPath, token, https, "panel.example.test:2053")
+}
+
+func doDownloadRequestWithHost(t *testing.T, engine *gin.Engine, rawPath, token string, https bool, host string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, rawPath, nil)
-	req.Host = "panel.example.test:2053"
+	req.Host = host
 	if https {
 		req.TLS = &tls.ConnectionState{}
 	}
@@ -231,6 +240,51 @@ func doDownloadRequest(t *testing.T, engine *gin.Engine, rawPath, token string, 
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 	return rec
+}
+
+func decodedDownloadAddress(t *testing.T, format subscriptionFormat, content string) (string, int) {
+	t.Helper()
+	switch format {
+	case subscriptionFormatStandard:
+		raw := content
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(content)); err == nil && strings.Contains(string(decoded), "://") {
+			raw = string(decoded)
+		}
+		line := strings.Split(strings.TrimSpace(raw), "\n")[0]
+		parsed, err := url.Parse(line)
+		if err != nil || parsed.Hostname() == "" {
+			t.Fatalf("parse standard download link %q: %v", line, err)
+		}
+		port, _ := strconv.Atoi(parsed.Port())
+		return parsed.Hostname(), port
+	case subscriptionFormatJSON:
+		var doc struct {
+			Outbounds []struct {
+				Settings struct {
+					Address string `json:"address"`
+					Port    int    `json:"port"`
+				} `json:"settings"`
+			} `json:"outbounds"`
+		}
+		if err := json.Unmarshal([]byte(content), &doc); err != nil || len(doc.Outbounds) == 0 {
+			t.Fatalf("parse JSON download: len=%d err=%v", len(doc.Outbounds), err)
+		}
+		return doc.Outbounds[0].Settings.Address, doc.Outbounds[0].Settings.Port
+	case subscriptionFormatClash:
+		var doc struct {
+			Proxies []struct {
+				Server string `yaml:"server"`
+				Port   int    `yaml:"port"`
+			} `yaml:"proxies"`
+		}
+		if err := yaml.Unmarshal([]byte(content), &doc); err != nil || len(doc.Proxies) == 0 {
+			t.Fatalf("parse Clash download: len=%d err=%v", len(doc.Proxies), err)
+		}
+		return doc.Proxies[0].Server, doc.Proxies[0].Port
+	default:
+		t.Fatalf("unknown format %q", format)
+		return "", 0
+	}
 }
 
 func decodeDownloadResponse(t *testing.T, rec *httptest.ResponseRecorder) subscriptionDownloadTestResponse {
@@ -467,7 +521,7 @@ func TestDownloadSubscription_ConfiguredPerFormatURIsAndSubDomain(t *testing.T) 
 		format   string
 		wantHost string
 	}{
-		{format: "standard", wantHost: "@public-sub.example.test:44310"},
+		{format: "standard", wantHost: "public-sub.example.test"},
 		{format: "json", wantHost: "public-json.example.test"},
 		{format: "clash", wantHost: "2001:db8::1"},
 	}
@@ -476,9 +530,207 @@ func TestDownloadSubscription_ConfiguredPerFormatURIsAndSubDomain(t *testing.T) 
 			rec := doDownloadRequest(t, f.engine, "/panel/api/clients/subscription/download/custom-uri-sub?format="+tc.format, f.adminToken, true)
 			assertNoStoreHeaders(t, rec)
 			resp := decodeDownloadResponse(t, rec)
-			if !resp.Success || resp.Obj == nil || !strings.Contains(resp.Obj.Content, tc.wantHost) {
-				t.Fatalf("%s download = %+v, want %q", tc.format, resp, tc.wantHost)
+			if !resp.Success || resp.Obj == nil {
+				t.Fatalf("%s download = %+v", tc.format, resp)
+			}
+			host, port := decodedDownloadAddress(t, subscriptionFormat(tc.format), resp.Obj.Content)
+			if host != tc.wantHost || port != 44310 {
+				t.Fatalf("%s download address = %s:%d, want %s:44310", tc.format, host, port, tc.wantHost)
 			}
 		})
 	}
+}
+
+func TestDownloadSubscription_DerivedHostKeepsConfiguredPublicPrecedence(t *testing.T) {
+	cases := []struct {
+		name          string
+		overrides     map[string]string
+		wantHost      string
+		publicReqHost string
+	}{
+		{
+			name:          "web domain beats alternate request host",
+			overrides:     map[string]string{"subEncrypt": "false", "webDomain": "proxy.example.test"},
+			wantHost:      "proxy.example.test",
+			publicReqHost: "alternate.example.test:2053",
+		},
+		{
+			name:          "sub domain beats alternate request host",
+			overrides:     map[string]string{"subEncrypt": "false", "subDomain": "sub.example.test"},
+			wantHost:      "sub.example.test",
+			publicReqHost: "sub.example.test:2053",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSubscriptionDownloadFixture(t, tc.overrides)
+			seedControllerSubClient(t, "derived-host-sub", "derived-host@e", 0)
+			publicPaths := map[subscriptionFormat]string{
+				subscriptionFormatStandard: "/sub/",
+				subscriptionFormatJSON:     "/json/",
+				subscriptionFormatClash:    "/clash/",
+			}
+			for _, format := range []subscriptionFormat{subscriptionFormatStandard, subscriptionFormatJSON, subscriptionFormatClash} {
+				t.Run(string(format), func(t *testing.T) {
+					rec := doDownloadRequestWithHost(t, f.engine,
+						"/panel/api/clients/subscription/download/derived-host-sub?format="+string(format),
+						f.adminToken, true, "alternate.example.test:2053")
+					assertNoStoreHeaders(t, rec)
+					resp := decodeDownloadResponse(t, rec)
+					if !resp.Success || resp.Obj == nil {
+						t.Fatalf("download failed: %+v", resp)
+					}
+					gotHost, gotPort := decodedDownloadAddress(t, format, resp.Obj.Content)
+					if gotHost != tc.wantHost || gotPort != 44310 {
+						t.Fatalf("download address = %s:%d, want %s:44310", gotHost, gotPort, tc.wantHost)
+					}
+
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+						fmt.Sprintf("http://127.0.0.1:%d%sderived-host-sub", f.subPort, publicPaths[format]), nil)
+					if err != nil {
+						t.Fatalf("public request: %v", err)
+					}
+					req.Host = tc.publicReqHost
+					publicResp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						t.Fatalf("public request: %v", err)
+					}
+					body, readErr := io.ReadAll(publicResp.Body)
+					_ = publicResp.Body.Close()
+					if readErr != nil || publicResp.StatusCode != http.StatusOK {
+						t.Fatalf("public status=%d readErr=%v", publicResp.StatusCode, readErr)
+					}
+					publicHost, publicPort := decodedDownloadAddress(t, format, string(body))
+					if publicHost != gotHost || publicPort != gotPort {
+						t.Fatalf("download address %s:%d != public address %s:%d", gotHost, gotPort, publicHost, publicPort)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDownloadSubscription_DerivedIPv4AndIPv6RequestHosts(t *testing.T) {
+	f := newSubscriptionDownloadFixture(t, map[string]string{"subEncrypt": "false"})
+	seedControllerSubClient(t, "derived-ip-sub", "derived-ip@e", 0)
+	for _, tc := range []struct {
+		requestHost string
+		wantHost    string
+	}{
+		{requestHost: "203.0.113.9:2053", wantHost: "203.0.113.9"},
+		{requestHost: "[2001:db8::1]:2053", wantHost: "2001:db8::1"},
+	} {
+		t.Run(tc.requestHost, func(t *testing.T) {
+			rec := doDownloadRequestWithHost(t, f.engine,
+				"/panel/api/clients/subscription/download/derived-ip-sub?format=standard",
+				f.adminToken, true, tc.requestHost)
+			assertNoStoreHeaders(t, rec)
+			resp := decodeDownloadResponse(t, rec)
+			if !resp.Success || resp.Obj == nil {
+				t.Fatalf("download failed: %+v", resp)
+			}
+			host, port := decodedDownloadAddress(t, subscriptionFormatStandard, resp.Obj.Content)
+			if host != tc.wantHost || port != 44310 {
+				t.Fatalf("download address = %s:%d, want %s:44310", host, port, tc.wantHost)
+			}
+		})
+	}
+}
+
+func TestDownloadSubscription_MalformedConfiguredURIRejected(t *testing.T) {
+	for _, format := range []subscriptionFormat{subscriptionFormatStandard, subscriptionFormatJSON, subscriptionFormatClash} {
+		t.Run(string(format), func(t *testing.T) {
+			overrides := map[string]string{"subEncrypt": "false"}
+			switch format {
+			case subscriptionFormatJSON:
+				overrides["subJsonURI"] = "example.com/json/"
+			case subscriptionFormatClash:
+				overrides["subClashURI"] = "ftp://clash.example.test/clash/"
+			default:
+				overrides["subURI"] = "https://user:secret@sub.example.test/sub/"
+			}
+			f := newSubscriptionDownloadFixture(t, overrides)
+			seedControllerSubClient(t, "bad-uri-sub", "bad-uri@e", 0)
+			rec := doDownloadRequestWithHost(t, f.engine,
+				"/panel/api/clients/subscription/download/bad-uri-sub?format="+string(format),
+				f.adminToken, true, "panel.example.test:2053")
+			assertNoStoreHeaders(t, rec)
+			resp := decodeDownloadResponse(t, rec)
+			if resp.Success || resp.Obj != nil {
+				t.Fatalf("malformed URI download succeeded: %+v", resp)
+			}
+			if resp.Msg != "subscription download configuration is invalid" {
+				t.Fatalf("malformed URI message = %q", resp.Msg)
+			}
+			if strings.Contains(resp.Msg, "secret") || strings.Contains(resp.Msg, "bad-uri-sub") || strings.Contains(resp.Msg, "example.test") {
+				t.Fatalf("malformed URI leaked input: %q", resp.Msg)
+			}
+		})
+	}
+}
+
+type failingSubscriptionRenderer struct {
+	err error
+}
+
+func (f failingSubscriptionRenderer) GetCtx() context.Context {
+	return context.Background()
+}
+
+func (f failingSubscriptionRenderer) RenderSubscriptionDownload(context.Context, string, string, string) (string, error) {
+	return "", f.err
+}
+
+func (f failingSubscriptionRenderer) RenderSubscriptionDownloadForRequest(context.Context, string, string, string, string) (string, error) {
+	return "", f.err
+}
+
+func TestDownloadSubscription_ErrorsAreSafeTypedAndNoStore(t *testing.T) {
+	f := newSubscriptionDownloadFixture(t, map[string]string{"subEncrypt": "false"})
+	seedControllerSubClient(t, "error-sub", "error-sub@e", 0)
+	prevSub := global.GetSubServer()
+	t.Cleanup(func() { global.SetSubServer(prevSub) })
+
+	t.Run("unexpected error hides internals and credentials", func(t *testing.T) {
+		secret := "postgres://user:secret-password@db.internal/panel?token=top-secret"
+		global.SetSubServer(failingSubscriptionRenderer{err: errors.New("query failed for " + secret + " subId=error-sub")})
+		rec := doDownloadRequest(t, f.engine, "/panel/api/clients/subscription/download/error-sub?format=standard", f.adminToken, true)
+		assertNoStoreHeaders(t, rec)
+		resp := decodeDownloadResponse(t, rec)
+		if resp.Success || resp.Obj != nil {
+			t.Fatalf("unexpected error succeeded: %+v", resp)
+		}
+		if strings.Contains(resp.Msg, "secret") || strings.Contains(resp.Msg, "postgres") || strings.Contains(resp.Msg, "error-sub") || strings.Contains(resp.Msg, "query failed") {
+			t.Fatalf("unexpected error leaked internals: %q", resp.Msg)
+		}
+		if resp.Msg == "" {
+			t.Fatal("unexpected error returned an empty message")
+		}
+	})
+
+	t.Run("typed failures return safe messages", func(t *testing.T) {
+		for _, tc := range []struct {
+			err  error
+			want string
+		}{
+			{sub.ErrSubscriptionUnavailable, "subscription server is unavailable"},
+			{sub.ErrSubscriptionJSONDisabled, "json subscription is disabled"},
+			{sub.ErrSubscriptionClashDisabled, "clash subscription is disabled"},
+			{sub.ErrSubscriptionNotFound, "subscription not found"},
+			{sub.ErrSubscriptionPayloadTooLarge, "subscription payload exceeds size limit"},
+			{sub.ErrSubscriptionHWIDRequired, "subscription requires a device HWID and cannot be downloaded from the panel"},
+			{sub.ErrSubscriptionHWIDLimit, "subscription device limit reached"},
+			{sub.ErrSubscriptionHWIDBlocked, "subscription download blocked by HWID policy"},
+			{sub.ErrSubscriptionHWIDDenied, "subscription download denied by HWID policy"},
+			{sub.ErrSubscriptionInvalidOrigin, "subscription download configuration is invalid"},
+		} {
+			global.SetSubServer(failingSubscriptionRenderer{err: tc.err})
+			rec := doDownloadRequest(t, f.engine, "/panel/api/clients/subscription/download/error-sub?format=standard", f.adminToken, true)
+			assertNoStoreHeaders(t, rec)
+			resp := decodeDownloadResponse(t, rec)
+			if resp.Success || resp.Obj != nil || resp.Msg != tc.want {
+				t.Fatalf("error %v response = %+v, want safe message %q", tc.err, resp, tc.want)
+			}
+		}
+	})
 }

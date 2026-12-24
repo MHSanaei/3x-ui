@@ -127,6 +127,16 @@ type subscriptionFetchResult struct {
 // last cached value (if present) or nil — never an error, so the rest of the
 // client's subscription still renders.
 func fetchSubscriptionLinks(rawURL string) subscriptionFetchResult {
+	return fetchSubscriptionLinksContext(context.Background(), rawURL)
+}
+
+func fetchSubscriptionLinksContext(ctx context.Context, rawURL string) subscriptionFetchResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return subscriptionFetchResult{err: err}
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return subscriptionFetchResult{}
@@ -140,8 +150,15 @@ func fetchSubscriptionLinks(rawURL string) subscriptionFetchResult {
 	}
 	if fetch, waiting := subscriptionCache.inflight[rawURL]; waiting {
 		subscriptionCache.Unlock()
-		<-fetch.done
-		return subscriptionFetchResult{links: fetch.links}
+		select {
+		case <-fetch.done:
+			if err := ctx.Err(); err != nil {
+				return subscriptionFetchResult{err: err}
+			}
+			return subscriptionFetchResult{links: fetch.links}
+		case <-ctx.Done():
+			return subscriptionFetchResult{err: ctx.Err()}
+		}
 	}
 	fetch := &subscriptionFetch{done: make(chan struct{})}
 	subscriptionCache.inflight[rawURL] = fetch
@@ -153,7 +170,7 @@ func fetchSubscriptionLinks(rawURL string) subscriptionFetchResult {
 		subscriptionCache.Unlock()
 	}()
 
-	links, err := doFetchSubscriptionLinks(rawURL)
+	links, err := doFetchSubscriptionLinksContext(ctx, rawURL)
 	if err != nil {
 		if ok {
 			fetch.links = cached.links
@@ -192,6 +209,16 @@ func trimSubscriptionCacheLocked(keep string) {
 // recordExternalSubscriptionFetch stamps status on every row holding this URL,
 // keyed by value because row ids churn on save and the cache is per URL.
 func recordExternalSubscriptionFetch(rawURL string, fetchErr error) {
+	recordExternalSubscriptionFetchContext(context.Background(), rawURL, fetchErr)
+}
+
+func recordExternalSubscriptionFetchContext(ctx context.Context, rawURL string, fetchErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return
@@ -200,7 +227,7 @@ func recordExternalSubscriptionFetch(rawURL string, fetchErr error) {
 	if fetchErr != nil {
 		lastFetchError = common.TruncateStatusText(service.WithoutRequestURL(fetchErr).Error())
 	}
-	if err := database.GetDB().
+	if err := database.GetDB().WithContext(ctx).
 		Model(&model.ClientExternalLink{}).
 		Where("kind = ? AND value = ?", model.ExternalLinkKindSubscription, rawURL).
 		Updates(map[string]any{
@@ -212,7 +239,11 @@ func recordExternalSubscriptionFetch(rawURL string, fetchErr error) {
 }
 
 func doFetchSubscriptionLinks(rawURL string) ([]string, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	return doFetchSubscriptionLinksContext(context.Background(), rawURL)
+}
+
+func doFetchSubscriptionLinksContext(ctx context.Context, rawURL string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, service.WithoutRequestURL(err)
 	}
@@ -220,7 +251,7 @@ func doFetchSubscriptionLinks(rawURL string) ([]string, error) {
 	// redirecting stay held to public addresses.
 	req = req.WithContext(netsafe.ContextWithAllowPrivate(req.Context(), operatorChosePrivateHost(req.URL)))
 	// Some providers gate the link body on a known client User-Agent.
-	req.Header.Set("User-Agent", externalSubUserAgent())
+	req.Header.Set("User-Agent", externalSubUserAgentContext(ctx))
 	// A 3x-ui donor with an HWID limit answers 404 when the header is empty (#6559).
 	if hwid := service.ExternalSubscriptionHwid(); hwid != "" {
 		req.Header.Set("X-HWID", hwid)
@@ -260,6 +291,23 @@ func externalSubUserAgent() string {
 		return service.DefaultExternalSubUserAgent
 	}
 	ua, err := (&service.SettingService{}).GetExternalSubUserAgent()
+	if err != nil {
+		return service.DefaultExternalSubUserAgent
+	}
+	return ua
+}
+
+func externalSubUserAgentContext(ctx context.Context) string {
+	if ctx == nil {
+		return externalSubUserAgent()
+	}
+	if err := ctx.Err(); err != nil {
+		return service.DefaultExternalSubUserAgent
+	}
+	if database.GetDB() == nil {
+		return service.DefaultExternalSubUserAgent
+	}
+	ua, err := (&service.SettingService{}).GetExternalSubUserAgentWithContext(ctx)
 	if err != nil {
 		return service.DefaultExternalSubUserAgent
 	}

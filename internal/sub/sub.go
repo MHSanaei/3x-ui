@@ -18,7 +18,6 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/network"
@@ -28,16 +27,33 @@ import (
 )
 
 // MaxSubscriptionDownloadBytes bounds panel-rendered subscription downloads fail-closed.
-const MaxSubscriptionDownloadBytes = 8 << 20
+const MaxSubscriptionDownloadBytes = maxRenderedBytes
 
 const subscriptionDownloadTimeout = 15 * time.Second
 
 var (
-	ErrSubscriptionUnavailable   = errors.New("subscription server is unavailable")
-	ErrSubscriptionNotFound      = errors.New("subscription not found")
-	ErrSubscriptionJSONDisabled  = errors.New("json subscription is disabled")
-	ErrSubscriptionClashDisabled = errors.New("clash subscription is disabled")
+	ErrSubscriptionUnavailable     = errors.New("subscription server is unavailable")
+	ErrSubscriptionNotFound        = errors.New("subscription not found")
+	ErrSubscriptionJSONDisabled    = errors.New("json subscription is disabled")
+	ErrSubscriptionClashDisabled   = errors.New("clash subscription is disabled")
+	ErrSubscriptionInvalidID       = errors.New("invalid subscription id")
+	ErrSubscriptionInvalidFormat   = errors.New("unsupported subscription format")
+	ErrSubscriptionInvalidOrigin   = errors.New("subscription download configuration is invalid")
+	ErrSubscriptionPayloadTooLarge = errors.New("subscription payload exceeds size limit")
+	ErrSubscriptionHWIDBlocked     = errors.New("subscription download blocked by HWID policy")
+	ErrSubscriptionHWIDRequired    = errors.New("subscription requires a device HWID and cannot be downloaded from the panel")
+	ErrSubscriptionHWIDLimit       = errors.New("subscription device limit reached")
+	ErrSubscriptionHWIDDenied      = errors.New("subscription download denied by HWID policy")
 )
+
+// SubscriptionDownloadTarget separates an explicitly configured per-format URI
+// origin from the request-derived host used by ordinary subscription rendering.
+type SubscriptionDownloadTarget struct {
+	ConfiguredURI string
+	RequestHost   string
+
+	resolveConfiguredURI bool
+}
 
 // Server represents the subscription server that serves subscription links and JSON configurations.
 type Server struct {
@@ -48,10 +64,13 @@ type Server struct {
 	sub            *SUBController
 	settingService service.SettingService
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	closed   bool
-	renderWG sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
+	closed bool
+
+	activeRenders int
+	renderDone    chan struct{}
+	stopCtrl      *SUBController
 }
 
 // NewServer creates a new subscription server instance with a cancellable context.
@@ -519,6 +538,9 @@ func (s *Server) Start() (err error) {
 
 	httpServer := &http.Server{
 		Handler: engine,
+		BaseContext: func(net.Listener) context.Context {
+			return s.ctx
+		},
 		// The subscription server is the most exposed (public) listener; without
 		// these a few slow-header connections exhaust it (Slowloris). Mirrors the
 		// panel server timeouts in internal/web/web.go.
@@ -552,68 +574,222 @@ func (s *Server) Stop() error {
 	return s.StopWithContext(ctx)
 }
 
-// StopWithContext drains subscription HTTP connections within the caller's deadline.
+// StopWithContext drains admitted renders and subscription HTTP connections within ctx.
 func (s *Server) StopWithContext(ctx context.Context) error {
-	s.cancel()
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	s.mu.Lock()
-	s.closed = true
+	if !s.closed {
+		s.closed = true
+		s.cancel()
+	}
 	ctrl := s.sub
 	s.sub = nil
 	httpServer := s.httpServer
-	listener := s.listener
 	s.httpServer = nil
+	listener := s.listener
 	s.listener = nil
+	renderDone := s.renderDone
+	if renderDone != nil && ctrl != nil {
+		s.stopCtrl = ctrl
+		ctrl = nil
+	}
 	s.mu.Unlock()
 
-	s.renderWG.Wait()
 	if ctrl != nil {
 		ctrl.Close()
 	}
 
-	var err1 error
-	var err2 error
-	if httpServer != nil {
-		err1 = httpServer.Shutdown(ctx)
-	}
-	if listener != nil {
-		err2 = listener.Close()
-		if errors.Is(err2, net.ErrClosed) {
-			err2 = nil
+	var listenerErr error
+	if listener != nil && httpServer == nil {
+		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			listenerErr = err
 		}
 	}
-	return common.Combine(err1, err2)
+	var shutdownCh chan error
+	if httpServer != nil {
+		shutdownCh = make(chan error, 1)
+		go func() { shutdownCh <- httpServer.Shutdown(ctx) }()
+	}
+
+	var renderErr error
+	if renderDone != nil {
+		select {
+		case <-renderDone:
+		case <-ctx.Done():
+			renderErr = ctx.Err()
+		}
+	}
+	var shutdownErr error
+	if shutdownCh != nil && renderErr == nil {
+		select {
+		case err := <-shutdownCh:
+			if err != nil && !errors.Is(err, net.ErrClosed) {
+				shutdownErr = err
+			}
+		case <-ctx.Done():
+			shutdownErr = ctx.Err()
+		}
+	}
+	if renderErr != nil {
+		if listenerErr != nil {
+			return errors.Join(listenerErr, renderErr)
+		}
+		return renderErr
+	}
+	if shutdownErr != nil {
+		if listenerErr != nil {
+			return errors.Join(listenerErr, shutdownErr)
+		}
+		return shutdownErr
+	}
+	if listenerErr != nil {
+		return listenerErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// releaseRender marks one admitted render finished and releases the stopped
+// generation's controller after the last render exits.
+func (s *Server) releaseRender() {
+	var done chan struct{}
+	var ctrl *SUBController
+	s.mu.Lock()
+	s.activeRenders--
+	if s.activeRenders == 0 {
+		done = s.renderDone
+		s.renderDone = nil
+		if s.closed {
+			ctrl = s.stopCtrl
+			s.stopCtrl = nil
+		}
+	}
+	s.mu.Unlock()
+	if ctrl != nil {
+		ctrl.Close()
+	}
+	if done != nil {
+		close(done)
+	}
 }
 
 // RenderSubscriptionDownload renders one subscription download on the active controller.
+// publicOrigin is validated as the request/base host; an explicitly configured per-format
+// URI keeps its documented last-resort advertised-host exception.
 func (s *Server) RenderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error) {
+	if strings.TrimSpace(publicOrigin) == "" {
+		return "", ErrSubscriptionInvalidOrigin
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	host, err := parseDownloadOriginHost(publicOrigin)
+	if err != nil {
+		return "", err
+	}
+	return s.renderSubscriptionDownload(ctx, subID, format, SubscriptionDownloadTarget{
+		RequestHost:          host,
+		resolveConfiguredURI: true,
+	})
+}
+
+func (s *Server) configuredDownloadURI(ctx context.Context, format string) (string, error) {
+	switch format {
+	case "json":
+		return s.settingService.GetSubJsonURIWithContext(ctx)
+	case "clash":
+		return s.settingService.GetSubClashURIWithContext(ctx)
+	default:
+		return s.settingService.GetSubURIWithContext(ctx)
+	}
+}
+
+// RenderSubscriptionDownloadForRequest renders a download while keeping an explicit
+// per-format URI separate from the request host used as the normal fallback.
+func (s *Server) RenderSubscriptionDownloadForRequest(ctx context.Context, subID, format, configuredURI, requestHost string) (string, error) {
+	return s.renderSubscriptionDownload(ctx, subID, format, SubscriptionDownloadTarget{
+		ConfiguredURI: configuredURI,
+		RequestHost:   requestHost,
+	})
+}
+
+func (s *Server) renderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
 	if s == nil {
 		return "", ErrSubscriptionUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 
-	s.mu.RLock()
+	s.mu.Lock()
 	if s.closed || s.sub == nil || s.ctx.Err() != nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return "", ErrSubscriptionUnavailable
 	}
 	ctrl := s.sub
 	serverCtx := s.ctx
-	s.renderWG.Add(1)
-	s.mu.RUnlock()
-	defer s.renderWG.Done()
+	if s.activeRenders == 0 {
+		s.renderDone = make(chan struct{})
+	}
+	s.activeRenders++
+	s.mu.Unlock()
+	defer s.releaseRender()
 
 	renderCtx, cancel := context.WithTimeout(ctx, subscriptionDownloadTimeout)
 	defer cancel()
 	stop := context.AfterFunc(serverCtx, cancel)
 	defer stop()
 
-	content, err := ctrl.renderSubscriptionDownload(renderCtx, subID, format, publicOrigin)
+	if target.resolveConfiguredURI {
+		configuredURI, err := s.configuredDownloadURI(renderCtx, format)
+		if err != nil {
+			if serverCtx.Err() != nil {
+				return "", ErrSubscriptionUnavailable
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", ctxErr
+			}
+			if renderErr := renderCtx.Err(); renderErr != nil {
+				return "", renderErr
+			}
+			return "", err
+		}
+		target.ConfiguredURI = strings.TrimSpace(configuredURI)
+	}
+
+	content, err := ctrl.renderSubscriptionDownload(renderCtx, subID, format, target)
 	if err != nil {
 		if serverCtx.Err() != nil {
 			return "", ErrSubscriptionUnavailable
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		if renderErr := renderCtx.Err(); renderErr != nil {
+			return "", renderErr
+		}
+		return "", err
+	}
+	if err := renderCtx.Err(); err != nil {
+		if serverCtx.Err() != nil {
+			return "", ErrSubscriptionUnavailable
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
 		}
 		return "", err
 	}

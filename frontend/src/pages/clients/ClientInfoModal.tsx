@@ -1,6 +1,6 @@
 import ClientWireguardDevices from './ClientWireguardDevices';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Divider, Modal, Popover, Tag, Tooltip, message } from 'antd';
 import {
@@ -135,15 +135,21 @@ export default function ClientInfoModal({
     resetHwids,
   } = useClientHwids(client?.email);
   const [hwidsModalOpen, setHwidsModalOpen] = useState(false);
+  const openSubId = open ? (client?.subId ?? '') : null;
   const [downloadingFormat, setDownloadingFormat] = useState<
     keyof typeof SUBSCRIPTION_DOWNLOAD_NAMES | null
   >(null);
+  const downloadScopeRef = useRef<{ subId: string | null; generation: number }>({
+    subId: openSubId,
+    generation: 0,
+  });
+  const activeDownloadRef = useRef<AbortController | null>(null);
 
   // Clearing on close happens during render; the effect owns only the fetch.
-  const openSubId = open ? (client?.subId ?? '') : null;
   const [syncedSubId, setSyncedSubId] = useState(openSubId);
   if (openSubId !== syncedSubId) {
     setSyncedSubId(openSubId);
+    setDownloadingFormat(null);
     if (openSubId === null) {
       setLinks([]);
       setClientIps([]);
@@ -152,6 +158,17 @@ export default function ClientInfoModal({
       setHwidsModalOpen(false);
     }
   }
+
+  useLayoutEffect(() => {
+    downloadScopeRef.current = {
+      subId: openSubId,
+      generation: downloadScopeRef.current.generation + 1,
+    };
+    return () => {
+      activeDownloadRef.current?.abort();
+      activeDownloadRef.current = null;
+    };
+  }, [openSubId]);
 
   useEffect(() => {
     if (!open || !client?.subId) return;
@@ -248,14 +265,19 @@ export default function ClientInfoModal({
 
   async function downloadSubscription(format: keyof typeof SUBSCRIPTION_DOWNLOAD_NAMES) {
     if (!subId || downloadingFormat) return;
+    const scope = downloadScopeRef.current;
+    const controller = new AbortController();
+    activeDownloadRef.current?.abort();
+    activeDownloadRef.current = controller;
     setDownloadingFormat(format);
     try {
       // Render through the panel origin to avoid cross-origin and mixed-content blocks.
       const msg = await HttpUtil.get<{ content?: string }>(
         `/panel/api/clients/subscription/download/${encodeURIComponent(subId)}`,
         { format },
-        { silent: true },
+        { silent: true, signal: controller.signal },
       );
+      if (controller.signal.aborted || downloadScopeRef.current !== scope) return;
       if (!msg.success || typeof msg.obj?.content !== 'string' || !msg.obj.content) {
         const statusMatch = /^Request failed with status (\d{3})$/.exec(msg.msg ?? '');
         if (statusMatch) {
@@ -267,9 +289,15 @@ export default function ClientInfoModal({
       }
       FileManager.downloadTextFile(msg.obj.content, SUBSCRIPTION_DOWNLOAD_NAMES[format]);
     } catch {
+      if (controller.signal.aborted || downloadScopeRef.current !== scope) return;
       messageApi.error(t('somethingWentWrong'));
     } finally {
-      setDownloadingFormat(null);
+      if (activeDownloadRef.current === controller) {
+        activeDownloadRef.current = null;
+      }
+      if (downloadScopeRef.current === scope) {
+        setDownloadingFormat(null);
+      }
     }
   }
 

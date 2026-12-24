@@ -622,7 +622,7 @@ func (a *SUBController) subs(c *gin.Context) {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	observation := a.fetchCursors.observe(subId)
-	rawBody, subReq, traffic, found, err := a.renderStandardBody(subId, host, "", userAgent, c.Query("wgDevice"), loon, observation)
+	rawBody, subReq, traffic, found, err := a.renderStandardBody(c.Request.Context(), subId, host, "", userAgent, c.Query("wgDevice"), loon, observation, false)
 	if err != nil || !found {
 		writeSubError(c, err)
 	} else {
@@ -651,8 +651,12 @@ func (a *SUBController) subs(c *gin.Context) {
 	}
 }
 
-func (a *SUBController) renderStandardBody(subId, host, advertisedHost, userAgent, wgDevice string, loon bool, observation *subscriptionFetchObservation) (string, *SubService, xray.ClientTraffic, bool, error) {
-	subReq := a.subService.withAdvertisedHost(advertisedHost).ForRequest(host)
+func (a *SUBController) renderStandardBody(ctx context.Context, subId, host, advertisedHost, userAgent, wgDevice string, loon bool, observation *subscriptionFetchObservation, strictDownload bool) (string, *SubService, xray.ClientTraffic, bool, error) {
+	var traffic xray.ClientTraffic
+	subReq, err := a.subService.withAdvertisedHost(advertisedHost).ForRequestContext(ctx, host, strictDownload)
+	if err != nil {
+		return "", nil, traffic, false, err
+	}
 	subReq.fetchObservation = observation
 	subReq.wireguardDevice = wgDevice
 	subReq.subscriptionBody = true
@@ -660,6 +664,9 @@ func (a *SUBController) renderStandardBody(subId, host, advertisedHost, userAgen
 	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
 	subs, _, _, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
+		return "", subReq, traffic, false, err
+	}
+	if err := subReq.requestErr(); err != nil {
 		return "", subReq, traffic, false, err
 	}
 	var result strings.Builder
@@ -1030,7 +1037,7 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	observation := a.fetchCursors.observe(subId)
-	jsonSub, header, found, err := a.renderJsonBody(subId, host, "", c.Query("wgDevice"), alwaysReturnArray, observation)
+	jsonSub, header, found, err := a.renderJsonBody(c.Request.Context(), subId, host, "", c.Query("wgDevice"), alwaysReturnArray, observation, false)
 	if err != nil {
 		writeSubError(c, err)
 		return true
@@ -1055,8 +1062,8 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 	return true
 }
 
-func (a *SUBController) renderJsonBody(subId, host, advertisedHost, wgDevice string, alwaysReturnArray bool, observation *subscriptionFetchObservation) (string, string, bool, error) {
-	jsonSub, header, err := a.subJsonService.getJSONWithAdvertisedHost(subId, host, advertisedHost, alwaysReturnArray, observation, wgDevice)
+func (a *SUBController) renderJsonBody(ctx context.Context, subId, host, advertisedHost, wgDevice string, alwaysReturnArray bool, observation *subscriptionFetchObservation, strictDownload bool) (string, string, bool, error) {
+	jsonSub, header, err := a.subJsonService.getJSONForRequest(ctx, subId, host, advertisedHost, alwaysReturnArray, observation, strictDownload, wgDevice)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -1099,7 +1106,7 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	observation := a.fetchCursors.observe(subId)
-	clashSub, header, found, err := a.renderClashBody(subId, host, "", c.Query("wgDevice"), legacy, observation)
+	clashSub, header, found, err := a.renderClashBody(c.Request.Context(), subId, host, "", c.Query("wgDevice"), legacy, observation, false)
 	if err != nil {
 		if errors.Is(err, errNoLegacyClashProxies) {
 			c.String(http.StatusUnprocessableEntity, err.Error())
@@ -1130,10 +1137,8 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 	return true
 }
 
-func (a *SUBController) renderClashBody(subId, host, advertisedHost, wgDevice string, legacy bool, observation *subscriptionFetchObservation) (string, string, bool, error) {
-	clashService := *a.subClashService
-	clashService.SubService = a.subClashService.SubService.withAdvertisedHost(advertisedHost).ForWireguardDevice(wgDevice)
-	clashSub, header, err := clashService.getClash(subId, host, legacy, observation)
+func (a *SUBController) renderClashBody(ctx context.Context, subId, host, advertisedHost, wgDevice string, legacy bool, observation *subscriptionFetchObservation, strictDownload bool) (string, string, bool, error) {
+	clashSub, header, err := a.subClashService.getClashForRequest(ctx, subId, host, advertisedHost, legacy, observation, strictDownload, wgDevice)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -1145,12 +1150,12 @@ func (a *SUBController) renderClashBody(subId, host, advertisedHost, wgDevice st
 
 // renderSubscriptionDownload renders one explicit format for panel downloads without
 // User-Agent auto-detection, public rate limiting, or subscriber fetch accounting.
-func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error) {
+func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if !service.SubIDValid(subID) {
-		return "", errors.New("invalid subscription id")
+		return "", ErrSubscriptionInvalidID
 	}
 	switch format {
 	case "standard":
@@ -1163,17 +1168,28 @@ func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, f
 			return "", ErrSubscriptionClashDisabled
 		}
 	default:
-		return "", fmt.Errorf("unsupported subscription format: %s", format)
+		return "", ErrSubscriptionInvalidFormat
 	}
 
-	originHost, err := parseDownloadOriginHost(publicOrigin)
-	if err != nil {
-		return "", err
+	var advertisedHost string
+	requestHost := target.RequestHost
+	if strings.TrimSpace(target.ConfiguredURI) != "" {
+		var err error
+		advertisedHost, err = parseDownloadOriginHost(target.ConfiguredURI)
+		if err != nil {
+			return "", ErrSubscriptionInvalidOrigin
+		}
+	}
+	if requestHost == "" {
+		requestHost = advertisedHost
 	}
 
 	// Enforce HWID policy without inventing a device id or returning a dummy replacement body.
-	gate, err := a.clientService.EnforceHwidForSubID(subID, service.HwidRequest{})
+	gate, err := a.clientService.EnforceHwidForSubIDWithContext(ctx, subID, service.HwidRequest{})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		return "", err
 	}
 	if !gate.Allowed {
@@ -1190,14 +1206,18 @@ func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, f
 	switch format {
 	case "standard":
 		var raw string
-		raw, _, _, found, err = a.renderStandardBody(subID, originHost, originHost, "", "", false, nil)
+		var subReq *SubService
+		raw, subReq, _, found, err = a.renderStandardBody(ctx, subID, requestHost, advertisedHost, "", "", false, nil, true)
+		if err == nil && found && subReq != nil {
+			err = subReq.requestErr()
+		}
 		if err == nil && found {
 			body = a.encodeStandardBody(raw)
 		}
 	case "json":
-		body, _, found, err = a.renderJsonBody(subID, originHost, originHost, "", a.jsonAlwaysArray, nil)
+		body, _, found, err = a.renderJsonBody(ctx, subID, requestHost, advertisedHost, "", a.jsonAlwaysArray, nil, true)
 	case "clash":
-		body, _, found, err = a.renderClashBody(subID, originHost, originHost, "", false, nil)
+		body, _, found, err = a.renderClashBody(ctx, subID, requestHost, advertisedHost, "", false, nil, true)
 	}
 	if err != nil {
 		return "", err
@@ -1214,7 +1234,7 @@ func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, f
 		limit = MaxSubscriptionDownloadBytes
 	}
 	if len(body) > limit {
-		return "", fmt.Errorf("subscription payload exceeds %d bytes", limit)
+		return "", fmt.Errorf("%w (%d bytes)", ErrSubscriptionPayloadTooLarge, limit)
 	}
 	return body, nil
 }
@@ -1222,11 +1242,11 @@ func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, f
 func parseDownloadOriginHost(publicOrigin string) (string, error) {
 	trimmed := strings.TrimSpace(publicOrigin)
 	if trimmed == "" {
-		return "", errors.New("invalid subscription origin")
+		return "", ErrSubscriptionInvalidOrigin
 	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-		return "", errors.New("invalid subscription origin")
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", ErrSubscriptionInvalidOrigin
 	}
 	return parsed.Hostname(), nil
 }
@@ -1234,13 +1254,13 @@ func parseDownloadOriginHost(publicOrigin string) (string, error) {
 func hwidDownloadError(result service.HwidGateResult) error {
 	switch {
 	case result.Blocked:
-		return errors.New("subscription download blocked by HWID policy")
+		return ErrSubscriptionHWIDBlocked
 	case result.NotSupported:
-		return errors.New("subscription requires a device HWID and cannot be downloaded from the panel")
+		return ErrSubscriptionHWIDRequired
 	case result.MaxDevicesReached || result.LimitReached:
-		return errors.New("subscription device limit reached")
+		return ErrSubscriptionHWIDLimit
 	default:
-		return errors.New("subscription download denied by HWID policy")
+		return ErrSubscriptionHWIDDenied
 	}
 }
 

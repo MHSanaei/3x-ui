@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -169,7 +169,14 @@ func (s *SubJsonService) getJSON(subId, host string, alwaysReturnArray bool, obs
 }
 
 func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost string, alwaysReturnArray bool, observation *subscriptionFetchObservation, wireguardDevice ...string) (string, string, error) {
-	subReq := s.SubService.withAdvertisedHost(advertisedHost).ForRequest(host)
+	return s.getJSONForRequest(context.Background(), subId, host, advertisedHost, alwaysReturnArray, observation, false, wireguardDevice...)
+}
+
+func (s *SubJsonService) getJSONForRequest(ctx context.Context, subId, host, advertisedHost string, alwaysReturnArray bool, observation *subscriptionFetchObservation, strictDownload bool, wireguardDevice ...string) (string, string, error) {
+	subReq, err := s.SubService.withAdvertisedHost(advertisedHost).ForRequestContext(ctx, host, strictDownload)
+	if err != nil {
+		return "", "", err
+	}
 	subReq.fetchObservation = observation
 	if len(wireguardDevice) > 0 {
 		subReq.wireguardDevice = wireguardDevice[0]
@@ -179,8 +186,14 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 	if err != nil {
 		return "", "", err
 	}
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	externalLinks, err := subReq.getClientExternalLinksBySubId(subId)
 	if err != nil {
+		return "", "", err
+	}
+	if err := subReq.requestErr(); err != nil {
 		return "", "", err
 	}
 	if len(inbounds) == 0 && len(externalLinks) == 0 {
@@ -195,13 +208,22 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 	seenEmails := make(map[string]struct{})
 	entries := make([]subConfigEntry, 0, len(inbounds))
 	var ordered []orderedSubEntry[func() subConfigEntry]
-	balancers := getEnabledSubBalancers()
+	balancers := getEnabledSubBalancers(subReq)
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	balancerInbounds := balancerInboundIds(balancers)
 	// Hidden inbounds that a balancer selects: their configs only feed balancer members.
 	var hidden []subConfigEntry
 	// Prepare Inbounds
 	for _, inbound := range inbounds {
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		clients := subReq.matchingWireguardDeviceClients(inbound, subId)
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		if len(clients) == 0 {
 			continue
 		}
@@ -222,6 +244,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			return s.budgetedConfig(subReq, inbound, client, host)
 		}
 		subReq.projectThroughFallbackMaster(inbound)
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		var baseEps []map[string]any
 		var hostsClosed bool
 		baseStream := inbound.StreamSettings
@@ -232,10 +257,16 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			if baseEps, hostsClosed = subReq.hostEndpoints(inbound, "json"); len(baseEps) > 0 {
 				injectExternalProxy(inbound, baseEps)
 			}
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 
 		var inboundConfigs []json_util.RawMessage
 		for _, client := range clients {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			if client.Enable {
 				hasEnabledClient = true
 			}
@@ -246,6 +277,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			}
 			if subReq.hostsFirst {
 				variants, closed := subReq.selectHostVariants(&baseInbound, client, "json")
+				if err := subReq.requestErr(); err != nil {
+					return "", "", err
+				}
 				hasBoundClosed = hasBoundClosed || (closed && !hiddenMember)
 				for _, variant := range variants {
 					render := func() subConfigEntry {
@@ -256,6 +290,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 						if entry := render(); len(entry.configs) > 0 {
 							hidden = append(hidden, entry)
 						}
+						if err := subReq.requestErr(); err != nil {
+							return "", "", err
+						}
 						continue
 					}
 					ordered = append(ordered, orderedSubEntry[func() subConfigEntry]{variant.order, render})
@@ -264,6 +301,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			}
 			effective := inbound
 			if effectiveEps, bound := subReq.selectHostEndpoints(&baseInbound, client, "json", baseEps); bound {
+				if err := subReq.requestErr(); err != nil {
+					return "", "", err
+				}
 				if len(effectiveEps) == 0 {
 					hasBoundClosed = hasBoundClosed || !hiddenMember
 					continue
@@ -274,6 +314,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 				effective = &clone
 			}
 			inboundConfigs = append(inboundConfigs, renderConfigs(effective, client)...)
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 		if len(inboundConfigs) > 0 {
 			entry := subConfigEntry{
@@ -291,15 +334,24 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 	if subReq.hostsFirst {
 		// Render in final endpoint order so first-link usage remarks stay first.
 		for _, render := range orderedSubValues(ordered) {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			if entry := render(); len(entry.configs) > 0 {
 				entries = append(entries, entry)
+			}
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
 			}
 		}
 	}
 	if err := subReq.validateWireguardDevice(); err != nil {
 		return "", "", err
 	}
-	entries = s.appendBalancerEntries(entries, hidden, balancers)
+	entries, err = s.appendBalancerEntries(subReq, entries, hidden, balancers)
+	if err != nil {
+		return "", "", err
+	}
 
 	// Inbounds arrive sorted by (sub_sort_index, id); balancers interleave by
 	// the same key and, on an equal number, follow the inbound group.
@@ -334,6 +386,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 		configArray = append(configArray, entry.configs...)
 	}
 	for _, ext := range externalLinks {
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		if ext.Enable {
 			hasEnabledClient = true
 		}
@@ -342,7 +397,10 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			hasInactiveExternal = true
 			continue
 		}
-		for _, el := range expandEntry(ext) {
+		for _, el := range expandEntryContext(subReq.ctx, ext) {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			outbound := parsedExternalOutbound(el.Link)
 			if outbound == nil {
 				continue
@@ -359,12 +417,18 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 			newConfigJson["outbounds"] = newOutbounds
 			newConfigJson["remarks"] = remark
 			newConfig, _ := json.Marshal(newConfigJson)
+			if subReq.strictDownload && !subReq.rendered.take(len(newConfig)) {
+				return "", "", ErrSubscriptionPayloadTooLarge
+			}
 			configArray = append(configArray, newConfig)
+		}
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
 		}
 	}
 
 	if len(configArray) == 0 && !hasInactiveExternal && !hasBoundClosed {
-		return "", "", nil
+		return "", "", subReq.requestErr()
 	}
 
 	emails := make([]string, 0, len(seenEmails))
@@ -373,6 +437,9 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 	}
 	slices.Sort(emails)
 	traffic, _ := subReq.AggregateTrafficByEmails(emails)
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	traffic.Enable = hasEnabledClient
 	header = subReq.subscriptionUserinfo(traffic)
 
@@ -386,9 +453,12 @@ func (s *SubJsonService) getJSONWithAdvertisedHost(subId, host, advertisedHost s
 	}
 
 	if len(configArray) == 0 {
-		return "", header, nil
+		return "", header, subReq.requestErr()
 	}
 
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	var finalJson []byte
 	if len(configArray) == 1 && !alwaysReturnArray {
 		finalJson, _ = json.MarshalIndent(configArray[0], "", "  ")
@@ -496,9 +566,9 @@ func selectsPresentBalancer(inboundIds []int, sources []subConfigEntry) bool {
 
 // appendBalancerEntries appends one entry per balancer that has at least one member outbound
 // among the inbound entries; hidden inbounds' entries are members but never output themselves.
-func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry, balancers []model.SubBalancer) []subConfigEntry {
+func (s *SubJsonService) appendBalancerEntries(subReq *SubService, entries, hidden []subConfigEntry, balancers []model.SubBalancer) ([]subConfigEntry, error) {
 	if len(balancers) == 0 {
-		return entries
+		return entries, nil
 	}
 	sources := append(slices.Clip(entries), hidden...)
 	// Pre-pass: pull each inbound doc's proxy outbound once so every balancer
@@ -515,6 +585,9 @@ func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry,
 		}
 	}
 	for i := range balancers {
+		if err := subReq.requestErr(); err != nil {
+			return nil, err
+		}
 		config := s.buildBalancerConfig(&balancers[i], sources, entryProxies)
 		if config == nil {
 			// Balancers are global, sources are this subscriber's: an empty
@@ -524,6 +597,9 @@ func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry,
 			}
 			continue
 		}
+		if subReq.strictDownload && !subReq.rendered.take(len(config)) {
+			return nil, ErrSubscriptionPayloadTooLarge
+		}
 		entries = append(entries, subConfigEntry{
 			sortIndex: balancers[i].SortOrder,
 			kind:      1,
@@ -531,7 +607,7 @@ func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry,
 			configs:   []json_util.RawMessage{config},
 		})
 	}
-	return entries
+	return entries, nil
 }
 
 // extractProxyOutbound returns the first outbound of a document when it is the
@@ -552,9 +628,9 @@ func extractProxyOutbound(config json_util.RawMessage) map[string]any {
 	return outbound
 }
 
-func getEnabledSubBalancers() []model.SubBalancer {
+func getEnabledSubBalancers(subReq *SubService) []model.SubBalancer {
 	var balancers []model.SubBalancer
-	if err := database.GetDB().Model(&model.SubBalancer{}).
+	if err := subReq.db().Model(&model.SubBalancer{}).
 		Where("enabled = ?", true).
 		Order("sort_order asc, id asc").Find(&balancers).Error; err != nil {
 		logger.Error("SubJsonService - getEnabledSubBalancers:", err)

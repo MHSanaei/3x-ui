@@ -3,17 +3,18 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/sub"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
-
-var errSubscriptionUnavailable = errors.New("subscription server is unavailable")
 
 // subscriptionFormat names the payload variants the panel offers for download.
 type subscriptionFormat string
@@ -34,6 +35,10 @@ type subscriptionDownloadRenderer interface {
 	RenderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error)
 }
 
+type subscriptionRequestDownloadRenderer interface {
+	RenderSubscriptionDownloadForRequest(ctx context.Context, subID, format, configuredURI, requestHost string) (string, error)
+}
+
 // downloadSubscription renders a subscription through the panel origin on the
 // active subscription server, avoiding cross-origin and mixed-content blocks.
 func (a *ClientController) downloadSubscription(c *gin.Context) {
@@ -41,47 +46,97 @@ func (a *ClientController) downloadSubscription(c *gin.Context) {
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
 
+	ctx := c.Request.Context()
 	subId := c.Param("subId")
 	if !service.SubIDValid(subId) {
-		jsonMsg(c, "", errors.New("invalid subscription id"))
+		writeSubscriptionDownloadError(c, sub.ErrSubscriptionInvalidID)
 		return
 	}
 
 	format, err := parseSubscriptionFormat(c.DefaultQuery("format", string(subscriptionFormatStandard)))
 	if err != nil {
-		jsonMsg(c, "", err)
+		writeSubscriptionDownloadError(c, err)
 		return
 	}
 
-	subEnable, err := a.settingService.GetSubEnable()
+	subEnable, err := a.settingService.GetSubEnableWithContext(ctx)
 	if err != nil {
-		jsonMsg(c, "", err)
+		writeSubscriptionDownloadError(c, err)
 		return
 	}
 	if !subEnable {
-		jsonMsg(c, "", errSubscriptionUnavailable)
+		writeSubscriptionDownloadError(c, sub.ErrSubscriptionUnavailable)
 		return
 	}
 
 	renderer, ok := global.GetSubServer().(subscriptionDownloadRenderer)
 	if !ok || renderer == nil {
-		jsonMsg(c, "", errSubscriptionUnavailable)
+		writeSubscriptionDownloadError(c, sub.ErrSubscriptionUnavailable)
 		return
 	}
 
-	publicOrigin, err := a.subscriptionPublicOrigin(c, format)
+	configuredURI, requestHost, err := a.subscriptionDownloadTarget(ctx, c, format)
 	if err != nil {
-		jsonMsg(c, "", err)
+		writeSubscriptionDownloadError(c, err)
 		return
 	}
 
-	content, err := renderer.RenderSubscriptionDownload(c.Request.Context(), subId, string(format), publicOrigin)
+	var content string
+	if direct, ok := renderer.(subscriptionRequestDownloadRenderer); ok {
+		content, err = direct.RenderSubscriptionDownloadForRequest(ctx, subId, string(format), configuredURI, requestHost)
+	} else {
+		publicOrigin := configuredURI
+		if strings.TrimSpace(publicOrigin) == "" {
+			publicOrigin = a.settingService.BuildSubURIBase(requestHost)
+		}
+		content, err = renderer.RenderSubscriptionDownload(ctx, subId, string(format), publicOrigin)
+	}
 	if err != nil {
-		jsonMsg(c, "", err)
+		writeSubscriptionDownloadError(c, err)
 		return
 	}
 
-	jsonObj(c, subscriptionPayload{Content: content}, nil)
+	c.JSON(http.StatusOK, entity.Msg{Success: true, Msg: "", Obj: subscriptionPayload{Content: content}})
+}
+
+func writeSubscriptionDownloadError(c *gin.Context, err error) {
+	if msg, expected := safeSubscriptionDownloadError(err); expected {
+		c.JSON(http.StatusOK, entity.Msg{Success: false, Msg: msg, Obj: nil})
+		return
+	}
+	logger.Warningf("subscription download failed: %T", err)
+	c.JSON(http.StatusOK, entity.Msg{Success: false, Msg: I18nWeb(c, "somethingWentWrong"), Obj: nil})
+}
+
+func safeSubscriptionDownloadError(err error) (string, bool) {
+	switch {
+	case errors.Is(err, sub.ErrSubscriptionUnavailable):
+		return sub.ErrSubscriptionUnavailable.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionJSONDisabled):
+		return sub.ErrSubscriptionJSONDisabled.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionClashDisabled):
+		return sub.ErrSubscriptionClashDisabled.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionNotFound):
+		return sub.ErrSubscriptionNotFound.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionPayloadTooLarge):
+		return sub.ErrSubscriptionPayloadTooLarge.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionHWIDBlocked):
+		return sub.ErrSubscriptionHWIDBlocked.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionHWIDRequired):
+		return sub.ErrSubscriptionHWIDRequired.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionHWIDLimit):
+		return sub.ErrSubscriptionHWIDLimit.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionHWIDDenied):
+		return sub.ErrSubscriptionHWIDDenied.Error(), true
+	case errors.Is(err, sub.ErrSubscriptionInvalidID):
+		return "invalid subscription id", true
+	case errors.Is(err, sub.ErrSubscriptionInvalidFormat):
+		return "unsupported subscription format", true
+	case errors.Is(err, sub.ErrSubscriptionInvalidOrigin):
+		return "subscription download configuration is invalid", true
+	default:
+		return "", false
+	}
 }
 
 func parseSubscriptionFormat(raw string) (subscriptionFormat, error) {
@@ -90,33 +145,39 @@ func parseSubscriptionFormat(raw string) (subscriptionFormat, error) {
 	case subscriptionFormatStandard, subscriptionFormatJSON, subscriptionFormatClash:
 		return format, nil
 	default:
-		return "", fmt.Errorf("unsupported subscription format: %s", format)
+		return "", sub.ErrSubscriptionInvalidFormat
 	}
 }
 
 // subscriptionConfiguredURI returns the operator's advertised URI for format.
-func (a *ClientController) subscriptionConfiguredURI(format subscriptionFormat) (string, error) {
+func (a *ClientController) subscriptionConfiguredURI(ctx context.Context, format subscriptionFormat) (string, error) {
 	switch format {
 	case subscriptionFormatJSON:
-		return a.settingService.GetSubJsonURI()
+		return a.settingService.GetSubJsonURIWithContext(ctx)
 	case subscriptionFormatClash:
-		return a.settingService.GetSubClashURI()
+		return a.settingService.GetSubClashURIWithContext(ctx)
 	default:
-		return a.settingService.GetSubURI()
+		return a.settingService.GetSubURIWithContext(ctx)
 	}
 }
 
-// subscriptionPublicOrigin resolves the advertised origin used to render links;
-// it is never dialed.
-func (a *ClientController) subscriptionPublicOrigin(c *gin.Context, format subscriptionFormat) (string, error) {
-	configuredURI, err := a.subscriptionConfiguredURI(format)
+// subscriptionDownloadTarget keeps an explicit configured per-format URI separate
+// from the request-derived host used by ordinary subscription rendering.
+func (a *ClientController) subscriptionDownloadTarget(ctx context.Context, c *gin.Context, format subscriptionFormat) (configuredURI, requestHost string, err error) {
+	configuredURI, err = a.subscriptionConfiguredURI(ctx, format)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if configuredURI = strings.TrimSpace(configuredURI); configuredURI != "" {
-		if parsed, parseErr := url.Parse(configuredURI); parseErr == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
-			return parsed.String(), nil
+		parsed, parseErr := url.Parse(configuredURI)
+		if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+			return "", "", sub.ErrSubscriptionInvalidOrigin
 		}
+		return parsed.String(), "", nil
 	}
-	return a.settingService.BuildSubURIBase(resolveHost(c)), nil
+	requestHost, err = resolveHostWithContext(c, ctx)
+	if err != nil {
+		return "", "", err
+	}
+	return "", requestHost, nil
 }
