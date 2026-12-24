@@ -4,14 +4,15 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Button,
-  Checkbox,
   Col,
   ConfigProvider,
   Input,
   Layout,
   Modal,
+  Radio,
   Result,
   Row,
+  Space,
   Spin,
   Typography,
   message,
@@ -21,6 +22,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
+import type { NodeUpdateChannelChoice } from '@/api/queries/useNodeMutations';
 import AppSidebar from '@/layouts/AppSidebar';
 import NodeList from './NodeList';
 import NodeSummary from './NodeSummary';
@@ -28,27 +30,36 @@ import NodeFormModal from './NodeFormModal';
 import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
+import { detectPanelChannel } from '@/lib/panel-version';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
-// Confirm-dialog body that lets the operator pick the stable or dev channel for
-// a node panel update. Reports changes via onChange so the imperative
-// modal.confirm onOk can read the latest choice through a ref.
-function UpdateChannelChoice({ onChange }: { onChange: (dev: boolean) => void }) {
+// Confirm-dialog body that preserves each node's installed channel by default
+// while keeping explicit channel switching as a separate operator choice.
+function UpdateChannelChoice({
+  onChange,
+}: {
+  onChange: (choice: NodeUpdateChannelChoice) => void;
+}) {
   const { t } = useTranslation();
-  const [dev, setDev] = useState(false);
+  const [choice, setChoice] = useState<NodeUpdateChannelChoice>('preserve');
   return (
     <div>
       <p>{t('pages.nodes.updateConfirmContent')}</p>
-      <Checkbox
-        checked={dev}
+      <Radio.Group
+        value={choice}
         onChange={(e) => {
-          setDev(e.target.checked);
-          onChange(e.target.checked);
+          const next = e.target.value as NodeUpdateChannelChoice;
+          setChoice(next);
+          onChange(next);
         }}
       >
-        {t('pages.nodes.updateDevChannel')}
-      </Checkbox>
-      {dev && (
+        <Space orientation="vertical">
+          <Radio value="preserve">{t('pages.nodes.updateChannelKeep')}</Radio>
+          <Radio value="stable">{t('pages.nodes.updateChannelStable')}</Radio>
+          <Radio value="dev">{t('pages.nodes.updateDevChannel')}</Radio>
+        </Space>
+      </Radio.Group>
+      {choice === 'dev' && (
         <Alert
           type="info"
           showIcon
@@ -85,14 +96,48 @@ export default function NodesPage() {
     restart,
   } = useNodeMutations();
 
-  const { data: latestVersion = '' } = useQuery({
-    queryKey: ['server', 'panelUpdateInfo'],
+  const { needStable, needDev } = useMemo(() => {
+    let stable = false;
+    let dev = false;
+    for (const n of nodes) {
+      if (n.transitive || n.id <= 0 || !n.enable || n.status !== 'online') continue;
+      const ch = detectPanelChannel(n.panelVersion);
+      if (ch === 'stable') stable = true;
+      else if (ch === 'dev') dev = true;
+    }
+    return { needStable: stable, needDev: dev };
+  }, [nodes]);
+
+  const { data: latestStableVersion = '' } = useQuery({
+    queryKey: ['nodes', 'panelUpdateInfo', 'stable'],
+    enabled: needStable,
     queryFn: async () => {
-      const msg = await HttpUtil.get<PanelUpdateInfo>('/panel/api/server/getPanelUpdateInfo');
-      return msg?.obj?.latestVersion || '';
+      const msg = await HttpUtil.get<PanelUpdateInfo>(
+        '/panel/api/server/getPanelUpdateInfo?channel=stable',
+      );
+      if (!msg?.success || msg.obj?.channel !== 'stable') return '';
+      return msg.obj.latestVersion || '';
     },
     staleTime: 5 * 60 * 1000,
   });
+
+  const { data: latestDevVersion = '' } = useQuery({
+    queryKey: ['nodes', 'panelUpdateInfo', 'dev'],
+    enabled: needDev,
+    queryFn: async () => {
+      const msg = await HttpUtil.get<PanelUpdateInfo>(
+        '/panel/api/server/getPanelUpdateInfo?channel=dev',
+      );
+      if (!msg?.success || msg.obj?.channel !== 'dev') return '';
+      return msg.obj.latestVersion || '';
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const latestVersions = useMemo(
+    () => ({ stable: latestStableVersion, dev: latestDevVersion }),
+    [latestStableVersion, latestDevVersion],
+  );
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
@@ -250,11 +295,11 @@ export default function NodesPage() {
     [setEnable],
   );
 
-  const devRef = useRef(false);
+  const channelChoiceRef = useRef<NodeUpdateChannelChoice>('preserve');
 
   const runUpdate = useCallback(
-    async (ids: number[], dev: boolean) => {
-      const msg = await updatePanels(ids, dev);
+    async (ids: number[], channel: NodeUpdateChannelChoice) => {
+      const msg = await updatePanels(ids, channel);
       if (!msg?.success) {
         messageApi.error(msg?.msg || t('somethingWentWrong'));
         return;
@@ -276,19 +321,19 @@ export default function NodesPage() {
 
   const onUpdateNode = useCallback(
     (node: NodeRecord) => {
-      devRef.current = false;
+      channelChoiceRef.current = 'preserve';
       modal.confirm({
         title: t('pages.nodes.updateConfirmTitle', { count: 1 }),
         content: (
           <UpdateChannelChoice
             onChange={(v) => {
-              devRef.current = v;
+              channelChoiceRef.current = v;
             }}
           />
         ),
         okText: t('update'),
         cancelText: t('cancel'),
-        onOk: () => runUpdate([node.id], devRef.current),
+        onOk: () => runUpdate([node.id], channelChoiceRef.current),
       });
     },
     [modal, t, runUpdate],
@@ -296,25 +341,32 @@ export default function NodesPage() {
 
   const onUpdateSelected = useCallback(() => {
     const eligible = nodes
-      .filter((n) => selectedIds.includes(n.id) && n.enable && n.status === 'online')
+      .filter(
+        (n) =>
+          selectedIds.includes(n.id) &&
+          !n.transitive &&
+          n.id > 0 &&
+          n.enable &&
+          n.status === 'online',
+      )
       .map((n) => n.id);
     if (eligible.length === 0) {
       messageApi.warning(t('pages.nodes.toasts.updateNoneEligible'));
       return;
     }
-    devRef.current = false;
+    channelChoiceRef.current = 'preserve';
     modal.confirm({
       title: t('pages.nodes.updateConfirmTitle', { count: eligible.length }),
       content: (
         <UpdateChannelChoice
           onChange={(v) => {
-            devRef.current = v;
+            channelChoiceRef.current = v;
           }}
         />
       ),
       okText: t('update'),
       cancelText: t('cancel'),
-      onOk: () => runUpdate(eligible, devRef.current),
+      onOk: () => runUpdate(eligible, channelChoiceRef.current),
     });
   }, [modal, t, nodes, selectedIds, runUpdate, messageApi]);
 
@@ -366,7 +418,7 @@ export default function NodesPage() {
                         nodes={nodes}
                         nodesUpdatedAt={nodesUpdatedAt}
                         loading={loading}
-                        latestVersion={latestVersion}
+                        latestVersions={latestVersions}
                         selectedIds={selectedIds}
                         onSelectionChange={setSelectedIds}
                         onAdd={onAdd}

@@ -48,7 +48,11 @@ import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { isPanelUpdateAvailable } from '@/lib/panel-version';
+import {
+  isNodePanelUpdateAvailable,
+  isPanelUpdateAvailable,
+  type ChannelLatestVersions,
+} from '@/lib/panel-version';
 import './NodeList.css';
 
 interface NodeListProps {
@@ -56,6 +60,7 @@ interface NodeListProps {
   nodesUpdatedAt?: number;
   loading?: boolean;
   latestVersion?: string;
+  latestVersions?: ChannelLatestVersions;
   selectedIds: number[];
   onSelectionChange: (ids: number[]) => void;
   onAdd: () => void;
@@ -668,6 +673,7 @@ export default function NodeList({
   nodesUpdatedAt,
   loading = false,
   latestVersion = '',
+  latestVersions,
   selectedIds,
   onSelectionChange,
   onAdd,
@@ -997,7 +1003,9 @@ export default function NodeList({
               <bdi>{row.node.panelVersion || '—'}</bdi>
               {managed &&
                 isUpdateEligible(managed) &&
-                isPanelUpdateAvailable(latestVersion, managed.panelVersion || '') && (
+                (latestVersions
+                  ? isNodePanelUpdateAvailable(latestVersions, managed.panelVersion)
+                  : isPanelUpdateAvailable(latestVersion, managed.panelVersion || '')) && (
                   <RowAction
                     label={t('pages.nodes.updateAvailable')}
                     icon={<CloudDownloadOutlined aria-hidden />}
@@ -1046,6 +1054,7 @@ export default function NodeList({
     formatUptime,
     i18n.language,
     latestVersion,
+    latestVersions,
     nameByGuid,
     onDelete,
     onEdit,

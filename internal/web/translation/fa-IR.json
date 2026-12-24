@@ -1352,6 +1352,8 @@
       "updateAvailable": "به‌روزرسانی موجود",
       "updateConfirmTitle": "{count} نود به آخرین نسخه به‌روزرسانی شوند؟",
       "updateConfirmContent": "هر نود انتخاب‌شده آخرین نسخه را دانلود و روی آن ری‌استارت می‌شود. فقط نودهای فعال و آنلاین به‌روزرسانی می‌شوند.",
+      "updateChannelKeep": "حفظ کانال فعلی هر نود",
+      "updateChannelStable": "تغییر به کانال پایدار (Stable)",
       "updateDevChannel": "به‌روزرسانی به کانال دِو (آخرین کامیت)",
       "testConnection": "تست اتصال",
       "connectionOk": "اتصال موفق ({ms} میلی‌ثانیه)",

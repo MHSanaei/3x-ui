@@ -1352,6 +1352,8 @@
       "updateAvailable": "Güncelleme mevcut",
       "updateConfirmTitle": "{count} düğüm en son sürüme güncellensin mi?",
       "updateConfirmContent": "Seçilen her düğüm en son sürümü indirir ve yeniden başlatılır. Yalnızca etkin ve çevrimiçi düğümler güncellenir.",
+      "updateChannelKeep": "Her düğümün mevcut kanalını koru",
+      "updateChannelStable": "Kararlı kanala geç",
       "updateDevChannel": "Dev kanalına güncelle (son commit)",
       "testConnection": "Bağlantıyı Test Et",
       "connectionOk": "Bağlantı tamam ({ms} ms)",

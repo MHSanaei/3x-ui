@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -896,14 +897,67 @@ type NodeUpdateResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// PanelUpdateMode controls how UpdatePanelsWithOptions picks each target node's update channel.
+type PanelUpdateMode int
+
+const (
+	// PanelUpdateLegacy omits the dev flag so each node follows its saved setting.
+	PanelUpdateLegacy PanelUpdateMode = iota
+	// PanelUpdateExplicitChannel sends an explicit dev=true or dev=false override to every target.
+	PanelUpdateExplicitChannel
+	// PanelUpdatePreserveChannel resolves each node's installed channel from a live status probe.
+	PanelUpdatePreserveChannel
+)
+
+// PanelUpdateOptions configures channel selection for UpdatePanelsWithOptions.
+type PanelUpdateOptions struct {
+	Mode          PanelUpdateMode
+	Dev           bool
+	ResolveLatest func(channel version.PanelChannel) (string, error)
+}
+
+type channelReleaseMemo struct {
+	once sync.Once
+	ver  string
+	err  error
+}
+
 // UpdatePanels triggers the official self-updater on each given node. Only
 // enabled, online nodes are eligible — an offline node can't be reached, so it
 // is reported as skipped rather than silently dropped.
 func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
+	if dev {
+		return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateExplicitChannel, Dev: true})
+	}
+	return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateLegacy})
+}
+
+// UpdatePanelsWithOptions triggers remote self-updates with explicit, legacy, or preserved channels.
+func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
 	}
+	var stableMemo, devMemo channelReleaseMemo
+	resolveLatest := func(ch version.PanelChannel) (string, error) {
+		if opts.ResolveLatest == nil {
+			return "", fmt.Errorf("release metadata lookup unavailable")
+		}
+		var memo *channelReleaseMemo
+		switch ch {
+		case version.ChannelStable:
+			memo = &stableMemo
+		case version.ChannelDev:
+			memo = &devMemo
+		default:
+			return "", fmt.Errorf("unsupported update channel %q", ch)
+		}
+		memo.once.Do(func() {
+			memo.ver, memo.err = opts.ResolveLatest(ch)
+		})
+		return memo.ver, memo.err
+	}
+
 	results, panics := fanoutInboundResults(ids, nodeFanoutConcurrency, func(i int) NodeUpdateResult {
 		id := ids[i]
 		n, err := s.GetById(id)
@@ -917,15 +971,35 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 		case n.Status != "online":
 			res.Error = "node is offline"
 		default:
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
 			remote, remoteErr := mgr.RemoteFor(n)
 			if remoteErr != nil {
 				res.Error = remoteErr.Error()
-				break
+				return res
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			updErr := remote.UpdatePanel(ctx, dev)
-			cancel()
-			if updErr != nil {
+
+			var devOverride *bool
+			switch opts.Mode {
+			case PanelUpdatePreserveChannel:
+				devFlag, perr := s.resolvePreservedNodeChannel(ctx, mgr, n, resolveLatest)
+				if perr != nil {
+					res.Error = perr.Error()
+					return res
+				}
+				devOverride = &devFlag
+			case PanelUpdateExplicitChannel:
+				devFlag := opts.Dev
+				devOverride = &devFlag
+			case PanelUpdateLegacy:
+				devOverride = nil
+			default:
+				res.Error = "unsupported panel update mode"
+				return res
+			}
+
+			if updErr := remote.UpdatePanelWithChannel(ctx, devOverride); updErr != nil {
 				res.Error = updErr.Error()
 			} else {
 				res.OK = true
@@ -939,6 +1013,61 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 		}
 	}
 	return results, nil
+}
+
+func (s *NodeService) resolvePreservedNodeChannel(
+	ctx context.Context,
+	mgr *runtime.Manager,
+	n *model.Node,
+	resolveLatest func(version.PanelChannel) (string, error),
+) (bool, error) {
+	patch, err := s.Probe(ctx, n)
+	if err != nil && patch.protoRejected {
+		mgr.ClearNodeProtobufSupport(n)
+		patch, err = s.Probe(ctx, n)
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot verify installed panel version: %w", err)
+	}
+	if patch.capsObserved {
+		h := make(http.Header, 2)
+		h.Set(wirecodec.CapsHeader, patch.capsHeader)
+		if patch.configLimitHeader != "" {
+			h.Set(wirecodec.ConfigLimitHeader, patch.configLimitHeader)
+		}
+		mgr.RecordNodeCaps(n, h)
+	}
+
+	reported := strings.TrimSpace(patch.PanelVersion)
+	ch, _ := version.ClassifyPanelVersion(reported)
+	if ch == version.ChannelUnknown {
+		return false, fmt.Errorf("cannot determine update channel for reported panel version %q", reported)
+	}
+	if !version.SupportsExplicitUpdateChannel(reported) {
+		return false, fmt.Errorf(
+			"panel version %s is older than v%s and does not support explicit channel selection",
+			reported, version.MinExplicitUpdateChannelVersion,
+		)
+	}
+
+	latest, err := resolveLatest(ch)
+	if err != nil {
+		return false, fmt.Errorf("latest %s release metadata unavailable: %w", ch, err)
+	}
+	if ch == version.ChannelDev {
+		if _, ok := version.ParseDevCommit(latest); !ok {
+			return false, fmt.Errorf("latest dev release %q has no valid commit", latest)
+		}
+		return true, nil
+	}
+	cmp, ok := version.Compare(reported, latest)
+	if !ok {
+		return false, fmt.Errorf("latest stable release %q is invalid", latest)
+	}
+	if cmp > 0 {
+		return false, fmt.Errorf("installed version %s is newer than latest published stable %s; refusing implicit downgrade", reported, latest)
+	}
+	return false, nil
 }
 
 var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")

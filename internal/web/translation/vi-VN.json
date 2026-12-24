@@ -1352,6 +1352,8 @@
       "updateAvailable": "Có bản cập nhật",
       "updateConfirmTitle": "Cập nhật {count} node lên phiên bản mới nhất?",
       "updateConfirmContent": "Mỗi node đã chọn sẽ tải bản phát hành mới nhất và khởi động lại. Chỉ các node đang bật và trực tuyến được cập nhật.",
+      "updateChannelKeep": "Giữ nguyên kênh hiện tại của từng nút",
+      "updateChannelStable": "Chuyển sang kênh Ổn định",
       "updateDevChannel": "Cập nhật lên kênh phát triển (commit mới nhất)",
       "testConnection": "Kiểm tra kết nối",
       "connectionOk": "Kết nối OK ({ms} ms)",

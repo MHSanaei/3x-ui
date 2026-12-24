@@ -1482,6 +1482,8 @@
       "updateAvailable": "Update available",
       "updateConfirmTitle": "Update {count} node(s) to the latest version?",
       "updateConfirmContent": "Each selected node downloads the latest release and restarts onto it. Only enabled, online nodes are updated.",
+      "updateChannelKeep": "Keep each node's current channel",
+      "updateChannelStable": "Switch to Stable channel",
       "updateDevChannel": "Update to Dev channel (latest commit)",
       "testConnection": "Test Connection",
       "connectionOk": "Connection OK ({ms} ms)",

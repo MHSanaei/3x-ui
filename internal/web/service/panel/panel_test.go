@@ -2,8 +2,11 @@ package panel
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -11,6 +14,8 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -413,5 +418,77 @@ func TestStartDetachedUpdateRecordsAndReapsPID(t *testing.T) {
 	}
 	if !acquireUpdateSlot(2) {
 		t.Fatal("acquire past stale window after updater exited without status: got false, want true")
+	}
+}
+
+func TestGetUpdateInfoForChannelCachesAndIsolatesErrors(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+	resetPanelReleaseCache()
+	t.Cleanup(resetPanelReleaseCache)
+
+	var stableHits, devHits atomic.Int32
+	var devBody atomic.Value
+	devBody.Store(`{"tag_name":"dev-latest","body":"commit=a1b2c3d4e5f6a7b8c9d01234567890abcdef1234"}`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/latest":
+			stableHits.Add(1)
+			_, _ = w.Write([]byte(`{"tag_name":"v9.8.7"}`))
+		case "/tags/" + devReleaseTag:
+			devHits.Add(1)
+			_, _ = w.Write([]byte(devBody.Load().(string)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	origURL := githubReleaseBaseURL
+	githubReleaseBaseURL = srv.URL
+	t.Cleanup(func() { githubReleaseBaseURL = origURL })
+
+	svc := &PanelService{}
+
+	// Dev channel error must not block stable lookups or cache a failure.
+	devBody.Store(`{"tag_name":"dev-latest","body":"no commit marker","target_commitish":"main"}`)
+	if _, err := svc.GetUpdateInfoForChannel(version.ChannelDev); err == nil {
+		t.Fatal("malformed dev release: got nil error, want error")
+	}
+	stableInfo, err := svc.GetUpdateInfoForChannel(version.ChannelStable)
+	if err != nil {
+		t.Fatalf("stable lookup while dev malformed: %v", err)
+	}
+	if stableInfo.Channel != "stable" || stableInfo.LatestVersion != "v9.8.7" {
+		t.Fatalf("stable info = %+v, want stable v9.8.7", stableInfo)
+	}
+	// Second stable lookup hits cache.
+	if ver, err := svc.LatestPublishedVersion(version.ChannelStable); err != nil || ver != "v9.8.7" {
+		t.Fatalf("LatestPublishedVersion(stable) = %q, %v; want v9.8.7", ver, err)
+	}
+	if got := stableHits.Load(); got != 1 {
+		t.Fatalf("stable endpoint hit %d times, want 1 (cached)", got)
+	}
+
+	// Once dev release has a valid commit, lookup succeeds and caches.
+	devBody.Store(`{"tag_name":"dev-latest","body":"commit=a1b2c3d4e5f6a7b8c9d01234567890abcdef1234"}`)
+	devInfo, err := svc.GetUpdateInfoForChannel(version.ChannelDev)
+	if err != nil {
+		t.Fatalf("valid dev lookup: %v", err)
+	}
+	if devInfo.Channel != "dev" || devInfo.LatestCommit != "a1b2c3d4" || devInfo.LatestVersion != "dev+a1b2c3d4" {
+		t.Fatalf("dev info = %+v, want dev+a1b2c3d4", devInfo)
+	}
+	if ver, err := svc.LatestPublishedVersion(version.ChannelDev); err != nil || ver != "dev+a1b2c3d4" {
+		t.Fatalf("LatestPublishedVersion(dev) = %q, %v; want dev+a1b2c3d4", ver, err)
+	}
+	if got := devHits.Load(); got != 2 {
+		t.Fatalf("dev endpoint hit %d times, want 2 (1 failed + 1 cached success)", got)
+	}
+	if _, err := svc.GetUpdateInfoForChannel(version.ChannelUnknown); err == nil {
+		t.Fatal("unknown channel should fail")
 	}
 }

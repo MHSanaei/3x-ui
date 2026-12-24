@@ -987,7 +987,16 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/server/getPanelUpdateInfo',
-        summary: 'Check whether a newer 3x-ui release is available on GitHub.',
+        summary:
+          'Check whether a newer 3x-ui release is available on GitHub. Optional query parameter channel ("stable" or "dev") requests release metadata for that specific track without changing this panel’s own setting.',
+        params: [
+          {
+            name: 'channel',
+            in: 'query',
+            type: 'string',
+            desc: 'Optional channel selector: "stable" or "dev". Omit to use this panel’s configured channel.',
+          },
+        ],
       },
       {
         method: 'GET',
@@ -2897,8 +2906,8 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/updatePanel',
         summary:
-          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "dev": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.',
-        body: '{\n  "ids": [1, 2, 3],\n  "dev": false\n}',
+          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "preserveChannel": true (without "dev") to inspect each node’s live panelVersion and update stable nodes on stable and dev nodes on dev-latest without implicit downgrades. Otherwise, set "dev": true or "dev": false to send an explicit channel override, or omit "dev" to preserve legacy target-setting behavior. Returns a per-node result list.',
+        body: '{\n  "ids": [1, 2, 3],\n  "preserveChannel": true\n}',
         response:
           '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
       },

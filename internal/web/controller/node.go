@@ -13,14 +13,16 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 
 	"github.com/gin-gonic/gin"
 )
 
 type NodeController struct {
-	nodeService service.NodeService
-	xrayService service.XrayService
-	localStatus func() *service.Status
+	nodeService  service.NodeService
+	panelService panel.PanelService
+	xrayService  service.XrayService
+	localStatus  func() *service.Status
 }
 
 func NewNodeController(g *gin.RouterGroup) *NodeController {
@@ -356,8 +358,9 @@ func (a *NodeController) probe(c *gin.Context) {
 
 func (a *NodeController) updatePanel(c *gin.Context) {
 	var req struct {
-		Ids []int `json:"ids"`
-		Dev bool  `json:"dev"`
+		Ids             []int `json:"ids"`
+		Dev             *bool `json:"dev"`
+		PreserveChannel bool  `json:"preserveChannel"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -367,7 +370,26 @@ func (a *NodeController) updatePanel(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("no nodes selected"))
 		return
 	}
-	results, err := a.nodeService.UpdatePanels(req.Ids, req.Dev)
+	if req.PreserveChannel && req.Dev != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("preserveChannel cannot be combined with dev"))
+		return
+	}
+	var opts service.PanelUpdateOptions
+	switch {
+	case req.PreserveChannel:
+		opts = service.PanelUpdateOptions{
+			Mode:          service.PanelUpdatePreserveChannel,
+			ResolveLatest: a.panelService.LatestPublishedVersion,
+		}
+	case req.Dev != nil:
+		opts = service.PanelUpdateOptions{
+			Mode: service.PanelUpdateExplicitChannel,
+			Dev:  *req.Dev,
+		}
+	default:
+		opts = service.PanelUpdateOptions{Mode: service.PanelUpdateLegacy}
+	}
+	results, err := a.nodeService.UpdatePanelsWithOptions(req.Ids, opts)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.updateStarted"), results, err)
 }
 
