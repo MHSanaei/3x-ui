@@ -11,6 +11,8 @@ import (
 
 // NodeTrafficCheck reports the latest active probe of one proxy outbound.
 type NodeTrafficCheck struct {
+	Reason      string `json:"reason,omitempty" example:"partial"`
+	HTTPStatus  int    `json:"httpStatus,omitempty" example:"503"`
 	Tag         string `json:"tag" example:"edge-v6"`
 	Status      string `json:"status" example:"healthy"`
 	LastSuccess int64  `json:"lastSuccess" example:"1700000000"`
@@ -170,8 +172,8 @@ type NodeMutationRequest struct {
 	InboundTags         []string `json:"inboundTags" form:"inboundTags"`
 	OutboundTag         string   `json:"outboundTag" form:"outboundTag"`
 
-	TrafficCheckInterval    *int    `json:"trafficCheckInterval,omitempty" form:"trafficCheckInterval" validate:"omitempty,gte=0,lte=3600" example:"300"`
-	TrafficFailureThreshold *int    `json:"trafficFailureThreshold,omitempty" form:"trafficFailureThreshold" validate:"omitempty,gte=0,lte=10" example:"10"`
+	TrafficCheckInterval    *int    `json:"trafficCheckInterval,omitempty" form:"trafficCheckInterval" example:"300"`
+	TrafficFailureThreshold *int    `json:"trafficFailureThreshold,omitempty" form:"trafficFailureThreshold" example:"10"`
 	TrafficProbeTag         *string `json:"trafficProbeTag,omitempty" form:"trafficProbeTag" example:"edge-v6"`
 }
 

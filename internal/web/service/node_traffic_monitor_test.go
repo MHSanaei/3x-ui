@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 )
 
 func testTransferNode(now time.Time) *model.Node {
@@ -16,17 +18,19 @@ func testTransferNode(now time.Time) *model.Node {
 }
 
 func TestNodeTrafficTransferThresholdAndRecovery(t *testing.T) {
-	var r nodeTrafficRegistry
 	at := time.Unix(1800000000, 0)
 	n := testTransferNode(at)
-	nodes := map[int]*model.Node{n.Id: n}
+	nodes := []*model.Node{n}
 	for round := 1; round <= 13; round++ {
 		n.LastHeartbeat = at.Unix()
-		if !r.reconcile(nodes, at, 1) {
+		if len(DueNodeTransfers(nodes, at)) != 1 {
 			t.Fatalf("round %d not due", round)
 		}
-		item := r.due(at)[0]
-		e := r.record(item, n, at, at, round >= 12, true)
+		reason := "partial"
+		if round >= 12 {
+			reason = ""
+		}
+		e := recordTestTransfer(t, n, at, outbound.TransferResult{Reason: reason})
 		var want eventbus.EventType
 		if round == 10 {
 			want = eventbus.EventNodeTrafficFailed
@@ -41,7 +45,7 @@ func TestNodeTrafficTransferThresholdAndRecovery(t *testing.T) {
 		} else if e == nil || e.Type != want || e.Source != "edge" || e.Data.(*eventbus.NodeTrafficData).Tag != "edge-v6" {
 			t.Fatalf("round %d: %+v", round, e)
 		}
-		check := r.status(n, at, 1)
+		check := nodeTrafficStatus(n, at)
 		expected := "pending"
 		if round >= 10 {
 			expected = "failed"
@@ -52,24 +56,32 @@ func TestNodeTrafficTransferThresholdAndRecovery(t *testing.T) {
 		if check.Status != expected || check.LastCheck != at.Unix() || round < 12 && check.Failures != round || round >= 12 && check.LastSuccess != at.Unix() {
 			t.Fatal(check)
 		}
-		if len(r.due(at.Add(299*time.Second))) != 0 {
+		n.LastHeartbeat = at.Add(299 * time.Second).Unix()
+		if len(DueNodeTransfers(nodes, at.Add(299*time.Second))) != 0 {
 			t.Fatal("checked before interval")
 		}
 		at = at.Add(300 * time.Second)
 	}
 }
 
+func recordTestTransfer(t *testing.T, n *model.Node, now time.Time, result outbound.TransferResult) *eventbus.Event {
+	t.Helper()
+	state, e := nextTransfer(n, now, now, result)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.TrafficCheckState = string(raw)
+	return e
+}
+
 func TestNodeTrafficInactiveOrReplaced(t *testing.T) {
-	for _, tc := range []string{"offline", "disabled", "stale", "transitive", "monitor off", "deleted", "reconfigured", "replaced", "restore"} {
+	for _, tc := range []string{"offline", "disabled", "stale", "transitive", "monitor off", "deleted", "reconfigured", "replaced", "restore", "concurrent update"} {
 		t.Run(tc, func(t *testing.T) {
-			var r nodeTrafficRegistry
-			at := time.Unix(1800000000, 0)
+			at := time.Now()
 			n := testTransferNode(at)
-			nodes := map[int]*model.Node{n.Id: n}
-			r.reconcile(nodes, at, 1)
-			item := r.due(at)[0]
 			next := *n
-			gen := uint64(1)
+			gen := database.ConnectionGeneration()
 			switch tc {
 			case "offline":
 				next.Status = "offline"
@@ -82,48 +94,61 @@ func TestNodeTrafficInactiveOrReplaced(t *testing.T) {
 			case "monitor off":
 				next.TrafficCheckInterval = 0
 			case "reconfigured":
-				next.TrafficProbeTag = "other"
+				next.TrafficProbeTag = "new"
 			case "replaced":
-				next.CreatedAt++
+				next.Guid = "other"
 			case "restore":
 				gen++
+			case "concurrent update":
+				next.TrafficCheckState = "changed"
+			case "deleted":
+				next.Id = 0
 			}
-			nodes[n.Id] = &next
-			if tc == "deleted" {
-				delete(nodes, n.Id)
+			if sameTransfer(n, &next, at, gen) {
+				t.Fatal("stale observation accepted")
 			}
-			if r.reconcile(nodes, at, gen) && tc != "reconfigured" && tc != "replaced" && tc != "restore" {
-				t.Fatal("ineligible node scheduled")
-			}
-			if e := r.record(item, n, at, at, false, true); e != nil {
-				t.Fatal(e)
-			}
-			nodes[n.Id] = n
-			r.reconcile(nodes, at, gen)
-			if checks := r.status(n, at, gen); checks.Status != "unknown" || checks.Failures != 0 {
-				t.Fatal(checks)
+			if tc == "offline" || tc == "disabled" || tc == "stale" || tc == "transitive" || tc == "monitor off" {
+				if len(DueNodeTransfers([]*model.Node{&next}, at)) != 0 {
+					t.Fatal("ineligible node scheduled")
+				}
 			}
 		})
 	}
 }
 
-func TestNodeTrafficNoObservationBreaksStreak(t *testing.T) {
-	var r nodeTrafficRegistry
+func TestNodeTrafficMissingObservationPreservesStreak(t *testing.T) {
 	at := time.Now()
 	n := testTransferNode(at)
 	n.TrafficFailureThreshold = 2
-	for _, observed := range []bool{true, false, true} {
+	for _, result := range []outbound.TransferResult{{Reason: "connection"}, {Reason: "tester"}, {Reason: "http", HTTPStatus: 429}, {Reason: "response"}, {Reason: "route"}} {
 		n.LastHeartbeat = at.Unix()
-		r.reconcile(map[int]*model.Node{n.Id: n}, at, 1)
-		for _, item := range r.due(at) {
-			if e := r.record(item, n, at, at, false, observed); e != nil {
-				t.Fatal(e)
-			}
+		if e := recordTestTransfer(t, n, at, result); e != nil {
+			t.Fatal(e)
+		}
+		check := nodeTrafficStatus(n, at)
+		if check.Failures != 1 || check.Reason != result.Reason || check.HTTPStatus != result.HTTPStatus || result.Reason != "connection" && check.Status != "unknown" {
+			t.Fatal(check)
 		}
 		at = at.Add(5 * time.Minute)
 	}
-	if checks := r.status(n, at.Add(-5*time.Minute), 1); checks.Failures != 1 {
-		t.Fatal(checks)
+	if e := recordTestTransfer(t, n, at, outbound.TransferResult{Reason: "timeout"}); e == nil || e.Data.(*eventbus.NodeTrafficData).Reason != "timeout" {
+		t.Fatal("missing timeout alert")
+	}
+}
+
+func TestNodeTrafficTesterRetryIsIsolated(t *testing.T) {
+	at := time.Now()
+	a, b := testTransferNode(at), testTransferNode(at)
+	b.Id++
+	b.TrafficProbeTag = "other"
+	for _, n := range []*model.Node{a, b} {
+		recordTestTransfer(t, n, at, outbound.TransferResult{Reason: "tester"})
+	}
+	if due := DueNodeTransfers([]*model.Node{a, b}, at.Add(5*time.Second)); len(due) != 0 {
+		t.Fatal("busy loop")
+	}
+	if due := DueNodeTransfers([]*model.Node{a, b}, at.Add(16*time.Second)); len(due) != 1 {
+		t.Fatal("retry must isolate suspect routes")
 	}
 }
 
@@ -150,7 +175,7 @@ func TestNodeTrafficWorkerUsesSelectedRouteWithoutClients(t *testing.T) {
 	setupNodeTrafficSettings(t)
 	oldBus := eventBus
 	eventBus = eventbus.New(4)
-	defer func() { eventBus.Stop(); eventBus = oldBus; NodeTransferChecksDue(nil) }()
+	defer func() { eventBus.Stop(); eventBus = oldBus }()
 	notices := make(chan eventbus.Event, 2)
 	eventBus.Subscribe("test", func(e eventbus.Event) { notices <- e })
 	n := testTransferNode(time.Now())
@@ -160,14 +185,15 @@ func TestNodeTrafficWorkerUsesSelectedRouteWithoutClients(t *testing.T) {
 	if err := database.GetDB().Create(n).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !NodeTransferChecksDue(map[int]*model.Node{n.Id: n}) {
+	batch := DueNodeTransfers([]*model.Node{n}, time.Now())
+	if len(batch) != 1 {
 		t.Fatal("first check not due")
 	}
-	runNodeTransferChecks(t.Context(), func(_ context.Context, tags []string, routes []any, _ json_util.RawMessage) map[string]bool {
+	runNodeTransferChecks(t.Context(), batch, func(_ context.Context, tags []string, routes []any, _ json_util.RawMessage) map[string]outbound.TransferResult {
 		if len(tags) != 1 || tags[0] != "edge-v6" || len(routes) != 1 || routes[0].(map[string]any)["tag"] != "edge-v6" {
 			t.Fatal("unexpected route")
 		}
-		return map[string]bool{"edge-v6": false}
+		return map[string]outbound.TransferResult{"edge-v6": {Reason: "partial"}}
 	})
 	select {
 	case e := <-notices:
@@ -180,5 +206,30 @@ func TestNodeTrafficWorkerUsesSelectedRouteWithoutClients(t *testing.T) {
 	view, err := new(NodeService).GetViewById(n.Id)
 	if err != nil || view.TrafficCheck == nil || view.TrafficCheck.Status != "failed" {
 		t.Fatalf("wrong status or error %v", err)
+	}
+}
+
+func TestNodeTrafficHeartbeatGapDoesNotLoseRecovery(t *testing.T) {
+	at := time.Now()
+	n := testTransferNode(at)
+	n.TrafficFailureThreshold = 1
+	if e := recordTestTransfer(t, n, at, outbound.TransferResult{Reason: "partial"}); e == nil || e.Type != eventbus.EventNodeTrafficFailed {
+		t.Fatal("no failure alert")
+	}
+	n.Status = "offline"
+	if len(DueNodeTransfers([]*model.Node{n}, at.Add(5*time.Second))) != 0 || nodeTrafficStatus(n, at).Status != "unknown" {
+		t.Fatal("offline")
+	}
+	n.Status = "online"
+	n.TrafficCheckInterval = 60
+	n.TrafficFailureThreshold = 10
+	n.Address = "192.0.2.3"
+	at = at.Add(time.Minute)
+	n.LastHeartbeat = at.Unix()
+	if e := recordTestTransfer(t, n, at, outbound.TransferResult{Reason: "timeout"}); e != nil || nodeTrafficStatus(n, at).Status != "failed" {
+		t.Fatal("duplicate alert or lost failure")
+	}
+	if e := recordTestTransfer(t, n, at.Add(time.Minute), outbound.TransferResult{}); e == nil || e.Type != eventbus.EventNodeTrafficRecovered {
+		t.Fatal("heartbeat gap lost recovery alert")
 	}
 }

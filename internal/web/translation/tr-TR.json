@@ -1303,7 +1303,16 @@
         "failedTip": "Hata eşiğine ulaşıldı.",
         "pendingTip": "Hata eşiğine henüz ulaşılmadı.",
         "unknownTip": "Yakın zamanda kontrol yapılmadı.",
-        "disabledTip": "İzleme veya düğüm kapalı."
+        "disabledTip": "İzleme veya düğüm kapalı.",
+        "reasons": {
+          "timeout": "Aktarım zaman aşımına uğradı",
+          "connection": "Vekil sunucu üzerinden bağlantı kurulamadı",
+          "partial": "Aktarım tamamlanmadı",
+          "response": "Test sunucusundan beklenmeyen yanıt",
+          "http": "Test sunucusu HTTP {status} döndürdü",
+          "tester": "Yerel test hizmeti kullanılamıyor",
+          "route": "Çıkış vekil sunucusu kullanılamıyor"
+        }
       },
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
       "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",

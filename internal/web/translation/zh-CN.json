@@ -1303,7 +1303,16 @@
         "failedTip": "已达到失败阈值。",
         "pendingTip": "尚未达到失败阈值。",
         "unknownTip": "暂无近期检查结果。",
-        "disabledTip": "监控或节点已关闭。"
+        "disabledTip": "监控或节点已关闭。",
+        "reasons": {
+          "timeout": "传输超时",
+          "connection": "无法通过代理连接",
+          "partial": "传输未完成",
+          "response": "测试服务器响应异常",
+          "http": "测试服务器返回 HTTP {status}",
+          "tester": "本地测试服务不可用",
+          "route": "出站代理不可用"
+        }
       },
       "configSyncPending": "配置等待同步",
       "configSyncPaused": "配置同步已暂停",

@@ -273,7 +273,7 @@ function NodeFormSession({
   const editingWithToken = initialValues.hasStoredToken;
   const canEnterToken = !editingWithToken || replacingToken;
 
-  function buildPayload(values: NodeFormValues): Partial<NodeRecord> {
+  function connectionPayload(values: NodeFormValues): Partial<NodeRecord> {
     const token = canEnterToken ? values.apiToken.trim() : '';
     const payload: Partial<NodeRecord> = {
       id: values.id || 0,
@@ -290,11 +290,6 @@ function NodeFormSession({
       inboundSyncMode: values.inboundSyncMode,
       inboundTags: values.inboundSyncMode === 'selected' ? values.inboundTags : [],
       outboundTag: values.outboundTag || '',
-      trafficCheckInterval: values.monitorTraffic ? values.trafficCheckInterval : 0,
-      ...(values.monitorTraffic && {
-        trafficProbeTag: values.trafficProbeTag,
-        trafficFailureThreshold: values.trafficFailureThreshold,
-      }),
     };
     if (token) payload.apiToken = token;
     return payload;
@@ -305,7 +300,7 @@ function NodeFormSession({
     setTesting(true);
     setTestResult(null);
     try {
-      const payload = buildPayload(methods.getValues());
+      const payload = connectionPayload(methods.getValues());
       const msg = await testConnection(payload);
       if (msg?.success && msg.obj) {
         setTestResult(msg.obj);
@@ -321,7 +316,7 @@ function NodeFormSession({
     if (!(await methods.trigger(['name', 'address', 'port']))) return;
     setFetchingPin(true);
     try {
-      const payload = buildPayload(methods.getValues());
+      const payload = connectionPayload(methods.getValues());
       const msg = await fetchFingerprint(payload);
       if (msg?.success && msg.obj) {
         methods.setValue('pinnedCertSha256', msg.obj);
@@ -338,7 +333,7 @@ function NodeFormSession({
     if (!(await methods.trigger(['name', 'address', 'port', 'apiToken']))) return;
     setFetchingInbounds(true);
     try {
-      const msg = await fetchInbounds(buildPayload(methods.getValues()));
+      const msg = await fetchInbounds(connectionPayload(methods.getValues()));
       if (msg?.success && Array.isArray(msg.obj)) {
         setInboundOptions(msg.obj);
         messageApi.success(t('pages.nodes.inboundsLoaded', { count: msg.obj.length }));
@@ -358,7 +353,7 @@ function NodeFormSession({
     }
     setSubmitting(true);
     try {
-      const payload = buildPayload(result.data);
+      const payload = connectionPayload(result.data);
       const test = await testConnection(payload);
       if (!active.current) return;
       const probe = test?.success ? test.obj : null;
@@ -369,7 +364,13 @@ function NodeFormSession({
         return;
       }
       setTestResult(probe);
-      const msg = await save(payload);
+      const { monitorTraffic, trafficCheckInterval, trafficProbeTag, trafficFailureThreshold } =
+        result.data;
+      const msg = await save({
+        ...payload,
+        trafficCheckInterval: monitorTraffic ? trafficCheckInterval : 0,
+        ...(monitorTraffic && { trafficProbeTag, trafficFailureThreshold }),
+      });
       if (msg?.success && active.current) {
         onOpenChange(false);
       }

@@ -1600,8 +1600,10 @@ export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
 export const NodeTrafficCheckSchema = z.object({
   failures: z.number().int(),
+  httpStatus: z.number().int().optional(),
   lastCheck: z.number().int(),
   lastSuccess: z.number().int(),
+  reason: z.string().optional(),
   status: z.string(),
   tag: z.string(),
 });

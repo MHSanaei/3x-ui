@@ -329,9 +329,9 @@ func TestNodeTrafficNoticeEscapesNodeNameInHTMLAndKeepsSubjectOnOneLine(t *testi
 	t.Cleanup(func() { locale.SwapBotLocalizer(orig) })
 
 	subject, body := (&Subscriber{}).formatMessage(eventbus.Event{
-		Type: eventbus.EventNodeTrafficFailed, Source: "a<b>\r\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<hr>"},
+		Type: eventbus.EventNodeTrafficFailed, Source: "a<b>\r\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<hr>", Reason: "partial"},
 	})
-	if !strings.HasSuffix(subject, "a<b> team → v6<hr> — The node panel is reachable, but the proxy transfer check failed (3 in a row).") || !strings.Contains(body, "a&lt;b&gt; team → v6&lt;hr&gt;") {
+	if !strings.HasSuffix(subject, "a<b> team → v6<hr> — The node panel is reachable, but the proxy transfer check failed (3 in a row). · Incomplete transfer") || !strings.Contains(body, "a&lt;b&gt; team → v6&lt;hr&gt;") {
 		t.Errorf("subject = %q, body = %q", subject, body)
 	}
 }

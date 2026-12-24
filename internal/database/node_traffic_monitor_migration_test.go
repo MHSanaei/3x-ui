@@ -17,7 +17,7 @@ func TestNodeTrafficMigrationLeavesLegacyMonitoringOffAndKeepsEdits(t *testing.T
 	if err := tx.Create(&node).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, column := range []string{"traffic_check_interval", "traffic_failure_threshold", "traffic_probe_tag"} {
+	for _, column := range []string{"traffic_check_interval", "traffic_failure_threshold", "traffic_probe_tag", "traffic_check_state"} {
 		if err := tx.Exec("ALTER TABLE nodes DROP COLUMN " + column).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -26,6 +26,9 @@ func TestNodeTrafficMigrationLeavesLegacyMonitoringOffAndKeepsEdits(t *testing.T
 		t.Helper()
 		if err := migrateNodeTrafficMonitorColumns(tx); err != nil {
 			t.Fatal(err)
+		}
+		if !tx.Migrator().HasColumn(&model.Node{}, "traffic_check_state") {
+			t.Fatal("missing transfer state")
 		}
 		var got model.Node
 		if err := tx.First(&got, node.Id).Error; err != nil {

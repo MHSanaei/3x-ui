@@ -61,6 +61,7 @@ type NodeHealthData struct {
 
 // NodeTrafficData identifies the checked outbound and its consecutive failures.
 type NodeTrafficData struct {
+	Reason   string
 	Failures int
 	Tag      string
 }

@@ -1750,8 +1750,10 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "NodeTrafficCheck": {
     "failures": 0,
+    "httpStatus": 503,
     "lastCheck": 1700000000,
     "lastSuccess": 1700000000,
+    "reason": "partial",
     "status": "healthy",
     "tag": "edge-v6"
   },

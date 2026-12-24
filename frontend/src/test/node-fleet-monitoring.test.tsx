@@ -202,6 +202,7 @@ it('shows a transfer check separately from panel availability and host speed', a
         ...edge.trafficCheck,
         status: 'failed',
         failures: 4,
+        reason: 'partial',
         lastSuccess: 1798025532,
       },
       telemetry: { sampledAt: Date.now(), netUp: 1024 },
@@ -243,9 +244,48 @@ it('shows a transfer check separately from panel availability and host speed', a
     expect(within(tooltip).getByText(label)).toBeTruthy();
   }
   expect(tooltip.textContent).toContain('Transfer check · v6');
+  expect(tooltip.textContent).toContain('Incomplete transfer');
   expect(tooltip.textContent).toContain('64 KiB');
   expect(tooltip.textContent).toContain('Check interval (seconds)300');
   expect(tooltip.textContent).toContain('Consecutive failures4 / 3');
   expect(tooltip.textContent).toContain('Last check');
   expect(tooltip.textContent).toContain('Last successful check');
 });
+
+it.each([
+  ['online', true, 'http', 503, 'Test endpoint returned HTTP 503'],
+  ['online', true, 'tester', 0, 'Local tester unavailable'],
+  ['online', true, 'route', 0, 'Proxy outbound unavailable'],
+  ['offline', true, 'http', 503, ''],
+  ['online', false, 'http', 503, ''],
+  ['online', true, 'unexpected-detail', 0, ''],
+] as const)(
+  'reports only current transfer diagnostics on %s nodes (enabled=%s, reason=%s)',
+  async (status, enable, reason, httpStatus, expected) => {
+    const node = {
+      id: 1,
+      name: 'Edge',
+      enable,
+      status,
+      trafficCheckInterval: 300,
+      trafficProbeTag: 'edge',
+      trafficCheck: {
+        tag: 'edge',
+        status: 'unknown',
+        failures: 0,
+        lastSuccess: 0,
+        lastCheck: 1798026732,
+        reason,
+        httpStatus,
+      },
+    };
+    renderWithProviders(
+      <NodeList {...actions} nodes={[node]} selectedIds={[]} onSelectionChange={noop} />,
+    );
+    fireEvent.focus(screen.getByRole('button', { name: /Transfer check · / }));
+    const tooltip = await screen.findByRole('tooltip');
+    if (expected) expect(tooltip.textContent).toContain(expected);
+    else
+      expect(tooltip.textContent).not.toMatch(/HTTP 503|unexpected-detail|trafficMonitor.reasons/);
+  },
+);

@@ -618,7 +618,7 @@ func checkOutboundChange(db *gorm.DB, template string) error {
 	if after.noneLeft && !before.noneLeft {
 		return errNoOutboundLeft
 	}
-	return checkPinnedEgress(db, before, after)
+	return checkPinnedEgress(db, before, after, stored, template)
 }
 
 func (r templateReach) pinOwner(tag string) string {
@@ -647,7 +647,7 @@ func pinLoss(before, after templateReach, tag string) string {
 		before.gone.pinLost(tag, before.balancers), after.gone.pinLost(tag, after.balancers))
 }
 
-func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
+func checkPinnedEgress(db *gorm.DB, before, after templateReach, stored, template string) error {
 	refuse := func(loss, consumer string) error {
 		return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
 	}
@@ -678,12 +678,22 @@ func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 		return pinLoss(before, after, tag)
 	}
 	var nodes []*model.Node
-	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {
+	if err := db.Where("outbound_tag <> '' OR (traffic_check_interval > 0 AND traffic_probe_tag <> '')").Order("id asc").Find(&nodes).Error; err != nil {
 		return err
 	}
+	var oldProbes, newProbes probeCatalog
 	for _, node := range nodes {
 		if loss := pinned(node.OutboundTag, node.Enable); loss != "" {
 			return refuse(loss, fmt.Sprintf("node %q", node.Name))
+		}
+		if tag := node.TrafficProbeTag; node.TrafficCheckInterval > 0 && tag != "" {
+			// Probes run only through template proxies, including their dialer dependencies.
+			if newProbes.byTag == nil {
+				oldProbes, newProbes = transferCatalog(stored), transferCatalog(template)
+			}
+			if len(newProbes.chain(tag)) == 0 && len(oldProbes.chain(tag)) != 0 {
+				return common.NewError(fmt.Sprintf("traffic check for node %q requires proxy outbound %q. Select another proxy or turn off the check first", node.Name, tag))
+			}
 		}
 	}
 	var inbounds []*model.Inbound

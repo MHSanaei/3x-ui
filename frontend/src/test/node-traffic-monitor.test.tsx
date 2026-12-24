@@ -23,6 +23,11 @@ const node: NodeRecord = {
 
 function edit(record: NodeRecord, v4 = { address: '192.0.2.1' }) {
   const save = vi.fn(async (_payload: Partial<NodeRecord>) => new Msg(true));
+  const probe = vi.fn(
+    async (_payload: Partial<NodeRecord>) => new Msg(true, '', { status: 'online' }),
+  );
+  const fingerprint = vi.fn(async (_payload: Partial<NodeRecord>) => new Msg(true, '', 'test-pin'));
+  const inbounds = vi.fn(async (_payload: Partial<NodeRecord>) => new Msg(true, '', []));
   const queryClient = makeTestQueryClient();
   queryClient.setQueryData(keys.xray.config(), {
     xraySetting: {
@@ -50,19 +55,43 @@ function edit(record: NodeRecord, v4 = { address: '192.0.2.1' }) {
       open
       mode="edit"
       node={record}
-      testConnection={async () => new Msg(true, '', { status: 'online' })}
-      fetchFingerprint={vi.fn()}
-      fetchInbounds={vi.fn()}
+      testConnection={probe}
+      fetchFingerprint={fingerprint}
+      fetchInbounds={inbounds}
       save={save}
       onOpenChange={vi.fn()}
     />,
     { queryClient },
   );
-  return save;
+  return { save, probe, fingerprint, inbounds };
 }
 
+it('omits unfinished transfer settings from all management requests', async () => {
+  const { probe, fingerprint, inbounds, save } = edit({
+    ...node,
+    tlsVerifyMode: 'pin',
+    inboundSyncMode: 'selected',
+  });
+  fireEvent.click(screen.getByRole('switch', { name: 'Check proxy transfers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
+  await waitFor(() => expect(probe).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Fetch' }));
+  await waitFor(() => expect(fingerprint).toHaveBeenCalledOnce());
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Inbounds' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load inbounds from node' }));
+  await waitFor(() => expect(inbounds).toHaveBeenCalledOnce());
+  for (const request of [probe, fingerprint, inbounds]) {
+    const payload = request.mock.calls[0][0];
+    expect(payload).toMatchObject({ id: 11, address: node.address });
+    expect(payload).not.toHaveProperty('trafficProbeTag');
+    expect(payload).not.toHaveProperty('trafficCheckInterval');
+    expect(payload).not.toHaveProperty('trafficFailureThreshold');
+  }
+  expect(save).not.toHaveBeenCalled();
+});
+
 it('requires an explicit proxy choice independent of the management route', async () => {
-  const save = edit({ ...node, outboundTag: 'direct' });
+  const { save, probe } = edit({ ...node, outboundTag: 'direct' });
   expect(screen.queryByLabelText('Check interval (seconds)')).toBeNull();
   fireEvent.click(screen.getByRole('switch', { name: 'Check proxy transfers' }));
   const interval = screen.getByLabelText<HTMLInputElement>('Check interval (seconds)');
@@ -79,6 +108,7 @@ it('requires an explicit proxy choice independent of the management route', asyn
   fireEvent.change(threshold, { target: { value: '5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(probe.mock.calls[0][0]).not.toHaveProperty('trafficProbeTag');
   expect(save.mock.calls[0][0]).toMatchObject({
     outboundTag: 'direct',
     trafficProbeTag: 'v6',
@@ -88,7 +118,7 @@ it('requires an explicit proxy choice independent of the management route', asyn
 });
 
 it('preselects only a unique IP match and preserves a manual choice', async () => {
-  const save = edit({ ...node, address: '[2001:0db8::1]' });
+  const { save } = edit({ ...node, address: '[2001:0db8::1]' });
   const enable = screen.getByRole('switch', { name: 'Check proxy transfers' });
   fireEvent.click(enable);
   expect(screen.getByText('v6')).toBeTruthy();
@@ -101,7 +131,7 @@ it('preselects only a unique IP match and preserves a manual choice', async () =
 });
 
 it('leaves the proxy empty when several outbounds match the same IP', async () => {
-  const save = edit({ ...node, address: '2001:db8::1' }, { address: '2001:db8::1' });
+  const { save } = edit({ ...node, address: '2001:db8::1' }, { address: '2001:db8::1' });
   fireEvent.click(screen.getByRole('switch', { name: 'Check proxy transfers' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText('Select a proxy outbound.')).toBeTruthy();
@@ -109,7 +139,7 @@ it('leaves the proxy empty when several outbounds match the same IP', async () =
 });
 
 it('can disable checks without resubmitting results or requiring a removed outbound', async () => {
-  const save = edit({
+  const { save } = edit({
     ...node,
     trafficCheckInterval: 90,
     trafficFailureThreshold: 4,

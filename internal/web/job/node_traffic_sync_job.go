@@ -158,9 +158,9 @@ func (j *NodeTrafficSyncJob) Run() {
 	for _, node := range nodes {
 		present[node.Id] = node
 	}
-	if service.NodeTransferChecksDue(present) {
+	if batch := service.DueNodeTransfers(nodes, time.Now()); len(batch) > 0 {
 		j.startPeriodicWorker("node-transfer-checks", &j.checkingTransfers, func() {
-			service.RunNodeTransferChecks(j.ctx)
+			service.RunNodeTransferChecks(j.ctx, batch)
 		})
 	}
 	for id, poll := range j.polls {

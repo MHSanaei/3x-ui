@@ -6131,15 +6131,11 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "trafficCheckInterval": {
         "example": 300,
-        "maximum": 3600,
-        "minimum": 0,
         "nullable": true,
         "type": "integer"
       },
       "trafficFailureThreshold": {
         "example": 10,
-        "maximum": 10,
-        "minimum": 0,
         "nullable": true,
         "type": "integer"
       },
@@ -6401,6 +6397,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": 0,
         "type": "integer"
       },
+      "httpStatus": {
+        "example": 503,
+        "type": "integer"
+      },
       "lastCheck": {
         "example": 1700000000,
         "format": "int64",
@@ -6410,6 +6410,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": 1700000000,
         "format": "int64",
         "type": "integer"
+      },
+      "reason": {
+        "example": "partial",
+        "type": "string"
       },
       "status": {
         "example": "healthy",

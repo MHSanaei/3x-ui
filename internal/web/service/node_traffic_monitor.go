@@ -5,34 +5,27 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 )
 
-// Observations live only on the master. An operator explicitly binds each
-// check to a proxy tag: the node's management outbound may be entirely different.
-type nodeTrafficWatch struct {
-	node     *model.Node
-	check    NodeTrafficCheck
-	next     time.Time
-	notified bool
+// The master persists observations with the node so a heartbeat gap or
+// a restart cannot lose an outstanding recovery notification.
+type nodeTransferState struct {
+	NodeTrafficCheck
+	Guid     string
+	Started  int64
+	Notified bool
+	Retried  bool
 }
-
-type nodeTrafficRegistry struct {
-	sync.Mutex
-	generation uint64
-	watches    map[int]*nodeTrafficWatch
-}
-
-var nodeTraffic nodeTrafficRegistry
 
 func transferEligible(n *model.Node, now time.Time) bool {
 	if n == nil || !n.Enable || n.Transitive || n.TrafficCheckInterval <= 0 || n.Status != "online" || n.TrafficProbeTag == "" {
@@ -42,129 +35,151 @@ func transferEligible(n *model.Node, now time.Time) bool {
 	return age >= 0 && age < nodeTelemetryFreshness
 }
 
-func (w *nodeTrafficWatch) matches(n *model.Node) bool {
-	return w != nil && runtime.SameNodeEnrollment(w.node, n) && w.node.Guid == n.Guid &&
-		w.node.TrafficCheckInterval == n.TrafficCheckInterval && w.node.TrafficFailureThreshold == n.TrafficFailureThreshold &&
-		w.node.TrafficProbeTag == n.TrafficProbeTag
+func transferState(n *model.Node) nodeTransferState {
+	var s nodeTransferState
+	if n.TrafficCheckState != "" && json.Unmarshal([]byte(n.TrafficCheckState), &s) == nil && s.Tag == n.TrafficProbeTag && s.Guid == n.Guid {
+		return s
+	}
+	return nodeTransferState{Guid: n.Guid, NodeTrafficCheck: NodeTrafficCheck{Tag: n.TrafficProbeTag, Status: "unknown"}}
+}
+
+func (s nodeTransferState) next(interval int) time.Time {
+	if s.Reason == "tester" && !s.Retried {
+		interval = 15
+	}
+	return time.Unix(s.Started+int64(interval), 0)
 }
 
 func nodeTrafficStatus(n *model.Node, now time.Time) *NodeTrafficCheck {
-	return nodeTraffic.status(n, now, database.ConnectionGeneration())
-}
-
-func (r *nodeTrafficRegistry) status(n *model.Node, now time.Time, gen uint64) *NodeTrafficCheck {
 	if !n.Enable || n.Transitive || n.TrafficCheckInterval == 0 {
 		return nil
 	}
-	r.Lock()
-	defer r.Unlock()
-	w := r.watches[n.Id]
-	if r.generation != gen || !transferEligible(n, now) || !w.matches(n) || now.After(w.next.Add(nodeTelemetryFreshness)) {
+	s := transferState(n)
+	if !transferEligible(n, now) || now.After(s.next(n.TrafficCheckInterval).Add(nodeTelemetryFreshness)) {
 		return &NodeTrafficCheck{Tag: n.TrafficProbeTag, Status: "unknown"}
 	}
-	result := w.check
-	return &result
+	return &s.NodeTrafficCheck
 }
 
-// Reconcile even during a running batch. A lost heartbeat invalidates in-flight
-// checks and any preceding failure streak, so downtime has only one alarm.
-func NodeTransferChecksDue(nodes map[int]*model.Node) bool {
-	return nodeTraffic.reconcile(nodes, time.Now(), database.ConnectionGeneration())
-}
-
-func (r *nodeTrafficRegistry) reconcile(nodes map[int]*model.Node, now time.Time, gen uint64) bool {
-	r.Lock()
-	defer r.Unlock()
-	if r.watches == nil || r.generation != gen {
-		r.watches = make(map[int]*nodeTrafficWatch)
-		r.generation = gen
+// DueNodeTransfers prioritizes the oldest checks. Retry local startup failures
+// individually so a broken outbound cannot keep its batch from running.
+func DueNodeTransfers(nodes []*model.Node, now time.Time) []*model.Node {
+	type candidate struct {
+		node    *model.Node
+		next    time.Time
+		isolate bool
 	}
-	for id, w := range r.watches {
-		if !transferEligible(nodes[id], now) || !w.matches(nodes[id]) {
-			delete(r.watches, id)
-		}
-	}
-	due := false
-	for id, n := range nodes {
+	var due []candidate
+	for _, n := range nodes {
 		if !transferEligible(n, now) {
 			continue
 		}
-		w := r.watches[id]
-		if w == nil {
-			w = &nodeTrafficWatch{node: n, check: NodeTrafficCheck{Tag: n.TrafficProbeTag, Status: "unknown"}}
-			r.watches[id] = w
-		}
-		if !now.Before(w.next) {
-			due = true
+		s := transferState(n)
+		next := s.next(n.TrafficCheckInterval)
+		if !now.Before(next) {
+			due = append(due, candidate{n, next, s.Reason == "tester"})
 		}
 	}
-	return due
+	slices.SortStableFunc(due, func(a, b candidate) int { return a.next.Compare(b.next) })
+	var batch []*model.Node
+	for _, item := range due {
+		if item.isolate && len(batch) > 0 {
+			continue
+		}
+		snapshot := *item.node
+		batch = append(batch, &snapshot)
+		if item.isolate || len(batch) >= outbound.TransferBatchSize {
+			break
+		}
+	}
+	return batch
 }
 
-func (r *nodeTrafficRegistry) due(now time.Time) []*nodeTrafficWatch {
-	r.Lock()
-	defer r.Unlock()
-	var batch []*nodeTrafficWatch
-	for _, w := range r.watches {
-		if !now.Before(w.next) {
-			batch = append(batch, w)
-		}
-	}
-	// Oldest first keeps a large fleet moving even when a batch times out.
-	slices.SortFunc(batch, func(a, b *nodeTrafficWatch) int { return a.next.Compare(b.next) })
-	return batch[:min(len(batch), outbound.TransferBatchSize)]
-}
-
-func (r *nodeTrafficRegistry) record(w *nodeTrafficWatch, n *model.Node, start, now time.Time, passed, observed bool) *eventbus.Event {
-	r.Lock()
-	defer r.Unlock()
-	if r.watches[w.node.Id] != w {
-		return nil
-	}
-	if !transferEligible(n, now) || !w.matches(n) {
-		delete(r.watches, w.node.Id)
-		return nil
-	}
-	p := &w.check
-	w.next = start.Add(time.Duration(n.TrafficCheckInterval) * time.Second)
-	if !observed {
-		p.Status, p.Failures = "unknown", 0
-		return nil
-	}
-	p.LastCheck = now.Unix()
+func nextTransfer(n *model.Node, start, now time.Time, result outbound.TransferResult) (nodeTransferState, *eventbus.Event) {
+	s := transferState(n)
+	s.Retried = s.Reason == "tester" && result.Reason == "tester"
+	s.Started, s.LastCheck = start.Unix(), now.Unix()
+	s.Reason, s.HTTPStatus = result.Reason, result.HTTPStatus
 	kind := eventbus.EventNodeTrafficFailed
-	if passed {
-		p.Status, p.LastSuccess, p.Failures = "healthy", now.Unix(), 0
-		if !w.notified {
-			return nil
+	switch s.Reason {
+	case "":
+		s.Status, s.LastSuccess, s.Failures = "healthy", now.Unix(), 0
+		if !s.Notified {
+			return s, nil
 		}
-		w.notified = false
+		s.Notified = false
 		kind = eventbus.EventNodeTrafficRecovered
-	} else {
-		p.Failures++
-		if p.Failures < n.TrafficFailureThreshold {
-			p.Status = "pending"
-			return nil
+	case "timeout", "connection", "partial":
+		s.Failures++
+		if s.Failures < n.TrafficFailureThreshold && !s.Notified {
+			s.Status = "pending"
+			return s, nil
 		}
-		p.Status = "failed"
-		if w.notified {
-			return nil
+		s.Status = "failed"
+		if s.Notified {
+			return s, nil
 		}
-		w.notified = true
+		s.Notified = true
+	default:
+		// Local errors and unexpected responses from the test host are inconclusive.
+		s.Status = "unknown"
+		return s, nil
 	}
-	return &eventbus.Event{Type: kind, Source: n.Name, Timestamp: now, Data: &eventbus.NodeTrafficData{Tag: p.Tag, Failures: p.Failures}}
+	return s, &eventbus.Event{Type: kind, Source: n.Name, Timestamp: now, Data: &eventbus.NodeTrafficData{Tag: s.Tag, Failures: s.Failures, Reason: s.Reason}}
 }
 
-// RunNodeTransferChecks runs off the polling and accounting lanes. A changed
-// template or an edited/disabled node cannot inherit an old probe's result.
-func RunNodeTransferChecks(ctx context.Context) {
-	runNodeTransferChecks(ctx, outbound.ProbeTransfers)
+func sameTransfer(sampled, n *model.Node, now time.Time, gen uint64) bool {
+	return gen == database.ConnectionGeneration() && transferEligible(n, now) && runtime.SameNodeEnrollment(sampled, n) &&
+		sampled.Id == n.Id && sampled.Guid == n.Guid && sampled.TrafficProbeTag == n.TrafficProbeTag &&
+		sampled.TrafficCheckInterval == n.TrafficCheckInterval && sampled.TrafficFailureThreshold == n.TrafficFailureThreshold && sampled.TrafficCheckState == n.TrafficCheckState
 }
 
-func runNodeTransferChecks(ctx context.Context, probe func(context.Context, []string, []any, json_util.RawMessage) map[string]bool) {
+func saveTransfer(ctx context.Context, sampled *model.Node, gen uint64, start time.Time, result outbound.TransferResult) error {
+	db := database.GetDB().WithContext(ctx)
+	var n model.Node
+	if err := db.Take(&n, sampled.Id).Error; err != nil {
+		return err
+	}
+	token := n.ApiToken
+	decryptToken(&n)
+	now := time.Now()
+	if !sameTransfer(sampled, &n, now, gen) {
+		return nil
+	}
+	state, e := nextTransfer(&n, start, now, result)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	// Commit only to the same online enrollment and publish each transition once.
+	saved := nodeEnrollmentWhere(db, n, token).
+		Where("status = ? AND last_heartbeat > ? AND COALESCE(guid, '') = ?", "online", now.Add(-nodeTelemetryFreshness).Unix(), n.Guid).
+		Where("traffic_probe_tag = ? AND traffic_check_interval = ? AND traffic_failure_threshold = ?", n.TrafficProbeTag, n.TrafficCheckInterval, n.TrafficFailureThreshold).
+		Where("COALESCE(traffic_check_state, '') = ?", n.TrafficCheckState).
+		UpdateColumn("traffic_check_state", string(raw))
+	if saved.Error != nil || saved.RowsAffected != 1 {
+		return saved.Error
+	}
+	if result.Reason != "" {
+		logger.Warningf("node %d transfer check: %s (reason=%s, http=%d)", n.Id, state.Status, result.Reason, result.HTTPStatus)
+	}
+	if e != nil && eventBus != nil {
+		eventBus.Publish(*e)
+	}
+	return nil
+}
+
+// RunNodeTransferChecks runs off the polling and accounting lanes.
+func RunNodeTransferChecks(ctx context.Context, batch []*model.Node) {
+	runNodeTransferChecks(ctx, batch, outbound.ProbeTransfers)
+}
+
+type transferProbe func(context.Context, []string, []any, json_util.RawMessage) map[string]outbound.TransferResult
+
+func runNodeTransferChecks(ctx context.Context, batch []*model.Node, probe transferProbe) {
 	start := time.Now()
-	batch := nodeTraffic.due(start)
-	if len(batch) == 0 {
+	gen := database.ConnectionGeneration()
+	if len(batch) == 0 || ctx.Err() != nil {
 		return
 	}
 	settings := new(SettingService)
@@ -177,7 +192,7 @@ func runNodeTransferChecks(ctx context.Context, probe func(context.Context, []st
 	var tags []string
 	var routes []any
 	for _, item := range batch {
-		tag := item.node.TrafficProbeTag
+		tag := item.TrafficProbeTag
 		if slices.Contains(tags, tag) {
 			continue
 		}
@@ -194,22 +209,29 @@ func runNodeTransferChecks(ctx context.Context, probe func(context.Context, []st
 			}
 		}
 	}
+	watches := make([]context.Context, len(batch))
+	for i, n := range batch {
+		watch, cancel := WatchNodeHealthEnrollment(ctx, n.Id)
+		defer cancel()
+		watches[i] = watch
+	}
 	results := probe(ctx, tags, routes, catalog.DNS)
 	current, err := settings.GetXrayConfigTemplate()
 	if ctx.Err() != nil || err != nil || current != template {
 		return
 	}
-	for _, item := range batch {
-		if ctx.Err() != nil {
-			return
-		}
-		n, err := new(NodeService).GetById(item.node.Id)
-		if err != nil {
+	for i, item := range batch {
+		if watches[i].Err() != nil {
 			continue
 		}
-		passed, observed := results[item.node.TrafficProbeTag]
-		if e := nodeTraffic.record(item, n, start, time.Now(), passed, observed); e != nil && eventBus != nil {
-			eventBus.Publish(*e)
+		result, observed := results[item.TrafficProbeTag]
+		if !slices.Contains(tags, item.TrafficProbeTag) {
+			result.Reason = "route"
+		} else if !observed {
+			result.Reason = "tester"
+		}
+		if err := saveTransfer(watches[i], item, gen, start, result); err != nil && ctx.Err() == nil {
+			logger.Warningf("node %d: could not save transfer check: %v", item.Id, err)
 		}
 	}
 }

@@ -1303,7 +1303,16 @@
         "failedTip": "Đã đạt ngưỡng lỗi.",
         "pendingTip": "Chưa đạt ngưỡng lỗi.",
         "unknownTip": "Chưa có kết quả kiểm tra gần đây.",
-        "disabledTip": "Đã tắt giám sát hoặc nút."
+        "disabledTip": "Đã tắt giám sát hoặc nút.",
+        "reasons": {
+          "timeout": "Đã hết thời gian chờ truyền dữ liệu",
+          "connection": "Không thể kết nối qua proxy",
+          "partial": "Dữ liệu chưa được truyền đầy đủ",
+          "response": "Phản hồi không mong đợi từ máy chủ kiểm tra",
+          "http": "Máy chủ kiểm tra trả về HTTP {status}",
+          "tester": "Dịch vụ kiểm tra cục bộ không khả dụng",
+          "route": "Proxy đầu ra không khả dụng"
+        }
       },
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
       "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",

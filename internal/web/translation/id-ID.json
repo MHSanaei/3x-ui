@@ -1303,7 +1303,16 @@
         "failedTip": "Ambang kegagalan tercapai.",
         "pendingTip": "Ambang kegagalan belum tercapai.",
         "unknownTip": "Tidak ada pemeriksaan terbaru.",
-        "disabledTip": "Pemantauan atau simpul nonaktif."
+        "disabledTip": "Pemantauan atau simpul nonaktif.",
+        "reasons": {
+          "timeout": "Batas waktu transfer terlampaui",
+          "connection": "Tidak dapat terhubung melalui proksi",
+          "partial": "Transfer tidak lengkap",
+          "response": "Respons server uji tidak sesuai harapan",
+          "http": "Server uji mengembalikan HTTP {status}",
+          "tester": "Layanan pengujian lokal tidak tersedia",
+          "route": "Proksi keluar tidak tersedia"
+        }
       },
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
       "configSyncPaused": "Sinkronisasi konfigurasi dijeda",

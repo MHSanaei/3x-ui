@@ -285,7 +285,11 @@ func normalizeBasePath(p string) string {
 	return p
 }
 
-func (s *NodeService) normalize(n *model.Node) error {
+func (req *NodeMutationRequest) editsTrafficCheck() bool {
+	return req.TrafficCheckInterval != nil || req.TrafficFailureThreshold != nil || req.TrafficProbeTag != nil
+}
+
+func normalizeNodeTrafficSettings(n *model.Node) error {
 	if n.TrafficCheckInterval != 0 && (n.TrafficCheckInterval < 60 || n.TrafficCheckInterval > 3600) {
 		return common.NewError("trafficCheckInterval must be 0 or 60–3600 seconds")
 	}
@@ -297,10 +301,12 @@ func (s *NodeService) normalize(n *model.Node) error {
 		if n.TrafficProbeTag == "" {
 			return common.NewError("trafficProbeTag is required when traffic checks are enabled")
 		}
-		if err := validateTrafficProbeTag(n.TrafficProbeTag); err != nil {
-			return err
-		}
+		return validateTrafficProbeTag(n.TrafficProbeTag)
 	}
+	return nil
+}
+
+func (s *NodeService) normalize(n *model.Node) error {
 	n.Name = strings.TrimSpace(n.Name)
 	n.ApiToken = strings.TrimSpace(n.ApiToken)
 	if n.Name == "" {
@@ -353,6 +359,9 @@ func (s *NodeService) normalize(n *model.Node) error {
 }
 
 func (s *NodeService) Create(n *model.Node) error {
+	if err := normalizeNodeTrafficSettings(n); err != nil {
+		return err
+	}
 	if err := s.normalize(n); err != nil {
 		return err
 	}
@@ -414,13 +423,19 @@ func nodeSelectionGrew(existing, in *model.Node) bool {
 	return false
 }
 
-func addNodeTrafficSettings(updates map[string]any, n *model.Node) {
+func addNodeTrafficSettings(updates map[string]any, existing, n *model.Node) {
 	updates["traffic_check_interval"] = n.TrafficCheckInterval
 	updates["traffic_failure_threshold"] = n.TrafficFailureThreshold
 	updates["traffic_probe_tag"] = n.TrafficProbeTag
+	if existing.TrafficProbeTag != n.TrafficProbeTag || n.TrafficCheckInterval == 0 {
+		updates["traffic_check_state"] = ""
+	}
 }
 
 func (s *NodeService) Update(id int, in *model.Node) error {
+	if err := normalizeNodeTrafficSettings(in); err != nil {
+		return err
+	}
 	if err := s.normalize(in); err != nil {
 		return err
 	}
@@ -457,7 +472,7 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	addNodeTrafficSettings(updates, in)
+	addNodeTrafficSettings(updates, existing, in)
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
@@ -484,6 +499,11 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		return err
 	}
 	in := req.toNode(existing)
+	if req.editsTrafficCheck() {
+		if err := normalizeNodeTrafficSettings(in); err != nil {
+			return err
+		}
+	}
 	if err := s.normalize(in); err != nil {
 		return err
 	}
@@ -519,8 +539,8 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	if req.TrafficCheckInterval != nil || req.TrafficFailureThreshold != nil || req.TrafficProbeTag != nil {
-		addNodeTrafficSettings(updates, in)
+	if req.editsTrafficCheck() {
+		addNodeTrafficSettings(updates, existing, in)
 	}
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
@@ -559,6 +579,16 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any
 		invalidateNodeHealthEnrollment(id)
 	}
 	return nil
+}
+
+// Save preflight checks explicit traffic settings before dialing the management API.
+// Connection tests and catalog requests also run on unfinished forms.
+func (s *NodeService) NodeFromRequestForSave(id int, req *NodeMutationRequest) (*model.Node, error) {
+	n, err := s.RuntimeNodeFromRequest(id, req)
+	if err == nil && req.editsTrafficCheck() {
+		err = normalizeNodeTrafficSettings(n)
+	}
+	return n, err
 }
 
 func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (*model.Node, error) {
@@ -878,7 +908,7 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
 	result := tx.Model(model.Node{}).
 		Where("id = ? AND (enable <> ? OR enable IS NULL)", id, enable).
-		Update("enable", enable)
+		Updates(map[string]any{"enable": enable, "traffic_check_state": ""})
 	return result.RowsAffected != 0, result.Error
 }
 

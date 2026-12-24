@@ -1303,7 +1303,16 @@
         "failedTip": "失敗回数がしきい値に達しました。",
         "pendingTip": "失敗回数はしきい値未満です。",
         "unknownTip": "最近のチェック結果がありません。",
-        "disabledTip": "監視またはノードが無効です。"
+        "disabledTip": "監視またはノードが無効です。",
+        "reasons": {
+          "timeout": "転送がタイムアウトしました",
+          "connection": "プロキシ経由で接続できませんでした",
+          "partial": "転送が完了しませんでした",
+          "response": "テストサーバーから予期しない応答がありました",
+          "http": "テストサーバーが HTTP {status} を返しました",
+          "tester": "ローカルのテスト機能を利用できません",
+          "route": "送信プロキシを利用できません"
+        }
       },
       "configSyncPending": "設定の同期を保留中",
       "configSyncPaused": "設定の同期を一時停止中",

@@ -18,12 +18,16 @@ const counts = {
 };
 const noop = () => {};
 
-function chooseStatusFilter(doc: Document, label: string) {
-  const option = Array.from(doc.querySelectorAll('.ant-select-item-option')).find(
-    (item) => !item.closest('.ant-select-dropdown-hidden') && item.textContent?.trim() === label,
-  );
-  if (!option) throw new Error(`status filter option not found: ${label}`);
+async function chooseStatusFilter(doc: Document, label: string) {
+  const body = within(doc.body);
+  const option = await body.findByText(label, {
+    selector:
+      '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content',
+  });
+  await waitFor(() => expect(option).toBeVisible());
   fireEvent.click(option);
+  // AntD collapses the combobox before the listbox finishes its exit animation.
+  await waitFor(() => expect(body.queryByRole('listbox')).toBeNull());
 }
 
 function Fixture({
@@ -131,6 +135,7 @@ function Fixture({
       trafficCheck: {
         tag: 'edge-v6',
         status: 'failed',
+        reason: 'partial',
         lastCheck: checked,
         lastSuccess: checked - 3000,
         failures: 10,
@@ -251,14 +256,14 @@ export const Desktop: Story = {
     narrow.style.width = '';
     const filter = canvas.getByRole('combobox', { name: 'Status' });
     fireEvent.mouseDown(filter);
-    chooseStatusFilter(canvasElement.ownerDocument, 'Disabled');
+    await chooseStatusFilter(canvasElement.ownerDocument, 'Disabled');
     await expect(canvas.getByRole('rowheader', { name: 'Standby' })).toBeVisible();
     await expect(canvas.queryByText('Finland edge')).toBeNull();
     await expect(
       within(canvas.getByRole('row', { name: /Standby/ })).getByText('Config sync paused'),
     ).toBeVisible();
     fireEvent.mouseDown(filter);
-    chooseStatusFilter(canvasElement.ownerDocument, 'All statuses');
+    await chooseStatusFilter(canvasElement.ownerDocument, 'All statuses');
     await userEvent.type(input, 'Frankfurt');
     await expect(canvas.queryByText('Finland edge')).toBeNull();
     await expect(canvas.getByRole('rowheader', { name: 'Frankfurt' })).toBeVisible();
@@ -355,6 +360,7 @@ export const ClientTraffic: Story = {
     failed.focus();
     const details = await within(canvasElement.ownerDocument.body).findByRole('tooltip');
     await expect(details).toHaveTextContent('edge-v6');
+    await expect(details).toHaveTextContent('Incomplete transfer');
     await expect(details).toHaveTextContent('Last successful check');
     await expect(details).toHaveTextContent('Last check');
     failed.blur();

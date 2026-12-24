@@ -192,7 +192,7 @@ func migrateNodeTrafficMonitorColumns(tx *gorm.DB) error {
 	if !migrator.HasTable(&model.Node{}) {
 		return nil
 	}
-	for _, field := range []string{"TrafficCheckInterval", "TrafficFailureThreshold", "TrafficProbeTag"} {
+	for _, field := range []string{"TrafficCheckInterval", "TrafficFailureThreshold", "TrafficProbeTag", "TrafficCheckState"} {
 		if !migrator.HasColumn(&model.Node{}, field) {
 			if err := migrator.AddColumn(&model.Node{}, field); err != nil {
 				return err

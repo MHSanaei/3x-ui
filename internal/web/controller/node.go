@@ -144,7 +144,7 @@ func (a *NodeController) webCert(c *gin.Context) {
 }
 
 func (a *NodeController) ensureReachable(c *gin.Context, n *service.NodeMutationRequest, id int) error {
-	runtimeNode, err := a.nodeService.RuntimeNodeFromRequest(id, n)
+	runtimeNode, err := a.nodeService.NodeFromRequestForSave(id, n)
 	if err != nil {
 		return err
 	}

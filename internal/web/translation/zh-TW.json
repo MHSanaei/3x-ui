@@ -1303,7 +1303,16 @@
         "failedTip": "已達失敗門檻。",
         "pendingTip": "尚未達到失敗門檻。",
         "unknownTip": "近期沒有檢查結果。",
-        "disabledTip": "監控或節點已關閉。"
+        "disabledTip": "監控或節點已關閉。",
+        "reasons": {
+          "timeout": "傳輸逾時",
+          "connection": "無法透過代理伺服器連線",
+          "partial": "傳輸未完成",
+          "response": "測試伺服器回應異常",
+          "http": "測試伺服器傳回 HTTP {status}",
+          "tester": "本機測試服務無法使用",
+          "route": "出站代理伺服器無法使用"
+        }
       },
       "configSyncPending": "設定等待同步",
       "configSyncPaused": "設定同步已暫停",

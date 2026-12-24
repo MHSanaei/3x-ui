@@ -76,10 +76,22 @@ from the first failed check to the tenth. A failed transfer can also mean
 the test endpoint or another part of the path is unavailable.
 
 Monitoring is off by default. Only enabled, online nodes with a fresh heartbeat
-are tested. Going offline, disabling a node or restarting the master clears
-the observations. An unavailable local tester or a missing outbound gives
-**Unknown** and breaks the failure streak. The master never substitutes a
-direct connection for a missing proxy.
+are tested. An offline node pauses checks. The master stores the failure count
+and outstanding alert in its database across restarts and changes to timing
+or API settings. Turning monitoring or the node off, changing the monitored
+tag or replacing the peer starts a new history.
+
+Connection errors, timeouts and incomplete downloads count as failures.
+The tooltip and logs show the reason. An unexpected test response, including
+HTTP 403, 429 or 5xx, gives **Unknown**. This leaves the counter unchanged.
+An unavailable local tester also gives **Unknown**. After a local error,
+the master schedules a separate retry for each affected route after 15 seconds,
+then uses the normal interval. Manual tests can run independently.
+
+Before renaming, disabling or removing a monitored proxy or a required dialer,
+select another proxy or turn off the check. A missing route gives **Unknown**.
+Only resolver queries receive a separate direct route in the temporary core.
+The transfer itself never falls back to a direct connection.
 
 ### Restart a node
 

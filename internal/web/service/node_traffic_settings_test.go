@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
 
 func setupNodeTrafficSettings(t *testing.T) {
@@ -78,6 +80,20 @@ func TestNodeTrafficSettingsSurviveLegacyUpdate(t *testing.T) {
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"outbounds":[]}`); err != nil {
 		t.Fatal(err)
 	}
+	legacy := request(`,"remark":"edited after proxy removal"`)
+	if got, err := svc.NodeFromRequestForSave(view.Id, legacy); err != nil || got.TrafficProbeTag != "edge-v6" {
+		t.Fatalf("legacy preflight lost the stored proxy: %v", err)
+	}
+	if err := svc.UpdateFromRequest(view.Id, legacy); err != nil {
+		t.Fatalf("stale probe tag blocked a legacy edit: %v", err)
+	}
+	check(300, 10, "edge-v6")
+	if got, err := svc.GetViewById(view.Id); err != nil || got.Remark != legacy.Remark {
+		t.Fatalf("legacy edit did not persist: %v", err)
+	}
+	if err := (&XraySettingService{}).SaveXraySetting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}]}`); err != nil {
+		t.Fatalf("already missing proxy blocked an unrelated template change: %v", err)
+	}
 	if err := svc.UpdateFromRequest(view.Id, request(`,"trafficCheckInterval":0`)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +134,7 @@ func TestNodeTrafficRejectsInvalidPartialEditsBeforeProbeAndSave(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			edit := req
 			edit.TrafficCheckInterval, edit.TrafficFailureThreshold, edit.TrafficProbeTag = tc.interval, tc.threshold, tc.tag
-			if _, err := svc.RuntimeNodeFromRequest(view.Id, &edit); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := svc.NodeFromRequestForSave(view.Id, &edit); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("pre-probe error = %v, want rejection (%q)", err, tc.want)
 			}
 			if err := svc.UpdateFromRequest(view.Id, &edit); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -129,5 +145,57 @@ func TestNodeTrafficRejectsInvalidPartialEditsBeforeProbeAndSave(t *testing.T) {
 	nodes, err := svc.ListOperational()
 	if err != nil || len(nodes) != 1 || nodes[0].TrafficCheckInterval != 120 || nodes[0].TrafficFailureThreshold != 10 || nodes[0].TrafficProbeTag != *req.TrafficProbeTag {
 		t.Fatalf("invalid edit reached the monitoring job, node count %d, error %v", len(nodes), err)
+	}
+}
+
+func TestNodeTrafficStateClearsOnlyOnRouteOrEnableChanges(t *testing.T) {
+	svc := &NodeService{}
+	req := NodeMutationRequest{
+		Name: "edge", Address: "192.0.2.1", Port: 2053, Enable: true, ApiToken: new("token"),
+		TrafficCheckInterval: new(300), TrafficProbeTag: new("edge-v4"),
+	}
+	const saved = `{"failures":2}`
+	for _, tc := range []struct {
+		name                string
+		interval, threshold *int
+		tag                 *string
+		setEnable           *bool
+		want                string
+	}{
+		{"management edit", nil, nil, nil, nil, saved},
+		{"timing edit", new(120), new(4), new(" edge-v4 "), nil, saved},
+		{"new route", nil, nil, new("edge-v6"), nil, ""},
+		{"monitor off", new(0), nil, nil, nil, ""},
+		{"node disabled", nil, nil, nil, new(false), ""},
+		{"node still enabled", nil, nil, nil, new(true), saved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupNodeTrafficSettings(t)
+			n, err := svc.CreateFromRequest(&req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := database.GetDB().Exec("UPDATE nodes SET traffic_check_state = ? WHERE id = ?", saved, n.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.setEnable != nil {
+				err = svc.SetEnable(n.Id, *tc.setEnable)
+			} else {
+				edit := req
+				edit.Remark = "updated"
+				edit.TrafficCheckInterval, edit.TrafficFailureThreshold, edit.TrafficProbeTag = tc.interval, tc.threshold, tc.tag
+				err = svc.UpdateFromRequest(n.Id, &edit)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := svc.GetById(n.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.TrafficCheckState != tc.want {
+				t.Fatalf("traffic state = %q, want %q", got.TrafficCheckState, tc.want)
+			}
+		})
 	}
 }

@@ -1433,7 +1433,16 @@
         "failedTip": "Dosiahol sa limit zlyhaní.",
         "pendingTip": "Limit zlyhaní ešte nebol dosiahnutý.",
         "unknownTip": "Chýba aktuálna kontrola.",
-        "disabledTip": "Kontrola alebo uzol je vypnutý."
+        "disabledTip": "Kontrola alebo uzol je vypnutý.",
+        "reasons": {
+          "timeout": "Vypršal časový limit prenosu",
+          "connection": "Nepodarilo sa pripojiť cez proxy",
+          "partial": "Neúplný prenos",
+          "response": "Neočakávaná odpoveď testovacieho servera",
+          "http": "Testovací server vrátil HTTP {status}",
+          "tester": "Lokálna testovacia služba nie je dostupná",
+          "route": "Výstupný proxy server nie je dostupný"
+        }
       },
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",

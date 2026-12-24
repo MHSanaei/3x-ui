@@ -15,5 +15,9 @@ func NodeTrafficTitle(e eventbus.Event, tr func(string, ...string) string) strin
 	if data == nil || data.Failures <= 0 {
 		return tr("pages.settings.eventNodeTrafficFailed")
 	}
-	return tr("tgbot.messages.eventNodeTrafficFailed", "Failures=="+strconv.Itoa(data.Failures))
+	title := tr("tgbot.messages.eventNodeTrafficFailed", "Failures=="+strconv.Itoa(data.Failures))
+	if data.Reason != "" {
+		title += " · " + tr("pages.nodes.trafficMonitor.reasons."+data.Reason)
+	}
+	return title
 }

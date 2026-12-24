@@ -33,10 +33,6 @@ func WatchNodeHealthEnrollment(parent context.Context, id int) (context.Context,
 }
 
 func invalidateNodeHealthEnrollment(id int) {
-	nodeTraffic.Lock()
-	delete(nodeTraffic.watches, id)
-	nodeTraffic.Unlock()
-
 	nodeHealthEnrollments.Lock()
 	defer nodeHealthEnrollments.Unlock()
 	for _, cancel := range nodeHealthEnrollments.byNode[id] {

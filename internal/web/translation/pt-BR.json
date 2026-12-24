@@ -1303,7 +1303,16 @@
         "failedTip": "O limite de falhas foi atingido.",
         "pendingTip": "O limite de falhas ainda não foi atingido.",
         "unknownTip": "Nenhum teste recente.",
-        "disabledTip": "O monitor ou o nó está desligado."
+        "disabledTip": "O monitor ou o nó está desligado.",
+        "reasons": {
+          "timeout": "Tempo limite da transferência excedido",
+          "connection": "Não foi possível conectar pelo proxy",
+          "partial": "Transferência incompleta",
+          "response": "Resposta inesperada do servidor de teste",
+          "http": "O servidor de teste retornou HTTP {status}",
+          "tester": "Serviço de teste local indisponível",
+          "route": "Proxy de saída indisponível"
+        }
       },
       "configSyncPending": "Sincronização da configuração pendente",
       "configSyncPaused": "Sincronização da configuração em pausa",

@@ -951,6 +951,7 @@ type Node struct {
 	TrafficCheckInterval    int    `json:"trafficCheckInterval" form:"trafficCheckInterval" gorm:"column:traffic_check_interval;default:0"`
 	TrafficFailureThreshold int    `json:"trafficFailureThreshold" form:"trafficFailureThreshold" gorm:"column:traffic_failure_threshold;default:10"`
 	TrafficProbeTag         string `json:"trafficProbeTag" form:"trafficProbeTag" gorm:"column:traffic_probe_tag;default:''"`
+	TrafficCheckState       string `json:"-" form:"-" gorm:"column:traffic_check_state;default:''"`
 
 	// Guid is the remote panel's stable self-identifier (its panelGuid),
 	// learned from each heartbeat. It is the globally stable node identity used

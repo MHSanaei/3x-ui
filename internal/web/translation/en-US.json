@@ -1433,7 +1433,16 @@
         "failedTip": "Failure threshold reached.",
         "pendingTip": "Below the failure threshold.",
         "unknownTip": "No recent check available.",
-        "disabledTip": "Monitoring or the node is off."
+        "disabledTip": "Monitoring or the node is off.",
+        "reasons": {
+          "timeout": "Transfer timed out",
+          "connection": "Could not connect through the proxy",
+          "partial": "Incomplete transfer",
+          "response": "Unexpected test response",
+          "http": "Test endpoint returned HTTP {status}",
+          "tester": "Local tester unavailable",
+          "route": "Proxy outbound unavailable"
+        }
       },
       "configSyncPending": "Config sync pending",
       "configSyncPaused": "Config sync paused",

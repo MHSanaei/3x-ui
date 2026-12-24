@@ -1476,8 +1476,10 @@ export interface NodeTelemetry {
 
 export interface NodeTrafficCheck {
   failures: number;
+  httpStatus?: number;
   lastCheck: number;
   lastSuccess: number;
+  reason?: string;
   status: string;
   tag: string;
 }

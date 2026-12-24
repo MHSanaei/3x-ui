@@ -1303,7 +1303,16 @@
         "failedTip": "Se alcanzó el umbral de fallos.",
         "pendingTip": "Aún no se alcanzó el umbral.",
         "unknownTip": "No hay pruebas recientes.",
-        "disabledTip": "El monitor o el nodo está desactivado."
+        "disabledTip": "El monitor o el nodo está desactivado.",
+        "reasons": {
+          "timeout": "Se agotó el tiempo de transferencia",
+          "connection": "No se pudo conectar a través del proxy",
+          "partial": "Transferencia incompleta",
+          "response": "Respuesta inesperada del servidor de prueba",
+          "http": "El servidor de prueba devolvió HTTP {status}",
+          "tester": "El servicio local de prueba no está disponible",
+          "route": "El proxy de salida no está disponible"
+        }
       },
       "configSyncPending": "Sincronización de configuración pendiente",
       "configSyncPaused": "Sincronización de configuración en pausa",

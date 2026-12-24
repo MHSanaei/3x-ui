@@ -528,13 +528,20 @@ const checkColors = {
   disabled: 'default',
 } as const;
 
+const transferReasons = ['timeout', 'connection', 'partial', 'response', 'tester', 'route'];
+
 function TrafficStatus({ node }: { node: NodeRecord }) {
   const { t, i18n } = useTranslation();
   if (node.transitive) return null;
   const disabled = !node.trafficCheckInterval || !node.enable;
   const tag = disabled ? undefined : node.trafficProbeTag;
-  const check = node.trafficCheck?.tag === tag ? node.trafficCheck : undefined;
-  const status = node.status === 'online' ? check?.status : undefined;
+  const check =
+    node.status === 'online' && tag && node.trafficCheck?.tag === tag
+      ? node.trafficCheck
+      : undefined;
+  const status = check?.status;
+  const reason = check?.reason;
+  const httpStatus = check?.httpStatus;
   const state = disabled
     ? 'disabled'
     : status === 'healthy' || status === 'failed' || status === 'pending'
@@ -566,6 +573,18 @@ function TrafficStatus({ node }: { node: NodeRecord }) {
               </>
             )}
           </h3>
+          {reason && transferReasons.includes(reason) && (
+            <div>
+              <strong>{t(`pages.nodes.trafficMonitor.reasons.${reason}`)}</strong>
+            </div>
+          )}
+          {!!httpStatus && (
+            <div>
+              <strong>
+                {t('pages.nodes.trafficMonitor.reasons.http', { status: httpStatus })}
+              </strong>
+            </div>
+          )}
           <div>{t('pages.nodes.trafficMonitor.method')}</div>
           {(['healthy', 'failed', 'pending', 'unknown', 'disabled'] as const).map((key) => (
             <div key={key}>
