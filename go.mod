@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
-	github.com/gin-contrib/gzip v1.2.10
+	github.com/gin-contrib/gzip v1.2.11
 	github.com/gin-contrib/sessions v1.1.6
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-ldap/ldap/v3 v3.4.15
