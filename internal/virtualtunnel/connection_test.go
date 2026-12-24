@@ -39,7 +39,7 @@ func TestConnectionForOpenVPNIncludesDownloadableProfile(t *testing.T) {
 			t.Fatalf("OpenVPN profile missing %q\n%s", wanted, got.Config)
 		}
 	}
-	if got.ConfigFilename != "openvpn-41.ovpn" {
+	if got.ConfigFilename != "Office VPN - alice@example.test.ovpn" {
 		t.Fatalf("ConfigFilename = %q", got.ConfigFilename)
 	}
 	if strings.Contains(got.Config, "PRIVATE KEY") {

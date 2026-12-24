@@ -18,7 +18,7 @@ const base: VirtualConnection = {
   username: 'alice@example.test',
   password: 's3cret-Pass',
   config: 'client\nremote vpn.example.com 1194\n',
-  configFilename: 'openvpn-29.ovpn',
+  configFilename: 'Office VPN - alice@example.test.ovpn',
 };
 
 describe('VirtualConnectionList', () => {
@@ -32,7 +32,7 @@ describe('VirtualConnectionList', () => {
     expect(screen.queryByText('s3cret-Pass')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Download OpenVPN profile/i }));
-    expect(download).toHaveBeenCalledWith(base.config, 'openvpn-29.ovpn');
+    expect(download).toHaveBeenCalledWith(base.config, 'Office VPN - alice@example.test.ovpn');
     download.mockRestore();
   });
 

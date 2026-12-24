@@ -393,26 +393,6 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                 />
               </SettingListItem>
 
-              <SettingListItem
-                paddings="small"
-                title={t('pages.settings.restartXrayOnClientDisable')}
-                description={t('pages.settings.restartXrayOnClientDisableDesc')}
-              >
-                <Switch
-                  checked={allSetting.restartXrayOnClientDisable}
-                  onChange={(v) => updateSetting({ restartXrayOnClientDisable: v })}
-                />
-              </SettingListItem>
-              <SettingListItem
-                paddings="small"
-                title={t('pages.settings.restartXrayOnClientDepleted')}
-              >
-                <Switch
-                  aria-label={t('pages.settings.restartXrayOnClientDepleted')}
-                  checked={allSetting.restartXrayOnClientDepleted}
-                  onChange={(v) => updateSetting({ restartXrayOnClientDepleted: v })}
-                />
-              </SettingListItem>
               <SettingListItem paddings="small" title={t('pages.settings.nodeTrafficFetchTimeout')}>
                 <InputNumber
                   min={1}

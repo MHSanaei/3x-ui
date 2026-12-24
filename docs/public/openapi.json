@@ -17952,7 +17952,7 @@
                       "transport": "udp",
                       "username": "alice@example.test",
                       "password": "s3cret-Pass",
-                      "configFilename": "openvpn-29.ovpn",
+                      "configFilename": "Office VPN - alice@example.test.ovpn",
                       "config": "client\ndev tun\n..."
                     }
                   ]

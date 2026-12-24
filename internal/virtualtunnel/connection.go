@@ -117,11 +117,27 @@ func connectionFor(inbound *model.Inbound, client model.Client, server, dir stri
 		}
 		connection.Transport = cfg.Transport
 		connection.Config = openVPNClientConfig(connection, ca, staticKey)
-		connection.ConfigFilename = fmt.Sprintf("openvpn-%d.ovpn", inbound.Id)
+		connection.ConfigFilename = openVPNConfigFilename(inbound, email)
 	default:
 		return ClientConnection{}, fmt.Errorf("unsupported virtual tunnel protocol %q", inbound.Protocol)
 	}
 	return connection, nil
+}
+
+func openVPNConfigFilename(inbound *model.Inbound, email string) string {
+	remark := strings.TrimSpace(inbound.Remark)
+	if remark == "" {
+		remark = "OpenVPN"
+	}
+	clean := func(value string) string {
+		return strings.Map(func(r rune) rune {
+			if r < 0x20 || strings.ContainsRune("\\/:*?\"<>|", r) {
+				return '-'
+			}
+			return r
+		}, value)
+	}
+	return clean(remark) + " - " + clean(email) + ".ovpn"
 }
 
 func openVPNClientConfig(connection ClientConnection, ca, staticKey []byte) string {

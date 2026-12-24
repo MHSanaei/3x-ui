@@ -2637,7 +2637,7 @@ export const sections: readonly Section[] = [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
         ],
         response:
-          '{\n  "success": true,\n  "obj": [\n    {\n      "inboundId": 29,\n      "protocol": "openvpn",\n      "remark": "Office VPN",\n      "tag": "in-1194-openvpn",\n      "enable": true,\n      "server": "vpn.example.com",\n      "port": 1194,\n      "transport": "udp",\n      "username": "alice@example.test",\n      "password": "s3cret-Pass",\n      "configFilename": "openvpn-29.ovpn",\n      "config": "client\\ndev tun\\n..."\n    }\n  ]\n}',
+          '{\n  "success": true,\n  "obj": [\n    {\n      "inboundId": 29,\n      "protocol": "openvpn",\n      "remark": "Office VPN",\n      "tag": "in-1194-openvpn",\n      "enable": true,\n      "server": "vpn.example.com",\n      "port": 1194,\n      "transport": "udp",\n      "username": "alice@example.test",\n      "password": "s3cret-Pass",\n      "configFilename": "Office VPN - alice@example.test.ovpn",\n      "config": "client\\ndev tun\\n..."\n    }\n  ]\n}',
       },
       {
         method: 'GET',
