@@ -357,22 +357,36 @@ func testAdjustTrafficsScopedBystanderIsolation(t *testing.T, db *gorm.DB) {
 	}
 }
 
-// Local first-use activation must keep a move-reserved inbound's full digest
-// (both settings and attached client records) unchanged until the move ends.
-func TestLocalFirstUseWaitsForInboundMove(t *testing.T) {
-	f := newFirstUseFixture(t, initTrafficTestDB(t))
-	destination := model.Node{Name: "move-dest", Address: "127.0.0.1", Port: 2097, Enable: true}
-	if err := f.db.Create(&destination).Error; err != nil {
+func TestAdjustTrafficsMovePhaseAndStalePositive(t *testing.T) {
+	testAdjustTrafficsMovePhaseAndStalePositive(t, initTrafficTestDB(t))
+}
+
+func TestAdjustTrafficsMovePhaseAndStalePositivePostgres(t *testing.T) {
+	testAdjustTrafficsMovePhaseAndStalePositive(t, durablePostgresDB(t))
+}
+
+// Local first-use activation converges canonical and linked settings (including stale
+// positive copies) atomically and lets reserved move capture/stage fail closed.
+func testAdjustTrafficsMovePhaseAndStalePositive(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	useTestRuntimeManager(t)
+	svc := &InboundService{}
+	tag := fmt.Sprintf("move-phase-%d", time.Now().UnixNano())
+	const duration = int64(-2592000000)
+	stalePast := time.Now().Add(-24 * time.Hour).UnixMilli()
+
+	destNode := model.Node{Name: tag + "-dest", Address: "127.0.0.1", Port: 2097, Enable: true, Guid: uuid.NewString()}
+	if err := db.Create(&destNode).Error; err != nil {
 		t.Fatal(err)
 	}
-	moveDigest := func() string {
+	loadSnapshot := func(inboundID int) (inboundMoveSnapshot, string) {
 		t.Helper()
 		var ib model.Inbound
-		if err := f.db.First(&ib, f.local).Error; err != nil {
+		if err := db.First(&ib, inboundID).Error; err != nil {
 			t.Fatal(err)
 		}
 		var links []model.ClientInbound
-		if err := f.db.Where("inbound_id = ?", f.local).Order("client_id").Find(&links).Error; err != nil {
+		if err := db.Where("inbound_id = ?", inboundID).Order("client_id").Find(&links).Error; err != nil {
 			t.Fatal(err)
 		}
 		ids := make([]int, len(links))
@@ -380,54 +394,210 @@ func TestLocalFirstUseWaitsForInboundMove(t *testing.T) {
 			ids[i] = l.ClientId
 		}
 		var recs []model.ClientRecord
-		if err := f.db.Where("id IN ?", ids).Order("id").Find(&recs).Error; err != nil {
+		if err := db.Where("id IN ?", ids).Order("id").Find(&recs).Error; err != nil {
 			t.Fatal(err)
 		}
-		_, digest, err := encodeDisabledMoveSnapshot(&inboundMoveSnapshot{Inbound: ib, Clients: recs, Memberships: links})
+		snap := inboundMoveSnapshot{Inbound: ib, Clients: recs, Memberships: links}
+		_, digest, err := encodeDisabledMoveSnapshot(&snap)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return digest
+		return snap, digest
 	}
-	beforeDigest := moveDigest()
-	job, err := f.svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
-		OperationID: uuid.NewString(), InboundID: f.local, DestinationNodeID: destination.Id,
-		SnapshotDigest: beforeDigest,
+	repairAt := func(email string) {
+		t.Helper()
+		var rec model.ClientRecord
+		if err := db.Where("email = ?", email).First(&rec).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&ClientService{}).RepairClientActivationExpiries(rec.Id - 1); err != nil {
+			t.Fatalf("RepairClientActivationExpiries: %v", err)
+		}
+	}
+
+	// Phase A: reserved inbound + canonical row hold stale positive expiry after scoped edit;
+	// activation happens before CaptureSource, which must fail closed with ErrIdentityMismatch.
+	emailA := tag + "-a@x"
+	uidA := uuid.NewString()
+	ibReservedA := &model.Inbound{
+		UserId: 1, Tag: tag + "-res-a", Enable: false, Port: 46701, Protocol: model.VLESS,
+		Settings:       clientsSettings(t, []model.Client{{ID: uidA, Email: emailA, Enable: true, ExpiryTime: stalePast}}),
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	ibActiveA := &model.Inbound{
+		UserId: 1, Tag: tag + "-act-a", Enable: true, Port: 46702, Protocol: model.VLESS,
+		Settings:       clientsSettings(t, []model.Client{{ID: uidA, Email: emailA, Enable: true, ExpiryTime: duration}}),
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	for _, ib := range []*model.Inbound{ibReservedA, ibActiveA} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		cs, err := svc.GetClients(ib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.clientService.SyncInbound(db, ib.Id, cs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Restore stale positive canonical expiry (simulating scoped edit) while traffic is armed negative.
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", emailA).UpdateColumn("expiry_time", stalePast).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ibActiveA.Id, Email: emailA, Enable: true, ExpiryTime: duration}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, beforeDigestA := loadSnapshot(ibReservedA.Id)
+	jobA, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: ibReservedA.Id, DestinationNodeID: destNode.Id,
+		KeepDisabled: true, SnapshotDigest: beforeDigestA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := f.svc.AddXrayTrafficBatch("batch-local-move-fence", nil, []*xray.ClientTraffic{
-		{Email: f.activated, Up: 10, Down: 20},
-	}); err != nil {
-		t.Fatalf("AddXrayTrafficBatch: %v", err)
+	batchA := "batch-" + tag + "-a"
+	if _, _, err := svc.AddXrayTrafficBatch(batchA, nil, []*xray.ClientTraffic{{Email: emailA, Up: 10, Down: 20}}); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(A): %v", err)
 	}
-	deadline := readTraffic(t, f.db, f.activated).ExpiryTime
-	if deadline <= 0 {
-		t.Fatalf("client_traffics expiry = %d, want > 0", deadline)
+	// Replay duplicate receipt to verify counters and deadline stay exactly once.
+	if _, _, err := svc.AddXrayTrafficBatch(batchA, nil, []*xray.ClientTraffic{{Email: emailA, Up: 10, Down: 20}}); err != nil {
+		t.Fatalf("duplicate AddXrayTrafficBatch(A): %v", err)
 	}
-	if afterDigest := moveDigest(); afterDigest != beforeDigest {
-		t.Fatalf("reserved inbound move digest drifted from %s to %s during first use", beforeDigest, afterDigest)
+	repairAt(emailA)
+
+	ctA := readTraffic(t, db, emailA)
+	deadlineA := ctA.ExpiryTime
+	if deadlineA <= time.Now().UnixMilli() || ctA.Up != 10 || ctA.Down != 20 {
+		t.Fatalf("A traffic = exp:%d up:%d down:%d, want future and (10,20)", ctA.ExpiryTime, ctA.Up, ctA.Down)
 	}
-	if got := f.settingsExpiry(t, f.local, f.activated); got != firstUseDuration {
-		t.Errorf("reserved local inbound expiry = %d, want untouched %d", got, firstUseDuration)
+
+	// CaptureSource must reject the mutated snapshot fail-closed with ErrIdentityMismatch.
+	snapAfterA, afterDigestA := loadSnapshot(ibReservedA.Id)
+	if afterDigestA == beforeDigestA {
+		t.Fatalf("move digest did not change after atomic activation; stale positive copy remained")
 	}
-	var rec model.ClientRecord
-	if err := f.db.Where("email = ?", f.activated).First(&rec).Error; err != nil {
+	driver := disabledInboundMoveDriver{db: db}
+	if _, err := driver.ExecuteMoveStep(t.Context(), jobA, inboundmove.CaptureSource, &snapAfterA); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("CaptureSource err = %v, want ErrIdentityMismatch", err)
+	}
+
+	if err := inboundmove.CancelBeforeExecution(t.Context(), db, jobA.OperationID, jobA.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	if rec.ExpiryTime != firstUseDuration {
-		t.Errorf("client record expiry while inbound reserved = %d, want untouched %d", rec.ExpiryTime, firstUseDuration)
-	}
-	if got := f.settingsExpiry(t, f.sibling, f.activated); got != deadline {
-		t.Errorf("unreserved sibling inbound expiry = %d, want %d", got, deadline)
-	}
-	if err := inboundmove.CancelBeforeExecution(t.Context(), f.db, job.OperationID, job.Epoch); err != nil {
+	repairAt(emailA)
+
+	var recA model.ClientRecord
+	if err := db.Where("email = ?", emailA).First(&recA).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.repair(t)
-	f.assertDeadline(t, deadline)
+	if recA.ExpiryTime != deadlineA {
+		t.Errorf("A canonical clients.expiry_time = %d, want winning %d", recA.ExpiryTime, deadlineA)
+	}
+	for _, id := range []int{ibReservedA.Id, ibActiveA.Id} {
+		if c, ok := settingsClient(t, id, emailA); !ok || c.ExpiryTime != deadlineA {
+			t.Errorf("A inbound %d settings expiry = %d (ok=%v), want winning %d", id, c.ExpiryTime, ok, deadlineA)
+		}
+	}
+
+	// Genuine newer renewal/reset after release must never be overwritten by repair or polls.
+	newerDeadline := deadlineA + 7*24*time.Hour.Milliseconds()
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", emailA).UpdateColumn("expiry_time", newerDeadline).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", emailA).UpdateColumn("expiry_time", newerDeadline).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{ibReservedA.Id, ibActiveA.Id} {
+		var ib model.Inbound
+		if err := db.First(&ib, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		patched, _, err := patchSettingsClientsByEmail(id, ib.Settings, []string{emailA}, func(_ string, fields map[string]json.RawMessage) (bool, error) {
+			fields["expiryTime"] = json.RawMessage(fmt.Sprint(newerDeadline))
+			return true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&model.Inbound{}).Where("id = ?", id).Update("settings", patched).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	repairAt(emailA)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-"+tag+"-a2", nil, []*xray.ClientTraffic{{Email: emailA, Up: 5, Down: 5}}); err != nil {
+		t.Fatalf("post-renewal AddXrayTrafficBatch: %v", err)
+	}
+	if got := readTraffic(t, db, emailA).ExpiryTime; got != newerDeadline {
+		t.Errorf("newer renewal traffic expiry overwritten: got %d, want %d", got, newerDeadline)
+	}
+	if err := db.Where("email = ?", emailA).First(&recA).Error; err != nil || recA.ExpiryTime != newerDeadline {
+		t.Errorf("newer renewal canonical expiry overwritten: got %d (%v), want %d", recA.ExpiryTime, err, newerDeadline)
+	}
+	for _, id := range []int{ibReservedA.Id, ibActiveA.Id} {
+		if c, ok := settingsClient(t, id, emailA); !ok || c.ExpiryTime != newerDeadline {
+			t.Errorf("newer renewal inbound %d expiry overwritten: got %d (ok=%v), want %d", id, c.ExpiryTime, ok, newerDeadline)
+		}
+	}
+
+	// Phase B: activation occurring AFTER CaptureSource must cause StageDestination to fail closed.
+	emailB := tag + "-b@x"
+	uidB := uuid.NewString()
+	ibReservedB := &model.Inbound{
+		UserId: 1, Tag: tag + "-res-b", Enable: false, Port: 46703, Protocol: model.VLESS,
+		Settings:       clientsSettings(t, []model.Client{{ID: uidB, Email: emailB, Enable: true, ExpiryTime: duration}}),
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	ibActiveB := &model.Inbound{
+		UserId: 1, Tag: tag + "-act-b", Enable: true, Port: 46704, Protocol: model.VLESS,
+		Settings:       clientsSettings(t, []model.Client{{ID: uidB, Email: emailB, Enable: true, ExpiryTime: duration}}),
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	for _, ib := range []*model.Inbound{ibReservedB, ibActiveB} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		cs, err := svc.GetClients(ib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.clientService.SyncInbound(db, ib.Id, cs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ibActiveB.Id, Email: emailB, Enable: true, ExpiryTime: duration}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapBeforeB, digestB := loadSnapshot(ibReservedB.Id)
+	jobB, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: ibReservedB.Id, DestinationNodeID: destNode.Id,
+		KeepDisabled: true, SnapshotDigest: digestB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify CaptureSource accepts the unmodified snapshot before activation.
+	if _, err := driver.ExecuteMoveStep(t.Context(), jobB, inboundmove.CaptureSource, &snapBeforeB); err != nil {
+		t.Fatalf("CaptureSource before activation: %v", err)
+	}
+	if _, _, err := svc.AddXrayTrafficBatch("batch-"+tag+"-b", nil, []*xray.ClientTraffic{{Email: emailB, Up: 15, Down: 25}}); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(B): %v", err)
+	}
+	snapAfterB, _ := loadSnapshot(ibReservedB.Id)
+	if _, err := driver.ExecuteMoveStep(t.Context(), jobB, inboundmove.StageDestination, &snapAfterB); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("StageDestination after post-capture activation err = %v, want ErrIdentityMismatch", err)
+	}
+	if err := inboundmove.CancelBeforeExecution(t.Context(), db, jobB.OperationID, jobB.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	deadlineB := readTraffic(t, db, emailB).ExpiryTime
+	for _, id := range []int{ibReservedB.Id, ibActiveB.Id} {
+		if c, ok := settingsClient(t, id, emailB); !ok || c.ExpiryTime != deadlineB {
+			t.Errorf("B inbound %d settings expiry = %d (ok=%v), want %d", id, c.ExpiryTime, ok, deadlineB)
+		}
+	}
 }
 
 // A detached client with no client_inbounds links must not start its delayed-start
@@ -727,220 +897,115 @@ func TestAdjustTrafficsFallbackSettingsPatchPreservesUnknownAndBystanders(t *tes
 	}
 }
 
-func TestAutoRenewClientsScopedBystanderIsolation(t *testing.T) {
-	testAutoRenewClientsScopedBystanderIsolation(t, initTrafficTestDB(t))
-}
-
-func TestAutoRenewClientsScopedBystanderIsolationPostgres(t *testing.T) {
-	testAutoRenewClientsScopedBystanderIsolation(t, durablePostgresDB(t))
-}
-
-// Auto-renewal must scope settings and clients writes strictly to renewed emails,
-// leaving divergent bystanders untouched (#7802).
-func testAutoRenewClientsScopedBystanderIsolation(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	svc := &InboundService{}
-	tag := fmt.Sprintf("scoped-renew-%d", time.Now().UnixNano())
-	past := time.Now().Add(-48 * time.Hour).UnixMilli()
-	const exactBigInt = int64(9007199254740993)
-
-	renewEmail := tag + "-renew@x"
-	opDisabledEmail := tag + "-opoff@x"
-	bystanderEmail := tag + "-bystander@x"
-
-	node := model.Node{Name: tag + "-n1", Address: "127.0.0.1", Port: 2096, Enable: true}
-	if err := db.Create(&node).Error; err != nil {
-		t.Fatal(err)
+// parseJSONInt64 and patchSettingsClientsByEmail must reject non-integral/overflowing
+// numbers and malformed settings while keeping non-client configs and fallback parity.
+func TestPatchSettingsClientsValidationAndInt64(t *testing.T) {
+	intCases := []struct {
+		raw    string
+		want   int64
+		wantOK bool
+	}{
+		{"-604800000", -604800000, true},
+		{"0", 0, true},
+		{"9007199254740993", 9007199254740993, true},
+		{"9223372036854775807", 9223372036854775807, true},
+		{"-9223372036854775808", -9223372036854775808, true},
+		{"1.7e12", 1700000000000, true},
+		{"9007199254740993.0", 9007199254740993, true},
+		{"1700000000000.5", 0, false},
+		{"1e20", 0, false},
+		{"9223372036854775808", 0, false},
+		{"-9223372036854775809", 0, false},
+		{"null", 0, false},
+		{`"123"`, 0, false},
+		{"1/2", 0, false},
+		{"", 0, false},
 	}
-
-	renewRaw := fmt.Sprintf(`{"id":"77777777-7777-4777-8777-000000000007","email":%q,"enable":false,"expiryTime":%d,"reset":30,"tgId":%d,"customTag":"keep"}`, renewEmail, past, exactBigInt)
-	opOffRaw := fmt.Sprintf(`{"id":"88888888-8888-4888-8888-000000000008","email":%q,"enable":false,"expiryTime":%d,"reset":30}`, opDisabledEmail, past)
-	bystanderLocalRaw := fmt.Sprintf(`{"id":"99999999-9999-4999-8999-000000000009","email":%q,"enable":true,"expiryTime":1800000000000,"tgId":%d}`, bystanderEmail, exactBigInt)
-	bystanderRemoteRaw := fmt.Sprintf(`{"id":"99999999-9999-4999-8999-000000000009","email":%q,"enable":false,"expiryTime":1700000000000,"tgId":%d}`, bystanderEmail, exactBigInt)
-
-	createLinked := func(ibTag string, port int, nodeID *int, settings string) *model.Inbound {
-		t.Helper()
-		ib := &model.Inbound{
-			UserId: 1, Tag: ibTag, Enable: true, Port: port, Protocol: model.VLESS,
-			NodeID: nodeID, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`,
-		}
-		if err := db.Create(ib).Error; err != nil {
-			t.Fatal(err)
-		}
-		cs, err := svc.GetClients(ib)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := svc.clientService.SyncInbound(db, ib.Id, cs); err != nil {
-			t.Fatal(err)
-		}
-		return ib
-	}
-
-	ibLocal := createLinked(tag+"-local", 46501, nil, `{"clients":[`+renewRaw+`,`+opOffRaw+`,`+bystanderLocalRaw+`],"decryption":"none"}`)
-	ibRemote := createLinked(tag+"-remote", 46502, &node.Id, `{"clients":[`+bystanderRemoteRaw+`,`+renewRaw+`],"decryption":"none"}`)
-
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", bystanderEmail).UpdateColumns(map[string]any{
-		"enable": true, "expiry_time": int64(1900000000000), "comment": "keep me", "updated_at": int64(444000),
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	// Mark opDisabledEmail disabled before expiry so lifecycleDisabledEmails excludes it.
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", opDisabledEmail).UpdateColumns(map[string]any{
-		"enable": false, "updated_at": past - 10_000,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", renewEmail).UpdateColumns(map[string]any{
-		"enable": false, "updated_at": past + 10_000,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []xray.ClientTraffic{
-		{InboundId: ibLocal.Id, Email: renewEmail, Enable: false, Up: 100, Down: 200, Reset: 30, ExpiryTime: past},
-		{InboundId: ibLocal.Id, Email: opDisabledEmail, Enable: false, Up: 50, Down: 60, Reset: 30, ExpiryTime: past},
-		{InboundId: ibLocal.Id, Email: bystanderEmail, Enable: true, ExpiryTime: 1900000000000},
-	} {
-		if err := db.Create(&row).Error; err != nil {
-			t.Fatal(err)
+	for _, tc := range intCases {
+		got, ok := parseJSONInt64(json.RawMessage(tc.raw))
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("parseJSONInt64(%s) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.want, tc.wantOK)
 		}
 	}
 
-	var beforeBystander model.ClientRecord
-	if err := db.Where("email = ?", bystanderEmail).First(&beforeBystander).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	var bystanderWrite atomic.Bool
-	const cb = "test:renew_bystander_guard"
-	if err := db.Callback().Update().After("gorm:update").Register(cb, func(tx *gorm.DB) {
-		if tx.Statement == nil || tx.Statement.Table != "clients" {
-			return
+	// Legitimately non-client settings must return (raw, false, nil).
+	for _, raw := range []string{"", `{"network":"tcp"}`, `{"clients":null}`, `{"clients":[]}`} {
+		out, changed, err := patchSettingsClientsByEmail(1, raw, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
+			t.Fatalf("callback must not run for %q", raw)
+			return false, nil
+		})
+		if err != nil || changed || out != raw {
+			t.Errorf("non-client patch(%q) = (%q, %v, %v), want (%q, false, nil)", raw, out, changed, err, raw)
 		}
-		for _, v := range tx.Statement.Vars {
-			if s, ok := v.(string); ok && s == bystanderEmail {
-				bystanderWrite.Store(true)
-			}
+	}
+
+	// Malformed JSON or non-array clients must return an explicit error, not silent no-op.
+	for _, bad := range []string{`{"clients":[`, `{"clients":"not-array"}`, `{"clients":123}`, `not-json`} {
+		if _, _, err := patchSettingsClientsByEmail(1, bad, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
+			return false, nil
+		}); err == nil {
+			t.Errorf("patchSettingsClientsByEmail(%q) succeeded, want parse error", bad)
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Callback().Update().Remove(cb) })
-
-	batch := newTrafficMutationBatch()
-	if _, count, err := svc.autoRenewClients(db, batch); err != nil {
-		t.Fatalf("autoRenewClients: %v", err)
-	} else if count != 2 {
-		t.Fatalf("renewed count = %d, want 2", count)
-	}
-	if bystanderWrite.Load() {
-		t.Fatal("autoRenewClients updated bystander row in clients table")
 	}
 
-	var afterBystander model.ClientRecord
-	if err := db.Where("email = ?", bystanderEmail).First(&afterBystander).Error; err != nil {
-		t.Fatal(err)
+	// Fallback path executes callback strictly once per matched entry and preserves semantics.
+	calls := 0
+	dupTop := `{"decryption":"none","decryption":"none","clients":[{"email":"a@x","expiryTime":-1000,"tgId":9007199254740993,"x":1},{"email":"b@x","y":2}]}`
+	patched, changed, err := patchSettingsClientsByEmail(1, dupTop, []string{"a@x"}, func(email string, fields map[string]json.RawMessage) (bool, error) {
+		calls++
+		fields["expiryTime"] = json.RawMessage("1800000000000")
+		return true, nil
+	})
+	if err != nil || !changed || calls != 1 {
+		t.Fatalf("fallback patch = changed:%v calls:%d err:%v, want true/1/nil", changed, calls, err)
 	}
-	if afterBystander.SnapshotRevision != beforeBystander.SnapshotRevision || !afterBystander.Enable ||
-		afterBystander.ExpiryTime != beforeBystander.ExpiryTime || afterBystander.Comment != "keep me" {
-		t.Fatalf("bystander mutated during renew: %+v vs %+v", afterBystander, beforeBystander)
-	}
-
-	var renewRec, opOffRec model.ClientRecord
-	if err := db.Where("email = ?", renewEmail).First(&renewRec).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Where("email = ?", opDisabledEmail).First(&opOffRec).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !renewRec.Enable || renewRec.ExpiryTime <= time.Now().UnixMilli() {
-		t.Fatalf("renewed client record not restored: enable=%v expiry=%d", renewRec.Enable, renewRec.ExpiryTime)
-	}
-	if opOffRec.Enable || opOffRec.ExpiryTime <= time.Now().UnixMilli() {
-		t.Fatalf("operator-disabled client record wrong: enable=%v expiry=%d", opOffRec.Enable, opOffRec.ExpiryTime)
+	if !strings.Contains(patched, `"tgId":9007199254740993`) || !strings.Contains(patched, `"y":2`) {
+		t.Fatalf("fallback patch lost semantic fields: %s", patched)
 	}
 
-	// Verify local/remote settings kept bystander bytes verbatim.
-	var gotLocal, gotRemote model.Inbound
-	if err := db.First(&gotLocal, ibLocal.Id).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.First(&gotRemote, ibRemote.Id).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(gotLocal.Settings, bystanderLocalRaw) || !strings.Contains(gotLocal.Settings, `"customTag":"keep"`) {
-		t.Fatalf("local settings altered bystander or unknown field: %s", gotLocal.Settings)
-	}
-	if !strings.Contains(gotRemote.Settings, bystanderRemoteRaw) {
-		t.Fatalf("remote settings altered bystander: %s", gotRemote.Settings)
-	}
-	if _, dirty := batch.nodeIDs[node.Id]; !dirty {
-		t.Errorf("remote node %d not marked dirty for restored renewed client", node.Id)
-	}
-	if len(batch.localPlans) != 1 || batch.localPlans[0].inbound.Id != ibLocal.Id {
-		t.Errorf("localPlans = %d (want 1 for local inbound)", len(batch.localPlans))
-	}
-}
-
-// Auto-renewal must renew clients attached to move-reserved inbounds rather than
-// skipping them and letting disableInvalidClients cut them off in the same tick.
-func TestAutoRenewClientsRenewsWithReservedInbounds(t *testing.T) {
+	// Malformed settings on a linked inbound must roll back receipt, traffic, and client writes.
 	db := initTrafficTestDB(t)
 	svc := &InboundService{}
-	past := time.Now().Add(-48 * time.Hour).UnixMilli()
-
-	destNode := model.Node{Name: "renew-move-dest", Address: "127.0.0.1", Port: 2097, Enable: true}
-	if err := db.Create(&destNode).Error; err != nil {
+	const duration = int64(-86400000)
+	email := "malformed-link@x"
+	goodIb := mkInbound(t, 46801, model.VLESS, clientsSettings(t, []model.Client{{ID: uuid.NewString(), Email: email, Enable: true, ExpiryTime: duration}}))
+	badIb := &model.Inbound{UserId: 1, Tag: "malformed-ib", Enable: true, Port: 46802, Protocol: model.VLESS, Settings: `{"clients":[`}
+	if err := db.Create(badIb).Error; err != nil {
 		t.Fatal(err)
 	}
-	onlyReserved := model.Client{Email: "only-reserved@x", ID: uuid.NewString(), Enable: true, ExpiryTime: past, Reset: 30}
-	shared := model.Client{Email: "shared-reserved@x", ID: uuid.NewString(), Enable: false, ExpiryTime: past, Reset: 30}
-
-	ibReserved := mkInbound(t, 46601, model.VLESS, clientsSettings(t, []model.Client{onlyReserved, shared}))
-	ibUnreserved := mkInbound(t, 46602, model.VLESS, clientsSettings(t, []model.Client{shared}))
-	if err := svc.clientService.SyncInbound(db, ibReserved.Id, []model.Client{onlyReserved, shared}); err != nil {
+	cs, err := svc.GetClients(goodIb)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.clientService.SyncInbound(db, ibUnreserved.Id, []model.Client{shared}); err != nil {
+	if err := svc.clientService.SyncInbound(db, goodIb.Id, cs); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", shared.Email).UpdateColumns(map[string]any{
-		"enable": false, "updated_at": past + 10_000,
-	}).Error; err != nil {
+	var rec model.ClientRecord
+	if err := db.Where("email = ?", email).First(&rec).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []xray.ClientTraffic{
-		{InboundId: ibReserved.Id, Email: onlyReserved.Email, Enable: true, Up: 10, Down: 20, Reset: 30, ExpiryTime: past},
-		{InboundId: ibReserved.Id, Email: shared.Email, Enable: false, Up: 10, Down: 20, Reset: 30, ExpiryTime: past},
-	} {
-		if err := db.Create(&row).Error; err != nil {
-			t.Fatal(err)
-		}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: badIb.Id}).Error; err != nil {
+		t.Fatal(err)
 	}
-	if _, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
-		OperationID: uuid.NewString(), InboundID: ibReserved.Id, DestinationNodeID: destNode.Id,
-		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-	}); err != nil {
+	if err := db.Create(&xray.ClientTraffic{InboundId: goodIb.Id, Email: email, Enable: true, ExpiryTime: duration}).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	if _, disabled, _, renewed, err := svc.maintainTrafficLockedContext(t.Context()); err != nil {
-		t.Fatalf("maintainTrafficLockedContext: %v", err)
-	} else if disabled || len(renewed) != 2 {
-		t.Fatalf("disabled=%v renewed=%v, want false and 2 renewed clients", disabled, renewed)
+	if _, _, err := svc.AddXrayTrafficBatch("batch-malformed-rollback", nil, []*xray.ClientTraffic{{Email: email, Up: 50, Down: 60}}); err == nil {
+		t.Fatal("AddXrayTrafficBatch succeeded despite malformed linked inbound settings, want error")
 	}
-	now := time.Now().UnixMilli()
-	for _, email := range []string{onlyReserved.Email, shared.Email} {
-		ct := readTraffic(t, db, email)
-		if !ct.Enable || ct.ExpiryTime <= now {
-			t.Errorf("%s traffic not renewed: enable=%v expiry=%d", email, ct.Enable, ct.ExpiryTime)
-		}
-		if c, ok := settingsClient(t, ibReserved.Id, email); !ok || !c.Enable || c.ExpiryTime != ct.ExpiryTime {
-			t.Errorf("%s on reserved inbound = enable:%v expiry:%d (ok=%v), want true/%d", email, c.Enable, c.ExpiryTime, ok, ct.ExpiryTime)
-		}
+	var receipt model.XrayTrafficReceipt
+	if err := db.Where("id = ?", 1).First(&receipt).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("receipt leaked across malformed-settings rollback: %+v (%v)", receipt, err)
 	}
-	if c, ok := settingsClient(t, ibUnreserved.Id, shared.Email); !ok || !c.Enable || c.ExpiryTime <= now {
-		t.Errorf("%s on unreserved inbound = enable:%v expiry:%d (ok=%v)", shared.Email, c.Enable, c.ExpiryTime, ok)
+	if ct := readTraffic(t, db, email); ct.ExpiryTime != duration || ct.Up != 0 || ct.Down != 0 {
+		t.Fatalf("traffic leaked across malformed-settings rollback: %+v", ct)
+	}
+	if err := db.Where("email = ?", email).First(&rec).Error; err != nil || rec.ExpiryTime != duration {
+		t.Fatalf("clients row leaked across malformed-settings rollback: %d (%v)", rec.ExpiryTime, err)
+	}
+	if c, ok := settingsClient(t, goodIb.Id, email); !ok || c.ExpiryTime != duration {
+		t.Fatalf("good sibling inbound leaked across malformed-settings rollback: %d (ok=%v)", c.ExpiryTime, ok)
 	}
 }
 

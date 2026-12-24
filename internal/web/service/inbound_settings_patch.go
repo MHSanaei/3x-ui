@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -1309,7 +1310,7 @@ func clientWithInboundFlowIdx(c model.Client, ib *model.Inbound, idx *fastSettin
 	return c
 }
 
-// parseJSONInt64 reads an exact int64 JSON number, falling back to finite floats.
+// parseJSONInt64 reads an exact integral int64 JSON number without float rounding or overflow.
 func parseJSONInt64(raw json.RawMessage) (int64, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -1319,17 +1320,20 @@ func parseJSONInt64(raw json.RawMessage) (int64, bool) {
 	if json.Unmarshal(trimmed, &n) == nil {
 		return n, true
 	}
-	var f float64
-	if json.Unmarshal(trimmed, &f) == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		return int64(f), true
+	if !json.Valid(trimmed) || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
+		return 0, false
 	}
-	return 0, false
+	r, ok := new(big.Rat).SetString(string(trimmed))
+	if !ok || !r.IsInt() || !r.Num().IsInt64() {
+		return 0, false
+	}
+	return r.Num().Int64(), true
 }
 
-// patchSettingsClientsByEmail mutates only the named entries in raw settings,
-// splicing replacements in place to preserve untouched bystander bytes and formatting.
+// patchSettingsClientsByEmail mutates only named entries once per match; fast-path
+// splices preserve bystander bytes verbatim, while fallback compacts via joinSettingsClients.
 func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mutate func(email string, fields map[string]json.RawMessage) (bool, error)) (string, bool, error) {
-	if len(emails) == 0 || raw == "" {
+	if len(emails) == 0 || strings.TrimSpace(raw) == "" {
 		return raw, false, nil
 	}
 	var idx *fastSettingsIndex
@@ -1388,13 +1392,32 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 			return raw, false, nil
 		}
 		newRaw, _, ok := idx.spliceReplaceMany(replacements, false)
-		if ok {
-			return newRaw, true, nil
+		if !ok {
+			return "", false, fmt.Errorf("splice inbound %d settings failed", inboundID)
 		}
+		return newRaw, true, nil
 	}
 
-	members, entries, ok := splitSettingsClients(raw)
-	if !ok || len(entries) == 0 {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &members); err != nil {
+		return "", false, fmt.Errorf("parse inbound %d settings: %w", inboundID, err)
+	}
+	if members == nil {
+		return "", false, fmt.Errorf("parse inbound %d settings: null settings object", inboundID)
+	}
+	rawClients, hasClients := members["clients"]
+	if !hasClients {
+		return raw, false, nil
+	}
+	trimmedClients := bytes.TrimSpace(rawClients)
+	if len(trimmedClients) == 0 || bytes.Equal(trimmedClients, []byte("null")) {
+		return raw, false, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(trimmedClients, &entries); err != nil {
+		return "", false, fmt.Errorf("parse inbound %d settings clients: %w", inboundID, err)
+	}
+	if len(entries) == 0 {
 		return raw, false, nil
 	}
 	wanted := make(map[string]struct{}, len(emails))
@@ -1413,8 +1436,8 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 			continue
 		}
 		var fields map[string]json.RawMessage
-		if json.Unmarshal(entry, &fields) != nil {
-			continue
+		if err := json.Unmarshal(entry, &fields); err != nil {
+			return "", false, fmt.Errorf("parse inbound %d client %q: %w", inboundID, c.Email, err)
 		}
 		entryChanged, err := mutate(c.Email, fields)
 		if err != nil {
@@ -1435,7 +1458,7 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 	}
 	joined, ok := joinSettingsClients(raw, members, entries)
 	if !ok {
-		return raw, false, nil
+		return "", false, fmt.Errorf("encode inbound %d settings failed", inboundID)
 	}
 	return joined, true, nil
 }

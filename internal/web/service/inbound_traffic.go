@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -338,35 +337,6 @@ func linkedInboundsByEmail(tx *gorm.DB, emails []string) (map[string][]int, []in
 	return byEmail, ids, nil
 }
 
-// reservedMoveInbounds identifies which inbound IDs currently hold an active move reservation,
-// fast-pathing the common unreserved case with one batched check per chunk.
-func reservedMoveInbounds(ctx context.Context, tx *gorm.DB, inboundIDs []int) (map[int]bool, error) {
-	var reserved map[int]bool
-	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
-		err := inboundmove.CheckInboundFences(ctx, tx, batch)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, inboundmove.ErrReserved) {
-			return nil, err
-		}
-		for _, id := range batch {
-			err := inboundmove.CheckInboundFence(ctx, tx, id)
-			if errors.Is(err, inboundmove.ErrReserved) {
-				if reserved == nil {
-					reserved = make(map[int]bool)
-				}
-				reserved[id] = true
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return reserved, nil
-}
-
 // adjustTraffics converts negative delayed-start expiries into absolute deadlines
 // and projects only those affected identities to clients and linked inbounds.
 func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic, now int64) error {
@@ -432,21 +402,8 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		}
 	}
 
-	ctx := tx.Statement.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	reservedInbounds, err := reservedMoveInbounds(ctx, tx, inboundIDs)
-	if err != nil {
-		return err
-	}
-
 	activatedEmails := slices.Sorted(maps.Keys(activatedByEmail))
 	for _, email := range activatedEmails {
-		// Move snapshots digest attached client rows; defer until the reservation clears.
-		if slices.ContainsFunc(inboundsByEmail[email], func(id int) bool { return reservedInbounds[id] }) {
-			continue
-		}
 		deadline := activatedByEmail[email]
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("email = ? AND expiry_time <> ?", email, deadline).
@@ -458,18 +415,8 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		}
 	}
 
-	targetInboundIDs := make([]int, 0, len(inboundIDs))
-	for _, id := range inboundIDs {
-		if !reservedInbounds[id] {
-			targetInboundIDs = append(targetInboundIDs, id)
-		}
-	}
-	if len(targetInboundIDs) == 0 {
-		return nil
-	}
-
 	lifted := false
-	for _, batch := range chunkInts(targetInboundIDs, sqlInChunk) {
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
 		var inbounds []*model.Inbound
 		if err := tx.Model(&model.Inbound{}).
 			Select("id", "settings").
@@ -631,17 +578,21 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if inbound_ids, err = linkedInboundIDs(tx, renewEmails); err != nil {
 		return false, 0, err
 	}
-	slices.Sort(inbound_ids)
-	// Chunked in id order to stay under bind-variable limits and keep lock order stable.
-	for _, batch := range chunkInts(inbound_ids, sqlInChunk) {
+	// Chunked to stay under SQLite's bind-variable limit when many inbounds
+	// are touched in a single tick.
+	for _, batch := range chunkInts(inbound_ids, sqliteMaxVars) {
 		var page []*model.Inbound
-		if err = tx.Model(model.Inbound{}).Where("id IN ?", batch).Order("id").Find(&page).Error; err != nil {
+		if err = tx.Model(model.Inbound{}).Where("id IN ?", batch).Find(&page).Error; err != nil {
 			return false, 0, err
 		}
 		inbounds = append(inbounds, page...)
 	}
+	// Index the expired traffics by email so each client is an O(1) lookup
+	// instead of a linear scan of every expired row (O(clients × expired) per
+	// inbound, quadratic at scale). Pointers keep the in-place mutation below.
 	trafficByEmail := make(map[string]*xray.ClientTraffic, len(traffics))
-	// Judged on pre-renewal rows: only clients the lifecycle job switched off come back.
+	// Judged on the pre-renewal rows, as the shared pointer is enabled while processing
+	// the first inbound: only what the lifecycle job switched off comes back.
 	var switchedOff []xray.ClientTraffic
 	for i := range traffics {
 		trafficByEmail[traffics[i].Email] = traffics[i]
@@ -653,30 +604,28 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err != nil {
 		return false, 0, err
 	}
-	type clientRenewalUpdate struct {
-		expiryTime int64
-		restore    bool
-	}
-	updatedClients := make(map[string]clientRenewalUpdate, len(traffics))
 	renewedEmails := make([]string, 0, len(traffics))
 	var renewedExpiries []model.ClientChangeLog
-	settingsUpdated := false
-	for _, ib := range inbounds {
-		if ib == nil {
+	for inbound_index := range inbounds {
+		settings := map[string]any{}
+		_ = json.Unmarshal([]byte(inbounds[inbound_index].Settings), &settings)
+		clients, _ := settings["clients"].([]any)
+		if len(clients) == 0 {
 			continue
 		}
-		var (
-			cipherLoaded bool
-			cipher       string
-			localAdds    []map[string]any
-			markRemote   bool
-		)
-		newSettings, changed, err := patchSettingsClientsByEmail(ib.Id, ib.Settings, renewEmails, func(email string, fields map[string]json.RawMessage) (bool, error) {
+		cipher := ""
+		if inbounds[inbound_index].Protocol == model.Shadowsocks {
+			cipher, _ = settings["method"].(string)
+		}
+		for client_index := range clients {
+			c := clients[client_index].(map[string]any)
+			email, _ := c["email"].(string)
 			traffic, ok := trafficByEmail[email]
 			if !ok {
-				return false, nil
+				continue
 			}
-			// One allowance per period, not per tick: cap-bounded catch-up stops cleanly.
+			// One allowance per period, not per tick: a client away for three
+			// cycles must not catch up three of them against a prepaid cap.
 			newExpiryTime, renewals := catchUpClientRenewal(traffic, now, renewLocation)
 			if renewals > 0 {
 				renewedExpiries = append(renewedExpiries, model.ClientChangeLog{
@@ -686,18 +635,12 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 				traffic.ExpiryTime = newExpiryTime
 				traffic.ResetCount += renewals
 			}
-			entryChanged := false
-			if cur, hasCur := parseJSONInt64(fields["expiryTime"]); !hasCur || cur != traffic.ExpiryTime {
-				fields["expiryTime"] = json.RawMessage(strconv.FormatInt(traffic.ExpiryTime, 10))
-				entryChanged = true
-			}
-			if renewals > 0 {
-				upd := updatedClients[email]
-				upd.expiryTime = traffic.ExpiryTime
-				updatedClients[email] = upd
-			}
+			c["expiryTime"] = traffic.ExpiryTime
 			if traffic.ExpiryTime <= now {
-				return entryChanged, nil
+				// Cap ran out mid-catch-up and the client is still expired: enabling it
+				// for disableInvalidClients to undo adds and removes an xray user for nothing.
+				clients[client_index] = any(c)
+				continue
 			}
 			if renewals > 0 {
 				traffic.Down = 0
@@ -706,73 +649,44 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			}
 			if _, restore := lifecycleDisabled[email]; restore {
 				traffic.Enable = true
-				upd := updatedClients[email]
-				upd.expiryTime = traffic.ExpiryTime
-				upd.restore = true
-				updatedClients[email] = upd
-				var curEnable bool
-				if json.Unmarshal(fields["enable"], &curEnable) != nil || !curEnable {
-					fields["enable"] = json.RawMessage("true")
-					entryChanged = true
-				}
-				key := inboundClientKey{inboundID: ib.Id, email: email}
+				c["enable"] = true
+				key := inboundClientKey{inboundID: inbounds[inbound_index].Id, email: email}
 				if _, planned := clientsToAddSet[key]; !planned {
 					clientsToAddSet[key] = struct{}{}
-					if ib.NodeID != nil {
-						markRemote = true
-					} else {
-						if ib.Protocol == model.Shadowsocks && !cipherLoaded {
-							cipher = inboundShadowsocksMethod(string(ib.Protocol), ib.Settings)
-							cipherLoaded = true
-						}
-						encoded, mErr := json.Marshal(fields)
-						if mErr != nil {
-							return false, mErr
-						}
-						var clientMap map[string]any
-						if uErr := json.Unmarshal(encoded, &clientMap); uErr != nil {
-							return false, uErr
-						}
-						localAdds = append(localAdds, apiUserFromClient(clientMap, cipher))
-					}
+					clientsToAdd = append(clientsToAdd,
+						struct {
+							inbound model.Inbound
+							client  map[string]any
+						}{
+							inbound: *inbounds[inbound_index],
+							client:  apiUserFromClient(c, cipher),
+						})
 				}
 			}
-			return entryChanged, nil
-		})
+			clients[client_index] = any(c)
+		}
+		settings["clients"] = clients
+		newSettings, err := json.MarshalIndent(settings, "", "  ")
 		if err != nil {
 			return false, 0, err
 		}
-		if changed {
-			ib.Settings = newSettings
-			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", newSettings).Error; err != nil {
-				return false, 0, err
-			}
-			settingsUpdated = true
-		}
-		if markRemote && ib.NodeID != nil {
-			mutationBatch.addNode(*ib.NodeID)
-		}
-		for _, clientMap := range localAdds {
-			clientsToAdd = append(clientsToAdd, struct {
-				inbound model.Inbound
-				client  map[string]any
-			}{
-				inbound: *ib,
-				client:  clientMap,
-			})
-		}
+		inbounds[inbound_index].Settings = string(newSettings)
 	}
-	if settingsUpdated {
-		InvalidateSubData()
+	err = saveInChunks(tx, inbounds)
+	if err != nil {
+		return false, 0, err
 	}
-	for _, email := range slices.Sorted(maps.Keys(updatedClients)) {
-		upd := updatedClients[email]
-		cols := map[string]any{"expiry_time": upd.expiryTime}
-		if upd.restore {
-			cols["enable"] = true
+	for _, ib := range inbounds {
+		if ib == nil {
+			continue
 		}
-		if err := tx.Model(&model.ClientRecord{}).Where("email = ?", email).UpdateColumns(cols).Error; err != nil {
-			return false, 0, err
+		cs, gcErr := s.GetClients(ib)
+		if gcErr != nil {
+			logger.Warning("autoRenewClients sync clients: GetClients failed", gcErr)
+			continue
+		}
+		if syncErr := s.clientService.SyncInbound(tx, ib.Id, cs); syncErr != nil {
+			logger.Warning("autoRenewClients sync clients: SyncInbound failed", syncErr)
 		}
 	}
 	// The rows still hold the counters of the window this renewal closes.
@@ -782,13 +696,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err = logClientChangesTx(tx, renewedExpiries); err != nil {
 		return false, 0, err
 	}
-	updatedTraffics := make([]*xray.ClientTraffic, 0, len(updatedClients))
-	for _, tr := range traffics {
-		if _, ok := updatedClients[tr.Email]; ok {
-			updatedTraffics = append(updatedTraffics, tr)
-		}
-	}
-	err = saveInChunks(tx, updatedTraffics)
+	err = saveInChunks(tx, traffics)
 	if err != nil {
 		return false, 0, err
 	}
@@ -802,6 +710,10 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	}
 	mutationBatch.renewedEmails = append(mutationBatch.renewedEmails, renewedEmails...)
 	for _, clientToAdd := range clientsToAdd {
+		if clientToAdd.inbound.NodeID != nil {
+			mutationBatch.addNode(*clientToAdd.inbound.NodeID)
+			continue
+		}
 		mutationBatch.localPlans = append(mutationBatch.localPlans, trafficLocalApplyPlan{
 			action: trafficAddUser, inbound: clientToAdd.inbound, client: clientToAdd.client,
 		})
