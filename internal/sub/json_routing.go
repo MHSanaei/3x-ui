@@ -366,7 +366,9 @@ func applyJsonRouting(configJson map[string]any, spec jsonRoutingSpec) {
 // resolvesUnmatchedDomains reports the strategy under which the router resolves a domain only
 // after no rule matched it: a catch-all rule would then keep every IP rule from its address.
 func resolvesUnmatchedDomains(domainStrategy any) bool {
-	return domainStrategy == "IPIfNonMatch"
+	// The core reads the name in any letter case.
+	name, _ := domainStrategy.(string)
+	return strings.EqualFold(name, "IPIfNonMatch")
 }
 
 func stringList(list []string) []string {
