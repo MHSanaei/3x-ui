@@ -465,7 +465,7 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | `@every 10s`        | `amneziawg_job`                                                                                  | Reconcile embedded AmneziaWG interfaces against enabled local inbounds                                |
 | `@every 5m`         | `outbound_subscription_job`                                                                      | Refresh outbound provider configs                                                                     |
 | `@every 5m`         | `reap_sync_orphans_job`                                                                          | Repair legacy activation expiries, then reap sync orphans and unowned history                         |
-| `@every 5m`         | `postgres_clients_bloat_job`                                                                     | Weekly (with startup jitter) read-only `public.clients` bloat diagnostics on PostgreSQL; SQLite no-op |
+| `@every 5m`         | `postgres_clients_bloat_job`                                                                     | Weekly (with startup jitter) read-only bloat diagnostics of the panel's `clients` table; SQLite no-op |
 | `@every 10m`        | `clear_logs_job` (`PruneXrayLogsJob`)                                                            | Truncate Xray access/error logs once either exceeds 64 MiB                                            |
 | `@hourly`           | `warp_ip_job`, `periodic_traffic_reset_job("hourly")`                                            | WARP IP rotation; traffic resets                                                                      |
 | `@daily`            | `clear_logs_job`, `periodic_traffic_reset_job("daily")`, `periodic_traffic_reset_job("monthly")` | IP-limit and Xray access/error log cleanup; daily resets and due monthly resets                       |
@@ -480,6 +480,12 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | configurable        | `free_os_memory`                                                                                 | Only if `sys.MemoryReleaseIntervalMinutes() > 0`; returns heap to OS                                  |
 
 To change _when_ something runs, edit `startTask()`. To change _what_ it does, edit the job file.
+
+The optional automatic `public.clients` compaction runner is not an in-panel cron
+job. It ships as the one-shot `x-ui pg-maint` CLI mode plus a fixed one-minute
+systemd timer (`deploy/postgres-maintenance/`), explicitly installed by
+`scripts/install-postgres-maintenance.sh`; see the PostgreSQL reference for its
+protected state directory, advisory locks and recovery protocol.
 
 ### 5.5 Type generation (Go → TypeScript) ⚠️ don't hand-edit generated files
 

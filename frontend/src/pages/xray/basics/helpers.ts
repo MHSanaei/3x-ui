@@ -1,4 +1,5 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
+import { isDefaultOutbound, type ExternalOutbounds } from '@/lib/xray/outbound-availability';
 import { freedomDomainStrategyFromWire } from '@/lib/xray/outbound-form-adapter';
 import { toMatcherEntries } from '../routing/helpers';
 import { blockedSettings, directSettings } from './constants';
@@ -102,12 +103,18 @@ export function ruleSetter(
   t.routing.rules = next as typeof t.routing.rules;
 }
 
-export function syncOutbound(t: XraySettingsValue, tag: string, settings: Record<string, unknown>) {
+export function syncOutbound(
+  t: XraySettingsValue,
+  tag: string,
+  settings: Record<string, unknown>,
+  external?: ExternalOutbounds,
+) {
   if (!t.outbounds || !t.routing) return;
   const rules = t.routing.rules || [];
   const haveRules = rules.some((r) => r?.outboundTag === tag);
   const idx = t.outbounds.findIndex((o) => o?.tag === tag);
-  if (!haveRules && idx > 0) t.outbounds.splice(idx, 1);
+  // The default is the first outbound the core runs, which a disabled one ahead of it moves.
+  if (!haveRules && idx > 0 && !isDefaultOutbound(t, idx, external)) t.outbounds.splice(idx, 1);
   if (haveRules && idx < 0) t.outbounds.push(settings as never);
 }
 

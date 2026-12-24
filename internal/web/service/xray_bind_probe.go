@@ -249,6 +249,10 @@ func v6OnlyPairConflicts(cfg, runningCfg *xray.Config) []bindConflict {
 			}) {
 				continue
 			}
+			why := fmt.Sprintf("sockopt.v6only on %q could not be verified (%v)", pair.v6only.Tag, err)
+			if errors.Is(err, errV6OnlyNotEffective) {
+				why = fmt.Sprintf("%v on %q", err, pair.v6only.Tag)
+			}
 			conflicts = append(conflicts, bindConflict{
 				tagA:    pair.v6only.Tag,
 				tagB:    pair.other.Tag,
@@ -256,8 +260,7 @@ func v6OnlyPairConflicts(cfg, runningCfg *xray.Config) []bindConflict {
 				listenB: configListen(pair.other.Listen),
 				port:    pair.v6only.Port,
 				shared:  pair.shared,
-				refusal: fmt.Sprintf("sockopt.v6only on %q is not effective (%v), so it cannot share the port with %q",
-					pair.v6only.Tag, err, pair.other.Tag),
+				refusal: fmt.Sprintf("%s, so it cannot share the port with %q", why, pair.other.Tag),
 			})
 			break
 		}

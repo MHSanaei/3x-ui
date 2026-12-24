@@ -577,6 +577,37 @@ describe('the default outbound basic routing shows', () => {
   });
 });
 
+describe('clearing a basic routing list', () => {
+  const clearDirectIps = (outbounds: object[]) => {
+    const setTemplate = vi.fn();
+    const settings = {
+      outbounds,
+      routing: { rules: [{ type: 'field', outboundTag: 'direct', ip: ['geoip:private'] }] },
+    } as unknown as XraySettingsValue;
+    renderWithProviders(
+      <RoutingBasic templateSettings={settings} setTemplateSettings={setTemplate} />,
+    );
+    const select = screen.getByRole('combobox', { name: 'Direct IPs' }).closest('.ant-select');
+    fireEvent.click(select?.querySelector('.select-tag-remove') as Element);
+    const [update] = setTemplate.mock.calls[0] as [(prev: XraySettingsValue) => XraySettingsValue];
+    return update(settings).outbounds?.map((o) => o?.tag);
+  };
+  const direct = { tag: 'direct', protocol: 'freedom' };
+  const blocked = { tag: 'blocked', protocol: 'blackhole' };
+
+  it('keeps the outbound the core falls back on behind a disabled first one', () => {
+    expect(clearDirectIps([socks('proxy', { enabled: false }), direct, blocked])).toEqual([
+      'proxy',
+      'direct',
+      'blocked',
+    ]);
+  });
+
+  it('drops the outbound nothing uses any more', () => {
+    expect(clearDirectIps([socks('proxy'), direct, blocked])).toEqual(['proxy', 'blocked']);
+  });
+});
+
 describe('resetting a disabled provider outbound', () => {
   it('renews its keys and leaves it off', async () => {
     const masque = { tag: 'warp-masque', protocol: 'masque', enabled: false, settings: {} };

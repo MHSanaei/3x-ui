@@ -2180,6 +2180,23 @@
       "wechatReportTimeDesc": "Cron ifadesi veya @daily gibi bir ön ayar kullanın.",
       "wechatEvents": "Olay uyarıları",
       "wechatEventsDesc": "Bildirim gönderecek olayları seçin ve uyarı eşiklerini ayarlayın.",
+      "postgresMaintenance": {
+        "title": "PostgreSQL Maintenance",
+        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "time": "Maintenance time",
+        "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
+        "status": {
+          "disabled": "Disabled",
+          "ready": "Ready",
+          "not_configured": "Not configured",
+          "unsupported": "Unsupported",
+          "running": "Running",
+          "skipped": "Skipped",
+          "last_run_successful": "Last run successful",
+          "recovery_required": "Recovery required"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
       "subLeakAlertEnable": "Şüpheli abonelik paylaşımı",
       "subLeakAlertEnableDesc": "Uyarıların teslimi garanti edilmez. Harici bildirim sağlayıcıları örnek istemci e-postaları ve IP adresleri veya IPv6 /64 önekleri alır. Birden fazla adres olağan olabilir.",
       "subLeakAlertMaxIPs": "En fazla farklı adres",

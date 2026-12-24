@@ -95,3 +95,193 @@ in one transaction.
 SQLite uses `.maintenance-lock` and `.maintenance-intent` beside the resolved
 database file. These paths stay the same while a restore replaces a symlink
 target. Leave the lock files in place while the panel or any CLI process is running.
+
+## Clients table bloat check
+
+On PostgreSQL the panel looks at its `clients` table once within an hour of every
+start and then weekly. The check is read-only: it changes nothing and repairs
+nothing. SQLite skips it. The table is the one the panel itself uses, so a DSN with
+a `search_path` is followed into that schema.
+
+A healthy table logs nothing. Anything else is one `WARNING` line, at most once a day
+for the same result:
+
+```text
+postgres clients bloat check: table=public.clients outcome=unverified reason=pgstattuple_not_installed ... action=verify_with_pgstattuple_approx
+```
+
+| `outcome`        | Meaning                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `bloat_detected` | The table is at least 128 MiB and at least 70% and 64 MiB of it is free space. Reclaiming it is worth planning.      |
+| `unverified`     | The table is at least 128 MiB, but free space cannot be measured: `reason` says why, usually a missing `pgstattuple`. |
+| `skipped`        | The check could not look (`lock_timeout`, a restore in progress) and tries again within the hour.                     |
+| `failed`         | A query failed; `error=` carries the database message. It also tries again within the hour.                          |
+
+To let the check measure free space, a database administrator installs the extension
+and grants its approximate function to the panel's role:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+GRANT EXECUTE ON FUNCTION pgstattuple_approx(regclass) TO panel_role;
+```
+
+Reclaiming the space is maintenance the panel never runs on its own. `VACUUM FULL
+clients` rewrites the table under a lock that blocks the panel's reads and writes
+until it finishes; the opt-in runner below uses `pg_repack`, which does not.
+
+## Optional automatic `public.clients` maintenance
+
+The read-only bloat detector (weekly diagnostics, thresholds 128 MiB / 70% / 64 MiB)
+remains diagnostic only. An independent, opt-in host runner can reclaim
+`public.clients` with `pg_repack` when all three stricter thresholds are met:
+relation total size at least **64 MiB** (`pg_total_relation_size`), verified
+`pgstattuple_approx` free percentage at least **50%**, and approximate free bytes
+at least **24 MiB**. Exact definitions and timeouts live in
+`internal/pgmaintenance`. The panel never executes maintenance SQL or privileged
+commands.
+
+**Supported deployment:** local PostgreSQL 16–18 on Debian/Ubuntu with systemd,
+using the protected `postgres` host identity (or another host-enrolled DBA
+identity) that can read PostgreSQL's data/tablespace/WAL filesystem paths. SQLite,
+remote PostgreSQL, Docker containers, non-Linux hosts and unenrolled systems stay
+functional but never execute automatic compaction.
+
+### Host administration procedure (explicit opt-in)
+
+Provision the tools as the database administrator; the panel installer and updater
+never install extensions, create roles or enable the timer. For example:
+
+```bash
+sudo apt install postgresql-16-repack postgresql-client-16  # match your PostgreSQL major
+sudo -u postgres psql -d xui -c 'CREATE EXTENSION IF NOT EXISTS pgstattuple; CREATE EXTENSION IF NOT EXISTS pg_repack;'
+```
+
+Use a matched `pg_repack` 1.5.3 or later client and extension for the installed
+PostgreSQL major. A DBA installs the extensions and configures owner-mode access
+before enrollment. The runner uses the same local endpoint as the panel and a
+restricted login that owns `public.clients`. The service runs as the dedicated
+unprivileged `xui-pg-maintenance` OS account. It refuses superusers and roles
+that inherit elevated PostgreSQL privileges.
+
+Grant only the extension schema access, views and functions needed for table-owner
+operation. Do not grant access to all extension routines or to server file and
+settings roles. The runner also needs `EXECUTE` on
+`pg_catalog.pg_control_system()` and `pgstattuple_approx(regclass)`.
+As PostgreSQL administrator, install this read-only function in the enrolled database
+and replace `panel_owner` with the restricted panel role. The function returns only
+the active data directory and stays outside ordinary application backups.
+
+```sql
+BEGIN;
+CREATE FUNCTION pg_catalog.xui_maintenance_data_directory() RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+  RETURN pg_catalog.current_setting('data_directory');
+REVOKE ALL ON FUNCTION pg_catalog.xui_maintenance_data_directory() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.xui_maintenance_data_directory() TO panel_owner;
+COMMIT;
+```
+
+The host administrator supplies the data directory. Allow the service account to
+inspect filesystem metadata for that directory, the actual WAL location and all
+applicable tablespaces without giving it access to database files. Enrollment and
+compaction compare the supplied path with the running server's data directory.
+Before relocating PostgreSQL, stop the timer and wait for any compaction child to
+exit. Verify paths and re-enroll before enabling compaction.
+Missing privileges, ambiguous tablespaces or an unverifiable path prevent a rewrite.
+
+```bash
+sudo XUI_PG_MAINTENANCE_DATA_DIR=/var/lib/postgresql/16/main \
+  scripts/install-postgres-maintenance.sh --enable-timer
+```
+
+Enrollment reads the local panel DSN or an explicitly supplied
+`XUI_PG_MAINTENANCE_DSN` for the same endpoint. It writes a protected
+`runner.env` (root-owned, mode `0640`). Backups, startup and restores must use
+the enrolled database endpoint. Keep host credentials and the PostgreSQL version
+matched to enrollment. The installer does not create database roles, grant
+permissions or install extensions. Without `--enable-timer`, enable the timer
+explicitly after verifying the configuration. Before first enrollment or changing
+the enrolled endpoint, stop the timer and quiesce backups, restores, startup and
+migration. Wait for all existing operations and their child processes to exit before
+creating or changing enrollment. An operation that started before enrollment could
+not have inherited the new host lock.
+
+Then open **Panel Settings → General → PostgreSQL Maintenance**, choose the daily
+time in server-local `HH:mm` format (default **03:00**), and enable the switch. The
+one-minute timer only performs cheap settings/schedule checks outside the five-minute
+daily window. At most one substantive attempt runs per local calendar day, skipped
+DST gap times are not caught up, ambiguous repeated times run at most once, and a
+verified successful compaction starts a seven-day UTC cooldown at completion.
+Idle ticks refresh the last-observed timestamp without replacing the last substantive
+result. The panel shows Not configured once the timer observation expires, even when
+the state file retains a previous success. Changes to the
+switch or time apply without restarting the panel; disabling before launch prevents
+execution and disabling during a run lets it finish safely. The status badge shows
+Disabled, Ready, Not configured, Unsupported, Running, Skipped, Last run successful,
+or Recovery required.
+
+### Execution, coordination and recovery
+
+The runner measures bloat in a read-only transaction (`statement_timeout` 30 s,
+`lock_timeout` 1 s), verifies the enrolled cluster/database/table OID, local endpoint,
+restricted table ownership, extension and tool versions, supported primary/unique key,
+plain-table schema safety, absence of active maintenance sessions and `pg_repack`
+work objects, pending restores, and real disk headroom. Disk planning uses twice the
+relation size as workspace plus WAL headroom (at least 128 MiB) and a 512 MiB safety
+reserve per relevant filesystem; unverifiable or insufficient space skips. Panel
+settings are read only after locking `public.settings` and verifying it is a plain
+text table without rules or row-level security. It then runs only:
+
+```text
+pg_repack --table=public.clients --jobs=1 --wait-timeout=2 --no-kill-backend --no-superuser-check
+```
+
+with a 30-minute deadline and graceful `SIGINT` cancellation (30 s grace) rather
+than killing unrelated sessions or falling back to `VACUUM FULL`. Before launching
+it holds the protected host lock exclusively. Both the runner and its child keep
+that descriptor open until they exit. It then takes the shared maintenance advisory lock (`0x3378756964626d74`) and an
+exclusive backup/compaction lock (`0x3378756964626d76`) on dedicated sessions, in
+that order. Backups take the host lock in shared mode through the lifetime of
+`pg_dump` or the in-process export, then take the same maintenance lock plus the backup/compaction
+lock in shared mode, so concurrent backups keep working; restores and migrations
+keep exclusive maintenance protection and reject active compaction. A durable,
+locked compaction marker in the protected state directory coordinates crashes and
+coordinator connection loss; panel backups and restores check it and refuse while
+it is active or unresolved. After every execution, cleanup verifies target
+identity, table access, catalog/index/constraint/trigger layout, absence of work
+objects and triggers, extension versions, ended external sessions and measurable
+relation sizes.
+
+If a coordinator crashes or loses its database session while external work could
+still be running, the runner records **Recovery required** and refuses automatic
+retries. The panel refuses backup/restore/migration while the compaction marker
+remains. Recover explicitly as host administrator: stop the timer
+(`systemctl stop 3x-ui-pg-maintenance.timer`), verify no `pg_repack`/`pg_dump`
+process is active, inspect any reported `repack` work objects (never drop objects by
+guessed names; use the documented PostgreSQL cleanup procedure), then run the
+verification command through systemd without putting credentials in arguments:
+
+```bash
+sudo systemd-run --wait --pipe --collect -p User=xui-pg-maintenance -p Group=xui-pg-maintenance \
+  -p EnvironmentFile=/etc/3x-ui/postgres-maintenance/runner.env \
+  /usr/local/libexec/3x-ui-pg-maintenance pg-maint-recover
+```
+
+This clears a stale compaction marker only after target/residue/session
+verification succeeds. While a compaction is running, panel startup waits up to 35
+minutes only for a verified live run on the enrolled database, then runs startup
+migrations after the guard is released. Ordinary database contention retains the
+normal startup timeout. To disable, turn the setting
+off in Panel Settings (an in-flight run is not killed solely by the switch). To
+uninstall the host runner later, run
+`sudo scripts/install-postgres-maintenance.sh --uninstall`; it stops scheduling and removes the units and runner only after a clean stop.
+Enrollment, cooldown and recovery evidence remain on the host. Unresolved recovery
+blocks removal until it is verified. PostgreSQL extensions remain installed. Panel updates refresh an
+installed runner copy, and panel uninstall removes the runner service/timer. Restoring or cloning a
+database forces automatic maintenance back to disabled, so re-run the enrollment
+script (to bind the restored database/table OIDs) and re-enable it explicitly per
+host after restore. External DBA tools that bypass this coordination protocol
+are not automatically protected. Online `pg_repack` still takes brief table locks
+during its initial/final phases and needs temporary disk/WAL headroom; if the table
+regrows quickly, inspect the recorded size/update statistics and PostgreSQL logs
+instead of shortening the cooldown.

@@ -79,9 +79,9 @@ func TestSubJsonDomainStrategy(t *testing.T) {
 			[]string{"domain->block", "network->proxy"},
 		},
 		{
-			"whitespace-only profile keeps default AsIs and catch-all",
-			"", " \n\t", "IPIfNonMatch", "AsIs",
-			[]string{"network->proxy"},
+			"a blank profile is no profile, so the simple rules and the strategy apply",
+			strategyDirectRule, " \n\t", "IPOnDemand", "IPOnDemand",
+			[]string{"ip->direct", "network->proxy"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -182,7 +182,7 @@ export default function RoutingBasic({
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'direct', 'ip', v);
-                syncOutbound(tt, 'direct', directSettings);
+                syncOutbound(tt, 'direct', directSettings, externalOutbounds);
               })
             }
           />
@@ -204,7 +204,7 @@ export default function RoutingBasic({
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'direct', 'domain', v);
-                syncOutbound(tt, 'direct', directSettings);
+                syncOutbound(tt, 'direct', directSettings, externalOutbounds);
               })
             }
           />
@@ -226,7 +226,7 @@ export default function RoutingBasic({
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'IPv4', 'domain', v);
-                syncOutbound(tt, 'IPv4', ipv4Settings);
+                syncOutbound(tt, 'IPv4', ipv4Settings, externalOutbounds);
               })
             }
           />

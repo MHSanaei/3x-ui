@@ -204,6 +204,51 @@ func TestSubJsonDomainStrategyPinnedRouterEmptyAndCustomRules(t *testing.T) {
 	})
 }
 
+// A profile's strategy defaults to IPIfNonMatch, under which the router resolves a domain only
+// when no rule matched: a catch-all rule kept its IP lists from ever applying to a domain.
+func TestSubJsonRoutingProfileIPRulesReachDomains(t *testing.T) {
+	seedSubDB(t)
+	seedSubInbound(t, "s1", "tcpin", 4964, 1, dnsTestStream)
+
+	const lists = `"DirectIp":["192.0.2.0/24"],"BlockIp":["198.51.100.0/24"],"DirectSites":["direct.example"]`
+	for _, tc := range []struct {
+		name, profile string
+		byIP          bool
+		lookups       int
+	}{
+		{"the default strategy", `{` + lists + `}`, true, 1},
+		{"IPIfNonMatch named", `{"DomainStrategy":"IPIfNonMatch",` + lists + `}`, true, 1},
+		{"AsIs keeps domains away from the IP lists", `{"DomainStrategy":"AsIs",` + lists + `}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := onlySubJsonDoc(t, NewSubJsonService("", "", "", tc.profile, NewSubService("")), "s1")
+			h := newPinnedRoutingHarness(t, doc, strategyTestDNS())
+			direct, block := "proxy", "proxy"
+			if tc.byIP {
+				direct, block = "direct", "block"
+			}
+			for _, want := range []struct {
+				target, outbound string
+				domain           bool
+				lookups          int
+			}{
+				{"ip-direct.test", direct, true, tc.lookups},
+				{"ip-block.test", block, true, tc.lookups},
+				{"ip-proxy.test", "proxy", true, tc.lookups},
+				{"nxdomain.test", "proxy", true, tc.lookups},
+				{"direct.example", "direct", true, 0},
+				{"192.0.2.5", "direct", false, 0},
+				{"203.0.113.5", "proxy", false, 0},
+			} {
+				got, lookups := h.outbound(t, want.target, want.domain)
+				if got != want.outbound || lookups != want.lookups {
+					t.Errorf("%s: outbound=%s (want %s), dns=%d (want %d)", want.target, got, want.outbound, lookups, want.lookups)
+				}
+			}
+		})
+	}
+}
+
 func TestSubJsonDomainStrategyPinnedRouterProfileAndStatus(t *testing.T) {
 	seedSubDB(t)
 	seedSubInbound(t, "s1", "tcpin", 4963, 1, dnsTestStream)

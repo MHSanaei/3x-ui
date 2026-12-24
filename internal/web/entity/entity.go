@@ -118,6 +118,9 @@ type AllSetting struct {
 	ClientTrafficAlertMB      int `json:"clientTrafficAlertMB" form:"clientTrafficAlertMB" validate:"gte=0,lte=104857600"`
 	ClientTrafficAlertMinutes int `json:"clientTrafficAlertMinutes" form:"clientTrafficAlertMinutes" validate:"gte=0,lte=1440"`
 
+	PostgresAutoMaintenanceEnabled *bool   `json:"postgresAutoMaintenanceEnabled,omitempty" form:"postgresAutoMaintenanceEnabled"`
+	PostgresAutoMaintenanceTime    *string `json:"postgresAutoMaintenanceTime,omitempty" form:"postgresAutoMaintenanceTime"`
+
 	TimeLocation    string `json:"timeLocation" form:"timeLocation"`
 	TwoFactorEnable bool   `json:"twoFactorEnable" form:"twoFactorEnable"`
 	TwoFactorToken  string `json:"twoFactorToken" form:"twoFactorToken"`
@@ -268,6 +271,8 @@ type AllSetting struct {
 
 type AllSettingView struct {
 	AllSetting
+
+	PostgresAutoMaintenanceStatus string `json:"postgresAutoMaintenanceStatus" example:"disabled"`
 
 	HasTgBotToken       bool `json:"hasTgBotToken"`
 	HasTwoFactorToken   bool `json:"hasTwoFactorToken"`

@@ -700,12 +700,12 @@ func checkOutboundChange(db *gorm.DB, template string, switches []SubscriptionSw
 	return checkPinnedEgress(db, before, after)
 }
 
-// lossOf says how a save takes tag from what is pinned to it, or "" when it does not. A tag that
-// already named nothing is no loss.
 func (r templateReach) pinOwner(tag string) string {
 	return r.owner(targetRef{r.balancers[tag], tag})
 }
 
+// lossOf says how a save takes tag from what is pinned to it, or "" when it does not. A tag that
+// already named nothing is no loss.
 func lossOf(tag, owner, replacement string, wasLost, lost bool) string {
 	switch {
 	case owner != "" && replacement == "":
