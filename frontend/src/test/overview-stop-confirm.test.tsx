@@ -75,7 +75,10 @@ describe('OverviewActionBar logout', () => {
     const onLogout = vi.fn();
     renderBar('running', { onLogout });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Log Out' }));
+    const logout = screen.getByRole('button', { name: 'Log Out' });
+    const restart = screen.getByRole('button', { name: 'Restart' });
+    expect(logout.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(logout);
 
     expect(onLogout).toHaveBeenCalledOnce();
   });

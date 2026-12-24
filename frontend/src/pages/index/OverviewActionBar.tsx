@@ -94,17 +94,17 @@ export default function OverviewActionBar({
   const actionGroups: BarAction[][] = [
     [
       {
+        key: 'logout',
+        icon: <LogoutOutlined aria-hidden />,
+        text: t('logout'),
+        onClick: onLogout,
+      },
+      {
         key: 'restart',
         icon: isStopped ? <PlayCircleOutlined aria-hidden /> : <ReloadOutlined aria-hidden />,
         text: t(isStopped ? 'pages.index.startXray' : 'pages.index.restartXray'),
         onClick: onRestartXray,
         primary: true,
-      },
-      {
-        key: 'logout',
-        icon: <LogoutOutlined aria-hidden />,
-        text: t('logout'),
-        onClick: onLogout,
       },
       {
         key: 'stop',
