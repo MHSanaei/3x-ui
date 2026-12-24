@@ -3,7 +3,7 @@ module github.com/mhsanaei/3x-ui/v3
 go 1.27.5
 
 require (
-	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261116
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
 	github.com/gin-contrib/gzip v1.2.10
 	github.com/gin-contrib/sessions v1.1.6
