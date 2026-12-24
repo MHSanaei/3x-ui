@@ -43,8 +43,7 @@ type SubJsonService struct {
 	// dnsBlock is the panel DNS override, fixed for the service's lifetime.
 	dnsBlock map[string]any
 
-	simpleDomainStrategy string
-	simpleTemplate       map[string]any
+	simpleTemplate map[string]any
 
 	SubService *SubService
 }
@@ -56,6 +55,8 @@ type bakedRoutingState struct {
 
 // NewSubJsonService creates a new JSON subscription service with the given configuration.
 func NewSubJsonService(mux string, rules string, finalMask string, routingRules string, subService *SubService) *SubJsonService {
+	// A blank profile is none: counted as one, it would switch off the simple rules and the strategy.
+	routingRules = strings.TrimSpace(routingRules)
 	var configJson map[string]any
 	var defaultOutbounds []json_util.RawMessage
 	_ = json.Unmarshal([]byte(defaultJson), &configJson)
@@ -105,7 +106,7 @@ func (s *SubJsonService) SetDomainStrategy(strategy string) {
 	}
 	baseRules, _ := routing["rules"].([]any)
 	rules := slices.Clone(baseRules)
-	if strategy == "IPIfNonMatch" && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
+	if resolvesUnmatchedDomains(strategy) && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
 		rules = rules[:len(rules)-1]
 	}
 	template := maps.Clone(s.configJson)
@@ -113,7 +114,6 @@ func (s *SubJsonService) SetDomainStrategy(strategy string) {
 	cloneRouting["domainStrategy"] = strategy
 	cloneRouting["rules"] = rules
 	template["routing"] = cloneRouting
-	s.simpleDomainStrategy = strategy
 	s.simpleTemplate = template
 }
 
@@ -672,7 +672,7 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 		}
 		rules = append(rules, ruleMap)
 	}
-	if s.simpleDomainStrategy == "IPIfNonMatch" {
+	if resolvesUnmatchedDomains(routing["domainStrategy"]) {
 		// IPIfNonMatch only applies to standalone documents; keep balancer output on
 		// AsIs with the generated terminal route so the balancer stays selected.
 		routing["domainStrategy"] = "AsIs"

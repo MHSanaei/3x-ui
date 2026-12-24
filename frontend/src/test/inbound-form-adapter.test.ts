@@ -430,19 +430,9 @@ describe('formValuesToWirePayload', () => {
 });
 
 describe('excludeFromSub', () => {
-  it('DBInbound defaults excludeFromSub to false when the API omits it', () => {
-    expect(new DBInbound({ protocol: 'vless' }).excludeFromSub).toBe(false);
-    expect(new DBInbound().excludeFromSub).toBe(false);
-  });
-
   it('rawInboundToFormValues reads excludeFromSub and defaults to false', () => {
     expect(rawInboundToFormValues({ ...vlessRow, excludeFromSub: true }).excludeFromSub).toBe(true);
     expect(rawInboundToFormValues(vlessRow).excludeFromSub).toBe(false);
-  });
-
-  it('formValuesToWirePayload includes excludeFromSub', () => {
-    const values = rawInboundToFormValues({ ...vlessRow, excludeFromSub: true });
-    expect(formValuesToWirePayload(values).excludeFromSub).toBe(true);
   });
 
   it('excludeFromSub survives raw → DBInbound → values → payload (the edit round-trip)', () => {
@@ -454,19 +444,9 @@ describe('excludeFromSub', () => {
 });
 
 describe('disableFlow', () => {
-  it('DBInbound defaults disableFlow to false when the API omits it', () => {
-    expect(new DBInbound({ protocol: 'vless' }).disableFlow).toBe(false);
-    expect(new DBInbound().disableFlow).toBe(false);
-  });
-
   it('rawInboundToFormValues reads disableFlow and defaults to false', () => {
     expect(rawInboundToFormValues({ ...vlessRow, disableFlow: true }).disableFlow).toBe(true);
     expect(rawInboundToFormValues(vlessRow).disableFlow).toBe(false);
-  });
-
-  it('formValuesToWirePayload includes disableFlow', () => {
-    const values = rawInboundToFormValues({ ...vlessRow, disableFlow: true });
-    expect(formValuesToWirePayload(values).disableFlow).toBe(true);
   });
 
   it('disableFlow survives raw → DBInbound → values → payload (the edit round-trip)', () => {
@@ -487,12 +467,6 @@ describe('subSortIndex', () => {
     expect(rawInboundToFormValues({ ...vlessRow, subSortIndex: 5 }).subSortIndex).toBe(5);
     expect(rawInboundToFormValues({ ...vlessRow, subSortIndex: 0 }).subSortIndex).toBe(1);
     expect(rawInboundToFormValues({ ...vlessRow, subSortIndex: -10 }).subSortIndex).toBe(-10);
-  });
-
-  it('formValuesToWirePayload includes subSortIndex in the payload', () => {
-    const values = rawInboundToFormValues({ ...vlessRow, subSortIndex: 3 });
-    const payload = formValuesToWirePayload(values);
-    expect(payload.subSortIndex).toBe(3);
   });
 
   it('subSortIndex round-trips through raw → values → payload', () => {

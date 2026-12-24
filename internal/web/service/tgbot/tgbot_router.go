@@ -193,7 +193,7 @@ func (t *Tgbot) OnReceive() {
 					} else {
 						t.deleteIncoming(&message)
 						userStateMgr.clear(actor)
-						t.addClient(message.Chat.ID, draft, t.BuildClientDraftMessage(draft))
+						t.addClient(message.Chat.ID, draft, "")
 					}
 				case "awaiting_comment":
 					if draft.comment == strings.TrimSpace(message.Text) {
@@ -205,14 +205,14 @@ func (t *Tgbot) OnReceive() {
 					draft.comment = strings.TrimSpace(message.Text)
 					t.deleteIncoming(&message)
 					userStateMgr.clear(actor)
-					t.addClient(message.Chat.ID, draft, t.BuildClientDraftMessage(draft))
+					t.addClient(message.Chat.ID, draft, "")
 				case "awaiting_tg_id":
 					input := strings.TrimSpace(message.Text)
 					if input == "" || input == "-" || strings.EqualFold(input, "none") {
 						draft.tgID = ""
 						t.deleteIncoming(&message)
 						userStateMgr.clear(actor)
-						t.addClient(message.Chat.ID, draft, t.BuildClientDraftMessage(draft))
+						t.addClient(message.Chat.ID, draft, "")
 						return nil
 					}
 					if _, err := strconv.ParseInt(input, 10, 64); err != nil {
@@ -223,7 +223,7 @@ func (t *Tgbot) OnReceive() {
 					draft.tgID = input
 					t.deleteIncoming(&message)
 					userStateMgr.clear(actor)
-					t.addClient(message.Chat.ID, draft, t.BuildClientDraftMessage(draft))
+					t.addClient(message.Chat.ID, draft, "")
 				}
 			} else {
 				if message.UsersShared != nil {
@@ -390,6 +390,10 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		draft = addClientDrafts.forActor(actor)
 		draft.Lock()
 		defer draft.Unlock()
+		if !addClientDrafts.isCurrent(actor, draft) {
+			t.answerSilent(callbackQuery.ID)
+			return
+		}
 	}
 
 	if isAdmin {
@@ -568,10 +572,7 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 			case "add_client_limit_traffic_c":
 				limitTraffic, _ := strconv.ParseInt(dataArray[1], 10, 64)
 				draft.totalGB = limitTraffic * 1024 * 1024 * 1024
-				messageId := callbackQuery.Message.GetMessageID()
-				message_text := t.BuildClientDraftMessage(draft)
-
-				t.addClient(callbackQuery.Message.GetChat().ID, draft, message_text, messageId)
+				t.addClient(callbackQuery.Message.GetChat().ID, draft, "", callbackQuery.Message.GetMessageID())
 				t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.successfulOperation"))
 			case "add_client_limit_traffic_in":
 				if len(dataArray) >= 2 {
@@ -696,11 +697,7 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 				// second tap replaces the term it set; 0 is the Unlimited button.
 				days, _ := strconv.ParseInt(dataArray[1], 10, 64)
 				draft.expiryTime = -days * 24 * 60 * 60000
-
-				messageId := callbackQuery.Message.GetMessageID()
-				message_text := t.BuildClientDraftMessage(draft)
-
-				t.addClient(callbackQuery.Message.GetChat().ID, draft, message_text, messageId)
+				t.addClient(callbackQuery.Message.GetChat().ID, draft, "", callbackQuery.Message.GetMessageID())
 				t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.successfulOperation"))
 			case "add_client_reset_exp_in":
 				if len(dataArray) >= 2 {
@@ -803,11 +800,7 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					count, _ := strconv.Atoi(dataArray[1])
 					draft.limitIP = count
 				}
-
-				messageId := callbackQuery.Message.GetMessageID()
-				message_text := t.BuildClientDraftMessage(draft)
-
-				t.addClient(callbackQuery.Message.GetChat().ID, draft, message_text, messageId)
+				t.addClient(callbackQuery.Message.GetChat().ID, draft, "", callbackQuery.Message.GetMessageID())
 				t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.successfulOperation"))
 			case "add_client_ip_limit_in":
 				if len(dataArray) >= 2 {
@@ -933,10 +926,14 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 					return
 				}
+				snap := t.resolveDraftFlow([]int{inboundIdInt})
+				if err := t.validateDraftInboundIDs([]int{inboundIdInt}, snap); err != nil {
+					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
+					return
+				}
 				t.resetDraft(draft)
-				draft.receiverInboundID = inboundIdInt
 				draft.receiverInboundIDs = []int{inboundIdInt}
-				t.addClient(callbackQuery.Message.GetChat().ID, draft, t.BuildClientDraftMessage(draft))
+				t.addClientWithSnapshot(callbackQuery.Message.GetChat().ID, draft, "", snap)
 			case "add_client_toggle_attach":
 				inboundIdStr := dataArray[1]
 				inboundIdInt, err := strconv.Atoi(inboundIdStr)
@@ -944,24 +941,7 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 					return
 				}
-				found := -1
-				for i, id := range draft.receiverInboundIDs {
-					if id == inboundIdInt {
-						found = i
-						break
-					}
-				}
-				if found >= 0 {
-					draft.receiverInboundIDs = append(draft.receiverInboundIDs[:found], draft.receiverInboundIDs[found+1:]...)
-				} else {
-					draft.receiverInboundIDs = append(draft.receiverInboundIDs, inboundIdInt)
-				}
-				picker, err := t.getInboundsAttachPicker(draft)
-				if err != nil {
-					t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
-					return
-				}
-				t.renderDraftPicker(callbackQuery.Message.GetChat().ID, draft, picker.InlineKeyboard)
+				t.toggleDraftAttach(callbackQuery, draft, callbackQuery.Message.GetChat().ID, inboundIdInt)
 			default:
 				// An unknown action with arguments is still a tap, and an
 				// unanswered tap spins until Telegram times it out.
@@ -1078,6 +1058,14 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 			current = "—"
 		}
 		t.wizardPrompt(chatId, draft, t.I18nBot("tgbot.messages.tgid_prompt", "ClientTGID=="+current))
+	case cbAddClientFlow:
+		t.openDraftFlowPicker(callbackQuery, draft, chatId)
+	case cbAddClientFlowNone:
+		t.chooseDraftFlow(callbackQuery, draft, chatId, draftFlowNone)
+	case cbAddClientFlowVision:
+		t.chooseDraftFlow(callbackQuery, draft, chatId, draftFlowVision)
+	case cbAddClientFlowVisionUDP443:
+		t.chooseDraftFlow(callbackQuery, draft, chatId, draftFlowVisionUDP443)
 	case "add_client_ch_default_traffic":
 		inlineKeyboard := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
@@ -1169,44 +1157,33 @@ func (t *Tgbot) answerCallback(callbackQuery *telego.CallbackQuery, isAdmin bool
 		t.renderDraftPicker(chatId, draft, inlineKeyboard.InlineKeyboard)
 	case "add_client_default_info":
 		userStateMgr.clear(actor)
-		t.addClient(chatId, draft, t.BuildClientDraftMessage(draft), callbackQuery.Message.GetMessageID())
+		t.addClient(chatId, draft, "", callbackQuery.Message.GetMessageID())
 	case "add_client_cancel":
 		userStateMgr.clear(actor)
 		addClientDrafts.reset(actor)
 		t.renderScreen(chatId, t.newScreen("main", t.I18nBot("tgbot.messages.cancel"), t.homeRows()...))
 	case "add_client_default_traffic_exp", "add_client_default_ip_limit":
 		// The picker was cancelled: the draft comes back unchanged.
-		t.addClient(chatId, draft, t.BuildClientDraftMessage(draft), callbackQuery.Message.GetMessageID())
+		t.addClient(chatId, draft, "", callbackQuery.Message.GetMessageID())
 	case "add_client_attach_more":
-		picker, err := t.getInboundsAttachPicker(draft)
+		snap := t.resolveDraftFlow(draft.receiverInboundIDs)
+		picker, err := t.getInboundsAttachPickerWithSnapshot(draft, snap)
 		if err != nil {
 			t.sendCallbackAnswerTgBot(callbackQuery.ID, err.Error())
 			return
 		}
-		t.renderDraftPicker(chatId, draft, picker.InlineKeyboard)
+		cleared := t.reconcileDraftFlow(draft, snap)
+		t.renderDraftPickerWithSnapshot(chatId, draft, picker.InlineKeyboard, snap)
+		if cleared {
+			t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.messages.flow_cleared"))
+		} else {
+			t.answerSilent(callbackQuery.ID)
+		}
 	case "add_client_attach_done":
-		if draft.receiverInboundID == 0 && len(draft.receiverInboundIDs) > 0 {
-			draft.receiverInboundID = draft.receiverInboundIDs[0]
-		}
-		if draft.receiverInboundID == 0 {
-			t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.getInboundsFailed"))
-			return
-		}
-		t.addClient(chatId, draft, t.BuildClientDraftMessage(draft), callbackQuery.Message.GetMessageID())
+		t.finishDraftAttach(callbackQuery, draft, chatId)
 	case "add_client_submit_disable", "add_client_submit_enable":
-		// Both submits land here and differ only in the enable flag; the data is
-		// short enough never to be hashed, so its raw form is the discriminator.
-		draft.enable = callbackQuery.Data == "add_client_submit_enable"
-		if _, err := t.SubmitAddClient(draft); err != nil {
-			t.sendNotice(chatId, t.I18nBot("tgbot.messages.error_add_client", "error=="+err.Error()))
-			return
-		}
-		email := draft.email
-		addClientDrafts.reset(actor)
-		// The new client's card is the screen: the links and the QR hang off it,
-		// so nobody has to go looking for the client they just created.
-		t.searchClientScreen(chatId, email)
-		t.sendCallbackAnswerTgBot(callbackQuery.ID, t.I18nBot("tgbot.answers.successfulOperation"))
+		snap := t.resolveDraftFlow(draft.receiverInboundIDs)
+		t.handleDraftSubmit(callbackQuery, actor, draft, snap)
 	case "reset_all_traffics_cancel":
 		t.renderScreen(chatId, t.newScreen("main", t.I18nBot("tgbot.messages.cancel"), t.homeRows()...))
 	case "reset_all_traffics_c":

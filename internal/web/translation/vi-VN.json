@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Hãy lựa chọn thận trọng, vì các phiên bản cũ có thể không tương thích với các cấu hình hiện tại.",
       "updatePanel": "Cập nhật Panel",
       "panelUpdateDesc": "Điều này sẽ cập nhật 3X-UI lên bản phát hành mới nhất và khởi động lại dịch vụ panel.",
+      "panelUpdateDockerNotice": "Bảng điều khiển này chạy từ image Docker và không thể tự cập nhật tại chỗ. Hãy pull image và tag đã cấu hình rồi tạo lại container trên máy chủ, hoặc cập nhật mã nguồn và build lại đối với Compose dựa trên build.",
       "currentPanelVersion": "Phiên bản panel hiện tại",
       "latestPanelVersion": "Phiên bản panel mới nhất",
       "panelUpToDate": "Panel đã được cập nhật",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "Có bản cập nhật",
       "updateConfirmTitle": "Cập nhật {count} node lên phiên bản mới nhất?",
       "updateConfirmContent": "Mỗi node đã chọn sẽ tải bản phát hành mới nhất và khởi động lại. Chỉ các node đang bật và trực tuyến được cập nhật.",
+      "updateChannelKeep": "Giữ nguyên kênh hiện tại của từng nút",
+      "updateChannelStable": "Chuyển sang kênh Ổn định",
+      "updateStableChannelWarning": "Chuyển nút dev sang kênh Ổn định có thể hạ cấp bảng điều khiển; hãy sao lưu trước. Chỉ áp dụng cho lần cập nhật này và không thay đổi cài đặt kênh đã lưu của nút.",
+      "updateUnsupportedVersion": "Cập nhật quản lý theo kênh yêu cầu bảng điều khiển v3.4.1+ hoặc bản dựng dev+<commit>; hãy cập nhật trực tiếp trên nút.",
       "updateDevChannel": "Cập nhật lên kênh phát triển (commit mới nhất)",
       "testConnection": "Kiểm tra kết nối",
       "connectionOk": "Kết nối OK ({ms} ms)",
@@ -2179,7 +2184,32 @@
       "wechatReportTime": "Lịch báo cáo",
       "wechatReportTimeDesc": "Dùng biểu thức cron hoặc giá trị như @daily.",
       "wechatEvents": "Cảnh báo sự kiện",
-      "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo."
+      "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo.",
+      "postgresMaintenance": {
+        "title": "Bảo trì PostgreSQL",
+        "descriptionText": "Công tắc đặt trạng thái mong muốn; huy hiệu hiển thị mức độ sẵn sàng đã xác minh của máy chủ. Chỉ chạy khi public.clients vượt quá tất cả ngưỡng phình (bloat) và các kiểm tra an toàn máy chủ đều đạt, dùng múi giờ địa phương của máy chủ.",
+        "setupHint": "Để chuẩn bị và đăng ký máy chủ này, hãy chạy sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Thời gian bảo trì",
+        "timeDesc": "Khung giờ hàng ngày theo giờ địa phương của máy chủ HH:mm với 5 phút ân hạn. Thay đổi có hiệu lực mà không cần khởi động lại bảng điều khiển.",
+        "status": {
+          "disabled": "Đã tắt",
+          "ready": "Sẵn sàng",
+          "not_configured": "Chưa cấu hình",
+          "unsupported": "Không hỗ trợ",
+          "running": "Đang chạy",
+          "skipped": "Đã bỏ qua",
+          "last_run_successful": "Lần chạy trước thành công",
+          "recovery_required": "Cần khôi phục"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Nhập thời gian bảo trì theo định dạng HH:mm (24 giờ).",
+      "subLeakAlertEnable": "Nghi ngờ chia sẻ đăng ký",
+      "subLeakAlertEnableDesc": "Không bảo đảm chuyển được cảnh báo. Nhà cung cấp thông báo bên ngoài nhận mẫu email và địa chỉ IP của khách hoặc tiền tố IPv6 /64. Dùng nhiều địa chỉ có thể hợp lệ.",
+      "subLeakAlertMaxIPs": "Số địa chỉ khác nhau tối đa",
+      "subLeakAlertMaxIPsDesc": "Số đếm có thể chỉ là mức tối thiểu khi hết dung lượng.",
+      "subLeakAlertWindowHours": "Khoảng thời gian phát hiện (giờ)",
+      "subLeakAlertWindowHoursDesc": "Lịch sử trong bộ nhớ bị mất khi tải lại, khởi động lại hoặc loại bỏ mục. IPv6 được nhóm theo /64.",
+      "eventSubLeakDetected": "Nghi ngờ chia sẻ đăng ký"
     },
     "xray": {
       "openvpnImport": {
@@ -2314,7 +2344,8 @@
         "dest": "Đích",
         "inbound": "Vào",
         "balancer": "Cân bằng",
-        "useComma": "Các mục được phân tách bằng dấu phẩy"
+        "useComma": "Các mục được phân tách bằng dấu phẩy",
+        "targetUnavailable": "Bị bỏ qua khi {tag} đang tắt hoặc không khả dụng."
       },
       "routing": {
         "dragToReorder": "Kéo để sắp xếp lại"
@@ -2480,7 +2511,19 @@
         "server": "Máy chủ",
         "city": "Thành phố",
         "allCities": "Tất cả thành phố",
-        "moveToTop": "Chuyển lên đầu"
+        "moveToTop": "Chuyển lên đầu",
+        "disableTitle": "Tắt {tag}?",
+        "disableHeader": "Cho đến khi bạn bật lại:",
+        "disableRule": "Quy tắc {label} bị bỏ qua",
+        "disableMasterRules": "Quy tắc từ bảng điều khiển chính bị bỏ qua: {n}",
+        "disableBalancer": "Bộ cân bằng {tag} ngừng hoạt động (không còn đích)",
+        "disableChained": "Outbound {tag} ngừng hoạt động (kết nối qua outbound này)",
+        "disableDefault": "Outbound mặc định trở thành {tag}",
+        "disableDefaultUntagged": "Outbound mặc định trở thành outbound {protocol} không có thẻ",
+        "disableFallThrough": "Lưu lượng của quy tắc bị bỏ qua sẽ chuyển sang quy tắc khớp tiếp theo hoặc outbound mặc định.",
+        "lastEnabled": "Phải có ít nhất một outbound được bật.",
+        "unavailable": "Không khả dụng",
+        "unavailableVia": "Kết nối qua {tag}, hiện đang tắt hoặc không khả dụng."
       },
       "outboundSub": {
         "manage": "Đăng ký",
@@ -2804,7 +2847,9 @@
         "poolSize": "Kích thước bể bơi"
       },
       "defaultOutbound": "Outbound mặc định",
-      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách)."
+      "defaultOutboundDesc": "Lưu lượng không khớp quy tắc định tuyến dùng outbound này (mục đầu danh sách).",
+      "defaultOutboundSubscribed": "Outbound mặc định đến từ một đăng ký vì outbound của đăng ký đó là mục đang bật đầu tiên trong danh sách. Bạn có thể thay đổi điều này ở trang Outbound.",
+      "untaggedOutbound": "Không có thẻ · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3033,6 +3078,16 @@
       "tgid_prompt": "🆔 Người dùng TG mặc định: {{ .ClientTGID }}\n\nGửi id số của người dùng để gắn vào client này, hoặc gửi - / none để xóa.",
       "cancel": "❌ Quá trình đã bị hủy! \n\nBạn có thể bắt đầu lại bất cứ lúc nào bằng cách nhập /start. 🔄",
       "error_add_client": "⚠️ Lỗi:\n\n {{ .error }}",
+      "flow_label": "🔀 Luồng: {{ .Flow }}",
+      "flow_none": "Không",
+      "flow_scope_note": "Luồng chỉ áp dụng cho các inbound VLESS tương thích; các inbound đã gắn khác dùng Không.",
+      "flow_attach_hint": "Gắn inbound VLESS tương thích để chọn Luồng.",
+      "flow_not_applicable": "Luồng không áp dụng được: không có inbound nào đã gắn hỗ trợ nó.",
+      "flow_check_failed": "⚠️ Không thể kiểm tra tính tương thích Luồng cho tất cả inbound đã gắn.",
+      "flow_cleared": "Đã xóa Luồng: không còn inbound VLESS tương thích nào được gắn.",
+      "flow_not_supported": "Luồng đã chọn không được inbound đã gắn nào hỗ trợ.",
+      "flow_saved_mismatch": "⚠️ Máy khách {{ .ClientEmail }} đã được lưu, nhưng không thể áp dụng Luồng yêu cầu {{ .Requested }} (thực tế: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Máy khách {{ .ClientEmail }} đã được lưu, nhưng xác minh Luồng thất bại: {{ .Error }}",
       "incorrect_input": "Dữ liệu bạn nhập không hợp lệ.\nCác chuỗi phải liền mạch và không có dấu cách.\nVí dụ đúng: aaaaaa\nVí dụ sai: aaa aaa 🚫",
       "broadcastAskText": "📤 Phát tin: gửi cho tôi tin nhắn để chuyển tới khách hàng của bạn — văn bản, ảnh, video, tệp hoặc cả bộ ảnh.",
       "broadcastAlreadyRunning": "❗ Một bản phát đang chạy, hãy đợi nó hoàn tất.",
@@ -3082,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Cài <b>v2rayNG</b> hoặc <b>Hiddify</b> từ Google Play.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, nhấn <b>+</b> → <b>Import from clipboard</b>.\n4. Làm mới đăng ký, chọn máy chủ rồi kết nối.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Cài <b>Hiddify</b> hoặc <b>v2rayN</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
       "guideMacos": "💻 <b>macOS</b>\n1. Cài <b>Hiddify</b> hoặc <b>V2Box</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Cài <b>Hiddify</b> (AppImage) hoặc <b>Nekoray</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Cài <b>Hiddify</b> (AppImage) hoặc <b>Nekoray</b>.\n2. Mở trang link đăng ký trong bot này và sao chép URL của bạn.\n3. Trong ứng dụng, thêm một đăng ký và dán URL vào.\n4. Cập nhật đăng ký, chọn máy chủ rồi kết nối.",
+      "subLeakDetected": "Nghi ngờ chia sẻ đăng ký: {{ .Count }} địa chỉ khác nhau (giới hạn {{ .Limit }}) trong {{ .Hours }} giờ"
     },
     "buttons": {
       "closeKeyboard": "❌ Đóng Bàn Phím",
@@ -3158,6 +3214,8 @@
       "successfulOperation": "✅ Thành công!",
       "errorOperation": "❗ Lỗi Trong Quá Trình Thực Hiện.",
       "getInboundsFailed": "❌ Không Thể Lấy Được Inbounds",
+      "inboundUnavailable": "❌ Inbound này không còn khả dụng.",
+      "inboundCannotHostClients": "❌ Inbound này không thể có máy khách.",
       "getClientsFailed": "❌ Không thể lấy khách hàng.",
       "canceled": "❌ {{ .Email }} : Thao Tác Đã Bị Hủy.",
       "clientRefreshSuccess": "✅ {{ .Email }} : Cập Nhật Thành Công Cho Khách Hàng.",

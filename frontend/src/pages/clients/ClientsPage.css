@@ -67,6 +67,19 @@
   background: var(--bg-card);
 }
 
+@media (max-width: 768px) {
+  /* Cover the reserved drawer strip above the sticky filter so scrolled cards
+     neither show through nor take taps there; height mirrors the filter offset. */
+  .clients-page .content-area::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto;
+    height: 60px;
+    z-index: 11;
+    background: var(--bg-page);
+  }
+}
+
 .filter-bar.mobile > * {
   flex: 0 0 auto;
 }
@@ -299,15 +312,15 @@
   min-width: 100%;
 }
 
-/* Keep status and relative-expiry badges on one line without bleeding across cells. */
+/* Status and relative-expiry badges stay inside their cell by wrapping at spaces: a translated
+   label is longer than its column, and cutting it off hides what it says. */
 .clients-page .client-inline-tag,
 .clients-page .client-nowrap-col .ant-tag {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
   margin-inline-end: 0;
 }
 

@@ -50,7 +50,7 @@ func inboundSnapshotRevisionEntry() snapshotRevisionEntry {
 	return snapshotRevisionEntry{
 		value:       &model.Inbound{},
 		table:       "inbounds",
-		ignore:      map[string]bool{"up": true, "down": true},
+		ignore:      map[string]bool{"up": true, "down": true, "node_delivered_fp": true},
 		scopeUpdate: true,
 	}
 }

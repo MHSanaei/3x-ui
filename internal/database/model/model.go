@@ -83,6 +83,9 @@ type Inbound struct {
 	ShareAddrStrategy string   `json:"shareAddrStrategy" form:"shareAddrStrategy" gorm:"column:share_addr_strategy;default:node" validate:"omitempty,oneof=node listen custom"`
 	ShareAddr         string   `json:"shareAddr" form:"shareAddr" gorm:"column:share_addr"`
 
+	// Last confirmed wire payload SHA-256 on this inbound's node (#7762); empty means unknown.
+	NodeDeliveredFp string `json:"-" form:"-" gorm:"->;column:node_delivered_fp;not null;default:''"`
+
 	DisableFlow bool `json:"disableFlow" form:"disableFlow" gorm:"column:disable_flow;default:false" example:"false"`
 
 	// OriginNodeGuid is the panelGuid of the node that physically hosts this

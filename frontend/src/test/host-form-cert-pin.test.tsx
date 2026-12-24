@@ -159,16 +159,12 @@ describe('Host form pinned certificate fetch', () => {
     expect(save.mock.calls[0][0].pinnedPeerCertSha256).toEqual([PINNED_HEX, FETCHED_HEX]);
   });
 
-  // Ambiguous, CIDR, QUIC, REALITY, unknown-transport, and invalid-port hosts must never auto-probe.
+  // Ambiguous, CIDR, QUIC, REALITY and invalid-port hosts must never auto-probe. One row per probe
+  // argument (protocol, ALPN, network); protocol-capabilities.test.ts pins the full transport matrix.
   it.each([
     [
       'multiple addresses',
       { hosts: ['a.example.com', 'b.example.com'], port: 443 },
-      [tlsInbound()],
-    ],
-    [
-      'mixed CIDR and address',
-      { hosts: ['10.0.0.0/8', 'edge.example.com'], port: 443 },
       [tlsInbound()],
     ],
     ['single CIDR', { hosts: ['10.0.0.0/8'], port: 443 }, [tlsInbound()]],
@@ -198,34 +194,14 @@ describe('Host form pinned certificate fetch', () => {
       [tlsInbound({ protocol: 'hysteria', network: 'udp' })],
     ],
     [
-      'masque QUIC inbound',
-      { hosts: ['edge.example.com'], port: 443, alpn: ['h3'] },
-      [tlsInbound({ protocol: 'masque', network: 'masque' })],
-    ],
-    [
       'masque inbound without h2 ALPN',
       { hosts: ['edge.example.com'], port: 443, alpn: [] },
-      [tlsInbound({ protocol: 'masque', network: 'masque' })],
-    ],
-    [
-      'masque inbound with h2 and h3 ALPN',
-      { hosts: ['edge.example.com'], port: 443, alpn: ['h2', 'h3'] },
       [tlsInbound({ protocol: 'masque', network: 'masque' })],
     ],
     [
       'XHTTP inbound (ordinary TCP)',
       { hosts: ['edge.example.com'], port: 443, alpn: [] },
       [tlsInbound({ network: 'xhttp' })],
-    ],
-    [
-      'XHTTP inbound (HTTP/3 ALPN)',
-      { hosts: ['edge.example.com'], port: 443, alpn: ['h3'] },
-      [tlsInbound({ network: 'xhttp' })],
-    ],
-    [
-      'XDRIVE inbound',
-      { hosts: ['edge.example.com'], port: 443 },
-      [tlsInbound({ network: 'xdrive' })],
     ],
     [
       'REALITY inbound with same security',
@@ -236,16 +212,6 @@ describe('Host form pinned certificate fetch', () => {
       'non-TLS inbound with same security',
       { hosts: ['edge.example.com'], port: 443, security: 'same' },
       [tlsInbound({ security: 'none' })],
-    ],
-    [
-      'unknown transport metadata',
-      { hosts: ['edge.example.com'], port: 443 },
-      [tlsInbound({ network: undefined })],
-    ],
-    [
-      'unsupported mKCP transport',
-      { hosts: ['edge.example.com'], port: 443 },
-      [tlsInbound({ network: 'kcp' })],
     ],
     ['missing effective port', { hosts: ['edge.example.com'], port: 0 }, [tlsInbound({ port: 0 })]],
     [

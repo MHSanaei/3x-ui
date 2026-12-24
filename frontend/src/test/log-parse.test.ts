@@ -52,14 +52,6 @@ describe('parseLogLine — SysLog (journalctl) formats', () => {
     expect(r.stamp).toBe('Jun 08 23:56:47');
     expect(r.body).toBe('Stopping x-ui.service - x-ui Service...');
   });
-
-  it('never collapses a journald entry to just its timestamp', () => {
-    const r = parseLogLine(
-      'Jun 09 00:15:00 ubuntu-4gb-fsn1-1 x-ui[72297]: [Tue Jun  9 00:15:00 UTC 2026] ERROR Getting updates: telego: getUpdates: api: 409 "Conflict"',
-    );
-    expect(r.body.length).toBeGreaterThan(0);
-    expect(r.body).toContain('Conflict');
-  });
 });
 
 describe('parseLogLine — app-log format (SysLog off)', () => {

@@ -11,6 +11,9 @@ on:
       - "Makefile"
       - "install.sh"
       - "deploy/test/installer-panel-port.sh"
+      - "deploy/postgres-maintenance/**"
+      - "scripts/install-postgres-maintenance.sh"
+      - "scripts/test/postgres-maintenance-systemd.sh"
       - ".github/workflows/ci.yml"
       - "x-ui.sh"
       - "scripts/lib/ip-ssl.sh"
@@ -32,6 +35,9 @@ on:
       - "Makefile"
       - "install.sh"
       - "deploy/test/installer-panel-port.sh"
+      - "deploy/postgres-maintenance/**"
+      - "scripts/install-postgres-maintenance.sh"
+      - "scripts/test/postgres-maintenance-systemd.sh"
       - ".github/workflows/ci.yml"
       - "x-ui.sh"
       - "scripts/lib/ip-ssl.sh"
@@ -358,6 +364,10 @@ jobs:
             TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
             TestNodeFirstUseReachesLinkedInboundsPostgres
             TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestAdjustTrafficsScopedBystanderIsolationPostgres
+            TestAdjustTrafficsConcurrentActivationKeepsWinningDeadlinePostgres
+            TestAdjustTrafficsMovePhaseAndStalePositivePostgres
+            TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
             TestNodeCutOffReachesLinkedInboundsPostgres
             TestClientCutOffByNodeUsageComesBackPostgres
@@ -459,14 +469,15 @@ jobs:
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache|TestPostgresSnapshotJITThresholdGuardrails|TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation|TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestSnapshotRevisionInboundsTriggerScopedColumns|TestClientInboundReverseIndexMigration|TestMigrateInboundNodeDeliveredFpColumnAndReadOnly|TestNodeTrafficSnapshotMatchesLegacyAttachedRoster|TestMasterSnapshotClientVersionsMatchesLegacyExists|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache|TestPostgresSnapshotJITThresholdGuardrails|TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation|TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 24 ]; then
-            echo "expected 24 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 25 ]; then
+            echo "expected 25 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
           grep -q -- '^    --- PASS: TestClientInboundReverseIndexMigration/postgres ' /tmp/postgres-node-snapshot.log
           grep -q -- '^    --- PASS: TestSnapshotRevisionInboundsTriggerScopedColumns/postgres ' /tmp/postgres-node-snapshot.log
+          grep -q -- '^    --- PASS: TestMigrateInboundNodeDeliveredFpColumnAndReadOnly/postgres ' /tmp/postgres-node-snapshot.log
           grep -q -- '^--- PASS: TestPostgresSnapshotJITThresholdGuardrails ' /tmp/postgres-node-snapshot.log
           grep -q -- '^--- PASS: TestMasterSnapshotRevisionProductionPathsJITAndPoolIsolation ' /tmp/postgres-node-snapshot.log
           grep -q -- '^--- PASS: TestMasterSnapshotRevisionSQLiteSkipsPostgresJITSQL ' /tmp/postgres-node-snapshot.log
@@ -479,6 +490,8 @@ jobs:
             TestPostgresClientsBloatMissingExtensionAndPermissionDenied
             TestPostgresClientsBloatThresholdsAndReadOnlyNoMutation
             TestPostgresClientsBloatMaintenanceAdmissionAndCancellation
+            TestPostgresClientsBloatFollowsThePanelSearchPath
+            TestPostgresClientsBloatFailureNamesItsCause
             TestPostgresClientsBloatSQLiteNoOp
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
@@ -772,6 +785,164 @@ jobs:
             exit 1
           fi
 
+  # PostgreSQL clients maintenance runs on a disposable local cluster so the
+  # runner's real data-directory/WAL headroom checks can stat the server files.
+  postgres-maintenance:
+    name: postgres-maintenance-pg${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 18]
+    env:
+      GO_CACHE: test
+      XUI_DB_TYPE: postgres
+      XUI_TEST_PG_DSN: "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
+      XUI_DB_DSN: "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v7
+      - *setup-go
+      - *restore-go-cache
+      - name: Stub internal/web/dist for go:embed
+        run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Install PostgreSQL ${{ matrix.pg }}, pg_repack and pgstattuple
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates gnupg postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get update
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-client-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-repack"
+          test -f "/usr/share/postgresql/${{ matrix.pg }}/extension/pgstattuple.control"
+          test -x "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_repack"
+          sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_repack"
+      - name: Start disposable PostgreSQL ${{ matrix.pg }} cluster
+        run: |
+          set -euo pipefail
+          pg_major="${{ matrix.pg }}"
+          pg_bin="/usr/lib/postgresql/${pg_major}/bin"
+          sudo pg_ctlcluster "${pg_major}" main stop || true
+          pg_data="${RUNNER_TEMP}/pgdata-${pg_major}"
+          rm -rf "$pg_data"
+          "${pg_bin}/initdb" -D "$pg_data" -U postgres -A trust --no-locale -E UTF8
+          "${pg_bin}/pg_ctl" -D "$pg_data" -l "${RUNNER_TEMP}/postgres-${pg_major}.log" \
+            -o "-p 5432 -h 127.0.0.1 -k ${RUNNER_TEMP}" start
+          for _ in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "${RUNNER_TEMP}/postgres-${pg_major}.log" >&2
+          exit 1
+      - name: PostgreSQL maintenance runner and representative workload tests
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"
+          go test ./internal/pgmaintenance -count=1 -v | tee /tmp/postgres-maintenance-pg.log
+          if grep -q '^--- SKIP:' /tmp/postgres-maintenance-pg.log; then
+            echo "maintenance tests skipped on PostgreSQL ${{ matrix.pg }}" >&2
+            exit 1
+          fi
+          tests=(
+            TestRunnerCompactsBloatedClientsAndVerifiesCleanup
+            TestRunnerSkipsContendedAndUnenrolledHosts
+            TestRunnerRecoveryRequiredBlocksAutomaticRetryAndRecoversExplicitly
+            TestRunnerSkipsInsufficientDiskHeadroom
+            TestRunnerRejectsRelocatedPostgresUntilReenrollment
+            TestPostgresCoordinationLocksAndSessionLoss
+            TestRunnerCompactsUnderConcurrentClientWrites
+            TestRunnerCleanFailureLeavesVerifiedCleanup
+            TestRunnerCoordinatorDeathLeavesDurableMarkerForExplicitRecovery
+            TestRunnerRefusesReplacedTargetRelation
+            TestEnrollRejectsRoleWithoutTableOwnership
+            TestRunnerRejectsPrivilegedConnection
+            TestHostGuardSurvivesBackupChildAndScopesTarget
+            TestRunnerCoordinatorSessionLossDuringExecutionRequiresRecovery
+            TestRunnerCancellationLeavesBlockerSessionAlive
+            TestRunnerRefusesUnsupportedExtensionsAndBadTargets
+            TestRunnerRefusesUntrustedSettingsShape
+            TestEnrollRejectsUnsupportedClientSchema
+            TestMaintenanceRepresentativeWorkload
+            TestPreflightAndProvisionRestrictedOwner
+            TestPreflightRejectsPrivilegedCustomSchemaAndUnexpectedObjects
+            TestProvisionAndEnrollCoordinateWithActiveOperations
+          )
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: ${test} " /tmp/postgres-maintenance-pg.log
+          done
+      - name: PostgreSQL maintenance backup restore and restore-setting tests
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"
+          tests=(
+            TestPostgresAutoMaintenanceBackupRestoreAndCoordination
+            TestPostgresBackupRefusesWhileCompactionCoordinationIsHeld
+            TestPostgresConcurrentBackupsShareCoordination
+            TestPostgresBackupRestoreWithExtensionsAsPanelRole
+            TestRestorePostgresDumpDisablesAutoMaintenance
+            TestFailedRestorePreservesAutoMaintenanceSetting
+            TestImportSQLiteIntoPostgresDisablesAutoMaintenance
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^(${pattern})$" -count=1 -v | tee /tmp/postgres-maintenance-service.log
+          if grep -q '^--- SKIP:' /tmp/postgres-maintenance-service.log; then
+            echo "maintenance service tests skipped on PostgreSQL ${{ matrix.pg }}" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: ${test} " /tmp/postgres-maintenance-service.log
+          done
+      - name: PostgreSQL pending restore disables automatic maintenance
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"
+          go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestPostgresPanelStartupWaitsForCompactionLease|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker|TestCLISettingEnablePostgresAutoMaintenance)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestPostgresPendingRestoreRetriesBeforeServing ' /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestPostgresPanelStartupWaitsForCompactionLease ' /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker ' /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestCLISettingEnablePostgresAutoMaintenance ' /tmp/postgres-maintenance-restore.log
+      - name: Stop disposable PostgreSQL ${{ matrix.pg }} cluster
+        if: always()
+        run: |
+          "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_ctl" -D "${RUNNER_TEMP}/pgdata-${{ matrix.pg }}" stop -m fast || true
+
+  postgres-maintenance-systemd:
+    name: postgres-maintenance-systemd-pg${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 18]
+    env:
+      GO_CACHE: test
+    steps:
+      - uses: actions/checkout@v7
+      - *setup-go
+      - *restore-go-cache
+      - name: Stub internal/web/dist for go:embed
+        run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Install PostgreSQL ${{ matrix.pg }} and stage panel binary
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg postgresql-common acl
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get update
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-client-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-repack"
+          sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_repack"
+          if ! sudo pg_createcluster --port 55432 --start "${{ matrix.pg }}" xuimaint; then
+            sudo pg_lsclusters || true
+            sudo systemctl status "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager || true
+            sudo journalctl -u "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager -n 40 || true
+            exit 1
+          fi
+          go build -o "${RUNNER_TEMP}/x-ui-pg-maintenance-test" .
+          sudo install -d -m 0755 /usr/local/x-ui
+          sudo install -m 0755 "${RUNNER_TEMP}/x-ui-pg-maintenance-test" /usr/local/x-ui/x-ui
+      - name: Systemd enrollment, provisioning, timer and sandbox integration test
+        run: sudo XUI_TEST_REMOVE_REPACK_BEFORE_PROVISION=1 bash scripts/test/postgres-maintenance-systemd.sh "${{ matrix.pg }}" 55432
+
   codegen:
     runs-on: ubuntu-latest
     steps:
@@ -1007,7 +1178,7 @@ jobs:
 
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
-              "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
+              "sync": ["TestNodeSync", "TestAliasedInboundKeepsMasterEditsAcrossRestart", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
@@ -1282,11 +1453,14 @@ jobs:
         run: |
           shellcheck --severity=style DockerInit.sh DockerEntrypoint.sh deploy/test/smoke-noninteractive.sh deploy/test/installer-panel-port.sh
           shellcheck --severity=error install.sh update.sh x-ui.sh
-          shellcheck --severity=style -e SC1091 scripts/lib/ip-ssl.sh scripts/sync-ip-ssl-helpers.sh scripts/test/ip-ssl-*.sh
-      - name: IP certificate regressions (no ACME orders)
+          shellcheck --severity=style -e SC1091 scripts/lib/ip-ssl.sh scripts/sync-ip-ssl-helpers.sh scripts/test/ip-ssl-*.sh scripts/install-postgres-maintenance.sh scripts/test/postgres-maintenance-systemd.sh scripts/test/postgres-maintenance-menu-test.sh
+      - name: IP certificate and PostgreSQL maintenance shell regressions
         run: |
           bash -n install.sh
           bash -n x-ui.sh
+          bash -n scripts/install-postgres-maintenance.sh
+          bash -n scripts/test/postgres-maintenance-systemd.sh
+          bash scripts/test/postgres-maintenance-menu-test.sh
           bash scripts/sync-ip-ssl-helpers.sh --check
           bash scripts/test/ip-ssl-test.sh
           bash scripts/test/ip-ssl-entrypoint-test.sh

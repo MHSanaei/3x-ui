@@ -1,9 +1,20 @@
 package common
 
 import (
+	"math"
 	"strconv"
 	"unicode/utf8"
 )
+
+// FirstUseDays is a start-after-first-use period, stored as negative milliseconds, in days
+// the way the panel's client list shows it: two decimals, "<0.01" below that.
+func FirstUseDays(expiryTime int64) string {
+	days := float64(-expiryTime) / 86400000
+	if days < 0.01 {
+		return "<0.01"
+	}
+	return strconv.FormatFloat(math.Round(days*100)/100, 'f', -1, 64)
+}
 
 // FormatTraffic formats traffic bytes into human-readable units (B, KB, MB, GB, TB, PB).
 func FormatTraffic(trafficBytes int64) string {

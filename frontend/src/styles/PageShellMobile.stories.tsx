@@ -1,23 +1,17 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Card, ConfigProvider, Layout } from 'antd';
+import { Card, Layout } from 'antd';
 import { expect, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import HostsPage from '@/pages/hosts/HostsPage';
+import { FullbleedHost, MOBILE_VIEWPORTS } from '@/test/storybook-mobile';
 import '@/styles/page-shell.css';
 import '@/styles/page-cards.css';
 import '@/pages/clients/ClientsPage.css';
-
-const VIEWPORTS = {
-  mobile320: { name: 'Mobile 320', styles: { width: '320px', height: '720px' } },
-  mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } },
-  mobile768: { name: 'Mobile 768', styles: { width: '768px', height: '900px' } },
-  desktop769: { name: 'Desktop 769', styles: { width: '769px', height: '900px' } },
-} as const;
 
 const PAGE_SHELL_ROUTES = [
   { className: 'clients-page', expectedSidePadding: '8px' },
@@ -28,29 +22,6 @@ const PAGE_SHELL_ROUTES = [
   { className: 'xray-page', expectedSidePadding: '12px' },
   { className: 'settings-page', expectedSidePadding: '12px' },
 ] as const;
-
-// Strip Storybook preview's outer 24px padding so real viewport geometry and
-// documentElement.scrollWidth match the production panel layout.
-function FullbleedHost({ rtl = false, children }: { rtl?: boolean; children: React.ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const parent = ref.current?.parentElement;
-    if (!parent) return;
-    const prevPadding = parent.style.padding;
-    const prevMinWidth = parent.style.minWidth;
-    parent.style.padding = '0';
-    parent.style.minWidth = '0';
-    return () => {
-      parent.style.padding = prevPadding;
-      parent.style.minWidth = prevMinWidth;
-    };
-  }, []);
-  return (
-    <div ref={ref} dir={rtl ? 'rtl' : 'ltr'} style={{ width: '100%' }}>
-      {rtl ? <ConfigProvider direction="rtl">{children}</ConfigProvider> : children}
-    </div>
-  );
-}
 
 function HostsFixture({ rtl = false }: { rtl?: boolean }) {
   const [queryClient] = useState(
@@ -176,7 +147,7 @@ const meta = {
   component: HostsFixture,
   parameters: {
     a11y: { disable: true },
-    viewport: { options: VIEWPORTS },
+    viewport: { options: MOBILE_VIEWPORTS },
   },
 } satisfies Meta<typeof HostsFixture>;
 
@@ -265,6 +236,13 @@ export const AllSevenPagesAndStickyFilter390: Story = {
         expect(sticky.getBoundingClientRect().top).toBeGreaterThanOrEqual(
           drawerHandle.getBoundingClientRect().bottom - 1,
         );
+        const cover = getComputedStyle(contentArea, '::before');
+        expect(cover.content).not.toBe('none');
+        expect(cover.position).toBe('fixed');
+        expect(cover.height).toBe('60px');
+        expect(cover.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+      } else {
+        expect(getComputedStyle(contentArea, '::before').content).toBe('none');
       }
     }
   },

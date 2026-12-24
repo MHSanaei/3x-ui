@@ -13,6 +13,8 @@ import (
 // admins of a group chat filling in one client between them.
 func TestAddClientDraftIsPerAdminInGroupChat(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	seedRealityInbound(t, "seed-1", "one", 4460)
+	seedRealityInbound(t, "seed-2", "two", 4461)
 
 	const (
 		groupChat = int64(-1001234567890)

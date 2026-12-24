@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Elige sabiamente, ya que las versiones anteriores pueden no ser compatibles con las configuraciones actuales.",
       "updatePanel": "Actualizar panel",
       "panelUpdateDesc": "Esto actualizará 3X-UI a la última versión y reiniciará el servicio del panel.",
+      "panelUpdateDockerNotice": "Este panel se ejecuta desde una imagen de Docker y no puede actualizarse en el lugar. Descargue la imagen y etiqueta configuradas y vuelva a crear el contenedor en el host, o actualice el código fuente y reconstruya en instalaciones de Compose basadas en compilación.",
       "currentPanelVersion": "Versión actual del panel",
       "latestPanelVersion": "Última versión del panel",
       "panelUpToDate": "El panel está actualizado",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "Actualización disponible",
       "updateConfirmTitle": "¿Actualizar {count} nodo(s) a la última versión?",
       "updateConfirmContent": "Cada nodo seleccionado descarga la última versión y se reinicia con ella. Solo se actualizan los nodos habilitados y en línea.",
+      "updateChannelKeep": "Mantener el canal actual de cada nodo",
+      "updateChannelStable": "Cambiar al canal estable",
+      "updateStableChannelWarning": "Cambiar un nodo dev al canal estable puede degradar el panel; haz una copia de seguridad primero. Solo se aplica a esta actualización y no cambia la configuración guardada del nodo.",
+      "updateUnsupportedVersion": "Las actualizaciones de canal gestionadas requieren el panel v3.4.1+ o una compilación dev+<commit>; actualiza directamente en el nodo.",
       "updateDevChannel": "Actualizar al canal de desarrollo (último commit)",
       "testConnection": "Probar conexión",
       "connectionOk": "Conexión correcta ({ms} ms)",
@@ -2179,7 +2184,32 @@
       "wechatReportTime": "Horario del informe",
       "wechatReportTimeDesc": "Usa una expresión cron o un valor como @daily.",
       "wechatEvents": "Alertas de eventos",
-      "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales."
+      "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales.",
+      "postgresMaintenance": {
+        "title": "Mantenimiento de PostgreSQL",
+        "descriptionText": "El interruptor define el estado deseado; la insignia muestra la preparación verificada del host. Solo se ejecuta cuando public.clients supera todos los umbrales de bloat y pasan las comprobaciones de seguridad del host, usando la zona horaria local del servidor.",
+        "setupHint": "Para aprovisionar y registrar este host, ejecuta sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Hora de mantenimiento",
+        "timeDesc": "Ventana diaria en hora local del servidor HH:mm con 5 minutos de gracia. Los cambios se aplican sin reiniciar el panel.",
+        "status": {
+          "disabled": "Deshabilitado",
+          "ready": "Listo",
+          "not_configured": "No configurado",
+          "unsupported": "No compatible",
+          "running": "En ejecución",
+          "skipped": "Omitido",
+          "last_run_successful": "Última ejecución correcta",
+          "recovery_required": "Recuperación necesaria"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Introduce la hora de mantenimiento como HH:mm en formato de 24 horas.",
+      "subLeakAlertEnable": "Posible uso compartido de la suscripción",
+      "subLeakAlertEnableDesc": "Las alertas no se garantizan. Los proveedores externos reciben muestras de correos e IP o prefijos IPv6 /64. El uso de varias direcciones puede ser legítimo.",
+      "subLeakAlertMaxIPs": "Máximo de direcciones distintas",
+      "subLeakAlertMaxIPsDesc": "Los recuentos pueden ser mínimos cuando se agota la capacidad.",
+      "subLeakAlertWindowHours": "Ventana de detección (horas)",
+      "subLeakAlertWindowHoursDesc": "El historial en memoria se pierde al recargar, reiniciar o desalojar entradas. IPv6 se agrupa por /64.",
+      "eventSubLeakDetected": "Posible uso compartido de la suscripción"
     },
     "xray": {
       "openvpnImport": {
@@ -2314,7 +2344,8 @@
         "dest": "Destino",
         "inbound": "Entrante",
         "balancer": "Equilibrador",
-        "useComma": "Elementos separados por comas"
+        "useComma": "Elementos separados por comas",
+        "targetUnavailable": "Se omite mientras {tag} esté desactivado o no disponible."
       },
       "routing": {
         "dragToReorder": "Arrastra para reordenar"
@@ -2480,7 +2511,19 @@
         "server": "Servidor",
         "city": "Ciudad",
         "allCities": "Todas las ciudades",
-        "moveToTop": "Mover al principio"
+        "moveToTop": "Mover al principio",
+        "disableTitle": "¿Desactivar {tag}?",
+        "disableHeader": "Hasta que lo vuelvas a activar:",
+        "disableRule": "Se omite la regla {label}",
+        "disableMasterRules": "Reglas de un panel maestro omitidas: {n}",
+        "disableBalancer": "El balanceador {tag} queda fuera de uso (sin destinos)",
+        "disableChained": "La salida {tag} queda fuera de uso (se conecta a través de esta)",
+        "disableDefault": "La salida predeterminada pasa a ser {tag}",
+        "disableDefaultUntagged": "La salida predeterminada pasa a ser una salida {protocol} sin etiqueta",
+        "disableFallThrough": "El tráfico de una regla omitida pasa a la siguiente regla coincidente o a la salida predeterminada.",
+        "lastEnabled": "Al menos una salida debe permanecer activada.",
+        "unavailable": "No disponible",
+        "unavailableVia": "Se conecta a través de {tag}, que está desactivada o no disponible."
       },
       "outboundSub": {
         "manage": "Suscripciones",
@@ -2804,7 +2847,9 @@
         "poolSize": "Tamaño del grupo"
       },
       "defaultOutbound": "Salida predeterminada",
-      "defaultOutboundDesc": "El tráfico que no coincide con ninguna regla de enrutamiento usa esta salida (la primera de la lista)."
+      "defaultOutboundDesc": "El tráfico que no coincide con ninguna regla de enrutamiento usa esta salida (la primera de la lista).",
+      "defaultOutboundSubscribed": "La salida predeterminada proviene de una suscripción, porque su salida es la primera activa de la lista. Puedes cambiarlo en la página de salidas.",
+      "untaggedOutbound": "Sin etiqueta · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3033,6 +3078,16 @@
       "tgid_prompt": "🆔 Usuario TG predeterminado: {{ .ClientTGID }}\n\nEnvía el id numérico del usuario para vincularlo a este cliente, o envía - / none para borrarlo.",
       "cancel": "❌ ¡Proceso cancelado! \n\nPuedes /start de nuevo en cualquier momento. 🔄",
       "error_add_client": "⚠️ Error:\n\n {{ .error }}",
+      "flow_label": "🔀 Flujo: {{ .Flow }}",
+      "flow_none": "Ninguno",
+      "flow_scope_note": "El flujo solo se aplica a los inbounds VLESS compatibles; los demás inbounds adjuntos usan Ninguno.",
+      "flow_attach_hint": "Adjunta un inbound VLESS compatible para elegir el flujo.",
+      "flow_not_applicable": "El flujo no es aplicable: ningún inbound adjunto lo admite.",
+      "flow_check_failed": "⚠️ No se pudo comprobar la compatibilidad del flujo para todos los inbounds adjuntos.",
+      "flow_cleared": "Flujo borrado: no queda ningún inbound VLESS compatible adjunto.",
+      "flow_not_supported": "El flujo seleccionado no es compatible con ningún inbound adjunto.",
+      "flow_saved_mismatch": "⚠️ El cliente {{ .ClientEmail }} se guardó, pero no se pudo aplicar el flujo solicitado {{ .Requested }} (actual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ El cliente {{ .ClientEmail }} se guardó, pero falló la verificación del flujo: {{ .Error }}",
       "incorrect_input": "Tu entrada no es válida.\nLas frases deben ser continuas sin espacios.\nEjemplo correcto: aaaaaa\nEjemplo incorrecto: aaa aaa 🚫",
       "broadcastAskText": "📤 Difusión: envíame el mensaje para entregarlo a tus clientes — texto, foto, vídeo, archivo o un álbum completo.",
       "broadcastAlreadyRunning": "❗ Ya hay una difusión en curso, espera a que termine.",
@@ -3082,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Instala <b>v2rayNG</b> o <b>Hiddify</b> desde Google Play.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, pulsa <b>+</b> → <b>Import from clipboard</b>.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Instala <b>Hiddify</b> o <b>v2rayN</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
       "guideMacos": "💻 <b>macOS</b>\n1. Instala <b>Hiddify</b> o <b>V2Box</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Instala <b>Hiddify</b> (AppImage) o <b>Nekoray</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Instala <b>Hiddify</b> (AppImage) o <b>Nekoray</b>.\n2. Abre la página de enlaces de suscripción en este bot y copia tu URL.\n3. En la app, añade una suscripción y pega la URL.\n4. Actualiza la suscripción, elige un servidor y conéctate.",
+      "subLeakDetected": "Posible suscripción compartida: {{ .Count }} direcciones distintas (límite {{ .Limit }}) en {{ .Hours }} horas"
     },
     "buttons": {
       "closeKeyboard": "❌ Cerrar Teclado",
@@ -3158,6 +3214,8 @@
       "successfulOperation": "✅ ¡Exitosa!",
       "errorOperation": "❗ Error en la Operación.",
       "getInboundsFailed": "❌ Error al obtener las entradas",
+      "inboundUnavailable": "❌ Este inbound ya no está disponible.",
+      "inboundCannotHostClients": "❌ Este inbound no puede tener clientes.",
       "getClientsFailed": "❌ No se pudo obtener los clientes.",
       "canceled": "❌ {{ .Email }} : Operación cancelada.",
       "clientRefreshSuccess": "✅ {{ .Email }} : Cliente actualizado exitosamente.",

@@ -8,6 +8,7 @@ import { activateOnKey } from '@/utils/a11y';
 import { Protocols } from '@/schemas/primitives';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
+import { delayedDaysLabel } from '@/lib/clients/delayed-start';
 import { wireguardServerPublicKey } from '@/lib/xray/inbound-link';
 import MixedProxyLinks from './MixedProxyLinks';
 import { infoLinkInput, tunnelInfoOutputs } from './peerLinks';
@@ -451,9 +452,7 @@ export default function InboundInfoModal({
                   {IntlUtil.formatDate(clientSettings!.expiryTime!, datepicker)}
                 </Tag>
               ) : (clientSettings?.expiryTime ?? 0) < 0 ? (
-                <Tag color="green">
-                  {clientSettings!.expiryTime! / -86400000} {t('day')}
-                </Tag>
+                <Tag color="green">{delayedDaysLabel(clientSettings!.expiryTime!)}</Tag>
               ) : (
                 <Tag color="purple">
                   <InfinityIcon />

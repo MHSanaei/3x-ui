@@ -52,17 +52,19 @@ file locations when it can answer in one hop.
 - `internal/pia/` — PIA WireGuard protocol client (auth, signed server list, `/addKey`).
 - `internal/sub/` — subscription server (raw / JSON / Clash).
 - `internal/eventbus/` — in-process pub/sub (outbound/node health, xray.crash,
-  cpu.high, memory.high, login.attempt, client.traffic.high).
+  cpu.high, memory.high, login.attempt, client.traffic.high, sub.leak.detected).
 - `internal/trafficalert/` — in-memory sliding-window detector behind the
   client.traffic.high alert, fed once a minute from the committed usage counters.
+- `internal/subleak/` — in-memory detector behind the sub.leak.detected alert:
+  the subscription server records each fetch's address, a job drains it once a minute.
 - `internal/logger/`, `internal/util/` (link, crypto, sys, ldap, …),
   `internal/tunnelmonitor/` — shared infrastructure.
 - `internal/web/` — Gin server (embeds `dist/` + `translation/`).
   - `controller/` — panel + REST API handlers; OpenAPI at /panel/api/openapi.json.
   - `service/` — business logic (InboundService, SettingService, XrayService,
     node sync); subpackages tgbot/, discord/, email/, outbound/, panel/, integration/.
-  - `job/` — 20 cron jobs (traffic, fail2ban IP-limit, node heartbeat/sync, LDAP,
-    CPU/memory watchdogs, client traffic alert, …); full table in `docs/architecture.md` §5.4.
+  - `job/` — 27 cron jobs (traffic, fail2ban IP-limit, node heartbeat/sync, LDAP,
+    CPU/memory watchdogs, client traffic and sharing alerts, …); full table in `docs/architecture.md` §5.4.
   - `middleware/`, `entity/`, `global/`, `session/` (CSRF), `network/`,
     `runtime/` (master/sub-node over mTLS), `websocket/`.
   - `mcp/` — MCP server at `POST /panel/api/mcp` (official go-sdk, stateless).

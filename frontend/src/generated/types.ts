@@ -63,6 +63,8 @@ export interface AllSetting {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -173,6 +175,9 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
@@ -285,6 +290,9 @@ export interface AllSettingView {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceStatus: string;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -395,6 +403,9 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
