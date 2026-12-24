@@ -26,6 +26,9 @@ const (
 
 	// Client usage
 	EventClientTrafficHigh EventType = "client.traffic.high"
+
+	// Subscription leak detection
+	EventSubLeakDetected EventType = "sub.leak.detected"
 )
 
 // Event is the unit of information flowing through the bus.
@@ -80,4 +83,23 @@ type ClientTrafficData struct {
 type ClientTrafficUsage struct {
 	Email string
 	Bytes int64
+}
+
+// SubLeakData reports subscriptions one check found fetched from more than LimitIPs distinct
+// addresses within WindowHours. What does not fit one alert follows in the next.
+type SubLeakData struct {
+	Subscriptions []SubLeak
+	LimitIPs      int
+	WindowHours   int
+}
+
+// SubLeak is one such subscription. Label stands for it without being its bearer id.
+type SubLeak struct {
+	Label                 string
+	Emails                []string
+	MoreEmails            int
+	MoreEmailsApprox      bool
+	DistinctIPs           int
+	DistinctIPsLowerBound bool
+	SampleIPs             []string
 }

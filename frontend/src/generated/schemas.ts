@@ -183,6 +183,14 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -496,6 +504,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -526,8 +537,26 @@ export const SCHEMAS: Record<string, unknown> = {
       "subKeyFile": {
         "type": "string"
       },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
+      },
       "subListen": {
         "type": "string"
+      },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
       },
       "subPath": {
         "type": "string"
@@ -839,6 +868,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",
@@ -849,6 +879,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -1113,6 +1145,18 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceStatus": {
+        "example": "disabled",
+        "type": "string"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -1426,6 +1470,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -1456,8 +1503,26 @@ export const SCHEMAS: Record<string, unknown> = {
       "subKeyFile": {
         "type": "string"
       },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
+      },
       "subListen": {
         "type": "string"
+      },
+      "subPageEnable": {
+        "nullable": true,
+        "type": "boolean"
       },
       "subPath": {
         "type": "string"
@@ -1681,6 +1746,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
+      "postgresAutoMaintenanceStatus",
       "publicIpRefreshMinutes",
       "publicIpv4Override",
       "publicIpv6Detect",
@@ -1779,6 +1845,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",
@@ -1789,6 +1856,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -5380,7 +5449,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "MixedProxyLink": {
-    "description": "MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous\nset of a noauth inbound, and Plain is \"\" when a colon would make it ambiguous.",
+    "description": "MixedProxyLink is one account's copy formats on an endpoint; Account 0 is the anonymous\nset of a noauth inbound. Plain is \"\" when a colon would make it ambiguous; behind TLS only HTTP is set.",
     "properties": {
       "account": {
         "example": 1,

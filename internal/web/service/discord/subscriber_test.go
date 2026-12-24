@@ -326,6 +326,55 @@ func TestFormatEmbed_ClientTrafficHigh(t *testing.T) {
 	}
 }
 
+func TestFormatEmbed_SubLeakDetected(t *testing.T) {
+	sub := NewSubscriber(setupTestDB(t), NewDiscordService(setupTestDB(t)))
+	long := strings.Repeat("z", 300)
+	embed, ok := sub.FormatEmbed(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "sub-leaked",
+		Data: &eventbus.SubLeakData{
+			LimitIPs:    5,
+			WindowHours: 24,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "sub-leaked",
+					Emails:                []string{"alice", "bob", "evil*\nperson", long},
+					MoreEmails:            2,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           6,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+				},
+				{Label: "other", Emails: []string{"carol"}, DistinctIPs: 7, SampleIPs: []string{"203.0.113.9"}},
+			},
+		},
+	})
+	if !ok {
+		t.Fatal("expected embed for sub.leak.detected")
+	}
+	if embed.Title != "Suspected subscription sharing" || embed.Color != ColorRed {
+		t.Errorf("title = %q color = 0x%X", embed.Title, embed.Color)
+	}
+	if len(embed.Fields) != 2 {
+		t.Fatalf("fields = %+v, want one per subscription", embed.Fields)
+	}
+	first := embed.Fields[0]
+	if first.Name != "Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours" {
+		t.Errorf("first field name = %q", first.Name)
+	}
+	for _, want := range []string{"🔖 sub-leaked", "alice, bob, evil\\* person, zzz", "(+2 approx)", "🌐 198.51.100.1, 198.51.100.2"} {
+		if !strings.Contains(first.Value, want) {
+			t.Errorf("first field value %q lacks %q", first.Value, want)
+		}
+	}
+	if strings.Contains(first.Value, strings.Repeat("z", 129)) {
+		t.Errorf("first field did not cap a long label: %q", first.Value)
+	}
+	if second := embed.Fields[1]; second.Name != "Suspected subscription sharing: 7 distinct addresses (limit 5) within 24 hours" || !strings.Contains(second.Value, "🔖 other") {
+		t.Errorf("second field = %+v", second)
+	}
+}
+
 func TestHandleEvent_EndToEndWithServer(t *testing.T) {
 	settingService := setupTestDB(t)
 	_ = settingService.SetDiscordBotEnable(true)

@@ -124,6 +124,79 @@ func TestBuildFallbacksJSON_DerivesXverFromTheChild(t *testing.T) {
 	}
 }
 
+func TestBuildFallbacksJSON_DerivesDestFromTheChildListen(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	master := mkInbound(t, 30351, model.VLESS, `{"clients":[]}`)
+
+	for listen, want := range map[string]string{
+		"/run/child.sock":      "/run/child.sock",
+		"/run/child.sock,0666": "/run/child.sock",
+		"@child":               "@child",
+		"::1":                  "[::1]:30352",
+		"[::1]":                "[::1]:30352",
+		"10.0.0.5":             "10.0.0.5:30352",
+		"0.0.0.0":              "127.0.0.1:30352",
+	} {
+		t.Run(listen, func(t *testing.T) {
+			child := mkInbound(t, 30352, model.VLESS, `{"clients":[]}`)
+			child.Listen = listen
+			if err := db.Save(child).Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Delete(child) })
+			service := &FallbackService{}
+			if err := service.SetByMaster(tlsFallbackMaster(t, master), []FallbackInput{{ChildId: child.Id}}); err != nil {
+				t.Fatalf("SetByMaster: %v", err)
+			}
+			got, err := service.BuildFallbacksJSON(db, master.Id)
+			if err != nil || len(got) != 1 || got[0]["dest"] != want {
+				t.Fatalf("BuildFallbacksJSON = %v, %v, want dest %q", got, err, want)
+			}
+		})
+	}
+}
+
+// tlsFallbackMaster makes the inbound one that may carry fallbacks and returns its id.
+func tlsFallbackMaster(t *testing.T, master *model.Inbound) int {
+	t.Helper()
+	master.StreamSettings = `{"network":"tcp","security":"tls"}`
+	if err := database.GetDB().Save(master).Error; err != nil {
+		t.Fatal(err)
+	}
+	return master.Id
+}
+
+// One row the core refuses keeps the whole config from starting, so the stored list has to survive.
+func TestSetByMaster_RefusesWhatTheCoreRefuses(t *testing.T) {
+	setupBulkDB(t)
+	id := tlsFallbackMaster(t, mkInbound(t, 30361, model.Trojan, `{"clients":[]}`))
+	service := &FallbackService{}
+	if err := service.SetByMaster(id, []FallbackInput{{Dest: "127.0.0.1:8080", Path: "/ws", Xver: 2}}); err != nil {
+		t.Fatalf("valid fallback: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		row  FallbackInput
+		want string
+	}{
+		"path without a slash": {FallbackInput{Dest: "8080", Path: "GunService"}, `"path" must be empty or start with "/"`},
+		"dest without a port":  {FallbackInput{Dest: "nginx"}, `valid value for every "dest"`},
+		"PROXY protocol 3":     {FallbackInput{Dest: "8080", Xver: 3}, `"xver" only accepts 0, 1, 2`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := service.SetByMaster(id, []FallbackInput{{Dest: "80"}, tc.row})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("SetByMaster = %v, want %q", err, tc.want)
+			}
+			rows, err := service.GetByMaster(id)
+			if err != nil || len(rows) != 1 || rows[0].Path != "/ws" {
+				t.Fatalf("stored fallbacks = %+v, %v, want the previous list", rows, err)
+			}
+		})
+	}
+}
+
 // The running master keeps the fallback it was built with, so turning PROXY protocol on in a
 // linked child must rebuild the master too; an inbound no fallback derives from needs nothing.
 func TestUpdateInbound_FallbackChildChangeRebuildsItsMaster(t *testing.T) {

@@ -3,6 +3,7 @@ package sub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -86,6 +90,7 @@ type SUBController struct {
 	jsonAlwaysArray    bool
 	jsonEnabled        bool
 	clashEnabled       bool
+	pageDisabled       bool
 	subEncrypt         bool
 	updateInterval     string
 
@@ -101,6 +106,7 @@ type SUBController struct {
 	releaseSettingsCache func()
 
 	rateLimiter       *subRateLimiter
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
 	maxDownloadBytes  int
 }
@@ -117,6 +123,7 @@ type subControllerConfig struct {
 	subJsonAlwaysArray     bool
 	subJsonEnabled         bool
 	subClashEnabled        bool
+	subPageEnabled         bool
 
 	subEncrypt     bool
 	remarkTemplate string
@@ -124,6 +131,7 @@ type subControllerConfig struct {
 
 	subJsonMux            string
 	subJsonRules          string
+	subJsonDomainStrategy string
 	subJsonRoutingRules   string
 	subJsonDns            string
 	subJsonFinalMask      string
@@ -147,6 +155,7 @@ type subControllerConfig struct {
 	subIncyRoutingRules  string
 
 	rateLimiter       *subRateLimiter
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
 }
 
@@ -158,6 +167,22 @@ func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBCont
 	return func(c *subControllerConfig) {
 		c.rateLimiter = limiter
 		c.trustedProxyCIDRs = trustedProxyCIDRs
+	}
+}
+
+// SubLeakObserver records one successful fetch for the sharing alert; it must not block.
+type SubLeakObserver func(key subleak.Key, clientIP string, labels func() subleak.Labels)
+
+// subLeakEmailCap is how many clients of one subscription an alert names.
+const subLeakEmailCap = 5
+
+// WithSUBLeakObserver feeds successful fetches to the sharing alert.
+func WithSUBLeakObserver(observe SubLeakObserver, trustedProxyCIDRs string) SUBControllerOption {
+	return func(c *subControllerConfig) {
+		c.leakObserve = observe
+		if trustedProxyCIDRs != "" {
+			c.trustedProxyCIDRs = trustedProxyCIDRs
+		}
 	}
 }
 
@@ -201,6 +226,11 @@ func WithSUBClashEnabled(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subClashEnabled = value }
 }
 
+// WithSUBPageEnabled turns the HTML subscription page on or off; it is on by default.
+func WithSUBPageEnabled(value bool) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subPageEnabled = value }
+}
+
 func WithSUBEncryption(value bool) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subEncrypt = value }
 }
@@ -219,6 +249,10 @@ func WithSUBJsonMux(value string) SUBControllerOption {
 
 func WithSUBJsonRules(value string) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subJsonRules = value }
+}
+
+func WithSUBJsonDomainStrategy(value string) SUBControllerOption {
+	return func(config *subControllerConfig) { config.subJsonDomainStrategy = value }
 }
 
 func WithSUBJsonRoutingRules(value string) SUBControllerOption {
@@ -306,6 +340,7 @@ func defaultSUBControllerConfig() subControllerConfig {
 		remarkTemplate: service.DefaultRemarkTemplate,
 		updateInterval: "12",
 		subProfileMode: service.SubProfileModeNone,
+		subPageEnabled: true,
 	}
 }
 
@@ -326,6 +361,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 	subJsonSvc := NewSubJsonService(config.subJsonMux, config.subJsonRules, config.subJsonFinalMask, config.subJsonRoutingRules, sub)
 	subJsonSvc.SetObservatoryConfig(config.subJsonObservatory)
 	subJsonSvc.SetDnsConfig(config.subJsonDns)
+	subJsonSvc.SetDomainStrategy(config.subJsonDomainStrategy)
 	a := &SUBController{
 		subTitle:            config.subTitle,
 		subSupportUrl:       config.subSupportURL,
@@ -352,6 +388,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		jsonAlwaysArray:    config.subJsonAlwaysArray,
 		jsonEnabled:        config.subJsonEnabled,
 		clashEnabled:       config.subClashEnabled,
+		pageDisabled:       !config.subPageEnabled,
 		subEncrypt:         config.subEncrypt,
 		updateInterval:     config.updateInterval,
 
@@ -363,6 +400,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		releaseSettingsCache: releaseSettingsCache,
 
 		rateLimiter:       config.rateLimiter,
+		leakObserve:       config.leakObserve,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
 		maxDownloadBytes:  MaxSubscriptionDownloadBytes,
 	}
@@ -437,18 +475,29 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
+	}
 	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
+	if a.leakObserve != nil && len(page.Result) > 0 {
+		a.checkSubscriptionLeakFor(c, subscriptionFetchKey(c.Param("subid")), func() []string { return page.Emails }, 0)
+	}
 	return true
 }
 
 func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
+	}
+	if a.pageDisabled {
+		c.String(http.StatusNotFound, "Not Found")
+		return true
 	}
 	page, ok := a.buildSubPageData(c, false)
 	if !ok {
@@ -640,6 +689,54 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 	if observation.omitted > 0 && last > 0 {
 		a.fetchCursors.advance(observation, last)
 	}
+	a.checkSubscriptionLeak(c, observation)
+}
+
+func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
+	if a.leakObserve == nil || observation == nil {
+		return
+	}
+	a.checkSubscriptionLeakFor(c, observation.key, func() []string {
+		emails := make([]string, 0, len(observation.identities))
+		for _, id := range observation.identities {
+			emails = append(emails, id.Email)
+		}
+		return emails
+	}, observation.omitted)
+}
+
+func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Size]byte, emails func() []string, omitted int) {
+	if a.leakObserve == nil || c.Request == nil ||
+		c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
+		return
+	}
+	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
+	a.leakObserve(key, ip, func() subleak.Labels {
+		cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
+		return subleak.Labels{Emails: cleaned, More: more + omitted, MoreApprox: omitted > 0}
+	})
+}
+
+func uniqueCappedEmails(raw []string, capN int) ([]string, int) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, min(len(raw), capN))
+	more := 0
+	for _, rawEmail := range raw {
+		email := eventbus.CleanSubLeakLabel(rawEmail)
+		if email == "" {
+			continue
+		}
+		if _, dup := seen[email]; dup {
+			continue
+		}
+		seen[email] = struct{}{}
+		if len(out) < capN {
+			out = append(out, email)
+		} else {
+			more++
+		}
+	}
+	return out, more
 }
 
 func shouldAutoServeClash(autoDetect, clashEnabled, wantsHTML bool, userAgent string, userAgentRegex *regexp.Regexp) bool {

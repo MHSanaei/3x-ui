@@ -150,7 +150,13 @@ func (l *MaintenanceLease) migrateData(srcPath, dstDSN string, restoring bool) e
 		if restoring && !pending {
 			return errors.New("PostgreSQL restore must be marked pending before copying data")
 		}
-		return copyMigrationData(src, conn)
+		if err := copyMigrationData(src, conn); err != nil {
+			return err
+		}
+		return conn.Model(&model.Setting{}).
+			Where("key = ?", "postgresAutoMaintenanceEnabled").
+			Assign(model.Setting{Value: "false"}).
+			FirstOrCreate(&model.Setting{Key: "postgresAutoMaintenanceEnabled"}).Error
 	})
 }
 

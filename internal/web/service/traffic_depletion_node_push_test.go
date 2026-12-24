@@ -50,18 +50,34 @@ func seedDepletedNodeClient(t *testing.T, nodeID, port int) {
 // A depletion wave used to push every node inbound on the serial writer, one by
 // one with no deadline, so a hanging node froze traffic accounting and client edits.
 func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupConflictDB(t)
 	StartTrafficWriter()
 	t.Cleanup(StopTrafficWriter)
 	nodeID, _ := setupNodeRuntime(t)
 	hanging := &hangingUpdateRuntime{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	runtime.GetManager().SetRuntimeOverride(nodeID, hanging)
-	t.Cleanup(func() { close(hanging.release) })
 	seedDepletedNodeClient(t, nodeID, 46311)
 	seedDepletedNodeClient(t, nodeID, 46313)
 
 	returned := make(chan error, 1)
+	t.Cleanup(func() {
+		close(hanging.release)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// Join the producer before waiting for work it may have dispatched.
+		select {
+		case <-returned:
+		case <-ctx.Done():
+			t.Errorf("join AddTraffic: %v", ctx.Err())
+			return
+		}
+		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+		}
+	})
 	go func() {
+		defer close(returned)
 		_, _, err := (&InboundService{}).AddTraffic(nil, nil)
 		returned <- err
 	}()
@@ -71,15 +87,10 @@ func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
 		t.Fatal("depleted node client was never pushed to its node")
 	}
 
-	writerFree := make(chan error, 1)
-	go func() { writerFree <- submitTrafficWrite(func() error { return nil }) }()
-	select {
-	case err := <-writerFree:
-		if err != nil {
-			t.Fatalf("traffic write while node push hangs: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("traffic writer stayed held while a node push hung")
+	writerCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := submitTrafficWriteContext(writerCtx, func() error { return nil }, false); err != nil {
+		t.Fatalf("traffic write while node push hangs: %v", err)
 	}
 
 	// Two hanging pushes: one at a time they would take twice the push timeout.
@@ -88,7 +99,7 @@ func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AddTraffic: %v", err)
 		}
-	case <-time.After(nodeClientPushTimeout + 2*time.Second):
+	case <-time.After(nodeClientPushTimeout * 3 / 2):
 		t.Fatal("AddTraffic kept waiting on hanging node pushes past one push timeout")
 	}
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -63,8 +64,25 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	// back here. Strip it before validation/storage, otherwise we save
 	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	if err := json.Unmarshal([]byte(newXraySettings), &sections); err == nil {
+		if err := xray.ValidateRouting(sections.Routing); err != nil {
+			return common.NewError("xray template", err)
+		}
+	}
+	return s.saveEditedTemplate(newXraySettings)
+}
+
+// saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
+// routing rule through: that rule is not part of the edit, and refusing would lose the edit.
+func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
 	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
+		return err
+	}
+	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
@@ -106,6 +124,9 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		}
 		if err := validateTunSettings(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
+		}
+		if err := templateInboundCoreBuildError(inbound); err != nil {
+			return common.NewError("xray core rejects inbound \""+inbound.Tag+"\":", err)
 		}
 	}
 	if len(xrayConfig.OutboundConfigs) > 0 {
@@ -360,7 +381,7 @@ func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, w
 		if err != nil {
 			return err
 		}
-		return s.SaveXraySetting(string(outJSON))
+		return s.saveEditedTemplate(string(outJSON))
 	}
 
 	return nil
@@ -441,9 +462,16 @@ func EnsureStatsRouting(raw string) (string, error) {
 		return raw, err
 	}
 
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	_ = json.Unmarshal([]byte(raw), &sections)
+	normalized := normalizeRoutingTargets(sections.Routing)
+	routingChanged := !bytes.Equal(normalized, sections.Routing)
+	routingChanged = normalizeTargetField(cfg, "routing", json.RawMessage(normalized)) || routingChanged
 	var routing map[string]json.RawMessage
-	if r, ok := cfg["routing"]; ok && len(r) > 0 {
-		if err := json.Unmarshal(r, &routing); err != nil {
+	if len(normalized) > 0 {
+		if err := json.Unmarshal(normalized, &routing); err != nil {
 			return raw, err
 		}
 	}
@@ -460,7 +488,15 @@ func EnsureStatsRouting(raw string) (string, error) {
 
 	apiIdx := findApiRule(rules)
 	if apiIdx == 0 {
-		return raw, nil // already correct, don't churn the JSON
+		if !routingChanged {
+			return raw, nil
+		}
+		cfg["routing"] = json.RawMessage(normalized)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return raw, err
+		}
+		return string(out), nil
 	}
 
 	var apiRule map[string]any
@@ -502,29 +538,7 @@ func isApiRule(rule map[string]any) bool {
 	if outTag, _ := rule["outboundTag"].(string); outTag != "api" {
 		return false
 	}
-	raw, ok := rule["inboundTag"]
-	if !ok {
-		return false
-	}
-	// inboundTag is usually []string but can come as []any from a
-	// roundtrip through map[string]any. Accept both shapes.
-	switch tags := raw.(type) {
-	case []any:
-		for _, t := range tags {
-			if s, ok := t.(string); ok && s == "api" {
-				return true
-			}
-		}
-	case []string:
-		if slices.Contains(tags, "api") {
-			return true
-		}
-	case string:
-		if tags == "api" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(readInboundTags(rule["inboundTag"]), "api")
 }
 
 // findApiRule returns the index of the routing rule that targets the

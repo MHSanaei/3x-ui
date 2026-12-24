@@ -17,6 +17,14 @@ function withHosts(hosts: Record<string, string>): XraySettingsValue {
 }
 
 describe('DnsTab', () => {
+  // Routing rules match only the stored tag, so an invented one pointed them at nothing.
+  it('leaves the tag empty when the config has none', () => {
+    renderWithProviders(<DnsTab templateSettings={withHosts({})} setTemplateSettings={() => {}} />);
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'DNS Inbound Tag' }).value).toBe(
+      '',
+    );
+  });
+
   it('keeps an empty row after adding a host', () => {
     function Harness() {
       const [templateSettings, setTemplateSettings] = useState<XraySettingsValue | null>(

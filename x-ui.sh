@@ -783,7 +783,22 @@ install() {
     fi
 }
 
+# The image owns the panel files, so update.sh and install.sh must not replace them.
+refuse_update_in_docker_image() {
+    [[ "${XUI_IN_DOCKER:-}" == "true" ]] || return 1
+    LOGE "This panel runs from a Docker image and cannot be updated in place."
+    LOGI "Update the image and recreate the container on the host:"
+    LOGI "  docker compose pull && docker compose up -d"
+    LOGI "or, if you build the image from the repository:"
+    LOGI "  git pull && docker compose up -d --build"
+    if [[ $# == 0 ]]; then
+        before_show_menu
+    fi
+    return 0
+}
+
 update() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -800,6 +815,7 @@ update() {
 }
 
 update_dev() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -887,6 +903,7 @@ update_menu() {
 }
 
 legacy_version() {
+    refuse_update_in_docker_image "$@" && return 1
     echo -n "Enter the panel version (like 2.4.0):"
     read -r tag_version
 
@@ -937,6 +954,14 @@ uninstall() {
         rc-update del x-ui
         rm /etc/init.d/x-ui -f
     else
+        if [[ -e /etc/systemd/system/3x-ui-pg-maintenance.timer || -e /etc/systemd/system/3x-ui-pg-maintenance.service ]]; then
+            if [[ -f /usr/local/x-ui/scripts/install-postgres-maintenance.sh ]]; then
+                bash /usr/local/x-ui/scripts/install-postgres-maintenance.sh --uninstall || return 1
+            else
+                echo "Remove PostgreSQL maintenance with its host installer before uninstalling x-ui." >&2
+                return 1
+            fi
+        fi
         systemctl stop x-ui
         systemctl disable x-ui
         rm ${xui_service}/x-ui.service -f
@@ -4356,6 +4381,52 @@ migrate_to_postgres() {
     fi
 }
 
+pg_setup_auto_maintenance() {
+    if [[ $EUID -ne 0 ]]; then
+        LOGE "Run this option as root (sudo x-ui)."
+        return 1
+    fi
+    if [[ ! -x "${xui_folder}/x-ui" ]]; then
+        LOGE "x-ui is not installed at ${xui_folder}/x-ui."
+        return 1
+    fi
+    local setup_script="${xui_folder}/scripts/install-postgres-maintenance.sh"
+    if [[ ! -f "$setup_script" ]]; then
+        local self_dir
+        self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+        if [[ -f "${self_dir}/scripts/install-postgres-maintenance.sh" ]]; then
+            setup_script="${self_dir}/scripts/install-postgres-maintenance.sh"
+        else
+            LOGE "Maintenance setup script not found at ${setup_script}. Update x-ui first."
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo -e "${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}"
+    bash "$setup_script" --status || true
+    echo ""
+    echo -e "${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}"
+    echo -e "${yellow}automatic public.clients compaction:${plain}"
+    echo "  - Verifies the active local PostgreSQL target and restricted owner role"
+    echo "  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing"
+    echo "  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs"
+    echo "  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,"
+    echo "    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)"
+    echo -e "${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}"
+    echo ""
+    confirm "Continue with PostgreSQL automatic maintenance setup?" "n" || return 0
+
+    if bash "$setup_script" --provision --enable-timer --enable-setting; then
+        echo ""
+        LOGI "PostgreSQL automatic maintenance is configured and enabled."
+        return 0
+    fi
+    echo ""
+    LOGE "PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced."
+    return 1
+}
+
 postgresql_menu() {
     echo -e "${green}\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)"
     echo -e "${green}\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL"
@@ -4367,6 +4438,7 @@ postgresql_menu() {
     echo -e "${green}\t8.${plain} View PostgreSQL Log"
     echo -e "${green}\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}"
     echo -e "${green}\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)"
+    echo -e "${green}\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance"
     echo -e "${green}\t0.${plain} Back to Main Menu"
     read -rp "Choose an option: " choice
     case "$choice" in
@@ -4412,6 +4484,10 @@ postgresql_menu() {
         10)
             read -rp "Required PostgreSQL major version (empty = any): " pg_client_ver
             pg_upgrade_client "$pg_client_ver"
+            postgresql_menu
+            ;;
+        11)
+            pg_setup_auto_maintenance
             postgresql_menu
             ;;
         *)

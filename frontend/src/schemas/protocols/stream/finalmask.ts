@@ -69,9 +69,13 @@ export const QuicUdpHopSchema = z.object({
 });
 export type QuicUdpHop = z.infer<typeof QuicUdpHopSchema>;
 
+// The core reads 0 as "use the default" where a value otherwise has a range.
+const zeroOr = (range: z.ZodNumber) => z.union([z.literal(0), range]).optional();
+
 export const QuicParamsSchema = z.object({
-  congestion: QuicCongestionSchema.default('bbr'),
-  bbrProfile: BbrProfileSchema.optional(),
+  // Absent or empty lets the carrier pick: Hysteria negotiates a rate, the others run BBR.
+  congestion: z.union([QuicCongestionSchema, z.literal('')]).optional(),
+  bbrProfile: z.union([BbrProfileSchema, z.literal('')]).optional(),
   debug: z.boolean().optional(),
   brutalUp: z.string().optional(),
   brutalDown: z.string().optional(),
@@ -81,12 +85,12 @@ export const QuicParamsSchema = z.object({
   maxStreamReceiveWindow: z.number().int().min(0).optional(),
   initConnectionReceiveWindow: z.number().int().min(0).optional(),
   maxConnectionReceiveWindow: z.number().int().min(0).optional(),
-  maxIdleTimeout: z.number().int().min(4).max(120).optional(),
-  keepAlivePeriod: z.number().int().min(2).max(60).optional(),
+  maxIdleTimeout: zeroOr(z.number().int().min(4).max(120)),
+  keepAlivePeriod: zeroOr(z.number().int().min(2).max(60)),
   disablePathMTUDiscovery: z.boolean().optional(),
   disableChromeParrot: z.boolean().optional(),
   disableGSO: z.boolean().optional(),
-  maxIncomingStreams: z.number().int().min(8).optional(),
+  maxIncomingStreams: zeroOr(z.number().int().min(8)),
   disableStatelessReset: z.boolean().optional(),
 });
 export type QuicParams = z.infer<typeof QuicParamsSchema>;

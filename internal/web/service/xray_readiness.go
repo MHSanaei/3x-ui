@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -28,7 +31,6 @@ type xrayExpectedListener struct {
 	port       uint16
 	tcp        bool
 	udp        bool
-	v6Only     bool
 	unixPath   string
 	unixPadded bool
 }
@@ -105,9 +107,8 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 		if bits == 0 {
 			continue
 		}
-		v6Only := streamV6Only(string(ib.StreamSettings))
 		normListen := normalizeExpectedListen(listen)
-		key := fmt.Sprintf("%s:%d:%t", normListen, ib.Port, v6Only)
+		key := fmt.Sprintf("%s:%d", normListen, ib.Port)
 		if idx, ok := seen[key]; ok {
 			out[idx].tcp = out[idx].tcp || (bits&transportTCP != 0)
 			out[idx].udp = out[idx].udp || (bits&transportUDP != 0)
@@ -120,7 +121,6 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 			port:   uint16(ib.Port),
 			tcp:    bits&transportTCP != 0,
 			udp:    bits&transportUDP != 0,
-			v6Only: v6Only,
 		})
 	}
 	return out
@@ -345,7 +345,7 @@ func hasOwnedInetListener(owned []xray.OwnedSocket, want xrayExpectedListener, u
 		lip := s.LocalIP.Unmap()
 		switch want.listen {
 		case "0.0.0.0":
-			if lip.IsUnspecified() && (lip.Is4() || !want.v6Only) {
+			if lip.IsUnspecified() {
 				return true
 			}
 		case "::":
@@ -456,21 +456,22 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 				probeCtx, probeCancel := context.WithTimeout(deadlineCtx, time.Second)
 				probeErr := probeAPI.ProbeReadOnly(probeCtx, apiSpec.hasStats, apiSpec.hasHandler, apiSpec.handlerTag)
 				probeCancel()
+				if !candidate.IsRunning() {
+					return false, "", errors.New("Xray exited during startup")
+				}
+				if ctx.Err() != nil {
+					return false, "", formatStartupFailure(ctx, lastReason)
+				}
 				if probeErr == nil {
-					if !candidate.IsRunning() {
-						return false, "", errors.New("Xray exited during startup")
-					}
 					return false, "", nil
 				}
-				if errors.Is(probeErr, xray.ErrXrayEndpointOwnership) {
+				switch {
+				case errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable):
+					return false, "", fmt.Errorf("Xray startup unverified: check local API networking and inspection permissions: %w", xray.ErrSocketOwnershipUnavailable)
+				case errors.Is(probeErr, xray.ErrXrayEndpointOwnership):
 					resetProbeAPI()
-					lastReason = "API endpoint is owned by a different process"
-				} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
-					resetProbeAPI()
-					return degradeWithoutOwnership()
-				} else {
-					lastReason = "API readiness probe failed"
 				}
+				lastReason = xrayReadinessProbeReason(lastReason, probeErr)
 			}
 		} else {
 			// Valid custom config without an API inbound: confirm stability after listeners bind.
@@ -492,6 +493,30 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 		}
 		delay = min(delay*2, xrayStartupPollMax)
 	}
+}
+
+func xrayReadinessProbeReason(previous string, err error) string {
+	const ownershipUnproved = "API endpoint ownership could not be verified (check loopback NAT)"
+	const probeFailed = "API readiness probe failed"
+	if errors.Is(err, xray.ErrXrayEndpointOwnership) {
+		return ownershipUnproved
+	}
+	switch code := status.Code(err); code {
+	case codes.Canceled, codes.DeadlineExceeded, codes.Unavailable:
+		// A locally generated status may carry no new evidence about the endpoint.
+		if previous == ownershipUnproved {
+			return previous
+		}
+	case codes.Unknown:
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if previous == ownershipUnproved {
+				return previous
+			}
+		}
+	default:
+		return fmt.Sprintf("%s (%s)", probeFailed, code)
+	}
+	return probeFailed
 }
 
 func waitXrayLiveness(ctx context.Context, candidate *xray.Process, done <-chan struct{}, window time.Duration) error {
