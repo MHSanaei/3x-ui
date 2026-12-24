@@ -525,6 +525,51 @@ func TestUpdatePanelsVerifiedDispatchFencesEnrollmentAndGUID(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("db_restored_identical_enrollment_at_remote_acquire_boundary", func(t *testing.T) {
+		setupConflictDB(t)
+		mgr := useTestRuntimeManager(t)
+		node, rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{
+			name: "fenced-boundary", liveVersion: "3.10.0", liveGUID: "guid-same", dbGUID: "guid-same",
+			statusCode: http.StatusOK, protoMode: true, enable: true, status: "online", dbVersion: "3.10.0",
+		})
+		var original model.Node
+		if err := database.GetDB().First(&original, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.RemoteFor(&original); err != nil {
+			t.Fatal(err)
+		}
+
+		var restoredRow model.Node
+		origHook := beforeVerifiedPanelUpdateRemoteHook
+		beforeVerifiedPanelUpdateRemoteHook = func() {
+			// Restore a new DB generation containing an identical enrollment row (same ID/GUID/token/CreatedAt).
+			dbtest.InitDB(t, filepath.Join(t.TempDir(), "restored-identical.db"))
+			restoredRow = original
+			if err := database.GetDB().Create(&restoredRow).Error; err != nil {
+				t.Errorf("seed identical restored row: %v", err)
+			}
+		}
+		t.Cleanup(func() { beforeVerifiedPanelUpdateRemoteHook = origHook })
+
+		results, err := (&NodeService{}).UpdatePanelsWithOptions([]int{original.Id}, PanelUpdateOptions{
+			Mode: PanelUpdatePreserveChannel,
+			ResolveLatest: func(_ context.Context, _ version.PanelChannel) (string, error) {
+				return "v3.14.0", nil
+			},
+		})
+		if err != nil || len(results) != 1 || results[0].OK || !strings.Contains(results[0].Error, "database state changed") {
+			t.Fatalf("boundary restore: res=%+v err=%v; want database state changed refusal", results, err)
+		}
+		if called, _, _, _ := rec.snapshot(); called {
+			t.Fatal("boundary restore must not dispatch updatePanel")
+		}
+		// Ensure neither the old binding nor any replacement Remote received stale probe caps.
+		if mgr.NodeSupportsProtobuf(&restoredRow) {
+			t.Fatal("boundary restore published stale capabilities onto replacement Remote")
+		}
+	})
 }
 
 func TestUpdatePanelsReportsDockerNodeRefusalAlongsideHealthySibling(t *testing.T) {

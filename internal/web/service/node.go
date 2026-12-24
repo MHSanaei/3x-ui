@@ -933,6 +933,9 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 	return s.UpdatePanelsWithOptions(ids, PanelUpdateOptions{Mode: PanelUpdateLegacy})
 }
 
+// beforeVerifiedPanelUpdateRemoteHook is an optional test seam invoked between final read and Remote acquisition.
+var beforeVerifiedPanelUpdateRemoteHook func()
+
 // UpdatePanelsWithOptions triggers remote self-updates with explicit, legacy, or preserved channels.
 func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
@@ -952,6 +955,7 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 
 	results, panics := fanoutInboundResults(ids, nodeFanoutConcurrency, func(i int) NodeUpdateResult {
 		id := ids[i]
+		dbGen := database.ConnectionGeneration()
 		n, err := s.GetById(id)
 		if err != nil || n == nil {
 			return NodeUpdateResult{Id: id, OK: false, Error: "node not found"}
@@ -968,14 +972,14 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 
 			switch opts.Mode {
 			case PanelUpdatePreserveChannel:
-				if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, true, false, resolveStableLatest); err != nil {
+				if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, dbGen, true, false, resolveStableLatest); err != nil {
 					res.Error = err.Error()
 				} else {
 					res.OK = true
 				}
 			case PanelUpdateExplicitChannel:
 				if opts.ValidateExplicitReceiver {
-					if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, false, opts.Dev, nil); err != nil {
+					if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, dbGen, false, opts.Dev, nil); err != nil {
 						res.Error = err.Error()
 					} else {
 						res.OK = true
@@ -1019,21 +1023,53 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 }
 
 // dispatchVerifiedPanelUpdate probes the enrolled node, checks version support and stable
-// downgrade safety, then re-fences enrollment, GUID and DB generation before dispatch.
+// downgrade safety, then re-fences enrollment, GUID and original DB generation before dispatch.
 func (s *NodeService) dispatchVerifiedPanelUpdate(
 	ctx context.Context,
 	mgr *runtime.Manager,
 	initial *model.Node,
+	dbGen uint64,
 	preserve bool,
 	explicitDev bool,
 	resolveStableLatest func(context.Context) (string, error),
 ) error {
 	enrolled := *initial
-	dbGen := database.ConnectionGeneration()
 	knownGUID := strings.TrimSpace(enrolled.Guid)
+
+	if database.ConnectionGeneration() != dbGen {
+		return fmt.Errorf("database state changed during update preflight")
+	}
+
+	// Local verifier bound to original dbGen; never calls Manager so RemoteForVerified is deadlock-free.
+	verifyStillCurrent := func(reportedGUID string) (*model.Node, error) {
+		if database.ConnectionGeneration() != dbGen {
+			return nil, fmt.Errorf("database state changed during update preflight")
+		}
+		current, rerr := s.GetById(enrolled.Id)
+		if rerr != nil || current == nil {
+			return nil, fmt.Errorf("node was removed during update preflight")
+		}
+		if database.ConnectionGeneration() != dbGen {
+			return nil, fmt.Errorf("database state changed during update preflight")
+		}
+		if !current.Enable || current.Status != "online" {
+			return nil, fmt.Errorf("node is no longer enabled and online")
+		}
+		if !runtime.SameNodeEnrollment(&enrolled, current) {
+			return nil, fmt.Errorf("node enrollment changed during update preflight")
+		}
+		curGUID := strings.TrimSpace(current.Guid)
+		if curGUID != knownGUID || (curGUID != "" && reportedGUID != "" && curGUID != reportedGUID) {
+			return nil, fmt.Errorf("node identity changed during update preflight")
+		}
+		return current, nil
+	}
 
 	patch, err := s.Probe(ctx, &enrolled)
 	if err != nil && patch.protoRejected {
+		if _, verr := verifyStillCurrent(""); verr != nil {
+			return verr
+		}
 		mgr.ClearNodeProtobufSupport(&enrolled)
 		patch, err = s.Probe(ctx, &enrolled)
 	}
@@ -1078,27 +1114,26 @@ func (s *NodeService) dispatchVerifiedPanelUpdate(
 		}
 	}
 
+	current, err := verifyStillCurrent(reportedGUID)
+	if err != nil {
+		return err
+	}
+	if hook := beforeVerifiedPanelUpdateRemoteHook; hook != nil {
+		hook()
+	}
+
+	remote, remoteErr := mgr.RemoteForVerified(current, func() error {
+		_, verr := verifyStillCurrent(reportedGUID)
+		return verr
+	})
+	if remoteErr != nil {
+		return remoteErr
+	}
 	if database.ConnectionGeneration() != dbGen {
 		return fmt.Errorf("database state changed during update preflight")
 	}
-	current, err := s.GetById(enrolled.Id)
-	if err != nil || current == nil {
-		return fmt.Errorf("node was removed during update preflight")
-	}
-	if !current.Enable || current.Status != "online" {
-		return fmt.Errorf("node is no longer enabled and online")
-	}
-	if !runtime.SameNodeEnrollment(&enrolled, current) {
-		return fmt.Errorf("node enrollment changed during update preflight")
-	}
-	curGUID := strings.TrimSpace(current.Guid)
-	if curGUID != knownGUID || (curGUID != "" && reportedGUID != "" && curGUID != reportedGUID) {
-		return fmt.Errorf("node identity changed during update preflight")
-	}
-
-	remote, remoteErr := mgr.RemoteFor(current)
-	if remoteErr != nil {
-		return remoteErr
+	if _, verr := verifyStillCurrent(reportedGUID); verr != nil {
+		return verr
 	}
 	if !remote.MatchesDeliveryEnrollment(current) {
 		return fmt.Errorf("node delivery enrollment changed during update preflight")
