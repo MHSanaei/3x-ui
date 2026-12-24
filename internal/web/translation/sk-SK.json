@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Verziu vyberajte opatrne. Staršie verzie nemusia podporovať aktuálnu konfiguráciu.",
       "updatePanel": "Aktualizovať panel",
       "panelUpdateDesc": "Aktualizuje sa samotný 3X-UI na najnovšie vydanie a reštartuje sa služba panelu.",
+      "panelUpdateDockerNotice": "Tento panel beží z Docker obrazu a nemôže sa aktualizovať priamo na mieste. Na hostiteľovi stiahnite nakonfigurovaný obraz so značkou a znova vytvorte kontajner, alebo pri Compose založenom na zostavení aktualizujte zdrojový kód a obraz znova zostavte.",
       "currentPanelVersion": "Aktuálna verzia panelu",
       "latestPanelVersion": "Najnovšia verzia panelu",
       "panelUpToDate": "Panel je aktuálny",

@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Pilih dengan hati-hati, karena versi yang lebih lama mungkin tidak kompatibel dengan konfigurasi saat ini.",
       "updatePanel": "Perbarui Panel",
       "panelUpdateDesc": "Ini akan memperbarui 3X-UI ke rilis terbaru dan me-restart layanan panel.",
+      "panelUpdateDockerNotice": "Panel ini berjalan dari image Docker dan tidak dapat memperbarui dirinya sendiri secara langsung. Tarik image dan tag yang dikonfigurasi lalu buat ulang kontainer di host, atau perbarui kode sumber dan bangun ulang untuk Compose berbasis build.",
       "currentPanelVersion": "Versi panel saat ini",
       "latestPanelVersion": "Versi panel terbaru",
       "panelUpToDate": "Panel sudah terbaru",
