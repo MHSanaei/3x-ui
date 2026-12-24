@@ -107,13 +107,16 @@ master can still test that path, even with an empty **Nodes** list.
    node checks. Outbound events use `outbound.traffic.failed` and
    `outbound.traffic.recovered`.
 3. Check the result in the outbound row. The dashboard shows online nodes
-   among enabled nodes and monitored outbounds among eligible proxies. Both
-   bars count successful checks, failures and remaining observations among
-   monitored entries. A quiet route can pass without any client traffic.
+   among enabled nodes and monitored outbounds among eligible proxies. Each
+   ring shows how many checks passed. A quiet route can pass without clients.
+4. Look below the ring for failed transfers, offline nodes, retries and missing
+   results. Two names appear first. Hover over the additional count to preview
+   up to five more, or activate it to expand the full list. Select **Nodes** or
+   **Outbounds** in the card header to open the corresponding page.
 
-A node-managed check appears read-only under **Outbounds** and keeps its
-heartbeat requirement. Turn off the existing check before switching between
-node and outbound monitoring. Each tag has its own schedule, so select just
+For a check managed by a node, the gear under **Outbounds** opens that node’s
+settings. The check still requires an online heartbeat. Turn off the existing
+check before switching between node and outbound monitoring. Each tag has its own schedule, so select just
 one when several tags carry the same traffic. A changed proxy or dialer
 requires a new opt-in. The check uses the saved route, including its dialers.
 It does not test which route a client or load balancer would select.

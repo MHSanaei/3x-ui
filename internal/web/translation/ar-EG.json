@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "اشتباه في مشاركة الاشتراك"
     },
     "xray": {
+      "transferOff": "متوقف",
       "transferManaged": "تُدار إعدادات هذا الاختبار في قسم «النودز».",
       "transferHint": "تنزّل اللوحة 64 KiB من speed.cloudflare.com عبر هذا الاتصال الصادر حتى في غياب حركة بيانات العملاء. تسري إعدادات الاختبار فور حفظها.",
       "openvpnImport": {

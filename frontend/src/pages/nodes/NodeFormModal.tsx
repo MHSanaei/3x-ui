@@ -90,6 +90,7 @@ type Mode = 'add' | 'edit';
 interface NodeFormModalProps {
   open: boolean;
   mode: Mode;
+  focusTransfer?: boolean;
   node: NodeRecord | null;
   testConnection: (payload: Partial<NodeRecord>) => Promise<Msg<ProbeResult>>;
   fetchFingerprint: (payload: Partial<NodeRecord>) => Promise<Msg<string>>;
@@ -184,6 +185,7 @@ export default function NodeFormModal(props: NodeFormModalProps) {
 function NodeFormSession({
   open,
   mode,
+  focusTransfer,
   node,
   testConnection,
   fetchFingerprint,
@@ -196,6 +198,7 @@ function NodeFormSession({
   const methods = useForm<NodeFormValues>({ defaultValues: initialValues });
   const [messageApi, messageContextHolder] = message.useMessage();
   const active = useRef(false);
+  const transferLabel = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     active.current = true;
     return () => {
@@ -388,7 +391,24 @@ function NodeFormSession({
       {messageContextHolder}
       <Modal
         open={open}
-        title={title}
+        title={
+          focusTransfer ? (
+            <>
+              {title} · <bdi>{node?.name}</bdi>
+            </>
+          ) : (
+            title
+          )
+        }
+        centered={focusTransfer}
+        styles={
+          focusTransfer
+            ? { body: { maxHeight: '65dvh', overflowY: 'auto', paddingInlineEnd: 8 } }
+            : undefined
+        }
+        afterOpenChange={(visible) => {
+          if (visible && focusTransfer) transferLabel.current?.scrollIntoView?.({ block: 'start' });
+        }}
         confirmLoading={submitting}
         okText={t('save')}
         cancelText={t('cancel')}
@@ -611,7 +631,7 @@ function NodeFormSession({
 
             <FormField
               name="monitorTraffic"
-              label={t('pages.nodes.trafficMonitor.enable')}
+              label={<span ref={transferLabel}>{t('pages.nodes.trafficMonitor.enable')}</span>}
               valueProp="checked"
               extra={monitorTraffic && t('pages.nodes.trafficMonitor.hint')}
               onAfterChange={(enabled) => {

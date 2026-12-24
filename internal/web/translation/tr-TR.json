@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "Şüpheli abonelik paylaşımı"
     },
     "xray": {
+      "transferOff": "Kapalı",
       "transferManaged": "Bu kontrol Düğümler bölümünden yönetilir.",
       "transferHint": "Panel, istemci trafiği olmasa bile bu çıkış üzerinden speed.cloudflare.com adresinden 64 KiB indirir. Kontrol ayarları kaydedildiğinde hemen uygulanır.",
       "openvpnImport": {

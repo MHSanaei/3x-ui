@@ -2374,6 +2374,7 @@
       "eventSubLeakDetected": "Podozrenie na zdieľanie odberu"
     },
     "xray": {
+      "transferOff": "Vyp.",
       "transferManaged": "Táto kontrola sa nastavuje v časti Servery.",
       "transferHint": "Panel cez tento výstup stiahne 64 KiB z webu speed.cloudflare.com aj bez klientskej prevádzky. Nastavenia kontroly sa použijú ihneď po uložení.",
       "openvpnImport": {

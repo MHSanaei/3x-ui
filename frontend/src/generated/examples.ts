@@ -1875,6 +1875,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "OutboundTrafficCheck": {
     "managedByNode": false,
+    "nodeId": 0,
     "tag": "edge-v6",
     "trafficCheck": null,
     "trafficCheckInterval": 300,

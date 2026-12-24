@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "疑似共享订阅"
     },
     "xray": {
+      "transferOff": "已关闭",
       "transferManaged": "此检查在“节点”中管理。",
       "transferHint": "即使没有客户端流量，面板也会通过此出站从 speed.cloudflare.com 下载 64 KiB 数据。检查设置在保存后立即生效。",
       "openvpnImport": {

@@ -46,6 +46,7 @@ const transfers = [
     ...schedule,
     tag: 'frankfurt',
     managedByNode: true,
+    nodeId: 7,
     trafficCheck: {
       tag: 'frankfurt',
       status: 'healthy',
@@ -119,8 +120,24 @@ const meta = {
   beforeEach: () => {
     const { get, post } = HttpUtil;
     const reply = async <T,>() => new Msg<T>(true);
-    HttpUtil.get = async <T,>(url: string) =>
-      url === '/panel/api/xray/trafficChecks' ? new Msg(true, '', transfers as T) : reply<T>();
+    HttpUtil.get = async <T,>(url: string) => {
+      if (url === '/panel/api/nodes/list') {
+        const owner = {
+          ...schedule,
+          id: 7,
+          name: 'Frankfurt',
+          address: 'fra-1.proxy.example.com',
+          port: 2053,
+          enable: true,
+          hasApiToken: true,
+          trafficProbeTag: 'frankfurt',
+        };
+        return new Msg(true, '', [owner] as T);
+      }
+      return url === '/panel/api/xray/trafficChecks'
+        ? new Msg(true, '', transfers as T)
+        : reply<T>();
+    };
     HttpUtil.post = reply;
     return () => {
       Object.assign(HttpUtil, { get, post });
@@ -153,11 +170,27 @@ export const DisableWithDependents: Story = {
   },
 };
 
+export const ManagedTransfer: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const owner = canvas.getByRole('button', { name: 'Edit · Transfer check · frankfurt' });
+    await userEvent.click(owner);
+    const dialog = within(await screen.findByRole('dialog'));
+    await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('Frankfurt');
+    await waitFor(() => expect(dialog.getByLabelText('Check interval (seconds)')).toBeVisible());
+    await expect(dialog.getByLabelText('Check interval (seconds)')).toHaveValue('300');
+  },
+};
+
 export const TransferSettings: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole('button', { name: 'Transfer check · Passed' })).toBeVisible();
     await expect(canvas.getByRole('button', { name: 'Transfer check · Failed' })).toBeVisible();
+    await expect(
+      canvas.getByRole('button', { name: 'Edit · Transfer check · tokyo' }),
+    ).toBeVisible();
+    await expect(canvas.getByRole('button', { name: 'Transfer check · Off' })).toBeVisible();
     const configure = canvas.getByRole('button', { name: 'Edit · Transfer check · tokyo-chain' });
     configure.focus();
     await userEvent.keyboard('{Enter}');

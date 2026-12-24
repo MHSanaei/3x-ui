@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "Possível compartilhamento da assinatura"
     },
     "xray": {
+      "transferOff": "Desligado",
       "transferManaged": "Este teste é configurado em Nós.",
       "transferHint": "O painel baixa 64 KiB de speed.cloudflare.com por esta saída mesmo sem tráfego de clientes. As configurações do teste entram em vigor ao salvar.",
       "openvpnImport": {

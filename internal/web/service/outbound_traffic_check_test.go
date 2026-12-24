@@ -69,7 +69,7 @@ func TestOutboundChecksRespectNodeOwnership(t *testing.T) {
 		t.Fatalf("duplicate owner: %v", err)
 	}
 	rows, err := svc.OutboundTrafficChecks()
-	if err != nil || len(rows) != 2 || !rows[1].ManagedByNode || rows[1].TrafficCheck.Status != "unknown" {
+	if err != nil || len(rows) != 2 || !rows[1].ManagedByNode || rows[1].NodeId != n.Id || rows[1].TrafficCheck.Status != "unknown" {
 		t.Fatalf("offline: %+v %v", rows, err)
 	}
 }

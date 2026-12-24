@@ -211,9 +211,6 @@ export function useOutboundColumns({
                 </>
               )}
             </div>
-            {record.transfer && (
-              <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
-            )}
           </div>
         ),
       },
@@ -267,7 +264,7 @@ export function useOutboundColumns({
         ),
         key: 'egress',
         align: 'left',
-        width: 190,
+        width: 134,
         render: (_v, record) => {
           const egress = testResult(outboundTestStates, record.testKey)?.egress;
           const addresses = [
@@ -305,7 +302,7 @@ export function useOutboundColumns({
         title: t('pages.xray.outbound.country'),
         key: 'egressCountry',
         align: 'left',
-        width: 160,
+        width: 140,
         render: (_v, record) => {
           const egress = testResult(outboundTestStates, record.testKey)?.egress;
           if (!egress?.country) {
@@ -327,10 +324,22 @@ export function useOutboundColumns({
         },
       },
       {
+        title: t('pages.nodes.trafficMonitor.title'),
+        key: 'transfer',
+        width: 166,
+        hidden: !rows.some((row) => row.transfer),
+        render: (_v, record) =>
+          record.transfer ? (
+            <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
+          ) : (
+            <span className="empty">—</span>
+          ),
+      },
+      {
         title: t('pages.inbounds.traffic'),
         key: 'traffic',
         align: 'left',
-        width: 180,
+        width: 106,
         render: (_v, record) => {
           const tr = trafficFor(outboundsTraffic, record);
           return (
@@ -346,7 +355,7 @@ export function useOutboundColumns({
         title: t('pages.nodes.latency'),
         key: 'testResult',
         align: 'left',
-        width: 120,
+        width: 98,
         render: (_v, record) => {
           const r = record.lostVia === undefined && testResult(outboundTestStates, record.testKey);
           if (!r)
@@ -362,7 +371,7 @@ export function useOutboundColumns({
         title: t('check'),
         key: 'test',
         align: 'center',
-        width: 80,
+        width: 74,
         render: (_v, record) => (
           <Tooltip
             title={`${t('check')} (${testModeLabel(effectiveTestMode(record, testMode), t)})`}

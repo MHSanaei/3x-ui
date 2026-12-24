@@ -1699,6 +1699,7 @@ export type OpenVPNPreflightReport = z.infer<typeof OpenVPNPreflightReportSchema
 
 export const OutboundTrafficCheckSchema = z.object({
   managedByNode: z.boolean(),
+  nodeId: z.number().int().optional(),
   tag: z.string(),
   trafficCheck: z.lazy(() => NodeTrafficCheckSchema).nullable().optional(),
   trafficCheckInterval: z.number().int(),

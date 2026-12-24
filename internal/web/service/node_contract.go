@@ -249,6 +249,7 @@ func (r *NodeMutationRequest) toNode(existing *model.Node) *model.Node {
 
 // OutboundTrafficCheck describes an eligible saved proxy without exposing its connection settings.
 type OutboundTrafficCheck struct {
+	NodeId                  int               `json:"nodeId,omitempty" example:"0"`
 	Tag                     string            `json:"tag" example:"edge-v6"`
 	TrafficCheckInterval    int               `json:"trafficCheckInterval" example:"300"`
 	TrafficFailureThreshold int               `json:"trafficFailureThreshold" example:"10"`

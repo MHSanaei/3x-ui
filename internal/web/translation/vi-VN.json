@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "Nghi ngờ chia sẻ đăng ký"
     },
     "xray": {
+      "transferOff": "Tắt",
       "transferManaged": "Bạn có thể cấu hình phép kiểm tra này trong mục Nút.",
       "transferHint": "Bảng điều khiển tải 64 KiB từ speed.cloudflare.com qua kết nối đi này ngay cả khi máy khách không có lưu lượng. Cài đặt kiểm tra có hiệu lực ngay sau khi lưu.",
       "openvpnImport": {

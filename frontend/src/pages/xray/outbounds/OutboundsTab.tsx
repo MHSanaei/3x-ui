@@ -958,6 +958,7 @@ export default function OutboundsTab({
           />
         ) : (
           <Table
+            className={rows.some((row) => row.transfer) ? 'outbound-transfer-table' : undefined}
             columns={columns}
             dataSource={rows}
             rowKey={(r) => r.key}

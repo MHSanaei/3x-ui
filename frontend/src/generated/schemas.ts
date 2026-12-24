@@ -6893,6 +6893,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": false,
         "type": "boolean"
       },
+      "nodeId": {
+        "example": 0,
+        "type": "integer"
+      },
       "tag": {
         "example": "edge-v6",
         "type": "string"

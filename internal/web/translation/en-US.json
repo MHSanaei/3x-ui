@@ -2374,6 +2374,7 @@
       "eventSubLeakDetected": "Suspected subscription sharing"
     },
     "xray": {
+      "transferOff": "Off",
       "transferManaged": "This check is managed in Nodes.",
       "transferHint": "The panel downloads 64 KiB from speed.cloudflare.com through this outbound, even without client traffic. Saving applies the check immediately.",
       "openvpnImport": {

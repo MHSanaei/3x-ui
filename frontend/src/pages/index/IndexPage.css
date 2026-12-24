@@ -456,32 +456,139 @@
   container-type: inline-size;
 }
 
-.ov-transfer-row {
+.ov-transfer-head,
+.ov-transfer-title,
+.ov-transfer-line {
   display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ov-transfer-head {
   flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.ov-transfer-title {
+  color: var(--ant-color-text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ov-transfer-title:hover,
+.ov-transfer-title:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--ov-accent);
+}
+
+.ov-transfer-title .anticon {
+  color: var(--ov-accent);
+}
+
+.ov-transfer-body {
+  display: grid;
+  grid-template-columns: clamp(84px, 29cqi, 112px) minmax(0, 1fr);
+  gap: clamp(14px, 6cqi, 32px);
+  align-items: center;
+  margin-block-start: 14px;
+}
+
+.ov-transfer-ring {
+  position: relative;
+  container-type: inline-size;
+}
+
+.ov-transfer-ring svg {
+  display: block;
+  width: 100%;
+}
+
+.ov-transfer-fraction {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.15em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ov-transfer-fraction span {
+  font-size: 0.6em;
+  font-weight: 500;
+  color: var(--ov-label);
+}
+
+.ov-transfer-line {
+  color: var(--ov-label);
+  font-size: 13px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.ov-transfer-line .ov-state-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.ov-transfer-line .ov-legend-num {
+  margin-inline-start: auto;
+  font-size: 14px;
+}
+
+.ov-transfer-issues {
+  margin-block-start: 14px;
+  border-block-start: 1px solid var(--ant-color-border-secondary);
+  padding-block-start: 10px;
+  font-size: 12px;
+}
+
+.ov-transfer-issues ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+}
+
+.ov-transfer-issues li {
+  display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 6px 14px;
+  gap: 12px;
 }
 
-@container (max-width: 460px) {
-  .ov-transfer-head {
-    flex-direction: column;
-  }
+.ov-transfer-issues bdi {
+  overflow-wrap: anywhere;
+  font-weight: 500;
 }
 
-.ov-transfer-bar {
-  display: flex;
-  gap: 2px;
-  height: 8px;
-  margin-block: 12px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: var(--ant-color-fill-secondary);
+.ov-transfer-issues [data-state] {
+  flex: none;
+  max-width: 50%;
+  text-align: end;
+  color: var(--ov-label);
 }
 
-.ov-transfer-bar > span {
-  min-width: 2px;
+.ov-transfer-issues [data-state='failed'],
+.ov-transfer-issues [data-state='offline'] {
+  color: color-mix(in srgb, var(--ant-color-error-text) 58%, var(--ant-color-text));
+}
+
+.ov-transfer-issues [data-state='pending'] {
+  color: color-mix(in srgb, var(--ant-color-warning-text) 48%, var(--ant-color-text));
+}
+
+.ov-transfer-issues .ant-btn.ant-btn-link {
+  color: color-mix(in srgb, var(--ov-accent) 65%, var(--ant-color-text));
+  margin-block-start: 4px;
+  padding-inline: 0;
+  font-size: inherit;
 }
 
 /* — system strip — */

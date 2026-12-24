@@ -259,7 +259,10 @@ export default function OutboundCardList({
             </div>
           )}
           {record.transfer && (
-            <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
+            <div className="card-transfer">
+              <span>{t('pages.nodes.trafficMonitor.title')}</span>
+              <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
+            </div>
           )}
           {renderEgress(record.testKey)}
           <div className="card-foot">

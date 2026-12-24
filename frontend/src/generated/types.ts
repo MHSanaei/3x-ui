@@ -1570,6 +1570,7 @@ export interface OpenVPNPreflightReport {
 
 export interface OutboundTrafficCheck {
   managedByNode: boolean;
+  nodeId?: number;
   tag: string;
   trafficCheck?: NodeTrafficCheck | null;
   trafficCheckInterval: number;

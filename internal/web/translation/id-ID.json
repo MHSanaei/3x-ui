@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
+      "transferOff": "Mati",
       "transferManaged": "Pemeriksaan ini diatur di menu Node.",
       "transferHint": "Panel mengunduh 64 KiB dari speed.cloudflare.com melalui outbound ini meski tidak ada lalu lintas klien. Pengaturan pemeriksaan langsung berlaku setelah disimpan.",
       "openvpnImport": {

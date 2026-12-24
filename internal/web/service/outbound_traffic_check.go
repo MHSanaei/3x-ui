@@ -91,6 +91,7 @@ func (s *XraySettingService) OutboundTrafficChecks() ([]OutboundTrafficCheck, er
 		view := OutboundTrafficCheck{Tag: tag, TrafficFailureThreshold: 10}
 		if n := owners[tag]; n != nil {
 			view.ManagedByNode = true
+			view.NodeId = n.Id
 			if n.Enable {
 				view.TrafficCheckInterval = n.TrafficCheckInterval
 				view.TrafficFailureThreshold = n.TrafficFailureThreshold

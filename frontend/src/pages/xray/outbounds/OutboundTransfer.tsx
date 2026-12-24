@@ -1,13 +1,19 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { Button, Col, Form, InputNumber, Modal, Row, Space, Switch, Tooltip } from 'antd';
+import { Button, Col, Form, InputNumber, Modal, Row, Switch, Tooltip } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 
 import {
   type OutboundTrafficCheck,
   useSaveOutboundTrafficCheck,
 } from '@/api/outboundTrafficChecks';
+import { keys } from '@/api/queryKeys';
+import { useNodeMutations } from '@/api/queries/useNodeMutations';
+import { fetchNodes, type NodeRecord } from '@/api/queries/useNodesQuery';
+import NodeFormModal from '@/pages/nodes/NodeFormModal';
+import { getMessage } from '@/utils/messageBus';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import TrafficStatus from '@/pages/nodes/TrafficStatus';
 import { NodeFormSchema, type NodeFormValues, transferDefaults } from '@/schemas/node';
@@ -97,38 +103,94 @@ function TransferSettings({ check, close }: { check: OutboundTrafficCheck; close
   );
 }
 
+function ManagedSettings({ node, close }: { node: NodeRecord; close: () => void }) {
+  const { testConnection, fetchFingerprint, fetchInbounds, update } = useNodeMutations();
+  return (
+    <NodeFormModal
+      open
+      focusTransfer
+      mode="edit"
+      node={node}
+      testConnection={testConnection}
+      fetchFingerprint={fetchFingerprint}
+      fetchInbounds={fetchInbounds}
+      save={(payload) => update(node.id, payload)}
+      onOpenChange={close}
+    />
+  );
+}
+
 export default function OutboundTransfer({ check }: { check: OutboundTrafficCheck }) {
   const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [owner, setOwner] = useState<NodeRecord>();
+  const client = useQueryClient();
   const { t } = useTranslation();
   const label = t('pages.nodes.trafficMonitor.title');
+  async function edit() {
+    if (!check.managedByNode) {
+      setOpen(true);
+      return;
+    }
+    setLoading(true);
+    try {
+      const nodes = await client.fetchQuery({
+        queryKey: keys.nodes.list(),
+        queryFn: fetchNodes,
+        staleTime: 0,
+      });
+      // Older panels omit nodeId. Only a single direct owner can safely be inferred by tag.
+      const candidates = nodes.filter(
+        (node) =>
+          !node.transitive &&
+          node.trafficCheckInterval &&
+          node.trafficProbeTag === check.tag &&
+          (check.nodeId === undefined || node.id === check.nodeId),
+      );
+      if (candidates.length === 1) {
+        setOwner(candidates[0]);
+        return;
+      }
+      void client.invalidateQueries({ queryKey: keys.xray.trafficChecks() });
+    } catch {
+      // Loading the owner must never fall back to a separate outbound schedule.
+    } finally {
+      setLoading(false);
+    }
+    getMessage().error(t('pages.nodes.toasts.obtain'));
+  }
   return (
-    <Space size={4} wrap>
-      {(!!check.trafficCheckInterval || check.managedByNode) && (
-        <TrafficStatus
-          tag={check.tag}
-          interval={check.trafficCheckInterval}
-          threshold={check.trafficFailureThreshold}
-          result={check.trafficCheck}
-          managedByNode={check.managedByNode}
-          outbound
+    <div className="outbound-transfer">
+      <TrafficStatus
+        tag={check.tag}
+        interval={check.trafficCheckInterval}
+        threshold={check.trafficFailureThreshold}
+        result={check.trafficCheck}
+        managedByNode={check.managedByNode}
+        outbound
+      />
+      <Tooltip
+        title={
+          check.managedByNode ? t('pages.nodes.editNode') : t('pages.nodes.trafficMonitor.enable')
+        }
+      >
+        <Button
+          size="small"
+          type="text"
+          loading={loading}
+          aria-label={t('edit') + ' · ' + label + ' · ' + check.tag}
+          icon={<SettingOutlined aria-hidden />}
+          onClick={() => void edit()}
         />
-      )}
-      {!check.managedByNode && (
-        <Tooltip title={t('pages.nodes.trafficMonitor.enable')}>
-          <Button
-            size="small"
-            type="text"
-            aria-label={t('edit') + ' · ' + label + ' · ' + check.tag}
-            icon={<SettingOutlined aria-hidden />}
-            onClick={() => setOpen(true)}
-          >
-            {!check.trafficCheckInterval && label}
-          </Button>
-        </Tooltip>
-      )}
+      </Tooltip>
       {open && !check.managedByNode && (
         <TransferSettings check={check} close={() => setOpen(false)} />
       )}
-    </Space>
+      {owner &&
+        check.managedByNode &&
+        (check.nodeId === undefined || check.nodeId === owner.id) && (
+          <ManagedSettings node={owner} close={() => setOwner(undefined)} />
+        )}
+    </div>
   );
 }

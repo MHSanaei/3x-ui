@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "Posible uso compartido de la suscripción"
     },
     "xray": {
+      "transferOff": "Desact.",
       "transferManaged": "Esta prueba se configura en Nodos.",
       "transferHint": "El panel descarga 64 KiB de speed.cloudflare.com a través de esta salida incluso sin tráfico de clientes. Los ajustes de la prueba se aplican al guardar.",
       "openvpnImport": {

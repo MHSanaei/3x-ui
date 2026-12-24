@@ -2244,6 +2244,7 @@
       "eventSubLeakDetected": "サブスクリプション共有の疑い"
     },
     "xray": {
+      "transferOff": "オフ",
       "transferManaged": "このチェックは「ノード」で設定します。",
       "transferHint": "クライアントの通信がない場合も、パネルはこのアウトバウンド経由で speed.cloudflare.com から 64 KiB をダウンロードします。チェックの設定は保存後すぐに反映されます。",
       "openvpnImport": {

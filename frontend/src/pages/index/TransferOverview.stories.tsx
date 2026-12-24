@@ -1,5 +1,7 @@
+import { Layout } from 'antd';
+import { MemoryRouter } from 'react-router';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, within } from 'storybook/test';
+import { expect, userEvent, within } from 'storybook/test';
 
 import TransferOverview from './TransferOverview';
 import './IndexPage.css';
@@ -10,9 +12,11 @@ const meta = {
   tags: ['autodocs'],
   decorators: [
     (Story) => (
-      <div className="index-page">
-        <Story />
-      </div>
+      <Layout className="index-page">
+        <MemoryRouter>
+          <Story />
+        </MemoryRouter>
+      </Layout>
     ),
   ],
 } satisfies Meta<typeof TransferOverview>;
@@ -41,6 +45,7 @@ export const Mixed: Story = {
     nodes: [
       {
         id: 1,
+        name: 'Singapore',
         enable: true,
         status: 'online',
         trafficProbeTag: 'east',
@@ -48,6 +53,7 @@ export const Mixed: Story = {
       },
       {
         id: 2,
+        name: 'Amsterdam',
         enable: true,
         status: 'online',
         trafficProbeTag: 'west',
@@ -55,6 +61,7 @@ export const Mixed: Story = {
       },
       {
         id: 3,
+        name: 'Helsinki',
         enable: true,
         status: 'offline',
         trafficProbeTag: 'north',
@@ -81,9 +88,17 @@ export const Mixed: Story = {
     const nodes = within(canvas.getByRole('region', { name: 'Nodes' }));
     const outbounds = within(canvas.getByRole('region', { name: 'Outbounds' }));
     await expect(nodes.getByText('3 / 4')).toBeVisible();
-    await expect(nodes.getByText('1 / 3')).toBeVisible();
+    await expect(nodes.getByRole('img', { name: 'Passed 1 / 3' })).toBeVisible();
     await expect(outbounds.getByText('5 / 6')).toBeVisible();
-    await expect(outbounds.getByText('2 / 5')).toBeVisible();
+    await expect(outbounds.getByRole('img', { name: 'Passed 2 / 5' })).toBeVisible();
+    await expect(nodes.getByText('Helsinki').closest('li')).toHaveTextContent('Helsinki Offline');
+    await expect(outbounds.getByText('edge').closest('li')).toHaveTextContent('edge Retrying');
+    const more = outbounds.getByRole('button', { expanded: false });
+    more.focus();
+    await userEvent.keyboard('{Enter}');
+    await expect(outbounds.getByText('north').closest('li')).toHaveTextContent('north Unknown');
+    await userEvent.click(more);
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
   },
 };
 
@@ -104,5 +119,18 @@ export const Narrow: Story = {
     for (const card of [nodes, outbounds]) {
       await expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
     }
+  },
+};
+
+export const LargeFleet: Story = {
+  args: {
+    outbounds: Array.from({ length: 128 }, (_, index) => outbound(`egress-${index}`, 'healthy')),
+  },
+  play: async ({ canvasElement }) => {
+    const ring = within(canvasElement).getByRole('img', { name: 'Passed 128 / 128' });
+    const value = document.createRange();
+    value.selectNodeContents(ring.querySelector('bdi')!);
+    const box = ring.getBoundingClientRect();
+    await expect(value.getBoundingClientRect().width).toBeLessThan(box.width * 0.78);
   },
 };

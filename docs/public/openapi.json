@@ -6919,6 +6919,10 @@
             "example": false,
             "type": "boolean"
           },
+          "nodeId": {
+            "example": 0,
+            "type": "integer"
+          },
           "tag": {
             "example": "edge-v6",
             "type": "string"
@@ -22171,6 +22175,7 @@
                   "obj": [
                     {
                       "managedByNode": false,
+                      "nodeId": 0,
                       "tag": "edge-v6",
                       "trafficCheck": null,
                       "trafficCheckInterval": 300,

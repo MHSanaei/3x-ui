@@ -50,7 +50,7 @@ export default function TrafficStatus({
     failed: t('pages.nodes.trafficMonitor.failed'),
     pending: t('pages.nodes.trafficMonitor.pending'),
     unknown: t('pages.nodes.statusValues.unknown'),
-    disabled: t('pages.nodes.trafficMonitor.off'),
+    disabled: outbound ? t('pages.xray.transferOff') : t('pages.nodes.trafficMonitor.off'),
   };
   const title = t('pages.nodes.trafficMonitor.title');
   const time = (unix?: number) =>
