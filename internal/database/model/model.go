@@ -123,6 +123,16 @@ type OutboundTraffics struct {
 	Total int64  `json:"total" form:"total" gorm:"default:0"`
 }
 
+// OutboundMonitor is panel-local. Re-enabling a check creates a new ID to fence in-flight results.
+type OutboundMonitor struct {
+	ID               uint   `gorm:"primaryKey"`
+	Tag              string `gorm:"uniqueIndex;not null"`
+	RouteHash        string
+	IntervalSeconds  int
+	FailureThreshold int
+	State            string
+}
+
 // InboundClientIps stores IP addresses associated with inbound clients for access control.
 type InboundClientIps struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`

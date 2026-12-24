@@ -130,6 +130,8 @@ func TestSubscriberSupportsAllNativeEventsWithoutFilesOrGlobalBotLocale(t *testi
 		{Type: eventbus.EventNodeTrafficFailed, Source: "node-a", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6"}},
 		{Type: eventbus.EventNodeTrafficFailed, Source: "node-a", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v4"}},
 		{Type: eventbus.EventNodeTrafficRecovered, Source: "node-a", Data: &eventbus.NodeTrafficData{Tag: "v6"}},
+		{Type: eventbus.EventOutboundTrafficFailed, Source: "proxy-a", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "proxy-a"}},
+		{Type: eventbus.EventOutboundTrafficRecovered, Source: "proxy-a", Data: &eventbus.NodeTrafficData{Tag: "proxy-a"}},
 	}
 	for _, event := range events {
 		subscriber.HandleEvent(event)
@@ -146,6 +148,10 @@ func TestSubscriberSupportsAllNativeEventsWithoutFilesOrGlobalBotLocale(t *testi
 		!strings.Contains(texts[9], "The node panel is reachable") || !strings.Contains(texts[9], "node-a → v4") ||
 		!strings.Contains(texts[10], "The proxy transfer check is passing again.") || !strings.Contains(texts[10], "node-a → v6") {
 		t.Fatalf("unexpected node traffic messages: %q", texts[8:])
+	}
+	if !strings.Contains(texts[11], "The outbound transfer check failed (3 in a row).") || strings.Count(texts[11], "proxy-a") != 1 ||
+		!strings.Contains(texts[12], "The outbound transfer check is passing again.") || strings.Count(texts[12], "proxy-a") != 1 {
+		t.Fatalf("unexpected outbound transfer messages: %q", texts[11:])
 	}
 	if !strings.Contains(texts[4], "Xray Core Crashed") {
 		t.Fatalf("Telegram's global Russian locale changed WeChat text: %s", texts[4])

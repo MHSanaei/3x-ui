@@ -184,6 +184,8 @@ func run(root, outDir string) error {
 				"MLKEM768Response",
 				"NodeMutationRequest",
 				"NodeTrafficCheck",
+				"OutboundTrafficCheck",
+				"OutboundTrafficRequest",
 				"NodeView",
 				"NodeOverview",
 				"NodeMasterView",

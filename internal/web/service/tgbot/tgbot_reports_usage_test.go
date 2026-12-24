@@ -522,16 +522,18 @@ func TestUserLoginNotifyThrottlesOnlyFailures(t *testing.T) {
 	}
 }
 
-func TestNodeTrafficNoticeKeepsNodeNameOnOneLineAsPlainText(t *testing.T) {
+func TestTrafficNoticeKeepsSourceOnOneLineAsPlainText(t *testing.T) {
 	shippedBotLocalizer(t)
 	for kind, want := range map[eventbus.EventType]string{
-		eventbus.EventNodeTrafficFailed:    "🔴 The node panel is reachable, but the proxy transfer check failed (3 in a row).",
-		eventbus.EventNodeTrafficRecovered: "🟢 The proxy transfer check is passing again.",
+		eventbus.EventNodeTrafficFailed:        "🔴 The node panel is reachable, but the proxy transfer check failed (3 in a row).\na&lt;b&gt; team → v6&lt;b&gt;",
+		eventbus.EventNodeTrafficRecovered:     "🟢 The proxy transfer check is passing again.\na&lt;b&gt; team → v6&lt;b&gt;",
+		eventbus.EventOutboundTrafficFailed:    "🔴 The outbound transfer check failed (3 in a row).\na&lt;b&gt; team",
+		eventbus.EventOutboundTrafficRecovered: "🟢 The outbound transfer check is passing again.\na&lt;b&gt; team",
 	} {
 		got := (&Tgbot{}).formatEventMessage(eventbus.Event{
 			Type: kind, Source: "a<b>\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<b>"},
 		})
-		if !strings.HasSuffix(got, want+"\na&lt;b&gt; team → v6&lt;b&gt;") {
+		if !strings.HasSuffix(got, want) {
 			t.Errorf("%s message = %q", kind, got)
 		}
 	}

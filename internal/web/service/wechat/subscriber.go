@@ -67,15 +67,7 @@ func (s *Subscriber) HandleEvent(event eventbus.Event) {
 
 func (s *Subscriber) eventEnabled(kind eventbus.EventType) bool {
 	events, err := s.settings.GetWechatEnabledEvents()
-	if err != nil {
-		return false
-	}
-	for value := range strings.SplitSeq(events, ",") {
-		if strings.TrimSpace(value) == string(kind) {
-			return true
-		}
-	}
-	return false
+	return err == nil && kind.EnabledIn(events)
 }
 
 func eventData[T any](value any) *T {
@@ -132,8 +124,9 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 				fields = append(fields, fmt.Sprintf("%s: %d ms", tr("discord.fields.delay"), data.LatencyMs))
 			}
 		}
-	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
-		title = service.NodeTrafficTitle(event, tr)
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered,
+		eventbus.EventOutboundTrafficFailed, eventbus.EventOutboundTrafficRecovered:
+		title = service.TrafficCheckTitle(event, tr)
 	case eventbus.EventXrayCrash:
 		title = tr("discord.alerts.xrayCrash")
 		if event.Data != nil {

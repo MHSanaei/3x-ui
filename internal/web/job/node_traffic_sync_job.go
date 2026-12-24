@@ -158,9 +158,12 @@ func (j *NodeTrafficSyncJob) Run() {
 	for _, node := range nodes {
 		present[node.Id] = node
 	}
-	if batch := service.DueNodeTransfers(nodes, time.Now()); len(batch) > 0 {
+	if !j.checkingTransfers {
+		batch := service.DueNodeTransfers(nodes, time.Now())
+		// Standalone exits have no node heartbeat. Serialize both batches on the shared probe worker.
 		j.startPeriodicWorker("node-transfer-checks", &j.checkingTransfers, func() {
 			service.RunNodeTransferChecks(j.ctx, batch)
+			service.RunOutboundTransferChecks(j.ctx)
 		})
 	}
 	for id, poll := range j.polls {

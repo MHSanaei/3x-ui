@@ -129,3 +129,16 @@ func transferError(err error) TransferResult {
 	}
 	return TransferResult{Reason: "connection"}
 }
+
+// HasTransferEndpoint uses the same normalized address as the selected Xray proxy.
+func HasTransferEndpoint(ob map[string]any) bool {
+	outboundcompat.FlattenServer(ob)
+	for _, addr := range extractOutboundEndpoints(ob) {
+		host, rawPort, err := net.SplitHostPort(addr)
+		port, parseErr := strconv.ParseUint(rawPort, 10, 16)
+		if err == nil && parseErr == nil && port > 0 && strings.TrimSpace(host) != "" {
+			return true
+		}
+	}
+	return false
+}

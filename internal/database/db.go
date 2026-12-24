@@ -73,6 +73,7 @@ func allModels() []any {
 		&model.User{},
 		&model.Inbound{},
 		&model.OutboundTraffics{},
+		&model.OutboundMonitor{},
 		&model.Setting{},
 		&model.InboundClientIps{},
 		&xray.ClientTraffic{},

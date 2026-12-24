@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "В сети / включено",
+      "transferCoverage": "Проверяется / всего",
+      "transferOther": "Ожидание / нет данных",
       "cpu": "ЦП",
       "swap": "Подкачка",
       "storage": "Диск",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "Возможное использование подписки несколькими людьми"
     },
     "xray": {
+      "transferManaged": "Эта проверка настраивается в разделе «Узлы».",
+      "transferHint": "Панель скачивает 64 КиБ с speed.cloudflare.com через это исходящее подключение даже при отсутствии клиентского трафика. Настройки проверки применяются сразу после сохранения.",
       "openvpnImport": {
         "wireguardProfileDetected": "Похоже, это конфигурация WireGuard. Выберите WireGuard в качестве исходящего протокола.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Узел {{ .Name }} В СЕТИ",
       "eventNodeTrafficFailed": "Панель узла доступна, но проверка передачи через прокси не прошла. Сбоев подряд — {{ .Failures }}.",
       "eventNodeTrafficRecovered": "Контрольная передача через прокси узла снова проходит.",
+      "eventOutboundTrafficFailed": "Проверка передачи через исходящее подключение не прошла. Сбоев подряд — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "Контрольная передача через исходящее подключение снова проходит.",
       "eventLoginFallback": "Неудачный вход с {{ .Source }}",
       "memoryThreshold": "🔴 Использование памяти {{ .Percent }}% превышает пороговое значение {{ .Threshold }}%",
       "clientTrafficHigh": "Трафик клиента превысил {{ .Limit }} МБ за {{ .Minutes }} мин.",

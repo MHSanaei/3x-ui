@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "En línea / habilitados",
+      "transferCoverage": "Supervisadas / compatibles",
+      "transferOther": "Reintento o sin datos",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Almacenamiento",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "Posible uso compartido de la suscripción"
     },
     "xray": {
+      "transferManaged": "Esta prueba se configura en Nodos.",
+      "transferHint": "El panel descarga 64 KiB de speed.cloudflare.com a través de esta salida incluso sin tráfico de clientes. Los ajustes de la prueba se aplican al guardar.",
       "openvpnImport": {
         "wireguardProfileDetected": "Esto parece una configuración de WireGuard. Usa WireGuard como protocolo de salida.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "El nodo {{ .Name }} está ACTIVO",
       "eventNodeTrafficFailed": "El panel del nodo responde, pero falló la prueba de transferencia por proxy. Fallos consecutivos — {{ .Failures }}.",
       "eventNodeTrafficRecovered": "La prueba de transferencia por el proxy del nodo vuelve a funcionar.",
+      "eventOutboundTrafficFailed": "Falló la prueba de transferencia por la salida. Fallos consecutivos — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "La prueba de transferencia por la salida vuelve a funcionar.",
       "eventLoginFallback": "Inicio de sesión fallido desde {{ .Source }}",
       "memoryThreshold": "Uso de memoria {{ .Percent }}% supera el umbral de {{ .Threshold }}%",
       "clientTrafficHigh": "Tráfico de cliente superior a {{ .Limit }} MB en {{ .Minutes }} minutos",

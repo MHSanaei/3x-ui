@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "Online / enabled",
+      "transferCoverage": "Monitored / eligible",
+      "transferOther": "Retrying or unknown",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Storage",
@@ -2371,6 +2374,8 @@
       "eventSubLeakDetected": "Suspected subscription sharing"
     },
     "xray": {
+      "transferManaged": "This check is managed in Nodes.",
+      "transferHint": "The panel downloads 64 KiB from speed.cloudflare.com through this outbound, even without client traffic. Saving applies the check immediately.",
       "openvpnImport": {
         "wireguardProfileDetected": "This looks like a WireGuard configuration. Use the WireGuard outbound protocol.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Node {{ .Name }} is UP",
       "eventNodeTrafficFailed": "The node panel is reachable, but the proxy transfer check failed ({{ .Failures }} in a row).",
       "eventNodeTrafficRecovered": "The proxy transfer check is passing again.",
+      "eventOutboundTrafficFailed": "The outbound transfer check failed ({{ .Failures }} in a row).",
+      "eventOutboundTrafficRecovered": "The outbound transfer check is passing again.",
       "eventLoginFallback": "Login failed from {{ .Source }}",
       "memoryThreshold": "Memory Load {{ .Percent }}% exceeds the threshold of {{ .Threshold }}%",
       "clientTrafficHigh": "Client traffic over {{ .Limit }} MB within {{ .Minutes }} minutes",

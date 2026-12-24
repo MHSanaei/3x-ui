@@ -55,15 +55,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 
 func (s *Subscriber) isEventEnabled(t eventbus.EventType) bool {
 	events, err := s.settingService.GetSmtpEnabledEvents()
-	if err != nil || events == "" {
-		return false
-	}
-	for e := range strings.SplitSeq(events, ",") {
-		if strings.TrimSpace(e) == string(t) {
-			return true
-		}
-	}
-	return false
+	return err == nil && t.EnabledIn(events)
 }
 
 func i18n(key string, params ...string) string {
@@ -140,11 +132,16 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 		}
 		body = wrap(i18n("tgbot.messages.eventNodeUp", "Name=="+e.Source), content)
 
-	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
-		title := service.NodeTrafficTitle(e, i18n)
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered,
+		eventbus.EventOutboundTrafficFailed, eventbus.EventOutboundTrafficRecovered:
+		title := service.TrafficCheckTitle(e, i18n)
 		name := strings.Join(strings.Fields(e.NotificationSource()), " ")
 		subject = host + " " + name + " — " + title
-		body = wrap(title, kv(i18n("email.labelNode"), html.EscapeString(name)))
+		label := "email.labelNode"
+		if e.Type.IsOutboundTransfer() {
+			label = "email.labelOutbound"
+		}
+		body = wrap(title, kv(i18n(label), html.EscapeString(name)))
 
 	case eventbus.EventCPUHigh:
 		if data, ok := e.Data.(*eventbus.SystemMetricData); ok {

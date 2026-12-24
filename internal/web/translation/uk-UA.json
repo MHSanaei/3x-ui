@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "У мережі / увімкнено",
+      "transferCoverage": "Перевіряється / підходить",
+      "transferOther": "Повтор або немає даних",
       "cpu": "ЦП",
       "swap": "Підкачка",
       "storage": "Сховище",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "Можливе спільне використання підписки"
     },
     "xray": {
+      "transferManaged": "Ця перевірка налаштовується в розділі «Вузли».",
+      "transferHint": "Панель завантажує 64 КіБ зі speed.cloudflare.com через це вихідне з’єднання навіть без клієнтського трафіку. Налаштування перевірки застосовуються відразу після збереження.",
       "openvpnImport": {
         "wireguardProfileDetected": "Схоже, це конфігурація WireGuard. Виберіть WireGuard як вихідний протокол.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Вузол {{ .Name }} ДОСТУПНИЙ",
       "eventNodeTrafficFailed": "Панель вузла доступна, але перевірка передачі через проксі не пройшла. Збоїв поспіль — {{ .Failures }}.",
       "eventNodeTrafficRecovered": "Контрольна передача через проксі вузла знову проходить.",
+      "eventOutboundTrafficFailed": "Перевірка передачі через вихідне з’єднання не пройшла. Збоїв поспіль — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "Контрольна передача через вихідне з’єднання знову проходить.",
       "eventLoginFallback": "Невдала спроба входу з {{ .Source }}",
       "memoryThreshold": "Використання пам'яті {{ .Percent }}% перевищує порогове значення {{ .Threshold }}%",
       "clientTrafficHigh": "Трафік клієнта перевищив {{ .Limit }} МБ за {{ .Minutes }} хв",

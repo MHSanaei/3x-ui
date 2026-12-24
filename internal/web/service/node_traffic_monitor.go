@@ -61,46 +61,57 @@ func nodeTrafficStatus(n *model.Node, now time.Time) *NodeTrafficCheck {
 	return &s.NodeTrafficCheck
 }
 
-// DueNodeTransfers prioritizes the oldest checks. Retry local startup failures
-// individually so a broken outbound cannot keep its batch from running.
-func DueNodeTransfers(nodes []*model.Node, now time.Time) []*model.Node {
-	type candidate struct {
-		node    *model.Node
-		next    time.Time
-		isolate bool
-	}
-	var due []candidate
-	for _, n := range nodes {
-		if !transferEligible(n, now) {
+type transferCandidate[T any] struct {
+	item    T
+	next    time.Time
+	isolate bool
+}
+
+// Prioritize overdue checks. Retry a local startup failure alone so a broken
+// proxy cannot prevent the rest of its batch from running.
+func transferBatch[T any](due []transferCandidate[T]) []T {
+	slices.SortStableFunc(due, func(a, b transferCandidate[T]) int { return a.next.Compare(b.next) })
+	var batch []T
+	for _, candidate := range due {
+		if candidate.isolate && len(batch) > 0 {
 			continue
 		}
-		s := transferState(n)
-		next := s.next(n.TrafficCheckInterval)
-		if !now.Before(next) {
-			due = append(due, candidate{n, next, s.Reason == "tester"})
-		}
-	}
-	slices.SortStableFunc(due, func(a, b candidate) int { return a.next.Compare(b.next) })
-	var batch []*model.Node
-	for _, item := range due {
-		if item.isolate && len(batch) > 0 {
-			continue
-		}
-		snapshot := *item.node
-		batch = append(batch, &snapshot)
-		if item.isolate || len(batch) >= outbound.TransferBatchSize {
+		batch = append(batch, candidate.item)
+		if candidate.isolate || len(batch) >= outbound.TransferBatchSize {
 			break
 		}
 	}
 	return batch
 }
 
+func DueNodeTransfers(nodes []*model.Node, now time.Time) []*model.Node {
+	var due []transferCandidate[*model.Node]
+	for _, n := range nodes {
+		if !transferEligible(n, now) {
+			continue
+		}
+		s := transferState(n)
+		if next := s.next(n.TrafficCheckInterval); !now.Before(next) {
+			due = append(due, transferCandidate[*model.Node]{n, next, s.Reason == "tester"})
+		}
+	}
+	batch := transferBatch(due)
+	for i, n := range batch {
+		snapshot := *n
+		batch[i] = &snapshot
+	}
+	return batch
+}
+
 func nextTransfer(n *model.Node, start, now time.Time, result outbound.TransferResult) (nodeTransferState, *eventbus.Event) {
-	s := transferState(n)
+	return transferState(n).advance(n.TrafficFailureThreshold, n.Name, start, now, result, eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered)
+}
+
+func (s nodeTransferState) advance(threshold int, source string, start, now time.Time, result outbound.TransferResult, failed, recovered eventbus.EventType) (nodeTransferState, *eventbus.Event) {
 	s.Retried = s.Reason == "tester" && result.Reason == "tester"
 	s.Started, s.LastCheck = start.Unix(), now.Unix()
 	s.Reason, s.HTTPStatus = result.Reason, result.HTTPStatus
-	kind := eventbus.EventNodeTrafficFailed
+	kind := failed
 	switch s.Reason {
 	case "":
 		s.Status, s.LastSuccess, s.Failures = "healthy", now.Unix(), 0
@@ -108,10 +119,10 @@ func nextTransfer(n *model.Node, start, now time.Time, result outbound.TransferR
 			return s, nil
 		}
 		s.Notified = false
-		kind = eventbus.EventNodeTrafficRecovered
+		kind = recovered
 	case "timeout", "connection", "partial":
 		s.Failures++
-		if s.Failures < n.TrafficFailureThreshold && !s.Notified {
+		if s.Failures < threshold && !s.Notified {
 			s.Status = "pending"
 			return s, nil
 		}
@@ -125,7 +136,7 @@ func nextTransfer(n *model.Node, start, now time.Time, result outbound.TransferR
 		s.Status = "unknown"
 		return s, nil
 	}
-	return s, &eventbus.Event{Type: kind, Source: n.Name, Timestamp: now, Data: &eventbus.NodeTrafficData{Tag: s.Tag, Failures: s.Failures, Reason: s.Reason}}
+	return s, &eventbus.Event{Type: kind, Source: source, Timestamp: now, Data: &eventbus.NodeTrafficData{Tag: s.Tag, Failures: s.Failures, Reason: s.Reason}}
 }
 
 func sameTransfer(sampled, n *model.Node, now time.Time, gen uint64) bool {
@@ -188,15 +199,41 @@ func runNodeTransferChecks(ctx context.Context, batch []*model.Node, probe trans
 		return
 	}
 	catalog := transferCatalog(template)
+	requested := make([]string, 0, len(batch))
+	for _, n := range batch {
+		requested = append(requested, n.TrafficProbeTag)
+	}
+	watches := make([]context.Context, len(batch))
+	for i, n := range batch {
+		watch, cancel := WatchNodeHealthEnrollment(ctx, n.Id)
+		defer cancel()
+		watches[i] = watch
+	}
+	results := catalog.measure(ctx, requested, probe)
+	current, err := settings.GetXrayConfigTemplate()
+	if ctx.Err() != nil || err != nil || current != template {
+		return
+	}
+	for i, item := range batch {
+		if watches[i].Err() != nil {
+			continue
+		}
+		result := results[item.TrafficProbeTag]
+		if err := saveTransfer(watches[i], item, gen, start, result); err != nil && ctx.Err() == nil {
+			logger.Warningf("node %d: could not save transfer check: %v", item.Id, err)
+		}
+	}
+}
+
+func (c probeCatalog) measure(ctx context.Context, requested []string, probe transferProbe) map[string]outbound.TransferResult {
 	selected := map[string]bool{}
 	var tags []string
 	var routes []any
-	for _, item := range batch {
-		tag := item.TrafficProbeTag
+	for _, tag := range requested {
 		if slices.Contains(tags, tag) {
 			continue
 		}
-		chain := catalog.chain(tag)
+		chain := c.chain(tag)
 		if len(chain) == 0 {
 			continue
 		}
@@ -209,31 +246,18 @@ func runNodeTransferChecks(ctx context.Context, batch []*model.Node, probe trans
 			}
 		}
 	}
-	watches := make([]context.Context, len(batch))
-	for i, n := range batch {
-		watch, cancel := WatchNodeHealthEnrollment(ctx, n.Id)
-		defer cancel()
-		watches[i] = watch
+	results := probe(ctx, tags, routes, c.DNS)
+	if results == nil {
+		results = make(map[string]outbound.TransferResult)
 	}
-	results := probe(ctx, tags, routes, catalog.DNS)
-	current, err := settings.GetXrayConfigTemplate()
-	if ctx.Err() != nil || err != nil || current != template {
-		return
-	}
-	for i, item := range batch {
-		if watches[i].Err() != nil {
-			continue
-		}
-		result, observed := results[item.TrafficProbeTag]
-		if !slices.Contains(tags, item.TrafficProbeTag) {
-			result.Reason = "route"
-		} else if !observed {
-			result.Reason = "tester"
-		}
-		if err := saveTransfer(watches[i], item, gen, start, result); err != nil && ctx.Err() == nil {
-			logger.Warningf("node %d: could not save transfer check: %v", item.Id, err)
+	for _, tag := range requested {
+		if !slices.Contains(tags, tag) {
+			results[tag] = outbound.TransferResult{Reason: "route"}
+		} else if _, ok := results[tag]; !ok {
+			results[tag] = outbound.TransferResult{Reason: "tester"}
 		}
 	}
+	return results
 }
 
 type probeCatalog struct {
@@ -313,6 +337,13 @@ func validateTrafficProbeTag(tag string) error {
 	template, err := new(SettingService).GetXrayConfigTemplate()
 	if err != nil {
 		return err
+	}
+	var count int64
+	if err := database.GetDB().Model(&model.OutboundMonitor{}).Where("tag = ?", tag).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return common.NewError("disable the independent outbound check before assigning it to a node")
 	}
 	if len(transferCatalog(template).chain(tag)) == 0 {
 		return common.NewError("trafficProbeTag must name an enabled proxy outbound on the master")

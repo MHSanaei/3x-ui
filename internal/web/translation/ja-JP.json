@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "オンライン / 有効",
+      "transferCoverage": "監視中 / 監視可能",
+      "transferOther": "再試行中または不明",
       "cpu": "CPU",
       "swap": "スワップ",
       "storage": "ストレージ",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "サブスクリプション共有の疑い"
     },
     "xray": {
+      "transferManaged": "このチェックは「ノード」で設定します。",
+      "transferHint": "クライアントの通信がない場合も、パネルはこのアウトバウンド経由で speed.cloudflare.com から 64 KiB をダウンロードします。チェックの設定は保存後すぐに反映されます。",
       "openvpnImport": {
         "wireguardProfileDetected": "これは WireGuard の設定のようです。アウトバウンドのプロトコルに WireGuard を選択してください。",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "ノード {{ .Name }} が復旧しました",
       "eventNodeTrafficFailed": "ノードのパネルに接続できますが、プロキシ経由の転送チェックに {{ .Failures }} 回連続で失敗しました。",
       "eventNodeTrafficRecovered": "プロキシ経由の転送チェックが再び成功しました。",
+      "eventOutboundTrafficFailed": "アウトバウンドの転送チェックに {{ .Failures }} 回連続で失敗しました。",
+      "eventOutboundTrafficRecovered": "アウトバウンドの転送チェックが再び成功しました。",
       "eventLoginFallback": "{{ .Source }} からのログインに失敗しました",
       "memoryThreshold": "メモリ使用率 {{ .Percent }}% がしきい値 {{ .Threshold }}% を超えました",
       "clientTrafficHigh": "クライアントのトラフィックが {{ .Minutes }} 分以内に {{ .Limit }} MB を超えました",

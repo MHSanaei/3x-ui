@@ -1697,6 +1697,22 @@ export const OpenVPNPreflightReportSchema = z.object({
 });
 export type OpenVPNPreflightReport = z.infer<typeof OpenVPNPreflightReportSchema>;
 
+export const OutboundTrafficCheckSchema = z.object({
+  managedByNode: z.boolean(),
+  tag: z.string(),
+  trafficCheck: z.lazy(() => NodeTrafficCheckSchema).nullable().optional(),
+  trafficCheckInterval: z.number().int(),
+  trafficFailureThreshold: z.number().int(),
+});
+export type OutboundTrafficCheck = z.infer<typeof OutboundTrafficCheckSchema>;
+
+export const OutboundTrafficRequestSchema = z.object({
+  tag: z.string(),
+  trafficCheckInterval: z.number().int(),
+  trafficFailureThreshold: z.number().int(),
+});
+export type OutboundTrafficRequest = z.infer<typeof OutboundTrafficRequestSchema>;
+
 export const OutboundTrafficsSchema = z.object({
   down: z.number().int(),
   id: z.number().int(),

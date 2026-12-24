@@ -60,15 +60,7 @@ func (s *Subscriber) HandleEvent(e eventbus.Event) {
 
 func (s *Subscriber) isEventEnabled(t eventbus.EventType) bool {
 	events, err := s.settingService.GetDiscordEnabledEvents()
-	if err != nil || events == "" {
-		return false
-	}
-	for e := range strings.SplitSeq(events, ",") {
-		if strings.TrimSpace(e) == string(t) {
-			return true
-		}
-	}
-	return false
+	return err == nil && t.EnabledIn(events)
 }
 
 // truncateUnits cuts s to maxUnits of the length Discord measures its field
@@ -253,16 +245,21 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 			Footer:    footer,
 		}, true
 
-	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered,
+		eventbus.EventOutboundTrafficFailed, eventbus.EventOutboundTrafficRecovered:
 		color := ColorRed
-		if e.Type == eventbus.EventNodeTrafficRecovered {
+		if e.Type == eventbus.EventNodeTrafficRecovered || e.Type == eventbus.EventOutboundTrafficRecovered {
 			color = ColorGreen
 		}
+		label := "discord.fields.node"
+		if e.Type.IsOutboundTransfer() {
+			label = "discord.fields.outbound"
+		}
 		return Embed{
-			Title:     service.NodeTrafficTitle(e, tr),
+			Title:     service.TrafficCheckTitle(e, tr),
 			Color:     color,
 			Timestamp: ts,
-			Fields:    []EmbedField{cleanField(tr("discord.fields.node"), e.NotificationSource(), true)},
+			Fields:    []EmbedField{cleanField(tr(label), e.NotificationSource(), true)},
 			Footer:    footer,
 		}, true
 

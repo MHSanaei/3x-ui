@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "آنلاین / فعال",
+      "transferCoverage": "تحت نظارت / قابل نظارت",
+      "transferOther": "تلاش مجدد یا نامشخص",
       "cpu": "پردازنده",
       "swap": "سواپ",
       "storage": "ذخیره‌سازی",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "هشدار احتمال اشتراک‌گذاری اشتراک"
     },
     "xray": {
+      "transferManaged": "این آزمون در بخش «نودها» تنظیم می‌شود.",
+      "transferHint": "پنل از طریق این خروجی ۶۴ کیبی‌بایت از speed.cloudflare.com دانلود می‌کند، حتی اگر کاربران ترافیکی نداشته باشند. تنظیمات آزمون بلافاصله پس از ذخیره اعمال می‌شوند.",
       "openvpnImport": {
         "wireguardProfileDetected": "به نظر می‌رسد این پیکربندی برای WireGuard است. پروتکل خروجی را روی WireGuard بگذارید.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "نود {{ .Name }} وصل است",
       "eventNodeTrafficFailed": "پنل گره در دسترس است، اما آزمون انتقال از طریق پروکسی {{ .Failures }} بار پیاپی ناموفق بود.",
       "eventNodeTrafficRecovered": "آزمون انتقال از طریق پروکسی دوباره موفق شد.",
+      "eventOutboundTrafficFailed": "آزمون انتقال از طریق خروجی {{ .Failures }} بار پیاپی ناموفق بود.",
+      "eventOutboundTrafficRecovered": "آزمون انتقال از طریق خروجی دوباره موفق شد.",
       "eventLoginFallback": "ورود ناموفق از {{ .Source }}",
       "memoryThreshold": "مصرف حافظه {{ .Percent }}% از حد آستانه {{ .Threshold }}% فراتر رفته است",
       "clientTrafficHigh": "مصرف کاربر بیش از {{ .Limit }} مگابایت در {{ .Minutes }} دقیقه",

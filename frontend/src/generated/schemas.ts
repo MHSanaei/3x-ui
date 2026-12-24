@@ -6886,6 +6886,71 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "OutboundTrafficCheck": {
+    "description": "OutboundTrafficCheck describes an eligible saved proxy without exposing its connection settings.",
+    "properties": {
+      "managedByNode": {
+        "example": false,
+        "type": "boolean"
+      },
+      "tag": {
+        "example": "edge-v6",
+        "type": "string"
+      },
+      "trafficCheck": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/NodeTrafficCheck"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "trafficCheckInterval": {
+        "example": 300,
+        "type": "integer"
+      },
+      "trafficFailureThreshold": {
+        "example": 10,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "managedByNode",
+      "tag",
+      "trafficCheckInterval",
+      "trafficFailureThreshold"
+    ],
+    "type": "object"
+  },
+  "OutboundTrafficRequest": {
+    "description": "OutboundTrafficRequest never accepts a client-supplied proxy or target URL.",
+    "properties": {
+      "tag": {
+        "example": "edge-v6",
+        "type": "string"
+      },
+      "trafficCheckInterval": {
+        "example": 300,
+        "type": "integer"
+      },
+      "trafficFailureThreshold": {
+        "example": 10,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "tag",
+      "trafficCheckInterval",
+      "trafficFailureThreshold"
+    ],
+    "type": "object"
+  },
   "OutboundTraffics": {
     "description": "OutboundTraffics tracks traffic statistics for Xray outbound connections.",
     "properties": {

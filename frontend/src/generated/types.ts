@@ -1568,6 +1568,20 @@ export interface OpenVPNPreflightReport {
   validated: boolean;
 }
 
+export interface OutboundTrafficCheck {
+  managedByNode: boolean;
+  tag: string;
+  trafficCheck?: NodeTrafficCheck | null;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
+}
+
+export interface OutboundTrafficRequest {
+  tag: string;
+  trafficCheckInterval: number;
+  trafficFailureThreshold: number;
+}
+
 export interface OutboundTraffics {
   down: number;
   id: number;

@@ -319,7 +319,7 @@ func TestSubscriberMailsTheHeavyClientsOfOneCheck(t *testing.T) {
 	}
 }
 
-func TestNodeTrafficNoticeEscapesNodeNameInHTMLAndKeepsSubjectOnOneLine(t *testing.T) {
+func TestTrafficNoticeEscapesSourceInHTMLAndKeepsSubjectOnOneLine(t *testing.T) {
 	bundle := goi18n.NewBundle(language.MustParse("en-US"))
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
 	if _, err := bundle.LoadMessageFile(filepath.Join("..", "..", "translation", "en-US.json")); err != nil {
@@ -333,5 +333,11 @@ func TestNodeTrafficNoticeEscapesNodeNameInHTMLAndKeepsSubjectOnOneLine(t *testi
 	})
 	if !strings.HasSuffix(subject, "a<b> team → v6<hr> — The node panel is reachable, but the proxy transfer check failed (3 in a row). · Incomplete transfer") || !strings.Contains(body, "a&lt;b&gt; team → v6&lt;hr&gt;") {
 		t.Errorf("subject = %q, body = %q", subject, body)
+	}
+	subject, body = (&Subscriber{}).formatMessage(eventbus.Event{
+		Type: eventbus.EventOutboundTrafficFailed, Source: "v6<hr>\nteam", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6<hr>\nteam", Reason: "partial"},
+	})
+	if !strings.HasSuffix(subject, "v6<hr> team — The outbound transfer check failed (3 in a row). · Incomplete transfer") || !strings.Contains(body, "<b>Outbound:</b> v6&lt;hr&gt; team") || strings.Contains(body, "→") {
+		t.Errorf("outbound subject = %q, body = %q", subject, body)
 	}
 }

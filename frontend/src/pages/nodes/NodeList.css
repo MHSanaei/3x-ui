@@ -27,15 +27,6 @@
 .nodes-table .node-enabled {
   text-align: center;
 }
-.node-readonly-action,
-.node-status-button {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
 .node-actions {
   display: flex;
   align-items: center;
@@ -44,29 +35,8 @@
 .node-actions > .ant-checkbox-wrapper {
   margin-inline: 4px;
 }
-.node-readonly-action .ant-tag,
 .node-client-counts .ant-tag {
   margin: 0;
-}
-.node-status-button {
-  color: var(--ant-color-text-secondary);
-}
-.node-status-button .ant-badge {
-  color: inherit;
-}
-.node-status-button .ant-badge .ant-badge-status-dot,
-.node-status-button .online-dot {
-  background: currentColor;
-}
-.node-status-healthy {
-  color: var(--ant-color-success-text);
-}
-.node-status-button[data-status='offline'],
-.node-status-failed {
-  color: var(--ant-color-error-text);
-}
-.node-status-pending {
-  color: var(--ant-color-warning-text);
 }
 /* No single primary token is readable on both card backgrounds (2.1:1 dark). */
 .node-summary-online {
@@ -101,66 +71,8 @@
   height: auto;
   padding: 0;
 }
-.node-status-button,
-.node-status-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
 .node-history-summary {
   margin-block-end: 8px;
-}
-.node-status-button .online-dot,
-.node-status-button .xray-error-dot,
-.node-status-text .online-dot,
-.node-status-text .xray-error-dot {
-  margin-inline-end: 0;
-}
-.node-status-button.node-traffic-status {
-  align-self: flex-start;
-  max-width: 150px;
-  text-align: start;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.node-status-info {
-  color: var(--ant-color-text-tertiary);
-}
-.node-status-tooltip h3 {
-  margin: 0 0 4px;
-  color: inherit;
-  font-size: inherit;
-  font-weight: 600;
-}
-.node-status-tooltip dl {
-  margin: 0;
-}
-.node-status-tooltip dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 24px;
-}
-.node-status-tooltip dd {
-  margin: 0;
-  font-weight: 600;
-}
-.node-traffic-tooltip {
-  overflow-wrap: anywhere;
-  line-height: 1.35;
-}
-.node-traffic-tooltip > div {
-  margin-block-end: 4px;
-}
-.node-traffic-tooltip dl {
-  border-block-start: 1px solid rgb(255 255 255 / 35%);
-  padding-block-start: 4px;
-}
-.node-traffic-tooltip dl > div {
-  gap: 8px;
-}
-.node-traffic-tooltip dd {
-  text-align: end;
 }
 .node-metric,
 .node-network-speed {
@@ -245,11 +157,6 @@
   .node-name,
   .node-config-status {
     max-width: none;
-  }
-  .node-status-button,
-  .node-status-text {
-    white-space: normal;
-    text-align: start;
   }
   .nodes-table td[data-label]::before {
     display: block;

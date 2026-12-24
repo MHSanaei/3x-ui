@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dropdown, Switch, Tag, Tooltip } from 'antd';
+import OutboundTransfer from './OutboundTransfer';
 import OutboundAvailabilityTag from './OutboundAvailabilityTag';
 import OpenVPNStatusTag from './OpenVPNStatusTag';
 import {
@@ -210,6 +211,9 @@ export function useOutboundColumns({
                 </>
               )}
             </div>
+            {record.transfer && (
+              <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
+            )}
           </div>
         ),
       },

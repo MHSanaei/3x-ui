@@ -618,20 +618,23 @@ func TestFormatEmbed_ValueTypes(t *testing.T) {
 	}
 }
 
-func TestNodeTransferEmbedsDistinguishFailureFromRecoveryAndEscapeNames(t *testing.T) {
+func TestTransferEmbedsDistinguishFailureFromRecoveryAndEscapeNames(t *testing.T) {
 	sub := NewSubscriber(setupTestDB(t), nil)
 	for _, tc := range []struct {
-		kind  eventbus.EventType
-		title string
-		color int
+		kind         eventbus.EventType
+		title        string
+		color        int
+		label, value string
 	}{
-		{eventbus.EventNodeTrafficFailed, "The node panel is reachable, but the proxy transfer check failed (3 in a row).", ColorRed},
-		{eventbus.EventNodeTrafficRecovered, "The proxy transfer check is passing again.", ColorGreen},
+		{eventbus.EventNodeTrafficFailed, "The node panel is reachable, but the proxy transfer check failed (3 in a row).", ColorRed, "Node", `alpha\_\* → v6\*`},
+		{eventbus.EventNodeTrafficRecovered, "The proxy transfer check is passing again.", ColorGreen, "Node", `alpha\_\* → v6\*`},
+		{eventbus.EventOutboundTrafficFailed, "The outbound transfer check failed (3 in a row).", ColorRed, "Outbound", `alpha\_\*`},
+		{eventbus.EventOutboundTrafficRecovered, "The outbound transfer check is passing again.", ColorGreen, "Outbound", `alpha\_\*`},
 	} {
 		embed, ok := sub.FormatEmbed(eventbus.Event{
 			Type: tc.kind, Source: "alpha_*", Data: &eventbus.NodeTrafficData{Failures: 3, Tag: "v6*"},
 		})
-		if !ok || embed.Title != tc.title || embed.Color != tc.color || len(embed.Fields) != 1 || embed.Fields[0].Value != "alpha\\_\\* → v6\\*" {
+		if !ok || embed.Title != tc.title || embed.Color != tc.color || len(embed.Fields) != 1 || embed.Fields[0].Name != tc.label || embed.Fields[0].Value != tc.value {
 			t.Errorf("%s embed = %+v", tc.kind, embed)
 		}
 	}

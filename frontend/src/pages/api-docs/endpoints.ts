@@ -3382,6 +3382,33 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/xray/trafficChecks',
+        summary: 'List eligible proxy outbounds and their transfer check results.',
+        responseSchema: 'OutboundTrafficCheck',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/trafficChecks',
+        summary:
+          'Configure a saved outbound transfer check. Set the interval to zero to disable it.',
+        requestSchema: {
+          type: 'object',
+          required: ['tag', 'trafficCheckInterval', 'trafficFailureThreshold'],
+          properties: {
+            tag: { type: 'string', minLength: 1 },
+            trafficCheckInterval: {
+              anyOf: [
+                { type: 'integer', enum: [0] },
+                { type: 'integer', minimum: 60, maximum: 3600 },
+              ],
+            },
+            trafficFailureThreshold: { type: 'integer', minimum: 1, maximum: 10 },
+          },
+        },
+      },
+      {
+        method: 'GET',
         path: '/panel/api/xray/getXrayResult',
         summary:
           'Return the most recent Xray process stdout/stderr output. Useful to check for startup errors or runtime warnings.',

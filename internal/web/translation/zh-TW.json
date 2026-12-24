@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "線上 / 已啟用",
+      "transferCoverage": "已監控 / 可監控",
+      "transferOther": "重試中或未知",
       "cpu": "CPU",
       "swap": "交換空間",
       "storage": "儲存",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "疑似共用訂閱"
     },
     "xray": {
+      "transferManaged": "此檢查由「節點」管理。",
+      "transferHint": "即使沒有用戶端流量，面板也會透過此出站從 speed.cloudflare.com 下載 64 KiB 資料。檢查設定會在儲存後立即生效。",
       "openvpnImport": {
         "wireguardProfileDetected": "這似乎是 WireGuard 設定。請選擇 WireGuard 作為出站通訊協定。",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "節點 {{ .Name }} 已上線",
       "eventNodeTrafficFailed": "節點面板可連線，但代理傳輸檢查連續失敗 {{ .Failures }} 次。",
       "eventNodeTrafficRecovered": "代理傳輸檢查已恢復正常。",
+      "eventOutboundTrafficFailed": "出站傳輸檢查連續失敗 {{ .Failures }} 次。",
+      "eventOutboundTrafficRecovered": "出站傳輸檢查已恢復正常。",
       "eventLoginFallback": "來自 {{ .Source }} 的登入失敗",
       "memoryThreshold": "記憶體使用率 {{ .Percent }}% 超過閾值 {{ .Threshold }}%",
       "clientTrafficHigh": "客戶端流量在 {{ .Minutes }} 分鐘內超過 {{ .Limit }} MB",

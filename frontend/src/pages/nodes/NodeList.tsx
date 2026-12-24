@@ -47,7 +47,7 @@ import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
-import { transferDefaults } from '@/schemas/node';
+import TrafficStatus from './TrafficStatus';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { isPanelUpdateAvailable } from '@/lib/panel-version';
 import './NodeList.css';
@@ -520,122 +520,6 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   );
 }
 
-const checkColors = {
-  healthy: 'success',
-  failed: 'error',
-  pending: 'warning',
-  unknown: 'default',
-  disabled: 'default',
-} as const;
-
-const transferReasons = ['timeout', 'connection', 'partial', 'response', 'tester', 'route'];
-
-function TrafficStatus({ node }: { node: NodeRecord }) {
-  const { t, i18n } = useTranslation();
-  if (node.transitive) return null;
-  const disabled = !node.trafficCheckInterval || !node.enable;
-  const tag = disabled ? undefined : node.trafficProbeTag;
-  const check =
-    node.status === 'online' && tag && node.trafficCheck?.tag === tag
-      ? node.trafficCheck
-      : undefined;
-  const status = check?.status;
-  const reason = check?.reason;
-  const httpStatus = check?.httpStatus;
-  const state = disabled
-    ? 'disabled'
-    : status === 'healthy' || status === 'failed' || status === 'pending'
-      ? status
-      : 'unknown';
-  const labels = {
-    healthy: t('pages.nodes.trafficMonitor.healthy'),
-    failed: t('pages.nodes.trafficMonitor.failed'),
-    pending: t('pages.nodes.trafficMonitor.pending'),
-    unknown: t('pages.nodes.statusValues.unknown'),
-    disabled: t('pages.nodes.trafficMonitor.off'),
-  };
-  const title = t('pages.nodes.trafficMonitor.title');
-  const time = (unix?: number) =>
-    unix ? new Date(unix * 1000).toLocaleString(i18n.language) : t('pages.nodes.never');
-  const dot = (key: keyof typeof labels) => <Badge status={checkColors[key]} />;
-  return (
-    <Tooltip
-      trigger={['hover', 'focus']}
-      styles={{ root: { maxWidth: 'min(360px, calc(100vw - 24px))' } }}
-      title={() => (
-        <div className="node-status-tooltip node-traffic-tooltip">
-          <h3>
-            {title}
-            {tag && (
-              <>
-                {' '}
-                · <bdi>{tag}</bdi>
-              </>
-            )}
-          </h3>
-          {reason && transferReasons.includes(reason) && (
-            <div>
-              <strong>{t(`pages.nodes.trafficMonitor.reasons.${reason}`)}</strong>
-            </div>
-          )}
-          {!!httpStatus && (
-            <div>
-              <strong>
-                {t('pages.nodes.trafficMonitor.reasons.http', { status: httpStatus })}
-              </strong>
-            </div>
-          )}
-          <div>{t('pages.nodes.trafficMonitor.method')}</div>
-          {(['healthy', 'failed', 'pending', 'unknown', 'disabled'] as const).map((key) => (
-            <div key={key}>
-              {dot(key)} <strong>{labels[key]}</strong> ·{' '}
-              {t(`pages.nodes.trafficMonitor.${key}Tip`)}
-            </div>
-          ))}
-          {!disabled && (
-            <dl>
-              <div>
-                <dt>{t('pages.nodes.trafficMonitor.interval')}</dt>
-                <dd>{node.trafficCheckInterval}</dd>
-              </div>
-              {state !== 'unknown' && check && (
-                <>
-                  <div>
-                    <dt>{t('pages.nodes.trafficMonitor.failures')}</dt>
-                    <dd>
-                      {check.failures ?? 0} /{' '}
-                      {node.trafficFailureThreshold || transferDefaults.trafficFailureThreshold}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t('pages.nodes.trafficMonitor.lastSuccess')}</dt>
-                    <dd>{time(check.lastSuccess)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t('pages.nodes.trafficMonitor.lastCheck')}</dt>
-                    <dd>{time(check.lastCheck)}</dd>
-                  </div>
-                </>
-              )}
-            </dl>
-          )}
-        </div>
-      )}
-    >
-      <button
-        type="button"
-        className={'node-status-button node-traffic-status node-status-' + state}
-        onClick={(event) => event.currentTarget.focus()}
-        aria-label={title + ' · ' + labels[state]}
-      >
-        {dot(state)}
-        {labels[state]}
-        <InfoCircleOutlined className="node-status-info" aria-hidden />
-      </button>
-    </Tooltip>
-  );
-}
-
 function CpuCell({ sample }: { sample?: NodeTelemetry }) {
   const { t } = useTranslation();
   return (
@@ -1047,7 +931,14 @@ export default function NodeList({
         render: (_value, row) => (
           <div className="node-cell-stack">
             <HealthStatus node={row.node} relativeTime={relativeTime} />
-            {showTrafficStatus && <TrafficStatus node={row.node} />}
+            {showTrafficStatus && !row.node.transitive && (
+              <TrafficStatus
+                tag={row.node.trafficProbeTag}
+                interval={row.node.enable ? row.node.trafficCheckInterval : 0}
+                threshold={row.node.trafficFailureThreshold}
+                result={row.node.status === 'online' ? row.node.trafficCheck : undefined}
+              />
+            )}
           </div>
         ),
       },

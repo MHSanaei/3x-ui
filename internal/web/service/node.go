@@ -289,12 +289,19 @@ func (req *NodeMutationRequest) editsTrafficCheck() bool {
 	return req.TrafficCheckInterval != nil || req.TrafficFailureThreshold != nil || req.TrafficProbeTag != nil
 }
 
-func normalizeNodeTrafficSettings(n *model.Node) error {
-	if n.TrafficCheckInterval != 0 && (n.TrafficCheckInterval < 60 || n.TrafficCheckInterval > 3600) {
+func validateTransferSchedule(interval, threshold int) error {
+	if interval != 0 && (interval < 60 || interval > 3600) {
 		return common.NewError("trafficCheckInterval must be 0 or 60–3600 seconds")
 	}
-	if n.TrafficFailureThreshold < 0 || n.TrafficFailureThreshold > 10 || (n.TrafficCheckInterval > 0 && n.TrafficFailureThreshold == 0) {
+	if threshold < 0 || threshold > 10 || (interval > 0 && threshold == 0) {
 		return common.NewError("trafficFailureThreshold must be 1–10 when traffic checks are enabled")
+	}
+	return nil
+}
+
+func normalizeNodeTrafficSettings(n *model.Node) error {
+	if err := validateTransferSchedule(n.TrafficCheckInterval, n.TrafficFailureThreshold); err != nil {
+		return err
 	}
 	n.TrafficProbeTag = strings.TrimSpace(n.TrafficProbeTag)
 	if n.TrafficCheckInterval > 0 {

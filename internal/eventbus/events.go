@@ -18,8 +18,10 @@ const (
 	EventNodeUp   EventType = "node.up"
 
 	// Proxy transfer checks
-	EventNodeTrafficFailed    EventType = "node.traffic.failed"
-	EventNodeTrafficRecovered EventType = "node.traffic.recovered"
+	EventNodeTrafficFailed        EventType = "node.traffic.failed"
+	EventNodeTrafficRecovered     EventType = "node.traffic.recovered"
+	EventOutboundTrafficFailed    EventType = "outbound.traffic.failed"
+	EventOutboundTrafficRecovered EventType = "outbound.traffic.recovered"
 
 	// System health
 	EventCPUHigh    EventType = "cpu.high"
@@ -66,9 +68,14 @@ type NodeTrafficData struct {
 	Tag      string
 }
 
+// IsOutboundTransfer identifies checks that already use the outbound tag as their source.
+func (t EventType) IsOutboundTransfer() bool {
+	return t == EventOutboundTrafficFailed || t == EventOutboundTrafficRecovered
+}
+
 // NotificationSource keeps each outbound on a node in a separate alert cooldown and Telegram card.
 func (e Event) NotificationSource() string {
-	if data, ok := e.Data.(*NodeTrafficData); ok && data != nil && data.Tag != "" {
+	if data, ok := e.Data.(*NodeTrafficData); !e.Type.IsOutboundTransfer() && ok && data != nil && data.Tag != "" {
 		return e.Source + " → " + data.Tag
 	}
 	return e.Source

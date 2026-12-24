@@ -444,6 +444,46 @@
   }
 }
 
+/* — transfer checks — */
+
+.ov-transfers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: var(--ov-gap);
+}
+
+.ov-transfers .ant-card-body {
+  container-type: inline-size;
+}
+
+.ov-transfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+
+@container (max-width: 460px) {
+  .ov-transfer-head {
+    flex-direction: column;
+  }
+}
+
+.ov-transfer-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin-block: 12px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--ant-color-fill-secondary);
+}
+
+.ov-transfer-bar > span {
+  min-width: 2px;
+}
+
 /* — system strip — */
 
 /* tracks follow SystemStrip's cell order:

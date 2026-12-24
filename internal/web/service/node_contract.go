@@ -246,3 +246,19 @@ func (r *NodeMutationRequest) toNode(existing *model.Node) *model.Node {
 	}
 	return n
 }
+
+// OutboundTrafficCheck describes an eligible saved proxy without exposing its connection settings.
+type OutboundTrafficCheck struct {
+	Tag                     string            `json:"tag" example:"edge-v6"`
+	TrafficCheckInterval    int               `json:"trafficCheckInterval" example:"300"`
+	TrafficFailureThreshold int               `json:"trafficFailureThreshold" example:"10"`
+	ManagedByNode           bool              `json:"managedByNode" example:"false"`
+	TrafficCheck            *NodeTrafficCheck `json:"trafficCheck,omitempty"`
+}
+
+// OutboundTrafficRequest never accepts a client-supplied proxy or target URL.
+type OutboundTrafficRequest struct {
+	Tag                     string `json:"tag" binding:"required" example:"edge-v6"`
+	TrafficCheckInterval    int    `json:"trafficCheckInterval" example:"300"`
+	TrafficFailureThreshold int    `json:"trafficFailureThreshold" example:"10"`
+}

@@ -57,15 +57,7 @@ func (t *Tgbot) eventNoticeKind(e eventbus.Event) string {
 
 func (t *Tgbot) isEventEnabled(eventType eventbus.EventType) bool {
 	events, err := t.settingService.GetTgEnabledEvents()
-	if err != nil || events == "" {
-		return false
-	}
-	for e := range strings.SplitSeq(events, ",") {
-		if strings.TrimSpace(e) == string(eventType) {
-			return true
-		}
-	}
-	return false
+	return err == nil && eventType.EnabledIn(events)
 }
 
 // oneLine keeps a value the panel did not write itself on its own line of an
@@ -133,12 +125,13 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 		}
 		return msg
 
-	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered:
+	case eventbus.EventNodeTrafficFailed, eventbus.EventNodeTrafficRecovered,
+		eventbus.EventOutboundTrafficFailed, eventbus.EventOutboundTrafficRecovered:
 		icon := "🔴 "
-		if e.Type == eventbus.EventNodeTrafficRecovered {
+		if e.Type == eventbus.EventNodeTrafficRecovered || e.Type == eventbus.EventOutboundTrafficRecovered {
 			icon = "🟢 "
 		}
-		return header + icon + service.NodeTrafficTitle(e, t.I18nBot) + "\n" + html.EscapeString(oneLine(e.NotificationSource()))
+		return header + icon + service.TrafficCheckTitle(e, t.I18nBot) + "\n" + html.EscapeString(oneLine(e.NotificationSource()))
 
 	case eventbus.EventCPUHigh:
 		if data, ok := e.Data.(*eventbus.SystemMetricData); ok {

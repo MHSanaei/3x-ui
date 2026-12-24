@@ -93,6 +93,31 @@ select another proxy or turn off the check. A missing route gives **Unknown**.
 Only resolver queries receive a separate direct route in the temporary core.
 The transfer itself never falls back to a direct connection.
 
+### Check an outbound without a remote panel
+
+An exit may run only Xray. It has no panel API to answer a heartbeat. The
+master can still test that path, even with an empty **Nodes** list.
+
+1. In **Xray Settings → Outbounds**, save a supported proxy with a server
+   address and port. An IPv4 address, IPv6 address or hostname works.
+   Direct, block, disabled and addressless entries have no check control.
+2. Choose **Check proxy transfers** for that outbound, enable the switch
+   and save. The schedule starts on the master. The defaults are 300 seconds
+   and 10 consecutive failures. Use the same notification switches as for
+   node checks. Outbound events use `outbound.traffic.failed` and
+   `outbound.traffic.recovered`.
+3. Check the result in the outbound row. The dashboard shows online nodes
+   among enabled nodes and monitored outbounds among eligible proxies. Both
+   bars count successful checks, failures and remaining observations among
+   monitored entries. A quiet route can pass without any client traffic.
+
+A node-managed check appears read-only under **Outbounds** and keeps its
+heartbeat requirement. Turn off the existing check before switching between
+node and outbound monitoring. Each tag has its own schedule, so select just
+one when several tags carry the same traffic. A changed proxy or dialer
+requires a new opt-in. The check uses the saved route, including its dialers.
+It does not test which route a client or load balancer would select.
+
 ### Restart a node
 
 Open a directly configured node's action menu and choose **Restart Xray** or

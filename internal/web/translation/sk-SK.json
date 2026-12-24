@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "Online / povolené",
+      "transferCoverage": "Sledované / podporované",
+      "transferOther": "Opakovanie alebo neznámy stav",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Úložisko",
@@ -2371,6 +2374,8 @@
       "eventSubLeakDetected": "Podozrenie na zdieľanie odberu"
     },
     "xray": {
+      "transferManaged": "Táto kontrola sa nastavuje v časti Servery.",
+      "transferHint": "Panel cez tento výstup stiahne 64 KiB z webu speed.cloudflare.com aj bez klientskej prevádzky. Nastavenia kontroly sa použijú ihneď po uložení.",
       "openvpnImport": {
         "wireguardProfileDetected": "Vyzerá to ako konfigurácia WireGuard. Vyberte WireGuard ako odchádzajúci protokol.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Server {{ .Name }} je DOSTUPNÝ",
       "eventNodeTrafficFailed": "Panel uzla je dostupný, ale kontrola prenosu cez proxy zlyhala. Počet zlyhaní za sebou — {{ .Failures }}.",
       "eventNodeTrafficRecovered": "Kontrola prenosu cez proxy uzla je opäť úspešná.",
+      "eventOutboundTrafficFailed": "Kontrola prenosu cez výstup zlyhala. Počet zlyhaní za sebou — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "Kontrola prenosu cez výstup je opäť úspešná.",
       "eventLoginFallback": "Neúspešné prihlásenie z {{ .Source }}",
       "memoryThreshold": "Využitie pamäte {{ .Percent }}% prekročilo prah {{ .Threshold }}%",
       "clientTrafficHigh": "Prevádzka klienta prekročila {{ .Limit }} MB za {{ .Minutes }} min.",

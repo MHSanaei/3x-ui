@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "متصل / مفعّل",
+      "transferCoverage": "قيد المراقبة / قابل للمراقبة",
+      "transferOther": "إعادة المحاولة أو حالة غير معروفة",
       "cpu": "المعالج",
       "swap": "التبديل",
       "storage": "تخزين",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "اشتباه في مشاركة الاشتراك"
     },
     "xray": {
+      "transferManaged": "تُدار إعدادات هذا الاختبار في قسم «النودز».",
+      "transferHint": "تنزّل اللوحة 64 KiB من speed.cloudflare.com عبر هذا الاتصال الصادر حتى في غياب حركة بيانات العملاء. تسري إعدادات الاختبار فور حفظها.",
       "openvpnImport": {
         "wireguardProfileDetected": "يبدو أن هذا ملف إعداد WireGuard. اختر WireGuard كبروتوكول للاتصال الصادر.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "العقدة {{ .Name }} متصلة",
       "eventNodeTrafficFailed": "يمكن الوصول إلى لوحة العقدة، لكن اختبار النقل عبر الوكيل فشل. عدد الإخفاقات المتتالية هو {{ .Failures }}.",
       "eventNodeTrafficRecovered": "نجح اختبار النقل عبر الوكيل مجددًا.",
+      "eventOutboundTrafficFailed": "فشل اختبار نقل البيانات عبر الاتصال الصادر. عدد الإخفاقات المتتالية هو {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "نجح اختبار نقل البيانات عبر الاتصال الصادر مجددًا.",
       "eventLoginFallback": "فشل تسجيل الدخول من {{ .Source }}",
       "memoryThreshold": "استخدام الذاكرة {{ .Percent }}% يتجاوز الحد {{ .Threshold }}%",
       "clientTrafficHigh": "استهلاك العميل تجاوز {{ .Limit }} ميجابايت خلال {{ .Minutes }} دقيقة",

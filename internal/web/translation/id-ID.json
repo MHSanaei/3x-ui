@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "Online / aktif",
+      "transferCoverage": "Dipantau / didukung",
+      "transferOther": "Mencoba lagi atau tidak diketahui",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Penyimpanan",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
+      "transferManaged": "Pemeriksaan ini diatur di menu Node.",
+      "transferHint": "Panel mengunduh 64 KiB dari speed.cloudflare.com melalui outbound ini meski tidak ada lalu lintas klien. Pengaturan pemeriksaan langsung berlaku setelah disimpan.",
       "openvpnImport": {
         "wireguardProfileDetected": "Ini tampaknya konfigurasi WireGuard. Gunakan WireGuard sebagai protokol keluar.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Node {{ .Name }} AKTIF",
       "eventNodeTrafficFailed": "Panel simpul dapat dijangkau, tetapi pemeriksaan transfer melalui proksi gagal {{ .Failures }} kali berturut-turut.",
       "eventNodeTrafficRecovered": "Pemeriksaan transfer melalui proksi simpul kembali berhasil.",
+      "eventOutboundTrafficFailed": "Pemeriksaan transfer melalui outbound gagal {{ .Failures }} kali berturut-turut.",
+      "eventOutboundTrafficRecovered": "Pemeriksaan transfer melalui outbound kembali berhasil.",
       "eventLoginFallback": "Gagal masuk dari {{ .Source }}",
       "memoryThreshold": "Penggunaan memori {{ .Percent }}% melebihi ambang batas {{ .Threshold }}%",
       "clientTrafficHigh": "Trafik klien melebihi {{ .Limit }} MB dalam {{ .Minutes }} menit",

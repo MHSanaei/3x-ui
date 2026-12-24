@@ -149,6 +149,9 @@
       }
     },
     "index": {
+      "transferOnline": "Trực tuyến / đã bật",
+      "transferCoverage": "Đang giám sát / hỗ trợ",
+      "transferOther": "Đang thử lại hoặc chưa rõ",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Lưu trữ",
@@ -2241,6 +2244,8 @@
       "eventSubLeakDetected": "Nghi ngờ chia sẻ đăng ký"
     },
     "xray": {
+      "transferManaged": "Bạn có thể cấu hình phép kiểm tra này trong mục Nút.",
+      "transferHint": "Bảng điều khiển tải 64 KiB từ speed.cloudflare.com qua kết nối đi này ngay cả khi máy khách không có lưu lượng. Cài đặt kiểm tra có hiệu lực ngay sau khi lưu.",
       "openvpnImport": {
         "wireguardProfileDetected": "Đây có vẻ là cấu hình WireGuard. Hãy chọn WireGuard làm giao thức kết nối đi.",
         "menu": "OpenVPN",
@@ -3141,6 +3146,8 @@
       "eventNodeUp": "Node {{ .Name }} đã HOẠT ĐỘNG",
       "eventNodeTrafficFailed": "Vẫn truy cập được bảng điều khiển của nút nhưng kiểm tra truyền dữ liệu qua proxy thất bại {{ .Failures }} lần liên tiếp.",
       "eventNodeTrafficRecovered": "Kiểm tra truyền dữ liệu qua proxy đã thành công trở lại.",
+      "eventOutboundTrafficFailed": "Kiểm tra truyền dữ liệu qua kết nối đi thất bại {{ .Failures }} lần liên tiếp.",
+      "eventOutboundTrafficRecovered": "Kiểm tra truyền dữ liệu qua kết nối đi đã thành công trở lại.",
       "eventLoginFallback": "Đăng nhập thất bại từ {{ .Source }}",
       "memoryThreshold": "Sử dụng bộ nhớ {{ .Percent }}% vượt quá ngưỡng {{ .Threshold }}%",
       "clientTrafficHigh": "Lưu lượng của khách hàng vượt {{ .Limit }} MB trong {{ .Minutes }} phút",

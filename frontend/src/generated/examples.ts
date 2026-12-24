@@ -1873,6 +1873,18 @@ export const EXAMPLES: Record<string, unknown> = {
     "truncated": false,
     "validated": false
   },
+  "OutboundTrafficCheck": {
+    "managedByNode": false,
+    "tag": "edge-v6",
+    "trafficCheck": null,
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10
+  },
+  "OutboundTrafficRequest": {
+    "tag": "edge-v6",
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10
+  },
   "OutboundTraffics": {
     "down": 0,
     "id": 0,
