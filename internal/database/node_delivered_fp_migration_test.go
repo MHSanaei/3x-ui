@@ -12,11 +12,6 @@ func TestMigrateInboundNodeDeliveredFpColumnAndReadOnly(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			conn, reopen := snapshotRevisionDDLDB(t, dialect)
 
-			if err := conn.Exec(`CREATE TABLE IF NOT EXISTS legacy_check (id int)`).Error; err != nil {
-				t.Fatal(err)
-			}
-			_ = conn.Exec(`DROP TABLE IF EXISTS legacy_check`).Error
-
 			// Drop the column from the migrated table to simulate upgrading from v3.13.0.
 			if err := dropSnapshotRevisionTriggers(conn); err != nil {
 				t.Fatal(err)

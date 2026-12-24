@@ -18,10 +18,11 @@ func TestInboundSummaryPreservesMembershipEnable(t *testing.T) {
 	db := database.GetDB()
 	members := make([]inboundsummary.Membership, 414)
 	clients := make([]model.ClientRecord, len(members))
+	recordEnabled := func(i int) bool { return i == 0 || i >= 392 }
 	for i := range members {
 		email := fmt.Sprintf("summary-override-%d@example.test", i)
 		members[i] = inboundsummary.Membership{Email: strings.ToUpper(email), Enabled: i < 392}
-		clients[i] = model.ClientRecord{Email: email, Enable: i == 0 || i >= 392}
+		clients[i] = model.ClientRecord{Email: email, Enable: recordEnabled(i)}
 	}
 	raw, err := json.Marshal(map[string]any{"clients": members})
 	if err != nil {
@@ -33,6 +34,23 @@ func TestInboundSummaryPreservesMembershipEnable(t *testing.T) {
 	}
 	if err := db.CreateInBatches(&clients, 50).Error; err != nil {
 		t.Fatal(err)
+	}
+	// gorm's default:true stores an explicit false as true (#6478), so the disabled rows are restated.
+	var disabledIDs []int
+	for i, client := range clients {
+		if !recordEnabled(i) {
+			disabledIDs = append(disabledIDs, client.Id)
+		}
+	}
+	if err := db.Model(&model.ClientRecord{}).Where("id IN ?", disabledIDs).UpdateColumn("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	var disabledRecords int64
+	if err := db.Model(&model.ClientRecord{}).Where("enable = ?", false).Count(&disabledRecords).Error; err != nil {
+		t.Fatal(err)
+	}
+	if disabledRecords != 391 {
+		t.Fatalf("stored %d disabled client records, want the 391 that disagree with their membership", disabledRecords)
 	}
 	links := make([]model.ClientInbound, len(clients))
 	for i, client := range clients {

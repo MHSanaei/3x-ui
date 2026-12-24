@@ -143,18 +143,13 @@ func migrateInboundPreserveClientTrafficColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.Inbound{}, "PreserveClientTraffic")
 }
 
+// The column is NOT NULL with an empty default, so rows from before it hold no delivered baseline.
 func migrateInboundNodeDeliveredFpColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
-	if !migrator.HasTable(&model.Inbound{}) {
+	if !migrator.HasTable(&model.Inbound{}) || migrator.HasColumn(&model.Inbound{}, "node_delivered_fp") {
 		return nil
 	}
-	if !migrator.HasColumn(&model.Inbound{}, "node_delivered_fp") {
-		if err := migrator.AddColumn(&model.Inbound{}, "NodeDeliveredFp"); err != nil {
-			return err
-		}
-	}
-	// Normalize legacy NULL values to '' without fabricating a baseline from desired config.
-	return tx.Exec("UPDATE inbounds SET node_delivered_fp = '' WHERE node_delivered_fp IS NULL").Error
+	return migrator.AddColumn(&model.Inbound{}, "NodeDeliveredFp")
 }
 
 func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
