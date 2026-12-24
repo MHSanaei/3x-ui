@@ -1326,20 +1326,6 @@ func parseJSONInt64(raw json.RawMessage) (int64, bool) {
 	return 0, false
 }
 
-// inboundShadowsocksCipher extracts the top-level Shadowsocks method without decoding clients.
-func inboundShadowsocksCipher(raw string) string {
-	if method, _, ok := scanTopLevelStringFields(raw, "method", ""); ok {
-		return method
-	}
-	var top struct {
-		Method string `json:"method"`
-	}
-	if json.Unmarshal([]byte(raw), &top) != nil {
-		return ""
-	}
-	return top.Method
-}
-
 // patchSettingsClientsByEmail mutates only the named entries in raw settings,
 // splicing replacements in place to preserve untouched bystander bytes and formatting.
 func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mutate func(email string, fields map[string]json.RawMessage) (bool, error)) (string, bool, error) {

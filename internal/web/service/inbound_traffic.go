@@ -311,6 +311,62 @@ func canonicalizeClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) ([]*
 	return result, nil
 }
 
+// linkedInboundsByEmail maps each email to its linked inbound IDs and returns the
+// deduplicated sorted inbound ID list in one chunked join.
+func linkedInboundsByEmail(tx *gorm.DB, emails []string) (map[string][]int, []int, error) {
+	byEmail := make(map[string][]int, len(emails))
+	var allIDs []int
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct {
+			Email     string `gorm:"column:email"`
+			InboundID int    `gorm:"column:inbound_id"`
+		}
+		if err := tx.Table("client_inbounds").
+			Select("DISTINCT clients.email AS email, client_inbounds.inbound_id AS inbound_id").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email IN ?", batch).
+			Scan(&rows).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			byEmail[r.Email] = append(byEmail[r.Email], r.InboundID)
+			allIDs = append(allIDs, r.InboundID)
+		}
+	}
+	ids := uniqueInts(allIDs)
+	slices.Sort(ids)
+	return byEmail, ids, nil
+}
+
+// reservedMoveInbounds identifies which inbound IDs currently hold an active move reservation,
+// fast-pathing the common unreserved case with one batched check per chunk.
+func reservedMoveInbounds(ctx context.Context, tx *gorm.DB, inboundIDs []int) (map[int]bool, error) {
+	var reserved map[int]bool
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		err := inboundmove.CheckInboundFences(ctx, tx, batch)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, inboundmove.ErrReserved) {
+			return nil, err
+		}
+		for _, id := range batch {
+			err := inboundmove.CheckInboundFence(ctx, tx, id)
+			if errors.Is(err, inboundmove.ErrReserved) {
+				if reserved == nil {
+					reserved = make(map[int]bool)
+				}
+				reserved[id] = true
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return reserved, nil
+}
+
 // adjustTraffics converts negative delayed-start expiries into absolute deadlines
 // and projects only those affected identities to clients and linked inbounds.
 func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic, now int64) error {
@@ -324,10 +380,23 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		return nil
 	}
 
+	// Resolve linked inbounds first so detached clients never start their period early.
+	candidateEmails := slices.Sorted(maps.Keys(candidateExpiryByEmail))
+	inboundsByEmail, inboundIDs, err := linkedInboundsByEmail(tx, candidateEmails)
+	if err != nil {
+		return err
+	}
+	if len(inboundIDs) == 0 {
+		return nil
+	}
+
 	// Persist conditional transitions first in sorted email order so one deadline wins.
-	activatedByEmail := make(map[string]int64, len(candidateExpiryByEmail))
+	activatedByEmail := make(map[string]int64, len(inboundsByEmail))
 	var contestedEmails []string
-	for _, email := range slices.Sorted(maps.Keys(candidateExpiryByEmail)) {
+	for _, email := range candidateEmails {
+		if len(inboundsByEmail[email]) == 0 {
+			continue
+		}
 		deadline := candidateExpiryByEmail[email]
 		res := tx.Exec(
 			`UPDATE client_traffics SET expiry_time = ? WHERE email = ? AND expiry_time < 0`,
@@ -363,33 +432,44 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		}
 	}
 
+	ctx := tx.Statement.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reservedInbounds, err := reservedMoveInbounds(ctx, tx, inboundIDs)
+	if err != nil {
+		return err
+	}
+
 	activatedEmails := slices.Sorted(maps.Keys(activatedByEmail))
 	for _, email := range activatedEmails {
+		// Move snapshots digest attached client rows; defer until the reservation clears.
+		if slices.ContainsFunc(inboundsByEmail[email], func(id int) bool { return reservedInbounds[id] }) {
+			continue
+		}
+		deadline := activatedByEmail[email]
 		if err := tx.Model(&model.ClientRecord{}).
-			Where("email = ? AND expiry_time <= 0", email).
+			Where("email = ? AND expiry_time <> ?", email, deadline).
 			UpdateColumns(map[string]any{
-				"expiry_time": activatedByEmail[email],
+				"expiry_time": deadline,
 				"updated_at":  gorm.Expr(database.GreatestExpr("updated_at", "?"), now),
 			}).Error; err != nil {
 			return fmt.Errorf("update activated client %s: %w", email, err)
 		}
 	}
 
-	inboundIDs, err := linkedInboundIDs(tx, activatedEmails)
-	if err != nil {
-		return err
+	targetInboundIDs := make([]int, 0, len(inboundIDs))
+	for _, id := range inboundIDs {
+		if !reservedInbounds[id] {
+			targetInboundIDs = append(targetInboundIDs, id)
+		}
 	}
-	if len(inboundIDs) == 0 {
+	if len(targetInboundIDs) == 0 {
 		return nil
 	}
-	slices.Sort(inboundIDs)
 
-	ctx := tx.Statement.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	lifted := false
-	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+	for _, batch := range chunkInts(targetInboundIDs, sqlInChunk) {
 		var inbounds []*model.Inbound
 		if err := tx.Model(&model.Inbound{}).
 			Select("id", "settings").
@@ -404,7 +484,7 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 				if !ok {
 					return false, nil
 				}
-				if cur, hasCur := parseJSONInt64(fields["expiryTime"]); hasCur && cur > 0 {
+				if cur, hasCur := parseJSONInt64(fields["expiryTime"]); hasCur && cur == deadline {
 					return false, nil
 				}
 				fields["expiryTime"] = json.RawMessage(strconv.FormatInt(deadline, 10))
@@ -416,12 +496,6 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 			}
 			if !changed {
 				continue
-			}
-			// A move digests the settings it reserved; the repair job lifts them once it ends.
-			if err := inboundmove.CheckInboundFence(ctx, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
-				continue
-			} else if err != nil {
-				return err
 			}
 			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", newSettings).Error; err != nil {
 				return err
@@ -586,20 +660,10 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	updatedClients := make(map[string]clientRenewalUpdate, len(traffics))
 	renewedEmails := make([]string, 0, len(traffics))
 	var renewedExpiries []model.ClientChangeLog
-	ctx := tx.Statement.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	settingsUpdated := false
 	for _, ib := range inbounds {
 		if ib == nil {
 			continue
-		}
-		// A move digests the settings it reserved; the next tick catches up once it ends.
-		if err := inboundmove.CheckInboundFence(ctx, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
-			continue
-		} else if err != nil {
-			return false, 0, err
 		}
 		var (
 			cipherLoaded bool
@@ -658,7 +722,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 						markRemote = true
 					} else {
 						if ib.Protocol == model.Shadowsocks && !cipherLoaded {
-							cipher = inboundShadowsocksCipher(ib.Settings)
+							cipher = inboundShadowsocksMethod(string(ib.Protocol), ib.Settings)
 							cipherLoaded = true
 						}
 						encoded, mErr := json.Marshal(fields)
