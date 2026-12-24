@@ -3,6 +3,7 @@ package sub
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -2322,7 +2323,7 @@ func applyShareRealityParams(stream map[string]any, params map[string]string, cl
 	if realitySetting != nil {
 		if sniValue, ok := searchKey(realitySetting, "serverNames"); ok {
 			if sNames, _ := sniValue.([]any); len(sNames) > 0 {
-				params["sni"], _ = sNames[random.Num(len(sNames))].(string)
+				params["sni"], _ = deriveRealityPick(sNames, "sni", clientKey).(string)
 			}
 		}
 		if pbkValue, ok := searchKey(realitySettings, "publicKey"); ok {
@@ -2330,7 +2331,7 @@ func applyShareRealityParams(stream map[string]any, params map[string]string, cl
 		}
 		if sidValue, ok := searchKey(realitySetting, "shortIds"); ok {
 			if shortIds, _ := sidValue.([]any); len(shortIds) > 0 {
-				params["sid"], _ = shortIds[random.Num(len(shortIds))].(string)
+				params["sid"], _ = deriveRealityPick(shortIds, "sid", clientKey).(string)
 			}
 		}
 		if fpValue, ok := searchKey(realitySettings, "fingerprint"); ok {
@@ -2358,6 +2359,29 @@ func subKey(c model.Client) string {
 		return c.SubID
 	}
 	return c.Email
+}
+
+// deriveRealityPick chooses one REALITY pool entry stably per client and salt,
+// so exports and their ETags don't change on every fetch (#5718).
+func deriveRealityPick(pool []any, salt, clientKey string) any {
+	if len(pool) == 0 {
+		return nil
+	}
+	if len(pool) == 1 {
+		return pool[0]
+	}
+	if clientKey == "" {
+		return pool[random.Num(len(pool))]
+	}
+	h := sha256.New()
+	h.Write([]byte(salt))
+	h.Write([]byte("|"))
+	h.Write([]byte(clientKey))
+	for _, v := range pool {
+		fmt.Fprintf(h, "|%T:%v", v, v)
+	}
+	idx := binary.BigEndian.Uint64(h.Sum(nil)[:8]) % uint64(len(pool))
+	return pool[idx]
 }
 
 // deriveSpiderX maps the seed and a stable client key to a per-client "/path" plus the seed's
