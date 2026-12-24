@@ -217,7 +217,7 @@ type RemoteInboundOption struct {
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 	generation := database.ConnectionGeneration()
 	return &Remote{
-		node:                      cloneRemoteNode(n),
+		node:                      cloneRemoteNode(withOpenToken(n)),
 		dbGeneration:              generation,
 		maxResponseBytes:          maxRemoteResponseBytes,
 		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
@@ -232,6 +232,10 @@ func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 
 // MatchesDeliveryEnrollment checks the immutable peer selected for dispatch.
 func (r *Remote) MatchesDeliveryEnrollment(node *model.Node) bool {
+	if node == nil {
+		return false
+	}
+	node = withOpenToken(node)
 	return r.dbGeneration == database.ConnectionGeneration() &&
 		SameNodeEnrollment(r.node, node) && r.node.Guid == node.Guid
 }

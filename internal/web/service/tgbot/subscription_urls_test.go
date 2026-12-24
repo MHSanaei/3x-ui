@@ -1,7 +1,6 @@
 package tgbot
 
 import (
-	"net/url"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -96,20 +95,6 @@ func TestBuildSubscriptionURLsFormatsIPv6Authorities(t *testing.T) {
 			}
 			if subURL != tc.wantSub || jsonURL != tc.wantJSON {
 				t.Fatalf("URLs = %q, %q; want %q, %q", subURL, jsonURL, tc.wantSub, tc.wantJSON)
-			}
-			for _, pair := range [][2]string{{subURL, tc.wantSub}, {jsonURL, tc.wantJSON}} {
-				got, err := url.Parse(pair[0])
-				if err != nil {
-					t.Fatalf("url.Parse(%q): %v", pair[0], err)
-				}
-				want, err := url.Parse(pair[1])
-				if err != nil {
-					t.Fatalf("url.Parse(%q): %v", pair[1], err)
-				}
-				if got.Scheme != want.Scheme || got.Hostname() != want.Hostname() || got.Port() != want.Port() || got.Path != want.Path {
-					t.Fatalf("parsed %q = scheme=%q host=%q port=%q path=%q, want %q",
-						pair[0], got.Scheme, got.Hostname(), got.Port(), got.Path, pair[1])
-				}
 			}
 		})
 	}

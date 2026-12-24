@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
@@ -242,6 +244,9 @@ var defaultValueMap = map[string]string{
 
 	"restartXrayOnClientDisable": "true",
 
+	pgmaintenance.EnabledSettingKey: "false",
+	pgmaintenance.TimeSettingKey:    pgmaintenance.DefaultTime,
+
 	restartOnDepletedKey:    "",
 	nodeFetchTimeoutKey:     "4",
 	sharedRoutingSettingKey: "[]",
@@ -371,6 +376,11 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 				}
 				fieldV.Set(reflect.ValueOf(&flag))
 			}
+		case *string:
+			if value != "" {
+				text := value
+				fieldV.Set(reflect.ValueOf(&text))
+			}
 		default:
 			return common.NewErrorf("unknown field %v type %v", key, t)
 		}
@@ -410,6 +420,13 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	if allSetting.SubShowUsageOnAllLinks == nil {
 		allSetting.SubShowUsageOnAllLinks = new(false)
 	}
+	if allSetting.PostgresAutoMaintenanceEnabled == nil {
+		allSetting.PostgresAutoMaintenanceEnabled = new(false)
+	}
+	if allSetting.PostgresAutoMaintenanceTime == nil {
+		defaultTime := pgmaintenance.DefaultTime
+		allSetting.PostgresAutoMaintenanceTime = &defaultTime
+	}
 	return allSetting, nil
 }
 
@@ -419,6 +436,10 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 		return nil, err
 	}
 	view := &entity.AllSettingView{AllSetting: *allSetting}
+	view.PostgresAutoMaintenanceStatus = pgmaintenance.PanelStatus(
+		allSetting.PostgresAutoMaintenanceEnabled != nil && *allSetting.PostgresAutoMaintenanceEnabled,
+		database.IsPostgres(), config.GetDBDSN(),
+	)
 	view.HasTgBotToken = secretConfigured(allSetting.TgBotToken)
 	view.HasTwoFactorToken = secretConfigured(allSetting.TwoFactorToken)
 	view.HasLdapPassword = secretConfigured(allSetting.LdapPassword)
@@ -493,6 +514,53 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 
 func (s *SettingService) saveSetting(key string, value string) error {
 	return saveSettingOn(database.GetDB(), key, value)
+}
+
+// DisablePostgresAutoMaintenanceOn forces the activation switch off after a restore or migration.
+func DisablePostgresAutoMaintenanceOn(db *gorm.DB) error {
+	return saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false")
+}
+
+// SetPostgresAutoMaintenanceEnabled updates only the maintenance enable switch,
+// preserving the configured schedule and all unrelated settings.
+func (s *SettingService) SetPostgresAutoMaintenanceEnabled(enabled bool) error {
+	return s.saveSetting(pgmaintenance.EnabledSettingKey, strconv.FormatBool(enabled))
+}
+
+// EnableVerifiedPostgresAutoMaintenance checks the switch before changing the single setting.
+func (s *SettingService) EnableVerifiedPostgresAutoMaintenance(ctx context.Context, expected *bool) error {
+	db := database.GetDB().WithContext(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("LOCK TABLE public.settings IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		const key = pgmaintenance.EnabledSettingKey
+		var rows []model.Setting
+		if err := tx.Table("public.settings").Where("key = ?", key).Limit(2).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) > 1 {
+			return errors.New("duplicate PostgreSQL maintenance settings")
+		}
+		enabled := len(rows) == 1 && rows[0].Value == "true"
+		if expected != nil && enabled != *expected {
+			return errors.New("PostgreSQL maintenance setting changed during setup")
+		}
+		if enabled {
+			return nil
+		}
+		if len(rows) == 0 {
+			return tx.Table("public.settings").Create(&model.Setting{Key: key, Value: "true"}).Error
+		}
+		return tx.Table("public.settings").Where("id = ?", rows[0].Id).UpdateColumn("value", "true").Error
+	})
+	if err == nil {
+		InvalidateSettingKey(pgmaintenance.EnabledSettingKey)
+	}
+	return err
 }
 
 func saveSettingOn(db *gorm.DB, key string, value string) error {
@@ -1953,6 +2021,11 @@ type SecretClears struct {
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
+	if allSetting.PostgresAutoMaintenanceTime != nil {
+		if err := pgmaintenance.ValidateTime(*allSetting.PostgresAutoMaintenanceTime); err != nil {
+			return err
+		}
+	}
 	if seconds := allSetting.TrafficInformInterval; seconds != 0 && !validExternalTrafficInformInterval(seconds) {
 		return errors.New("external traffic inform interval must be between 5 and 3600 seconds")
 	}
@@ -2067,6 +2140,12 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
+			if key == pgmaintenance.EnabledSettingKey || key == pgmaintenance.TimeSettingKey {
+				if fieldV.IsNil() {
+					continue
+				}
+				fieldV = fieldV.Elem()
+			}
 			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" || key == subShowUsageOnAllLinksKey {
 				fieldV = fieldV.Elem()
 			}

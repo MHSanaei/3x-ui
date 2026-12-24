@@ -183,6 +183,14 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -1141,6 +1149,18 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceStatus": {
+        "example": "disabled",
+        "type": "string"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -1734,6 +1754,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
+      "postgresAutoMaintenanceStatus",
       "publicIpRefreshMinutes",
       "publicIpv4Override",
       "publicIpv6Detect",

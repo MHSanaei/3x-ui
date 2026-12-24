@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -129,6 +130,7 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if node == nil {
 		return nil, errors.New("node is nil")
 	}
+	node = withOpenToken(node)
 	matches := func(rt *Remote) bool {
 		return rt.dbGeneration == database.ConnectionGeneration() &&
 			sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
@@ -173,6 +175,21 @@ func cloneRemoteNode(n *model.Node) *model.Node {
 		clone.InboundTags = append([]string(nil), n.InboundTags...)
 	}
 	return &clone
+}
+
+// withOpenToken gives the stored and the decrypted row of one node the same identity.
+// A token that cannot be opened stays as it is, for the request to report.
+func withOpenToken(n *model.Node) *model.Node {
+	if n == nil {
+		return nil
+	}
+	token, err := nodetoken.Decrypt(n.Id, n.ApiToken)
+	if err != nil || token == n.ApiToken {
+		return n
+	}
+	opened := cloneRemoteNode(n)
+	opened.ApiToken = token
+	return opened
 }
 
 func sameRemoteIdentity(a, b *model.Node) bool {

@@ -492,5 +492,28 @@
         "direct"
       ]
     }
+  },
+  {
+    "name": "the switch counts in any letter case",
+    "outbounds": [
+      {
+        "tag": "proxy",
+        "protocol": "freedom",
+        "Enabled": false
+      },
+      {
+        "tag": "direct",
+        "protocol": "freedom"
+      }
+    ],
+    "want": {
+      "outbounds": [
+        "proxy"
+      ],
+      "balancers": [],
+      "running": [
+        "direct"
+      ]
+    }
   }
 ]
