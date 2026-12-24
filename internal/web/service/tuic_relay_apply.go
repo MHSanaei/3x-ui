@@ -58,8 +58,10 @@ func invalidateTuicRelayReadiness(cfg *xray.Config) {
 	}
 }
 
+var tuicRelayReadinessTimeout = 10 * time.Second
+
 func publishTuicRelayReadiness(cfg *xray.Config) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tuicRelayReadinessTimeout)
 	defer cancel()
 	return publishTuicRelayBatch(ctx, cfg)
 }

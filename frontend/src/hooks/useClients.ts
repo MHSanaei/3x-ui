@@ -246,7 +246,7 @@ export function useClients(options: UseClientsOptions = {}) {
   // table overlay so the 5s background poll doesn't flash it.
   const transitioning = listQuery.isPlaceholderData;
 
-  const inbounds = inboundOptionsQuery.data ?? [];
+  const inbounds = useMemo(() => inboundOptionsQuery.data ?? [], [inboundOptionsQuery.data]);
   const onlines = useMemo(() => onlinesQuery.data ?? [], [onlinesQuery.data]);
 
   const defaults = defaultsQuery.data ?? {};
@@ -550,20 +550,26 @@ export function useClients(options: UseClientsOptions = {}) {
     },
   });
 
+  // Key row-action callbacks on stable mutateAsync functions rather than the
+  // mutation result object (which useMutation spreads fresh on every render).
+  const updateMutate = updateMut.mutateAsync;
+  const removeMutate = removeMut.mutateAsync;
+  const resetTrafficMutate = resetTrafficMut.mutateAsync;
+
   const create = useCallback((payload: unknown) => createMut.mutateAsync(payload), [createMut]);
   const update = useCallback(
     (email: string, client: unknown) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return updateMut.mutateAsync({ email, client });
+      return updateMutate({ email, client });
     },
-    [updateMut],
+    [updateMutate],
   );
   const remove = useCallback(
     (email: string, keepTraffic = false) => {
       if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return removeMut.mutateAsync({ email, keepTraffic });
+      return removeMutate({ email, keepTraffic });
     },
-    [removeMut],
+    [removeMutate],
   );
   const bulkDelete = useCallback(
     (scope: string[] | GroupBulkScope, keepTraffic = false) => {
@@ -684,9 +690,9 @@ export function useClients(options: UseClientsOptions = {}) {
   const resetTraffic = useCallback(
     (client: ClientRecord) => {
       if (!client?.email) return Promise.resolve(null as unknown as Msg<unknown>);
-      return resetTrafficMut.mutateAsync(client.email);
+      return resetTrafficMutate(client.email);
     },
-    [resetTrafficMut],
+    [resetTrafficMutate],
   );
   const resetAllTraffics = useCallback(
     () => resetAllTrafficsMut.mutateAsync(),

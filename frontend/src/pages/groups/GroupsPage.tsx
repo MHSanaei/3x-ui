@@ -611,11 +611,15 @@ export default function GroupsPage() {
                             value={0}
                             formatter={() => (
                               <span>
-                                <ArrowUpOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totalUpload)}
+                                <span className="nowrap">
+                                  <ArrowUpOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totalUpload)}
+                                </span>
                                 {' / '}
-                                <ArrowDownOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totalDownload)}
+                                <span className="nowrap">
+                                  <ArrowDownOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totalDownload)}
+                                </span>
                               </span>
                             )}
                           />

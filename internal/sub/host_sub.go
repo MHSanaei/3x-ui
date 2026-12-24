@@ -530,7 +530,6 @@ func hostFinalMask(ep map[string]any) map[string]any {
 	return masks
 }
 
-
 func endpointFinalMask(e ShareEndpoint, baseFm, network string) (string, bool) {
 	if e.ep == nil {
 		return "", false

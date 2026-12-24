@@ -113,18 +113,21 @@ func (r *routingRuleKeys) check() error {
 		}
 	}
 
+	// The core parses both lists, then builds the matcher of "domains" alone when it is there.
+	built := r.Domain
+	if r.Domains != nil {
+		built = r.Domains
+	}
 	for _, domains := range []*conf.StringList{r.Domain, r.Domains} {
 		if domains == nil {
 			continue
 		}
-		if err := checkRuleDomains(*domains); err != nil {
+		if err := checkRuleDomains(*domains, domains == built); err != nil {
 			return err
 		}
 	}
-	if r.Domains != nil {
-		matchers += len(*r.Domains)
-	} else if r.Domain != nil {
-		matchers += len(*r.Domain)
+	if built != nil {
+		matchers += len(*built)
 	}
 
 	source := r.SourceIP
@@ -160,7 +163,9 @@ func (r *routingRuleKeys) check() error {
 	return nil
 }
 
-func checkRuleDomains(domains conf.StringList) error {
+// checkRuleDomains reads a list as the core's parser does; built also compiles its patterns,
+// which the core does only for the list it makes a matcher of.
+func checkRuleDomains(domains conf.StringList, built bool) error {
 	plain, err := withoutGeoTokens("domain", domains, geodata.KindSite, "geosite:", "ext:", "ext-domain:", "ext-site:")
 	if err != nil {
 		return err
@@ -168,6 +173,9 @@ func checkRuleDomains(domains conf.StringList) error {
 	rules, err := coregeodata.ParseDomainRules(plain, coregeodata.Domain_Substr)
 	if err != nil {
 		return fmt.Errorf("domain: %w", err)
+	}
+	if !built {
+		return nil
 	}
 	for _, rule := range rules {
 		if custom := rule.GetCustom(); custom.GetType() == coregeodata.Domain_Regex {

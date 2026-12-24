@@ -1,0 +1,40 @@
+[Unit]
+Description=3x-ui PostgreSQL clients one-shot maintenance
+After=postgresql.service
+Wants=postgresql.service
+ConditionPathExists=/etc/3x-ui/postgres-maintenance/enrollment.json
+
+[Service]
+Type=oneshot
+User=xui-pg-maintenance
+Group=xui-pg-maintenance
+EnvironmentFile=/etc/3x-ui/postgres-maintenance/runner.env
+WorkingDirectory=/
+ExecStart=/usr/local/libexec/3x-ui-pg-maintenance pg-maint
+TimeoutStartSec=35min
+TimeoutStopSec=2min
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/etc/3x-ui/postgres-maintenance
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

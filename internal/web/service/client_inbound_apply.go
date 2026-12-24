@@ -239,18 +239,33 @@ func sameClientConfigExceptUpdatedAt(a, b map[string]any) bool {
 	return aerr == nil && berr == nil && string(an) == string(bn)
 }
 
-// advancePushedInbound advances the node's reconcile-skip fingerprint to what the
-// per-client pushes delivered, not the saved settings a traffic tick may have extended.
-func advancePushedInbound(rt runtime.Runtime, prevSettings, pushedSettings string, ib *model.Inbound) {
+// advancePushedInbound advances volatile and durable baselines only when the
+// exact pre-edit state is proven; persistence failure clears volatile skip.
+func advancePushedInbound(ctx context.Context, rt runtime.Runtime, prevSettings, pushedSettings string, ib *model.Inbound, batch *nodeClientBatch) bool {
 	rem, ok := rt.(*runtime.Remote)
 	if !ok {
-		return
+		return true
 	}
 	prev := *ib
 	prev.Settings = prevSettings
 	pushed := *ib
 	pushed.Settings = pushedSettings
-	rem.AdvancePushedInbound(&prev, &pushed)
+	if !rem.AdvancePushedInbound(&prev, &pushed) {
+		return true
+	}
+	if ib.NodeID == nil {
+		return true
+	}
+	nodeID := *ib.NodeID
+	guard := deliveredFingerprintGuard{inboundID: ib.Id, nodeID: nodeID, generation: batch.generation, remote: rem}
+	prevFP := runtime.InboundWireFingerprint(&prev, nodeID)
+	nextFP := runtime.InboundWireFingerprint(&pushed, nodeID)
+	if err := advanceInboundDeliveredFingerprint(ctx, guard, prevFP, nextFP); err != nil {
+		rem.ForgetPushedInbound(ib.Tag)
+		logger.Warningf("client push baseline advance failed for node %d inbound %d: %v", nodeID, ib.Id, err)
+		return false
+	}
+	return true
 }
 
 // delInboundClients removes several clients from a single inbound in one pass:
@@ -436,8 +451,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 						return false
 					}
 				}
-				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-				return true
+				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
 			})
 		} else {
 			s.recordClientNodeDeferred(oldInbound.NodeID)
@@ -875,9 +889,9 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			}
 			// AddClient only pushed the new clients. Reconcile any orphan removals.
 			if !prunedOrphans {
-				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
+				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
 			}
-			return !prunedOrphans
+			return false
 		})
 	} else {
 		s.recordClientNodeDeferred(oldInbound.NodeID)
@@ -1377,8 +1391,7 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
 					return false
 				}
-				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-				return true
+				return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
 			})
 		} else {
 			s.recordClientNodeDeferred(oldInbound.NodeID)
@@ -1619,8 +1632,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 					if !batch.acknowledge(rt.DeleteUser(ctx, oldInbound, email)) {
 						return false
 					}
-					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-					return true
+					return advancePushedInbound(ctx, rt, prevSettings, string(newSettings), oldInbound, batch)
 				})
 			} else {
 				s.recordClientNodeDeferred(oldInbound.NodeID)

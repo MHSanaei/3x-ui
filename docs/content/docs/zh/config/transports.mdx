@@ -157,7 +157,8 @@ XDRIVE 没有自己的 TLS/REALITY 层——其流量就是存储 API 自身的 
   `mport` 和 JSON 订阅中的 `udphop` 掩码）；服务器本身仍只监听自己的端口。自 Xray
   26.9.9 起客户端只通过 `udphop` 掩码跳端口，因此面板会把客户端旧的
   `quicParams.udpHop` 转换为该掩码。`brutal` 仅用于 Hysteria：Xray 26.12.22 在 XHTTP 上
-  会拒绝它，面板会把那里已保存的值改为 `bbr`。
+  会拒绝它，面板会把那里已保存的值改为 `bbr`。Brutal 速率以设置它的一端为准：入站的
+  **Brutal Up** 是服务器的发送速率，也就是客户端的下行，因此客户端拿到的是互换后的两个速率。
 
 `filter`（Xray 26.10.21）按源 IP 丢弃入站连接：`allowedSourceIPs` 只放行所列来源，
 `blockedSourceIPs` 丢弃所列来源，命中封锁列表优先。两者都接受 CIDR 或 `geoip:` 条目。

@@ -10,7 +10,7 @@ import {
   DnsQueryStrategySchema,
   DnsServerObjectInnerSchema,
   DnsServerObjectSchema,
-  isEncryptedDnsAddress,
+  defaultDnsPortForAddress,
   type DnsServerObject,
 } from '@/schemas/dns';
 
@@ -31,6 +31,7 @@ interface DnsServerModalProps {
 
 const STRATEGIES = DnsQueryStrategySchema.options;
 
+// The three cache fields hold null while the server follows the global DNS setting.
 type DnsServerForm = {
   id: string;
   address: string;
@@ -40,12 +41,12 @@ type DnsServerForm = {
   unexpectedIPs: string[];
   queryStrategy: string;
   skipFallback: boolean;
-  disableCache: boolean;
+  disableCache: boolean | null;
   finalQuery: boolean;
   tag: string;
   clientIP: string;
-  serveStale: boolean;
-  serveExpiredTTL: number;
+  serveStale: boolean | null;
+  serveExpiredTTL: number | null;
   timeoutMs: number;
 };
 
@@ -59,73 +60,97 @@ function defaultFormValues(): DnsServerForm {
     unexpectedIPs: [],
     queryStrategy: 'UseIP',
     skipFallback: false,
-    disableCache: false,
+    disableCache: null,
     finalQuery: false,
     tag: '',
     clientIP: '',
-    serveStale: false,
-    serveExpiredTTL: 0,
+    serveStale: null,
+    serveExpiredTTL: null,
     timeoutMs: 4000,
   };
 }
 
 function valuesFromServer(server: DnsServerValue | null): DnsServerForm {
-  if (server == null) return defaultFormValues();
-  if (typeof server === 'string') return { ...defaultFormValues(), address: server };
+  const defaults = defaultFormValues();
+  if (server == null) return defaults;
+  if (typeof server === 'string') {
+    return { ...defaults, address: server };
+  }
   const parsed = DnsServerObjectSchema.safeParse(server);
   const data = parsed.success ? parsed.data : null;
+  const address = (data?.address ?? server.address) || 'localhost';
   return {
-    ...defaultFormValues(),
+    ...defaults,
     ...(data ?? {}),
-    address: (data?.address ?? server.address) || 'localhost',
+    address,
+    port:
+      defaultDnsPortForAddress(address) === undefined
+        ? defaults.port
+        : (data?.port ?? server.port ?? defaults.port),
     domains: data?.domains ?? server.domains ?? [],
     expectedIPs: data?.expectedIPs ?? server.expectedIPs ?? server.expectIPs ?? [],
     unexpectedIPs: data?.unexpectedIPs ?? server.unexpectedIPs ?? [],
     queryStrategy: data?.queryStrategy ?? server.queryStrategy ?? 'UseIP',
     skipFallback: data?.skipFallback ?? server.skipFallback ?? false,
-    disableCache: data?.disableCache ?? server.disableCache ?? false,
+    disableCache: data?.disableCache ?? server.disableCache ?? null,
     finalQuery: data?.finalQuery ?? server.finalQuery ?? false,
     id: data?.id ?? server.id ?? '',
     tag: data?.tag ?? server.tag ?? '',
     clientIP: data?.clientIP ?? server.clientIP ?? '',
-    serveStale: data?.serveStale ?? server.serveStale ?? false,
-    serveExpiredTTL: data?.serveExpiredTTL ?? server.serveExpiredTTL ?? 0,
+    serveStale: data?.serveStale ?? server.serveStale ?? null,
+    serveExpiredTTL: data?.serveExpiredTTL ?? server.serveExpiredTTL ?? null,
     timeoutMs: data?.timeoutMs ?? server.timeoutMs ?? 4000,
   };
 }
 
-function valuesToWire(values: DnsServerForm): DnsServerValue {
+// Options the form has no field for, so that an edit does not drop them.
+function unlistedOptions(server: DnsServerValue | null): Record<string, unknown> {
+  if (server == null || typeof server === 'string') return {};
+  const parsed = DnsServerObjectSchema.safeParse(server);
+  const listed = new Set([...Object.keys(defaultFormValues()), 'expectIPs']);
+  return Object.fromEntries(
+    Object.entries(parsed.success ? parsed.data : server).filter(([key]) => !listed.has(key)),
+  );
+}
+
+function valuesToWire(values: DnsServerForm, server: DnsServerValue | null): DnsServerValue {
+  const unlisted = unlistedOptions(server);
+  const defaultPort = defaultDnsPortForAddress(values.address);
   const isPlain =
+    Object.keys(unlisted).length === 0 &&
     values.domains.length === 0 &&
     values.expectedIPs.length === 0 &&
     values.unexpectedIPs.length === 0 &&
-    values.port === 53 &&
+    (defaultPort === undefined || values.port === defaultPort) &&
     values.queryStrategy === 'UseIP' &&
     values.skipFallback === false &&
-    values.disableCache === false &&
+    values.disableCache === null &&
     values.finalQuery === false &&
     !values.id &&
     !values.tag &&
     !values.clientIP &&
-    values.serveStale === false &&
-    values.serveExpiredTTL === 0 &&
+    values.serveStale === null &&
+    values.serveExpiredTTL === null &&
     values.timeoutMs === 4000;
   if (isPlain) return values.address;
 
   const out: Record<string, unknown> = {
+    ...unlisted,
     address: values.address,
     domains: values.domains.filter(Boolean),
     expectedIPs: values.expectedIPs.filter(Boolean),
     unexpectedIPs: values.unexpectedIPs.filter(Boolean),
     queryStrategy: values.queryStrategy,
     skipFallback: values.skipFallback,
-    disableCache: values.disableCache,
     finalQuery: values.finalQuery,
-    serveStale: values.serveStale,
-    serveExpiredTTL: values.serveExpiredTTL,
     timeoutMs: values.timeoutMs,
   };
-  if (!isEncryptedDnsAddress(values.address)) out.port = values.port;
+  if (defaultPort !== undefined) {
+    out.port = values.port;
+  }
+  for (const key of ['disableCache', 'serveStale', 'serveExpiredTTL'] as const) {
+    if (values[key] !== null) out[key] = values[key];
+  }
   if (values.id) out.id = values.id;
   if (values.tag) out.tag = values.tag;
   if (values.clientIP) out.clientIP = values.clientIP;
@@ -133,6 +158,11 @@ function valuesToWire(values: DnsServerForm): DnsServerValue {
 }
 
 const shape = DnsServerObjectInnerSchema.shape;
+
+const inheritableSwitch = {
+  input: (value: unknown) => (typeof value === 'boolean' ? String(value) : 'inherit'),
+  output: (value: unknown) => (value === 'inherit' ? null : value === 'true'),
+};
 
 export default function DnsServerModal({
   open,
@@ -146,9 +176,9 @@ export default function DnsServerModal({
     defaultValues: defaultFormValues(),
   });
   const address = useWatch({ control: methods.control, name: 'address' }) ?? '';
-  // Xray ignores port for DoH/DoHL/DoQL, so valuesToWire never stores one:
-  // offering the field there discards whatever is typed into it.
-  const portApplies = !isEncryptedDnsAddress(address);
+  // Xray ignores port for a URL address and localhost/fakedns, so valuesToWire
+  // omits it; hiding the field prevents users from typing a discarded port.
+  const portApplies = defaultDnsPortForAddress(address) !== undefined;
   const domains = useWatch({ control: methods.control, name: 'domains' }) ?? [];
   const expectedIPs = useWatch({ control: methods.control, name: 'expectedIPs' }) ?? [];
   const unexpectedIPs = useWatch({ control: methods.control, name: 'unexpectedIPs' }) ?? [];
@@ -157,6 +187,12 @@ export default function DnsServerModal({
     if (!open) return;
     methods.reset(valuesFromServer(server));
   }, [open, server, methods]);
+
+  const inheritableOptions = [
+    { value: 'inherit', label: t('pages.xray.dns.inheritGlobal') },
+    { value: 'true', label: t('enabled') },
+    { value: 'false', label: t('disabled') },
+  ];
 
   const title = isEdit ? t('pages.xray.dns.edit') : t('pages.xray.dns.add');
 
@@ -167,7 +203,7 @@ export default function DnsServerModal({
       okText={t('confirm')}
       cancelText={t('close')}
       mask={{ closable: false }}
-      onOk={methods.handleSubmit((values) => onConfirm(valuesToWire(values)))}
+      onOk={methods.handleSubmit((values) => onConfirm(valuesToWire(values, server)))}
       onCancel={onClose}
     >
       <FormProvider {...methods}>
@@ -316,15 +352,24 @@ export default function DnsServerModal({
           <FormField
             label={t('pages.xray.dns.disableCache')}
             name="disableCache"
-            valueProp="checked"
+            transform={inheritableSwitch}
           >
-            <Switch />
+            <Select options={inheritableOptions} />
           </FormField>
-          <FormField label={t('pages.xray.dns.serveStale')} name="serveStale" valueProp="checked">
-            <Switch />
+          <FormField
+            label={t('pages.xray.dns.serveStale')}
+            name="serveStale"
+            transform={inheritableSwitch}
+          >
+            <Select options={inheritableOptions} />
           </FormField>
           <FormField label={t('pages.xray.dns.serveExpiredTTL')} name="serveExpiredTTL">
-            <InputNumber min={0} step={60} />
+            <InputNumber
+              min={0}
+              step={60}
+              placeholder={t('pages.xray.dns.inheritGlobal')}
+              style={{ width: '100%' }}
+            />
           </FormField>
         </Form>
       </FormProvider>

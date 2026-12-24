@@ -38,6 +38,10 @@
   margin: 10px 0;
 }
 
+.nowrap {
+  white-space: nowrap;
+}
+
 .zero-margin {
   margin: 0;
 }

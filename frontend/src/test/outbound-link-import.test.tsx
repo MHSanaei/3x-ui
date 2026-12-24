@@ -12,7 +12,7 @@ const REFUSAL = 'Invalid share link (unsupported link scheme)';
 const PARSED = {
   tag: 'edge',
   protocol: 'trojan',
-  settings: { servers: [{ address: 'example.com', port: 8443, password: 'secret' }] },
+  settings: { address: 'example.com', port: 8443, password: 'secret' },
   streamSettings: {
     network: 'tcp',
     security: 'tls',

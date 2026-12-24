@@ -4,6 +4,7 @@ import { message } from 'antd';
 import 'antd/dist/reset.css';
 import '@fontsource-variable/vazirmatn';
 import '@/styles/design-tokens.css';
+import '@/styles/bidi.css';
 import '@/styles/utils.css';
 import '@/styles/page-shell.css';
 import '@/styles/modal-shell.css';

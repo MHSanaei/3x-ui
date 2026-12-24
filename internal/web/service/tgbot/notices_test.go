@@ -2,12 +2,14 @@ package tgbot
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 )
@@ -85,6 +87,59 @@ func TestDifferentEventKindsKeepSeparateCards(t *testing.T) {
 
 	if n := countMethod(calls(), "sendMessage"); n != 2 {
 		t.Errorf("sendMessage = %d, want 2: unrelated events need their own cards", n)
+	}
+}
+
+func TestNoticeStoreBoundsAndExpiresLeakCards(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	store := &noticeStore{notices: map[noticeKey]noticeState{}, now: func() time.Time { return now }}
+	for i := 0; i < noticeStoreLeakMax+50; i++ {
+		store.put(noticeKey{chatID: 1, kind: fmt.Sprintf("sub.leak.detected:fp%04d", i)}, noticeState{
+			msgID: i + 1, body: fmt.Sprintf("leak %d", i), count: 1, at: now,
+		})
+	}
+	if got := len(store.notices); got != noticeStoreLeakMax {
+		t.Fatalf("leak notices = %d, want cap %d", got, noticeStoreLeakMax)
+	}
+	for i := 0; i < 20; i++ {
+		store.put(noticeKey{chatID: 1, kind: fmt.Sprintf("xray.crash:n%d", i)}, noticeState{
+			msgID: 10000 + i, body: "crash", count: 1, at: now,
+		})
+	}
+	unrelated := store.notices[noticeKey{chatID: 1, kind: "xray.crash:n0"}]
+	if unrelated.msgID != 10000 {
+		t.Fatal("leak churn evicted an unrelated live card")
+	}
+	for i := 0; i < noticeStoreMaxEntries+50; i++ {
+		store.put(noticeKey{chatID: int64(i%7 + 1), kind: fmt.Sprintf("sub.leak.detected:other%04d", i)}, noticeState{
+			msgID: i + 20000, body: "leak", count: 1, at: now,
+		})
+	}
+	if got := len(store.notices); got > noticeStoreMaxEntries {
+		t.Fatalf("notice store = %d entries, want <= %d", got, noticeStoreMaxEntries)
+	}
+	now = now.Add(noticeStoreTTL + time.Minute)
+	store.put(noticeKey{chatID: 1, kind: "node.down:fresh"}, noticeState{msgID: 50000, body: "down", count: 1, at: now})
+	if got := len(store.notices); got != 1 {
+		t.Fatalf("expired notices retained: %d entries", got)
+	}
+	if _, ok := store.get(noticeKey{chatID: 1, kind: "xray.crash:n0"}); ok {
+		t.Fatal("expired notice still returned by get")
+	}
+}
+
+func TestLeakCardsForDifferentSubscriptionsStaySeparate(t *testing.T) {
+	srv, calls := noticeServer(t)
+	swapTestBot(t, srv.URL)
+	defer srv.Close()
+	setTestAdmins(t, 1)
+	notices.reset()
+
+	tb := initReportDB(t)
+	tb.liveNotice(1, "sub.leak.detected:aaaaaaaaaaaaaaaa", "Leak A")
+	tb.liveNotice(1, "sub.leak.detected:bbbbbbbbbbbbbbbb", "Leak B")
+	if n := countMethod(calls(), "sendMessage"); n != 2 {
+		t.Fatalf("sendMessage = %d, want 2 separate subscription cards", n)
 	}
 }
 

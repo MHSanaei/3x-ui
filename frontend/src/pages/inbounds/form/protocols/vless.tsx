@@ -11,8 +11,7 @@ interface VlessFieldsProps {
   saving: boolean;
   selectedVlessAuth: string;
   vlessAuthKind: VlessAuthKind | null;
-  network: string;
-  security: string;
+  visionCapable: boolean;
   getNewVlessEnc: (kind: VlessAuthKind) => void;
   clearVlessEnc: () => void;
 }
@@ -21,8 +20,7 @@ export default function VlessFields({
   saving,
   selectedVlessAuth,
   vlessAuthKind,
-  network,
-  security,
+  visionCapable,
   getNewVlessEnc,
   clearVlessEnc,
 }: VlessFieldsProps) {
@@ -71,7 +69,7 @@ export default function VlessFields({
           {t('pages.inbounds.vlessAuthSelected', { auth: selectedVlessAuth })}
         </Typography.Text>
       </Form.Item>
-      {network === 'tcp' && (security === 'tls' || security === 'reality') && (
+      {visionCapable && (
         <Form.Item
           label={t('pages.inbounds.form.visionTestseed')}
           extra="Applies only to clients using the xtls-rprx-vision flow; ignored otherwise."
@@ -86,7 +84,7 @@ export default function VlessFields({
                 render={({ field }) => (
                   <InputNumber
                     aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
-                    min={1}
+                    min={i % 2}
                     style={{ width: '25%' }}
                     value={field.value as number}
                     onChange={field.onChange}

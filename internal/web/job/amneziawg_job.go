@@ -20,7 +20,6 @@ const endpointWindow = 30 * time.Minute
 // "amneziawg" outbounds from the template or subscriptions) every 10s; only kernel mode needs stats.
 type AmneziaWGJob struct {
 	inboundService service.InboundService
-	settingService service.SettingService
 	xrayService    service.XrayService
 }
 
@@ -128,32 +127,12 @@ func reconcileAmneziaWGDatapaths(embedded []amneziawgnet.Desired, kernel []amnez
 
 // desiredOutboundInstances derives client instances per template or subscription "amneziawg" outbound.
 func (j *AmneziaWGJob) desiredOutboundInstances() ([]amneziawgnet.OutboundDesired, error) {
-	template, err := j.settingService.GetXrayConfigTemplate()
+	raws, err := (&service.OutboundSubscriptionService{}).RunningAmneziaWGOutbounds()
 	if err != nil {
 		return nil, err
 	}
-	var raws []json.RawMessage
-	if template != "" {
-		cfg := &xray.Config{}
-		if err := json.Unmarshal([]byte(template), cfg); err != nil {
-			return nil, err
-		}
-		if len(cfg.OutboundConfigs) > 0 {
-			if err := json.Unmarshal(cfg.OutboundConfigs, &raws); err != nil {
-				return nil, err
-			}
-		}
-	}
-	subscribed, err := (&service.OutboundSubscriptionService{}).ActiveAmneziaWGOutbounds()
-	if err != nil {
-		return nil, err
-	}
-	raws = append(raws, subscribed...)
 	out := make([]amneziawgnet.OutboundDesired, 0, len(raws))
 	for _, raw := range raws {
-		if !amneziawg.IsAmneziaWGOutbound(raw) {
-			continue
-		}
 		var probe struct {
 			Tag string `json:"tag"`
 		}

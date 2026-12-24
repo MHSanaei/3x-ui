@@ -10,6 +10,7 @@ import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
 const POLICY_HASH = 'a'.repeat(64);
+const allAvailable = { outbounds: new Map<string, string>(), balancers: new Set<string>() };
 const blockAds = {
   type: 'field',
   comment: 'Block ads',
@@ -125,13 +126,21 @@ describe('SharedRoutingModal', () => {
     expect(within(form).queryByText('Inbound tags')).toBeNull();
     const outbound = within(form).getAllByRole('combobox').at(-2) as HTMLInputElement;
     fireEvent.change(outbound, { target: { value: 'warp' } });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Port' }), {
+      target: { value: '443' },
+    });
     fireEvent.click(within(form).getByRole('button', { name: 'Create' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     const sent = post.mock.calls[0][1] as { rules: Record<string, unknown>[] };
     expect(sent.rules).toHaveLength(2);
-    expect(sent.rules[1]).toEqual({ type: 'field', enabled: true, outboundTag: 'warp' });
+    expect(sent.rules[1]).toEqual({
+      type: 'field',
+      enabled: true,
+      port: '443',
+      outboundTag: 'warp',
+    });
   });
 });
 
@@ -185,7 +194,7 @@ describe('NodeList shared routing', () => {
 describe('MasterRoutingNotice', () => {
   it('shows nothing on a panel no master sent rules to', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
-    const { container } = renderWithProviders(<MasterRoutingNotice />, {
+    const { container } = renderWithProviders(<MasterRoutingNotice availability={allAvailable} />, {
       queryClient: makeTestQueryClient(),
     });
     await waitFor(() => expect(get).toHaveBeenCalled());
@@ -195,7 +204,9 @@ describe('MasterRoutingNotice', () => {
   // A failed load must not look like "no master sent rules": those rules may be running.
   it('says so when the master rules cannot be loaded', async () => {
     vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false, 'request failed: 500'));
-    renderWithProviders(<MasterRoutingNotice />, { queryClient: makeTestQueryClient() });
+    renderWithProviders(<MasterRoutingNotice availability={allAvailable} />, {
+      queryClient: makeTestQueryClient(),
+    });
 
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText('Rules from a master panel')).toBeTruthy();
@@ -215,7 +226,9 @@ describe('MasterRoutingNotice', () => {
       ]),
     );
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, 'removed', null));
-    renderWithProviders(<MasterRoutingNotice />, { queryClient: makeTestQueryClient() });
+    renderWithProviders(<MasterRoutingNotice availability={allAvailable} />, {
+      queryClient: makeTestQueryClient(),
+    });
 
     expect(await screen.findByText('Rules from a master panel')).toBeTruthy();
     expect(screen.getByText(guid)).toBeTruthy();
@@ -230,5 +243,32 @@ describe('MasterRoutingNotice', () => {
         masterGuid: guid,
       }),
     );
+  });
+
+  it('marks the rules whose target is disabled on this panel', async () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(
+      new Msg(true, '', [
+        {
+          masterGuid: 'master-1',
+          rules: JSON.stringify([
+            { ip: ['geoip:cn'], outboundTag: 'blocked' },
+            { ip: ['geoip:ru'], outboundTag: 'direct' },
+          ]),
+          hash: POLICY_HASH,
+          updatedAt: 1,
+        },
+      ]),
+    );
+    renderWithProviders(
+      <MasterRoutingNotice
+        availability={{ outbounds: new Map([['blocked', '']]), balancers: new Set() }}
+      />,
+      { queryClient: makeTestQueryClient() },
+    );
+
+    const ruleOf = (target: string) => screen.getByText(target).closest('.ant-space')!;
+    await screen.findByText('blocked');
+    expect(ruleOf('blocked').textContent).toContain('Unavailable');
+    expect(ruleOf('direct').textContent).not.toContain('Unavailable');
   });
 });

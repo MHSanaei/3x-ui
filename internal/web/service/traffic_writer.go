@@ -16,10 +16,11 @@ import (
 
 const (
 	trafficWriterQueueSize             = 256
-	trafficWriterSubmitTimeout         = 5 * time.Second
 	trafficWriterPresenceAdminBudget   = 2
 	trafficWriterAccountingAdminBudget = 4
 )
+
+var trafficWriterSubmitTimeout = 5 * time.Second
 
 type trafficWriteLane uint8
 

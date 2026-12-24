@@ -237,6 +237,7 @@ func TestNodeClientMutationsCommitWhileAnEarlierPushIsBlocked(t *testing.T) {
 }
 
 func TestNodeClientQueueTimeoutDefersCommittedDelta(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupClientNodeOrderDB(t)
 	nodeID, fake := setupNodeRuntime(t)
 	inbound := nodeInbound(t, nodeID, 46004, nil)
@@ -264,7 +265,7 @@ func TestNodeClientQueueTimeoutDefersCommittedDelta(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(nodeClientPushTimeout + 2*time.Second):
+	case <-time.After(nodeClientPushTimeout * 3 / 2):
 		t.Fatal("client request waited for a dispatch turn past its deadline")
 	}
 	if fake.addClient.Load() != 0 {
@@ -957,6 +958,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 }
 
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client", "recreated on another node"} {
 		t.Run(mode, func(t *testing.T) {
 			setupClientNodeOrderDB(t)
@@ -1133,5 +1135,60 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 				t.Fatalf("pending deletes after reconciliation: %d (%v)", pending, err)
 			}
 		})
+	}
+}
+
+func TestInboundEnableQueuesBeforeNewerClientEdit(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	nodeID, _ := setupNodeRuntime(t)
+	peer := &blockedClientPushRuntime{calls: make(chan string, 2)}
+	runtime.GetManager().SetRuntimeOverride(nodeID, peer)
+	ib := nodeInbound(t, nodeID, 46021, nil)
+	if err := database.GetDB().Model(ib).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	hold := reserveNodeConfigTurn(nodeID, ib.Id, nodeClientDelta)
+	defer hold.release()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	svc := &InboundService{}
+	var jobs sync.WaitGroup
+	defer func() {
+		hold.release()
+		jobs.Wait()
+	}()
+	enableDone, addDone := make(chan error, 1), make(chan error, 1)
+	jobs.Go(func() {
+		_, err := svc.SetInboundEnable(ib.Id, true)
+		enableDone <- err
+	})
+	waitInboundDeliveryQueue(t, ctx, hold, 2)
+	client := model.Client{Email: "enable-ordered@x", ID: uuid.NewString(), Enable: true}
+	add := &model.Inbound{Id: ib.Id, Protocol: ib.Protocol, Settings: clientsSettings(t, []model.Client{client})}
+	jobs.Go(func() {
+		_, err := (&ClientService{}).AddInboundClient(svc, add)
+		addDone <- err
+	})
+	waitInboundDeliveryQueue(t, ctx, hold, 3)
+	select {
+	case call := <-peer.calls:
+		t.Fatalf("queued operation overtook its predecessor: %s", call)
+	default:
+	}
+	hold.release()
+	for _, want := range []string{"lifecycle " + ib.Tag, "add " + client.Email} {
+		select {
+		case got := <-peer.calls:
+			if got != want {
+				t.Fatalf("node received %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("node did not receive %q", want)
+		}
+	}
+	for _, done := range []<-chan error{enableDone, addDone} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

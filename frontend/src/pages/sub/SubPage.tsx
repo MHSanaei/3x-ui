@@ -23,6 +23,7 @@ import SubLinksTab from './SubLinksTab';
 import VirtualConnectionList from '@/components/clients/VirtualConnectionList';
 import { VirtualConnectionsSchema } from '@/schemas/virtualConnection';
 import { buildSubApps, daysUntil, detectPlatform, resolveSubStatus } from './subPageModel';
+import { sanitizeSupportUrl } from './supportUrl';
 import './SubPage.css';
 
 const subData = window.__SUB_PAGE_DATA__ || {};
@@ -33,7 +34,7 @@ const subJsonUrl = subData.subJsonUrl || '';
 const subClashUrl = subData.subClashUrl || '';
 const subFormat = subData.subFormat || 'raw';
 const subTitle = subData.subTitle || '';
-const subSupportUrl = subData.subSupportUrl || '';
+const subSupportUrl = sanitizeSupportUrl(subData.subSupportUrl || '');
 const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];

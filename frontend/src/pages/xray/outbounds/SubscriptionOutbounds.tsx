@@ -5,6 +5,7 @@ import { ThunderboltOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
+import { outboundLostVia, type OutboundAvailability } from '@/lib/xray/outbound-availability';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
@@ -14,6 +15,7 @@ import type {
 } from '@/hooks/useXraySetting';
 
 import type { OutboundRow } from './outbounds-tab-types';
+import OutboundAvailabilityTag from './OutboundAvailabilityTag';
 import TestResultPopover from './TestResultPopover';
 import {
   effectiveTestMode,
@@ -28,6 +30,7 @@ import {
 
 interface SubscriptionOutboundsProps {
   subscriptionOutbounds: unknown[];
+  availability: OutboundAvailability;
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   testMode: OutboundTestMode;
@@ -40,6 +43,7 @@ interface SubscriptionOutboundsProps {
 // by tag and they can be latency-tested via the same backend endpoint.
 export default function SubscriptionOutbounds({
   subscriptionOutbounds,
+  availability,
   outboundsTraffic,
   outboundTestStates,
   testMode,
@@ -51,9 +55,15 @@ export default function SubscriptionOutbounds({
   const rows = useMemo<OutboundRow[]>(
     () =>
       (subscriptionOutbounds || []).map(
-        (o, i) => ({ ...(o as object), key: i, testKey: outboundTestKey(o) }) as OutboundRow,
+        (o, i) =>
+          ({
+            ...(o as object),
+            key: i,
+            testKey: outboundTestKey(o),
+            lostVia: outboundLostVia(o, availability),
+          }) as OutboundRow,
       ),
-    [subscriptionOutbounds],
+    [subscriptionOutbounds, availability],
   );
 
   if (rows.length === 0) return null;
@@ -65,6 +75,7 @@ export default function SubscriptionOutbounds({
       </Tooltip>
       <div className="protocol-line">
         <Tag color="green">{record.protocol}</Tag>
+        <OutboundAvailabilityTag row={record} />
         {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
           record.protocol as never,
         ) && (
@@ -126,7 +137,11 @@ export default function SubscriptionOutbounds({
         shape="circle"
         size={isMobile ? 'small' : undefined}
         loading={isTesting(outboundTestStates, record.testKey)}
-        disabled={isUntestable(record) || isTesting(outboundTestStates, record.testKey)}
+        disabled={
+          record.lostVia !== undefined ||
+          isUntestable(record) ||
+          isTesting(outboundTestStates, record.testKey)
+        }
         icon={<ThunderboltOutlined aria-hidden />}
         onClick={() => onTest(subscriptionOutbounds[record.key], testMode)}
       />

@@ -14,7 +14,7 @@ function settingsWithCapitalisedProtocol(): XraySettingsValue {
       {
         tag: 'proxy-a',
         protocol: 'VMess',
-        settings: { vnext: [{ address: 'a.example.com', port: 443 }] },
+        settings: { address: 'a.example.com', port: 443 },
         streamSettings: { network: 'ws', security: 'tls' },
       },
     ],

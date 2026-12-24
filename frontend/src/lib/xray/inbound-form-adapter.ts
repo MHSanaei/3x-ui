@@ -16,6 +16,7 @@ import {
   VlessClientSchema,
   VmessClientSchema,
   WireguardClientSchema,
+  foldUsersAlias,
 } from '@/schemas/protocols/inbound';
 import type { StreamSettings } from '@/schemas/api/inbound';
 import type { Sniffing } from '@/schemas/primitives';
@@ -24,10 +25,15 @@ import {
   dropEmptyFinalMask,
   normalizeStreamSettingsForWire,
 } from '@/lib/xray/stream-wire-normalize';
-import { canEnableSniffing } from '@/lib/xray/protocol-capabilities';
+import { canEnableSniffing, isProxyInbound } from '@/lib/xray/protocol-capabilities';
 import { tlsCertUsesFiles } from '@/schemas/protocols/security/tls';
-import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
+import { canonicalRealityValues } from '@/schemas/protocols/security/reality';
+import {
+  canonicalSockoptKeys,
+  SockoptStreamSettingsSchema,
+} from '@/schemas/protocols/stream/sockopt';
 import { XHttpStreamSettingsSchema } from '@/schemas/protocols/stream/xhttp';
+import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { liftLegacyXDriveService } from '@/schemas/protocols/stream/xdrive';
 
 // Plain-data adapter between the panel's stored inbound row shape and
@@ -146,10 +152,7 @@ const NETWORK_SETTINGS_KEY: Record<string, string> = {
 };
 
 function healStreamNetworkKey(stream: Record<string, unknown>): void {
-  if (typeof stream.method === 'string' && stream.method !== '') {
-    stream.network = stream.method;
-  }
-  delete stream.method;
+  canonicalizeStreamNames(stream);
   const network = typeof stream.network === 'string' ? stream.network : '';
   const key = NETWORK_SETTINGS_KEY[network];
   if (!key) return;
@@ -173,13 +176,18 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = structuredClone(coerceJsonObject(row.settings));
+  const rawSettings = structuredClone(
+    foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<string, unknown>,
+  );
   const settings = (
     protocol === 'tuic'
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  const rawStream = structuredClone(coerceJsonObject(row.streamSettings));
+  let rawStream = structuredClone(coerceJsonObject(row.streamSettings));
+  // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
+  if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
+    rawStream = { network: 'tcp', security: 'none' };
   const streamSettings =
     Object.keys(rawStream).length > 0 ? (rawStream as StreamSettings) : undefined;
   if (streamSettings) {
@@ -197,14 +205,12 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
         xhttp.enableXmux = true;
       }
     }
+    if (streamRecord.realitySettings) {
+      streamRecord.realitySettings = canonicalRealityValues(streamRecord.realitySettings);
+    }
     const so = streamRecord.sockopt;
     if (so && typeof so === 'object' && !Array.isArray(so)) {
-      const raw = { ...(so as Record<string, unknown>) };
-      // Imported/API configs may use lowercase v6only; the form key is V6Only.
-      if ('v6only' in raw) {
-        if (!('V6Only' in raw)) raw.V6Only = Boolean(raw.v6only);
-        delete raw.v6only;
-      }
+      const raw = canonicalSockoptKeys(so) as Record<string, unknown>;
       const parsed = SockoptStreamSettingsSchema.safeParse(raw);
       if (parsed.success) {
         streamRecord.sockopt = { ...raw, ...parsed.data };

@@ -43,6 +43,8 @@ type SubJsonService struct {
 	// dnsBlock is the panel DNS override, fixed for the service's lifetime.
 	dnsBlock map[string]any
 
+	simpleTemplate map[string]any
+
 	SubService *SubService
 }
 
@@ -53,6 +55,8 @@ type bakedRoutingState struct {
 
 // NewSubJsonService creates a new JSON subscription service with the given configuration.
 func NewSubJsonService(mux string, rules string, finalMask string, routingRules string, subService *SubService) *SubJsonService {
+	// A blank profile is none: counted as one, it would switch off the simple rules and the strategy.
+	routingRules = strings.TrimSpace(routingRules)
 	var configJson map[string]any
 	var defaultOutbounds []json_util.RawMessage
 	_ = json.Unmarshal([]byte(defaultJson), &configJson)
@@ -74,7 +78,6 @@ func NewSubJsonService(mux string, rules string, finalMask string, routingRules 
 		routing["rules"] = defaultRules
 		configJson["routing"] = routing
 	}
-
 	return &SubJsonService{
 		configJson:       configJson,
 		defaultOutbounds: defaultOutbounds,
@@ -86,11 +89,51 @@ func NewSubJsonService(mux string, rules string, finalMask string, routingRules 
 	}
 }
 
+// SetDomainStrategy applies a supported strategy to the simple template only;
+// a configured routing profile owns its strategy, including cold or invalid sources.
+func (s *SubJsonService) SetDomainStrategy(strategy string) {
+	switch strategy {
+	case "AsIs", "IPIfNonMatch", "IPOnDemand":
+	default:
+		return
+	}
+	if s.routingRules != "" {
+		return
+	}
+	routing, ok := s.configJson["routing"].(map[string]any)
+	if !ok {
+		return
+	}
+	baseRules, _ := routing["rules"].([]any)
+	rules := slices.Clone(baseRules)
+	if resolvesUnmatchedDomains(strategy) && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
+		rules = rules[:len(rules)-1]
+	}
+	template := maps.Clone(s.configJson)
+	cloneRouting := maps.Clone(routing)
+	cloneRouting["domainStrategy"] = strategy
+	cloneRouting["rules"] = rules
+	template["routing"] = cloneRouting
+	s.simpleTemplate = template
+}
+
+func isBuiltinTerminalProxyRule(rule any) bool {
+	fields, ok := rule.(map[string]any)
+	if !ok || len(fields) != 3 {
+		return false
+	}
+	return fields["type"] == "field" && fields["network"] == "tcp,udp" && fields["outboundTag"] == "proxy"
+}
+
 // Re-resolved per call so an upstream edit reaches the documents without a
 // restart; a failed resolve keeps the last good template.
 func (s *SubJsonService) bakedTemplate() map[string]any {
+	base := s.configJson
+	if s.routingRules == "" && s.simpleTemplate != nil {
+		base = s.simpleTemplate
+	}
 	if s.routingRules == "" && s.dnsBlock == nil {
-		return s.configJson
+		return base
 	}
 	spec := resolveJsonRoutingSpec(s.routingRules)
 	s.bakedRoutingMu.Lock()
@@ -100,10 +143,10 @@ func (s *SubJsonService) bakedTemplate() map[string]any {
 			return s.bakedRouting.configJson
 		}
 	} else if spec.empty() && s.dnsBlock == nil {
-		return s.configJson
+		return base
 	}
-	template := make(map[string]any, len(s.configJson)+2)
-	maps.Copy(template, s.configJson)
+	template := make(map[string]any, len(base)+2)
+	maps.Copy(template, base)
 	if !spec.empty() {
 		applyJsonRouting(template, spec)
 	}
@@ -630,6 +673,12 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 			ruleMap["balancerTag"] = subBalancerTag
 		}
 		rules = append(rules, ruleMap)
+	}
+	if resolvesUnmatchedDomains(routing["domainStrategy"]) {
+		// IPIfNonMatch only applies to standalone documents; keep balancer output on
+		// AsIs with the generated terminal route so the balancer stays selected.
+		routing["domainStrategy"] = "AsIs"
+		rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": subBalancerTag})
 	}
 	routing["rules"] = rules
 	isObservatory := balancer.Strategy == "leastPing" || balancer.Strategy == "leastLoad"

@@ -1,9 +1,28 @@
 import { z } from 'zod';
 
+import { canonicalizeStreamNames } from '@/schemas/protocols/stream/names';
 import { WsHeaderMapSchema } from '@/schemas/protocols/stream/ws';
 
 export const XHttpModeSchema = z.enum(['auto', 'packet-up', 'stream-up', 'stream-one']);
 export type XHttpMode = z.infer<typeof XHttpModeSchema>;
+
+/** xray-core carries uplink data in headers or cookies only as packet-up requests. */
+export function isPacketUpOnlyPlacement(placement: unknown): boolean {
+  return placement === 'header' || placement === 'cookie';
+}
+
+export function xhttpUplinkDataPlacements(mode?: string) {
+  return [
+    { value: '', label: 'Default (auto)' },
+    { value: 'auto', label: 'auto' },
+    { value: 'body', label: 'body' },
+    ...['header', 'cookie'].map((value) => ({
+      value,
+      label: mode === 'packet-up' ? value : `${value} (packet-up only)`,
+      disabled: mode !== 'packet-up',
+    })),
+  ];
+}
 
 export function xhttpUplinkMethods(mode?: string) {
   return [
@@ -82,7 +101,37 @@ export function flattenXhttpExtra(raw: Record<string, unknown>): Record<string, 
       : { ...raw };
   if (flat.xmux === null) delete flat.xmux;
   if (flat.downloadSettings === null) delete flat.downloadSettings;
+  if (typeof flat.downloadSettings === 'object' && !Array.isArray(flat.downloadSettings)) {
+    const download = { ...flat.downloadSettings } as Record<string, unknown>;
+    canonicalizeStreamNames(download);
+    flat.downloadSettings = download;
+  }
+  canonicalizeMaxReadFrameSize(flat);
   return flat;
+}
+
+export const H2_FRAME_SIZE_MIN = 16384;
+export const H2_FRAME_SIZE_MAX = 16777215;
+const h2FrameSizeMessage = 'pages.inbounds.form.h2MaxFrameSizeInvalid';
+export const H2MaxFrameSizeSchema = z
+  .number(h2FrameSizeMessage)
+  .int(h2FrameSizeMessage)
+  .min(H2_FRAME_SIZE_MIN, h2FrameSizeMessage)
+  .max(H2_FRAME_SIZE_MAX, h2FrameSizeMessage)
+  .nullish();
+
+// Go matches keys case-insensitively, the last non-null one wins, and the panel sorts
+// keys before core reads them. Mirror that, keeping the form field's spelling (#7739).
+function canonicalizeMaxReadFrameSize(xhttp: Record<string, unknown>): void {
+  const h2 = xhttp.h2Params;
+  if (h2 === null || typeof h2 !== 'object' || Array.isArray(h2)) return;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(h2).sort()) {
+    const value = (h2 as Record<string, unknown>)[key];
+    if (key.toLowerCase() !== 'maxreadframesize') out[key] = value;
+    else out.MaxReadFrameSize = value ?? out.MaxReadFrameSize;
+  }
+  xhttp.h2Params = out;
 }
 
 function migrateLegacyXhttp(v: unknown): unknown {
@@ -156,7 +205,8 @@ export const XHttpStreamSettingsSchema = z.preprocess(
     serverMaxHeaderBytes: z.number().int().min(0).default(0),
     uplinkHTTPMethod: z.string().default(''),
     headers: WsHeaderMapSchema.default({}),
-    // Server-only Go net/http HTTP2Config (xray-core 26.10.31); never put into share links.
+    // Go net/http HTTP2Config for this side alone (servers since xray-core 26.10.31, clients
+    // since 26.12.22, #7613); an inbound's own never goes into share links.
     h2Params: z.record(z.string(), z.unknown()).optional(),
     // Client-side fields stored on inbound for subscription propagation.
     // The server listener ignores them at runtime, but the panel embeds

@@ -40,6 +40,7 @@ import {
 } from './balancers/balancer-loopback';
 import { DnsTab } from './dns';
 import { WarpModal, NordModal, PiaModal } from './overrides';
+import { keepOutboundSwitch } from '@/lib/xray/outbound-availability';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
@@ -68,6 +69,7 @@ export default function XrayPage() {
     setOutboundTestUrl,
     inboundTags,
     clientReverseTags,
+    externalOutbounds,
     subscriptionOutbounds,
     subscriptionOutboundTags,
     outboundsTraffic,
@@ -135,7 +137,10 @@ export default function XrayPage() {
   }) {
     mutate((tt) => {
       if (!tt.outbounds || payload.index < 0) return;
-      tt.outbounds[payload.index] = payload.outbound as never;
+      tt.outbounds[payload.index] = keepOutboundSwitch(
+        tt.outbounds[payload.index],
+        payload.outbound,
+      ) as never;
       if (payload.oldTag && payload.newTag) {
         propagateOutboundTagRename(tt, payload.oldTag, payload.newTag);
       }
@@ -232,6 +237,7 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             inboundTags={inboundTags}
             clientReverseTags={clientReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -245,6 +251,7 @@ export default function XrayPage() {
             outboundTestStates={outboundTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             openvpnEnabled={xs.openvpnEnabled}
@@ -265,6 +272,7 @@ export default function XrayPage() {
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
             clientReverseTags={clientReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -343,18 +351,18 @@ export default function XrayPage() {
                   }
                 />
               ) : (
-                <Row gutter={[isMobile ? 8 : 16, isMobile ? 0 : 12]}>
+                <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
                   <Col span={24}>
                     <Card hoverable>
                       <Row className="header-row">
-                        <Col xs={24} sm={14} className="header-actions">
+                        <Col xs={24} sm={10} className="header-actions">
                           <Space>
                             <Button type="primary" disabled={saveDisabled} onClick={onSaveAll}>
                               {t('pages.xray.save')}
                             </Button>
                           </Space>
                         </Col>
-                        <Col xs={24} sm={10} className="header-info">
+                        <Col xs={24} sm={14} className="header-info">
                           <FloatButton.BackTop target={scrollTarget} visibilityHeight={200} />
                           <Alert type="warning" showIcon title={t('pages.settings.infoDesc')} />
                         </Col>

@@ -11,7 +11,7 @@ import { renderWithProviders } from './test-utils';
 const socks = (tag: string, port: number) => ({
   tag,
   protocol: 'socks',
-  settings: { servers: [{ address: '127.0.0.1', port }] },
+  settings: { address: '127.0.0.1', port },
 });
 
 // Each probe reports its own port as the delay, so a result on the wrong row is visible.
@@ -36,7 +36,7 @@ function mockPanel() {
         true,
         '',
         probed.map((o) => {
-          const port = o.settings.servers[0].port;
+          const port = o.settings.port;
           return {
             success: true,
             delay: port,

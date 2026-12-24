@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { HttpUtil } from '@/utils';
 import type { FallbackRow } from '@/schemas/forms/inbound-form';
@@ -9,9 +9,19 @@ import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 // Lifted out of InboundFormModal so the modal body stays focused on layout.
 export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBInbound[]) {
   const fallbackKeyRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [fallbacks, setFallbacks] = useState<FallbackRow[]>([]);
   const [hasStoredFallbacks, setHasStoredFallbacks] = useState(false);
   const [fallbacksLoaded, setFallbacksLoaded] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const fallbackChildOptions = (dbInbounds || [])
     .filter((ib) => ib.id !== dbInbound?.id)
@@ -21,6 +31,7 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     }));
 
   const loadFallbacks = async (masterId: number | null) => {
+    const seq = ++loadSeqRef.current;
     setFallbacksLoaded(false);
     setHasStoredFallbacks(false);
     if (!masterId) {
@@ -29,6 +40,7 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
       return;
     }
     const msg = await HttpUtil.get(`/panel/api/inbounds/${masterId}/fallbacks`);
+    if (seq !== loadSeqRef.current || !mountedRef.current) return;
     if (!msg?.success || !Array.isArray(msg.obj)) {
       setFallbacks([]);
       return;
@@ -79,13 +91,8 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     return !!msg?.success;
   };
 
-  // Derive a fallback row's SNI / ALPN / Path / xver from a child
-  // inbound's streamSettings — what the legacy panel auto-filled when an
-  // operator wired a fallback target. SNI/ALPN come straight off the
-  // child's TLS block; path depends on the child's transport (ws/grpc
-  // /httpupgrade carry an explicit path; tcp/kcp/xhttp have no path of
-  // their own). xver stays 0 unless the child explicitly opts in via
-  // PROXY-protocol sockopt.
+  // What a row takes from the picked child: SNI, ALPN and path. xver stays 0, the server
+  // derives it from the child.
   const deriveFallbackDefaults = (childId: number): Partial<FallbackRow> => {
     const child = (dbInbounds || []).find((ib) => ib.id === childId);
     if (!child) return {};
@@ -93,15 +100,16 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
     const tls = (stream.tlsSettings as Record<string, unknown> | undefined) ?? {};
     const network = typeof stream.network === 'string' ? stream.network : '';
     const sni = typeof tls.serverName === 'string' ? tls.serverName : '';
-    const alpnArr = Array.isArray(tls.alpn) ? tls.alpn : [];
-    const alpn = alpnArr.filter((v) => typeof v === 'string').join(',');
+    const alpnArr = Array.isArray(tls.alpn) ? tls.alpn.filter((v) => typeof v === 'string') : [];
+    // The core matches a rule's ALPN against the one negotiated protocol, so a list never matches.
+    let alpn = alpnArr.length === 1 ? alpnArr[0] : '';
     let path = '';
     if (network === 'ws') {
       const ws = (stream.wsSettings as Record<string, unknown> | undefined) ?? {};
       if (typeof ws.path === 'string') path = ws.path;
     } else if (network === 'grpc') {
-      const grpc = (stream.grpcSettings as Record<string, unknown> | undefined) ?? {};
-      if (typeof grpc.serviceName === 'string') path = grpc.serviceName;
+      // gRPC is HTTP/2, where the core cannot match a path.
+      alpn = 'h2';
     } else if (network === 'httpupgrade') {
       const hu = (stream.httpupgradeSettings as Record<string, unknown> | undefined) ?? {};
       if (typeof hu.path === 'string') path = hu.path;

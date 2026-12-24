@@ -937,6 +937,14 @@ uninstall() {
         rc-update del x-ui
         rm /etc/init.d/x-ui -f
     else
+        if [[ -e /etc/systemd/system/3x-ui-pg-maintenance.timer || -e /etc/systemd/system/3x-ui-pg-maintenance.service ]]; then
+            if [[ -f /usr/local/x-ui/scripts/install-postgres-maintenance.sh ]]; then
+                bash /usr/local/x-ui/scripts/install-postgres-maintenance.sh --uninstall || return 1
+            else
+                echo "Remove PostgreSQL maintenance with its host installer before uninstalling x-ui." >&2
+                return 1
+            fi
+        fi
         systemctl stop x-ui
         systemctl disable x-ui
         rm ${xui_service}/x-ui.service -f
@@ -2028,7 +2036,9 @@ toggle_ping() {
     for file in before.rules before6.rules; do
         [[ -f "${ufw_rules_folder}/${file}" ]] || continue
         rule=$(ufw_ping_rule "${file}")
-        sed -i -E "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        # -i.bak, not a bare -i: BSD sed takes the argument after -i as the backup suffix.
+        sed -E -i.bak "s/^(${rule}) (ACCEPT|DROP)([[:space:]]*)$/\1 ${target}\3/" "${ufw_rules_folder}/${file}"
+        rm -f "${ufw_rules_folder}/${file}.bak"
         if [[ "$(ufw_ping_target "${file}")" != "${target}" ]]; then
             LOGE "Could not update the echo-request rule in ${ufw_rules_folder}/${file}."
             failed=1
