@@ -3,6 +3,7 @@ package sub
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -211,6 +212,45 @@ func TestSubscriptionIfNoneMatchForms(t *testing.T) {
 			t.Fatalf("status = %d, want 304", rec.Code)
 		}
 	})
+}
+
+func TestSubscriptionRealityBodiesETagAnd304(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	names := make([]string, 16)
+	ids := make([]string, 16)
+	for i := range names {
+		names[i] = fmt.Sprintf("sni%02d.example.com", i)
+		ids[i] = fmt.Sprintf("%02x%02x", i, i)
+	}
+	namesJSON, _ := json.Marshal(names)
+	idsJSON, _ := json.Marshal(ids)
+	stream := fmt.Sprintf(
+		`{"network":"tcp","security":"reality","realitySettings":{"serverNames":%s,"shortIds":%s,"settings":{"publicKey":"PBK","fingerprint":"chrome","spiderX":"/seed"}}}`,
+		namesJSON, idsJSON,
+	)
+	for _, path := range []string{"/sub/s1", "/json/s1"} {
+		t.Run(path, func(t *testing.T) {
+			seedSubDB(t)
+			seedSubProtocolInbound(t, "s1", "reality", 4481, 1, stream, model.VLESS)
+			router := etagTestRouter()
+
+			first := etagRequest(router, http.MethodGet, path, "GenericClient/1.0", "")
+			if first.Code != http.StatusOK {
+				t.Fatalf("initial GET status = %d, body=%s", first.Code, first.Body.String())
+			}
+			etag := first.Header().Get("ETag")
+			if etag == "" {
+				t.Fatal("initial GET missing ETag")
+			}
+			second := etagRequest(router, http.MethodGet, path, "GenericClient/1.0", etag)
+			if second.Code != http.StatusNotModified {
+				t.Fatalf("conditional GET status = %d, want 304; body=%s", second.Code, second.Body.String())
+			}
+			if second.Body.Len() != 0 {
+				t.Fatalf("304 body = %q, want empty", second.Body.String())
+			}
+		})
+	}
 }
 
 func TestSubscriptionETagChangesWithBody(t *testing.T) {

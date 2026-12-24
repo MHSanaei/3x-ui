@@ -210,7 +210,11 @@ Subscriptions return standard headers that compatible apps read:
   `If-None-Match` to receive `304 Not Modified` with an empty body; common
   headers such as `Subscription-Userinfo` are still refreshed from current
   traffic. HTML pages, `?format=info`, status, HWID-rejection and error
-  responses have no `ETag`.
+  responses have no `ETag`. REALITY server name and short ID choices stay
+  stable per client between fetches. The tag covers the rendered body: anything
+  that changes it — including the default remark template's remaining traffic
+  and days left, or hosts that pick from a multi-SNI pool or expand a CIDR
+  address (re-randomized per fetch) — returns a new tag and a full `200`.
 
 ### Profile page links and upgrades
 
