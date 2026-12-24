@@ -318,6 +318,18 @@ require_writable_update_paths() {
     done
 }
 
+# Runs before any package or file changes. The Docker image never has a unit, so
+# an update there could only install packages and then fail.
+require_service_unit() {
+    local unit="${xui_service}/x-ui.service"
+    [[ $release == "alpine" ]] && unit="/etc/init.d/x-ui"
+    [[ -f "${unit}" ]] && return 0
+    if [[ "${XUI_IN_DOCKER:-}" == "true" || -f /.dockerenv || -f /run/.containerenv ]]; then
+        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host, for example: docker compose pull && docker compose up -d"
+    fi
+    _fail "ERROR: x-ui service unit not installed."
+}
+
 # Major version of the local systemd, 0 when it cannot be determined. The
 # SystemCallFilter=@system-service group only exists from systemd 239 on (other
 # @-named groups exist since 231); on older versions an unknown group is not
@@ -648,19 +660,11 @@ update_x-ui() {
         # Keep the stopped, disabled unit in place so an update can be retried
         # if migration fails before the replacement unit is installed.
         if [[ $release == "alpine" ]]; then
-            if [ -f "/etc/init.d/x-ui" ]; then
-                rc-service x-ui stop > /dev/null 2>&1
-                rc-update del x-ui > /dev/null 2>&1
-            else
-                _fail "ERROR: x-ui service unit not installed."
-            fi
+            rc-service x-ui stop > /dev/null 2>&1
+            rc-update del x-ui > /dev/null 2>&1
         else
-            if [ -f "${xui_service}/x-ui.service" ]; then
-                systemctl stop x-ui > /dev/null 2>&1
-                systemctl disable x-ui > /dev/null 2>&1
-            else
-                _fail "ERROR: x-ui systemd unit not installed."
-            fi
+            systemctl stop x-ui > /dev/null 2>&1
+            systemctl disable x-ui > /dev/null 2>&1
         fi
         # Kill any leftover mtg (MTProto) sidecars. x-ui runs them outside its own
         # lifecycle, so on Linux a stale one can survive the stop and keep holding
@@ -864,6 +868,7 @@ update_x-ui() {
 
 echo -e "${green}Running...${plain}"
 prepare_update_environment
+require_service_unit
 require_writable_update_paths
 install_base
 update_x-ui $1

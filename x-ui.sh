@@ -783,7 +783,20 @@ install() {
     fi
 }
 
+# The image owns the panel files, so update.sh and install.sh must not replace them.
+refuse_update_in_docker_image() {
+    [[ "${XUI_IN_DOCKER:-}" == "true" ]] || return 1
+    LOGE "This panel runs from a Docker image and cannot be updated in place."
+    LOGI "Update the image and recreate the container on the host, for example:"
+    LOGI "  docker compose pull && docker compose up -d"
+    if [[ $# == 0 ]]; then
+        before_show_menu
+    fi
+    return 0
+}
+
 update() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -800,6 +813,7 @@ update() {
 }
 
 update_dev() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -887,6 +901,7 @@ update_menu() {
 }
 
 legacy_version() {
+    refuse_update_in_docker_image "$@" && return 1
     echo -n "Enter the panel version (like 2.4.0):"
     read -r tag_version
 

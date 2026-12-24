@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -413,5 +414,16 @@ func TestStartDetachedUpdateRecordsAndReapsPID(t *testing.T) {
 	}
 	if !acquireUpdateSlot(2) {
 		t.Fatal("acquire past stale window after updater exited without status: got false, want true")
+	}
+}
+
+func TestStartUpdateRefusesDockerImage(t *testing.T) {
+	t.Setenv("XUI_IN_DOCKER", "true")
+	runID, err := (&PanelService{}).StartUpdateChannel(false)
+	if !errors.Is(err, errDockerImageUpdate) {
+		t.Fatalf("StartUpdateChannel() error = %v, want %v", err, errDockerImageUpdate)
+	}
+	if runID != 0 {
+		t.Fatalf("StartUpdateChannel() run ID = %d, want 0", runID)
 	}
 }
