@@ -46,23 +46,23 @@ type NodeView struct {
 	XrayError           string               `json:"xrayError" example:""`
 	// Nil until the node declares capabilities.panelUpdate in its status response:
 	// false = it runs the official updater, true = it manages upgrades itself.
-	PanelUpdateDisabled *bool                `json:"panelUpdateDisabled,omitempty" example:"false"`
-	ConfigDirty         bool                 `json:"configDirty" example:"false"`
-	ConfigDirtyAt       int64                `json:"configDirtyAt" example:"0"`
-	SharedRouting       bool                 `json:"sharedRouting" example:"false"`
-	RoutingHash         string               `json:"routingHash" example:""`
-	RoutingError        string               `json:"routingError" example:""`
-	InboundCount        int                  `json:"inboundCount" example:"3"`
-	ClientCount         int                  `json:"clientCount" example:"25"`
-	OnlineCount         int                  `json:"onlineCount" example:"5"`
-	OnlineTotalCount    int                  `json:"onlineTotalCount" example:"9"`
-	ActiveCount         int                  `json:"activeCount" example:"20"`
-	DisabledCount       int                  `json:"disabledCount" example:"2"`
-	DepletedCount       int                  `json:"depletedCount" example:"1"`
-	ParentGuid          string               `json:"parentGuid,omitempty" example:""`
-	Transitive          bool                 `json:"transitive,omitempty" example:"false"`
-	CreatedAt           int64                `json:"createdAt" example:"1700000000"`
-	UpdatedAt           int64                `json:"updatedAt" example:"1700003600"`
+	PanelUpdateDisabled *bool  `json:"panelUpdateDisabled,omitempty" example:"false"`
+	ConfigDirty         bool   `json:"configDirty" example:"false"`
+	ConfigDirtyAt       int64  `json:"configDirtyAt" example:"0"`
+	SharedRouting       bool   `json:"sharedRouting" example:"false"`
+	RoutingHash         string `json:"routingHash" example:""`
+	RoutingError        string `json:"routingError" example:""`
+	InboundCount        int    `json:"inboundCount" example:"3"`
+	ClientCount         int    `json:"clientCount" example:"25"`
+	OnlineCount         int    `json:"onlineCount" example:"5"`
+	OnlineTotalCount    int    `json:"onlineTotalCount" example:"9"`
+	ActiveCount         int    `json:"activeCount" example:"20"`
+	DisabledCount       int    `json:"disabledCount" example:"2"`
+	DepletedCount       int    `json:"depletedCount" example:"1"`
+	ParentGuid          string `json:"parentGuid,omitempty" example:""`
+	Transitive          bool   `json:"transitive,omitempty" example:"false"`
+	CreatedAt           int64  `json:"createdAt" example:"1700000000"`
+	UpdatedAt           int64  `json:"updatedAt" example:"1700003600"`
 
 	OnlineObservation *xray.NodeOnlineObservation `json:"onlineObservation,omitempty"`
 }

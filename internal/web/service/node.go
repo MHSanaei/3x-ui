@@ -38,24 +38,24 @@ import (
 )
 
 type HeartbeatPatch struct {
-	Online             *xray.NodeOnlineReport
-	OnlineReportBytes  int
-	SupportsOnline     bool
-	Status             string
-	LastHeartbeat      int64
-	LatencyMs          int
-	XrayVersion        string
-	PanelVersion       string
+	Online            *xray.NodeOnlineReport
+	OnlineReportBytes int
+	SupportsOnline    bool
+	Status            string
+	LastHeartbeat     int64
+	LatencyMs         int
+	XrayVersion       string
+	PanelVersion      string
 	// PanelUpdateDisabled is the node's capabilities.panelUpdate declaration.
 	// Only meaningful when panelUpdateObserved is set: an older node build sends
 	// no capabilities object, which must not erase a previously learned value.
-	PanelUpdateDisabled  *bool
-	Guid                 string
-	CpuPct             float64
-	MemPct             float64
-	UptimeSecs         uint64
-	UnavailableMetrics []string
-	Telemetry          *model.NodeTelemetry
+	PanelUpdateDisabled *bool
+	Guid                string
+	CpuPct              float64
+	MemPct              float64
+	UptimeSecs          uint64
+	UnavailableMetrics  []string
+	Telemetry           *model.NodeTelemetry
 	// NetUp/NetDown are the node's current interface throughput (bytes/sec),
 	// summed over non-virtual interfaces, read from its status response.
 	NetUp     uint64
@@ -67,11 +67,11 @@ type HeartbeatPatch struct {
 	XrayState string
 	XrayError string
 
-	capsHeader           string
-	capsObserved         bool
-	protoRejected        bool
-	configLimitHeader    string
-	panelUpdateObserved  bool
+	capsHeader          string
+	capsObserved        bool
+	protoRejected       bool
+	configLimitHeader   string
+	panelUpdateObserved bool
 }
 
 type NodeService struct{}
@@ -1837,7 +1837,6 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 				Capabilities *struct {
 					PanelUpdate *bool `json:"panelUpdate"`
 				} `json:"capabilities"`
-
 			} `json:"obj"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
