@@ -821,13 +821,26 @@ func testRestartXrayDownloadsGeofileBeforeStarting(t *testing.T, scheduled bool)
 
 // The clients of a running core must not pay for a database the new config waits on.
 func TestRunningCoreKeepsItsConfigUntilTheGeofileOfTheNewOneArrives(t *testing.T) {
+	testRunningCoreKeepsConfigUntilGeofileArrives(t, false)
+}
+
+func TestRunningCoreKeepsItsConfigUntilTheScheduledGeofileArrives(t *testing.T) {
+	testRunningCoreKeepsConfigUntilGeofileArrives(t, true)
+}
+
+func testRunningCoreKeepsConfigUntilGeofileArrives(t *testing.T, scheduled bool) {
+	t.Helper()
 	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}, held: true})
 	svc, launches := f.svc, f.launches
 	if err := svc.RestartXray(true); err != nil {
 		t.Fatalf("start the core on the config without the database: %v", err)
 	}
 	serving := currentXrayProcess()
-	scheduleGeoipIR(t)
+	if scheduled {
+		scheduleGeoipIR(t)
+	} else {
+		f.routeOnGeofile()
+	}
 
 	if err := svc.RestartXray(false); err == nil || err.Error() != geofileWaiting {
 		t.Fatalf("RestartXray = %v, want %q", err, geofileWaiting)
@@ -835,8 +848,12 @@ func TestRunningCoreKeepsItsConfigUntilTheGeofileOfTheNewOneArrives(t *testing.T
 	if currentXrayProcess() != serving || !svc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
 		t.Fatalf("the serving core was replaced or stopped while its new config waited (launches %d)", coreLaunches(t, launches))
 	}
-	if geodata := string(serving.GetConfig().Geodata); strings.Contains(geodata, "geoip_IR.dat") {
-		t.Fatal("the core received the schedule before its database arrived")
+	if scheduled {
+		if geodata := string(serving.GetConfig().Geodata); strings.Contains(geodata, "geoip_IR.dat") {
+			t.Fatal("the core received the schedule before its database arrived")
+		}
+	} else if routing := string(serving.GetConfig().RouterConfig); strings.Contains(routing, geofileRule) {
+		t.Fatalf("the core was given the rule before its database: %s", routing)
 	}
 
 	f.release()
@@ -846,15 +863,32 @@ func TestRunningCoreKeepsItsConfigUntilTheGeofileOfTheNewOneArrives(t *testing.T
 	if applied == nil || !svc.IsXrayRunning() {
 		t.Fatalf("no core is running after the database arrived: %v", svc.GetXrayErr())
 	}
-	if geodata := string(applied.GetConfig().Geodata); !strings.Contains(geodata, "geoip_IR.dat") {
-		t.Fatal("the running config still lacks the schedule after its database arrived")
+	if scheduled {
+		if geodata := string(applied.GetConfig().Geodata); !strings.Contains(geodata, "geoip_IR.dat") {
+			t.Fatal("the running config still lacks the schedule after its database arrived")
+		}
+	} else if routing := string(applied.GetConfig().RouterConfig); !strings.Contains(routing, geofileRule) {
+		t.Fatalf("the running config still lacks the rule after its database arrived: %s", routing)
 	}
 }
 
 func TestRestartXrayReportsAGeofileItCouldNotDownload(t *testing.T) {
+	testRestartXrayReportsGeofileDownloadFailure(t, false)
+}
+
+func TestRestartXrayReportsAScheduledGeofileItCouldNotDownload(t *testing.T) {
+	testRestartXrayReportsGeofileDownloadFailure(t, true)
+}
+
+func testRestartXrayReportsGeofileDownloadFailure(t *testing.T, scheduled bool) {
+	t.Helper()
 	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true})
 	svc, binFolder, launches := f.svc, f.binFolder, f.launches
-	scheduleGeoipIR(t)
+	if scheduled {
+		scheduleGeoipIR(t)
+	} else {
+		f.routeOnGeofile()
+	}
 
 	if err := svc.RestartXray(true); err == nil {
 		t.Fatal("RestartXray succeeded although the database its config names is missing")
