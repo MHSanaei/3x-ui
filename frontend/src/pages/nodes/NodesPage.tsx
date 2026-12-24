@@ -30,7 +30,7 @@ import NodeFormModal from './NodeFormModal';
 import SharedRoutingModal from './SharedRoutingModal';
 import { setMessageInstance } from '@/utils/messageBus';
 import { HttpUtil } from '@/utils';
-import { detectPanelChannel } from '@/lib/panel-version';
+import { detectPanelChannel, supportsExplicitUpdateChannel } from '@/lib/panel-version';
 import type { PanelUpdateInfo } from '../index/PanelUpdateModal';
 
 // Confirm-dialog body that preserves each node's installed channel by default
@@ -59,6 +59,14 @@ function UpdateChannelChoice({
           <Radio value="dev">{t('pages.nodes.updateDevChannel')}</Radio>
         </Space>
       </Radio.Group>
+      {choice === 'stable' && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 8 }}
+          title={t('pages.nodes.updateStableChannelWarning')}
+        />
+      )}
       {choice === 'dev' && (
         <Alert
           type="info"
@@ -100,7 +108,15 @@ export default function NodesPage() {
     let stable = false;
     let dev = false;
     for (const n of nodes) {
-      if (n.transitive || n.id <= 0 || !n.enable || n.status !== 'online') continue;
+      if (
+        n.transitive ||
+        n.id <= 0 ||
+        !n.enable ||
+        n.status !== 'online' ||
+        !supportsExplicitUpdateChannel(n.panelVersion)
+      ) {
+        continue;
+      }
       const ch = detectPanelChannel(n.panelVersion);
       if (ch === 'stable') stable = true;
       else if (ch === 'dev') dev = true;
@@ -347,7 +363,8 @@ export default function NodesPage() {
           !n.transitive &&
           n.id > 0 &&
           n.enable &&
-          n.status === 'online',
+          n.status === 'online' &&
+          supportsExplicitUpdateChannel(n.panelVersion),
       )
       .map((n) => n.id);
     if (eligible.length === 0) {

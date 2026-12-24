@@ -72,13 +72,14 @@ export function useNodeMutations() {
   });
 
   const updatePanelsMut = useMutation({
-    mutationFn: ({ ids, channel }: { ids: number[]; channel: NodeUpdateChannelChoice }) => {
-      const payload =
-        channel === 'preserve' ? { ids, preserveChannel: true } : { ids, dev: channel === 'dev' };
-      return HttpUtil.post<NodeUpdateResult[]>('/panel/api/nodes/updatePanel', payload, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-    },
+    mutationFn: ({ ids, channel }: { ids: number[]; channel: NodeUpdateChannelChoice }) =>
+      HttpUtil.post<NodeUpdateResult[]>(
+        '/panel/api/nodes/updatePanel',
+        { ids, channel },
+        {
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
     onSuccess: (msg) => {
       if (msg?.success) invalidate();
     },

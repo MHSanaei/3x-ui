@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -167,24 +169,46 @@ func TestUpdatePanelsReachesNodesConcurrently(t *testing.T) {
 }
 
 type recordedUpdateReq struct {
+	mu       sync.Mutex
 	called   bool
 	hasDev   bool
 	devVal   bool
 	usedProt bool
 }
 
-func startFakeUpdateNode(t *testing.T, name string, liveVersion string, statusCode int, protoMode bool, enable bool, status string, dbVersion string) (*model.Node, *recordedUpdateReq) {
+func (r *recordedUpdateReq) snapshot() (called, hasDev, devVal, usedProt bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.called, r.hasDev, r.devVal, r.usedProt
+}
+
+type fakeUpdateNodeOpts struct {
+	name        string
+	liveVersion string
+	liveGUID    string
+	dbGUID      string
+	statusCode  int
+	protoMode   bool
+	enable      bool
+	status      string
+	dbVersion   string
+	onStatus    func()
+}
+
+func startFakeUpdateNode(t *testing.T, opts fakeUpdateNodeOpts) (*model.Node, *recordedUpdateReq) {
 	t.Helper()
-	var mu sync.Mutex
 	rec := &recordedUpdateReq{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		if protoMode {
+		if opts.protoMode {
 			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
 		}
 		if strings.HasSuffix(r.URL.Path, "server/status") {
-			if statusCode != 0 && statusCode != http.StatusOK {
-				w.WriteHeader(statusCode)
+			if opts.onStatus != nil {
+				opts.onStatus()
+			}
+			if opts.statusCode != 0 && opts.statusCode != http.StatusOK {
+				w.WriteHeader(opts.statusCode)
 				return
 			}
 			if wirecodec.AcceptsProtobuf(r.Header.Get("Accept")) {
@@ -193,7 +217,7 @@ func startFakeUpdateNode(t *testing.T, name string, liveVersion string, statusCo
 					Success: true,
 					Obj: &nodepb.Envelope_ServerStatus{
 						ServerStatus: &nodepb.ServerStatusResponse{
-							Status: &nodepb.ServerStatus{PanelVersion: liveVersion},
+							Status: &nodepb.ServerStatus{PanelVersion: opts.liveVersion, PanelGuid: opts.liveGUID},
 						},
 					},
 				})
@@ -201,14 +225,16 @@ func startFakeUpdateNode(t *testing.T, name string, liveVersion string, statusCo
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"success":true,"obj":{"panelVersion":%q}}`, liveVersion)
+			_, _ = fmt.Fprintf(w, `{"success":true,"obj":{"panelVersion":%q,"panelGuid":%q}}`, opts.liveVersion, opts.liveGUID)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "server/updatePanel") {
-			mu.Lock()
+			rec.mu.Lock()
 			rec.called = true
-			if wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
-				rec.usedProt = true
+			rec.hasDev = false
+			rec.devVal = false
+			rec.usedProt = wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type"))
+			if rec.usedProt {
 				var pbReq nodepb.UpdatePanelRequest
 				if err := proto.Unmarshal(raw, &pbReq); err == nil && pbReq.Dev != nil {
 					rec.hasDev = true
@@ -220,7 +246,7 @@ func startFakeUpdateNode(t *testing.T, name string, liveVersion string, statusCo
 					rec.devVal = vals.Get("dev") == "true"
 				}
 			}
-			mu.Unlock()
+			rec.mu.Unlock()
 			if wirecodec.AcceptsProtobuf(r.Header.Get("Accept")) {
 				w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
 				wire, _ := proto.Marshal(&nodepb.Envelope{Success: true})
@@ -238,16 +264,16 @@ func startFakeUpdateNode(t *testing.T, name string, liveVersion string, statusCo
 	host, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
 	portNum, _ := strconv.Atoi(port)
 	node := &model.Node{
-		Name: name, Scheme: "http", Address: host, Port: portNum, BasePath: "/",
-		ApiToken: "tok", Enable: enable, Status: status, PanelVersion: dbVersion,
-		AllowPrivateAddress: true, TlsVerifyMode: "verify",
+		Name: opts.name, Scheme: "http", Address: host, Port: portNum, BasePath: "/",
+		Guid: opts.dbGUID, ApiToken: "tok", Enable: opts.enable, Status: opts.status,
+		PanelVersion: opts.dbVersion, AllowPrivateAddress: true, TlsVerifyMode: "verify",
 	}
 	if err := database.GetDB().Create(node).Error; err != nil {
-		t.Fatalf("create node %s: %v", name, err)
+		t.Fatalf("create node %s: %v", opts.name, err)
 	}
-	if !enable {
+	if !opts.enable {
 		if err := database.GetDB().Model(node).Update("enable", false).Error; err != nil {
-			t.Fatalf("disable node %s: %v", name, err)
+			t.Fatalf("disable node %s: %v", opts.name, err)
 		}
 		node.Enable = false
 	}
@@ -265,31 +291,33 @@ func TestUpdatePanelsPreserveChannelMixedFleetAndGuards(t *testing.T) {
 			useTestRuntimeManager(t)
 
 			// Stale DB panelVersion is deliberately opposite of live report to verify live probe authority.
-			devNode, devRec := startFakeUpdateNode(t, "dev-node", "dev+11111111", http.StatusOK, protoMode, true, "online", "3.10.0")
-			stableNode, stableRec := startFakeUpdateNode(t, "stable-node", "3.10.0", http.StatusOK, protoMode, true, "online", "dev+99999999")
-			aheadStable, aheadRec := startFakeUpdateNode(t, "ahead-stable", "3.15.0", http.StatusOK, protoMode, true, "online", "3.15.0")
-			oldNode, oldRec := startFakeUpdateNode(t, "old-340", "3.4.0", http.StatusOK, protoMode, true, "online", "3.4.0")
-			unknownNode, unknownRec := startFakeUpdateNode(t, "third-party", "custom-fork-1.0", http.StatusOK, protoMode, true, "online", "custom-fork-1.0")
-			emptyLive, emptyRec := startFakeUpdateNode(t, "empty-live", "", http.StatusOK, protoMode, true, "online", "3.10.0")
-			probeFail, probeFailRec := startFakeUpdateNode(t, "probe-fail", "3.10.0", http.StatusInternalServerError, protoMode, true, "online", "3.10.0")
-			disabledNode, disabledRec := startFakeUpdateNode(t, "disabled", "3.10.0", http.StatusOK, protoMode, false, "online", "3.10.0")
-			offlineNode, offlineRec := startFakeUpdateNode(t, "offline", "dev+11111111", http.StatusOK, protoMode, true, "offline", "dev+11111111")
+			devNode, devRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "dev-node", liveVersion: "dev+11111111", liveGUID: "g-dev", dbGUID: "g-dev", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.10.0"})
+			stableNode, stableRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "stable-node", liveVersion: "3.10.0", liveGUID: "g-st", dbGUID: "g-st", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "dev+99999999"})
+			aheadStable, aheadRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "ahead-stable", liveVersion: "3.15.0", liveGUID: "g-ah", dbGUID: "g-ah", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.15.0"})
+			old340, old340Rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "old-340", liveVersion: "3.4.0", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.4.0"})
+			old331, old331Rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "old-331", liveVersion: "3.3.1", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.3.1"})
+			unknownNode, unknownRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "third-party", liveVersion: "custom-fork-1.0", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "custom-fork-1.0"})
+			emptyLive, emptyRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "empty-live", liveVersion: "", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.10.0"})
+			probeFail, probeFailRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "probe-fail", liveVersion: "3.10.0", statusCode: http.StatusInternalServerError, protoMode: protoMode, enable: true, status: "online", dbVersion: "3.10.0"})
+			disabledNode, disabledRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "disabled", liveVersion: "3.10.0", statusCode: http.StatusOK, protoMode: protoMode, enable: false, status: "online", dbVersion: "3.10.0"})
+			offlineNode, offlineRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "offline", liveVersion: "dev+11111111", statusCode: http.StatusOK, protoMode: protoMode, enable: true, status: "offline", dbVersion: "dev+11111111"})
 
 			var stableLookups, devLookups atomic.Int32
+			publishedStable := "v3.14.0"
 			ids := []int{
-				devNode.Id, stableNode.Id, aheadStable.Id, oldNode.Id,
+				devNode.Id, stableNode.Id, aheadStable.Id, old340.Id, old331.Id,
 				unknownNode.Id, emptyLive.Id, probeFail.Id, disabledNode.Id, offlineNode.Id,
 			}
 			results, err := (&NodeService{}).UpdatePanelsWithOptions(ids, PanelUpdateOptions{
 				Mode: PanelUpdatePreserveChannel,
-				ResolveLatest: func(ch version.PanelChannel) (string, error) {
+				ResolveLatest: func(_ context.Context, ch version.PanelChannel) (string, error) {
 					switch ch {
 					case version.ChannelStable:
 						stableLookups.Add(1)
-						return "v3.14.0", nil
+						return publishedStable, nil
 					case version.ChannelDev:
 						devLookups.Add(1)
-						return "dev+22222222", nil
+						return "", fmt.Errorf("dev lookup should not be required")
 					default:
 						return "", fmt.Errorf("unexpected channel %q", ch)
 					}
@@ -302,78 +330,324 @@ func TestUpdatePanelsPreserveChannelMixedFleetAndGuards(t *testing.T) {
 				t.Fatalf("len(results) = %d, want %d", len(results), len(ids))
 			}
 
-			if !results[0].OK || !devRec.called || !devRec.hasDev || !devRec.devVal || devRec.usedProt != protoMode {
-				t.Fatalf("dev node: res=%+v rec=%+v want OK + explicit dev=true proto=%v", results[0], devRec, protoMode)
+			c, hd, dv, up := devRec.snapshot()
+			if !results[0].OK || !c || !hd || !dv || up != protoMode {
+				t.Fatalf("dev node: res=%+v rec=(%v,%v,%v,%v) want OK + explicit dev=true proto=%v", results[0], c, hd, dv, up, protoMode)
 			}
-			if !results[1].OK || !stableRec.called || !stableRec.hasDev || stableRec.devVal || stableRec.usedProt != protoMode {
-				t.Fatalf("stable node: res=%+v rec=%+v want OK + explicit dev=false proto=%v", results[1], stableRec, protoMode)
+			c, hd, dv, up = stableRec.snapshot()
+			if !results[1].OK || !c || !hd || dv || up != protoMode {
+				t.Fatalf("stable node: res=%+v rec=(%v,%v,%v,%v) want OK + explicit dev=false proto=%v", results[1], c, hd, dv, up, protoMode)
 			}
-			if results[2].OK || aheadRec.called || !strings.Contains(results[2].Error, "implicit downgrade") {
-				t.Fatalf("ahead stable node: res=%+v called=%v want refused downgrade", results[2], aheadRec.called)
+			if c, _, _, _ := aheadRec.snapshot(); results[2].OK || c || !strings.Contains(results[2].Error, "implicit downgrade") {
+				t.Fatalf("ahead stable node: res=%+v called=%v want refused downgrade", results[2], c)
 			}
-			if results[3].OK || oldRec.called || !strings.Contains(results[3].Error, version.MinExplicitUpdateChannelVersion) {
-				t.Fatalf("old 3.4.0 node: res=%+v called=%v want refused unsupported version", results[3], oldRec.called)
+			if c, _, _, _ := old340Rec.snapshot(); results[3].OK || c || !strings.Contains(results[3].Error, version.MinExplicitUpdateChannelVersion) {
+				t.Fatalf("ambiguous 3.4.0 node: res=%+v called=%v want refused", results[3], c)
 			}
-			if results[4].OK || unknownRec.called {
-				t.Fatalf("unknown version node: res=%+v called=%v want refused", results[4], unknownRec.called)
+			if c, _, _, _ := old331Rec.snapshot(); results[4].OK || c || !strings.Contains(results[4].Error, version.MinExplicitUpdateChannelVersion) {
+				t.Fatalf("old 3.3.1 node: res=%+v called=%v want refused", results[4], c)
 			}
-			if results[5].OK || emptyRec.called {
-				t.Fatalf("empty live version node: res=%+v called=%v want refused", results[5], emptyRec.called)
+			if c, _, _, _ := unknownRec.snapshot(); results[5].OK || c {
+				t.Fatalf("unknown version node: res=%+v called=%v want refused", results[5], c)
 			}
-			if results[6].OK || probeFailRec.called {
-				t.Fatalf("probe-failing node: res=%+v called=%v want refused", results[6], probeFailRec.called)
+			if c, _, _, _ := emptyRec.snapshot(); results[6].OK || c {
+				t.Fatalf("empty live version node: res=%+v called=%v want refused", results[6], c)
 			}
-			if results[7].OK || disabledRec.called || results[7].Error != "node is disabled" {
-				t.Fatalf("disabled node: res=%+v called=%v", results[7], disabledRec.called)
+			if c, _, _, _ := probeFailRec.snapshot(); results[7].OK || c {
+				t.Fatalf("probe-failing node: res=%+v called=%v want refused", results[7], c)
 			}
-			if results[8].OK || offlineRec.called || results[8].Error != "node is offline" {
-				t.Fatalf("offline node: res=%+v called=%v", results[8], offlineRec.called)
+			if c, _, _, _ := disabledRec.snapshot(); results[8].OK || c || results[8].Error != "node is disabled" {
+				t.Fatalf("disabled node: res=%+v called=%v", results[8], c)
 			}
-			if stableLookups.Load() != 1 || devLookups.Load() != 1 {
-				t.Fatalf("ResolveLatest counts = (stable=%d, dev=%d), want (1, 1)", stableLookups.Load(), devLookups.Load())
+			if c, _, _, _ := offlineRec.snapshot(); results[9].OK || c || results[9].Error != "node is offline" {
+				t.Fatalf("offline node: res=%+v called=%v", results[9], c)
+			}
+			if stableLookups.Load() != 1 || devLookups.Load() != 0 {
+				t.Fatalf("ResolveLatest counts = (stable=%d, dev=%d), want (1, 0)", stableLookups.Load(), devLookups.Load())
+			}
+
+			// Fresh stable publication immediately unblocks a previously-ahead stable node (no stale cache).
+			publishedStable = "v3.15.0"
+			retryRes, err := (&NodeService{}).UpdatePanelsWithOptions([]int{aheadStable.Id}, PanelUpdateOptions{
+				Mode: PanelUpdatePreserveChannel,
+				ResolveLatest: func(_ context.Context, ch version.PanelChannel) (string, error) {
+					return publishedStable, nil
+				},
+			})
+			if err != nil || len(retryRes) != 1 || !retryRes[0].OK {
+				t.Fatalf("ahead stable after v3.15.0 published = %+v, %v; want OK", retryRes, err)
 			}
 		})
 	}
 }
 
-func TestUpdatePanelsPreserveChannelIsolatesUnavailableChannelMetadata(t *testing.T) {
-	for _, failChannel := range []version.PanelChannel{version.ChannelDev, version.ChannelStable} {
-		t.Run("fail_"+string(failChannel), func(t *testing.T) {
+func TestUpdatePanelsPreserveChannelDevOutageIsolation(t *testing.T) {
+	setupConflictDB(t)
+	useTestRuntimeManager(t)
+
+	devNode, devRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "dev-node", liveVersion: "dev+11111111", statusCode: http.StatusOK, enable: true, status: "online", dbVersion: "dev+11111111"})
+	stableNode, stableRec := startFakeUpdateNode(t, fakeUpdateNodeOpts{name: "stable-node", liveVersion: "3.10.0", statusCode: http.StatusOK, enable: true, status: "online", dbVersion: "3.10.0"})
+
+	// Master GitHub outage: dev node still dispatches dev=true while stable node fails downgrade precheck.
+	results, err := (&NodeService{}).UpdatePanelsWithOptions([]int{devNode.Id, stableNode.Id}, PanelUpdateOptions{
+		Mode: PanelUpdatePreserveChannel,
+		ResolveLatest: func(_ context.Context, _ version.PanelChannel) (string, error) {
+			return "", fmt.Errorf("github unreachable")
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdatePanelsWithOptions: %v", err)
+	}
+	c, hd, dv, _ := devRec.snapshot()
+	if !results[0].OK || !c || !hd || !dv {
+		t.Fatalf("dev node should succeed during master GitHub outage: res=%+v rec=(%v,%v,%v)", results[0], c, hd, dv)
+	}
+	if sc, _, _, _ := stableRec.snapshot(); results[1].OK || sc {
+		t.Fatalf("stable node should fail when stable metadata unavailable: res=%+v called=%v", results[1], sc)
+	}
+}
+
+func TestUpdatePanelsVerifiedDispatchFencesEnrollmentAndGUID(t *testing.T) {
+	t.Run("mismatched_reported_guid_refused_without_cap_publication", func(t *testing.T) {
+		setupConflictDB(t)
+		mgr := useTestRuntimeManager(t)
+		node, rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{
+			name: "guid-mismatch", liveVersion: "dev+11111111", liveGUID: "guid-other", dbGUID: "guid-enrolled",
+			statusCode: http.StatusOK, protoMode: true, enable: true, status: "online", dbVersion: "dev+11111111",
+		})
+		if _, err := mgr.RemoteFor(node); err != nil {
+			t.Fatal(err)
+		}
+		res, err := (&NodeService{}).UpdatePanelsWithOptions([]int{node.Id}, PanelUpdateOptions{Mode: PanelUpdatePreserveChannel})
+		if err != nil || len(res) != 1 || res[0].OK || !strings.Contains(res[0].Error, "identity changed") {
+			t.Fatalf("result = %+v, err=%v; want identity changed refusal", res, err)
+		}
+		if called, _, _, _ := rec.snapshot(); called {
+			t.Fatal("mismatched GUID must not dispatch updatePanel")
+		}
+		if mgr.NodeSupportsProtobuf(node) {
+			t.Fatal("mismatched peer capabilities were published to prior binding")
+		}
+	})
+
+	t.Run("empty_guid_legacy_interop_allowed", func(t *testing.T) {
+		setupConflictDB(t)
+		useTestRuntimeManager(t)
+		node, rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{
+			name: "empty-guid", liveVersion: "dev+11111111", liveGUID: "", dbGUID: "",
+			statusCode: http.StatusOK, enable: true, status: "online", dbVersion: "dev+11111111",
+		})
+		res, err := (&NodeService{}).UpdatePanelsWithOptions([]int{node.Id}, PanelUpdateOptions{Mode: PanelUpdatePreserveChannel})
+		if err != nil || len(res) != 1 || !res[0].OK {
+			t.Fatalf("empty GUID interop = %+v, %v; want OK", res, err)
+		}
+		if called, hasDev, devVal, _ := rec.snapshot(); !called || !hasDev || !devVal {
+			t.Fatalf("expected explicit dev=true dispatch, got (%v,%v,%v)", called, hasDev, devVal)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, node *model.Node)
+	}{
+		{
+			name: "disabled_during_preflight",
+			mutate: func(t *testing.T, node *model.Node) {
+				if err := database.GetDB().Model(node).Update("enable", false).Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "rebound_during_preflight",
+			mutate: func(t *testing.T, node *model.Node) {
+				if err := database.GetDB().Model(node).Update("api_token", "rotated-token").Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "guid_changed_during_preflight",
+			mutate: func(t *testing.T, node *model.Node) {
+				if err := database.GetDB().Model(node).Update("guid", "guid-new").Error; err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "db_restored_during_preflight",
+			mutate: func(t *testing.T, _ *model.Node) {
+				dbtest.InitDB(t, filepath.Join(t.TempDir(), "restored.db"))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			setupConflictDB(t)
-			useTestRuntimeManager(t)
-
-			devNode, devRec := startFakeUpdateNode(t, "dev-node", "dev+11111111", http.StatusOK, false, true, "online", "dev+11111111")
-			stableNode, stableRec := startFakeUpdateNode(t, "stable-node", "3.10.0", http.StatusOK, false, true, "online", "3.10.0")
-
-			results, err := (&NodeService{}).UpdatePanelsWithOptions([]int{devNode.Id, stableNode.Id}, PanelUpdateOptions{
-				Mode: PanelUpdatePreserveChannel,
-				ResolveLatest: func(ch version.PanelChannel) (string, error) {
-					if ch == failChannel {
-						return "", fmt.Errorf("release unavailable")
-					}
-					if ch == version.ChannelDev {
-						return "dev+22222222", nil
-					}
-					return "v3.14.0", nil
+			mgr := useTestRuntimeManager(t)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			node, rec := startFakeUpdateNode(t, fakeUpdateNodeOpts{
+				name: "fenced-" + tc.name, liveVersion: "3.10.0", liveGUID: "guid-1", dbGUID: "guid-1",
+				statusCode: http.StatusOK, protoMode: true, enable: true, status: "online", dbVersion: "3.10.0",
+				onStatus: func() {
+					close(entered)
+					<-release
 				},
 			})
-			if err != nil {
-				t.Fatalf("UpdatePanelsWithOptions: %v", err)
+			if _, err := mgr.RemoteFor(node); err != nil {
+				t.Fatal(err)
 			}
-			if failChannel == version.ChannelDev {
-				if results[0].OK || devRec.called {
-					t.Fatalf("dev node should fail when dev metadata unavailable: res=%+v called=%v", results[0], devRec.called)
+			var results []NodeUpdateResult
+			var callErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				results, callErr = (&NodeService{}).UpdatePanelsWithOptions([]int{node.Id}, PanelUpdateOptions{
+					Mode: PanelUpdatePreserveChannel,
+					ResolveLatest: func(_ context.Context, _ version.PanelChannel) (string, error) {
+						return "v3.14.0", nil
+					},
+				})
+			}()
+			<-entered
+			tc.mutate(t, node)
+			close(release)
+			<-done
+
+			if callErr != nil || len(results) != 1 || results[0].OK {
+				t.Fatalf("%s: res=%+v err=%v, want refused", tc.name, results, callErr)
+			}
+			if called, _, _, _ := rec.snapshot(); called {
+				t.Fatalf("%s: dispatched updatePanel after local mutation", tc.name)
+			}
+			if mgr.NodeSupportsProtobuf(node) {
+				t.Fatalf("%s: published capabilities after local mutation", tc.name)
+			}
+		})
+	}
+}
+
+func TestUpdatePanelsReportsDockerNodeRefusalAlongsideHealthySibling(t *testing.T) {
+	const dockerRefusal = "Update Failed (this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository)"
+
+	for _, tc := range []struct {
+		name      string
+		protoMode bool
+		dev       bool
+	}{
+		{name: "json_stable", protoMode: false, dev: false},
+		{name: "json_dev", protoMode: false, dev: true},
+		{name: "protobuf_stable", protoMode: true, dev: false},
+		{name: "protobuf_dev", protoMode: true, dev: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			mgr := useTestRuntimeManager(t)
+
+			makeNode := func(name string, refuse bool) (*model.Node, *atomic.Int32) {
+				var calls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					rawBody, _ := io.ReadAll(r.Body)
+					if tc.protoMode {
+						w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+					}
+					if strings.HasSuffix(r.URL.Path, "server/getWebCertFiles") {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"success":true,"obj":{}}`))
+						return
+					}
+					if !strings.HasSuffix(r.URL.Path, "server/updatePanel") {
+						t.Errorf("%s: unexpected path %s", name, r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					calls.Add(1)
+					if tc.protoMode {
+						if !wirecodec.AcceptsProtobuf(r.Header.Get("Accept")) {
+							t.Errorf("%s: Accept = %q, want protobuf", name, r.Header.Get("Accept"))
+						}
+						if tc.dev {
+							if !wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
+								t.Errorf("%s: Content-Type = %q, want protobuf", name, r.Header.Get("Content-Type"))
+							}
+							var pbReq nodepb.UpdatePanelRequest
+							if err := proto.Unmarshal(rawBody, &pbReq); err != nil || pbReq.Dev == nil || !*pbReq.Dev {
+								t.Errorf("%s: invalid protobuf dev request: err=%v req=%+v", name, err, &pbReq)
+							}
+						}
+						env := &nodepb.Envelope{
+							Success: true,
+							Obj:     &nodepb.Envelope_UpdatePanel{UpdatePanel: &nodepb.UpdatePanelResult{RunId: "42"}},
+						}
+						if refuse {
+							env = &nodepb.Envelope{Success: false, Msg: dockerRefusal}
+						}
+						wire, err := proto.Marshal(env)
+						if err != nil {
+							t.Errorf("%s: marshal protobuf: %v", name, err)
+							return
+						}
+						w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+						_, _ = w.Write(wire)
+						return
+					}
+					if wirecodec.AcceptsProtobuf(r.Header.Get("Accept")) {
+						t.Errorf("%s: Accept = %q, want json", name, r.Header.Get("Accept"))
+					}
+					if tc.dev && !strings.Contains(string(rawBody), "dev=true") {
+						t.Errorf("%s: body = %q, want dev=true", name, string(rawBody))
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if refuse {
+						_, _ = fmt.Fprintf(w, `{"success":false,"msg":%q}`, dockerRefusal)
+						return
+					}
+					_, _ = w.Write([]byte(`{"success":true,"obj":{"runId":"42"}}`))
+				}))
+				t.Cleanup(srv.Close)
+
+				host, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+				portNum, _ := strconv.Atoi(port)
+				node := &model.Node{
+					Name: name, Scheme: "http", Address: host, Port: portNum, BasePath: "/",
+					ApiToken: "tok", Enable: true, Status: "online", AllowPrivateAddress: true, TlsVerifyMode: "verify",
 				}
-				if !results[1].OK || !stableRec.called || !stableRec.hasDev || stableRec.devVal {
-					t.Fatalf("stable node should still update with dev=false: res=%+v rec=%+v", results[1], stableRec)
+				if err := database.GetDB().Create(node).Error; err != nil {
+					t.Fatalf("create node %s: %v", name, err)
 				}
-			} else {
-				if !results[0].OK || !devRec.called || !devRec.hasDev || !devRec.devVal {
-					t.Fatalf("dev node should still update with dev=true: res=%+v rec=%+v", results[0], devRec)
+				if tc.protoMode {
+					remote, err := mgr.RemoteFor(node)
+					if err != nil {
+						t.Fatalf("RemoteFor(%s): %v", name, err)
+					}
+					if _, err := remote.GetWebCertFiles(t.Context()); err != nil {
+						t.Fatalf("prime protobuf caps for %s: %v", name, err)
+					}
 				}
-				if results[1].OK || stableRec.called {
-					t.Fatalf("stable node should fail when stable metadata unavailable: res=%+v called=%v", results[1], stableRec.called)
-				}
+				return node, &calls
+			}
+
+			dockerNode, dockerCalls := makeNode("docker-node", true)
+			linuxNode, linuxCalls := makeNode("linux-node", false)
+
+			results, err := (&NodeService{}).UpdatePanels([]int{dockerNode.Id, linuxNode.Id}, tc.dev)
+			if err != nil {
+				t.Fatalf("UpdatePanels: %v", err)
+			}
+			if len(results) != 2 {
+				t.Fatalf("len(results) = %d, want 2", len(results))
+			}
+			if results[0].Id != dockerNode.Id || results[0].OK {
+				t.Fatalf("docker node result = %+v, want OK=false", results[0])
+			}
+			if !strings.Contains(results[0].Error, "Docker image") || !strings.Contains(results[0].Error, "docker compose pull") || !strings.Contains(results[0].Error, "--build") {
+				t.Fatalf("docker node error = %q, want actionable Docker guidance", results[0].Error)
+			}
+			if results[1].Id != linuxNode.Id || !results[1].OK || results[1].Error != "" {
+				t.Fatalf("healthy sibling result = %+v, want OK=true", results[1])
+			}
+			if dockerCalls.Load() != 1 || linuxCalls.Load() != 1 {
+				t.Fatalf("updatePanel calls = (%d, %d), want (1, 1)", dockerCalls.Load(), linuxCalls.Load())
 			}
 		})
 	}

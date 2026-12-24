@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,6 +39,7 @@ type PanelUpdateInfo struct {
 	CurrentCommit   string `json:"currentCommit,omitempty"`
 	LatestCommit    string `json:"latestCommit,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
+	DockerImage     bool   `json:"dockerImage"`
 }
 
 const (
@@ -68,27 +70,20 @@ type PanelUpdateStatus struct {
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
 
-var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
-
-var githubReleaseBaseURL = "https://api.github.com/repos/MHSanaei/3x-ui/releases"
-
-const panelReleaseCacheTTL = 5 * time.Minute
-
-type cachedReleaseValue struct {
-	value     string
-	expiresAt time.Time
+// isDockerImage reports whether the panel explicitly runs from the official Docker image.
+func isDockerImage() bool {
+	return os.Getenv("XUI_IN_DOCKER") == "true"
 }
 
 var (
-	releaseCacheMu sync.Mutex
-	releaseCache   = map[version.PanelChannel]cachedReleaseValue{}
+	githubReleaseBaseURL   = "https://api.github.com/repos/MHSanaei/3x-ui/releases"
+	downloadPanelUpdaterFn = downloadPanelUpdater
 )
 
-func resetPanelReleaseCache() {
-	releaseCacheMu.Lock()
-	clear(releaseCache)
-	releaseCacheMu.Unlock()
-}
+// errDockerImageUpdate refuses an in-place update of files the image owns; masters show it for a Docker node.
+var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository")
+
+var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 
 // updateMu guards updateRunning/updateStarted/updateRunID/updatePID, which
 // stop a second self-update from launching while one is still in flight (two
@@ -152,30 +147,30 @@ func (s *PanelService) RestartPanel(delay time.Duration) error {
 // otherwise it compares versions against the latest stable tag.
 func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
 	if devChannelActive() {
-		return getDevUpdateInfo()
+		return getDevUpdateInfo(context.Background())
 	}
-	return getStableUpdateInfo()
+	return getStableUpdateInfo(context.Background())
 }
 
-// GetUpdateInfoForChannel returns release metadata for an explicit stable or dev channel.
+// GetUpdateInfoForChannel returns fresh release metadata for an explicit stable or dev channel.
 func (s *PanelService) GetUpdateInfoForChannel(channel version.PanelChannel) (*PanelUpdateInfo, error) {
 	switch channel {
 	case version.ChannelStable:
-		return getStableUpdateInfo()
+		return getStableUpdateInfo(context.Background())
 	case version.ChannelDev:
-		return getDevUpdateInfo()
+		return getDevUpdateInfo(context.Background())
 	default:
 		return nil, fmt.Errorf("unsupported update channel %q", channel)
 	}
 }
 
-// LatestPublishedVersion resolves the latest published release identifier for a channel.
-func (s *PanelService) LatestPublishedVersion(channel version.PanelChannel) (string, error) {
+// LatestPublishedVersion resolves fresh release metadata for a channel within ctx.
+func (s *PanelService) LatestPublishedVersion(ctx context.Context, channel version.PanelChannel) (string, error) {
 	switch channel {
 	case version.ChannelStable:
-		return latestStableVersion()
+		return latestStableVersion(ctx)
 	case version.ChannelDev:
-		commit, err := latestDevCommit()
+		commit, err := latestDevCommit(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -185,8 +180,8 @@ func (s *PanelService) LatestPublishedVersion(channel version.PanelChannel) (str
 	}
 }
 
-func getStableUpdateInfo() (*PanelUpdateInfo, error) {
-	latest, err := latestStableVersion()
+func getStableUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latest, err := latestStableVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +191,7 @@ func getStableUpdateInfo() (*PanelUpdateInfo, error) {
 		CurrentVersion:  current,
 		LatestVersion:   latest,
 		UpdateAvailable: isNewerVersion(latest, current),
+		DockerImage:     isDockerImage(),
 	}, nil
 }
 
@@ -211,8 +207,8 @@ func devChannelActive() bool {
 
 // getDevUpdateInfo compares the running commit against the commit recorded in the
 // rolling dev release.
-func getDevUpdateInfo() (*PanelUpdateInfo, error) {
-	latestCommit, err := latestDevCommit()
+func getDevUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latestCommit, err := latestDevCommit(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -224,53 +220,31 @@ func getDevUpdateInfo() (*PanelUpdateInfo, error) {
 		LatestCommit:    shortCommit(latestCommit),
 		LatestVersion:   "dev+" + shortCommit(latestCommit),
 		UpdateAvailable: !commitsEqual(currentCommit, latestCommit),
+		DockerImage:     isDockerImage(),
 	}, nil
 }
 
-func latestStableVersion() (string, error) {
-	return cachedPanelRelease(version.ChannelStable, func() (string, error) {
-		latest, err := fetchLatestPanelVersion()
-		if err != nil {
-			return "", err
-		}
-		if ch, _ := version.ClassifyPanelVersion(latest); ch != version.ChannelStable {
-			return "", fmt.Errorf("latest panel release tag %q is not a stable version", latest)
-		}
-		return latest, nil
-	})
-}
-
-func latestDevCommit() (string, error) {
-	return cachedPanelRelease(version.ChannelDev, func() (string, error) {
-		release, err := fetchPanelRelease(devReleaseTag)
-		if err != nil {
-			return "", err
-		}
-		commit := extractReleaseCommit(release)
-		if commit == "" {
-			return "", fmt.Errorf("dev release commit is unknown")
-		}
-		return commit, nil
-	})
-}
-
-func cachedPanelRelease(channel version.PanelChannel, fetch func() (string, error)) (string, error) {
-	now := time.Now()
-	releaseCacheMu.Lock()
-	if entry, ok := releaseCache[channel]; ok && now.Before(entry.expiresAt) {
-		releaseCacheMu.Unlock()
-		return entry.value, nil
-	}
-	releaseCacheMu.Unlock()
-
-	value, err := fetch()
+func latestStableVersion(ctx context.Context) (string, error) {
+	latest, err := fetchLatestPanelVersion(ctx)
 	if err != nil {
 		return "", err
 	}
-	releaseCacheMu.Lock()
-	releaseCache[channel] = cachedReleaseValue{value: value, expiresAt: time.Now().Add(panelReleaseCacheTTL)}
-	releaseCacheMu.Unlock()
-	return value, nil
+	if ch, _ := version.ClassifyPanelVersion(latest); ch != version.ChannelStable {
+		return "", fmt.Errorf("latest panel release tag %q is not a stable version", latest)
+	}
+	return latest, nil
+}
+
+func latestDevCommit(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, devReleaseTag)
+	if err != nil {
+		return "", err
+	}
+	commit := extractReleaseCommit(release)
+	if commit == "" {
+		return "", fmt.Errorf("dev release commit is unknown")
+	}
+	return commit, nil
 }
 
 // StartUpdate starts the official updater using this panel's own channel
@@ -309,6 +283,9 @@ func (s *PanelService) GetUpdateStatus() *PanelUpdateStatus {
 }
 
 func (s *PanelService) startUpdate(useDev bool) (int64, error) {
+	if isDockerImage() {
+		return 0, errDockerImageUpdate
+	}
 	runID := time.Now().UnixNano()
 	if !acquireUpdateSlot(runID) {
 		return 0, fmt.Errorf("a panel update is already in progress")
@@ -333,7 +310,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	scriptPath, err := downloadPanelUpdater()
+	scriptPath, err := downloadPanelUpdaterFn()
 	if err != nil {
 		return 0, err
 	}
@@ -540,8 +517,8 @@ func downloadPanelUpdater() (string, error) {
 	return path, nil
 }
 
-func fetchLatestPanelVersion() (string, error) {
-	release, err := fetchPanelRelease("")
+func fetchLatestPanelVersion(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, "")
 	if err != nil {
 		return "", err
 	}
@@ -553,13 +530,16 @@ func fetchLatestPanelVersion() (string, error) {
 
 // fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
 // latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
-func fetchPanelRelease(tag string) (*service.Release, error) {
+func fetchPanelRelease(ctx context.Context, tag string) (*service.Release, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := githubReleaseBaseURL + "/latest"
 	if tag != "" {
 		url = githubReleaseBaseURL + "/tags/" + tag
 	}
 	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return nil, reqErr
 	}

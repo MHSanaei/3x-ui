@@ -3,7 +3,7 @@ package version
 import "testing"
 
 func TestCompareRejectsUnexpectedFormats(t *testing.T) {
-	for _, bad := range []string{"latest", "v2.9", "-1.0.0", "+1.0.0", "3.4.1-custom", ""} {
+	for _, bad := range []string{"latest", "v2.9", "-1.0.0", "+1.0.0", "3.4.1-custom", "2147483648.0.0", ""} {
 		if _, ok := Compare(bad, "2.9.3"); ok {
 			t.Fatalf("Compare(%q, 2.9.3) succeeded, want rejected", bad)
 		}
@@ -20,6 +20,7 @@ func TestClassifyPanelVersionAndExplicitChannelSupport(t *testing.T) {
 		{"v3.12.0", ChannelStable, "3.12.0", true},
 		{" 3.4.1 ", ChannelStable, "3.4.1", true},
 		{"3.4.0", ChannelStable, "3.4.0", false},
+		{"3.3.1", ChannelStable, "3.3.1", false},
 		{"v2.9.9", ChannelStable, "2.9.9", false},
 		{"dev+1a2b3c4d", ChannelDev, "1a2b3c4d", true},
 		{"dev+1A2B3C4D5E6F7A8B9C0D1E2F3A4B5C6D7E8F9A0B", ChannelDev, "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", true},
@@ -27,11 +28,13 @@ func TestClassifyPanelVersionAndExplicitChannelSupport(t *testing.T) {
 		{"?", ChannelUnknown, "", false},
 		{"dev", ChannelUnknown, "", false},
 		{"dev+", ChannelUnknown, "", false},
+		{"dev+ 1a2b3c4d", ChannelUnknown, "", false},
 		{"dev+123456", ChannelUnknown, "", false},
 		{"dev+1a2b3c4g", ChannelUnknown, "", false},
 		{"dev+1a2b3c4d-dirty", ChannelUnknown, "", false},
 		{"nightly-1", ChannelUnknown, "", false},
 		{"3.4.1-fork", ChannelUnknown, "", false},
+		{"2147483648.0.0", ChannelUnknown, "", false},
 		{"remnawave-1.0.0", ChannelUnknown, "", false},
 	}
 	for _, tc := range cases {

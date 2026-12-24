@@ -111,7 +111,7 @@ function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
           nodes={nodes}
           selectedIds={selectedIds}
           onSelectionChange={setSelectedIds}
-          latestVersion="3.13.0"
+          latestVersions={{ stable: '3.13.0' }}
           onAdd={noop}
           onMtls={noop}
           onEdit={noop}

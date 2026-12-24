@@ -346,10 +346,12 @@ func (a *ServerController) updatePanel(c *gin.Context) {
 		}
 	}
 	var obj any
+	msgKey := "pages.index.panelUpdateFailedTitle"
 	if err == nil {
+		msgKey = "pages.index.panelUpdateStartedPopover"
 		obj = gin.H{"runId": strconv.FormatInt(runID, 10)}
 	}
-	writeNodeMsgObj(c, I18nWeb(c, "pages.index.panelUpdateStartedPopover"), obj, err, func() *nodepb.Envelope {
+	writeNodeMsgObj(c, I18nWeb(c, msgKey), obj, err, func() *nodepb.Envelope {
 		if err != nil {
 			return &nodepb.Envelope{}
 		}

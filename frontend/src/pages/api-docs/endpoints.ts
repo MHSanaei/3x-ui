@@ -994,6 +994,7 @@ export const sections: readonly Section[] = [
             name: 'channel',
             in: 'query',
             type: 'string',
+            optional: true,
             desc: 'Optional channel selector: "stable" or "dev". Omit to use this panel’s configured channel.',
           },
         ],
@@ -2906,8 +2907,8 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/updatePanel',
         summary:
-          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "preserveChannel": true (without "dev") to inspect each node’s live panelVersion and update stable nodes on stable and dev nodes on dev-latest without implicit downgrades. Otherwise, set "dev": true or "dev": false to send an explicit channel override, or omit "dev" to preserve legacy target-setting behavior. Returns a per-node result list.',
-        body: '{\n  "ids": [1, 2, 3],\n  "preserveChannel": true\n}',
+          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Prefer "channel": "preserve" (keep each node’s live installed track, stable or dev), "stable" (explicit stable override for this run), or "dev" (explicit dev-latest override for this run); "channel" cannot be combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build on the target. For legacy callers that omit "channel", omitting "dev" or passing "dev": false/null preserves omission (each node follows its own saved setting), while "dev": true requests the dev channel. Returns a per-node result list.',
+        body: '{\n  "ids": [1, 2, 3],\n  "channel": "preserve"\n}',
         response:
           '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
       },

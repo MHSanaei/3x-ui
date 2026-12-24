@@ -2,6 +2,7 @@
 package version
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -42,9 +43,7 @@ func Normalize(v string) string {
 	return strings.TrimPrefix(strings.TrimSpace(v), "v")
 }
 
-// IsCommitSHA reports whether s is a 7-to-40 character hexadecimal git commit SHA.
-func IsCommitSHA(s string) bool {
-	s = strings.TrimSpace(s)
+func isHexSHA(s string) bool {
 	if len(s) < 7 || len(s) > 40 {
 		return false
 	}
@@ -56,6 +55,11 @@ func IsCommitSHA(s string) bool {
 	return true
 }
 
+// IsCommitSHA reports whether s is a 7-to-40 character hexadecimal git commit SHA.
+func IsCommitSHA(s string) bool {
+	return isHexSHA(strings.TrimSpace(s))
+}
+
 // ParseDevCommit extracts the normalized commit SHA from a "dev+<hex>" build version.
 func ParseDevCommit(v string) (string, bool) {
 	s := strings.TrimSpace(v)
@@ -63,7 +67,7 @@ func ParseDevCommit(v string) (string, bool) {
 		return "", false
 	}
 	commit := s[len("dev+"):]
-	if !IsCommitSHA(commit) {
+	if !isHexSHA(commit) {
 		return "", false
 	}
 	return strings.ToLower(commit), true
@@ -73,7 +77,7 @@ func ParseDevCommit(v string) (string, bool) {
 func CommitsEqual(a, b string) bool {
 	a = strings.ToLower(strings.TrimSpace(a))
 	b = strings.ToLower(strings.TrimSpace(b))
-	if !IsCommitSHA(a) || !IsCommitSHA(b) {
+	if !isHexSHA(a) || !isHexSHA(b) {
 		return false
 	}
 	if len(a) > len(b) {
@@ -123,7 +127,7 @@ func parse(v string) ([3]int, bool) {
 			}
 		}
 		n, err := strconv.Atoi(part)
-		if err != nil {
+		if err != nil || n < 0 || n > math.MaxInt32 {
 			return result, false
 		}
 		result[i] = n

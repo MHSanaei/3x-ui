@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -358,9 +359,9 @@ func (a *NodeController) probe(c *gin.Context) {
 
 func (a *NodeController) updatePanel(c *gin.Context) {
 	var req struct {
-		Ids             []int `json:"ids"`
-		Dev             *bool `json:"dev"`
-		PreserveChannel bool  `json:"preserveChannel"`
+		Ids     []int  `json:"ids"`
+		Dev     *bool  `json:"dev"`
+		Channel string `json:"channel"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -370,24 +371,40 @@ func (a *NodeController) updatePanel(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("no nodes selected"))
 		return
 	}
-	if req.PreserveChannel && req.Dev != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("preserveChannel cannot be combined with dev"))
+	channel := strings.TrimSpace(req.Channel)
+	if channel != "" && req.Dev != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("channel cannot be combined with dev"))
 		return
 	}
 	var opts service.PanelUpdateOptions
-	switch {
-	case req.PreserveChannel:
+	switch channel {
+	case "":
+		// Legacy contract: omitted/null/false dev omits the wire field; true requests dev.
+		if req.Dev != nil && *req.Dev {
+			opts = service.PanelUpdateOptions{Mode: service.PanelUpdateExplicitChannel, Dev: true}
+		} else {
+			opts = service.PanelUpdateOptions{Mode: service.PanelUpdateLegacy}
+		}
+	case "preserve":
 		opts = service.PanelUpdateOptions{
 			Mode:          service.PanelUpdatePreserveChannel,
 			ResolveLatest: a.panelService.LatestPublishedVersion,
 		}
-	case req.Dev != nil:
+	case "stable":
 		opts = service.PanelUpdateOptions{
-			Mode: service.PanelUpdateExplicitChannel,
-			Dev:  *req.Dev,
+			Mode:                     service.PanelUpdateExplicitChannel,
+			Dev:                      false,
+			ValidateExplicitReceiver: true,
+		}
+	case "dev":
+		opts = service.PanelUpdateOptions{
+			Mode:                     service.PanelUpdateExplicitChannel,
+			Dev:                      true,
+			ValidateExplicitReceiver: true,
 		}
 	default:
-		opts = service.PanelUpdateOptions{Mode: service.PanelUpdateLegacy}
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("invalid update channel %q", channel))
+		return
 	}
 	results, err := a.nodeService.UpdatePanelsWithOptions(req.Ids, opts)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.updateStarted"), results, err)

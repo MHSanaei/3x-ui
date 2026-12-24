@@ -911,9 +911,10 @@ const (
 
 // PanelUpdateOptions configures channel selection for UpdatePanelsWithOptions.
 type PanelUpdateOptions struct {
-	Mode          PanelUpdateMode
-	Dev           bool
-	ResolveLatest func(channel version.PanelChannel) (string, error)
+	Mode                     PanelUpdateMode
+	Dev                      bool
+	ValidateExplicitReceiver bool
+	ResolveLatest            func(ctx context.Context, channel version.PanelChannel) (string, error)
 }
 
 type channelReleaseMemo struct {
@@ -938,24 +939,15 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 	if mgr == nil {
 		return nil, fmt.Errorf("runtime manager unavailable")
 	}
-	var stableMemo, devMemo channelReleaseMemo
-	resolveLatest := func(ch version.PanelChannel) (string, error) {
+	var stableMemo channelReleaseMemo
+	resolveStableLatest := func(ctx context.Context) (string, error) {
 		if opts.ResolveLatest == nil {
 			return "", fmt.Errorf("release metadata lookup unavailable")
 		}
-		var memo *channelReleaseMemo
-		switch ch {
-		case version.ChannelStable:
-			memo = &stableMemo
-		case version.ChannelDev:
-			memo = &devMemo
-		default:
-			return "", fmt.Errorf("unsupported update channel %q", ch)
-		}
-		memo.once.Do(func() {
-			memo.ver, memo.err = opts.ResolveLatest(ch)
+		stableMemo.once.Do(func() {
+			stableMemo.ver, stableMemo.err = opts.ResolveLatest(ctx, version.ChannelStable)
 		})
-		return memo.ver, memo.err
+		return stableMemo.ver, stableMemo.err
 	}
 
 	results, panics := fanoutInboundResults(ids, nodeFanoutConcurrency, func(i int) NodeUpdateResult {
@@ -974,35 +966,46 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 
-			remote, remoteErr := mgr.RemoteFor(n)
-			if remoteErr != nil {
-				res.Error = remoteErr.Error()
-				return res
-			}
-
-			var devOverride *bool
 			switch opts.Mode {
 			case PanelUpdatePreserveChannel:
-				devFlag, perr := s.resolvePreservedNodeChannel(ctx, mgr, n, resolveLatest)
-				if perr != nil {
-					res.Error = perr.Error()
+				if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, true, false, resolveStableLatest); err != nil {
+					res.Error = err.Error()
+				} else {
+					res.OK = true
+				}
+			case PanelUpdateExplicitChannel:
+				if opts.ValidateExplicitReceiver {
+					if err := s.dispatchVerifiedPanelUpdate(ctx, mgr, n, false, opts.Dev, nil); err != nil {
+						res.Error = err.Error()
+					} else {
+						res.OK = true
+					}
 					return res
 				}
-				devOverride = &devFlag
-			case PanelUpdateExplicitChannel:
+				remote, remoteErr := mgr.RemoteFor(n)
+				if remoteErr != nil {
+					res.Error = remoteErr.Error()
+					return res
+				}
 				devFlag := opts.Dev
-				devOverride = &devFlag
+				if updErr := remote.UpdatePanelWithChannel(ctx, &devFlag); updErr != nil {
+					res.Error = updErr.Error()
+				} else {
+					res.OK = true
+				}
 			case PanelUpdateLegacy:
-				devOverride = nil
+				remote, remoteErr := mgr.RemoteFor(n)
+				if remoteErr != nil {
+					res.Error = remoteErr.Error()
+					return res
+				}
+				if updErr := remote.UpdatePanelWithChannel(ctx, nil); updErr != nil {
+					res.Error = updErr.Error()
+				} else {
+					res.OK = true
+				}
 			default:
 				res.Error = "unsupported panel update mode"
-				return res
-			}
-
-			if updErr := remote.UpdatePanelWithChannel(ctx, devOverride); updErr != nil {
-				res.Error = updErr.Error()
-			} else {
-				res.OK = true
 			}
 		}
 		return res
@@ -1015,19 +1018,90 @@ func (s *NodeService) UpdatePanelsWithOptions(ids []int, opts PanelUpdateOptions
 	return results, nil
 }
 
-func (s *NodeService) resolvePreservedNodeChannel(
+// dispatchVerifiedPanelUpdate probes the enrolled node, checks version support and stable
+// downgrade safety, then re-fences enrollment, GUID and DB generation before dispatch.
+func (s *NodeService) dispatchVerifiedPanelUpdate(
 	ctx context.Context,
 	mgr *runtime.Manager,
-	n *model.Node,
-	resolveLatest func(version.PanelChannel) (string, error),
-) (bool, error) {
-	patch, err := s.Probe(ctx, n)
+	initial *model.Node,
+	preserve bool,
+	explicitDev bool,
+	resolveStableLatest func(context.Context) (string, error),
+) error {
+	enrolled := *initial
+	dbGen := database.ConnectionGeneration()
+	knownGUID := strings.TrimSpace(enrolled.Guid)
+
+	patch, err := s.Probe(ctx, &enrolled)
 	if err != nil && patch.protoRejected {
-		mgr.ClearNodeProtobufSupport(n)
-		patch, err = s.Probe(ctx, n)
+		mgr.ClearNodeProtobufSupport(&enrolled)
+		patch, err = s.Probe(ctx, &enrolled)
 	}
 	if err != nil {
-		return false, fmt.Errorf("cannot verify installed panel version: %w", err)
+		return fmt.Errorf("cannot verify installed panel version: %w", err)
+	}
+	reportedGUID := strings.TrimSpace(patch.Guid)
+	if knownGUID != "" && reportedGUID != "" && knownGUID != reportedGUID {
+		return fmt.Errorf("node identity changed during update preflight")
+	}
+
+	reported := strings.TrimSpace(patch.PanelVersion)
+	ch, _ := version.ClassifyPanelVersion(reported)
+	if ch == version.ChannelUnknown {
+		return fmt.Errorf("cannot determine update channel for reported panel version %q", reported)
+	}
+	if !version.SupportsExplicitUpdateChannel(reported) {
+		return fmt.Errorf(
+			"panel version %s does not support managed channel updates (requires v%s+ or dev+<commit>; update directly on the node)",
+			reported, version.MinExplicitUpdateChannelVersion,
+		)
+	}
+
+	devFlag := explicitDev
+	if preserve {
+		if ch == version.ChannelDev {
+			devFlag = true
+		} else {
+			// Best-effort precheck against downgrading an ahead stable node; updater resolves latest independently.
+			latest, lerr := resolveStableLatest(ctx)
+			if lerr != nil {
+				return fmt.Errorf("latest stable release metadata unavailable: %w", lerr)
+			}
+			cmp, ok := version.Compare(reported, latest)
+			if !ok {
+				return fmt.Errorf("latest stable release %q is invalid", latest)
+			}
+			if cmp > 0 {
+				return fmt.Errorf("installed version %s is newer than latest published stable %s; refusing implicit downgrade", reported, latest)
+			}
+			devFlag = false
+		}
+	}
+
+	if database.ConnectionGeneration() != dbGen {
+		return fmt.Errorf("database state changed during update preflight")
+	}
+	current, err := s.GetById(enrolled.Id)
+	if err != nil || current == nil {
+		return fmt.Errorf("node was removed during update preflight")
+	}
+	if !current.Enable || current.Status != "online" {
+		return fmt.Errorf("node is no longer enabled and online")
+	}
+	if !runtime.SameNodeEnrollment(&enrolled, current) {
+		return fmt.Errorf("node enrollment changed during update preflight")
+	}
+	curGUID := strings.TrimSpace(current.Guid)
+	if curGUID != knownGUID || (curGUID != "" && reportedGUID != "" && curGUID != reportedGUID) {
+		return fmt.Errorf("node identity changed during update preflight")
+	}
+
+	remote, remoteErr := mgr.RemoteFor(current)
+	if remoteErr != nil {
+		return remoteErr
+	}
+	if !remote.MatchesDeliveryEnrollment(current) {
+		return fmt.Errorf("node delivery enrollment changed during update preflight")
 	}
 	if patch.capsObserved {
 		h := make(http.Header, 2)
@@ -1035,39 +1109,9 @@ func (s *NodeService) resolvePreservedNodeChannel(
 		if patch.configLimitHeader != "" {
 			h.Set(wirecodec.ConfigLimitHeader, patch.configLimitHeader)
 		}
-		mgr.RecordNodeCaps(n, h)
+		mgr.RecordNodeCaps(current, h)
 	}
-
-	reported := strings.TrimSpace(patch.PanelVersion)
-	ch, _ := version.ClassifyPanelVersion(reported)
-	if ch == version.ChannelUnknown {
-		return false, fmt.Errorf("cannot determine update channel for reported panel version %q", reported)
-	}
-	if !version.SupportsExplicitUpdateChannel(reported) {
-		return false, fmt.Errorf(
-			"panel version %s is older than v%s and does not support explicit channel selection",
-			reported, version.MinExplicitUpdateChannelVersion,
-		)
-	}
-
-	latest, err := resolveLatest(ch)
-	if err != nil {
-		return false, fmt.Errorf("latest %s release metadata unavailable: %w", ch, err)
-	}
-	if ch == version.ChannelDev {
-		if _, ok := version.ParseDevCommit(latest); !ok {
-			return false, fmt.Errorf("latest dev release %q has no valid commit", latest)
-		}
-		return true, nil
-	}
-	cmp, ok := version.Compare(reported, latest)
-	if !ok {
-		return false, fmt.Errorf("latest stable release %q is invalid", latest)
-	}
-	if cmp > 0 {
-		return false, fmt.Errorf("installed version %s is newer than latest published stable %s; refusing implicit downgrade", reported, latest)
-	}
-	return false, nil
+	return remote.UpdatePanelWithChannel(ctx, &devFlag)
 }
 
 var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")
