@@ -83,24 +83,25 @@ describe('GeneralTab', () => {
 
       await renderGeneralTab(updateSetting, setting);
 
-      expect(screen.getByText(maintenance.title).textContent).toBe(maintenance.title);
+      expect(screen.getByText('PostgreSQL 维护').textContent).toBe('PostgreSQL 维护');
       expect(screen.getByText(maintenance.descriptionText).textContent).toBe(
         maintenance.descriptionText,
       );
       expect(screen.getByText(maintenance.timeDesc).textContent).toBe(maintenance.timeDesc);
-      expect(screen.getByText(maintenance.status.recovery_required).textContent).toBe(
-        maintenance.status.recovery_required,
-      );
-      fireEvent.change(screen.getByLabelText(maintenance.time), { target: { value: '04:30' } });
+      expect(screen.getByText('需要恢复').textContent).toBe('需要恢复');
+      fireEvent.change(screen.getByLabelText('维护时间'), { target: { value: '04:30' } });
       expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceTime: '04:30' });
-      fireEvent.click(screen.getByRole('switch', { name: maintenance.title }));
+      fireEvent.click(screen.getByRole('switch', { name: 'PostgreSQL 维护' }));
       expect(updateSetting).toHaveBeenCalledWith({ postgresAutoMaintenanceEnabled: false });
 
       const invalid = AllSettingFieldsSchema.safeParse({ postgresAutoMaintenanceTime: '25:99' });
       expect(invalid.success).toBe(false);
       if (!invalid.success) {
+        expect(invalid.error.issues[0].message).toBe(
+          'pages.settings.postgresMaintenanceInvalidTime',
+        );
         expect(i18next.t(invalid.error.issues[0].message)).toBe(
-          zhCN.pages.settings.postgresMaintenanceInvalidTime,
+          '请输入 24 小时制的 HH:mm 格式维护时间。',
         );
       }
     } finally {

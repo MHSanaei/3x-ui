@@ -121,11 +121,6 @@ describe('i18n keys', () => {
       'pages.settings.postgresMaintenance.status.recovery_required',
       'pages.settings.postgresMaintenanceInvalidTime',
     ];
-    const sentenceKeys = new Set([
-      'pages.settings.postgresMaintenance.descriptionText',
-      'pages.settings.postgresMaintenance.timeDesc',
-      'pages.settings.postgresMaintenanceInvalidTime',
-    ]);
     const valueAt = (doc: Record<string, unknown>, key: string): unknown =>
       key
         .split('.')
@@ -144,11 +139,9 @@ describe('i18n keys', () => {
         const value = valueAt(doc, key);
         expect(typeof value, `${file}: ${key} must be a string`).toBe('string');
         expect((value as string).trim(), `${file}: ${key} must be translated`).not.toBe('');
-        if (sentenceKeys.has(key)) {
-          expect((value as string).trim(), `${file}: ${key} still matches en-US`).not.toBe(
-            (valueAt(enUS, key) as string).trim(),
-          );
-        }
+        expect((value as string).trim(), `${file}: ${key} still matches en-US`).not.toBe(
+          (valueAt(enUS, key) as string).trim(),
+        );
       }
     }
   });
