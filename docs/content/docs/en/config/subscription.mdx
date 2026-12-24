@@ -33,7 +33,7 @@ panel's subscription settings:
 ### Subscription leak alerts
 
 Leak alerts are opt-in per panel (`subLeakAlertEnable`, off by default) and
-best-effort. They count successful HTTP GET `200` fetches from a known
+best-effort. They count successful HTTP GET `200` and `304` fetches from a known
 subscription and ignore malformed client addresses. Raw, JSON and Clash bodies
 count. HTML counts when the successful page model has an allowed config.
 A custom template may choose which of those configs to display. Metadata-only
@@ -205,6 +205,12 @@ Subscriptions return standard headers that compatible apps read:
 - **`Profile-Update-Interval`** — refresh interval in hours (`subUpdates`).
 - **`Profile-Title`**, **`Support-Url`**, **`Profile-Web-Page-Url`**,
   **`Announce`** — optional branding shown by some clients.
+- **`ETag`** — strong validator on raw, JSON, Clash and Mihomo bodies (GET and
+  HEAD, including auto-detected formats and `?view=raw`). Send it back in
+  `If-None-Match` to receive `304 Not Modified` with an empty body; common
+  headers such as `Subscription-Userinfo` are still refreshed from current
+  traffic. HTML pages, `?format=info`, status, HWID-rejection and error
+  responses have no `ETag`.
 
 ### Profile page links and upgrades
 
