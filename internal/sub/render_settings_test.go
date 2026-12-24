@@ -38,6 +38,9 @@ func isRenderSettingQuery(db *gorm.DB) bool {
 		case "subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
 			"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation":
 			return true
+		case "subPlaceholderEnable", "subPlaceholderExpiredTemplate", "subPlaceholderDepletedTemplate",
+			"subPlaceholderDisabledTemplate":
+			return true
 		}
 	}
 	return false
@@ -100,6 +103,10 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 		if req.hostsFirst || req.datepicker != "gregorian" || req.showIdentityOnAllLinks || req.subInfoNodeEnable ||
 			req.subExpiredTemplate != service.DefaultSubExpiredTemplate ||
 			req.subTrafficDepletedTemplate != service.DefaultSubTrafficDepletedTemplate ||
+			req.subPlaceholderEnable ||
+			req.subPlaceholderExpiredTemplate != service.DefaultSubPlaceholderExpiredTemplate ||
+			req.subPlaceholderDepletedTemplate != service.DefaultSubPlaceholderDepletedTemplate ||
+			req.subPlaceholderDisabledTemplate != service.DefaultSubPlaceholderDisabledTemplate ||
 			req.subCalendarExpireInclusive || req.calendarExpireLocation != nil {
 			t.Fatalf("wrong defaults: date=%q expired=%q depleted=%q hosts=%v identity=%v info=%v inclusive=%v tz=%v",
 				req.datepicker, req.subExpiredTemplate, req.subTrafficDepletedTemplate, req.hostsFirst,
@@ -119,6 +126,10 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 		model.Setting{Key: "subTrafficDepletedTemplate", Value: "out-of-quota"},
 		model.Setting{Key: "subCalendarExpireInclusive", Value: "T"},
 		model.Setting{Key: "timeLocation", Value: "invalid-zone"},
+		model.Setting{Key: "subPlaceholderEnable", Value: "true"},
+		model.Setting{Key: "subPlaceholderExpiredTemplate", Value: "placeholder-expired"},
+		model.Setting{Key: "subPlaceholderDepletedTemplate", Value: "placeholder-depleted"},
+		model.Setting{Key: "subPlaceholderDisabledTemplate", Value: "placeholder-disabled"},
 	)
 	base.datepicker = "jalali"
 	base.subExpiredTemplate = "custom-expired"
@@ -129,6 +140,11 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 		t.Fatalf("legacy values were not preserved: date=%q expired=%q depleted=%q hosts=%v identity=%v info=%v inclusive=%v tz=%v",
 			first.datepicker, first.subExpiredTemplate, first.subTrafficDepletedTemplate, first.hostsFirst,
 			first.showIdentityOnAllLinks, first.subInfoNodeEnable, first.subCalendarExpireInclusive, first.calendarExpireLocation)
+	}
+	if !first.subPlaceholderEnable || first.subPlaceholderExpiredTemplate != "placeholder-expired" ||
+		first.subPlaceholderDepletedTemplate != "placeholder-depleted" || first.subPlaceholderDisabledTemplate != "placeholder-disabled" {
+		t.Fatalf("placeholder settings = %v %q %q %q", first.subPlaceholderEnable,
+			first.subPlaceholderExpiredTemplate, first.subPlaceholderDepletedTemplate, first.subPlaceholderDisabledTemplate)
 	}
 	// A blank timezone is UTC, whereas a missing timezone uses Local.
 	db := database.GetDB()
@@ -159,6 +175,9 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	requests.Wait()
 	if base.address != "" || base.subExpiredTemplate != "custom-expired" || first.subExpiredTemplate != "custom-expired" {
 		t.Fatal("later requests mutated the base or prior request")
+	}
+	if base.subPlaceholderEnable || base.subPlaceholderExpiredTemplate != "" {
+		t.Fatalf("placeholder leaked into the base: enable=%v template=%q", base.subPlaceholderEnable, base.subPlaceholderExpiredTemplate)
 	}
 }
 

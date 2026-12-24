@@ -28,7 +28,7 @@
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 6px;
   background: var(--ant-color-bg-elevated);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
   color: var(--ant-color-text);
   font-size: 12px;
 }

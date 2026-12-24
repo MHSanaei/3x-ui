@@ -7,6 +7,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -189,6 +190,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		original = process.GetConfig()
 	}
 	var processCapable, capabilityChecked bool
+	var broadTargetedCutoff bool
 	var eligibleInbounds map[string]bool
 	removePlans := 0
 	removalsConfirmed := true
@@ -209,6 +211,18 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		}
 		if plan.inbound.Protocol == model.TUIC {
 			s.applyLocalTuic(plan.inbound.Id)
+			continue
+		}
+		if virtualtunnel.IsVirtualInboundProtocol(plan.inbound.Protocol) {
+			if plan.action == trafficRemoveUser || plan.action == trafficAddUser {
+				var kick []string
+				if plan.action == trafficRemoveUser && plan.email != "" {
+					kick = append(kick, plan.email)
+				}
+				if err := virtualtunnel.ReconcileInbound(plan.inbound.Id, kick...); err != nil {
+					logger.Warningf("virtual tunnel %d reconcile failed: %v", plan.inbound.Id, err)
+				}
+			}
 			continue
 		}
 		rt, err := s.runtimeFor(&plan.inbound)
@@ -239,6 +253,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 					if !capabilityChecked {
 						capabilityChecked = true
 						processCapable = processSupportsTargetedCutoff(process)
+						broadTargetedCutoff = processHasBroadTargetedCutoff(process)
 					}
 					if processCapable {
 						supported, checked := eligibleInbounds[plan.inbound.Tag]
@@ -246,7 +261,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 							if eligibleInbounds == nil {
 								eligibleInbounds = make(map[string]bool)
 							}
-							supported = runningInboundSupportsTargetedCutoff(original, plan.inbound.Tag)
+							supported = runningInboundSupportsTargetedCutoffForCore(original, plan.inbound.Tag, broadTargetedCutoff)
 							eligibleInbounds[plan.inbound.Tag] = supported
 						}
 						proofRequested = supported

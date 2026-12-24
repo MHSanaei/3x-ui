@@ -40,6 +40,7 @@ const (
 	AmneziaWG   Protocol = "amneziawg"
 	TUIC        Protocol = "tuic"
 	MASQUE      Protocol = "masque"
+	OpenVPN     Protocol = "openvpn"
 )
 
 // User represents a user account in the 3x-ui panel.
@@ -48,6 +49,22 @@ type User struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
+}
+
+// VirtualTunnel is an OpenVPN daemon the panel configures and supervises.
+type VirtualTunnel struct {
+	Id        int            `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name      string         `json:"name" gorm:"uniqueIndex;size:128"`
+	Protocol  string         `json:"protocol" gorm:"size:32"`
+	Config    string         `json:"config" gorm:"type:text"`
+	AutoStart bool           `json:"autoStart" gorm:"default:false"`
+	Clients   []TunnelClient `json:"-" gorm:"-"`
+}
+
+// TunnelClient is the in-memory credential projection of a panel client for a tunnel daemon.
+type TunnelClient struct {
+	Email    string
+	Password string
 }
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
@@ -74,7 +91,7 @@ type Inbound struct {
 	// Xray configuration fields
 	Listen            string   `json:"listen" form:"listen"`
 	Port              int      `json:"port" form:"port" validate:"gte=0,lte=65535" example:"443"`
-	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque" example:"vless"`
+	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque openvpn" example:"vless"`
 	Settings          string   `json:"settings" form:"settings"`
 	StreamSettings    string   `json:"streamSettings" form:"streamSettings"`
 	Tag               string   `json:"tag" form:"tag" gorm:"unique" example:"in-443-tcp"`

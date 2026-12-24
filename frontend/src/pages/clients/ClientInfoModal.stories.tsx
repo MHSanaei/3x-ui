@@ -189,6 +189,7 @@ async function expectValuesBesideLabels(body: HTMLElement) {
     value: label.nextElementSibling as HTMLElement,
   }));
   await expect(rows.map(({ label }) => label.textContent)).toEqual([
+    'Email',
     'Subscription ID',
     'UUID',
     'Password',
@@ -266,6 +267,7 @@ export const LongValuesStayInsideTheModal: Story = {
       navigator.clipboard.writeText = writeText;
     }
     await expect(copied).toEqual([
+      LONG_EMAIL,
       LONG_SUB_ID,
       '56cf8ca6-c838-41ae-95d0-58e51ffae387',
       'a-long-trojan-password-generated-for-this-client-0001',
@@ -337,7 +339,7 @@ export const PhoneLabelsFitInEveryLocale: Story = {
     await expect(Object.keys(LOCALES).length).toBeGreaterThan(0);
     const ids = body.querySelector<HTMLElement>('.client-info-ids')!;
     const LABELS = '.client-info-ids dt, .client-info-label';
-    await expect(body.querySelectorAll(LABELS)).toHaveLength(11);
+    await expect(body.querySelectorAll(LABELS)).toHaveLength(12);
     const tooWide: string[] = [];
     for (const [path, bundle] of Object.entries(LOCALES)) {
       const lng = path.slice(path.lastIndexOf('/') + 1, -'.json'.length);
@@ -465,7 +467,12 @@ export const UnlimitedDelayedAndLeftoverFlow: Story = {
       body.querySelectorAll<HTMLElement>('.client-info-usage > .client-info-box'),
     );
     await expect(within(traffic!).getByText(/\/ ∞$/)).toBeTruthy();
-    await expect(within(traffic!).queryByText(/Remaining/)).toBeNull();
+    const remainedPair = within(traffic!)
+      .getByText(/^Remaining/)
+      .closest('.client-info-pair')!;
+    const remained = remainedPair.querySelector('.ant-tag')!;
+    await expect(remained.textContent).toBe('∞');
+    await expect(remained.className).toMatch(/ant-tag-purple/);
     const start = within(duration!).getByText('Start After First Use: \u20667d\u2069');
     await expect(start.closest('.ant-tag')!.className).toMatch(/ant-tag-blue/);
     const tags = body.querySelector<HTMLElement>('.client-info-tags')!;

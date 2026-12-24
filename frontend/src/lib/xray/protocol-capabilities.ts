@@ -140,9 +140,16 @@ export function canEnableOutboundStream(values: { protocol: string }): boolean {
 // mtproto and amneziawg are served by an external process/interface, not
 // Xray, so the Xray sniffing block does not apply to either. Every other
 // inbound supports sniffing.
+const VIRTUAL_TUNNEL_PROTOCOLS = ['openvpn'];
+export function isVirtualTunnelProtocol(protocol: string): boolean {
+  return VIRTUAL_TUNNEL_PROTOCOLS.includes(protocol);
+}
 export function canEnableSniffing(values: { protocol: string }): boolean {
   return (
-    values.protocol !== 'mtproto' && values.protocol !== 'amneziawg' && values.protocol !== 'tuic'
+    values.protocol !== 'mtproto' &&
+    values.protocol !== 'amneziawg' &&
+    values.protocol !== 'tuic' &&
+    !isVirtualTunnelProtocol(values.protocol)
   );
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -2622,19 +2623,19 @@ func (s *InboundService) GetOnlineClients() []string {
 	// Kernel-mode AmneziaWG peers are invisible to Xray's online-users set;
 	// their handshakes are the equivalent signal, unioned in once here.
 	kernelOnline := amneziawgkern.GetCollector().OnlineEmails(now)
+	openvpnOnline, _, err := virtualtunnel.OpenVPNOnline()
+	if err != nil {
+		logger.Warning("OpenVPN online clients:", err)
+	}
 
 	process := currentXrayProcess()
 	if process == nil {
-		return kernelOnline
+		return mergeEmails(kernelOnline, openvpnOnline)
 	}
 	xrayOnline := process.GetOnlineClientsAt(now, onlineGracePeriodMs)
-	if len(kernelOnline) == 0 {
-		return xrayOnline
-	}
-
-	seen := make(map[string]struct{}, len(xrayOnline)+len(kernelOnline))
-	out := make([]string, 0, len(xrayOnline)+len(kernelOnline))
-	for _, email := range append(append([]string{}, xrayOnline...), kernelOnline...) {
+	seen := make(map[string]struct{}, len(xrayOnline)+len(kernelOnline)+len(openvpnOnline))
+	out := make([]string, 0, len(xrayOnline)+len(kernelOnline)+len(openvpnOnline))
+	for _, email := range append(append(append([]string{}, xrayOnline...), kernelOnline...), openvpnOnline...) {
 		if _, dup := seen[email]; dup {
 			continue
 		}
@@ -2651,13 +2652,18 @@ func (s *InboundService) GetOnlineClients() []string {
 // not the intermediate one it was synced through.
 func (s *InboundService) GetOnlineClientsByGuid() map[string][]string {
 	process := currentXrayProcess()
-	if process == nil {
-		return map[string][]string{}
+	out := map[string][]string{}
+	if process != nil {
+		out = process.GetMergedNodeTrees()
+		if local, _ := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs); local != nil {
+			if guid := s.panelGuid(); guid != "" {
+				out[guid] = mergeEmails(out[guid], local)
+			}
+		}
 	}
-	out := process.GetMergedNodeTrees()
-	if local, _ := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs); local != nil {
+	if openvpnOnline, _, err := virtualtunnel.OpenVPNOnline(); err == nil && len(openvpnOnline) > 0 {
 		if guid := s.panelGuid(); guid != "" {
-			out[guid] = mergeEmails(out[guid], local)
+			out[guid] = mergeEmails(out[guid], openvpnOnline)
 		}
 	}
 	return out
@@ -2670,19 +2676,20 @@ func (s *InboundService) GetOnlineClientsByGuid() map[string][]string {
 // The reserved NUL tag marks a partial report: unlisted inbounds remain unknown.
 func (s *InboundService) GetActiveInboundsByGuid() map[string][]string {
 	process := currentXrayProcess()
-	if process == nil {
-		return map[string][]string{}
+	out := map[string][]string{}
+	if process != nil {
+		out = process.GetMergedActiveInboundTrees()
+		if _, active := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs); active != nil {
+			if guid := s.panelGuid(); guid != "" {
+				out[guid] = mergeEmails(out[guid], active)
+			}
+		}
 	}
-	out := process.GetMergedActiveInboundTrees()
-	_, active := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs)
-	if active == nil {
-		return out
+	if _, tags, err := virtualtunnel.OpenVPNOnline(); err == nil && len(tags) > 0 {
+		if guid := s.panelGuid(); guid != "" {
+			out[guid] = mergeEmails(out[guid], tags)
+		}
 	}
-	guid := s.panelGuid()
-	if guid == "" {
-		return out
-	}
-	out[guid] = mergeEmails(out[guid], active)
 	return out
 }
 

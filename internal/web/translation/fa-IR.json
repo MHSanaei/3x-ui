@@ -109,7 +109,14 @@
     "support": "پشتیبانی",
     "qrTitle": "اسکن. افزودن. اتصال.",
     "qrHint": "با اپلیکیشن کلاینت اسکن کنید. این کد را به کسی ندهید.",
-    "saveQr": "ذخیره QR"
+    "saveQr": "ذخیره QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "اتصال‌های VPN",
+      "disabled": "اینباند غیرفعال است",
+      "downloadProfile": "دانلود فایل اوپن‌وی‌پی‌ان",
+      "openvpnHint": "فایل دانلودشده را در OpenVPN وارد کنید. گواهی سرور، کلید TLS، نام کاربری و گذرواژه از قبل داخل آن است."
+    }
   },
   "menu": {
     "theme": "تم",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "فقط ویندوز، همراه با مسیریابی خودکار سیستم: all همه‌چیز را بیرون از TUN مسدود می‌کند و allexceptlan همین کار را می‌کند ولی شبکهٔ محلی در دسترس می‌ماند؛ dns ترافیک DNS (پورت‌های ۵۳ و ۸۵۳ و سرویس DNS Client) را داخل TUN نگه می‌دارد؛ windnsclient فقط همان سرویس را پوشش می‌دهد؛ tcp، udp و icmp کل یک پروتکل را مسدود می‌کنند؛ برای پورت‌های مشخص tcp/PORT، udp/PORT، خودِ PORT یا بازهٔ LOW-HIGH بنویسید؛ یک CIDR در ابتدا (1.1.1.0/24:53 یا [::/0]:all) مقدار را به همان آدرس‌ها محدود می‌کند؛ misconfigtun نسخه‌ای از IP را که هیچ مسیری به TUN نمی‌فرستد مسدود می‌کند. هر مقداری که پورت ۵۳ را پوشش دهد به سرور DNS نیاز دارد.",
         "maxVersion": "حداکثر نسخه",
         "headerName": "نام هدر",
-        "headerValue": "مقدار هدر"
+        "headerValue": "مقدار هدر",
+        "tunnelTransport": "ترنسپورت (udp یا tcp)",
+        "tunnelPool": "استخر IPv4 تونل (CIDR)",
+        "tunnelDns": "سرورهای DNS تونل"
       },
       "info": {
         "mode": "حالت",
@@ -1027,7 +1037,6 @@
       "client": "کلاینت",
       "enabled": "فعال",
       "remaining": "باقی‌مانده",
-      "expires": "انقضا",
       "attachedInbounds": "اینباندهای متصل",
       "selectInbound": "یک یا چند اینباند انتخاب کنید",
       "selectAllInbounds": "انتخاب همه",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "سقف HWID",
       "fieldAdTag": "برچسب تبلیغاتی",
       "fieldGroup": "گروه",
-      "changes": "تغییرات"
+      "changes": "تغییرات",
+      "vpnCredentialsHint": "برای اینباندهای VPN، ایمیل کلاینت همان نام کاربری ورود و گذرواژهٔ زیر همان گذرواژهٔ VPN است. کلاینت غیرفعال اجازهٔ ورود ندارد.",
+      "vpnUsername": "نام کاربری VPN",
+      "vpnUsernameHint": "ایمیل کلاینت نام کاربری همهٔ پروتکل‌های VPN انتخاب‌شده است. با تغییر آن، اینباندهای VPN هم دوباره بارگذاری می‌شوند.",
+      "vpnPassword": "گذرواژهٔ VPN",
+      "vpnPasswordHint": "برای همهٔ پروتکل‌های VPN انتخاب‌شده استفاده می‌شود. با تغییر آن، سرویس‌ها با اعتبارنامه‌های جدید بارگذاری می‌شوند.",
+      "vpnProtocols": "استفاده‌شده در این اینباندهای VPN:",
+      "duration": "مدت",
+      "speed": "سرعت"
     },
     "groups": {
       "name": "نام",
@@ -1647,9 +1664,6 @@
       "externalTrafficInformURI": "لینک اطلاع رسانی خارجی مصرف ترافیک",
       "externalTrafficInformURIDesc": "ترافیک‌های مصرفی به این لینک هم ارسال می‌شود",
       "externalTrafficInformInterval": "فاصلهٔ ارسال گزارش ترافیک خارجی (ثانیه)",
-      "restartXrayOnClientDisable": "ری‌استارت Xray پس از غیرفعال‌سازی کلاینت",
-      "restartXrayOnClientDisableDesc": "وقتی کاربری به‌صورت دستی غیرفعال یا حذف می‌شود، Xray ری‌استارت شود تا اتصال‌های فعالش بسته شوند. غیرفعال شدن خودکار به‌خاطر اتمام زمان یا محدودیت ترافیک را سوئیچ بعدی کنترل می‌کند.",
-      "restartXrayOnClientDepleted": "ری‌استارت Xray پس از اتمام سهمیه یا انقضای کاربر",
       "nodeTrafficFetchTimeout": "مهلت دریافت ترافیک نود (ثانیه)",
       "fragment": "فرگمنت",
       "fragmentDesc": "فعال کردن فرگمنت برای بسته‌ی نخست تی‌ال‌اس",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "برای اشتراکی با محدودیت HWID، صفحه‌ی اشتراک همچنان کانفیگ‌های MTProto، WireGuard و AmneziaWG را نشان می‌دهد که Telegram، AmneziaVPN و روترها به‌صورت دستی وارد می‌کنند. هر کسی که لینک اشتراک را باز کند می‌تواند آن‌ها را کپی کند: این کانفیگ‌ها به دستگاه وابسته نیستند. ربات تلگرام هم همین کانفیگ‌ها را برای کلاینت می‌فرستد.",
       "subInfoNodeEnable": "کانفیگ جداگانه اطلاعات / نود نمایشی",
       "subInfoNodeEnableDesc": "در صورت فعال بودن، مشخصات و حجم/روزهای باقیمانده به عنوان یک کانفیگ مجزای ساکس در بالای لیست نمایش داده می‌شود و در صورت انقضا یا اتمام حجم فقط پیام وضعیت ارسال می‌شود.",
-      "subExpiredTemplate": "قالب پیام انقضا",
-      "subExpiredTemplateDesc": "قالب کانفیگ نمایشی زمانی که اشتراک کاربر منقضی شده است.",
-      "subTrafficDepletedTemplate": "قالب پیام اتمام حجم",
-      "subTrafficDepletedTemplateDesc": "قالب کانفیگ نمایشی زمانی که حجم اشتراک کاربر به پایان رسیده است.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "وقتی اشتراک دیگر قابل اتصال نیست، فهرست کانفیگ‌ها حذف می‌شود و به‌جای آن یک پیام روشن دلیل قطع اتصال را نشان می‌دهد.",
+      "subPlaceholderEnable": "فعال‌سازی پیام جایگزین",
+      "subPlaceholderEnableDesc": "کاربر منقضی‌شده، تمام‌شده یا غیرفعال به‌جای لینک‌های کانفیگ فقط یک پیام وضعیت می‌بیند. پیام به شکل یک نود نمایشی واحد نشان داده می‌شود.",
+      "subPlaceholderExpiredTemplate": "پیام انقضا",
+      "subPlaceholderExpiredTemplateDesc": "متنی که هنگام منقضی شدن اشتراک نمایش داده می‌شود. از متغیرهایی مثل {{EMAIL}} و {{EXPIRE_DATE}} پشتیبانی می‌کند.",
+      "subPlaceholderDepletedTemplate": "پیام اتمام حجم",
+      "subPlaceholderDepletedTemplateDesc": "متنی که هنگام تمام شدن حجم اشتراک نمایش داده می‌شود. از متغیرهایی مثل {{EMAIL}} و {{TRAFFIC_LEFT}} پشتیبانی می‌کند.",
+      "subPlaceholderDisabledTemplate": "پیام غیرفعال بودن",
+      "subPlaceholderDisabledTemplateDesc": "متنی که وقتی همه کلاینت‌های اشتراک غیرفعال هستند نمایش داده می‌شود.",
       "subHappAutoDetect": "تشخیص خودکار کلاینت Happ",
       "subHappAutoDetectDesc": "تزریق خودکار هدرها و روتینگ Happ هنگامی که User-Agent کلاینت مربوط به برنامه Happ باشد.",
       "subHappProviderId": "شناسه ارائه‌دهنده (Provider ID)",

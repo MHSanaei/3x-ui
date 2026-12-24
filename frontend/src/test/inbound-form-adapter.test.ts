@@ -114,6 +114,23 @@ describe('rawInboundToFormValues', () => {
     });
   }
 
+  it('does not mutate the inbound row it reads', () => {
+    const row = {
+      ...vlessRow,
+      settings: { clients: [{ email: 'kept@example.test', totalGB: 1 }], decryption: 'none' },
+      streamSettings: {
+        network: 'xhttp',
+        security: 'tls',
+        xhttpSettings: { path: '/x', xmux: { maxConcurrency: '8' } },
+        sockopt: { v6only: true },
+      },
+      sniffing: { enabled: true, destOverride: ['http', 'tls'] },
+    };
+    const before = JSON.stringify(row);
+    rawInboundToFormValues(row);
+    expect(JSON.stringify(row)).toBe(before);
+  });
+
   it('produces values that the InboundFormSchema accepts', () => {
     const values = rawInboundToFormValues(vlessRow);
     const result = InboundFormSchema.safeParse(values);

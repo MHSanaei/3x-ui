@@ -13,8 +13,7 @@
 
 @media (max-width: 768px) {
   .index-page .content-area {
-    padding: 12px;
-    padding-top: 64px;
+    padding: 12px 12px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   .index-page {
@@ -225,6 +224,7 @@
 
 .ov-wide-card {
   position: relative;
+  overflow: hidden;
 }
 
 /* The row stretches both cards to the taller one; the chart keeps to the bottom edge. */
@@ -534,4 +534,49 @@
 
 .index-page .ip-hidden {
   filter: blur(6px);
+}
+
+/* — redesign polish: gradient accents on the overview surfaces — */
+
+.ov-tile::after,
+.ov-wide-card::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  pointer-events: none;
+}
+
+.ov-tile,
+.ov-wide-card {
+  background-image: radial-gradient(120% 90% at 100% 0%, rgb(99 102 241 / 9%), transparent 62%);
+}
+
+body.dark .ov-tile,
+body.dark .ov-wide-card {
+  background-image: radial-gradient(120% 90% at 100% 0%, rgb(129 140 248 / 14%), transparent 62%);
+}
+
+.ov-tile-number {
+  background: linear-gradient(180deg, var(--ant-color-text) 20%, var(--ant-color-primary) 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.ov-state {
+  background: color-mix(in srgb, var(--ant-color-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ant-color-primary) 26%, transparent);
+}
+
+.ov-wide-card .ov-kicker {
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+.ov-wide-head {
+  padding-top: calc(var(--ov-pad) + 4px);
 }

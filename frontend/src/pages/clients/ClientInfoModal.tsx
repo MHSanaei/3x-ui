@@ -23,6 +23,9 @@ import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ConfigBlock from '@/components/clients/ConfigBlock';
+import VirtualConnectionList from '@/components/clients/VirtualConnectionList';
+import { VirtualConnectionsSchema, type VirtualConnection } from '@/schemas/virtualConnection';
+import { isVirtualTunnelProtocol } from '@/lib/xray/protocol-capabilities';
 import {
   buildWireguardDeviceConfigs,
   findWireguardInbounds,
@@ -118,6 +121,7 @@ export default function ClientInfoModal({
   const dateLabel = (ts?: number) => (!ts || ts <= 0 ? '-' : IntlUtil.formatDate(ts, datepicker));
   const [messageApi, messageContextHolder] = message.useMessage();
   const [links, setLinks] = useState<string[]>([]);
+  const [virtualConnections, setVirtualConnections] = useState<VirtualConnection[]>([]);
   const [clientIps, setClientIps] = useState<ClientIpInfo[]>([]);
   const [ipsLoading, setIpsLoading] = useState(false);
   const [ipsClearing, setIpsClearing] = useState(false);
@@ -146,6 +150,7 @@ export default function ClientInfoModal({
     setSyncedSubId(openSubId);
     if (openSubId === null) {
       setLinks([]);
+      setVirtualConnections([]);
       setClientIps([]);
       setIpsModalOpen(false);
       resetHwids();
@@ -167,6 +172,32 @@ export default function ClientInfoModal({
       cancelled = true;
     };
   }, [open, client?.subId]);
+
+  const hasVirtualInbounds = useMemo(
+    () =>
+      (client?.inboundIds ?? []).some((id) =>
+        isVirtualTunnelProtocol(inboundsById[id]?.protocol ?? ''),
+      ),
+    [client, inboundsById],
+  );
+
+  useEffect(() => {
+    if (!open || !client?.email || !hasVirtualInbounds) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const msg = (await HttpUtil.get(
+        `/panel/api/clients/virtualConnections/${encodeURIComponent(client.email!)}`,
+      )) as ApiMsg<unknown>;
+      if (cancelled) return;
+      const parsed = VirtualConnectionsSchema.safeParse(msg?.success ? msg.obj : []);
+      setVirtualConnections(parsed.success ? parsed.data : []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, client?.email, hasVirtualInbounds]);
 
   const traffic = client?.traffic || null;
   const totalBytes = client?.totalGB || 0;
@@ -195,12 +226,13 @@ export default function ClientInfoModal({
     !!client?.flow || (client?.inboundIds ?? []).some((id) => inboundsById[id]?.tlsFlowCapable);
   const identifiers = (
     [
+      ['email', t('pages.clients.email'), client?.email],
       ['subId', t('pages.clients.subId'), client?.subId],
       ['uuid', t('pages.clients.uuid'), client?.uuid],
       ['password', t('password'), client?.password],
       ['auth', t('pages.clients.auth'), client?.auth],
     ] as const
-  ).filter(([key, , value]) => key === 'subId' || !!value);
+  ).filter(([key, , value]) => key === 'subId' || key === 'email' || !!value);
   const wgInbounds = useMemo(
     () => findWireguardInbounds(client, inboundsById),
     [client, inboundsById],
@@ -374,14 +406,16 @@ export default function ClientInfoModal({
                     {SizeFormatter.sizeFormat(used)} /{' '}
                     {totalBytes > 0 ? SizeFormatter.sizeFormat(totalBytes) : '∞'}
                   </span>
-                  {remaining >= 0 && (
-                    <span className="client-info-pair">
-                      <span className="hint">{t('remained')}:</span>
+                  <span className="client-info-pair">
+                    <span className="hint">{t('remained')}:</span>
+                    {remaining < 0 ? (
+                      <Tag color="purple">∞</Tag>
+                    ) : (
                       <Tag color={remaining > 0 ? undefined : 'red'}>
                         {SizeFormatter.sizeFormat(remaining)}
                       </Tag>
-                    </span>
-                  )}
+                    )}
+                  </span>
                 </div>
               </div>
               <div className="client-info-box">
@@ -712,6 +746,13 @@ export default function ClientInfoModal({
                     </div>
                   </div>
                 )}
+              </>
+            )}
+
+            {virtualConnections.length > 0 && (
+              <>
+                <Divider>{t('subscription.vpn.title')}</Divider>
+                <VirtualConnectionList connections={virtualConnections} />
               </>
             )}
 

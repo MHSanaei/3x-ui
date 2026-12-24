@@ -199,6 +199,36 @@ install_base() {
     esac
 }
 
+install_virtual_tunnel_deps() {
+    echo -e "${green}Installing VPN protocol prerequisites (OpenVPN)...${plain}"
+    export DEBIAN_FRONTEND=noninteractive
+    case "${release}" in
+        ubuntu | debian | armbian)
+            apt-get update > /dev/null 2>&1 || true
+            apt-get install -y -q openvpn nftables > /dev/null 2>&1 || true
+            ;;
+        fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
+            dnf install -y -q openvpn nftables > /dev/null 2>&1 || true
+            ;;
+        centos)
+            (command -v dnf > /dev/null 2>&1 && dnf install -y -q openvpn nftables || yum install -y -q openvpn nftables) > /dev/null 2>&1 || true
+            ;;
+        arch | manjaro | parch)
+            pacman -Sy --noconfirm openvpn nftables > /dev/null 2>&1 || true
+            ;;
+        opensuse-tumbleweed | opensuse-leap)
+            zypper -q install -y openvpn nftables > /dev/null 2>&1 || true
+            ;;
+        alpine)
+            apk add --no-cache openvpn nftables > /dev/null 2>&1 || true
+            ;;
+    esac
+    # The panel configures and starts OpenVPN per inbound; a distro-default unit would hold the port.
+    if command -v systemctl > /dev/null 2>&1; then
+        systemctl disable --now openvpn > /dev/null 2>&1 || true
+    fi
+}
+
 config_after_update() {
     local panel_needs_restart=0
 
@@ -876,4 +906,5 @@ prepare_update_environment
 require_service_unit
 require_writable_update_paths
 install_base
+install_virtual_tunnel_deps
 update_x-ui $1

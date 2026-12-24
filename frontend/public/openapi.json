@@ -587,6 +587,18 @@
           "subPath": {
             "type": "string"
           },
+          "subPlaceholderDepletedTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderDisabledTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderEnable": {
+            "type": "boolean"
+          },
+          "subPlaceholderExpiredTemplate": {
+            "type": "string"
+          },
           "subPort": {
             "maximum": 65535,
             "minimum": 1,
@@ -909,6 +921,10 @@
           "subLeakAlertWindowHours",
           "subListen",
           "subPath",
+          "subPlaceholderDepletedTemplate",
+          "subPlaceholderDisabledTemplate",
+          "subPlaceholderEnable",
+          "subPlaceholderExpiredTemplate",
           "subPort",
           "subProfileMode",
           "subProfileUrl",
@@ -1553,6 +1569,18 @@
           "subPath": {
             "type": "string"
           },
+          "subPlaceholderDepletedTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderDisabledTemplate": {
+            "type": "string"
+          },
+          "subPlaceholderEnable": {
+            "type": "boolean"
+          },
+          "subPlaceholderExpiredTemplate": {
+            "type": "string"
+          },
           "subPort": {
             "maximum": 65535,
             "minimum": 1,
@@ -1886,6 +1914,10 @@
           "subLeakAlertWindowHours",
           "subListen",
           "subPath",
+          "subPlaceholderDepletedTemplate",
+          "subPlaceholderDisabledTemplate",
+          "subPlaceholderEnable",
+          "subPlaceholderExpiredTemplate",
           "subPort",
           "subProfileMode",
           "subProfileUrl",
@@ -4605,7 +4637,8 @@
               "mtproto",
               "amneziawg",
               "tuic",
-              "masque"
+              "masque",
+              "openvpn"
             ],
             "example": "vless",
             "type": "string"
@@ -8263,7 +8296,8 @@
               "mtproto",
               "amneziawg",
               "tuic",
-              "masque"
+              "masque",
+              "openvpn"
             ],
             "example": "vless",
             "type": "string"
@@ -18289,6 +18323,66 @@
                   "obj": {
                     "encryptedLink": "happ://crypt5/example"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/virtualConnections/{email}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Return the OpenVPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.",
+        "operationId": "get_panel_api_clients_virtualConnections_email",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "path",
+            "required": true,
+            "description": "Client email (unique identifier).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "inboundId": 29,
+                      "protocol": "openvpn",
+                      "remark": "Office VPN",
+                      "tag": "in-1194-openvpn",
+                      "enable": true,
+                      "server": "vpn.example.com",
+                      "port": 1194,
+                      "transport": "udp",
+                      "username": "alice@example.test",
+                      "password": "s3cret-Pass",
+                      "configFilename": "Office VPN - alice@example.test.ovpn",
+                      "config": "client\ndev tun\n..."
+                    }
+                  ]
                 }
               }
             }

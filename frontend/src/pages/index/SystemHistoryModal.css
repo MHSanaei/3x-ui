@@ -30,5 +30,5 @@
     transparent
   );
   border: 1px solid var(--ant-color-border-secondary);
-  box-shadow: 0 2px 12px var(--ant-color-fill-quaternary);
+  box-shadow: 0 1px 4px var(--ant-color-fill-quaternary);
 }

@@ -308,10 +308,14 @@ it('withholds large inbound rollups until they match the refetched or hydrated s
     await expectSnapshot(count, remark, large);
   }
   vi.mocked(HttpUtil.get).mockResolvedValueOnce(new Msg(true, '', withClients(10000, 'hydrated')));
+  const hydrated: { value?: { remark?: string } | null } = {};
   await act(async () => {
-    expect(await result.current.hydrateInbound(seed.id)).not.toBeNull();
+    hydrated.value = await result.current.hydrateInbound(seed.id);
   });
-  await expectSnapshot(10000, 'hydrated', true);
+  // The editor receives the full inbound, but the table keeps its rollup until a save refreshes it.
+  expect(hydrated.value?.remark).toBe('hydrated');
+  await expectSnapshot(9000, 'large again', true);
+  expect(displayed.filter((view) => view.remark === 'hydrated')).toHaveLength(0);
 });
 
 it('keeps search, node filter, selection and summary counts through refetch and detail hydration', async () => {
@@ -544,6 +548,41 @@ it('renders summary rows while Hosts and defaults are pending and requests no cl
     expect(queryPaths).not.toContain('/panel/api/inbounds/list/slim');
     expect(queryPaths.some((path) => path.startsWith('/panel/api/clients/'))).toBe(false);
     expect(queryPaths.some((path) => path.startsWith('/panel/api/inbounds/get/'))).toBe(false);
+  } finally {
+    view.unmount();
+    getSharedWebSocketClient().disconnect();
+    if (fallbackGet) get.mockImplementation(fallbackGet);
+    if (fallbackPost) post.mockImplementation(fallbackPost);
+  }
+});
+
+it('shows a zero online count without the Online: prefix', async () => {
+  const { queryClient, rows } = seedInbounds();
+  const row = summaryFixture({ id: rows[0].id, remark: 'No online clients' }, 18);
+  row.online = null;
+  row.onlineAttribution = 'inbound';
+  queryClient.removeQueries({ queryKey: keys.settings.defaults(), exact: true });
+  queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
+  queryClient.setQueryData(keys.nodes.list(), []);
+  const get = vi.mocked(HttpUtil.get);
+  const post = vi.mocked(HttpUtil.post);
+  const fallbackGet = get.getMockImplementation();
+  const fallbackPost = post.getMockImplementation();
+  const pending = new Promise<Msg>(() => {});
+  get.mockImplementation(async (path) =>
+    path === '/panel/api/inbounds/summary' ? new Msg(true, '', [row]) : pending,
+  );
+  post.mockImplementation(() => pending);
+  const view = renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage summaryMode />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  try {
+    const renderedRow = await screen.findByRole('row', { name: /No online clients/ });
+    expect(within(renderedRow).queryByText(/^Online:/)).toBeNull();
+    expect(within(renderedRow).getByText('0')).toBeTruthy();
   } finally {
     view.unmount();
     getSharedWebSocketClient().disconnect();

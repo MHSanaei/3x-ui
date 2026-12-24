@@ -58,7 +58,6 @@
 
 @media (max-width: 768px) {
   .sponsors-page .content-area {
-    padding: 12px;
-    padding-top: 64px;
+    padding: 12px 12px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 }

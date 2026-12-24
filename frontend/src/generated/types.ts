@@ -181,6 +181,10 @@ export interface AllSetting {
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
+  subPlaceholderDepletedTemplate: string;
+  subPlaceholderDisabledTemplate: string;
+  subPlaceholderEnable: boolean;
+  subPlaceholderExpiredTemplate: string;
   subPort: number;
   subProfileMode: string;
   subProfileUrl: string;
@@ -409,6 +413,10 @@ export interface AllSettingView {
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
+  subPlaceholderDepletedTemplate: string;
+  subPlaceholderDisabledTemplate: string;
+  subPlaceholderEnable: boolean;
+  subPlaceholderExpiredTemplate: string;
   subPort: number;
   subProfileMode: string;
   subProfileUrl: string;

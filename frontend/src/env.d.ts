@@ -23,6 +23,8 @@ interface SubPageData {
   linkRemarks?: string[];
   datepicker?: 'gregorian' | 'jalalian';
   announce?: string;
+  placeholderMessage?: string;
+  virtualConnections?: import('./schemas/virtualConnection').VirtualConnection[];
   downloadByte?: string | number;
   uploadByte?: string | number;
   usedByte?: string | number;

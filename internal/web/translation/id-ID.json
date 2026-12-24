@@ -109,7 +109,14 @@
     "support": "Dukungan",
     "qrTitle": "Pindai. Impor. Terhubung.",
     "qrHint": "Pindai dengan aplikasi klien Anda. Jaga kerahasiaan kode ini.",
-    "saveQr": "Simpan QR"
+    "saveQr": "Simpan QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Tema",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "Khusus Windows, bersama Auto system routes: all memblokir semuanya di luar TUN, allexceptlan sama tetapi jaringan lokal tetap bisa dijangkau; dns menjaga DNS (port 53 dan 853 serta layanan DNS Client) tetap di dalam TUN; windnsclient hanya mencakup layanan itu; tcp, udp, dan icmp memblokir seluruh protokol; ketik tcp/PORT, udp/PORT, PORT saja, atau rentang LOW-HIGH untuk port tertentu; CIDR di depan (1.1.1.0/24:53, [::/0]:all) membatasi nilai ke alamat tersebut; misconfigtun memblokir versi IP yang tidak dikirim rute mana pun ke TUN. Nilai apa pun yang mencakup port 53 butuh server DNS.",
         "maxVersion": "Versi maksimum",
         "headerName": "Nama header",
-        "headerValue": "Nilai header"
+        "headerValue": "Nilai header",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Mode",
@@ -1027,7 +1037,6 @@
       "client": "Klien",
       "enabled": "Aktif",
       "remaining": "Sisa",
-      "expires": "Kedaluwarsa",
       "attachedInbounds": "Inbound terlampir",
       "selectInbound": "Pilih satu atau lebih inbound",
       "selectAllInbounds": "Pilih semua",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "Batas HWID",
       "fieldAdTag": "Tag iklan",
       "fieldGroup": "Grup",
-      "changes": "Perubahan"
+      "changes": "Perubahan",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "Durasi",
+      "speed": "Kecepatan"
     },
     "groups": {
       "name": "Nama",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "Lalu Lintas Eksternal Menginformasikan URI",
       "externalTrafficInformURIDesc": "Pembaruan lalu lintas dikirim ke URI ini.",
       "externalTrafficInformInterval": "Interval pemberitahuan lalu lintas eksternal (detik)",
-      "restartXrayOnClientDisable": "Nyalakan Ulang Xray Setelah Klien Dinonaktifkan",
-      "restartXrayOnClientDisableDesc": "Saat klien berhenti dilayani — dinonaktifkan otomatis karena kedaluwarsa atau batas trafik, atau dinonaktifkan maupun dihapus secara manual — mulai ulang Xray agar koneksi aktifnya berakhir.",
-      "restartXrayOnClientDepleted": "Mulai ulang Xray saat kuota klien habis atau kedaluwarsa",
       "nodeTrafficFetchTimeout": "Batas waktu pengambilan lalu lintas node (detik)",
       "fragment": "Fragmentasi",
       "fragmentDesc": "Aktifkan fragmentasi untuk paket hello TLS",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "Untuk langganan dengan batas HWID, halaman langganan tetap menampilkan konfigurasi MTProto, WireGuard, dan AmneziaWG yang diimpor secara manual oleh Telegram, AmneziaVPN, dan router. Siapa pun yang membuka tautan langganan dapat menyalinnya: konfigurasi ini tidak terikat pada perangkat. Bot Telegram mengirimkan konfigurasi yang sama kepada klien.",
       "subInfoNodeEnable": "Konfigurasi Info Terpisah / Node Dummy",
       "subInfoNodeEnableDesc": "Saat diaktifkan, catatan dan sisa kuota/hari disajikan sebagai konfigurasi SOCKS dummy terpisah di bagian atas, dan langganan kedaluwarsa/habis hanya mengembalikan status.",
-      "subExpiredTemplate": "Templat Kedaluwarsa",
-      "subExpiredTemplateDesc": "Templat untuk konfigurasi dummy saat akun langganan telah kedaluwarsa.",
-      "subTrafficDepletedTemplate": "Templat Kuota Habis",
-      "subTrafficDepletedTemplateDesc": "Templat untuk konfigurasi dummy saat kuota data langganan telah habis.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Saat langganan tidak bisa terhubung lagi, daftar konfigurasi diganti dengan satu pesan status yang jelas beserta alasannya.",
+      "subPlaceholderEnable": "Aktifkan pesan placeholder",
+      "subPlaceholderEnableDesc": "Pelanggan yang kedaluwarsa, kuota habis, atau dinonaktifkan hanya menerima satu pesan status sebagai pengganti tautan konfigurasi. Pesan tampil sebagai satu node status.",
+      "subPlaceholderExpiredTemplate": "Pesan kedaluwarsa",
+      "subPlaceholderExpiredTemplateDesc": "Teks yang ditampilkan saat langganan kedaluwarsa. Mendukung variabel seperti {{EMAIL}} dan {{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "Pesan kuota habis",
+      "subPlaceholderDepletedTemplateDesc": "Teks yang ditampilkan saat kuota habis. Mendukung variabel seperti {{EMAIL}} dan {{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "Pesan dinonaktifkan",
+      "subPlaceholderDisabledTemplateDesc": "Teks yang ditampilkan saat semua klien langganan dinonaktifkan.",
       "subHappAutoDetect": "Deteksi Otomatis Header Happ",
       "subHappAutoDetectDesc": "Otomatis menyisipkan routing dan header Happ saat User-Agent klien menunjukkan Happ.",
       "subHappProviderId": "ID Penyedia (Provider ID)",

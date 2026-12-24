@@ -1,40 +1,17 @@
+/* Shared card styling across panel pages; tokens come from design-tokens.css. */
 .content-shell .ant-card {
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  border-radius: var(--xui-radius-lg);
+  box-shadow: var(--xui-shadow-card);
   transition:
     transform 0.2s ease,
     box-shadow 0.25s ease,
     border-color 0.2s ease;
 }
 
-.is-dark .content-shell .ant-card {
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
-}
-
-.is-dark.is-ultra .content-shell .ant-card {
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.025);
-}
-
 /* antd's hoverable card also asks for a pointer cursor; these cards are not links. */
 .content-shell .ant-card.ant-card-hoverable:hover {
   cursor: default;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
-}
-
-.is-dark .content-shell .ant-card.ant-card-hoverable:hover {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-.is-dark.is-ultra .content-shell .ant-card.ant-card-hoverable:hover {
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.75),
-    inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  box-shadow: var(--xui-shadow-card-hover);
 }
 
 .content-shell .ant-card .ant-card-actions {

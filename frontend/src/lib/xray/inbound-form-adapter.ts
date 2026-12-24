@@ -176,16 +176,15 @@ function stripTlsCertUseFile(stream: Record<string, unknown>): void {
 
 export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
   const protocol = (row.protocol || 'vless') as InboundSettings['protocol'];
-  const rawSettings = foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<
-    string,
-    unknown
-  >;
+  const rawSettings = structuredClone(
+    foldUsersAlias(protocol, coerceJsonObject(row.settings)) as Record<string, unknown>,
+  );
   const settings = (
     protocol === 'tuic'
       ? { clients: rawSettings.clients, server: resolveTuicServerSettings(rawSettings) }
       : rawSettings
   ) as InboundSettings['settings'];
-  let rawStream = coerceJsonObject(row.streamSettings);
+  let rawStream = structuredClone(coerceJsonObject(row.streamSettings));
   // A plain HTTP or Mixed inbound is stored without a stream; its form still offers TLS over TCP.
   if (isProxyInbound(protocol) && Object.keys(rawStream).length === 0)
     rawStream = { network: 'tcp', security: 'none' };
@@ -220,7 +219,7 @@ export function rawInboundToFormValues(row: RawInboundRow): InboundFormValues {
       }
     }
   }
-  const sniffing = coerceJsonObject(row.sniffing) as unknown as Sniffing;
+  const sniffing = structuredClone(coerceJsonObject(row.sniffing)) as unknown as Sniffing;
 
   return {
     remark: row.remark ?? '',

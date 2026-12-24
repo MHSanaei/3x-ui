@@ -13,7 +13,7 @@
 }
 
 .ant-sidebar:not(.sidebar-pinned) > .ant-layout-sider:not(.ant-layout-sider-collapsed) {
-  box-shadow: 0 0 32px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.12);
 }
 
 .sider-nav .ant-menu-item .anticon,
@@ -163,25 +163,6 @@
   gap: 4px;
 }
 
-.drawer-handle {
-  position: fixed;
-  top: 12px;
-  left: 12px;
-  z-index: 1100;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  border: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  cursor: pointer;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-}
-
 .drawer-header {
   display: flex;
   align-items: center;
@@ -324,10 +305,6 @@
 }
 
 @media (max-width: 768px) {
-  .drawer-handle {
-    display: inline-flex;
-  }
-
   .ant-sidebar > .ant-layout-sider .ant-layout-sider-children {
     display: none;
   }
@@ -379,4 +356,147 @@ body.dark .ant-drawer-body .drawer-menu .ant-menu-item-group-list {
 .drawer-menu .ant-menu-item:not(.ant-menu-item-selected):not(.ant-menu-item-disabled):hover {
   background-color: color-mix(in srgb, var(--ant-color-primary) 10%, transparent) !important;
   color: var(--ant-color-primary) !important;
+}
+
+/* Redesigned brand rail: gradient wordmark, tinted dividers, gradient active pill. */
+.sider-brand,
+.drawer-header {
+  border-bottom-color: var(--xui-border);
+}
+
+.brand-text,
+.drawer-brand {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--xui-brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.brand-text {
+  font-size: 21px;
+}
+
+.sider-nav .ant-menu,
+.sider-utility .ant-menu {
+  padding-inline: 10px;
+}
+
+.sider-nav .ant-menu-item,
+.sider-utility .ant-menu-item,
+.drawer-menu .ant-menu-item {
+  border-radius: 10px;
+}
+
+.sider-nav .ant-menu-item-selected,
+.sider-utility .ant-menu-item-selected,
+.drawer-menu .ant-menu-item-selected {
+  background: var(--xui-brand-gradient) !important;
+  color: #fff !important;
+  box-shadow: none;
+}
+
+.sider-nav .ant-menu-item-selected .anticon,
+.sider-utility .ant-menu-item-selected .anticon,
+.drawer-menu .ant-menu-item-selected .anticon {
+  color: #fff !important;
+}
+
+.ant-sidebar > .ant-layout-sider {
+  border-right: 1px solid var(--xui-border);
+}
+
+/* App-style bottom navigation: every top-level route sits in a swipeable
+   dock, with the full submenu tree one bottom-sheet away. */
+.mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .mobile-bottom-nav {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 900;
+    display: flex;
+    align-items: stretch;
+    background: var(--xui-surface);
+    border-top: 1px solid var(--xui-border);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .mobile-bottom-scroll {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-bottom-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-bottom-item {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-width: 68px;
+    min-height: 56px;
+    padding: 7px 8px 5px;
+    border: 0;
+    background: transparent;
+    color: var(--ant-color-text-secondary);
+    font-size: 10px;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+
+  .mobile-bottom-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 26px;
+    border-radius: 9px;
+    font-size: 17px;
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease;
+  }
+
+  .mobile-bottom-label {
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-bottom-item.is-active {
+    color: var(--ant-color-primary);
+    font-weight: 600;
+  }
+
+  .mobile-bottom-item.is-active .mobile-bottom-icon {
+    background: var(--xui-brand-gradient);
+    color: #fff;
+  }
+
+  .mobile-bottom-item:active .mobile-bottom-icon {
+    background: color-mix(in srgb, var(--ant-color-primary) 14%, transparent);
+  }
+
+  .mobile-bottom-item.is-active:active .mobile-bottom-icon {
+    background: var(--xui-brand-gradient);
+  }
+
+  .mobile-bottom-more {
+    min-width: 62px;
+    border-left: 1px solid var(--xui-border);
+    color: var(--ant-color-text-secondary);
+  }
 }

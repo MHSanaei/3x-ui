@@ -1,25 +1,39 @@
 import { act, fireEvent, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { ConfigProvider } from 'antd';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import DateTimePicker from '@/components/form/DateTimePicker';
 import { setDatepicker } from '@/hooks/useDatepicker';
+import { useTheme } from '@/hooks/useTheme';
 import { renderWithProviders } from './test-utils';
 
 vi.mock('persian-calendar-suite', () => ({
   PersianDateTimePicker: ({
     maxDate,
     onChange,
+    theme,
   }: {
     maxDate?: Date;
     onChange?: (value: number) => void;
+    theme?: {
+      primaryColor?: string;
+      backgroundColor?: string;
+      borderColor?: string;
+      textColor?: string;
+    };
   }) => (
     <button
       type="button"
       aria-label="Persian date time picker"
       data-testid="persian-date-time-picker"
       data-max-date={maxDate?.toISOString()}
+      data-primary-color={theme?.primaryColor}
+      data-background-color={theme?.backgroundColor}
+      data-border-color={theme?.borderColor}
+      data-text-color={theme?.textColor}
       onClick={() => onChange?.((maxDate?.getTime() ?? 0) + 1)}
     />
   ),
@@ -39,6 +53,11 @@ function clickDayCell(title: string): void {
   const cell = document.querySelector(`.ant-picker-cell[title="${title}"] .ant-picker-cell-inner`);
   if (!cell) throw new Error(`day cell ${title} not rendered`);
   fireEvent.click(cell);
+}
+
+function ThemedConfig({ children }: { children: ReactNode }) {
+  const { antdThemeConfig } = useTheme();
+  return <ConfigProvider theme={antdThemeConfig}>{children}</ConfigProvider>;
 }
 
 describe('DateTimePicker', () => {
@@ -91,5 +110,23 @@ describe('DateTimePicker', () => {
     );
     fireEvent.click(screen.getByTestId('persian-date-time-picker'));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('themes the Jalali calendar with the panel primary instead of AntD blue', () => {
+    localStorage.setItem('theme-mode', 'light');
+    localStorage.setItem('dark-mode', 'false');
+    setDatepicker('jalalian');
+    renderWithProviders(
+      <ThemedConfig>
+        <DateTimePicker value={null} onChange={vi.fn()} />
+      </ThemedConfig>,
+    );
+
+    const picker = screen.getByTestId('persian-date-time-picker');
+    expect(picker.dataset.primaryColor).toBe('#6366f1');
+    expect(picker.dataset.primaryColor).not.toBe('#1677ff');
+    expect(picker.dataset.backgroundColor).toBe('#ffffff');
+    expect(picker.dataset.textColor).toBe('#101322');
+    localStorage.clear();
   });
 });

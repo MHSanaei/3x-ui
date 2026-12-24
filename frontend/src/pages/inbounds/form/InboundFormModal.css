@@ -5,6 +5,10 @@
   margin: -8px 0 16px;
 }
 
+.inbound-form-modal .ant-form-item {
+  margin-bottom: 16px;
+}
+
 .vless-auth-state {
   display: block;
   margin-top: 6px;
@@ -58,6 +62,10 @@
 }
 
 @media (max-width: 768px) {
+  .inbound-form-modal .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: 16px;
+  }
+
   .advanced-panel {
     padding: 12px;
     border-radius: 10px;
@@ -65,5 +73,92 @@
 
   .advanced-inner-tabs .ant-tabs-tab {
     padding-inline: 10px;
+  }
+}
+
+/* Match the client form: the scrolling body keeps a stable gutter so content never sits under the scrollbar. */
+.inbound-form-modal .ant-modal-body {
+  padding-inline: 8px;
+  padding-block: 4px 8px;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 12px;
+}
+
+.inbound-form-modal .ant-modal-title,
+.inbound-form-modal .ant-form-item-label > label,
+.inbound-form-modal .ant-form-item-extra,
+.inbound-form-modal .ant-alert-title,
+.inbound-form-modal .ant-alert-message,
+.inbound-form-modal .ant-alert-description,
+.inbound-form-modal .ant-tabs-tab-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.inbound-form-modal .ant-form-item-label > label {
+  height: auto;
+  max-width: 100%;
+}
+
+.inbound-form-modal .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.inbound-form-modal .inbound-helper-alert {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.inbound-form-modal .inbound-helper-alert .ant-alert-description {
+  line-height: 1.55;
+}
+
+.vless-auth-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vless-auth-controls > :first-child {
+  min-width: 0;
+}
+
+.vless-auth-controls > .ant-space {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.inbound-limit-fallback-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.inbound-limit-fallback-section,
+.inbound-limit-fallback-fields {
+  min-width: 0;
+}
+
+.inbound-limit-fallback-fields .ant-form-item {
+  margin-bottom: 12px;
+}
+
+.inbound-limit-fallback-fields .ant-form-item-row {
+  min-width: 0;
+}
+
+.inbound-limit-fallback-fields .ant-input-number {
+  width: 100%;
+}
+
+@media (max-width: 767px) {
+  .inbound-limit-fallback-grid {
+    grid-template-columns: 1fr;
+    gap: 4px;
   }
 }

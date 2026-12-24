@@ -109,7 +109,14 @@
     "support": "サポート",
     "qrTitle": "スキャン。インポート。接続。",
     "qrHint": "クライアントアプリでスキャンしてください。このコードは他人に見せないでください。",
-    "saveQr": "QR を保存"
+    "saveQr": "QR を保存",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "テーマ",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "Windows のみ（自動システムルートと併用）：all は TUN の外をすべて遮断し、allexceptlan は同様ですがローカルネットワークには到達できます。dns は DNS（ポート 53・853 と DNS Client サービス）を TUN 内に留めます。windnsclient はそのサービスのみを対象にします。tcp・udp・icmp はプロトコル全体を遮断します。特定のポートは tcp/ポート、udp/ポート、ポート番号のみ、または 下限-上限 の範囲で入力します。先頭に CIDR（1.1.1.0/24:53、[::/0]:all）を付けると、そのアドレスだけに限定されます。misconfigtun は TUN へのルートがない IP バージョンを遮断します。ポート 53 を含む値には DNS サーバーが必要です。",
         "maxVersion": "最大バージョン",
         "headerName": "ヘッダー名",
-        "headerValue": "ヘッダー値"
+        "headerValue": "ヘッダー値",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "モード",
@@ -1027,7 +1037,6 @@
       "client": "クライアント",
       "enabled": "有効",
       "remaining": "残量",
-      "expires": "有効期限",
       "attachedInbounds": "関連付けされたインバウンド",
       "selectInbound": "1 つ以上のインバウンドを選択",
       "selectAllInbounds": "すべて選択",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "HWID 上限",
       "fieldAdTag": "広告タグ",
       "fieldGroup": "グループ",
-      "changes": "変更"
+      "changes": "変更",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "期間",
+      "speed": "速度"
     },
     "groups": {
       "name": "名前",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "外部トラフィック通知 URI",
       "externalTrafficInformURIDesc": "トラフィックの更新ごとに外部 API に通知します。",
       "externalTrafficInformInterval": "外部トラフィック通知間隔（秒）",
-      "restartXrayOnClientDisable": "クライアント無効化後に Xray を再起動",
-      "restartXrayOnClientDisableDesc": "クライアントがサービス対象でなくなったとき（有効期限や通信量上限による自動無効化、または手動での無効化・削除）、接続を終わらせるため Xray を再起動します。",
-      "restartXrayOnClientDepleted": "クライアントのクォータ超過または期限切れ時に Xray を再起動",
       "nodeTrafficFetchTimeout": "ノード通信量の取得タイムアウト（秒）",
       "fragment": "フラグメント",
       "fragmentDesc": "TLS helloパケットのフラグメントを有効にする",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "HWID 制限のあるサブスクリプションでも、Telegram、AmneziaVPN、ルーターが手動でインポートする MTProto、WireGuard、AmneziaWG の設定をサブスクリプションページに表示します。サブスクリプションのリンクを開いた人は誰でもコピーできます。これらの設定は端末に紐付けられません。Telegram ボットもクライアントに同じ設定を送信します。",
       "subInfoNodeEnable": "個別情報設定 / ダミーノード",
       "subInfoNodeEnableDesc": "有効にすると、備考と残りの通信量/日数が上部の独立したSOCKSダミー構成として表示され、期限切れや通信量超過時はステータスのみが返されます。",
-      "subExpiredTemplate": "期限切れテンプレート",
-      "subExpiredTemplateDesc": "サブスクリプションの有効期限が切れた際のダミー構成用テンプレート。",
-      "subTrafficDepletedTemplate": "通信量超過テンプレート",
-      "subTrafficDepletedTemplateDesc": "サブスクリプションの通信量が上限に達した際のダミー構成用テンプレート。",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "サブスクリプションが接続できなくなった場合、設定リストの代わりに理由を説明する明確なステータスメッセージを表示します。",
+      "subPlaceholderEnable": "プレースホルダーメッセージを有効にする",
+      "subPlaceholderEnableDesc": "期限切れ・通信量超過・無効化された購読者は、設定リンクの代わりに1つのステータスメッセージのみを受け取ります。メッセージは単一のステータスノードとして表示されます。",
+      "subPlaceholderExpiredTemplate": "期限切れメッセージ",
+      "subPlaceholderExpiredTemplateDesc": "サブスクリプションの有効期限が切れたときに表示される文言。{{EMAIL}} や {{EXPIRE_DATE}} などの変数に対応します。",
+      "subPlaceholderDepletedTemplate": "通信量超過メッセージ",
+      "subPlaceholderDepletedTemplateDesc": "通信量の上限に達したときに表示される文言。{{EMAIL}} や {{TRAFFIC_LEFT}} などの変数に対応します。",
+      "subPlaceholderDisabledTemplate": "無効化メッセージ",
+      "subPlaceholderDisabledTemplateDesc": "サブスクリプションのすべてのクライアントが無効の場合に表示される文言。",
       "subHappAutoDetect": "Happ ヘッダーの自動検出",
       "subHappAutoDetectDesc": "クライアントの User-Agent が Happ を示す場合、Happ のルーティングとヘッダーを自動的に挿入します。",
       "subHappProviderId": "プロバイダー ID",

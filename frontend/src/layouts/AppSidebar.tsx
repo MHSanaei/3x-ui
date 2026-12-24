@@ -31,8 +31,7 @@ import {
   WechatOutlined,
 } from '@ant-design/icons';
 
-import { endPanelSession } from '@/api/inboundInvalidation';
-import { HttpUtil } from '@/utils';
+import { logoutPanel } from '@/lib/logout';
 import { formatPanelVersion } from '@/lib/panel-version';
 import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
 import type { ThemeMode } from '@/hooks/useTheme';
@@ -363,11 +362,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const openLink = useCallback(
     (key: string) => {
       if (key === LOGOUT_KEY) {
-        const logout = async () => {
-          endPanelSession();
-          await HttpUtil.post('/logout');
-          window.location.href = window.X_UI_BASE_PATH || '/';
-        };
+        const logout = logoutPanel;
         if (confirmLeave) {
           confirmLeave(logout);
         } else {
@@ -490,14 +485,14 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
       </Layout.Sider>
 
       <Drawer
-        placement="left"
+        placement="bottom"
         closable={false}
         open={drawerOpen}
         aria-label={t('commandPalette.navigation')}
         focusable={{ focusTriggerAfterClose: false }}
         afterOpenChange={afterDrawerChange}
         rootClassName={currentTheme}
-        size="min(82vw, 320px)"
+        size="min(86vh, 640px)"
         styles={{
           wrapper: { padding: 0 },
           body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' },
@@ -579,21 +574,45 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
         </div>
       </Drawer>
 
-      {!drawerOpen && (
+      <nav className="mobile-bottom-nav" aria-label={t('menu.openMenu')}>
+        <div className="mobile-bottom-scroll">
+          {navItems.map((tab) => {
+            const Icon = tab.icon;
+            const active = pathname === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                className={`mobile-bottom-item${active ? ' is-active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => navigate(tab.key)}
+              >
+                <span className="mobile-bottom-icon">
+                  <Icon aria-hidden />
+                </span>
+                <span className="mobile-bottom-label">{tab.title}</span>
+              </button>
+            );
+          })}
+        </div>
         <button
           ref={drawerTriggerRef}
-          className="drawer-handle"
           type="button"
+          className="mobile-bottom-item mobile-bottom-more"
           aria-label={t('menu.openMenu')}
           aria-haspopup="dialog"
+          aria-expanded={drawerOpen}
           onClick={() => {
             restoreDrawerFocus.current = false;
             setDrawerOpen(true);
           }}
         >
-          <MenuOutlined aria-hidden />
+          <span className="mobile-bottom-icon">
+            <MenuOutlined aria-hidden />
+          </span>
+          <span className="mobile-bottom-label">{t('menu.openMenu')}</span>
         </button>
-      )}
+      </nav>
     </div>
   );
 }

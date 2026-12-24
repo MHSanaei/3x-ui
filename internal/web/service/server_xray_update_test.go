@@ -134,6 +134,9 @@ func TestUpdateXray(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake cores are shell scripts")
 	}
+	prevPatchBuild := xrayCorePatchBuild
+	xrayCorePatchBuild = nil
+	t.Cleanup(func() { xrayCorePatchBuild = prevPatchBuild })
 	const current, next = "26.6.27", "26.7.1"
 	installed := fakeXrayCore(current, true)
 

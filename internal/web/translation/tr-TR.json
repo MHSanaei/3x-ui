@@ -109,7 +109,14 @@
     "support": "Destek",
     "qrTitle": "Tara. İçe aktar. Bağlan.",
     "qrHint": "İstemci uygulamanızla tarayın. Bu kodu kimseyle paylaşmayın.",
-    "saveQr": "QR'ı kaydet"
+    "saveQr": "QR'ı kaydet",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Tema",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "Yalnızca Windows, Auto system routes ile: all, TUN dışındaki her şeyi engeller; allexceptlan aynısını yapar ama yerel ağı erişilebilir bırakır; dns, DNS'i (53 ve 853 portları ile DNS İstemcisi hizmeti) TUN içinde tutar; windnsclient yalnızca o hizmeti kapsar; tcp, udp ve icmp protokolün tamamını engeller; belirli portlar için tcp/PORT, udp/PORT, yalnızca PORT veya ALT-ÜST aralığı yazın; başa eklenen bir CIDR (1.1.1.0/24:53, [::/0]:all) değeri o adreslerle sınırlar; misconfigtun, hiçbir rotanın TUN'a göndermediği IP sürümünü engeller. 53 numaralı portu kapsayan her değer için DNS sunucuları gerekir.",
         "maxVersion": "Maksimum sürüm",
         "headerName": "Başlık adı",
-        "headerValue": "Başlık değeri"
+        "headerValue": "Başlık değeri",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Mod",
@@ -1027,7 +1037,6 @@
       "client": "Kullanıcı",
       "enabled": "Etkin",
       "remaining": "Kalan",
-      "expires": "Bitiş",
       "attachedInbounds": "Bağlı Gelen Bağlantılar",
       "selectInbound": "Bir veya Daha Fazla Gelen Bağlantı Seçin",
       "selectAllInbounds": "Tümünü Seç",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "HWID limiti",
       "fieldAdTag": "Reklam etiketi",
       "fieldGroup": "Grup",
-      "changes": "Değişiklikler"
+      "changes": "Değişiklikler",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "Süre",
+      "speed": "Hız"
     },
     "groups": {
       "name": "İsim",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "Harici Trafik Bilgisi URI'si",
       "externalTrafficInformURIDesc": "Trafik güncellemeleri bu URI'ye gönderilir.",
       "externalTrafficInformInterval": "Harici trafik bildirim aralığı (saniye)",
-      "restartXrayOnClientDisable": "İstemci Devre Dışı Bırakıldığında Xray'i Yeniden Başlat",
-      "restartXrayOnClientDisableDesc": "Bir istemci artık sunulmadığında — süre dolumu veya trafik limiti nedeniyle otomatik, ya da elle devre dışı bırakıldığında veya silindiğinde — açık bağlantıları bitsin diye Xray'i yeniden başlatır.",
-      "restartXrayOnClientDepleted": "İstemci kotası dolduğunda veya süresi bittiğinde Xray’i yeniden başlat",
       "nodeTrafficFetchTimeout": "Düğüm trafik sorgusu zaman aşımı (saniye)",
       "fragment": "Parçalama",
       "fragmentDesc": "TLS merhaba paketinin parçalanmasını etkinleştirir.",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "HWID sınırı olan bir abonelikte abonelik sayfası, Telegram, AmneziaVPN ve yönlendiricilerin elle içe aktardığı MTProto, WireGuard ve AmneziaWG yapılandırmalarını göstermeye devam eder. Abonelik bağlantısını açan herkes bunları kopyalayabilir: bu yapılandırmalar bir cihaza bağlı değildir. Telegram botu da istemciye aynı yapılandırmaları gönderir.",
       "subInfoNodeEnable": "Ayrı Bilgi Yapılandırması / Sahte Düğüm",
       "subInfoNodeEnableDesc": "Etkinleştirildiğinde, notlar ve kalan trafik/günler en üstte ayrı bir sahte SOCKS yapılandırması olarak sunulur; süresi dolmuş veya kotası bitmiş abonelikler yalnızca durum yapılandırmasını alır.",
-      "subExpiredTemplate": "Süresi Dolmuş Şablonu",
-      "subExpiredTemplateDesc": "Abonelik süresi dolduğunda sahte yapılandırma için kullanılacak şablon.",
-      "subTrafficDepletedTemplate": "Trafik Tükendi Şablonu",
-      "subTrafficDepletedTemplateDesc": "Abonelik trafik kotası bittiğinde sahte yapılandırma için kullanılacak şablon.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Abonelik artık bağlanamadığında yapılandırma listesi, nedenini açıklayan tek bir net durum mesajıyla değiştirilir.",
+      "subPlaceholderEnable": "Yer tutucu mesajını etkinleştir",
+      "subPlaceholderEnableDesc": "Süresi dolmuş, kotası bitmiş veya devre dışı aboneler yapılandırma bağlantıları yerine yalnızca tek bir durum mesajı alır. Mesaj tek bir durum düğümü olarak görünür.",
+      "subPlaceholderExpiredTemplate": "Süresi doldu mesajı",
+      "subPlaceholderExpiredTemplateDesc": "Abonelik süresi dolduğunda gösterilen metin. {{EMAIL}} ve {{EXPIRE_DATE}} gibi değişkenleri destekler.",
+      "subPlaceholderDepletedTemplate": "Kota bitti mesajı",
+      "subPlaceholderDepletedTemplateDesc": "Trafik kotası tükendiğinde gösterilen metin. {{EMAIL}} ve {{TRAFFIC_LEFT}} gibi değişkenleri destekler.",
+      "subPlaceholderDisabledTemplate": "Devre dışı mesajı",
+      "subPlaceholderDisabledTemplateDesc": "Aboneliğin tüm istemcileri devre dışı olduğunda gösterilen metin.",
       "subHappAutoDetect": "Happ Başlıkları Otomatik Algılama",
       "subHappAutoDetectDesc": "İstemcinin User-Agent değeri Happ'i gösterdiğinde Happ yönlendirmesini ve başlıklarını otomatik olarak ekler.",
       "subHappProviderId": "Sağlayıcı Kimliği (Provider ID)",

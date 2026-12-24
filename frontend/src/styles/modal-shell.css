@@ -1,0 +1,28 @@
+/* Bound every large dialog to the viewport; its body scrolls between the fixed
+   header and footer instead of letting the whole panel run off the screen. */
+.ant-modal-root .ant-modal-wrap:not(.ant-modal-centered) > .ant-modal:not(.ant-modal-confirm) {
+  top: 24px !important;
+  padding-bottom: 24px;
+}
+
+.ant-modal-root .ant-modal:not(.ant-modal-confirm) .ant-modal-body {
+  max-height: calc(100dvh - 168px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 767px) {
+  .ant-modal-root .ant-modal-wrap:not(.ant-modal-centered) > .ant-modal:not(.ant-modal-confirm) {
+    top: 8px !important;
+    padding-bottom: 8px;
+  }
+
+  .ant-modal-root .ant-modal:not(.ant-modal-confirm) .ant-modal-container {
+    padding: 16px;
+  }
+
+  .ant-modal-root .ant-modal:not(.ant-modal-confirm) .ant-modal-body {
+    max-height: calc(100dvh - 150px);
+  }
+}

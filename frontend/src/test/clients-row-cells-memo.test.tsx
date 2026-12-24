@@ -113,7 +113,6 @@ describe('clients table row cells', () => {
               onShowInfo={noop}
               onResetTraffic={noop}
               onEdit={onEdit}
-              onClone={noop}
               onDelete={noop}
             />
           );
@@ -127,11 +126,11 @@ describe('clients table row cells', () => {
 
     // Queried by position rather than label: the suite loads the real en-US
     // bundle, so the aria-labels are translated strings, not keys. Order is
-    // QR, info, clone (top row), reset traffic, edit, delete (bottom row).
+    // QR, info, reset traffic, edit, delete.
     const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(6);
+    expect(buttons).toHaveLength(5);
     await userEvent.click(buttons[0]);
-    await userEvent.click(buttons[4]);
+    await userEvent.click(buttons[3]);
 
     expect(onShowQr).toHaveBeenCalledExactlyOnceWith('alice@x');
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('alice@x');

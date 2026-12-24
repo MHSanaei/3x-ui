@@ -895,3 +895,41 @@ func BenchmarkAddClientTrafficMostlyIdle(b *testing.B) {
 		})
 	}
 }
+
+// A VPN daemon bypasses Xray, so the only path for its outbound share is AddTraffic.
+func TestAddTrafficPersistsOutboundEntries(t *testing.T) {
+	initInboundFeaturesTestDB(t)
+	db := database.GetDB()
+	ib := &model.Inbound{UserId: 1, Enable: true, Tag: "vpn-in", Port: 40011, Protocol: model.VLESS}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := &model.ClientRecord{Email: "vpn@example.test", Password: "pass", Enable: true}
+	if err := db.Create(client).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: client.Id, InboundId: ib.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{Email: client.Email, InboundId: ib.Id, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := (&InboundService{}).AddTraffic(
+		[]*xray.Traffic{
+			{IsInbound: true, Tag: ib.Tag, Up: 7, Down: 11},
+			{IsOutbound: true, Tag: "direct", Up: 7, Down: 11},
+		},
+		[]*xray.ClientTraffic{{Email: client.Email, Up: 7, Down: 11}},
+	)
+	if err != nil {
+		t.Fatalf("AddTraffic: %v", err)
+	}
+	var row model.OutboundTraffics
+	if err := db.Where("tag = ?", "direct").First(&row).Error; err != nil {
+		t.Fatalf("direct outbound row: %v", err)
+	}
+	if row.Up != 7 || row.Down != 11 || row.Total != 18 {
+		t.Fatalf("direct outbound = %+v, want up 7 down 11 total 18", row)
+	}
+}

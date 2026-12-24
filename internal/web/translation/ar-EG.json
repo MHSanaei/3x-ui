@@ -109,7 +109,14 @@
     "support": "الدعم",
     "qrTitle": "امسح. استورد. اتصل.",
     "qrHint": "امسح الرمز بتطبيق العميل. لا تشارك هذا الرمز مع أحد.",
-    "saveQr": "حفظ QR"
+    "saveQr": "حفظ QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "الثيم",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "على ويندوز بس، مع Auto system routes: ‏all بيمنع كل حاجة برّه الـTUN، و‏allexceptlan زيّه بس بيسيب الشبكة المحلية شغّالة؛ ‏dns بيخلّي DNS (البورتات 53 و853 وخدمة DNS Client) جوّه الـTUN؛ ‏windnsclient بيغطي الخدمة دي بس؛ ‏tcp و‏udp و‏icmp بيمنعوا بروتوكول كامل؛ اكتب tcp/PORT أو udp/PORT أو PORT لوحده أو نطاق LOW-HIGH لبورتات معيّنة؛ وCIDR في الأول (1.1.1.0/24:53 أو [::/0]:all) بيقصر القيمة على العناوين دي؛ وmisconfigtun بيمنع نسخة IP مفيش مسار بيوديها للـTUN. أي قيمة بتغطي بورت 53 محتاجة سيرفرات DNS.",
         "maxVersion": "الحد الأقصى للإصدار",
         "headerName": "اسم الترويسة",
-        "headerValue": "قيمة الترويسة"
+        "headerValue": "قيمة الترويسة",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "الوضع",
@@ -1027,7 +1037,6 @@
       "client": "العميل",
       "enabled": "مفعّل",
       "remaining": "المتبقي",
-      "expires": "ينتهي",
       "attachedInbounds": "الاتصالات الواردة المرتبطة",
       "selectInbound": "حدد اتصالاً واردًا واحدًا أو أكثر",
       "selectAllInbounds": "تحديد الكل",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "حد HWID",
       "fieldAdTag": "وسم الإعلان",
       "fieldGroup": "المجموعة",
-      "changes": "التغييرات"
+      "changes": "التغييرات",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "المدة",
+      "speed": "السرعة"
     },
     "groups": {
       "name": "الاسم",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "مسار تنبيه الترافيك الخارجي",
       "externalTrafficInformURIDesc": "تحديثات الترافيك هتتبعت للمسار ده.",
       "externalTrafficInformInterval": "فاصل إرسال بيانات المرور الخارجية (بالثواني)",
-      "restartXrayOnClientDisable": "إعادة تشغيل Xray بعد تعطيل العميل",
-      "restartXrayOnClientDisableDesc": "عندما يتوقف تقديم الخدمة للعميل — بتعطيل تلقائي بسبب انتهاء الصلاحية أو حد حركة المرور، أو بتعطيل أو حذف يدوي — أعد تشغيل Xray لإنهاء اتصالاته النشطة.",
-      "restartXrayOnClientDepleted": "إعادة تشغيل Xray عند نفاد حصة العميل أو انتهائها",
       "nodeTrafficFetchTimeout": "مهلة جلب حركة مرور العقدة (بالثواني)",
       "fragment": "تجزئة",
       "fragmentDesc": "يفعل تجزئة لحزمة TLS hello.",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "للاشتراك الذي له حد HWID، تظل صفحة الاشتراك تعرض إعدادات MTProto وWireGuard وAmneziaWG التي يستوردها Telegram وAmneziaVPN وأجهزة التوجيه يدويًا. يمكن لأي شخص يفتح رابط الاشتراك نسخها: هذه الإعدادات غير مرتبطة بجهاز. ويرسل بوت Telegram الإعدادات نفسها إلى العميل.",
       "subInfoNodeEnable": "تكوين معلومات منفصل / عقدة وهمية",
       "subInfoNodeEnableDesc": "عند التفعيل، يتم عرض الملاحظات وحركة المرور/الأيام المتبقية كتكوين SOCKS منفصل في الأعلى، وعند انتهاء الصلاحية أو نفاد البيانات يتم إرجاع تكوين الحالة فقط.",
-      "subExpiredTemplate": "قالب انتهاء الصلاحية",
-      "subExpiredTemplateDesc": "قالب التكوين الوهمي عند انتهاء صلاحية اشتراك المستخدم.",
-      "subTrafficDepletedTemplate": "قالب نفاد البيانات",
-      "subTrafficDepletedTemplateDesc": "قالب التكوين الوهمي عند استهلاك حصة بيانات المستخدم بالكامل.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "عندما لا يستطيع الاشتراك الاتصال بعد الآن، تُستبدل قائمة الإعدادات برسالة واضحة واحدة تشرح السبب.",
+      "subPlaceholderEnable": "تفعيل رسالة البديل",
+      "subPlaceholderEnableDesc": "المشتركون المنتهون أو الذين نفدت بياناتهم أو المعطّلون يتلقون رسالة حالة واحدة فقط بدلاً من روابط الإعدادات. تظهر الرسالة كعقدة حالة واحدة.",
+      "subPlaceholderExpiredTemplate": "رسالة انتهاء الصلاحية",
+      "subPlaceholderExpiredTemplateDesc": "نص يُعرض عند انتهاء صلاحية الاشتراك. يدعم المتغيرات مثل {{EMAIL}} و{{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "رسالة نفاد البيانات",
+      "subPlaceholderDepletedTemplateDesc": "نص يُعرض عند استهلاك الحصة. يدعم المتغيرات مثل {{EMAIL}} و{{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "رسالة التعطيل",
+      "subPlaceholderDisabledTemplateDesc": "نص يُعرض عندما تكون جميع عملاء الاشتراك معطّلين.",
       "subHappAutoDetect": "اكتشاف ترويسات Happ تلقائيًا",
       "subHappAutoDetectDesc": "حقن توجيه Happ والترويسات تلقائيًا عندما يشير User-Agent الخاص بالعميل إلى Happ.",
       "subHappProviderId": "معرّف المزوّد (Provider ID)",

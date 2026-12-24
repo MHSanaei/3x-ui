@@ -341,6 +341,9 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	// Slim feeds the panel UI only (masters poll the full list), so the badge
 	// math may see the cross-panel totals a master pushed.
 	s.overlayInboundsClientStats(db, inbounds)
+	if attachErr := attachVirtualInboundClientSettings(db, inbounds); attachErr != nil {
+		return nil, attachErr
+	}
 	return inbounds, nil
 }
 
@@ -2162,6 +2165,7 @@ func (s *InboundService) GetInboundDetail(id int) (*model.Inbound, error) {
 	}
 	s.enrichClientStats(db, []*model.Inbound{inbound})
 	s.overlayInboundsClientStats(db, []*model.Inbound{inbound})
+	s.annotateLocalOriginGuid([]*model.Inbound{inbound})
 	return inbound, nil
 }
 

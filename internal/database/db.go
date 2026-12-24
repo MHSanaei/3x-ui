@@ -119,6 +119,15 @@ func migrateClientTrafficLastSubFetchColumn() error {
 	return migrator.AddColumn(&xray.ClientTraffic{}, "LastSubFetch")
 }
 
+// dropExternalAppsTable removes the retired standalone process manager's storage.
+func dropExternalAppsTable() error {
+	migrator := db.Migrator()
+	if migrator.HasTable("external_apps") {
+		return migrator.DropTable("external_apps")
+	}
+	return nil
+}
+
 func migrateOutboundSubscriptionUserAgentColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.OutboundSubscription{}) || migrator.HasColumn(&model.OutboundSubscription{}, "user_agent") {
@@ -248,6 +257,9 @@ func initModels() error {
 		}
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
+		return err
+	}
+	if err := dropExternalAppsTable(); err != nil {
 		return err
 	}
 	if err := migrateHostVerifyPeerCertByNameColumn(); err != nil {

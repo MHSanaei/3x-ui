@@ -26,6 +26,8 @@ import type { RuleRow } from './types';
 
 interface RuleCardListProps {
   rows: RuleRow[];
+  rowOffset?: number;
+  rowsLength?: number;
   draggedIndex: number | null;
   dropTargetIndex: number | null;
   onHandlePointerDown: (idx: number, ev: React.PointerEvent) => void;
@@ -38,6 +40,8 @@ interface RuleCardListProps {
 
 export default function RuleCardList({
   rows,
+  rowOffset = 0,
+  rowsLength = rows.length,
   draggedIndex,
   dropTargetIndex,
   onHandlePointerDown,
@@ -55,142 +59,145 @@ export default function RuleCardList({
       {rows.length === 0 ? (
         <div className="rule-empty">—</div>
       ) : (
-        rows.map((rule, index) => (
-          <div
-            key={rule.key}
-            className={`rule-card ${draggedIndex === index ? 'row-dragging' : ''} ${
-              dropTargetIndex === index && draggedIndex != null && index < draggedIndex
-                ? 'drop-before'
-                : ''
-            } ${dropTargetIndex === index && draggedIndex != null && index > draggedIndex ? 'drop-after' : ''} ${
-              rule.enabled === false ? 'rule-disabled' : ''
-            }`}
-            data-row-key={index}
-          >
-            <div className="rule-card-head">
-              <HolderOutlined
-                className="drag-handle"
-                aria-hidden="true"
-                onPointerDown={(ev) => onHandlePointerDown(index, ev)}
-              />
-              <span className="rule-number">#{index + 1}</span>
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    {
-                      key: 'edit',
-                      label: (
-                        <>
-                          <EditOutlined aria-hidden /> {t('edit')}
-                        </>
-                      ),
-                      onClick: () => openEdit(index),
-                    },
-                    {
-                      key: 'up',
-                      label: (
-                        <>
-                          <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
-                        </>
-                      ),
-                      disabled: index === 0,
-                      onClick: () => moveUp(index),
-                    },
-                    {
-                      key: 'down',
-                      label: (
-                        <>
-                          <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
-                        </>
-                      ),
-                      disabled: index === rows.length - 1,
-                      onClick: () => moveDown(index),
-                    },
-                    {
-                      key: 'del',
-                      danger: true,
-                      label: (
-                        <>
-                          <DeleteOutlined aria-hidden /> {t('delete')}
-                        </>
-                      ),
-                      onClick: () => confirmDelete(index),
-                    },
-                  ],
-                }}
-              >
-                <Button
-                  shape="circle"
-                  size="small"
-                  icon={<MoreOutlined aria-hidden />}
-                  aria-label={t('more')}
+        rows.map((rule, index) => {
+          const rowIndex = rowOffset + index;
+          return (
+            <div
+              key={rule.key}
+              className={`rule-card ${draggedIndex === rowIndex ? 'row-dragging' : ''} ${
+                dropTargetIndex === rowIndex && draggedIndex != null && rowIndex < draggedIndex
+                  ? 'drop-before'
+                  : ''
+              } ${dropTargetIndex === rowIndex && draggedIndex != null && rowIndex > draggedIndex ? 'drop-after' : ''} ${
+                rule.enabled === false ? 'rule-disabled' : ''
+              }`}
+              data-row-key={rowIndex}
+            >
+              <div className="rule-card-head">
+                <HolderOutlined
+                  className="drag-handle"
+                  aria-hidden="true"
+                  onPointerDown={(ev) => onHandlePointerDown(rowIndex, ev)}
                 />
-              </Dropdown>
-              <Switch
-                size="small"
-                aria-label={t('enable')}
-                checked={rule.enabled !== false}
-                onChange={(checked) => toggleRule(index, checked)}
-                disabled={isApiRule(rule)}
-                style={{ marginLeft: 8 }}
-              />
-            </div>
+                <span className="rule-number">#{rowIndex + 1}</span>
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      {
+                        key: 'edit',
+                        label: (
+                          <>
+                            <EditOutlined aria-hidden /> {t('edit')}
+                          </>
+                        ),
+                        onClick: () => openEdit(rowIndex),
+                      },
+                      {
+                        key: 'up',
+                        label: (
+                          <>
+                            <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
+                          </>
+                        ),
+                        disabled: rowIndex === 0,
+                        onClick: () => moveUp(rowIndex),
+                      },
+                      {
+                        key: 'down',
+                        label: (
+                          <>
+                            <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
+                          </>
+                        ),
+                        disabled: rowIndex === rowsLength - 1,
+                        onClick: () => moveDown(rowIndex),
+                      },
+                      {
+                        key: 'del',
+                        danger: true,
+                        label: (
+                          <>
+                            <DeleteOutlined aria-hidden /> {t('delete')}
+                          </>
+                        ),
+                        onClick: () => confirmDelete(rowIndex),
+                      },
+                    ],
+                  }}
+                >
+                  <Button
+                    shape="circle"
+                    size="small"
+                    icon={<MoreOutlined aria-hidden />}
+                    aria-label={t('more')}
+                  />
+                </Dropdown>
+                <Switch
+                  size="small"
+                  aria-label={t('enable')}
+                  checked={rule.enabled !== false}
+                  onChange={(checked) => toggleRule(rowIndex, checked)}
+                  disabled={isApiRule(rule)}
+                  style={{ marginLeft: 8 }}
+                />
+              </div>
 
-            <div className="rule-flow">
-              <div className="flow-side">
-                <span className="flow-label">{t('pages.xray.Inbounds')}</span>
-                {rule.inboundTag ? (
-                  <Tooltip title={inboundTagsDisplayTitle(rule.inboundTag, remarkByTag)}>
-                    <Tag color="blue" className="flow-tag">
-                      {inboundTagChipPreview(rule.inboundTag, remarkByTag)}
-                    </Tag>
-                  </Tooltip>
-                ) : (
-                  <span className="criterion-empty">any</span>
-                )}
-              </div>
-              <span className="flow-arrow">→</span>
-              <div className="flow-side flow-side-target">
-                <span className="flow-label">
-                  {rule.balancerTag ? t('pages.xray.rules.balancer') : t('pages.xray.Outbounds')}
-                </span>
-                {rule.outboundTag ? (
-                  <Tag color="green" className="flow-tag">
-                    <ExportOutlined aria-hidden="true" /> {rule.outboundTag}
-                  </Tag>
-                ) : rule.balancerTag ? (
-                  <Tag color="purple" className="flow-tag">
-                    <ClusterOutlined aria-hidden="true" /> {rule.balancerTag}
-                  </Tag>
-                ) : (
-                  <span className="criterion-empty">—</span>
-                )}
-                <LostTargetTag target={rule.lostTarget} />
-              </div>
-            </div>
-
-            {ruleCriteriaChips(rule).length > 0 && (
-              <div className="rule-criteria">
-                {ruleCriteriaChips(rule).map((chip) => (
-                  <Tooltip key={chip.label} title={`${chip.label}: ${chip.value}`}>
-                    <span className="criterion-chip">
-                      <span className="criterion-chip-label">{chip.label}</span>
-                      <span className="criterion-chip-value">{chipPreview(chip.value)}</span>
-                    </span>
-                  </Tooltip>
-                ))}
-              </div>
-            )}
-            {rule.comment && (
-              <Tooltip title={rule.comment}>
-                <div className="rule-comment">
-                  <span className="rule-comment-text">{rule.comment}</span>
+              <div className="rule-flow">
+                <div className="flow-side">
+                  <span className="flow-label">{t('pages.xray.Inbounds')}</span>
+                  {rule.inboundTag ? (
+                    <Tooltip title={inboundTagsDisplayTitle(rule.inboundTag, remarkByTag)}>
+                      <Tag color="blue" className="flow-tag">
+                        {inboundTagChipPreview(rule.inboundTag, remarkByTag)}
+                      </Tag>
+                    </Tooltip>
+                  ) : (
+                    <span className="criterion-empty">any</span>
+                  )}
                 </div>
-              </Tooltip>
-            )}
-          </div>
-        ))
+                <span className="flow-arrow">→</span>
+                <div className="flow-side flow-side-target">
+                  <span className="flow-label">
+                    {rule.balancerTag ? t('pages.xray.rules.balancer') : t('pages.xray.Outbounds')}
+                  </span>
+                  {rule.outboundTag ? (
+                    <Tag color="green" className="flow-tag">
+                      <ExportOutlined aria-hidden="true" /> {rule.outboundTag}
+                    </Tag>
+                  ) : rule.balancerTag ? (
+                    <Tag color="purple" className="flow-tag">
+                      <ClusterOutlined aria-hidden="true" /> {rule.balancerTag}
+                    </Tag>
+                  ) : (
+                    <span className="criterion-empty">—</span>
+                  )}
+                  <LostTargetTag target={rule.lostTarget} />
+                </div>
+              </div>
+
+              {ruleCriteriaChips(rule).length > 0 && (
+                <div className="rule-criteria">
+                  {ruleCriteriaChips(rule).map((chip) => (
+                    <Tooltip key={chip.label} title={`${chip.label}: ${chip.value}`}>
+                      <span className="criterion-chip">
+                        <span className="criterion-chip-label">{chip.label}</span>
+                        <span className="criterion-chip-value">{chipPreview(chip.value)}</span>
+                      </span>
+                    </Tooltip>
+                  ))}
+                </div>
+              )}
+              {rule.comment && (
+                <Tooltip title={rule.comment}>
+                  <div className="rule-comment">
+                    <span className="rule-comment-text">{rule.comment}</span>
+                  </div>
+                </Tooltip>
+              )}
+            </div>
+          );
+        })
       )}
     </div>
   );

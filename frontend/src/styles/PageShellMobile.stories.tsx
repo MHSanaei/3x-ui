@@ -125,25 +125,29 @@ function mockPanelApi() {
 async function assertMobileClearance(canvasElement: HTMLElement) {
   const contentArea = canvasElement.querySelector<HTMLElement>('.content-area');
   const firstCard = canvasElement.querySelector<HTMLElement>('.summary-card');
-  const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle');
+  const bottomNav = canvasElement.querySelector<HTMLElement>('.mobile-bottom-nav');
   expect(contentArea).not.toBeNull();
   expect(firstCard).not.toBeNull();
-  expect(drawerHandle).not.toBeNull();
+  expect(bottomNav).not.toBeNull();
 
   const contentStyle = getComputedStyle(contentArea!);
-  expect(contentStyle.paddingTop).toBe('60px');
+  expect(contentStyle.paddingTop).toBe('8px');
   expect(contentStyle.paddingLeft).toBe('8px');
   expect(contentStyle.paddingRight).toBe('8px');
+  expect(contentStyle.paddingBottom).toBe('64px');
 
-  const handleRect = drawerHandle!.getBoundingClientRect();
-  const cardRect = firstCard!.getBoundingClientRect();
-  expect(handleRect.height).toBeGreaterThan(0);
-  expect(handleRect.bottom).toBeLessThanOrEqual(cardRect.top + 1);
+  const navStyle = getComputedStyle(bottomNav!);
+  const navRect = bottomNav!.getBoundingClientRect();
+  expect(navStyle.display).toBe('flex');
+  expect(navRect.height).toBeGreaterThan(0);
+  expect(navRect.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+  expect(navRect.top).toBeGreaterThan(firstCard!.getBoundingClientRect().top);
+  expect(canvasElement.querySelector('.drawer-handle')).toBeNull();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
 }
 
 const meta = {
-  title: 'Layout/Mobile Drawer Clearance',
+  title: 'Layout/Mobile Bottom Nav Clearance',
   component: HostsFixture,
   parameters: {
     a11y: { disable: true },
@@ -197,12 +201,13 @@ export const HostsDesktop769: Story = {
   play: async ({ canvasElement }) => {
     await within(canvasElement).findByText('Edge EU Primary');
     const contentArea = canvasElement.querySelector<HTMLElement>('.content-area');
-    const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle');
+    const bottomNav = canvasElement.querySelector<HTMLElement>('.mobile-bottom-nav');
     expect(contentArea).not.toBeNull();
     expect(getComputedStyle(contentArea!).paddingTop).toBe('24px');
     expect(getComputedStyle(contentArea!).paddingLeft).toBe('24px');
-    expect(drawerHandle).not.toBeNull();
-    expect(getComputedStyle(drawerHandle!).display).toBe('none');
+    expect(canvasElement.querySelector('.drawer-handle')).toBeNull();
+    expect(bottomNav).not.toBeNull();
+    expect(getComputedStyle(bottomNav!).display).toBe('none');
   },
 };
 
@@ -212,7 +217,7 @@ export const AllSevenPagesAndStickyFilter390: Story = {
   beforeEach: mockPanelApi,
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
-    const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle')!;
+    const bottomNav = canvasElement.querySelector<HTMLElement>('.mobile-bottom-nav')!;
     const contentArea = canvas.getByTestId('shell-content');
     const firstCard = canvas.getByTestId('shell-first-card');
 
@@ -220,29 +225,20 @@ export const AllSevenPagesAndStickyFilter390: Story = {
       await userEvent.click(canvas.getByRole('button', { name: route.className }));
       await waitFor(() => {
         const style = getComputedStyle(contentArea);
-        expect(style.paddingTop).toBe('60px');
+        expect(style.paddingTop).toBe(route.expectedSidePadding);
         expect(style.paddingLeft).toBe(route.expectedSidePadding);
         expect(style.paddingRight).toBe(route.expectedSidePadding);
+        expect(style.paddingBottom).toBe('64px');
       });
-      expect(drawerHandle.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        firstCard.getBoundingClientRect().top + 1,
+      expect(bottomNav.getBoundingClientRect().top).toBeGreaterThan(
+        firstCard.getBoundingClientRect().top,
       );
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
 
       if (route.className === 'clients-page') {
         const sticky = canvas.getByTestId('clients-sticky-filter');
         expect(getComputedStyle(sticky).position).toBe('sticky');
-        expect(getComputedStyle(sticky).top).toBe('60px');
-        expect(sticky.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-          drawerHandle.getBoundingClientRect().bottom - 1,
-        );
-        const cover = getComputedStyle(contentArea, '::before');
-        expect(cover.content).not.toBe('none');
-        expect(cover.position).toBe('fixed');
-        expect(cover.height).toBe('60px');
-        expect(cover.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
-      } else {
-        expect(getComputedStyle(contentArea, '::before').content).toBe('none');
+        expect(getComputedStyle(sticky).top).toBe('0px');
       }
     }
   },

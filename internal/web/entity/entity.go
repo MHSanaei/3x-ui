@@ -48,21 +48,25 @@ type AllSetting struct {
 	NetworkTrafficMode      string `json:"networkTrafficMode" form:"networkTrafficMode" validate:"omitempty,oneof=legacy auto manual" example:"legacy"`
 	NetworkTrafficInterface string `json:"networkTrafficInterface" form:"networkTrafficInterface" example:"eth0"`
 
-	PageSize                   int    `json:"pageSize" form:"pageSize" validate:"gte=0,lte=1000"`
-	ExpireDiff                 int    `json:"expireDiff" form:"expireDiff" validate:"gte=0"`
-	TrafficDiff                int    `json:"trafficDiff" form:"trafficDiff" validate:"gte=0,lte=100"`
-	RemarkTemplate             string `json:"remarkTemplate" form:"remarkTemplate"`
-	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
-	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
-	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
-	SubHwidManualImportOnPage  bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`
-	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
-	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
-	InboundListOrder           string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`
-	SubCalendarExpireInclusive bool   `json:"subCalendarExpireInclusive" form:"subCalendarExpireInclusive"`
-	SubExpiredTemplate         string `json:"subExpiredTemplate" form:"subExpiredTemplate"`
-	SubTrafficDepletedTemplate string `json:"subTrafficDepletedTemplate" form:"subTrafficDepletedTemplate"`
-	Datepicker                 string `json:"datepicker" form:"datepicker"`
+	PageSize                       int    `json:"pageSize" form:"pageSize" validate:"gte=0,lte=1000"`
+	ExpireDiff                     int    `json:"expireDiff" form:"expireDiff" validate:"gte=0"`
+	TrafficDiff                    int    `json:"trafficDiff" form:"trafficDiff" validate:"gte=0,lte=100"`
+	RemarkTemplate                 string `json:"remarkTemplate" form:"remarkTemplate"`
+	SubShowIdentityOnAllLinks      bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
+	SubInfoNodeEnable              bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
+	SubHwidRejectWithConfig        bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
+	SubHwidManualImportOnPage      bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`
+	McpEnable                      bool   `json:"mcpEnable" form:"mcpEnable"`
+	SubHostSortMode                string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
+	InboundListOrder               string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`
+	SubCalendarExpireInclusive     bool   `json:"subCalendarExpireInclusive" form:"subCalendarExpireInclusive"`
+	SubExpiredTemplate             string `json:"subExpiredTemplate" form:"subExpiredTemplate"`
+	SubTrafficDepletedTemplate     string `json:"subTrafficDepletedTemplate" form:"subTrafficDepletedTemplate"`
+	SubPlaceholderEnable           bool   `json:"subPlaceholderEnable" form:"subPlaceholderEnable"`
+	SubPlaceholderExpiredTemplate  string `json:"subPlaceholderExpiredTemplate" form:"subPlaceholderExpiredTemplate"`
+	SubPlaceholderDepletedTemplate string `json:"subPlaceholderDepletedTemplate" form:"subPlaceholderDepletedTemplate"`
+	SubPlaceholderDisabledTemplate string `json:"subPlaceholderDisabledTemplate" form:"subPlaceholderDisabledTemplate"`
+	Datepicker                     string `json:"datepicker" form:"datepicker"`
 
 	TgBotEnable     bool   `json:"tgBotEnable" form:"tgBotEnable"`
 	TgBotToken      string `json:"tgBotToken" form:"tgBotToken"`

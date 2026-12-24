@@ -109,7 +109,14 @@
     "support": "Soporte",
     "qrTitle": "Escanea. Importa. Conéctate.",
     "qrHint": "Escanéalo con tu aplicación cliente. Mantén este código en privado.",
-    "saveQr": "Guardar QR"
+    "saveQr": "Guardar QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Tema",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "Solo Windows, con Auto system routes: all bloquea todo fuera del TUN y allexceptlan hace lo mismo pero mantiene accesible la red local; dns mantiene el DNS (puertos 53 y 853 y el servicio Cliente DNS) dentro del TUN; windnsclient cubre solo ese servicio; tcp, udp e icmp bloquean un protocolo entero; escribe tcp/PUERTO, udp/PUERTO, un PUERTO solo o un rango MIN-MAX para puertos concretos; un CIDR delante (1.1.1.0/24:53, [::/0]:all) limita el valor a esas direcciones; misconfigtun bloquea una versión de IP que ninguna ruta envía al TUN. Cualquier valor que cubra el puerto 53 necesita servidores DNS.",
         "maxVersion": "Versión máxima",
         "headerName": "Nombre de cabecera",
-        "headerValue": "Valor de cabecera"
+        "headerValue": "Valor de cabecera",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Modo",
@@ -1027,7 +1037,6 @@
       "client": "Cliente",
       "enabled": "Habilitado",
       "remaining": "Restante",
-      "expires": "Expira",
       "attachedInbounds": "Inbounds asociados",
       "selectInbound": "Selecciona uno o más inbounds",
       "selectAllInbounds": "Seleccionar todo",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "Límite de HWID",
       "fieldAdTag": "Etiqueta publicitaria",
       "fieldGroup": "Grupo",
-      "changes": "Cambios"
+      "changes": "Cambios",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "Duración",
+      "speed": "Velocidad"
     },
     "groups": {
       "name": "Nombre",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "URI de información de tráfico externo",
       "externalTrafficInformURIDesc": "Las actualizaciones de tráfico se envían a este URI.",
       "externalTrafficInformInterval": "Intervalo de aviso de tráfico externo (segundos)",
-      "restartXrayOnClientDisable": "Reiniciar Xray al desactivar un cliente",
-      "restartXrayOnClientDisableDesc": "Cuando un cliente deja de atenderse — desactivado automáticamente por vencimiento o límite de tráfico, o desactivado o eliminado a mano — reiniciar Xray para que terminen sus conexiones activas.",
-      "restartXrayOnClientDepleted": "Reiniciar Xray al agotar la cuota o vencer el cliente",
       "nodeTrafficFetchTimeout": "Tiempo de espera de tráfico del nodo (segundos)",
       "fragment": "Fragmentación",
       "fragmentDesc": "Habilitar la fragmentación para el paquete de saludo de TLS",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "En una suscripción con límite de HWID, la página de la suscripción sigue mostrando las configuraciones de MTProto, WireGuard y AmneziaWG que Telegram, AmneziaVPN y los routers importan manualmente. Cualquiera que abra el enlace de la suscripción podrá copiarlas: estas configuraciones no están vinculadas a un dispositivo. El bot de Telegram envía al cliente las mismas configuraciones.",
       "subInfoNodeEnable": "Configuración de información separada / Nodo ficticio",
       "subInfoNodeEnableDesc": "Si está activado, la información de tráfico y días restantes se muestra en un nodo SOCKS ficticio arriba, y las suscripciones caducadas o agotadas devuelven solo el estado.",
-      "subExpiredTemplate": "Plantilla de expirado",
-      "subExpiredTemplateDesc": "Plantilla para el nodo ficticio cuando la suscripción ha expirado.",
-      "subTrafficDepletedTemplate": "Plantilla de tráfico agotado",
-      "subTrafficDepletedTemplateDesc": "Plantilla para el nodo ficticio cuando el límite de tráfico se ha agotado.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Cuando una suscripción ya no puede conectarse, la lista de configuraciones se sustituye por un mensaje de estado claro que explica el motivo.",
+      "subPlaceholderEnable": "Activar mensaje de marcador",
+      "subPlaceholderEnableDesc": "Los suscriptores caducados, sin tráfico o desactivados reciben solo un mensaje de estado en lugar de sus enlaces de configuración. El mensaje aparece como un único nodo de estado.",
+      "subPlaceholderExpiredTemplate": "Mensaje de caducidad",
+      "subPlaceholderExpiredTemplateDesc": "Texto mostrado cuando la suscripción ha caducado. Admite variables como {{EMAIL}} y {{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "Mensaje de tráfico agotado",
+      "subPlaceholderDepletedTemplateDesc": "Texto mostrado cuando se agota la cuota de tráfico. Admite variables como {{EMAIL}} y {{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "Mensaje de desactivación",
+      "subPlaceholderDisabledTemplateDesc": "Texto mostrado cuando todos los clientes de la suscripción están desactivados.",
       "subHappAutoDetect": "Detección automática de cabeceras de Happ",
       "subHappAutoDetectDesc": "Inyectar automáticamente el enrutamiento y las cabeceras de Happ cuando el User-Agent del cliente indica Happ.",
       "subHappProviderId": "ID del proveedor (Provider ID)",

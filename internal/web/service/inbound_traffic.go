@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -37,7 +38,12 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 
 func (s *InboundService) AddTrafficContext(ctx context.Context, inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
 	return s.addTrafficContext(ctx, func(tx *gorm.DB) error {
-		return s.accountInboundTraffic(tx, inboundTraffics, clientTraffics)
+		if err := s.accountInboundTraffic(tx, inboundTraffics, clientTraffics); err != nil {
+			return err
+		}
+		// Sidecar protocols (VPN, MTProto) never cross an Xray outbound, so
+		// their net deltas are the only source for outbound stats.
+		return (&outbound.OutboundService{}).AddTrafficTx(tx, inboundTraffics)
 	})
 }
 

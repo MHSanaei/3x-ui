@@ -1,0 +1,106 @@
+/* Design tokens shared by the panel and login bundles: indigo → violet brand,
+   soft surfaces, elevation and radius scale. */
+/* The bundled Vazirmatn covers Persian and Latin, so every panel locale uses it. */
+html,
+body {
+  font-family: 'Vazirmatn Variable', 'Vazirmatn', system-ui, sans-serif !important;
+}
+
+:root {
+  --xui-brand-50: #eef2ff;
+  --xui-brand-100: #e0e7ff;
+  --xui-brand-200: #c7d2fe;
+  --xui-brand-300: #a5b4fc;
+  --xui-brand-400: #818cf8;
+  --xui-brand-500: #6366f1;
+  --xui-brand-600: #4f46e5;
+  --xui-brand-700: #4338ca;
+  --xui-violet-400: #a78bfa;
+  --xui-violet-500: #8b5cf6;
+  --xui-violet-600: #7c3aed;
+
+  --xui-brand: var(--xui-brand-500);
+  --xui-brand-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+  --xui-brand-gradient-soft: linear-gradient(135deg, rgb(99 102 241 / 12%), rgb(139 92 246 / 12%));
+
+  --xui-radius-xs: 6px;
+  --xui-radius-sm: 8px;
+  --xui-radius-md: 12px;
+  --xui-radius-lg: 16px;
+  --xui-radius-xl: 20px;
+
+  --xui-transition: 0.2s ease;
+}
+
+body.light {
+  --xui-page: #f4f5fb;
+  --xui-page-glow:
+    radial-gradient(1100px 500px at 100% -10%, rgb(139 92 246 / 10%), transparent 60%),
+    radial-gradient(900px 480px at -10% 0%, rgb(99 102 241 / 10%), transparent 55%);
+  --xui-surface: #ffffff;
+  --xui-surface-muted: #f6f7fd;
+  --xui-border: #e4e7f2;
+  --xui-border-strong: #d4d8ea;
+  --xui-text: #101322;
+  --xui-text-soft: #5b6178;
+  --xui-shadow-card: 0 1px 2px rgb(15 23 42 / 4%);
+  --xui-shadow-card-hover: 0 1px 3px rgb(15 23 42 / 8%);
+  --xui-shadow-pop: 0 6px 16px -6px rgb(15 23 42 / 14%);
+  --xui-glow: 0 0 0 4px rgb(99 102 241 / 14%);
+}
+
+body.dark {
+  --xui-page: #0e1018;
+  --xui-page-glow:
+    radial-gradient(1100px 500px at 100% -10%, rgb(139 92 246 / 16%), transparent 60%),
+    radial-gradient(900px 480px at -10% 0%, rgb(99 102 241 / 14%), transparent 55%);
+  --xui-surface: #151827;
+  --xui-surface-muted: #1a1e31;
+  --xui-border: #252a44;
+  --xui-border-strong: #343a5c;
+  --xui-text: #eef1ff;
+  --xui-text-soft: #9aa3c7;
+  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 3%) inset;
+  --xui-shadow-card-hover: 0 2px 6px rgb(0 0 0 / 35%);
+  --xui-shadow-pop: 0 8px 20px -8px rgb(0 0 0 / 55%);
+  --xui-glow: 0 0 0 4px rgb(129 140 248 / 20%);
+}
+
+html[data-theme='ultra-dark'] body.dark {
+  --xui-page: #05060b;
+  --xui-page-glow:
+    radial-gradient(1100px 500px at 100% -10%, rgb(139 92 246 / 12%), transparent 60%),
+    radial-gradient(900px 480px at -10% 0%, rgb(99 102 241 / 10%), transparent 55%);
+  --xui-surface: #0c0e18;
+  --xui-surface-muted: #11131f;
+  --xui-border: #1c2035;
+  --xui-border-strong: #2a3050;
+  --xui-shadow-card: 0 1px 0 rgb(255 255 255 / 2%) inset;
+  --xui-shadow-card-hover: 0 2px 6px rgb(0 0 0 / 45%);
+}
+
+::selection {
+  background: rgb(99 102 241 / 28%);
+}
+
+/* Slim brand-tinted scrollbars keep dense tables from feeling heavy. */
+body.light ::-webkit-scrollbar-thumb {
+  background: rgb(99 102 241 / 28%);
+  border-radius: 999px;
+}
+body.light ::-webkit-scrollbar-thumb:hover {
+  background: rgb(99 102 241 / 45%);
+}
+body.dark ::-webkit-scrollbar-thumb {
+  background: rgb(129 140 248 / 26%);
+  border-radius: 999px;
+}
+body.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgb(129 140 248 / 42%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --xui-transition: 0s;
+  }
+}

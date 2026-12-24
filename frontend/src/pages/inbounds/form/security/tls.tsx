@@ -223,6 +223,7 @@ function EchKeySection({ saving, getNewEchCert, clearEchCert }: EchKeySectionPro
         <Input placeholder={t('pages.inbounds.form.echKeyHint')} />
       </FormField>
       <Alert
+        className="inbound-helper-alert"
         type="info"
         showIcon
         data-testid="ech-cdn-warning"

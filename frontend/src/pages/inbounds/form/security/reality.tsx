@@ -109,6 +109,7 @@ export default function RealityForm({
   return (
     <>
       <Alert
+        className="inbound-helper-alert"
         type="info"
         showIcon
         style={{ marginBottom: 12 }}
@@ -346,42 +347,45 @@ export default function RealityForm({
         <Input placeholder="/path/to/sslkeylog.txt" />
       </FormField>
       <Collapse
+        className="inbound-limit-fallback"
         style={{ marginBottom: 14 }}
         items={[
           {
             key: 'limitFallback',
             label: t('pages.inbounds.form.limitFallback'),
             children: (
-              <>
+              <div className="inbound-limit-fallback-grid">
                 {(['limitFallbackUpload', 'limitFallbackDownload'] as const).map((dir) => (
-                  <div key={dir}>
+                  <section key={dir} className="inbound-limit-fallback-section">
                     <Divider style={{ margin: '0 0 14px 0' }}>
                       {t(`pages.inbounds.form.${dir}`)}
                     </Divider>
-                    <FormField
-                      name={['streamSettings', 'realitySettings', dir, 'afterBytes']}
-                      label={t('pages.inbounds.form.afterBytes')}
-                      tooltip={t('pages.inbounds.form.afterBytesTip')}
-                    >
-                      <InputNumber min={0} />
-                    </FormField>
-                    <FormField
-                      name={['streamSettings', 'realitySettings', dir, 'bytesPerSec']}
-                      label={t('pages.inbounds.form.bytesPerSec')}
-                      tooltip={t('pages.inbounds.form.bytesPerSecTip')}
-                    >
-                      <InputNumber min={0} />
-                    </FormField>
-                    <FormField
-                      name={['streamSettings', 'realitySettings', dir, 'burstBytesPerSec']}
-                      label={t('pages.inbounds.form.burstBytesPerSec')}
-                      tooltip={t('pages.inbounds.form.burstBytesPerSecTip')}
-                    >
-                      <InputNumber min={0} />
-                    </FormField>
-                  </div>
+                    <div className="inbound-limit-fallback-fields">
+                      <FormField
+                        name={['streamSettings', 'realitySettings', dir, 'afterBytes']}
+                        label={t('pages.inbounds.form.afterBytes')}
+                        tooltip={t('pages.inbounds.form.afterBytesTip')}
+                      >
+                        <InputNumber min={0} />
+                      </FormField>
+                      <FormField
+                        name={['streamSettings', 'realitySettings', dir, 'bytesPerSec']}
+                        label={t('pages.inbounds.form.bytesPerSec')}
+                        tooltip={t('pages.inbounds.form.bytesPerSecTip')}
+                      >
+                        <InputNumber min={0} />
+                      </FormField>
+                      <FormField
+                        name={['streamSettings', 'realitySettings', dir, 'burstBytesPerSec']}
+                        label={t('pages.inbounds.form.burstBytesPerSec')}
+                        tooltip={t('pages.inbounds.form.burstBytesPerSecTip')}
+                      >
+                        <InputNumber min={0} />
+                      </FormField>
+                    </div>
+                  </section>
                 ))}
-              </>
+              </div>
             ),
           },
         ]}

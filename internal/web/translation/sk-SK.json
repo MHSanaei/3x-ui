@@ -109,7 +109,14 @@
     "support": "Podpora",
     "qrTitle": "Naskenovať. Importovať. Pripojiť sa.",
     "qrHint": "Naskenujte kód v klientskej aplikácii. Nikomu ho nesprístupňujte.",
-    "saveQr": "Uložiť QR kód"
+    "saveQr": "Uložiť QR kód",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Vzhľad",
@@ -841,7 +848,10 @@
         "autoSystemWfpBlockLeakTooltip": "Iba pre Windows s automatickými systémovými trasami: all zablokuje všetko mimo TUN, allexceptlan tiež, ale ponechá dostupnú lokálnu sieť; dns ponechá DNS (porty 53 a 853 a službu DNS Client) v TUN; windnsclient pokrýva iba túto službu; tcp, udp a icmp blokujú celý protokol; pre konkrétne porty zadajte tcp/PORT, udp/PORT, samotný PORT alebo rozsah OD-DO; CIDR na začiatku (1.1.1.0/24:53, [::/0]:all) obmedzí hodnotu na tieto adresy; misconfigtun zablokuje verziu IP, pre ktorú nevedie žiadna trasa do TUN. Každá hodnota pokrývajúca port 53 vyžaduje DNS servery.",
         "maxVersion": "Maximálna verzia",
         "headerName": "Názov hlavičky",
-        "headerValue": "Hodnota hlavičky"
+        "headerValue": "Hodnota hlavičky",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Režim",
@@ -1027,7 +1037,6 @@
       "client": "Klient",
       "enabled": "Zapnutý",
       "remaining": "Zostáva",
-      "expires": "Platnosť",
       "attachedInbounds": "Priradené vstupy",
       "selectInbound": "Vyberte jeden alebo viac vstupov",
       "selectAllInbounds": "Vybrať všetko",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "Limit HWID",
       "fieldAdTag": "Reklamný štítok",
       "fieldGroup": "Skupina",
-      "changes": "Zmeny"
+      "changes": "Zmeny",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "Platnosť",
+      "speed": "Rýchlosť"
     },
     "groups": {
       "name": "Názov",
@@ -1777,9 +1794,6 @@
       "externalTrafficInformURI": "URI externého hlásenia spotreby",
       "externalTrafficInformURIDesc": "Na túto URI sa posielajú aktualizácie spotreby.",
       "externalTrafficInformInterval": "Interval externých upozornení o prevádzke (sekundy)",
-      "restartXrayOnClientDisable": "Reštartovať Xray po vypnutí klienta",
-      "restartXrayOnClientDisableDesc": "Keď klient stratí prístup pre skončenú platnosť alebo vyčerpaný limit, prípadne ho správca vypne či odstráni, reštartovať Xray a ukončiť jeho existujúce spojenia.",
-      "restartXrayOnClientDepleted": "Reštartovať Xray pri vyčerpaní kvóty alebo vypršaní klienta",
       "nodeTrafficFetchTimeout": "Časový limit načítania prevádzky uzla (sekundy)",
       "fragment": "Fragmentácia",
       "fragmentDesc": "Zapnúť delenie paketu TLS hello.",
@@ -2070,10 +2084,16 @@
       "subHwidManualImportOnPageDesc": "Pri predplatnom s limitom HWID stránka predplatného naďalej zobrazuje konfigurácie MTProto, WireGuard a AmneziaWG, ktoré Telegram, AmneziaVPN a routery importujú ručne. Ktokoľvek, kto otvorí odkaz na predplatné, ich môže skopírovať: tieto konfigurácie nie sú viazané na zariadenie. Telegram bot posiela klientovi tie isté konfigurácie.",
       "subInfoNodeEnable": "Samostatný informačný profil",
       "subInfoNodeEnableDesc": "Názov a zostávajúce dáta/dni sa zobrazia hore ako samostatný nefunkčný profil SOCKS. Odbery so skončenou platnosťou alebo vyčerpaným limitom potom vrátia iba stavový profil.",
-      "subExpiredTemplate": "Šablóna skončenej platnosti",
-      "subExpiredTemplateDesc": "Šablóna informačného profilu pre účet so skončenou platnosťou.",
-      "subTrafficDepletedTemplate": "Šablóna vyčerpaného limitu",
-      "subTrafficDepletedTemplateDesc": "Šablóna informačného profilu pre účet s vyčerpaným dátovým limitom.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Keď sa predplatné už nemôže pripojiť, zoznam konfigurácií sa nahradí jednou jasnou správou o dôvode.",
+      "subPlaceholderEnable": "Povoliť zástupnú správu",
+      "subPlaceholderEnableDesc": "Expirovaní, vyčerpaní alebo zakázaní odberatelia dostanú namiesto odkazov na konfigurácie iba jednu stavovú správu. Správa sa zobrazí ako jeden stavový uzol.",
+      "subPlaceholderExpiredTemplate": "Správa o expirácii",
+      "subPlaceholderExpiredTemplateDesc": "Text zobrazený po skončení platnosti predplatného. Podporuje premenné ako {{EMAIL}} a {{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "Správa o vyčerpaní limitu",
+      "subPlaceholderDepletedTemplateDesc": "Text zobrazený po vyčerpaní dátového limitu. Podporuje premenné ako {{EMAIL}} a {{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "Správa o deaktivácii",
+      "subPlaceholderDisabledTemplateDesc": "Text zobrazený, keď sú všetci klienti predplatného zakázaní.",
       "subHappAutoDetect": "Automaticky rozpoznať hlavičky Happ",
       "subHappAutoDetectDesc": "Automaticky pridať smerovanie a hlavičky Happ, ak hlavička User-Agent označuje Happ.",
       "subHappProviderId": "ID poskytovateľa",

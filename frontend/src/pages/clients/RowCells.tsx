@@ -1,9 +1,8 @@
 import { memo, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Popover, Switch, Tag, Tooltip } from 'antd';
+import { Button, Popover, Space, Tag, Tooltip } from 'antd';
 import {
-  CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   InfoCircleOutlined,
@@ -14,114 +13,88 @@ import {
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
-import { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
+import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedTag';
+import { SPEED_TAG_CLASS_NAME, SPEED_TAG_STYLE } from '@/components/utility/speedTagStyle';
 
 const ICON_BUTTON_STYLE = { fontSize: 15 } as const;
 
 interface ClientRowActionsProps {
   email: string;
-  enabled?: boolean;
-  toggling?: boolean;
-  onToggleEnable?: (email: string, next: boolean) => void;
   onShowQr: (email: string) => void;
   onShowInfo: (email: string) => void;
   onResetTraffic: (email: string) => void;
   onEdit: (email: string) => void;
-  onClone: (email: string) => void;
   onDelete: (email: string) => void;
 }
 
-// Keep actions keyed by email so traffic pushes do not realign every row tooltip.
-// The page resolves the live row when an operator invokes an action.
+// Five Tooltip-wrapped buttons per row, none of which depend on traffic. Left
+// inline they re-ran rc-tooltip's alignment machinery for every visible row on
+// every traffic push — 125 Tooltips on a 25-row page, five seconds apart.
+// Keyed on the email rather than the row object, because a push replaces the row
+// object of every client whose counters moved; the page resolves the live row.
 export const ClientRowActions = memo(function ClientRowActions({
   email,
-  enabled = false,
-  toggling = false,
-  onToggleEnable,
   onShowQr,
   onShowInfo,
   onResetTraffic,
   onEdit,
-  onClone,
   onDelete,
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
   return (
-    <div className="client-actions-cell-inner">
-      <div className="client-actions-grid">
-        <Tooltip title={t('pages.clients.qrCode')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<QrcodeOutlined aria-hidden />}
-            aria-label={t('pages.clients.qrCode')}
-            onClick={() => onShowQr(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.clients.clientInfo')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<InfoCircleOutlined aria-hidden />}
-            aria-label={t('pages.clients.clientInfo')}
-            onClick={() => onShowInfo(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.clone')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<CopyOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.clone')}
-            onClick={() => onClone(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('pages.inbounds.resetTraffic')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<RetweetOutlined aria-hidden />}
-            aria-label={t('pages.inbounds.resetTraffic')}
-            onClick={() => onResetTraffic(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('edit')}>
-          <Button
-            size="small"
-            type="text"
-            style={ICON_BUTTON_STYLE}
-            icon={<EditOutlined aria-hidden />}
-            aria-label={t('edit')}
-            onClick={() => onEdit(email)}
-          />
-        </Tooltip>
-        <Tooltip title={t('delete')}>
-          <Button
-            size="small"
-            type="text"
-            danger
-            style={ICON_BUTTON_STYLE}
-            icon={<DeleteOutlined aria-hidden />}
-            aria-label={t('delete')}
-            onClick={() => onDelete(email)}
-          />
-        </Tooltip>
-      </div>
-      {onToggleEnable && (
-        <Switch
-          checked={enabled}
+    <Space size={4}>
+      <Tooltip title={t('pages.clients.qrCode')}>
+        <Button
           size="small"
-          loading={toggling}
-          title={t('pages.clients.enabled')}
-          aria-label={t('pages.clients.enabled')}
-          onChange={(next) => onToggleEnable(email, next)}
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<QrcodeOutlined aria-hidden />}
+          aria-label={t('pages.clients.qrCode')}
+          onClick={() => onShowQr(email)}
         />
-      )}
-    </div>
+      </Tooltip>
+      <Tooltip title={t('pages.clients.clientInfo')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<InfoCircleOutlined aria-hidden />}
+          aria-label={t('pages.clients.clientInfo')}
+          onClick={() => onShowInfo(email)}
+        />
+      </Tooltip>
+      <Tooltip title={t('pages.inbounds.resetTraffic')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<RetweetOutlined aria-hidden />}
+          aria-label={t('pages.inbounds.resetTraffic')}
+          onClick={() => onResetTraffic(email)}
+        />
+      </Tooltip>
+      <Tooltip title={t('edit')}>
+        <Button
+          size="small"
+          type="text"
+          style={ICON_BUTTON_STYLE}
+          icon={<EditOutlined aria-hidden />}
+          aria-label={t('edit')}
+          onClick={() => onEdit(email)}
+        />
+      </Tooltip>
+      <Tooltip title={t('delete')}>
+        <Button
+          size="small"
+          type="text"
+          danger
+          style={ICON_BUTTON_STYLE}
+          icon={<DeleteOutlined aria-hidden />}
+          aria-label={t('delete')}
+          onClick={() => onDelete(email)}
+        />
+      </Tooltip>
+    </Space>
   );
 });
 
@@ -230,4 +203,29 @@ export const ClientStatusSpeedCell = memo(function ClientStatusSpeedCell({
       )}
     </div>
   );
+});
+
+// Same store contract as ClientStatusSpeedCell, for the fork's separate Speed column.
+interface ClientSpeedCellProps {
+  email: string;
+  speedStore: ClientSpeedStore;
+}
+
+export const ClientSpeedCell = memo(function ClientSpeedCell({
+  email,
+  speedStore,
+}: ClientSpeedCellProps) {
+  const speed = useSyncExternalStore(
+    speedStore.subscribe,
+    () => speedStore.getSpeed(email),
+    () => speedStore.getSpeed(email),
+  );
+  if (!isActiveSpeed(speed)) {
+    return (
+      <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
+        —
+      </Tag>
+    );
+  }
+  return <ClientSpeedTag speed={speed} tableCell />;
 });

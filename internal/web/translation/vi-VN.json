@@ -109,7 +109,14 @@
     "support": "Hỗ trợ",
     "qrTitle": "Quét. Nhập. Kết nối.",
     "qrHint": "Quét bằng ứng dụng khách. Không chia sẻ mã này cho người khác.",
-    "saveQr": "Lưu QR"
+    "saveQr": "Lưu QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Chủ đề",
@@ -840,7 +847,10 @@
         "autoSystemWfpBlockLeakTooltip": "Chỉ Windows, cùng với Auto system routes: all chặn mọi thứ bên ngoài TUN, allexceptlan cũng vậy nhưng vẫn cho truy cập mạng nội bộ; dns giữ DNS (cổng 53 và 853 và dịch vụ DNS Client) bên trong TUN; windnsclient chỉ áp dụng cho dịch vụ đó; tcp, udp và icmp chặn cả giao thức; nhập tcp/CỔNG, udp/CỔNG, chỉ CỔNG hoặc dải THẤP-CAO cho các cổng cụ thể; CIDR đặt phía trước (1.1.1.0/24:53, [::/0]:all) giới hạn giá trị ở các địa chỉ đó; misconfigtun chặn phiên bản IP mà không tuyến nào đưa vào TUN. Mọi giá trị bao gồm cổng 53 đều cần máy chủ DNS.",
         "maxVersion": "Phiên bản tối đa",
         "headerName": "Tên header",
-        "headerValue": "Giá trị header"
+        "headerValue": "Giá trị header",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Chế độ",
@@ -1027,7 +1037,6 @@
       "client": "Khách hàng",
       "enabled": "Đã bật",
       "remaining": "Còn lại",
-      "expires": "Hết hạn",
       "attachedInbounds": "Inbound đã gắn",
       "selectInbound": "Chọn một hoặc nhiều inbound",
       "selectAllInbounds": "Chọn tất cả",
@@ -1232,7 +1241,15 @@
       "fieldLimitHwid": "Hạn mức HWID",
       "fieldAdTag": "Nhãn quảng cáo",
       "fieldGroup": "Nhóm",
-      "changes": "Thay đổi"
+      "changes": "Thay đổi",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:",
+      "duration": "Thời hạn",
+      "speed": "Tốc độ"
     },
     "groups": {
       "name": "Tên",
@@ -1643,9 +1660,6 @@
       "externalTrafficInformURI": "URI thông báo lưu lượng truy cập bên ngoài",
       "externalTrafficInformURIDesc": "Cập nhật lưu lượng truy cập được gửi tới URI này.",
       "externalTrafficInformInterval": "Khoảng thời gian thông báo lưu lượng ra ngoài (giây)",
-      "restartXrayOnClientDisable": "Khởi Động Lại Xray Sau Khi Vô Hiệu Hóa Máy Khách",
-      "restartXrayOnClientDisableDesc": "Khi một máy khách không còn được phục vụ — bị vô hiệu hóa tự động do hết hạn hoặc giới hạn lưu lượng, hoặc bị vô hiệu hóa hay xóa thủ công — hãy khởi động lại Xray để các kết nối đang mở của nó kết thúc.",
-      "restartXrayOnClientDepleted": "Khởi động lại Xray khi máy khách hết hạn mức hoặc hết hạn",
       "nodeTrafficFetchTimeout": "Thời gian chờ lấy lưu lượng nút (giây)",
       "fragment": "Sự phân mảnh",
       "fragmentDesc": "Kích hoạt phân mảnh cho gói TLS hello",
@@ -1940,10 +1954,16 @@
       "subHwidManualImportOnPageDesc": "Với gói đăng ký có giới hạn HWID, trang đăng ký vẫn hiển thị các cấu hình MTProto, WireGuard và AmneziaWG mà Telegram, AmneziaVPN và bộ định tuyến nhập thủ công. Bất kỳ ai mở liên kết đăng ký đều có thể sao chép chúng: các cấu hình này không gắn với thiết bị nào. Bot Telegram cũng gửi các cấu hình này cho khách hàng.",
       "subInfoNodeEnable": "Cấu hình thông tin riêng / Nút ảo",
       "subInfoNodeEnableDesc": "Khi bật, ghi chú và lưu lượng/ngày còn lại sẽ hiển thị dưới dạng cấu hình SOCKS ảo riêng ở trên cùng, và đăng ký hết hạn/hết dung lượng chỉ trả về cấu hình trạng thái.",
-      "subExpiredTemplate": "Mẫu hết hạn",
-      "subExpiredTemplateDesc": "Mẫu cho cấu hình ảo khi tài khoản đăng ký đã hết hạn.",
-      "subTrafficDepletedTemplate": "Mẫu hết dung lượng",
-      "subTrafficDepletedTemplateDesc": "Mẫu cho cấu hình ảo khi tài khoản đăng ký đã dùng hết dung lượng.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Khi gói đăng ký không thể kết nối nữa, danh sách cấu hình được thay bằng một thông báo trạng thái rõ ràng giải thích lý do.",
+      "subPlaceholderEnable": "Bật thông báo thay thế",
+      "subPlaceholderEnableDesc": "Người dùng hết hạn, hết lưu lượng hoặc bị vô hiệu hóa chỉ nhận một thông báo trạng thái thay cho liên kết cấu hình. Thông báo hiển thị dưới dạng một nút trạng thái.",
+      "subPlaceholderExpiredTemplate": "Thông báo hết hạn",
+      "subPlaceholderExpiredTemplateDesc": "Nội dung hiển thị khi gói đăng ký hết hạn. Hỗ trợ biến như {{EMAIL}} và {{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "Thông báo hết lưu lượng",
+      "subPlaceholderDepletedTemplateDesc": "Nội dung hiển thị khi hết hạn mức lưu lượng. Hỗ trợ biến như {{EMAIL}} và {{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "Thông báo vô hiệu hóa",
+      "subPlaceholderDisabledTemplateDesc": "Nội dung hiển thị khi tất cả máy khách của gói đăng ký bị vô hiệu hóa.",
       "subHappAutoDetect": "Tự động nhận diện header Happ",
       "subHappAutoDetectDesc": "Tự động chèn định tuyến và header Happ khi User-Agent của ứng dụng khách cho thấy đó là Happ.",
       "subHappProviderId": "ID nhà cung cấp (Provider ID)",

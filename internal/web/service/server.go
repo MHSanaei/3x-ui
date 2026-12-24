@@ -1334,6 +1334,20 @@ func (s *ServerService) UpdateXray(version string) error {
 		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
+	if xrayCorePatchBuild != nil {
+		patched, patchErr := xrayCorePatchBuild(version, staged)
+		if patchErr != nil {
+			return fmt.Errorf("xray %s was not installed: targeted-cutoff patch failed: %w", version, patchErr)
+		}
+		if patched != staged {
+			defer os.Remove(patched)
+			if patchCheckErr := xray.CheckConfig(patched, xrayConfig); patchCheckErr != nil {
+				return fmt.Errorf("xray %s patched core failed the config check and was not installed: %w", version, patchCheckErr)
+			}
+			staged = patched
+		}
+	}
+
 	if runtime.GOOS == "windows" {
 		// Windows cannot replace a running executable.
 		if err := s.stopXrayService(XrayOriginBinaryUpdate); err != nil {

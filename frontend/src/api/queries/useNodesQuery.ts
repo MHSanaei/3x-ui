@@ -90,10 +90,11 @@ async function fetchNodes(): Promise<NodeRecord[]> {
   return Array.isArray(validated.obj) ? validated.obj : [];
 }
 
-export function useNodesQuery() {
+export function useNodesQuery(options: { enabled?: boolean } = {}) {
   const query = useQuery({
     queryKey: keys.nodes.list(),
     queryFn: fetchNodes,
+    enabled: options.enabled ?? true,
   });
 
   const nodes = useMemo(() => query.data ?? [], [query.data]);

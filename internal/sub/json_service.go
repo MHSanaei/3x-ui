@@ -372,7 +372,9 @@ func (s *SubJsonService) getJSON(subId, host string, alwaysReturnArray bool, obs
 	traffic.Enable = hasEnabledClient
 	header = subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
+	if mode, remark := subReq.resolvePlaceholderRemark(subId, emails, traffic); mode != placeholderNone {
+		configArray = []json_util.RawMessage{s.genStatusNodeConfig(statusNode{remark: remark})}
+	} else if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
 		dummyConfig := s.genStatusNodeConfig(statusNode{remark: remark})
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
 			configArray = []json_util.RawMessage{dummyConfig}
