@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // Payloads come from the descriptors, so a field that moves away from the number
@@ -31,12 +32,11 @@ func TestEveryRepeatedFieldHasItsWireCap(t *testing.T) {
 	hostGroups := envelope(EnvelopeLimits{MaxHostGroups: 2})
 	client := func(raw []byte) error { return ValidateClientRequestBounds(raw, 2) }
 	rebind := func(raw []byte) error { return ValidateMoveRebindBounds(raw, 2) }
+	// Handlers count these by number with their own cap, which this package cannot run.
+	var inHandler check
 
-	for _, root := range []struct {
-		message proto.Message
-		caps    map[string]check
-	}{
-		{&Envelope{}, map[string]check{
+	capsOf := map[protoreflect.Name]map[string]check{
+		"Envelope": {
 			"traffic_snapshot.structure.inbounds":                 inbounds,
 			"traffic_snapshot.structure.inbounds.client_stats":    snapshotClients,
 			"traffic_snapshot.structure.attachments":              snapshotClients,
@@ -77,29 +77,49 @@ func TestEveryRepeatedFieldHasItsWireCap(t *testing.T) {
 			"server_status.node_online.hosts":             mapValues,
 			"server_status.node_online.hosts.emails":      mapValues,
 			"server_status.node_online.hosts.active":      mapValues,
-		}},
-		{&ClientCreateRequest{}, map[string]check{
+		},
+		"ClientCreateRequest": {
 			"client.wireguard_devices.items":               client,
 			"client.wireguard_devices.items.allowed_ips":   client,
 			"client.allowed_ips.values":                    client,
 			"client.client_host_rule_ids.values":           client,
 			"client.allowed_ips_by_inbound.entries":        client,
 			"client.allowed_ips_by_inbound.entries.values": client,
-			"inbound_ids": nil, // counted by the create handler with its own cap
-		}},
-		{&InboundMovePeerRequest{}, map[string]check{
-			"rebind.required": rebind,
-		}},
-	} {
-		message := root.message.ProtoReflect()
+			"inbound_ids": inHandler,
+		},
+		"ClientUpdateRequest": {
+			"client.wireguard_devices.items":               client,
+			"client.wireguard_devices.items.allowed_ips":   client,
+			"client.allowed_ips.values":                    client,
+			"client.client_host_rule_ids.values":           client,
+			"client.allowed_ips_by_inbound.entries":        client,
+			"client.allowed_ips_by_inbound.entries.values": client,
+		},
+		"InboundMovePeerRequest":      {"rebind.required": rebind},
+		"ClientDetachRequest":         {"inbound_ids": inHandler},
+		"BulkResetTrafficRequest":     {"emails": inHandler},
+		"GuardedRemarkRequest":        {"delete_fence_emails": inHandler},
+		"PushClientTrafficsRequest":   {"traffics": inHandler},
+		"DropDepletedSessionsRequest": {"emails": inHandler},
+		"DepletionEmailsRequest":      {"emails": inHandler},
+		"InboundClientIpsList":        {"items": inHandler},
+	}
+	roots := decodedMessages(t)
+	for name := range capsOf {
+		if !slices.ContainsFunc(roots, func(root protoreflect.Message) bool { return root.Descriptor().Name() == name }) {
+			t.Errorf("%s is not decoded on its own any more", name)
+		}
+	}
+	for _, message := range roots {
 		t.Run(string(message.Descriptor().Name()), func(t *testing.T) {
+			caps := capsOf[message.Descriptor().Name()]
 			found := map[string]bool{}
 			walkRepeated(message.Descriptor(), nil, func(path []protoreflect.FieldDescriptor) {
 				name, field := pathName(path), path[len(path)-1]
 				found[name] = true
-				bounded, listed := root.caps[name]
+				bounded, listed := caps[name]
 				if !listed {
-					t.Errorf("%s (%s, field %d) is a new repeated field: count it in limits.go before Unmarshal, then list its cap here",
+					t.Errorf("%s (%s, field %d) is a new repeated field: count it before Unmarshal, then list its cap here",
 						name, field.FullName(), field.Number())
 				}
 				if bounded == nil {
@@ -113,9 +133,9 @@ func TestEveryRepeatedFieldHasItsWireCap(t *testing.T) {
 						name, field.Kind(), field.FullName(), field.Number(), err)
 				}
 			})
-			for name := range root.caps {
+			for name := range caps {
 				if !found[name] {
-					t.Errorf("%s is not a repeated field of the schema any more, but limits.go still scans for it", name)
+					t.Errorf("%s is not a repeated field of the schema any more, but it is still counted", name)
 				}
 			}
 		})
@@ -192,6 +212,33 @@ func TestProjectionDropsOnlyClientStats(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every message no other message holds, so the reply envelope and all request bodies.
+func decodedMessages(t *testing.T) []protoreflect.Message {
+	t.Helper()
+	messages := File_node_wire_proto.Messages()
+	held := map[protoreflect.FullName]bool{}
+	for i := range messages.Len() {
+		for j := range messages.Get(i).Fields().Len() {
+			if item := itemMessage(messages.Get(i).Fields().Get(j)); item != nil {
+				held[item.FullName()] = true
+			}
+		}
+	}
+	// A request body too, although Envelope holds it.
+	decoded := []protoreflect.Message{(&InboundClientIpsList{}).ProtoReflect()}
+	for i := range messages.Len() {
+		if held[messages.Get(i).FullName()] {
+			continue
+		}
+		message, err := protoregistry.GlobalTypes.FindMessageByName(messages.Get(i).FullName())
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded = append(decoded, message.New())
+	}
+	return decoded
 }
 
 func walkRepeated(message protoreflect.MessageDescriptor, path []protoreflect.FieldDescriptor, visit func([]protoreflect.FieldDescriptor)) {
