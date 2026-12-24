@@ -40,6 +40,70 @@ func TestSetupRejectsChangedPanelDatabaseEnvironment(t *testing.T) {
 	}
 }
 
+func TestOfflinePanelServiceConfigOverrides(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "x-ui")
+	const dsn = "postgres://panel:SecretPass999@127.0.0.1:55432/xui?sslmode=disable"
+	if err := os.WriteFile(envPath, []byte("XUI_DB_TYPE=postgres\nXUI_DB_DSN="+dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflictEnv := filepath.Join(dir, "override.env")
+	if err := os.WriteFile(conflictEnv, []byte("XUI_DB_DSN=postgres://panel:OtherSecret@127.0.0.1:55433/other?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	matchingEnv := filepath.Join(dir, "extra-ok.env")
+	if err := os.WriteFile(matchingEnv, []byte("OTHER_KEY=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := verifyOfflinePanelServiceConfig(envPath, "postgres", dsn, "not-found", "", ""); err != nil {
+		t.Fatalf("not-found service rejected: %v", err)
+	}
+	if err := verifyOfflinePanelServiceConfig(envPath, "postgres", dsn, "loaded", "", envPath+" (ignore_errors=yes) "+matchingEnv+" (ignore_errors=yes)"); err != nil {
+		t.Fatalf("matching offline unit rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		loadState string
+		envProp   string
+		envFiles  string
+	}{
+		{name: "masked service", loadState: "masked", envFiles: envPath + " (ignore_errors=yes)"},
+		{name: "conflicting Environment DSN", loadState: "loaded", envProp: "XUI_DB_DSN=postgres://panel:OtherSecret@127.0.0.1:55433/other", envFiles: envPath + " (ignore_errors=yes)"},
+		{name: "conflicting Environment type", loadState: "loaded", envProp: "XUI_DB_TYPE=sqlite", envFiles: envPath + " (ignore_errors=yes)"},
+		{name: "conflicting additional EnvironmentFile", loadState: "loaded", envFiles: envPath + " (ignore_errors=yes) " + conflictEnv + " (ignore_errors=no)"},
+		{name: "missing reference to installed env file", loadState: "loaded", envFiles: matchingEnv + " (ignore_errors=yes)"},
+		{name: "malformed Environment quotes", loadState: "loaded", envProp: `XUI_DB_TYPE="postgres`, envFiles: envPath + " (ignore_errors=yes)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyOfflinePanelServiceConfig(envPath, "postgres", dsn, tc.loadState, tc.envProp, tc.envFiles)
+			if err == nil {
+				t.Fatalf("%s was unexpectedly accepted", tc.name)
+			}
+			if strings.Contains(err.Error(), "SecretPass999") || strings.Contains(err.Error(), "OtherSecret") {
+				t.Fatalf("%s leaked credentials: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestComputeTraverseACLSpecPreservesMasks(t *testing.T) {
+	spec, err := computeTraverseACLSpec("user::rwx\ngroup::---\nother::---\n", "xui-pg-maintenance")
+	if err != nil || spec != "u:xui-pg-maintenance:--x,m::--x" {
+		t.Fatalf("basic dir spec = %q, %v", spec, err)
+	}
+	spec, err = computeTraverseACLSpec("user::rwx\ngroup::r-x\ngroup:dba:r-x\nmask::r-x\nother::---\n", "xui-pg-maintenance")
+	if err != nil || spec != "u:xui-pg-maintenance:--x" {
+		t.Fatalf("permissive mask spec = %q, %v", spec, err)
+	}
+	if _, err := computeTraverseACLSpec("user::rwx\ngroup::rwx\ngroup:dba:rwx\t#effective:rw-\nmask::rw-\nother::---\n", "xui-pg-maintenance"); err == nil {
+		t.Fatal("restrictive mask without x was unexpectedly accepted")
+	}
+	if _, err := computeTraverseACLSpec("user::rwx\nuser:xui-pg-maintenance:---\ngroup::---\nmask::---\nother::---\n", "xui-pg-maintenance"); err == nil {
+		t.Fatal("existing runner ACL entry was unexpectedly overwritten")
+	}
+}
+
 func TestCLISettingEnablePostgresAutoMaintenanceRejectsSQLite(t *testing.T) {
 	t.Setenv("XUI_DB_TYPE", "sqlite")
 	t.Setenv("XUI_DB_DSN", "")
@@ -145,9 +209,35 @@ func TestCLISettingEnablePostgresAutoMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before enrollment: must refuse and keep switch disabled.
-	if err := enablePostgresAutoMaintenanceSetting(); err == nil {
+	// Install a controlled fake systemctl in PATH so enableVerifiedPostgresMaintenance runs end-to-end.
+	fakeBin := t.TempDir()
+	timerStateFile := filepath.Join(fakeBin, "timer.state")
+	fakeSystemctl := filepath.Join(fakeBin, "systemctl")
+	script := "#!/bin/sh\n" +
+		"mode=$(cat '" + timerStateFile + "' 2>/dev/null || echo off)\n" +
+		"case \"$1:$mode\" in\n" +
+		"  is-enabled:enabled-active|is-enabled:enabled-inactive) exit 0 ;;\n" +
+		"  is-active:enabled-active) exit 0 ;;\n" +
+		"  *) exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(fakeSystemctl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeTimerState := func(mode string) {
+		t.Helper()
+		if err := os.WriteFile(timerStateFile, []byte(mode), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTimerState("enabled-active")
+
+	// Before enrollment: production entrypoint must refuse and keep switch disabled.
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, "", nil); err == nil {
 		t.Fatal("enabled setting on unenrolled host")
+	}
+	if err := database.OpenInitializedDB(filepath.Join(t.TempDir(), "unused.db")); err != nil {
+		t.Fatal(err)
 	}
 	before, err := (&service.SettingService{}).GetAllSetting()
 	if err != nil {
@@ -157,7 +247,7 @@ func TestCLISettingEnablePostgresAutoMaintenance(t *testing.T) {
 		t.Fatal("failed CLI enable mutated setting")
 	}
 
-	// Enroll target, then enable via CLI path and verify schedule & unrelated settings preserved.
+	// Enroll target, then verify production entrypoint rejects unobserved, timer-off, mismatch, stale switch, and restore.
 	t.Setenv(pgmaintenance.DSNEnv, panelDSN)
 	t.Setenv(pgmaintenance.DataDirEnv, dataDir)
 	t.Setenv(pgmaintenance.PGRepackEnv, toolPath)
@@ -165,24 +255,48 @@ func TestCLISettingEnablePostgresAutoMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := pgmaintenance.Enroll(ctx, cfg); err != nil {
+	enrollment, _, err := pgmaintenance.Enroll(ctx, cfg)
+	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
-	if err := enablePostgresAutoMaintenanceSetting(); err == nil || !strings.Contains(err.Error(), "fresh healthy observation") {
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, "", nil); err == nil || !strings.Contains(err.Error(), "fresh healthy observation") {
 		t.Fatalf("enable without a runner observation = %v", err)
 	}
 	if _, err := pgmaintenance.NewRunner().Run(ctx); err != nil {
 		t.Fatalf("disabled runner observation: %v", err)
 	}
+
+	// Disabled or inactive timer must be rejected by the production entrypoint.
+	for _, mode := range []string{"off", "enabled-inactive"} {
+		writeTimerState(mode)
+		if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, "", nil); err == nil || !strings.Contains(err.Error(), "timer must be enabled and active") {
+			t.Fatalf("activation with timer=%s = %v, want timer refusal", mode, err)
+		}
+	}
+	writeTimerState("enabled-active")
+
+	// Target mismatch must be rejected.
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, "1:1:1", nil); err == nil || !strings.Contains(err.Error(), "no longer matches setup preflight") {
+		t.Fatalf("activation with target mismatch = %v", err)
+	}
+
+	expectedTarget := pgmaintenance.SetupTargetKey(enrollment.SystemIdentifier, enrollment.DatabaseOID, enrollment.RelationOID)
 	expectedEnabled := true
-	if err := activatePostgresMaintenance(ctx, panelDSN, "", &expectedEnabled); err == nil || !strings.Contains(err.Error(), "setting changed during setup") {
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, expectedTarget, &expectedEnabled); err == nil || !strings.Contains(err.Error(), "setting changed during setup") {
 		t.Fatalf("activation with stale switch = %v", err)
+	}
+
+	if err := database.OpenInitializedDB(filepath.Join(t.TempDir(), "unused.db")); err != nil {
+		t.Fatal(err)
 	}
 	if err := database.MarkPostgresRestorePending(database.GetDB()); err != nil {
 		t.Fatal(err)
 	}
-	if err := enablePostgresAutoMaintenanceSetting(); err == nil || !strings.Contains(err.Error(), "restore") {
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, expectedTarget, nil); err == nil || !strings.Contains(err.Error(), "restore") {
 		t.Fatalf("activation during pending restore = %v", err)
+	}
+	if err := database.OpenInitializedDB(filepath.Join(t.TempDir(), "unused.db")); err != nil {
+		t.Fatal(err)
 	}
 	if pending, err := database.PostgresRestorePending(database.GetDB()); err != nil || !pending {
 		t.Fatalf("activation altered the pending restore marker: pending=%v, err=%v", pending, err)
@@ -190,8 +304,13 @@ func TestCLISettingEnablePostgresAutoMaintenance(t *testing.T) {
 	if err := database.GetDB().Exec("DELETE FROM xui_maintenance.restore_pending").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := enablePostgresAutoMaintenanceSetting(); err != nil {
-		t.Fatalf("enablePostgresAutoMaintenanceSetting after enroll: %v", err)
+
+	expectedDisabled := false
+	if err := enableVerifiedPostgresMaintenance(ctx, panelDSN, expectedTarget, &expectedDisabled); err != nil {
+		t.Fatalf("enableVerifiedPostgresMaintenance after verified observation: %v", err)
+	}
+	if err := database.OpenInitializedDB(filepath.Join(t.TempDir(), "unused.db")); err != nil {
+		t.Fatal(err)
 	}
 	after, err := (&service.SettingService{}).GetAllSetting()
 	if err != nil {

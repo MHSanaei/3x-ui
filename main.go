@@ -726,7 +726,7 @@ func main() {
 	case "pg-maint":
 		runPostgresMaintenance()
 	case "pg-maint-enroll":
-		enrollPostgresMaintenance()
+		enrollPostgresMaintenance(os.Args[2:])
 	case "pg-maint-recover":
 		recoverPostgresMaintenance()
 	case "pg-maint-setup":
@@ -866,21 +866,8 @@ func runPostgresMaintenance() {
 	}
 }
 
-func enrollPostgresMaintenance() {
-	cfg, err := pgmaintenance.LoadRunnerConfig()
-	if err != nil {
-		log.Printf("postgres maintenance enroll: %s", pgmaintenance.SanitizeError(err))
-		os.Exit(1)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	enrollment, _, err := pgmaintenance.Enroll(ctx, cfg)
-	if err != nil {
-		log.Printf("postgres maintenance enroll: %s", pgmaintenance.SanitizeError(err))
-		os.Exit(1)
-	}
-	log.Printf("postgres maintenance enrolled database=%s host=%s port=%d pg_repack=%s pgstattuple=%s",
-		enrollment.Database, enrollment.Host, enrollment.Port, enrollment.PgRepackVersion, enrollment.PgstattupleVersion)
+func enrollPostgresMaintenance(args []string) {
+	runPostgresMaintenanceEnroll(args)
 }
 
 func recoverPostgresMaintenance() {

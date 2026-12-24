@@ -927,7 +927,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-client-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-repack"
           sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_repack"
-          sudo pg_createcluster --port 55432 --start "${{ matrix.pg }}" xui-maint
+          if ! sudo pg_createcluster --port 55432 --start "${{ matrix.pg }}" xuimaint; then
+            sudo pg_lsclusters || true
+            sudo systemctl status "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager || true
+            sudo journalctl -u "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager -n 40 || true
+            exit 1
+          fi
           go build -o "${RUNNER_TEMP}/x-ui-pg-maintenance-test" .
           sudo install -d -m 0755 /usr/local/x-ui
           sudo install -m 0755 "${RUNNER_TEMP}/x-ui-pg-maintenance-test" /usr/local/x-ui/x-ui

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -156,13 +157,22 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 
 	cfg, err := r.loadConfig()
 	if err != nil {
+		reason := "runner_config_invalid"
+		if strings.Contains(err.Error(), "pg_repack") {
+			reason = "pg_repack_tool_unavailable"
+		}
+		state = recordIdlePreflightFailure(ctx, statePath, enrollment, state, reason, now)
 		return state, err
 	}
 	if !cfg.SameEndpoint(enrollment) || cfg.DataDir == "" || cfg.DataDir != enrollment.DataDir {
+		state = recordIdlePreflightFailure(ctx, statePath, enrollment, state, "endpoint_or_datadir_mismatch", now)
 		return state, errors.New("PostgreSQL maintenance endpoint or data directory does not match enrollment")
 	}
 	db, err := openInspectionDB(cfg)
 	if err != nil {
+		if strings.Contains(err.Error(), "restricted PostgreSQL table owner") {
+			state = recordIdlePreflightFailure(ctx, statePath, enrollment, state, "privileged_role_rejected", now)
+		}
 		return state, fmt.Errorf("database unavailable: %w", err)
 	}
 	defer db.Close()
@@ -184,6 +194,26 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	}
 	decision := EvaluateSchedule(now, settings, state)
 	if !decision.Due {
+		// Verify full sandbox readiness once per enrollment (or while recovering from a failed check).
+		needsSandboxCheck := state.LastObservedUTC.IsZero() ||
+			state.LastObservedUTC.Before(enrollment.EnrolledUTC) ||
+			state.Outcome == OutcomePreflightFailed
+		sandboxReason := ""
+		var sandboxErr error
+		if needsSandboxCheck {
+			sandboxReason, sandboxErr = verifySandboxReadiness(ctx, conn, cfg, enrollment)
+		} else {
+			var relOID sql.NullInt64
+			err := conn.QueryRowContext(ctx, `SELECT c.oid::bigint
+				FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = 'public' AND c.relname = 'clients'`).Scan(&relOID)
+			if err != nil {
+				sandboxReason, sandboxErr = "target_table_query_failed", err
+			} else if !relOID.Valid || uint32(relOID.Int64) != enrollment.RelationOID {
+				sandboxReason = "target_identity_mismatch"
+			}
+		}
+
 		// Don't overwrite an active run or explicit recovery. A short-lived
 		// shared lock lets backups coexist with an idle timer observation.
 		idleCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -194,7 +224,22 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 		}
 		defer lock.Close()
 		if current, err := ReadState(statePath); err == nil && current.UpdatedUTC.Equal(state.UpdatedUTC) && CheckNoActiveMarkers() == nil {
+			if sandboxReason != "" || sandboxErr != nil {
+				if sandboxReason == "" {
+					sandboxReason = "sandbox_readiness_failed"
+				}
+				if sandboxErr != nil {
+					log.Printf("postgres maintenance: outcome=%s reason=%s detail=%s", OutcomePreflightFailed, sandboxReason, SanitizeError(sandboxErr))
+				}
+				updated, writeErr := writeRunnerState(statePath, current, OutcomePreflightFailed, sandboxReason, now)
+				return updated, writeErr
+			}
 			current.LastObservedUTC = now.UTC()
+			if needsSandboxCheck && current.Outcome == OutcomePreflightFailed {
+				current.Outcome = OutcomeReady
+				current.Reason = "sandbox_readiness_verified"
+				current.UpdatedUTC = now.UTC()
+			}
 			err := WriteState(statePath, current)
 			current.Outcome, current.Reason = decision.Outcome, decision.Reason
 			return current, err
@@ -388,6 +433,92 @@ func newOperationID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+func recordIdlePreflightFailure(ctx context.Context, statePath string, enrollment Enrollment, state State, reason string, now time.Time) State {
+	idleCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	lock, err := acquireHostLock(idleCtx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), false)
+	if err != nil {
+		return state
+	}
+	defer lock.Close()
+	current, err := ReadState(statePath)
+	if err != nil || !current.UpdatedUTC.Equal(state.UpdatedUTC) || current.RecoveryRequired || CheckNoActiveMarkers() != nil {
+		return state
+	}
+	updated, writeErr := writeRunnerState(statePath, current, OutcomePreflightFailed, reason, now)
+	if writeErr != nil {
+		return state
+	}
+	return updated
+}
+
+// verifySandboxReadiness runs bounded, non-compacting checks once per enrollment
+// without scanning table bloat, altering attempt dates, or invoking pg_repack compaction.
+func verifySandboxReadiness(ctx context.Context, q *sql.Conn, cfg *RunnerConfig, enrollment Enrollment) (string, error) {
+	identity, reason, err := readTargetIdentity(ctx, q, cfg)
+	if err != nil || reason != "" {
+		if reason == "" {
+			reason = "target_verification_failed"
+		}
+		return reason, err
+	}
+	if !identity.MatchesEnrollment(enrollment) {
+		return "target_identity_mismatch", nil
+	}
+	if reason, err := verifyTargetExecutionSafety(ctx, q, enrollment.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "target_safety_query_failed"
+		}
+		return reason, err
+	}
+	if pending, err := postgresRestorePending(ctx, q); err != nil {
+		return "restore_state_unverified", err
+	} else if pending {
+		return "restore_pending", nil
+	}
+	if reason, err := verifyDataDirectory(ctx, q, enrollment.DataDir); err != nil || reason != "" {
+		if reason == "" {
+			reason = "disk_location_unverified"
+		}
+		return reason, err
+	}
+	if reason, err := verifySandboxFilesystemAccess(ctx, q, cfg.DataDir, enrollment.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "disk_location_unverified"
+		}
+		return reason, err
+	}
+	if reason, err := checkToolAndExtensions(ctx, q, cfg, enrollment); err != nil || reason != "" {
+		if reason == "" {
+			reason = "tool_compatibility_unverified"
+		}
+		return reason, err
+	}
+	repackSchema, err := readRepackSchema(ctx, q)
+	if err != nil {
+		return "pg_repack_extension_unverified", err
+	}
+	if _, reason, err := inspectPgstattupleFunction(ctx, q); err != nil || reason != "" {
+		if reason == "" {
+			reason = "pgstattuple_approx_unavailable"
+		}
+		return reason, err
+	}
+	if reason, err := verifyRepackKey(ctx, q, enrollment.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "target_key_query_failed"
+		}
+		return reason, err
+	}
+	if reason, err := detectRepackResidue(ctx, q, repackSchema, enrollment.RelationOID); err != nil || reason != "" {
+		if reason == "" {
+			reason = "residue_query_failed"
+		}
+		return reason, err
+	}
+	return "", nil
 }
 
 func verifyConnectionIdentity(ctx context.Context, q *sql.Conn, enrollment Enrollment) (string, error) {

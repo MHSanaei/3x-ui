@@ -428,6 +428,7 @@ func (s *PreflightSession) inspect(ctx context.Context) error {
 type AdminRequest struct {
 	ExpectedTarget    string
 	CheckCoordination bool
+	CoordOwner        database.PostgresCoordinationOwner
 	Port              int
 	Database          string
 	PanelRole         string
@@ -651,7 +652,11 @@ func InspectLocalClusterAsAdmin(ctx context.Context, req AdminRequest) (AdminIns
 	}
 	defer db.Close()
 	defer conn.Close()
-	if req.CheckCoordination {
+	if req.CoordOwner.PID > 0 {
+		if err := database.VerifyExclusivePostgresCoordination(ctx, conn, req.CoordOwner); err != nil {
+			return AdminInspectResult{}, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lock is not held by the supervising setup session", Cause: err}
+		}
+	} else if req.CheckCoordination {
 		lockCtx, cancel := context.WithTimeout(ctx, database.MaintenanceWait)
 		defer cancel()
 		coord, err := database.AcquirePostgresCoordination(lockCtx, adminDSN, true)
@@ -868,7 +873,7 @@ func inspectPgRepackAdmin(ctx context.Context, conn *sql.Conn, panelRole string,
 				Guidance: fmt.Sprintf("installed pg_repack extension %s does not match client %s", extVer, toolVersion),
 			}
 		}
-		if err := verifyRepackExtensionFunctionsOwned(ctx, conn); err != nil {
+		if _, err := collectVerifiedRepackFunctions(ctx, conn, panelRole); err != nil {
 			return err
 		}
 		if reason, err := detectRepackResidue(ctx, conn, schema, relOID); err != nil || reason != "" {
@@ -899,41 +904,165 @@ func inspectPgRepackAdmin(ctx context.Context, conn *sql.Conn, panelRole string,
 	return nil
 }
 
-func verifyRepackExtensionFunctionsOwned(ctx context.Context, conn *sql.Conn) error {
-	for _, sig := range OwnerModeRepackFunctions {
-		var owned bool
-		err := conn.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM pg_catalog.pg_depend d
-			JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid AND e.extname = 'pg_repack'
-            JOIN pg_catalog.pg_proc p ON p.oid = d.objid AND p.proowner = e.extowner
-			WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-			  AND d.objid = pg_catalog.to_regprocedure($1)
-			  AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-			  AND d.deptype = 'e'
-		)`, sig).Scan(&owned)
-		if err != nil {
-			return &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not verify pg_repack function " + sig, Cause: err}
+type sqlQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type repackExtFunction struct {
+	OID         uint32
+	QuotedIdent string
+	Allowlisted bool
+}
+
+func collectVerifiedRepackFunctions(ctx context.Context, q sqlQuerier, panelRole string) ([]repackExtFunction, error) {
+	rows, err := q.QueryContext(ctx, `SELECT
+		p.oid::bigint,
+		n.nspname,
+		p.prokind::text,
+		p.proowner = e.extowner,
+		r.rolsuper,
+		pg_catalog.pg_has_role($1, p.proowner, 'MEMBER'),
+		pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid))
+	FROM pg_catalog.pg_extension e
+	JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+		AND d.refobjid = e.oid
+		AND d.deptype = 'e'
+		AND d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+	JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+	JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+	JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+	WHERE e.extname = 'pg_repack'
+	ORDER BY 7`, panelRole)
+	if err != nil {
+		return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not enumerate pg_repack extension functions", Cause: err}
+	}
+	defer rows.Close()
+
+	var funcs []repackExtFunction
+	byOID := make(map[uint32]int, len(OwnerModeRepackFunctions)+4)
+	for rows.Next() {
+		var oid int64
+		var schema, prokind, quotedIdent string
+		var ownerMatchesExt, ownerSuper, roleInheritsOwner bool
+		if err := rows.Scan(&oid, &schema, &prokind, &ownerMatchesExt, &ownerSuper, &roleInheritsOwner, &quotedIdent); err != nil {
+			return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not scan pg_repack extension functions", Cause: err}
 		}
-		if !owned {
-			return &SetupError{
+		if oid <= 0 || schema != "repack" || prokind != "f" || !ownerMatchesExt || !ownerSuper || roleInheritsOwner || quotedIdent == "" {
+			return nil, &SetupError{
+				Reason:   "unexpected_pg_repack_extension",
+				Guidance: "existing pg_repack extension has unexpected function schema, kind, or ownership; refusing to modify it",
+			}
+		}
+		byOID[uint32(oid)] = len(funcs)
+		funcs = append(funcs, repackExtFunction{OID: uint32(oid), QuotedIdent: quotedIdent})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not iterate pg_repack extension functions", Cause: err}
+	}
+	if len(funcs) == 0 {
+		return nil, &SetupError{Reason: "pg_repack_extension_incomplete", Guidance: "pg_repack extension defines no functions"}
+	}
+
+	for _, sig := range OwnerModeRepackFunctions {
+		var oid int64
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE(pg_catalog.to_regprocedure($1)::oid, 0::oid)::bigint`, sig).Scan(&oid); err != nil {
+			return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not verify pg_repack function " + sig, Cause: err}
+		}
+		idx, ok := byOID[uint32(oid)]
+		if oid <= 0 || !ok {
+			return nil, &SetupError{
 				Reason:   "pg_repack_extension_incomplete",
 				Guidance: "expected extension-owned pg_repack function " + sig + " is missing or replaced",
 			}
 		}
-	}
-	var views int
-	err := conn.QueryRowContext(ctx, `SELECT count(*)
-   FROM pg_catalog.pg_extension e
-   JOIN pg_catalog.pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e'
-   JOIN pg_catalog.pg_class c ON c.oid = d.objid AND c.relowner = e.extowner
-   WHERE e.extname = 'pg_repack' AND d.refclassid = 'pg_catalog.pg_extension'::regclass
-     AND d.classid = 'pg_catalog.pg_class'::regclass AND c.relkind = 'v'
-     AND c.relnamespace = 'repack'::regnamespace AND c.relname IN ('tables','primary_keys')`).Scan(&views)
-	if err != nil || views != 2 {
-		return &SetupError{Reason: "unexpected_repack_views", Guidance: "could not verify ownership and extension membership of the repack views", Cause: err}
+		funcs[idx].Allowlisted = true
 	}
 
-	return nil
+	var views int
+	err = q.QueryRowContext(ctx, `SELECT count(*)
+		FROM pg_catalog.pg_extension e
+		JOIN pg_catalog.pg_roles r ON r.oid = e.extowner
+		JOIN pg_catalog.pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e'
+		JOIN pg_catalog.pg_class c ON c.oid = d.objid AND c.relowner = e.extowner
+		WHERE e.extname = 'pg_repack' AND r.rolsuper
+		  AND NOT pg_catalog.pg_has_role($1, e.extowner, 'MEMBER')
+		  AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+		  AND d.classid = 'pg_catalog.pg_class'::regclass AND c.relkind = 'v'
+		  AND c.relnamespace = 'repack'::regnamespace AND c.relname IN ('tables','primary_keys')`, panelRole).Scan(&views)
+	if err != nil || views != 2 {
+		return nil, &SetupError{Reason: "unexpected_repack_views", Guidance: "could not verify ownership and extension membership of the repack views", Cause: err}
+	}
+
+	var publicSchemaPriv bool
+	var otherSchemaRoles string
+	err = q.QueryRowContext(ctx, `SELECT
+		pg_catalog.has_schema_privilege('public', n.oid, 'USAGE') OR pg_catalog.has_schema_privilege('public', n.oid, 'CREATE'),
+		COALESCE((
+			SELECT string_agg(DISTINCT r.rolname, ', ' ORDER BY r.rolname)
+			FROM pg_catalog.aclexplode(n.nspacl) AS a
+			JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+			WHERE a.grantee <> 0 AND NOT r.rolsuper AND r.rolname <> $1
+			  AND a.privilege_type IN ('USAGE', 'CREATE')
+		), '')
+	FROM pg_catalog.pg_namespace n
+	WHERE n.nspname = 'repack'`, panelRole).Scan(&publicSchemaPriv, &otherSchemaRoles)
+	if err != nil {
+		return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not inspect repack schema privileges", Cause: err}
+	}
+	if publicSchemaPriv {
+		return nil, &SetupError{
+			Reason:   "unsafe_repack_schema_acl",
+			Guidance: "schema repack grants USAGE or CREATE to PUBLIC; run REVOKE ALL ON SCHEMA repack FROM PUBLIC before setup",
+		}
+	}
+	if otherSchemaRoles != "" {
+		return nil, &SetupError{
+			Reason:   "incompatible_repack_deployment",
+			Guidance: fmt.Sprintf("schema repack already grants privileges to other non-superuser role(s) (%s); refusing to alter a shared pg_repack deployment", otherSchemaRoles),
+		}
+	}
+
+	for _, fn := range funcs {
+		var unsafeGrantees string
+		if !fn.Allowlisted {
+			err = q.QueryRowContext(ctx, `SELECT COALESCE((
+				SELECT string_agg(DISTINCT r.rolname, ', ' ORDER BY r.rolname)
+				FROM pg_catalog.pg_proc p
+				CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) AS a
+				JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+				WHERE p.oid = $1::oid AND a.grantee <> 0 AND NOT r.rolsuper AND a.privilege_type = 'EXECUTE'
+			), '')`, fn.OID).Scan(&unsafeGrantees)
+			if err != nil {
+				return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not inspect privileges on " + fn.QuotedIdent, Cause: err}
+			}
+			if unsafeGrantees != "" {
+				return nil, &SetupError{
+					Reason:   "unsafe_repack_function_acl",
+					Guidance: fmt.Sprintf("non-allowlisted pg_repack function %s has explicit EXECUTE grant(s) to non-superuser role(s) (%s); revoke those grants (REVOKE EXECUTE ON FUNCTION %s FROM ...) before setup", fn.QuotedIdent, unsafeGrantees, fn.QuotedIdent),
+				}
+			}
+			continue
+		}
+		err = q.QueryRowContext(ctx, `SELECT COALESCE((
+			SELECT string_agg(DISTINCT r.rolname, ', ' ORDER BY r.rolname)
+			FROM pg_catalog.pg_proc p
+			CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) AS a
+			JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+			WHERE p.oid = $1::oid AND a.grantee <> 0 AND NOT r.rolsuper AND r.rolname <> $2 AND a.privilege_type = 'EXECUTE'
+		), '')`, fn.OID, panelRole).Scan(&unsafeGrantees)
+		if err != nil {
+			return nil, &SetupError{Reason: "pg_repack_extension_query_failed", Guidance: "could not inspect privileges on " + fn.QuotedIdent, Cause: err}
+		}
+		if unsafeGrantees != "" {
+			return nil, &SetupError{
+				Reason:   "incompatible_repack_deployment",
+				Guidance: fmt.Sprintf("pg_repack function %s has explicit EXECUTE grant(s) to other non-superuser role(s) (%s); refusing to alter a shared pg_repack deployment", fn.QuotedIdent, unsafeGrantees),
+			}
+		}
+	}
+
+	return funcs, nil
 }
 
 var multiSpaceRe = regexp.MustCompile(`\s+`)
@@ -1161,20 +1290,33 @@ func ProvisionDatabaseAsAdmin(ctx context.Context, req AdminRequest) (AdminInspe
 	defer db.Close()
 	defer conn.Close()
 
-	coordCtx, cancelCoord := context.WithTimeout(ctx, database.MaintenanceWait)
-	coord, err := database.AcquirePostgresCoordination(coordCtx, adminDSN, true)
-	cancelCoord()
-	if err != nil {
-		if errors.Is(err, database.ErrPostgresRestorePending) {
-			return AdminInspectResult{}, &SetupError{Reason: "restore_pending", Guidance: "a PostgreSQL restore is pending", Cause: err}
+	var coord *database.PostgresCoordination
+	if req.CoordOwner.PID > 0 {
+		if err := database.VerifyExclusivePostgresCoordination(ctx, conn, req.CoordOwner); err != nil {
+			return AdminInspectResult{}, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lock is not held by the supervising setup session", Cause: err}
 		}
-		return AdminInspectResult{}, &SetupError{
-			Reason:   "database_operation_active",
-			Guidance: "another PostgreSQL backup, restore, migration, or compaction is active; retry after it completes",
-			Cause:    err,
+	} else {
+		coordCtx, cancelCoord := context.WithTimeout(ctx, database.MaintenanceWait)
+		coord, err = database.AcquirePostgresCoordination(coordCtx, adminDSN, true)
+		cancelCoord()
+		if err != nil {
+			if errors.Is(err, database.ErrPostgresRestorePending) {
+				return AdminInspectResult{}, &SetupError{Reason: "restore_pending", Guidance: "a PostgreSQL restore is pending", Cause: err}
+			}
+			return AdminInspectResult{}, &SetupError{
+				Reason:   "database_operation_active",
+				Guidance: "another PostgreSQL backup, restore, migration, or compaction is active; retry after it completes",
+				Cause:    err,
+			}
 		}
+		defer func() { _ = coord.Close() }()
 	}
-	defer func() { _ = coord.Close() }()
+	checkCoord := func(q sqlQuerier) error {
+		if req.CoordOwner.PID > 0 {
+			return database.VerifyExclusivePostgresCoordination(ctx, q, req.CoordOwner)
+		}
+		return coord.Check(ctx)
+	}
 
 	res, err := inspectAdminClusterConn(ctx, conn, socketDir, req)
 	if err != nil {
@@ -1196,7 +1338,7 @@ func ProvisionDatabaseAsAdmin(ctx context.Context, req AdminRequest) (AdminInspe
 			Guidance: fmt.Sprintf("pg_repack extension version %s matching the client is not available on PostgreSQL %d (available: %s)", req.ToolVersion, res.ServerMajor, strings.Join(res.PgRepackAvailable, ", ")),
 		}
 	}
-	if err := coord.Check(ctx); err != nil {
+	if err := checkCoord(conn); err != nil {
 		return res, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lock was lost before provisioning", Cause: err}
 	}
 
@@ -1234,7 +1376,7 @@ func ProvisionDatabaseAsAdmin(ctx context.Context, req AdminRequest) (AdminInspe
 	if err := applyRestrictedOwnerGrantsTx(ctx, tx, req.PanelRole, res.PgstattupleSchema); err != nil {
 		return res, err
 	}
-	if err := coord.Check(ctx); err != nil {
+	if err := checkCoord(tx); err != nil {
 		return res, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lock was lost during provisioning", Cause: err}
 	}
 	if err := tx.Commit(); err != nil {
@@ -1244,6 +1386,18 @@ func ProvisionDatabaseAsAdmin(ctx context.Context, req AdminRequest) (AdminInspe
 }
 
 func applyRestrictedOwnerGrantsTx(ctx context.Context, tx *sql.Tx, panelRole, pgstattupleSchema string) error {
+	funcs, err := collectVerifiedRepackFunctions(ctx, tx, panelRole)
+	if err != nil {
+		return err
+	}
+	allRepackIdents := make([]string, 0, len(funcs))
+	allowlistedIdents := make([]string, 0, len(OwnerModeRepackFunctions))
+	for _, fn := range funcs {
+		allRepackIdents = append(allRepackIdents, fn.QuotedIdent)
+		if fn.Allowlisted {
+			allowlistedIdents = append(allowlistedIdents, fn.QuotedIdent)
+		}
+	}
 	quotedRole := pgx.Identifier{panelRole}.Sanitize()
 	if pgstattupleSchema == "" {
 		pgstattupleSchema = "public"
@@ -1258,14 +1412,48 @@ func applyRestrictedOwnerGrantsTx(ctx context.Context, tx *sql.Tx, panelRole, pg
 	}
 	statements = append(statements,
 		"GRANT EXECUTE ON FUNCTION "+quotedStatSchema+".pgstattuple_approx(regclass) TO "+quotedRole,
-		"REVOKE EXECUTE ON FUNCTION "+strings.Join(OwnerModeRepackFunctions, ", ")+" FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION "+strings.Join(allRepackIdents, ", ")+" FROM PUBLIC",
 		"GRANT USAGE, CREATE ON SCHEMA repack TO "+quotedRole,
 		"GRANT SELECT ON repack.tables, repack.primary_keys TO "+quotedRole,
-		"GRANT EXECUTE ON FUNCTION "+strings.Join(OwnerModeRepackFunctions, ", ")+" TO "+quotedRole,
+		"GRANT EXECUTE ON FUNCTION "+strings.Join(allowlistedIdents, ", ")+" TO "+quotedRole,
 	)
 	for _, stmt := range statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return &SetupError{Reason: "grant_failed", Guidance: "could not apply restricted owner-mode maintenance grants", Cause: err}
+		}
+	}
+	return verifyEffectiveOwnerGrantsTx(ctx, tx, panelRole, funcs)
+}
+
+func verifyEffectiveOwnerGrantsTx(ctx context.Context, tx *sql.Tx, panelRole string, funcs []repackExtFunction) error {
+	var dataDirRole, dataDirPublic bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		pg_catalog.has_function_privilege($1, 'pg_catalog.xui_maintenance_data_directory()'::pg_catalog.regprocedure, 'EXECUTE'),
+		pg_catalog.has_function_privilege('public', 'pg_catalog.xui_maintenance_data_directory()'::pg_catalog.regprocedure, 'EXECUTE')`,
+		panelRole,
+	).Scan(&dataDirRole, &dataDirPublic); err != nil {
+		return &SetupError{Reason: "grant_verify_failed", Guidance: "could not verify data-directory helper privileges", Cause: err}
+	}
+	if !dataDirRole || dataDirPublic {
+		return &SetupError{
+			Reason:   "unsafe_data_directory_acl",
+			Guidance: "pg_catalog.xui_maintenance_data_directory() effective privileges do not match least-privilege policy",
+		}
+	}
+	for _, fn := range funcs {
+		var roleExec, publicExec bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			pg_catalog.has_function_privilege($1, $2::oid, 'EXECUTE'),
+			pg_catalog.has_function_privilege('public', $2::oid, 'EXECUTE')`,
+			panelRole, fn.OID,
+		).Scan(&roleExec, &publicExec); err != nil {
+			return &SetupError{Reason: "grant_verify_failed", Guidance: "could not verify effective privileges on " + fn.QuotedIdent, Cause: err}
+		}
+		if publicExec || roleExec != fn.Allowlisted {
+			return &SetupError{
+				Reason:   "unsafe_repack_function_acl",
+				Guidance: fmt.Sprintf("effective EXECUTE privileges on %s do not match restricted owner-mode allowlist (role=%t public=%t allowlisted=%t); revoke extra role grants before setup", fn.QuotedIdent, roleExec, publicExec, fn.Allowlisted),
+			}
 		}
 	}
 	return nil

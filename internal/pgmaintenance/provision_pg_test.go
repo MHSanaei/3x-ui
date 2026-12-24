@@ -3,6 +3,7 @@ package pgmaintenance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -479,5 +480,337 @@ func TestProvisionAndEnrollCoordinateWithActiveOperations(t *testing.T) {
 	}
 	if InspectMarker(CompactionMarkerPath()).State != MarkerStale {
 		t.Fatal("stale compaction marker was unexpectedly cleared during setup refusal")
+	}
+}
+
+func TestProvisionRepackDenyByDefaultACLsAndSafety(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	toolPath := pgRepackPathForTest(t)
+	toolVer, err := ReadPgRepackBinaryVersion(ctx, toolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertRepackPrivileges := func(t *testing.T, adminConn *pgx.Conn, panelRole, unrelatedRole string) {
+		t.Helper()
+		rows, err := adminConn.Query(ctx, `SELECT
+			p.oid::bigint,
+			pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)),
+			pg_catalog.has_function_privilege($1, p.oid, 'EXECUTE'),
+			pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE'),
+			pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE')
+		FROM pg_catalog.pg_extension e
+		JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+			AND d.refobjid = e.oid AND d.deptype = 'e'
+			AND d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+		JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+		JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+		WHERE e.extname = 'pg_repack'`, panelRole, unrelatedRole)
+		if err != nil {
+			t.Fatalf("query repack privileges: %v", err)
+		}
+		defer rows.Close()
+
+		allowOIDs := make(map[uint32]bool, len(OwnerModeRepackFunctions))
+		for _, sig := range OwnerModeRepackFunctions {
+			var oid int64
+			if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure($1)::oid::bigint`, sig).Scan(&oid); err != nil {
+				t.Fatalf("resolve allowlisted %s: %v", sig, err)
+			}
+			allowOIDs[uint32(oid)] = true
+		}
+
+		allowCount, nonAllowCount := 0, 0
+		for rows.Next() {
+			var oid int64
+			var ident string
+			var panelExec, publicExec, unrelatedExec bool
+			if err := rows.Scan(&oid, &ident, &panelExec, &publicExec, &unrelatedExec); err != nil {
+				t.Fatal(err)
+			}
+			wantPanel := allowOIDs[uint32(oid)]
+			if wantPanel {
+				allowCount++
+			} else {
+				nonAllowCount++
+			}
+			if publicExec || unrelatedExec || panelExec != wantPanel {
+				t.Fatalf("function %s privileges panel=%t public=%t unrelated=%t (want panel=%t public=false unrelated=false)",
+					ident, panelExec, publicExec, unrelatedExec, wantPanel)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if allowCount != len(OwnerModeRepackFunctions) || nonAllowCount == 0 {
+			t.Fatalf("unexpected function counts: allow=%d nonAllow=%d", allowCount, nonAllowCount)
+		}
+		var unrelatedUsage bool
+		if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.has_schema_privilege($1, 'repack', 'USAGE')`, unrelatedRole).Scan(&unrelatedUsage); err != nil || unrelatedUsage {
+			t.Fatalf("unrelated role schema usage = %t, err=%v", unrelatedUsage, err)
+		}
+	}
+
+	createUnrelatedRole := func(t *testing.T, adminConn *pgx.Conn) string {
+		t.Helper()
+		name := fmt.Sprintf("xui_unrel_%d_%d", os.Getpid(), time.Now().UnixNano()%1000000)
+		quoted := pgx.Identifier{name}.Sanitize()
+		if _, err := adminConn.Exec(ctx, "CREATE ROLE "+quoted+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, _ = adminConn.Exec(cctx, "DROP ROLE IF EXISTS "+quoted)
+		})
+		return name
+	}
+
+	t.Run("fresh extension enforces deny-by-default and leaves unrelated functions intact", func(t *testing.T) {
+		t.Setenv(StateDirEnv, t.TempDir())
+		adminConn, _, panelDSN, panelRole, _, dataDir := setupDisposableProvisionDB(t, "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE", true)
+		unrelatedRole := createUnrelatedRole(t, adminConn)
+		if _, err := adminConn.Exec(ctx, `CREATE FUNCTION public.user_unrelated_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'`); err != nil {
+			t.Fatal(err)
+		}
+
+		session, err := OpenPreflightSession(ctx, panelDSN)
+		if err != nil {
+			t.Fatalf("OpenPreflightSession: %v", err)
+		}
+		defer session.Close()
+		if _, err := ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer)); err != nil {
+			t.Fatalf("ProvisionDatabaseAsAdmin: %v", err)
+		}
+		assertRepackPrivileges(t, adminConn, panelRole, unrelatedRole)
+
+		// Repeat setup is idempotent and leaves all privileges unchanged.
+		if _, err := ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer)); err != nil {
+			t.Fatalf("repeat ProvisionDatabaseAsAdmin: %v", err)
+		}
+		assertRepackPrivileges(t, adminConn, panelRole, unrelatedRole)
+
+		var pubUnrelated, roleUnrelated bool
+		if err := adminConn.QueryRow(ctx, `SELECT
+			pg_catalog.has_function_privilege('public', 'public.user_unrelated_fn()'::regprocedure, 'EXECUTE'),
+			pg_catalog.has_function_privilege($1, 'public.user_unrelated_fn()'::regprocedure, 'EXECUTE')`, unrelatedRole).Scan(&pubUnrelated, &roleUnrelated); err != nil || !pubUnrelated || !roleUnrelated {
+			t.Fatalf("unrelated public function privileges altered: public=%t unrelated=%t err=%v", pubUnrelated, roleUnrelated, err)
+		}
+	})
+
+	t.Run("pre-existing extension preserves unrelated repack-schema function and refuses unsafe explicit grants", func(t *testing.T) {
+		t.Setenv(StateDirEnv, t.TempDir())
+		adminConn, _, panelDSN, panelRole, _, dataDir := setupDisposableProvisionDB(t, "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE", true)
+		unrelatedRole := createUnrelatedRole(t, adminConn)
+		if _, err := adminConn.Exec(ctx, `CREATE EXTENSION pg_repack`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := adminConn.Exec(ctx, `CREATE FUNCTION repack.user_unrelated_helper() RETURNS int LANGUAGE sql AS 'SELECT 7'`); err != nil {
+			t.Fatal(err)
+		}
+
+		session, err := OpenPreflightSession(ctx, panelDSN)
+		if err != nil {
+			t.Fatalf("OpenPreflightSession: %v", err)
+		}
+		defer session.Close()
+		if _, err := ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer)); err != nil {
+			t.Fatalf("ProvisionDatabaseAsAdmin on pre-existing extension: %v", err)
+		}
+		assertRepackPrivileges(t, adminConn, panelRole, unrelatedRole)
+
+		// Unrelated user function inside schema repack must keep its default PUBLIC EXECUTE.
+		var userFnPub bool
+		if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.has_function_privilege('public', 'repack.user_unrelated_helper()'::regprocedure, 'EXECUTE')`).Scan(&userFnPub); err != nil || !userFnPub {
+			t.Fatalf("unrelated user function in repack schema was revoked: public=%t err=%v", userFnPub, err)
+		}
+
+		// Explicit grant on non-allowlisted function to panel role must be refused with actionable guidance.
+		var nonAllowSig string
+		if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid))
+			FROM pg_catalog.pg_extension e
+			JOIN pg_catalog.pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e' AND d.classid = 'pg_catalog.pg_proc'::regclass
+			JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			WHERE e.extname = 'pg_repack' AND p.proname = 'repack_index_swap' LIMIT 1`).Scan(&nonAllowSig); err != nil {
+			t.Fatalf("find non-allowlisted pg_repack function: %v", err)
+		}
+		quotedPanel := pgx.Identifier{panelRole}.Sanitize()
+		quotedUnrel := pgx.Identifier{unrelatedRole}.Sanitize()
+		if _, err := adminConn.Exec(ctx, "GRANT EXECUTE ON FUNCTION "+nonAllowSig+" TO "+quotedPanel); err != nil {
+			t.Fatal(err)
+		}
+		_, err = ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer))
+		var se *SetupError
+		if !errors.As(err, &se) || se.Reason != "unsafe_repack_function_acl" || !strings.Contains(se.Guidance, "REVOKE EXECUTE") {
+			t.Fatalf("explicit non-allowlisted grant to panel role err = %v, want unsafe_repack_function_acl", err)
+		}
+		if _, err := adminConn.Exec(ctx, "REVOKE EXECUTE ON FUNCTION "+nonAllowSig+" FROM "+quotedPanel); err != nil {
+			t.Fatal(err)
+		}
+
+		// Explicit grant on non-allowlisted function to unrelated non-superuser role must also be refused.
+		if _, err := adminConn.Exec(ctx, "GRANT EXECUTE ON FUNCTION "+nonAllowSig+" TO "+quotedUnrel); err != nil {
+			t.Fatal(err)
+		}
+		_, err = ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer))
+		if !errors.As(err, &se) || se.Reason != "unsafe_repack_function_acl" {
+			t.Fatalf("explicit non-allowlisted grant to unrelated role err = %v, want unsafe_repack_function_acl", err)
+		}
+		if _, err := adminConn.Exec(ctx, "REVOKE EXECUTE ON FUNCTION "+nonAllowSig+" FROM "+quotedUnrel); err != nil {
+			t.Fatal(err)
+		}
+
+		// Shared schema privilege to unrelated role must be refused.
+		if _, err := adminConn.Exec(ctx, "GRANT USAGE ON SCHEMA repack TO "+quotedUnrel); err != nil {
+			t.Fatal(err)
+		}
+		_, err = ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer))
+		if !errors.As(err, &se) || se.Reason != "incompatible_repack_deployment" {
+			t.Fatalf("shared repack schema err = %v, want incompatible_repack_deployment", err)
+		}
+		if _, err := adminConn.Exec(ctx, "REVOKE USAGE ON SCHEMA repack FROM "+quotedUnrel); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestSandboxReadinessVerificationAndStatus(t *testing.T) {
+	adminConn, _, panelDSN, panelRole, _, dataDir := setupDisposableProvisionDB(t, "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE", true)
+	stateDir := t.TempDir()
+	t.Setenv(StateDirEnv, stateDir)
+	toolPath := pgRepackPathForTest(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	toolVer, err := ReadPgRepackBinaryVersion(ctx, toolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(t.TempDir(), "x-ui")
+	if err := os.WriteFile(envPath, []byte("XUI_DB_TYPE=postgres\nXUI_DB_DSN="+panelDSN+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := OpenPreflightSession(ctx, panelDSN)
+	if err != nil {
+		t.Fatalf("OpenPreflightSession: %v", err)
+	}
+	prov, err := ProvisionDatabaseAsAdmin(ctx, makeAdminReqFromSession(t, session, dataDir, toolVer))
+	session.Close()
+	if err != nil {
+		t.Fatalf("ProvisionDatabaseAsAdmin: %v", err)
+	}
+
+	t.Setenv(DSNEnv, panelDSN)
+	t.Setenv(DataDirEnv, prov.DataDir)
+	t.Setenv(PGRepackEnv, toolPath)
+	cfg, err := LoadRunnerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Enroll(ctx, cfg); err != nil {
+		t.Fatalf("Enroll: %v", err)
+	}
+
+	// 1. Missing or wrong-version pg_repack in sandbox fails first observation without rewriting clients or spending attempt.
+	badStub := filepath.Join(t.TempDir(), "pg_repack_old")
+	if err := os.WriteFile(badStub, []byte("#!/bin/sh\necho 'pg_repack 1.4.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PGRepackEnv, badStub)
+	stBadVer, err := NewRunner().Run(ctx)
+	if err != nil || stBadVer.Outcome != OutcomePreflightFailed || stBadVer.Reason != "pg_repack_version_mismatch" || stBadVer.LastAttemptLocalDate != "" {
+		t.Fatalf("wrong-version sandbox tick = %+v, err=%v", stBadVer, err)
+	}
+	statusBad := InspectHostStatus(ctx, envPath)
+	if statusBad.RunnerObservedFresh || statusBad.EnrollmentHealthy {
+		t.Fatalf("failed sandbox observation reported fresh/healthy: %+v", statusBad)
+	}
+
+	// Missing/inaccessible executable must also record preflight_failed.
+	t.Setenv(PGRepackEnv, filepath.Join(t.TempDir(), "missing-pg-repack"))
+	if _, err := NewRunner().Run(ctx); err == nil {
+		t.Fatal("missing pg_repack executable unexpectedly succeeded")
+	}
+	if persisted, err := ReadState(StatePath()); err != nil || persisted.Outcome != OutcomePreflightFailed || persisted.Reason != "pg_repack_tool_unavailable" {
+		t.Fatalf("missing executable state = %+v, err=%v", persisted, err)
+	}
+
+	// Repeat Enroll must NOT silently reset preflight_failed back to ready.
+	t.Setenv(PGRepackEnv, toolPath)
+	cfg, err = LoadRunnerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, reState, err := Enroll(ctx, cfg); err != nil || reState.Outcome != OutcomePreflightFailed {
+		t.Fatalf("repeat Enroll wiped failed outcome: state=%+v err=%v", reState, err)
+	}
+
+	// Restoring valid tool allows bounded sandbox readiness check to pass and promote to ready.
+	var filenodeBefore int64
+	if err := adminConn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeBefore); err != nil {
+		t.Fatal(err)
+	}
+	stGood, err := NewRunner().Run(ctx)
+	if err != nil || stGood.Outcome != OutcomeDisabled || stGood.LastAttemptLocalDate != "" {
+		t.Fatalf("recovered sandbox observation = %+v, err=%v", stGood, err)
+	}
+	persistedGood, err := ReadState(StatePath())
+	if err != nil || persistedGood.Outcome != OutcomeReady || persistedGood.LastObservedUTC.IsZero() {
+		t.Fatalf("persisted healthy state = %+v, err=%v", persistedGood, err)
+	}
+	var filenodeAfter int64
+	if err := adminConn.QueryRow(ctx, `SELECT pg_relation_filenode('public.clients'::regclass)::bigint`).Scan(&filenodeAfter); err != nil || filenodeAfter != filenodeBefore {
+		t.Fatalf("sandbox readiness rewrote clients filenode %d -> %d", filenodeBefore, filenodeAfter)
+	}
+	statusHealthy := InspectHostStatus(ctx, envPath)
+	if !statusHealthy.EnrolledMatchesDB || !statusHealthy.EnrolledMatchesPanel || !statusHealthy.RunnerObservedFresh || !statusHealthy.EnrollmentHealthy {
+		t.Fatalf("healthy status mismatch: %+v", statusHealthy)
+	}
+
+	// 2. Role escalation after enrollment fails sandbox check and reports stored enabled switch independently.
+	if _, err := adminConn.Exec(ctx, `UPDATE public.settings SET value = 'true' WHERE key = 'postgresAutoMaintenanceEnabled'`); err != nil {
+		t.Fatal(err)
+	}
+	quotedPanel := pgx.Identifier{panelRole}.Sanitize()
+	if _, err := adminConn.Exec(ctx, "ALTER ROLE "+quotedPanel+" CREATEDB"); err != nil {
+		t.Fatal(err)
+	}
+	statusEscalated := InspectHostStatus(ctx, envPath)
+	if !statusEscalated.SettingEnabled || statusEscalated.PreflightOK || statusEscalated.PreflightReason != "privileged_role_rejected" || statusEscalated.PanelStatus == StatusDisabled {
+		t.Fatalf("enabled setting with preflight failure status = %+v", statusEscalated)
+	}
+	if _, err := NewRunner().Run(ctx); err == nil {
+		t.Fatal("escalated role unexpectedly passed runner")
+	}
+	if escalatedState, err := ReadState(StatePath()); err != nil || escalatedState.Outcome != OutcomePreflightFailed || escalatedState.Reason != "privileged_role_rejected" {
+		t.Fatalf("escalated role state = %+v, err=%v", escalatedState, err)
+	}
+	if _, err := adminConn.Exec(ctx, "ALTER ROLE "+quotedPanel+" NOCREATEDB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminConn.Exec(ctx, `UPDATE public.settings SET value = 'false' WHERE key = 'postgresAutoMaintenanceEnabled'`); err != nil {
+		t.Fatal(err)
+	}
+	// Recover cleanly back to healthy before testing clients table replacement.
+	if _, err := NewRunner().Run(ctx); err != nil {
+		t.Fatalf("recover runner after role restored: %v", err)
+	}
+
+	// 3. Replacing public.clients in the same database breaks relation match while preserving DB match distinction.
+	if _, err := adminConn.Exec(ctx, `DROP TABLE public.clients;
+		CREATE TABLE public.clients (id bigserial PRIMARY KEY, email text NOT NULL UNIQUE);
+		ALTER TABLE public.clients OWNER TO `+quotedPanel); err != nil {
+		t.Fatal(err)
+	}
+	statusReplaced := InspectHostStatus(ctx, envPath)
+	if !statusReplaced.EnrolledMatchesDB || statusReplaced.EnrolledMatchesPanel || statusReplaced.EnrollmentHealthy || statusReplaced.RunnerObservedFresh {
+		t.Fatalf("replaced clients status did not distinguish DB match from relation/health: %+v", statusReplaced)
+	}
+	stReplaced, err := NewRunner().Run(ctx)
+	if err != nil || stReplaced.Outcome != OutcomePreflightFailed || stReplaced.Reason != "target_identity_mismatch" {
+		t.Fatalf("disabled tick on replaced clients = %+v, err=%v", stReplaced, err)
 	}
 }

@@ -1,0 +1,712 @@
+package pgmaintenance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+)
+
+// BundlePaths names the live host files managed as one coherent maintenance bundle.
+type BundlePaths struct {
+	StateDir   string
+	RunnerBin  string
+	UnitDir    string
+	PanelBin   string
+	ServiceSrc string
+	TimerSrc   string
+	RunnerUser string
+	RunnerUID  int
+	RunnerGID  int
+}
+
+// TimerController isolates systemd timer/unit lifecycle actions for setup and tests.
+type TimerController interface {
+	StopTimer(ctx context.Context) (wasEnabled, wasActive bool, err error)
+	ServiceActiveState(ctx context.Context) (string, error)
+	StartTimer(ctx context.Context) error
+	DisableAndStopTimer(ctx context.Context) error
+	DaemonReload(ctx context.Context) error
+}
+
+// SystemdTimerController manages the real 3x-ui PostgreSQL maintenance systemd units.
+type SystemdTimerController struct {
+	UnitDir string
+}
+
+func (c SystemdTimerController) StopTimer(ctx context.Context) (bool, bool, error) {
+	timerPath := filepath.Join(c.UnitDir, "3x-ui-pg-maintenance.timer")
+	if _, err := os.Lstat(timerPath); errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	wasEnabled := exec.CommandContext(ctx, "systemctl", "is-enabled", "--quiet", "3x-ui-pg-maintenance.timer").Run() == nil
+	wasActive := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "3x-ui-pg-maintenance.timer").Run() == nil
+	if err := exec.CommandContext(ctx, "systemctl", "stop", "3x-ui-pg-maintenance.timer").Run(); err != nil {
+		return wasEnabled, wasActive, fmt.Errorf("stop 3x-ui-pg-maintenance.timer: %w", err)
+	}
+	return wasEnabled, wasActive, nil
+}
+
+func (c SystemdTimerController) ServiceActiveState(ctx context.Context) (string, error) {
+	svcPath := filepath.Join(c.UnitDir, "3x-ui-pg-maintenance.service")
+	if _, err := os.Lstat(svcPath); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState", "--value", "3x-ui-pg-maintenance.service").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (c SystemdTimerController) StartTimer(ctx context.Context) error {
+	return exec.CommandContext(ctx, "systemctl", "start", "3x-ui-pg-maintenance.timer").Run()
+}
+
+func (c SystemdTimerController) DisableAndStopTimer(ctx context.Context) error {
+	disableErr := exec.CommandContext(ctx, "systemctl", "disable", "--now", "3x-ui-pg-maintenance.timer").Run()
+	stopErr := exec.CommandContext(ctx, "systemctl", "stop", "3x-ui-pg-maintenance.timer").Run()
+	if disableErr != nil && stopErr != nil {
+		return errors.Join(disableErr, stopErr)
+	}
+	return disableErr
+}
+
+func (c SystemdTimerController) DaemonReload(ctx context.Context) error {
+	return exec.CommandContext(ctx, "systemctl", "daemon-reload").Run()
+}
+
+// ApplySetupPlan holds validated paths that may be finalized under the held coordination lease.
+type ApplySetupPlan struct {
+	DataDir      string
+	PGRepackPath string
+	SystemID     string
+	ACLPaths     []string
+}
+
+// ApplySetupRequest drives one continuous locked preparation, provisioning, enrollment,
+// and coherent bundle publication transaction.
+type ApplySetupRequest struct {
+	PanelDSN           string
+	MaintainDSN        string
+	ExpectedTarget     string
+	Plan               ApplySetupPlan
+	Paths              BundlePaths
+	Timer              TimerController
+	Prepare            func(ctx context.Context, coordOwner database.PostgresCoordinationOwner, session *PreflightSession, plan *ApplySetupPlan) error
+	Provision          func(ctx context.Context, coordOwner database.PostgresCoordinationOwner, session *PreflightSession, plan *ApplySetupPlan) (AdminInspectResult, error)
+	PostProvisionPrep  func(ctx context.Context, coordOwner database.PostgresCoordinationOwner, plan *ApplySetupPlan) error
+	StageEnrollment    func(ctx context.Context, coordOwner database.PostgresCoordinationOwner, stagedRunnerPath string, plan ApplySetupPlan) (Enrollment, State, error)
+	beforePublishStep  func(step string) error
+	beforeRollbackStep func(step string) error
+}
+
+// ApplySetupResult summarizes the committed bundle and prior timer state.
+type ApplySetupResult struct {
+	Enrollment      Enrollment
+	State           State
+	WasTimerEnabled bool
+	WasTimerActive  bool
+}
+
+// ApplySetup holds host-first and exclusive PostgreSQL coordination continuously across
+// host preparation, SQL provisioning, runner enrollment validation, and atomic bundle publication.
+func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, error) {
+	if runtime.GOOS != "linux" || isContainerHost() {
+		return ApplySetupResult{}, &SetupError{
+			Reason:   "unsupported_host",
+			Guidance: "automatic PostgreSQL maintenance is supported only on non-container Linux Debian/Ubuntu hosts with systemd",
+		}
+	}
+	if req.PanelDSN == "" || req.MaintainDSN == "" {
+		return ApplySetupResult{}, errors.New("panel and maintenance DSNs are required")
+	}
+	if req.Paths.StateDir == "" || req.Paths.RunnerBin == "" || req.Paths.UnitDir == "" ||
+		req.Paths.PanelBin == "" || req.Paths.ServiceSrc == "" || req.Paths.TimerSrc == "" {
+		return ApplySetupResult{}, errors.New("bundle paths are incomplete")
+	}
+	if req.Timer == nil {
+		req.Timer = SystemdTimerController{UnitDir: req.Paths.UnitDir}
+	}
+
+	session, err := OpenPreflightSession(ctx, req.PanelDSN)
+	if err != nil {
+		return ApplySetupResult{}, err
+	}
+	defer session.Close()
+
+	// Stop only the timer first so no new tick races setup, while refusing any active service.
+	wasEnabled, wasActive, err := req.Timer.StopTimer(ctx)
+	if err != nil {
+		return ApplySetupResult{}, err
+	}
+	publishStarted := false
+	restoreTimerIfNeeded := func() {
+		if !publishStarted && wasActive {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = req.Timer.StartTimer(bgCtx)
+		}
+	}
+	defer restoreTimerIfNeeded()
+
+	svcState, err := req.Timer.ServiceActiveState(ctx)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("inspect maintenance service state: %w", err)
+	}
+	switch svcState {
+	case "active", "activating", "deactivating", "reloading":
+		return ApplySetupResult{}, &SetupError{
+			Reason:   "maintenance_active",
+			Guidance: fmt.Sprintf("PostgreSQL maintenance service is currently %s; wait for it to finish before repeating setup", svcState),
+			Cause:    ErrMaintenanceActive,
+		}
+	}
+	if err := checkStateAndMarkersForSetup(); err != nil {
+		return ApplySetupResult{}, err
+	}
+
+	// Acquire host lock first (if already provisioned), then exclusive PostgreSQL coordination.
+	lockCtx, cancelLock := context.WithTimeout(ctx, database.MaintenanceWait)
+	hostLock, err := AcquireExistingHostLockForSetup(lockCtx, session.Config)
+	if err != nil {
+		cancelLock()
+		return ApplySetupResult{}, err
+	}
+	hadHostLock := hostLock != nil
+	defer func() {
+		if hostLock != nil {
+			_ = hostLock.Close()
+		}
+	}()
+
+	coord, err := database.AcquirePostgresCoordination(lockCtx, req.PanelDSN, true)
+	cancelLock()
+	if err != nil {
+		if errors.Is(err, database.ErrPostgresRestorePending) {
+			return ApplySetupResult{}, &SetupError{Reason: "restore_pending", Guidance: "a PostgreSQL restore is pending", Cause: err}
+		}
+		return ApplySetupResult{}, &SetupError{
+			Reason:   "database_operation_active",
+			Guidance: "another PostgreSQL backup, restore, migration, or compaction is active; retry after it completes",
+			Cause:    err,
+		}
+	}
+	defer func() { _ = coord.Close() }()
+
+	coordOwner, err := coord.ExclusiveOwner(ctx)
+	if err != nil {
+		return ApplySetupResult{}, &SetupError{Reason: "coordination_lost", Guidance: "could not verify exclusive PostgreSQL coordination lease", Cause: err}
+	}
+
+	if err := revalidateSessionUnderLease(ctx, session, coord, req.ExpectedTarget); err != nil {
+		return ApplySetupResult{}, err
+	}
+
+	plan := req.Plan
+	if req.Prepare != nil {
+		if err := req.Prepare(ctx, coordOwner, session, &plan); err != nil {
+			return ApplySetupResult{}, err
+		}
+		if err := coord.Check(ctx); err != nil {
+			return ApplySetupResult{}, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lease was lost during host preparation", Cause: err}
+		}
+	}
+
+	if req.Provision != nil {
+		adminRes, err := req.Provision(ctx, coordOwner, session, &plan)
+		if err != nil {
+			return ApplySetupResult{}, err
+		}
+		if adminRes.DataDir != "" {
+			plan.DataDir = adminRes.DataDir
+		}
+		if adminRes.SystemIdentifier != "" {
+			plan.SystemID = adminRes.SystemIdentifier
+		}
+		if len(adminRes.ACLPaths) > 0 {
+			plan.ACLPaths = adminRes.ACLPaths
+		}
+		if err := coord.Check(ctx); err != nil {
+			return ApplySetupResult{}, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lease was lost during SQL provisioning", Cause: err}
+		}
+		if req.PostProvisionPrep != nil {
+			if err := req.PostProvisionPrep(ctx, coordOwner, &plan); err != nil {
+				return ApplySetupResult{}, err
+			}
+			if err := coord.Check(ctx); err != nil {
+				return ApplySetupResult{}, &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lease was lost during post-provision ACL verification", Cause: err}
+			}
+		}
+	}
+
+	if !filepath.IsAbs(plan.DataDir) || !filepath.IsAbs(plan.PGRepackPath) {
+		return ApplySetupResult{}, errors.New("verified PostgreSQL data directory and pg_repack executable paths must be absolute")
+	}
+
+	// Stage all runner, env, and unit artifacts in their destination directories before live writes.
+	if err := os.MkdirAll(filepath.Dir(req.Paths.RunnerBin), 0o755); err != nil {
+		return ApplySetupResult{}, err
+	}
+	if err := os.MkdirAll(req.Paths.UnitDir, 0o755); err != nil {
+		return ApplySetupResult{}, err
+	}
+	if err := checkDirectory(req.Paths.StateDir); err != nil {
+		return ApplySetupResult{}, err
+	}
+
+	var tempFiles []string
+	defer func() {
+		for _, p := range tempFiles {
+			_ = os.Remove(p)
+		}
+	}()
+	trackTemp := func(p string) string {
+		tempFiles = append(tempFiles, p)
+		return p
+	}
+
+	stagedRunner, err := stageFileCopy(req.Paths.PanelBin, filepath.Dir(req.Paths.RunnerBin), "."+filepath.Base(req.Paths.RunnerBin)+".stage.", 0o755, -1, -1)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage runner binary: %w", err)
+	}
+	trackTemp(stagedRunner)
+
+	runnerUID, runnerGID := req.Paths.RunnerUID, req.Paths.RunnerGID
+	if req.Paths.RunnerUser != "" && os.Geteuid() == 0 {
+		u, lookupErr := user.Lookup(req.Paths.RunnerUser)
+		if lookupErr != nil {
+			return ApplySetupResult{}, fmt.Errorf("lookup runner user %q: %w", req.Paths.RunnerUser, lookupErr)
+		}
+		uid, errU := strconv.Atoi(u.Uid)
+		gid, errG := strconv.Atoi(u.Gid)
+		if errU != nil || errG != nil {
+			return ApplySetupResult{}, fmt.Errorf("parse runner user %q ids", req.Paths.RunnerUser)
+		}
+		runnerUID, runnerGID = uid, gid
+	}
+
+	envBytes := formatRunnerEnvFile(req.MaintainDSN, plan.PGRepackPath, plan.DataDir)
+	envUID, envGID := -1, -1
+	if runnerGID >= 0 && os.Geteuid() == 0 {
+		envUID, envGID = 0, runnerGID
+	}
+	stagedEnv, err := stageBytes(req.Paths.StateDir, ".runner.env.stage.", envBytes, 0o640, envUID, envGID)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage runner.env: %w", err)
+	}
+	trackTemp(stagedEnv)
+
+	stagedService, err := stageFileCopy(req.Paths.ServiceSrc, req.Paths.UnitDir, ".3x-ui-pg-maintenance.service.stage.", 0o644, -1, -1)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage service unit: %w", err)
+	}
+	trackTemp(stagedService)
+
+	stagedTimer, err := stageFileCopy(req.Paths.TimerSrc, req.Paths.UnitDir, ".3x-ui-pg-maintenance.timer.stage.", 0o644, -1, -1)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage timer unit: %w", err)
+	}
+	trackTemp(stagedTimer)
+
+	// Validate enrollment under the held coordination lease without mutating live state files.
+	var enrollment Enrollment
+	var state State
+	if req.StageEnrollment != nil {
+		enrollment, state, err = req.StageEnrollment(ctx, coordOwner, stagedRunner, plan)
+	} else {
+		cfg, cfgErr := ParseTrustedDSN(req.MaintainDSN)
+		if cfgErr != nil {
+			return ApplySetupResult{}, cfgErr
+		}
+		resolvedRepack, evalErr := filepath.EvalSymlinks(plan.PGRepackPath)
+		if evalErr != nil {
+			return ApplySetupResult{}, evalErr
+		}
+		cfg.PGRepackPath = resolvedRepack
+		cfg.DataDir = plan.DataDir
+		enrollment, state, err = PrepareEnrollmentWithCoordination(ctx, cfg, coordOwner)
+	}
+	if err != nil {
+		return ApplySetupResult{}, err
+	}
+	if err := enrollment.Validate(); err != nil {
+		return ApplySetupResult{}, err
+	}
+	if err := state.Validate(); err != nil {
+		return ApplySetupResult{}, err
+	}
+	if req.ExpectedTarget != "" && req.ExpectedTarget != SetupTargetKey(enrollment.SystemIdentifier, enrollment.DatabaseOID, enrollment.RelationOID) {
+		return ApplySetupResult{}, errors.New("PostgreSQL enrollment target changed since setup preflight")
+	}
+
+	stateUID, stateGID := -1, -1
+	if runnerUID >= 0 && runnerGID >= 0 && os.Geteuid() == 0 {
+		stateUID, stateGID = runnerUID, runnerGID
+	}
+	stagedState, err := stageJSON(req.Paths.StateDir, ".state.json.stage.", state, 0o640, stateUID, stateGID)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage state.json: %w", err)
+	}
+	trackTemp(stagedState)
+
+	stagedEnrollment, err := stageJSON(req.Paths.StateDir, ".enrollment.json.stage.", enrollment, 0o640, stateUID, stateGID)
+	if err != nil {
+		return ApplySetupResult{}, fmt.Errorf("stage enrollment.json: %w", err)
+	}
+	trackTemp(stagedEnrollment)
+
+	// Final pre-commit verification before touching any live file or creating a new lock inode.
+	if err := revalidateSessionUnderLease(ctx, session, coord, req.ExpectedTarget); err != nil {
+		return ApplySetupResult{}, err
+	}
+
+	liveFiles := []bundleFileSpec{
+		{step: "publish_runner", livePath: req.Paths.RunnerBin, stagedPath: stagedRunner},
+		{step: "publish_env", livePath: filepath.Join(req.Paths.StateDir, "runner.env"), stagedPath: stagedEnv},
+		{step: "publish_service", livePath: filepath.Join(req.Paths.UnitDir, "3x-ui-pg-maintenance.service"), stagedPath: stagedService, touchesUnits: true},
+		{step: "publish_timer", livePath: filepath.Join(req.Paths.UnitDir, "3x-ui-pg-maintenance.timer"), stagedPath: stagedTimer, touchesUnits: true},
+		{step: "publish_state", livePath: filepath.Join(req.Paths.StateDir, StateFileName), stagedPath: stagedState},
+		{step: "publish_enrollment", livePath: filepath.Join(req.Paths.StateDir, EnrollmentFileName), stagedPath: stagedEnrollment},
+	}
+
+	priorEnrollPath := filepath.Join(req.Paths.StateDir, EnrollmentFileName)
+	_, priorEnrollErr := os.Lstat(priorEnrollPath)
+	hadPriorEnrollment := priorEnrollErr == nil
+
+	// Snapshot every existing live file into a same-directory backup before publishing anything.
+	for i := range liveFiles {
+		backupPath, existed, err := backupExistingFile(liveFiles[i].livePath, "."+filepath.Base(liveFiles[i].livePath)+".bak.")
+		if err != nil {
+			return ApplySetupResult{}, fmt.Errorf("backup prior %s: %w", filepath.Base(liveFiles[i].livePath), err)
+		}
+		if existed {
+			liveFiles[i].backupPath = backupPath
+			liveFiles[i].existed = true
+			trackTemp(backupPath)
+		}
+	}
+
+	// Publish a brand-new host lock inode only after full admission and backup preparation.
+	createdLock := false
+	lockPath := hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database)
+	if !hadHostLock {
+		newLock, err := createHostLockExclusive(ctx, enrollment, stateUID, stateGID)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return ApplySetupResult{}, errors.New("PostgreSQL maintenance host lock appeared concurrently; retry setup")
+			}
+			return ApplySetupResult{}, fmt.Errorf("create maintenance host lock: %w", err)
+		}
+		hostLock = newLock
+		createdLock = true
+	}
+
+	publishStarted = true
+	publishedCount := 0
+	touchedUnits := false
+	var pubErr error
+
+	for i := range liveFiles {
+		if err := ctx.Err(); err != nil {
+			pubErr = fmt.Errorf("interrupted before %s: %w", liveFiles[i].step, err)
+			break
+		}
+		if req.beforePublishStep != nil {
+			if err := req.beforePublishStep(liveFiles[i].step); err != nil {
+				pubErr = fmt.Errorf("%s: %w", liveFiles[i].step, err)
+				break
+			}
+		}
+		if err := checkRegularTarget(liveFiles[i].livePath); err != nil {
+			pubErr = fmt.Errorf("%s: %w", liveFiles[i].step, err)
+			break
+		}
+		if err := os.Rename(liveFiles[i].stagedPath, liveFiles[i].livePath); err != nil {
+			pubErr = fmt.Errorf("%s: %w", liveFiles[i].step, err)
+			break
+		}
+		publishedCount = i + 1
+		if liveFiles[i].touchesUnits {
+			touchedUnits = true
+		}
+	}
+
+	if pubErr == nil {
+		if err := ctx.Err(); err != nil {
+			pubErr = fmt.Errorf("interrupted before daemon_reload: %w", err)
+		} else if req.beforePublishStep != nil {
+			if err := req.beforePublishStep("daemon_reload"); err != nil {
+				pubErr = fmt.Errorf("daemon_reload: %w", err)
+			}
+		}
+	}
+	if pubErr == nil {
+		reloadCtx, cancelReload := context.WithTimeout(context.Background(), 15*time.Second)
+		err := req.Timer.DaemonReload(reloadCtx)
+		cancelReload()
+		if err != nil {
+			pubErr = fmt.Errorf("daemon_reload: %w", err)
+		}
+	}
+
+	if pubErr == nil {
+		syncDirQuiet(filepath.Dir(req.Paths.RunnerBin))
+		syncDirQuiet(req.Paths.StateDir)
+		syncDirQuiet(req.Paths.UnitDir)
+		return ApplySetupResult{
+			Enrollment:      enrollment,
+			State:           state,
+			WasTimerEnabled: wasEnabled,
+			WasTimerActive:  wasActive,
+		}, nil
+	}
+
+	// Roll back every published file in reverse order using a fresh non-cancelled context.
+	rbCtx, cancelRB := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelRB()
+	var rbErr error
+	for i := publishedCount - 1; i >= 0; i-- {
+		spec := liveFiles[i]
+		if req.beforeRollbackStep != nil {
+			if err := req.beforeRollbackStep(spec.step); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("rollback %s: %w", spec.step, err))
+				continue
+			}
+		}
+		if spec.existed {
+			if err := os.Rename(spec.backupPath, spec.livePath); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("restore %s: %w", filepath.Base(spec.livePath), err))
+			}
+		} else {
+			if err := os.Remove(spec.livePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rbErr = errors.Join(rbErr, fmt.Errorf("remove %s: %w", filepath.Base(spec.livePath), err))
+			}
+		}
+	}
+	if touchedUnits {
+		if err := req.Timer.DaemonReload(rbCtx); err != nil {
+			rbErr = errors.Join(rbErr, fmt.Errorf("rollback daemon-reload: %w", err))
+		}
+	}
+	syncDirQuiet(filepath.Dir(req.Paths.RunnerBin))
+	syncDirQuiet(req.Paths.StateDir)
+	syncDirQuiet(req.Paths.UnitDir)
+
+	if rbErr == nil && createdLock && !hadPriorEnrollment {
+		if _, statErr := os.Lstat(priorEnrollPath); errors.Is(statErr, os.ErrNotExist) {
+			_ = os.Remove(lockPath)
+		}
+	}
+
+	if rbErr == nil {
+		if wasActive && hadPriorEnrollment {
+			if startErr := req.Timer.StartTimer(rbCtx); startErr != nil {
+				rbErr = fmt.Errorf("restore prior active timer: %w", startErr)
+			}
+		}
+	}
+
+	if rbErr != nil {
+		// Fail closed across reboot when rollback is incomplete or uncertain.
+		_ = req.Timer.DisableAndStopTimer(rbCtx)
+		return ApplySetupResult{}, &SetupError{
+			Reason: "bundle_publication_failed_closed",
+			Guidance: "setup publication failed and rollback was incomplete; stopped and disabled 3x-ui-pg-maintenance.timer " +
+				"to prevent a half-published bundle from running across reboot. Existing state, cooldown, and recovery evidence were preserved; " +
+				"re-run setup or run --uninstall explicitly to repair",
+			Cause: errors.Join(pubErr, rbErr),
+		}
+	}
+
+	return ApplySetupResult{}, &SetupError{
+		Reason:   "bundle_publication_rolled_back",
+		Guidance: "setup publication failed and the prior coherent maintenance bundle was restored; retry setup after resolving the error",
+		Cause:    pubErr,
+	}
+}
+
+type bundleFileSpec struct {
+	step         string
+	livePath     string
+	stagedPath   string
+	backupPath   string
+	existed      bool
+	touchesUnits bool
+}
+
+func revalidateSessionUnderLease(ctx context.Context, session *PreflightSession, coord *database.PostgresCoordination, expectedTarget string) error {
+	if err := coord.Check(ctx); err != nil {
+		return &SetupError{Reason: "coordination_lost", Guidance: "PostgreSQL coordination lease was lost during setup", Cause: err}
+	}
+	if err := checkStateAndMarkersForSetup(); err != nil {
+		return err
+	}
+	if pending, err := postgresRestorePending(ctx, session.conn); err != nil || pending {
+		return &SetupError{Reason: "restore_pending", Guidance: "a PostgreSQL restore is pending; finish recovery before running maintenance setup", Cause: err}
+	}
+	if active, err := activeMaintenanceSessions(ctx, session.conn); err != nil || active > 0 {
+		return &SetupError{Reason: "maintenance_active", Guidance: "a pg_repack session is currently active on this database; wait for it to finish", Cause: err}
+	}
+	if expectedTarget != "" {
+		var relOID uint32
+		var dbOID uint32
+		var systemID string
+		if err := session.conn.QueryRowContext(ctx, `SELECT
+			(SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()),
+			(SELECT c.oid::bigint FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'clients'),
+			COALESCE((SELECT system_identifier::text FROM pg_catalog.pg_control_system()), '')`).Scan(&dbOID, &relOID, &systemID); err == nil && systemID != "" {
+			if expectedTarget != SetupTargetKey(systemID, dbOID, relOID) {
+				return &SetupError{Reason: "target_identity_mismatch", Guidance: "PostgreSQL target changed since setup preflight"}
+			}
+		} else if err := session.conn.QueryRowContext(ctx, `SELECT
+			(SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()),
+			(SELECT c.oid::bigint FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'clients')`).Scan(&dbOID, &relOID); err != nil ||
+			dbOID != session.DatabaseOID || relOID != session.RelationOID || !strings.HasSuffix(expectedTarget, fmt.Sprintf(":%d:%d", dbOID, relOID)) {
+			return &SetupError{Reason: "target_identity_mismatch", Guidance: "public.clients changed since setup preflight", Cause: err}
+		}
+	}
+	return nil
+}
+
+func formatRunnerEnvFile(dsn, pgRepackPath, dataDir string) []byte {
+	escape := func(v string) string {
+		v = strings.ReplaceAll(v, `\`, `\\`)
+		v = strings.ReplaceAll(v, `"`, `\"`)
+		return v
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s=\"%s\"\n", DSNEnv, escape(dsn))
+	fmt.Fprintf(&b, "%s=\"%s\"\n", PGRepackEnv, escape(pgRepackPath))
+	fmt.Fprintf(&b, "%s=\"%s\"\n", DataDirEnv, escape(dataDir))
+	return []byte(b.String())
+}
+
+func stageBytes(dir, prefix string, data []byte, mode os.FileMode, uid, gid int) (string, error) {
+	suffix, err := randomSuffix()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, prefix+suffix)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return "", err
+	}
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(path)
+	}
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if uid >= 0 && gid >= 0 {
+		if err := f.Chown(uid, gid); err != nil {
+			cleanup()
+			return "", err
+		}
+	}
+	if err := f.Chmod(mode); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func stageJSON(dir, prefix string, value any, mode os.FileMode, uid, gid int) (string, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	data = append(data, '\n')
+	return stageBytes(dir, prefix, data, mode, uid, gid)
+}
+
+func stageFileCopy(srcPath, destDir, prefix string, mode os.FileMode, uid, gid int) (string, error) {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	suffix, err := randomSuffix()
+	if err != nil {
+		return "", err
+	}
+	destPath := filepath.Join(destDir, prefix+suffix)
+	dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return "", err
+	}
+	cleanup := func() {
+		_ = dst.Close()
+		_ = os.Remove(destPath)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := dst.Sync(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if uid >= 0 && gid >= 0 {
+		if err := dst.Chown(uid, gid); err != nil {
+			cleanup()
+			return "", err
+		}
+	}
+	if err := dst.Chmod(mode); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(destPath)
+		return "", err
+	}
+	return destPath, nil
+}
+
+func backupExistingFile(livePath, prefix string) (string, bool, error) {
+	info, err := os.Lstat(livePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%s is not a regular file", livePath)
+	}
+	uid, gid := fileOwnerUIDGID(info)
+	bakPath, err := stageFileCopy(livePath, filepath.Dir(livePath), prefix, info.Mode().Perm(), uid, gid)
+	if err != nil {
+		return "", false, err
+	}
+	return bakPath, true, nil
+}
+
+func syncDirQuiet(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}

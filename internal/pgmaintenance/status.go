@@ -2,11 +2,15 @@ package pgmaintenance
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
@@ -16,7 +20,9 @@ type HostStatus struct {
 	HostSupported        bool   `json:"host_supported"`
 	Backend              string `json:"backend"`
 	Enrolled             bool   `json:"enrolled"`
+	EnrolledMatchesDB    bool   `json:"enrolled_matches_db"`
 	EnrolledMatchesPanel bool   `json:"enrolled_matches_panel"`
+	EnrollmentHealthy    bool   `json:"enrollment_healthy"`
 	EnrolledDatabase     string `json:"enrolled_database,omitempty"`
 	EnrolledPort         int    `json:"enrolled_port,omitempty"`
 	EnrolledDataDir      string `json:"enrolled_data_dir,omitempty"`
@@ -41,6 +47,12 @@ type HostStatus struct {
 // InspectHostStatus reports safe host setup, enrollment, and readiness facts
 // without exposing credentials or mutating state.
 func InspectHostStatus(ctx context.Context, envPath string) HostStatus {
+	dbType, dsn, err := ReadPanelDBEnv(envPath)
+	return InspectHostStatusWithConfig(ctx, dbType, dsn, err)
+}
+
+// InspectHostStatusWithConfig evaluates host status against an already-verified effective panel DB config.
+func InspectHostStatusWithConfig(ctx context.Context, dbType, dsn string, cfgErr error) HostStatus {
 	out := HostStatus{
 		HostSupported: runtime.GOOS == "linux" && !isContainerHost(),
 		ScheduleTime:  DefaultTime,
@@ -53,11 +65,10 @@ func InspectHostStatus(ctx context.Context, envPath string) HostStatus {
 		out.PreflightGuidance = "automatic PostgreSQL maintenance is supported only on non-container Linux Debian/Ubuntu hosts with systemd"
 		return out
 	}
-	dbType, dsn, err := ReadPanelDBEnv(envPath)
-	if err != nil {
+	if cfgErr != nil {
 		out.Backend = "unknown"
 		out.PanelStatus = StatusNotConfigured
-		fillStatusFailure(&out, err)
+		fillStatusFailure(&out, cfgErr)
 		return out
 	}
 	out.Backend = dbType
@@ -97,18 +108,28 @@ func InspectHostStatus(ctx context.Context, envPath string) HostStatus {
 	if targetErr != nil {
 		out.RecoveryRequired = true
 	} else if e.Database != "" {
-		out.EnrolledMatchesPanel = true
-		out.RunnerObservedFresh = stateLoaded && healthyEnrollmentObservation(e, state, time.Now())
+		out.EnrolledMatchesDB = true
 	}
 	if marker.State != MarkerAbsent {
 		out.MarkerState = markerStateLabel(marker.State)
 	}
 
+	var currentRelOID uint32
 	session, preErr := OpenPreflightSession(ctx, dsn)
 	if preErr != nil {
 		fillStatusFailure(&out, preErr)
+		// Report stored switch and current clients relation independently of preflight failures.
+		if fbSettings, hasSettings, fbRelOID := readStatusFallbackSettingsAndRelOID(ctx, dsn); hasSettings || fbRelOID != 0 {
+			if hasSettings {
+				out.SettingEnabled = fbSettings.Enabled
+				out.ScheduleTime = fbSettings.Time
+				out.ScheduleDueNow = EvaluateSchedule(time.Now(), fbSettings, state).Due
+			}
+			currentRelOID = fbRelOID
+		}
 	} else {
 		out.PreflightOK = true
+		currentRelOID = session.RelationOID
 		if session.HasSettings {
 			out.SettingEnabled = session.Settings.Enabled
 			out.ScheduleTime = session.Settings.Time
@@ -117,8 +138,51 @@ func InspectHostStatus(ctx context.Context, envPath string) HostStatus {
 		}
 		session.Close()
 	}
+
+	if out.EnrolledMatchesDB && !out.RecoveryRequired && currentRelOID != 0 && currentRelOID == e.RelationOID {
+		out.EnrolledMatchesPanel = true
+		out.RunnerObservedFresh = stateLoaded && healthyEnrollmentObservation(e, state, time.Now())
+		out.EnrollmentHealthy = out.RunnerObservedFresh && out.PreflightOK
+	}
 	out.PanelStatus = PanelStatus(out.SettingEnabled, true, dsn)
+	if out.SettingEnabled && out.EnrolledMatchesDB && !out.EnrolledMatchesPanel && out.PanelStatus == StatusReady {
+		out.PanelStatus = StatusSkipped
+	}
 	return out
+}
+
+func readStatusFallbackSettingsAndRelOID(ctx context.Context, dsn string) (Settings, bool, uint32) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return Settings{}, false, 0
+	}
+	cfg.RuntimeParams["application_name"] = "3x-ui-pg-maint-status"
+	cfg.RuntimeParams["search_path"] = "pg_catalog, pg_temp"
+	cfg.ConnectTimeout = 3 * time.Second
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	db := stdlib.OpenDB(*cfg)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	defer func() { _ = db.Close() }()
+	conn, err := db.Conn(readCtx)
+	if err != nil {
+		return Settings{}, false, 0
+	}
+	defer func() { _ = conn.Close() }()
+	var settings Settings
+	hasSettings := false
+	if s, err := readPanelSettings(readCtx, conn); err == nil {
+		settings = s
+		hasSettings = true
+	}
+	var relOID sql.NullInt64
+	if err := conn.QueryRowContext(readCtx, `SELECT c.oid::bigint
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relname = 'clients'`).Scan(&relOID); err == nil && relOID.Valid && relOID.Int64 > 0 {
+		return settings, hasSettings, uint32(relOID.Int64)
+	}
+	return settings, hasSettings, 0
 }
 
 func SetupTargetKey(systemID string, databaseOID, relationOID uint32) string {

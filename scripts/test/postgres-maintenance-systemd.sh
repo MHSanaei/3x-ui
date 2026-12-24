@@ -158,7 +158,7 @@ size_before=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.cl
 [[ "$(stat -c '%a %U %G' "$STATE_DIR/runner.env")" == "640 root xui-pg-maintenance" ]] || {
   echo "runner.env permissions: $(stat -c '%a %U %G' "$STATE_DIR/runner.env")" >&2; exit 1;
 }
-grep -q "^XUI_PG_MAINTENANCE_DSN=postgres://$ROLE:" "$STATE_DIR/runner.env" || {
+grep -Eq "^XUI_PG_MAINTENANCE_DSN=\"?postgres://$ROLE:" "$STATE_DIR/runner.env" || {
   echo "runner did not use the restricted fixture role" >&2; exit 1;
 }
 [[ "$(systemctl show --property=User --value 3x-ui-pg-maintenance.service)" == xui-pg-maintenance ]] || {
