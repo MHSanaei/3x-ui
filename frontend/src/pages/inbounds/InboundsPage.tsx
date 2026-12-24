@@ -82,8 +82,8 @@ type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
 const subscriptionExportBatchSize = 4;
 
-// Keep the live route on the slim list until summary freshness and badge details are ready.
-export default function InboundsPage({ summaryMode = false }: { summaryMode?: boolean }) {
+// Default the live route to the compact summary API and paged badge details (#7823, #7427).
+export default function InboundsPage({ summaryMode = true }: { summaryMode?: boolean }) {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { isMobile } = useMediaQuery();

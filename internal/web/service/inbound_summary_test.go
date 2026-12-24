@@ -461,3 +461,65 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestInboundDisplayTrafficIndexSparseFallbackAndMultiUserIsolation(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	ownerIb := model.Inbound{
+		UserId: 1, Tag: "u1-home", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"shared@example.test","enable":true}]}`,
+	}
+	siblingIb := model.Inbound{
+		UserId: 1, Tag: "u1-sibling", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"shared@example.test","enable":true}]}`,
+	}
+	otherUserIb := model.Inbound{
+		UserId: 2, Tag: "u2-other", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"other@example.test","enable":true}]}`,
+	}
+	for _, ib := range []*model.Inbound{&ownerIb, &siblingIb, &otherUserIb} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := model.ClientRecord{Email: "shared@example.test", Enable: true}
+	other := model.ClientRecord{Email: "other@example.test", Enable: true}
+	if err := db.Create(&shared).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	links := []model.ClientInbound{
+		{InboundId: ownerIb.Id, ClientId: shared.Id},
+		{InboundId: siblingIb.Id, ClientId: shared.Id},
+		{InboundId: otherUserIb.Id, ClientId: other.Id},
+	}
+	if err := db.Create(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	traffics := []xray.ClientTraffic{
+		{InboundId: ownerIb.Id, Email: shared.Email, Total: 100, Up: 100, Enable: true},
+		{InboundId: otherUserIb.Id, Email: other.Email, Total: 100, Up: 100, Enable: true},
+	}
+	if err := db.Create(&traffics).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	idx, err := buildInboundDisplayTrafficIndex(db, []int{ownerIb.Id, siblingIb.Id}, globalTrafficFreshSince(db.NowFunc()))
+	if err != nil {
+		t.Fatalf("buildInboundDisplayTrafficIndex: %v", err)
+	}
+	if got := idx.lookupFor(siblingIb.Id)("shared@example.test"); got.Up != 100 || got.Total != 100 {
+		t.Fatalf("shared sibling traffic = %+v, want up=100 total=100", got)
+	}
+	if got := idx.lookupFor(siblingIb.Id)("other@example.test"); got != (inboundsummary.Traffic{}) {
+		t.Fatalf("other user traffic leaked into user 1 index: %+v", got)
+	}
+	// Verify sparse fallback lookup matches dense bitset lookup identically.
+	idx.linkedSparse = []map[int32]struct{}{nil, {0: {}}}
+	idx.linkedBits = nil
+	if got := idx.lookupFor(siblingIb.Id)("shared@example.test"); got.Up != 100 || got.Total != 100 {
+		t.Fatalf("sparse fallback traffic = %+v, want up=100 total=100", got)
+	}
+}

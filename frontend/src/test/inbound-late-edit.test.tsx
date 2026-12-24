@@ -18,6 +18,34 @@ vi.mock('@/pages/inbounds/form/InboundFormModal', () => ({
     ) : null,
 }));
 
+const summaryRow = (id: number, remark: string, port: number) => ({
+  id,
+  remark,
+  enable: true,
+  port,
+  protocol: 'socks',
+  tag: `inbound-${port}`,
+  listen: '',
+  subSortIndex: 0,
+  trafficReset: 'never',
+  trafficResetDay: 0,
+  lastTrafficResetTime: 0,
+  excludeFromSub: false,
+  shareAddrStrategy: 'node',
+  shareAddr: '',
+  network: 'tcp',
+  security: 'none',
+  udpSupported: false,
+  nodeId: null,
+  originNodeGuid: '',
+  up: 0,
+  down: 0,
+  total: 0,
+  expiryTime: 0,
+  counts: { total: 0, active: 0, disabled: 0, depleted: 0, expiring: 0 },
+  online: null,
+  onlineAttribution: 'unsupported' as const,
+});
 const rows = [
   { id: 1, remark: 'First', port: 7001, protocol: 'socks', settings: {} },
   { id: 2, remark: 'Second', port: 7002, protocol: 'socks', settings: {} },
@@ -36,8 +64,11 @@ const load = (id: number) => act(async () => details[id]());
 beforeEach(async () => {
   details = {};
   const queryClient = makeTestQueryClient();
-  queryClient.setQueryDefaults(keys.inbounds.slim(), { staleTime: Infinity });
-  queryClient.setQueryData(keys.inbounds.slim(), rows);
+  queryClient.setQueryDefaults(keys.inbounds.summary(), { staleTime: Infinity });
+  queryClient.setQueryData(
+    keys.inbounds.summary(),
+    rows.map(({ id, remark, port }) => summaryRow(id, remark, port)),
+  );
   vi.mocked(HttpUtil.get).mockImplementation((url) => {
     const row = rows.find(({ id }) => url === `/panel/api/inbounds/get/${id}`);
     return new Promise((resolve) => {

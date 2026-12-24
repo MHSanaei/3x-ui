@@ -24,7 +24,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 	if err != nil {
 		return nil, err
 	}
-	inbounds, err := loadSlimInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
+	inbounds, projections, err := loadSummaryInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		}
 	}
 	now := db.NowFunc()
-	trafficByInbound, err := indexInboundDisplayTraffic(db, tracked, globalTrafficFreshSince(now))
+	trafficIndex, err := buildInboundDisplayTrafficIndex(db, tracked, globalTrafficFreshSince(now))
 	if err != nil {
 		return nil, err
 	}
@@ -48,11 +48,12 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
-	for _, ib := range inbounds {
+	for i, ib := range inbounds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		row := inboundSummaryMetadata(ib)
+		proj := projections[i]
+		row := inboundSummaryMetadata(ib, proj)
 		row.ObservedAt = now.UnixMilli()
 		effectiveGUID := row.OriginNodeGUID
 		if effectiveGUID == "" {
@@ -78,7 +79,11 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 					onlineSets[effectiveGUID] = online
 				}
 			}
-			counts, onlineCount, next := inboundsummary.ObserveIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+			var members []inboundsummary.FoldedMembership
+			if proj != nil {
+				members = proj.members
+			}
+			counts, onlineCount, next := inboundsummary.ObserveFolded(ib.Enable, members, trafficIndex.lookupFor(ib.Id), online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
 			row.Counts, row.OnlineAttribution, row.NextRefreshAt = counts, attribution, next
 			if includeOnline {
 				row.Online = new(onlineCount)
@@ -215,7 +220,7 @@ func inboundSummaryOnline(ib *model.Inbound, observed bool, tags []string, hasEm
 	}
 }
 
-func inboundSummaryMetadata(ib *model.Inbound) inboundsummary.Row {
+func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) inboundsummary.Row {
 	row := inboundsummary.Row{
 		ID: ib.Id, Remark: ib.Remark, Enable: ib.Enable, Port: ib.Port, Protocol: string(ib.Protocol),
 		Tag: ib.Tag, Listen: ib.Listen, SubSortIndex: ib.SubSortIndex,
@@ -233,21 +238,12 @@ func inboundSummaryMetadata(ib *model.Inbound) inboundsummary.Row {
 	}
 	_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
 	row.Network, row.Security = stream.Network, stream.Security
-	switch ib.Protocol {
-	case model.Shadowsocks, model.Tunnel, model.Mixed:
-		var settings struct {
-			Network        string `json:"network"`
-			AllowedNetwork string `json:"allowedNetwork"`
-			UDP            bool   `json:"udp"`
-		}
-		_ = json.Unmarshal([]byte(ib.Settings), &settings)
+	if proj != nil {
 		switch ib.Protocol {
-		case model.Shadowsocks:
-			row.Network = settings.Network
-		case model.Tunnel:
-			row.Network = settings.AllowedNetwork
+		case model.Shadowsocks, model.Tunnel:
+			row.Network = proj.network
 		case model.Mixed:
-			row.UDPSupported = settings.UDP
+			row.UDPSupported = proj.udpSupported
 		}
 	}
 	return row

@@ -108,7 +108,7 @@ it.each([false, true])(
     const user = userEvent.setup();
     renderWithProviders(
       <MemoryRouter>
-        <InboundsPage {...(summaryMode ? { summaryMode } : {})} />
+        <InboundsPage summaryMode={summaryMode} />
       </MemoryRouter>,
       { queryClient },
     );
@@ -155,8 +155,35 @@ it.each([false, true])(
 it('keeps rows while defaults and cached Hosts fail, and re-enables info only after retry', async () => {
   const queryClient = makeTestQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
-  queryClient.setQueryData(keys.inbounds.slim(), [
-    { id: 7, remark: 'Edge', port: 7000, protocol: 'socks', settings: {} },
+  queryClient.setQueryData(keys.inbounds.summary(), [
+    {
+      id: 7,
+      remark: 'Edge',
+      enable: true,
+      port: 7000,
+      protocol: 'socks',
+      tag: 'inbound-7000',
+      listen: '',
+      subSortIndex: 0,
+      trafficReset: 'never',
+      trafficResetDay: 0,
+      lastTrafficResetTime: 0,
+      excludeFromSub: false,
+      shareAddrStrategy: 'node',
+      shareAddr: '',
+      network: 'tcp',
+      security: 'none',
+      udpSupported: false,
+      nodeId: null,
+      originNodeGuid: '',
+      up: 0,
+      down: 0,
+      total: 0,
+      expiryTime: 0,
+      counts: { total: 0, active: 0, disabled: 0, depleted: 0, expiring: 0 },
+      online: null,
+      onlineAttribution: 'unsupported' as const,
+    },
   ]);
   queryClient.setQueryData(keys.hosts.list(), [{ id: 1, remark: 'Old host' }]);
   queryClient.setQueryData(keys.nodes.list(), []);
@@ -231,7 +258,7 @@ function renderSlimInbounds(rows: object[], defaults: object = {}) {
   queryClient.setQueryData(keys.clients.lastOnline(), {});
   renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode={false} />
     </MemoryRouter>,
     { queryClient },
   );

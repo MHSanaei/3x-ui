@@ -38,7 +38,7 @@ export function useInboundSummary(enabled: boolean) {
     queryFn: async ({ signal }) => {
       const msg = await HttpUtil.get('/panel/api/inbounds/summary', undefined, {
         silent: true,
-        timeout: 15_000,
+        timeout: 30_000,
         signal,
       });
       if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch inbound summary');

@@ -62,6 +62,24 @@ type Membership struct {
 	Enabled bool   `json:"enable"`
 }
 
+// FoldedMembership carries a pre-folded email to avoid repeated case-folding across requests.
+type FoldedMembership struct {
+	Email      string
+	LowerEmail string
+	Enabled    bool
+}
+
+// FoldEmail returns strings.ToLower(email), reusing email directly when already ASCII lowercase.
+func FoldEmail(email string) string {
+	for i := 0; i < len(email); i++ {
+		c := email[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return strings.ToLower(email)
+		}
+	}
+	return email
+}
+
 type Traffic struct {
 	Email      string
 	Total      int64
@@ -81,7 +99,7 @@ func RollupOnline(enabled bool, memberships []Membership, traffic []Traffic, onl
 	byEmail := make(map[string]Traffic, len(traffic))
 	for _, stats := range traffic {
 		if stats.Email != "" {
-			byEmail[strings.ToLower(stats.Email)] = stats
+			byEmail[FoldEmail(stats.Email)] = stats
 		}
 	}
 	counts, onlineCount, _ := ObserveIndexed(enabled, memberships, byEmail, online, now, expireDiff, trafficDiff)
@@ -94,8 +112,46 @@ func ObserveIndexed(enabled bool, memberships []Membership, byEmail map[string]T
 	onlineCount := 0
 	var next int64
 	for _, client := range memberships {
-		stats := byEmail[strings.ToLower(client.Email)]
+		stats := byEmail[FoldEmail(client.Email)]
 		category, expiring := Classify(enabled, client, stats, now, expireDiff, trafficDiff)
+		if enabled && category != "" && category != "depleted" && stats.ExpiryTime > now {
+			boundary := stats.ExpiryTime
+			if category == "active" && !expiring && expireDiff > 0 {
+				boundary = stats.ExpiryTime - expireDiff + 1
+			}
+			if next == 0 || boundary < next {
+				next = boundary
+			}
+		}
+		switch category {
+		case "disabled":
+			counts.Disabled++
+		case "depleted":
+			counts.Depleted++
+		case "active":
+			counts.Active++
+			if _, found := online[client.Email]; found {
+				onlineCount++
+			}
+			if expiring {
+				counts.Expiring++
+			}
+		}
+	}
+	return counts, onlineCount, next
+}
+
+// ObserveFolded classifies pre-folded memberships using a zero-copy traffic lookup callback.
+func ObserveFolded(enabled bool, memberships []FoldedMembership, lookup func(lowerEmail string) Traffic, online map[string]struct{}, now, expireDiff, trafficDiff int64) (Counts, int, int64) {
+	counts := Counts{Total: len(memberships)}
+	onlineCount := 0
+	var next int64
+	for _, client := range memberships {
+		var stats Traffic
+		if enabled && client.LowerEmail != "" && lookup != nil {
+			stats = lookup(client.LowerEmail)
+		}
+		category, expiring := Classify(enabled, Membership{Email: client.Email, Enabled: client.Enabled}, stats, now, expireDiff, trafficDiff)
 		if enabled && category != "" && category != "depleted" && stats.ExpiryTime > now {
 			boundary := stats.ExpiryTime
 			if category == "active" && !expiring && expireDiff > 0 {

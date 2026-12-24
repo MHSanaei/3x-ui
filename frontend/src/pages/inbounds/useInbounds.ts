@@ -190,7 +190,7 @@ async function fetchDefaultSettings(): Promise<DefaultsPayload> {
   return DefaultsPayloadSchema.parse(msg.obj);
 }
 
-export function useInbounds(summaryMode = false) {
+export function useInbounds(summaryMode = true) {
   const queryClient = useQueryClient();
   const summaryQuery = useInboundSummary(summaryMode);
 

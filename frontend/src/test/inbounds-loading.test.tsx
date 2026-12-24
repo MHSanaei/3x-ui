@@ -11,8 +11,35 @@ import { makeTestQueryClient, renderWithProviders } from './test-utils';
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
 vi.mock('@/hooks/useWebSocket', () => ({ useWebSocket: () => {} }));
 
-const inbound = { id: 7, remark: 'Edge', port: 7000, protocol: 'socks', settings: {} };
-const listUrl = '/panel/api/inbounds/list/slim';
+const inbound = {
+  id: 7,
+  remark: 'Edge',
+  enable: true,
+  port: 7000,
+  protocol: 'socks',
+  tag: 'inbound-7000',
+  listen: '',
+  subSortIndex: 0,
+  trafficReset: 'never',
+  trafficResetDay: 0,
+  lastTrafficResetTime: 0,
+  excludeFromSub: false,
+  shareAddrStrategy: 'node',
+  shareAddr: '',
+  network: 'tcp',
+  security: 'none',
+  udpSupported: false,
+  nodeId: null,
+  originNodeGuid: '',
+  up: 0,
+  down: 0,
+  total: 0,
+  expiryTime: 0,
+  counts: { total: 0, active: 0, disabled: 0, depleted: 0, expiring: 0 },
+  online: null,
+  onlineAttribution: 'unsupported' as const,
+};
+const listUrl = '/panel/api/inbounds/summary';
 
 function deferredList() {
   let resolve!: (value: Msg) => void;
@@ -24,8 +51,8 @@ function deferredList() {
 
 function renderInbounds(loadList: () => Promise<Msg>, warm = false) {
   const queryClient = makeTestQueryClient();
-  queryClient.setQueryDefaults(keys.inbounds.slim(), { staleTime: Infinity });
-  if (warm) queryClient.setQueryData(keys.inbounds.slim(), [inbound]);
+  queryClient.setQueryDefaults(keys.inbounds.summary(), { staleTime: Infinity });
+  if (warm) queryClient.setQueryData(keys.inbounds.summary(), [inbound]);
   const pending = new Promise<Msg>(() => {});
   vi.mocked(HttpUtil.get).mockImplementation(async (url) =>
     url === listUrl ? loadList() : pending,
@@ -84,7 +111,7 @@ it('keeps cached rows visible throughout a background refresh', async () => {
     expect(fetchList).not.toHaveBeenCalled();
 
     await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: keys.inbounds.slim() });
+      void queryClient.invalidateQueries({ queryKey: keys.inbounds.summary() });
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(fetchList).toHaveBeenCalledTimes(1);

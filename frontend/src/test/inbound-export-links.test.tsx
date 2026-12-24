@@ -29,7 +29,7 @@ const BACKEND_LINKS = [
 // The export goes through the real HttpUtil and fetch, so the shared error
 // handling decides how many toasts a failure shows.
 async function exportLinks(status: number, body: unknown) {
-  const inbound = {
+  const summary = {
     id: 7,
     protocol: 'vless',
     remark: 'Edge',
@@ -37,22 +37,30 @@ async function exportLinks(status: number, body: unknown) {
     port: 7000,
     enable: true,
     listen: '',
-    settings: {
-      decryption: 'none',
-      clients: [{ id: '11111111-2222-4333-8444-555555555555', email: 'alice', enable: true }],
-    },
-    streamSettings: { network: 'tcp', security: 'none' },
-    sniffing: {},
-    clientStats: [],
+    subSortIndex: 0,
+    trafficReset: 'never',
+    trafficResetDay: 0,
+    lastTrafficResetTime: 0,
+    excludeFromSub: false,
+    shareAddrStrategy: 'node',
+    shareAddr: '',
+    network: 'tcp',
+    security: 'none',
+    udpSupported: false,
+    nodeId: null,
+    originNodeGuid: '',
+    up: 0,
+    down: 0,
+    total: 0,
+    expiryTime: 0,
+    counts: { total: 1, active: 1, disabled: 0, depleted: 0, expiring: 0 },
+    online: null,
+    onlineAttribution: 'unavailable' as const,
   };
   const queryClient = makeTestQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
-  queryClient.setQueryData(keys.inbounds.slim(), [inbound]);
+  queryClient.setQueryData(keys.inbounds.summary(), [summary]);
   queryClient.setQueryData(keys.settings.defaults(), {});
-  queryClient.setQueryData(keys.clients.onlines(), []);
-  queryClient.setQueryData(keys.clients.onlinesByGuid(), {});
-  queryClient.setQueryData(keys.clients.activeInbounds(), {});
-  queryClient.setQueryData(keys.clients.lastOnline(), {});
   const fetch = vi.fn(
     async () =>
       new Response(JSON.stringify(body), {
