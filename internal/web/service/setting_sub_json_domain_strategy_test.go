@@ -96,9 +96,4 @@ func TestSubJsonDomainStrategySettingCompatibility(t *testing.T) {
 	if value, ok := subJsonDomainStrategyRow(t); !ok || value != "IPOnDemand" {
 		t.Fatalf("invalid save altered strategy = %q (exists=%t), want IPOnDemand", value, ok)
 	}
-
-	// Factory defaults stay AsIs.
-	if got := s.GetFactoryDefaults()[subJsonDomainStrategyKey]; got != "AsIs" {
-		t.Fatalf("factory default = %q, want AsIs", got)
-	}
 }

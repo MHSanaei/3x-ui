@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 	"reflect"
 	"strings"
 
@@ -14,28 +12,6 @@ import (
 
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
 )
-
-// validateXhttpH2Params decodes h2Params the way the core's listener does. The core does it
-// only on start, where a failure takes every inbound down with this one.
-func validateXhttpH2Params(raw string) error {
-	var stream map[string]any
-	if json.Unmarshal([]byte(raw), &stream) != nil || stream["network"] != "xhttp" {
-		return nil
-	}
-	model.NormalizeXhttpExtra(stream)
-	xh, _ := stream["xhttpSettings"].(map[string]any)
-	if xh["h2Params"] == nil {
-		return nil
-	}
-	params, err := json.Marshal(xh["h2Params"])
-	if err != nil {
-		return fmt.Errorf("h2Params: %w", err)
-	}
-	if err := json.Unmarshal(params, new(http.HTTP2Config)); err != nil {
-		return fmt.Errorf("h2Params: %w", err)
-	}
-	return nil
-}
 
 // The server config strips downloadSettings, so building the listener cannot
 // detect an unusable client leg. Validate it before persisting the inbound.

@@ -160,6 +160,10 @@ export interface UseClientsOptions {
   list?: boolean;
 }
 
+// One empty list each: a fresh [] per render is a new identity, which re-renders every table row.
+const NO_CLIENTS: ClientPageResponse['items'] = [];
+const NO_GROUPS: NonNullable<ClientPageResponse['groups']> = [];
+
 export function useClients(options: UseClientsOptions = {}) {
   const withList = options.list ?? true;
   const queryClient = useQueryClient();
@@ -231,10 +235,10 @@ export function useClients(options: UseClientsOptions = {}) {
     staleTime: Infinity,
   });
 
-  const clients = listQuery.data?.items ?? [];
+  const clients = listQuery.data?.items ?? NO_CLIENTS;
   const total = listQuery.data?.total ?? 0;
   const filtered = listQuery.data?.filtered ?? 0;
-  const allGroups = listQuery.data?.groups ?? [];
+  const allGroups = listQuery.data?.groups ?? NO_GROUPS;
   const fetched = listQuery.data !== undefined || listQuery.isError;
   const fetchError = listQuery.error ? (listQuery.error as Error).message : '';
   // isFetching is deliberately NOT read here. Touching it makes it a tracked
