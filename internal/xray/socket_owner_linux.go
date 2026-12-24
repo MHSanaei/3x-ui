@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -71,6 +72,8 @@ type connectedPeerVerifier struct {
 	conn        *net.TCPConn
 	checkedSNAT bool
 	translated  netip.AddrPort
+	namespace   os.FileInfo
+	snatErr     error
 }
 
 func (v *connectedPeerVerifier) verify(ctx context.Context, pid int, localAddr, remoteAddr *net.TCPAddr) error {
@@ -84,7 +87,7 @@ func (v *connectedPeerVerifier) verify(ctx context.Context, pid int, localAddr, 
 	}
 	client := netip.AddrPortFrom(clientIP, clientPort)
 	server := netip.AddrPortFrom(serverIP, serverPort)
-	found, candidate, err := scanEstablishedPeer(pid, server, client, v.translated)
+	found, candidate, err := scanEstablishedPeer("/proc/net", pid, server, client)
 	if err != nil {
 		return err
 	}
@@ -92,28 +95,60 @@ func (v *connectedPeerVerifier) verify(ctx context.Context, pid int, localAddr, 
 		return ctx.Err()
 	}
 
-	if candidate && v.conn != nil && !v.checkedSNAT &&
-		clientIP.Is4() && clientIP.IsLoopback() && serverIP.Is4() && serverIP.IsLoopback() {
-		v.checkedSNAT = true
-		translated, err := lookupLoopbackSNAT(ctx, v.conn, client, server)
-		if err != nil && !errors.Is(err, errNoLoopbackSNAT) {
-			return fmt.Errorf("%w: loopback source translation lookup: %w", ErrSocketOwnershipUnavailable, err)
-		}
-		if err == nil {
-			v.translated = translated
-			found, _, err = scanEstablishedPeer(pid, server, client, translated)
-			if err != nil {
-				return err
-			}
-			if found {
-				return ctx.Err()
-			}
+	if candidate && v.conn != nil && v.snatErr == nil && clientIP.Is4() && clientIP.IsLoopback() && serverIP.Is4() && serverIP.IsLoopback() {
+		found, v.snatErr = v.verifyTranslated(ctx, pid, client, server)
+		if found {
+			return ctx.Err()
 		}
 	}
-	return fmt.Errorf("%w: established API connection did not match a socket of the expected process", ErrXrayEndpointOwnership)
+
+	directErr := fmt.Errorf("%w: established API connection did not match a socket of the expected process", ErrXrayEndpointOwnership)
+	// Translation may be unavailable while a regular connection is still waiting
+	// for accept(). Allow exact proof to settle within the original dial budget.
+	return errors.Join(directErr, v.snatErr)
 }
 
-func scanEstablishedPeer(pid int, server, original, translated netip.AddrPort) (found, candidate bool, err error) {
+// Keep the proc namespace check and creation of the namespace-bound lookup socket on one thread.
+func (v *connectedPeerVerifier) verifyTranslated(ctx context.Context, pid int, client, server netip.AddrPort) (bool, error) {
+	if v.checkedSNAT && !v.translated.IsValid() {
+		return false, nil
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	child := filepath.Join("/proc", strconv.Itoa(pid))
+	ns, err := os.Stat("/proc/thread-self/ns/net")
+	if err != nil {
+		return false, fmt.Errorf("%w: cannot inspect panel network namespace", ErrSocketOwnershipUnavailable)
+	}
+	sameChildNamespace := func() bool {
+		childNS, err := os.Stat(filepath.Join(child, "ns/net"))
+		return err == nil && os.SameFile(ns, childNS)
+	}
+	if !sameChildNamespace() || (v.namespace != nil && !os.SameFile(ns, v.namespace)) {
+		return false, fmt.Errorf("%w: loopback source translation requires a shared network namespace", ErrSocketOwnershipUnavailable)
+	}
+	if !v.checkedSNAT {
+		v.checkedSNAT = true
+		v.translated, err = lookupLoopbackSNAT(ctx, v.conn, client, server)
+		if errors.Is(err, errNoLoopbackSNAT) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: loopback source translation lookup: %w", ErrSocketOwnershipUnavailable, err)
+		}
+		v.namespace = ns
+	}
+	found, _, err := scanEstablishedPeer(filepath.Join(child, "net"), pid, server, v.translated)
+	if err != nil {
+		return false, err
+	}
+	if !sameChildNamespace() {
+		return false, fmt.Errorf("%w: child network namespace changed during socket verification", ErrSocketOwnershipUnavailable)
+	}
+	return found, nil
+}
+
+func scanEstablishedPeer(procNet string, pid int, server, peer netip.AddrPort) (found, candidate bool, err error) {
 	inodes, err := processSocketInodes(pid)
 	if err != nil || len(inodes) == 0 {
 		return false, false, err
@@ -122,10 +157,10 @@ func scanEstablishedPeer(pid int, server, original, translated netip.AddrPort) (
 		path string
 		ipv6 bool
 	}{
-		{"/proc/net/tcp", false},
-		{"/proc/net/tcp6", true},
+		{"tcp", false},
+		{"tcp6", true},
 	} {
-		match, occupied, err := matchEstablishedTCPInode(spec.path, spec.ipv6, inodes, server, original, translated)
+		match, occupied, err := matchEstablishedTCPInode(filepath.Join(procNet, spec.path), spec.ipv6, inodes, server, peer)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) && spec.ipv6 {
 				continue
@@ -176,7 +211,7 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 	return out, nil
 }
 
-func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}, server, original, translated netip.AddrPort) (bool, bool, error) {
+func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}, server, peer netip.AddrPort) (bool, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, false, err
@@ -208,8 +243,7 @@ func matchEstablishedTCPInode(path string, ipv6 bool, inodes map[uint64]struct{}
 			continue
 		}
 		candidate = true
-		peer := netip.AddrPortFrom(rip.Unmap(), rport)
-		if peer == original || peer == translated {
+		if netip.AddrPortFrom(rip.Unmap(), rport) == peer {
 			return true, true, nil
 		}
 	}

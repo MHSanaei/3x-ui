@@ -36,13 +36,13 @@ func tcpSNATRequest(client, server netip.AddrPort) *nl.NetlinkRequest {
 	request := nl.NewNetlinkRequest(ctGet, unix.NLM_F_REQUEST)
 	request.AddData(&nl.Nfgenmsg{NfgenFamily: unix.AF_INET, Version: nl.NFNETLINK_V0})
 	tuple := nl.NewRtAttr(nl.CTA_TUPLE_ORIG|int(nl.NLA_F_NESTED), nil)
-	ip := nl.NewRtAttrChild(tuple, nl.CTA_TUPLE_IP|int(nl.NLA_F_NESTED), nil)
-	nl.NewRtAttrChild(ip, nl.CTA_IP_V4_SRC, client.Addr().AsSlice())
-	nl.NewRtAttrChild(ip, nl.CTA_IP_V4_DST, server.Addr().AsSlice())
-	proto := nl.NewRtAttrChild(tuple, nl.CTA_TUPLE_PROTO|int(nl.NLA_F_NESTED), nil)
-	nl.NewRtAttrChild(proto, nl.CTA_PROTO_NUM, []byte{unix.IPPROTO_TCP})
-	nl.NewRtAttrChild(proto, nl.CTA_PROTO_SRC_PORT, binary.BigEndian.AppendUint16(nil, client.Port()))
-	nl.NewRtAttrChild(proto, nl.CTA_PROTO_DST_PORT, binary.BigEndian.AppendUint16(nil, server.Port()))
+	ip := tuple.AddRtAttr(nl.CTA_TUPLE_IP|int(nl.NLA_F_NESTED), nil)
+	ip.AddRtAttr(nl.CTA_IP_V4_SRC, client.Addr().AsSlice())
+	ip.AddRtAttr(nl.CTA_IP_V4_DST, server.Addr().AsSlice())
+	proto := tuple.AddRtAttr(nl.CTA_TUPLE_PROTO|int(nl.NLA_F_NESTED), nil)
+	proto.AddRtAttr(nl.CTA_PROTO_NUM, []byte{unix.IPPROTO_TCP})
+	proto.AddRtAttr(nl.CTA_PROTO_SRC_PORT, binary.BigEndian.AppendUint16(nil, client.Port()))
+	proto.AddRtAttr(nl.CTA_PROTO_DST_PORT, binary.BigEndian.AppendUint16(nil, server.Port()))
 	request.AddData(tuple)
 	return request
 }
@@ -171,7 +171,7 @@ func parseSNATResponse(raw []byte, seq, portID uint32, client, server netip.Addr
 	}
 	replySrc, replyDst, ok := conntrackTCP4Tuple(attr[nl.CTA_TUPLE_REPLY])
 	if !ok || replySrc != server || replyDst == client ||
-		!(replyDst.Addr().IsGlobalUnicast() || replyDst.Addr().IsLoopback()) {
+		(!replyDst.Addr().IsGlobalUnicast() && !replyDst.Addr().IsLoopback()) {
 		return netip.AddrPort{}, errNoLoopbackSNAT
 	}
 	return replyDst, nil

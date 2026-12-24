@@ -150,9 +150,16 @@ func TestConntrackSocketLookupHonorsCanceledContext(t *testing.T) {
 
 func TestKernelLoopbackSNATMapping(t *testing.T) {
 	mode := os.Getenv("XUI_TEST_XRAY_LOOPBACK_SNAT")
-	if mode != "snat-address" && mode != "snat-port" {
+	var expected string
+	switch mode {
+	case "snat-address", "snat-port", "snat-nondefault-zone":
+		expected = "127.0.0.2"
+	case "snat-local-address":
+		expected = "192.0.2.11"
+	default:
 		t.Skip("requires the isolated loopback SNAT fixture")
 	}
+
 	ln, err := net.Listen("tcp4", "127.0.0.1:38190")
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +167,7 @@ func TestKernelLoopbackSNATMapping(t *testing.T) {
 	defer ln.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client, err := (&net.Dialer{}).DialContext(ctx, "tcp4", ln.Addr().String())
+	client, err := (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 45120}}).DialContext(ctx, "tcp4", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,18 +177,91 @@ func TestKernelLoopbackSNATMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	orig := client.LocalAddr().(*net.TCPAddr).AddrPort()
-	dst := client.RemoteAddr().(*net.TCPAddr).AddrPort()
-	want := server.RemoteAddr().(*net.TCPAddr).AddrPort()
-	if !want.Addr().Is4() || want.Addr().String() != "127.0.0.2" || (mode == "snat-port" && want.Port() != 45120) {
-		t.Fatalf("fixture did not apply expected SNAT: %v -> %v", orig, want)
+	local := client.LocalAddr().(*net.TCPAddr)
+	remote := client.RemoteAddr().(*net.TCPAddr)
+	orig := netip.AddrPortFrom(local.AddrPort().Addr().Unmap(), uint16(local.Port))
+	dst := netip.AddrPortFrom(remote.AddrPort().Addr().Unmap(), uint16(remote.Port))
+	peer := server.RemoteAddr().(*net.TCPAddr).AddrPort()
+	want := netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port())
+	serverLocal := server.LocalAddr().(*net.TCPAddr).AddrPort()
+	if orig.Addr() != netip.MustParseAddr("127.0.0.1") ||
+		dst != netip.MustParseAddrPort("127.0.0.1:38190") ||
+		dst != netip.AddrPortFrom(serverLocal.Addr().Unmap(), serverLocal.Port()) ||
+		want.Addr() != netip.MustParseAddr(expected) {
+		t.Fatalf("unexpected fixture endpoints: original %v -> %v, accepted %v <- %v", orig, dst, serverLocal, want)
 	}
-	if err := VerifyConnectedTCPPeer(os.Getpid(), client.LocalAddr().(*net.TCPAddr), client.RemoteAddr().(*net.TCPAddr)); !errors.Is(err, ErrXrayEndpointOwnership) {
-		t.Fatalf("baseline exact tuple unexpectedly verified: %v", err)
+	if mode == "snat-port" {
+		if want.Port() == orig.Port() || want.Port() < 30120 || want.Port() > 30135 {
+			t.Fatalf("source port did not translate to the fixture range: %v -> %v", orig, want)
+		}
+	} else if want.Port() != orig.Port() {
+		t.Fatalf("address-only fixture changed the source port: %v -> %v", orig, want)
 	}
-	got, err := lookupLoopbackSNAT(ctx, client.(*net.TCPConn), orig, dst)
-	if err != nil || got != want {
-		t.Fatalf("kernel translation for %v -> %v = %v, %v; accepted peer %v", orig, dst, got, err, want)
+	if err := VerifyConnectedTCPPeer(os.Getpid(), local, remote); !errors.Is(err, ErrXrayEndpointOwnership) {
+		t.Fatalf("exact tuple unexpectedly verified: %v", err)
 	}
-	t.Logf("kernel proved %v -> %v, Xray-side peer %v", orig, dst, got)
+	proof := connectedPeerVerifier{conn: client.(*net.TCPConn)}
+	settle, stop := context.WithTimeout(ctx, maxPeerOwnershipSettle)
+	defer stop()
+	err = proof.verify(settle, os.Getpid(), local, remote)
+	if mode == "snat-nondefault-zone" {
+		if !errors.Is(err, ErrXrayEndpointOwnership) || !proof.checkedSNAT || proof.translated.IsValid() {
+			t.Fatalf("a nondefault-zone flow verified: %v, translation %v", err, proof.translated)
+		}
+		return
+	}
+	if err != nil || proof.translated != want {
+		t.Fatalf("kernel proof of %v -> %v = %v, %v; accepted peer %v", orig, dst, proof.translated, err, want)
+	}
+	t.Logf("kernel proved %v -> %v, Xray-side peer %v", orig, dst, want)
+}
+
+func TestKernelDirectProofSettlesWithoutNetAdmin(t *testing.T) {
+	if os.Getenv("XUI_TEST_XRAY_LOOPBACK_SNAT") != "direct-without-net-admin" {
+		t.Skip("requires the isolated fixture without CAP_NET_ADMIN")
+	}
+
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := ln.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	dial := func() *net.TCPConn {
+		t.Helper()
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn.(*net.TCPConn)
+	}
+	accept := func() {
+		t.Helper()
+		conn, err := ln.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+
+	dial()
+	accept()
+	client := dial()
+	proof := connectedPeerVerifier{conn: client}
+	verify := func() error {
+		return proof.verify(ctx, os.Getpid(), client.LocalAddr().(*net.TCPAddr), client.RemoteAddr().(*net.TCPAddr))
+	}
+	if err := verify(); !errors.Is(err, ErrSocketOwnershipUnavailable) || !errors.Is(err, ErrXrayEndpointOwnership) {
+		t.Fatalf("unaccepted connection must retain both missing proofs: %v", err)
+	}
+	accept()
+	if err := verify(); err != nil {
+		t.Fatalf("accepted direct connection must verify without conntrack: %v", err)
+	}
 }

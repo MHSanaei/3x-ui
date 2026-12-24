@@ -270,7 +270,7 @@ func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, 
 		}
 		peerOwnershipScans.Add(1)
 		lastErr = verifier.verify(settle, pid, local, remote)
-		if lastErr == nil || errors.Is(lastErr, ErrSocketOwnershipUnavailable) {
+		if lastErr == nil || (errors.Is(lastErr, ErrSocketOwnershipUnavailable) && !errors.Is(lastErr, ErrXrayEndpointOwnership)) {
 			return lastErr
 		}
 		timer := time.NewTimer(delay)
