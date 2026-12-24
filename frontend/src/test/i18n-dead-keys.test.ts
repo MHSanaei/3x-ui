@@ -105,6 +105,54 @@ describe('i18n keys', () => {
     }
   });
 
+  it('translates the PostgreSQL maintenance controls in every non-English locale', () => {
+    const keyPaths = [
+      'pages.settings.postgresMaintenance.title',
+      'pages.settings.postgresMaintenance.descriptionText',
+      'pages.settings.postgresMaintenance.time',
+      'pages.settings.postgresMaintenance.timeDesc',
+      'pages.settings.postgresMaintenance.status.disabled',
+      'pages.settings.postgresMaintenance.status.ready',
+      'pages.settings.postgresMaintenance.status.not_configured',
+      'pages.settings.postgresMaintenance.status.unsupported',
+      'pages.settings.postgresMaintenance.status.running',
+      'pages.settings.postgresMaintenance.status.skipped',
+      'pages.settings.postgresMaintenance.status.last_run_successful',
+      'pages.settings.postgresMaintenance.status.recovery_required',
+      'pages.settings.postgresMaintenanceInvalidTime',
+    ];
+    const sentenceKeys = new Set([
+      'pages.settings.postgresMaintenance.descriptionText',
+      'pages.settings.postgresMaintenance.timeDesc',
+      'pages.settings.postgresMaintenanceInvalidTime',
+    ]);
+    const valueAt = (doc: Record<string, unknown>, key: string): unknown =>
+      key
+        .split('.')
+        .reduce<unknown>(
+          (node, part) => (node as Record<string, unknown> | undefined)?.[part],
+          doc,
+        );
+
+    for (const file of readdirSync(translationDir)) {
+      if (!file.endsWith('.json') || file === 'en-US.json') continue;
+      const doc = JSON.parse(readFileSync(join(translationDir, file), 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      for (const key of keyPaths) {
+        const value = valueAt(doc, key);
+        expect(typeof value, `${file}: ${key} must be a string`).toBe('string');
+        expect((value as string).trim(), `${file}: ${key} must be translated`).not.toBe('');
+        if (sentenceKeys.has(key)) {
+          expect((value as string).trim(), `${file}: ${key} still matches en-US`).not.toBe(
+            (valueAt(enUS, key) as string).trim(),
+          );
+        }
+      }
+    }
+  });
+
   it('every {placeholder} is a name i18next can fill, not text it would print raw', () => {
     const raw = readdirSync(translationDir)
       .filter((file) => file.endsWith('.json'))
