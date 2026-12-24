@@ -111,26 +111,6 @@ func allModels() []any {
 	}
 }
 
-// removeRetiredVpnProtocols drops inbounds for protocols the panel no longer
-// supports; their client records stay so usage is not lost.
-func removeRetiredVpnProtocols(db *gorm.DB) error {
-	var ids []int
-	if err := db.Model(&model.Inbound{}).
-		Where("protocol IN ?", []string{"l2tp", "pptp", "ikev2", "anyconnect"}).
-		Pluck("id", &ids).Error; err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("inbound_id IN ?", ids).Delete(&model.ClientInbound{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("id IN ?", ids).Delete(&model.Inbound{}).Error
-	})
-}
-
 func migrateClientTrafficLastSubFetchColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&xray.ClientTraffic{}) || migrator.HasColumn(&xray.ClientTraffic{}, "last_sub_fetch") {
@@ -295,9 +275,6 @@ func initModels() error {
 		return err
 	}
 	if err := pruneOrphanedClientInbounds(); err != nil {
-		return err
-	}
-	if err := removeRetiredVpnProtocols(db); err != nil {
 		return err
 	}
 	if err := pruneOrphanedHosts(); err != nil {
