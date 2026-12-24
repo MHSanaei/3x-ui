@@ -198,25 +198,42 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 
 	NewSubscriber(settings, svc).HandleEvent(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: "raw-secret-subid-123",
+		Source: "sub-fp",
 		Data: &eventbus.SubLeakData{
-			Fingerprint:           "sub-fp",
-			Emails:                []string{"alice\nx", "bob", strings.Repeat("z", 300)},
-			MoreEmails:            1,
-			MoreEmailsApprox:      true,
-			DistinctIPs:           4,
-			DistinctIPsLowerBound: true,
-			LimitIPs:              3,
-			WindowHours:           12,
-			SampleIPs:             []string{"198.51.100.1"},
+			LimitIPs:    3,
+			WindowHours: 12,
+			More:        2,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "sub-fp",
+					Emails:                []string{"alice\nx", "bob", strings.Repeat("z", 300)},
+					MoreEmails:            1,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           4,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1"},
+				},
+				{Label: "other-fp", Emails: []string{"carol"}, DistinctIPs: 5, SampleIPs: []string{"203.0.113.9"}},
+			},
 		},
 	})
-	if len(texts) != 1 || strings.Contains(texts[0], "raw-secret-subid-123") ||
-		!strings.Contains(texts[0], "Fingerprint: sub-fp") ||
-		!strings.Contains(texts[0], "Suspected subscription sharing: 4+ distinct addresses (limit 3) within 12 hours") ||
-		!strings.Contains(texts[0], "alice x, bob, zzz") ||
-		strings.Contains(texts[0], strings.Repeat("z", 129)) ||
-		!strings.Contains(texts[0], "(+1 approx)") {
-		t.Fatalf("unexpected wechat alert texts: %q", texts)
+	if len(texts) != 1 {
+		t.Fatalf("a check with two subscriptions sent %d messages, want 1: %q", len(texts), texts)
+	}
+	for _, want := range []string{
+		"Suspected subscription sharing: 4+ distinct addresses (limit 3) within 12 hours",
+		"Suspected subscription sharing: 5 distinct addresses (limit 3) within 12 hours",
+		"🔖 sub-fp 👤 alice x, bob, zzz",
+		"(+1 approx)",
+		"🔖 other-fp 👤 carol",
+		"🌐 198.51.100.1",
+		"…and 2 more",
+	} {
+		if !strings.Contains(texts[0], want) {
+			t.Errorf("wechat alert lacks %q:\n%s", want, texts[0])
+		}
+	}
+	if strings.Contains(texts[0], strings.Repeat("z", 129)) {
+		t.Errorf("wechat alert did not cap a long label:\n%s", texts[0])
 	}
 }

@@ -421,28 +421,29 @@ func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
 	long := strings.Repeat("z", 300)
 	got := (&Tgbot{}).formatEventMessage(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: "raw-secret-subid-123",
+		Source: "0123456789abcdef",
 		Data: &eventbus.SubLeakData{
-			Fingerprint:           "0123456789abcdef",
-			Emails:                []string{"a<b>", " evil\n\tperson ", long},
-			MoreEmails:            1,
-			MoreEmailsApprox:      true,
-			DistinctIPs:           6,
-			DistinctIPsLowerBound: true,
-			LimitIPs:              5,
-			WindowHours:           24,
-			SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+			LimitIPs:    5,
+			WindowHours: 24,
+			More:        2,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "0123456789abcdef",
+					Emails:                []string{"a<b>", " evil\n\tperson ", long},
+					MoreEmails:            1,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           6,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+				},
+				{Label: "fedcba9876543210", Emails: []string{"carol"}, DistinctIPs: 7, SampleIPs: []string{"203.0.113.9"}},
+			},
 		},
 	})
-	if strings.Contains(got, "raw-secret-subid-123") {
-		t.Fatalf("message disclosed raw Source: %s", got)
-	}
 	for _, want := range []string{
-		"Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours",
-		"Fingerprint: <code>0123456789abcdef</code>",
-		"👤 a&lt;b&gt;, evil person, zzz",
-		"(+1 approx)",
-		"IPs: 198.51.100.1, 198.51.100.2",
+		"⚠️ Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours\n🔖 <code>0123456789abcdef</code> 👤 a&lt;b&gt;, evil person, zzz",
+		"(+1 approx)\n🌐 198.51.100.1, 198.51.100.2\n",
+		"⚠️ Suspected subscription sharing: 7 distinct addresses (limit 5) within 24 hours\n🔖 <code>fedcba9876543210</code> 👤 carol\n🌐 203.0.113.9\n…and 2 more",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("message missing %q:\n%s", want, got)

@@ -182,30 +182,25 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 		}
 
 	case eventbus.EventSubLeakDetected:
-		if data, ok := e.Data.(*eventbus.SubLeakData); ok {
-			title := i18n("tgbot.messages.subLeakDetected",
-				"Count=="+data.DistinctIPsLabel(),
-				"Limit=="+strconv.Itoa(data.LimitIPs),
-				"Hours=="+strconv.Itoa(data.WindowHours))
+		if data, ok := e.Data.(*eventbus.SubLeakData); ok && len(data.Subscriptions) > 0 {
+			title := i18n("pages.settings.eventSubLeakDetected")
 			subject = host + " " + title
-			content := kv("Fingerprint", html.EscapeString(eventbus.CleanSubLeakLabel(data.Fingerprint)))
-			if len(data.Emails) > 0 {
-				emails := make([]string, len(data.Emails))
-				for i, email := range data.Emails {
-					emails[i] = eventbus.CleanSubLeakLabel(email)
+			content := ""
+			for _, sub := range data.Subscriptions {
+				content += "<p>" + i18n("tgbot.messages.subLeakDetected",
+					"Count=="+sub.DistinctIPsLabel(),
+					"Limit=="+strconv.Itoa(data.LimitIPs),
+					"Hours=="+strconv.Itoa(data.WindowHours)) + "</p>"
+				content += kv("🔖", html.EscapeString(eventbus.CleanSubLeakLabel(sub.Label)))
+				if clients := sub.Clients(); clients != "" {
+					content += kv(i18n("clients"), html.EscapeString(clients))
 				}
-				clientText := html.EscapeString(strings.Join(emails, ", "))
-				if more := data.MoreEmailsLabel(); more != "" {
-					clientText += " (+" + more + ")"
+				if addresses := sub.Addresses(); addresses != "" {
+					content += kv("IP", html.EscapeString(addresses))
 				}
-				content += kv(i18n("clients"), clientText)
 			}
-			if len(data.SampleIPs) > 0 {
-				ips := make([]string, len(data.SampleIPs))
-				for i, ip := range data.SampleIPs {
-					ips[i] = eventbus.CleanSubLeakLabel(ip)
-				}
-				content += kv("IPs", html.EscapeString(strings.Join(ips, ", ")))
+			if data.More > 0 {
+				content += "<p>" + i18n("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)) + "</p>"
 			}
 			body = wrap(title, content)
 		}

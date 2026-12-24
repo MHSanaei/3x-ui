@@ -13,7 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 )
 
-func TestFormatMessageSubLeakDetectedEscapesAndHidesSource(t *testing.T) {
+func TestFormatMessageListsEverySubscriptionOfASharingAlert(t *testing.T) {
 	bundle := goi18n.NewBundle(language.MustParse("en-US"))
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
 	if _, err := bundle.LoadMessageFile(filepath.Join("..", "..", "translation", "en-US.json")); err != nil {
@@ -23,35 +23,44 @@ func TestFormatMessageSubLeakDetectedEscapesAndHidesSource(t *testing.T) {
 	t.Cleanup(func() { locale.SwapBotLocalizer(orig) })
 
 	subject, body := (&Subscriber{}).formatMessage(eventbus.Event{
-		Type:   eventbus.EventSubLeakDetected,
-		Source: "raw-secret-subid-123",
+		Type: eventbus.EventSubLeakDetected,
 		Data: &eventbus.SubLeakData{
-			Fingerprint:           "0123456789abcdef",
-			Emails:                []string{"alice<b>", "bob", strings.Repeat("y", 300)},
-			MoreEmails:            2,
-			MoreEmailsApprox:      true,
-			DistinctIPs:           7,
-			DistinctIPsLowerBound: true,
-			LimitIPs:              5,
-			WindowHours:           24,
-			SampleIPs:             []string{"198.51.100.1"},
+			LimitIPs:    5,
+			WindowHours: 24,
+			More:        3,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "0123456789abcdef",
+					Emails:                []string{"alice<b>", "bob", strings.Repeat("y", 300)},
+					MoreEmails:            2,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           7,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1"},
+				},
+				{Label: "fedcba9876543210", Emails: []string{"carol"}, DistinctIPs: 6, SampleIPs: []string{"203.0.113.9"}},
+			},
 		},
 	})
-	if strings.Contains(subject+body, "raw-secret-subid-123") {
-		t.Fatal("email disclosed raw event Source")
+	if !strings.HasSuffix(subject, " Suspected subscription sharing") {
+		t.Errorf("subject = %q", subject)
 	}
 	for _, want := range []string{
 		"Suspected subscription sharing: 7+ distinct addresses (limit 5) within 24 hours",
-		"<b>Fingerprint:</b> 0123456789abcdef",
+		"Suspected subscription sharing: 6 distinct addresses (limit 5) within 24 hours",
+		"0123456789abcdef",
+		"fedcba9876543210",
 		"alice&lt;b&gt;, bob, yyy",
 		"(+2 approx)",
-		"<b>IPs:</b> 198.51.100.1",
+		"198.51.100.1",
+		"carol",
+		"…and 3 more",
 	} {
-		if !strings.Contains(subject+body, want) {
-			t.Errorf("email missing %q\nsubject: %s\nbody: %s", want, subject, body)
+		if !strings.Contains(body, want) {
+			t.Errorf("email missing %q\nbody: %s", want, body)
 		}
 	}
-	if strings.Contains(subject+body, strings.Repeat("y", 129)) {
+	if strings.Contains(body, strings.Repeat("y", 129)) {
 		t.Fatalf("email did not cap long label:\n%s", body)
 	}
 }

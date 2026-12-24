@@ -6,16 +6,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
 )
 
 func leakRequest(t *testing.T, router *gin.Engine, method, path, hwid, accept, userAgent, clientIP string) *httptest.ResponseRecorder {
@@ -43,10 +44,10 @@ func leakRequest(t *testing.T, router *gin.Engine, method, path, hwid, accept, u
 	return rec
 }
 
-func leakOptions(detector *subLeakDetector, publish func(eventbus.Event)) []SUBControllerOption {
+func leakOptions(detector *subleak.Detector) []SUBControllerOption {
 	return []SUBControllerOption{
 		WithSUBEncryption(false),
-		WithSUBLeakDetector(detector, "127.0.0.1/32", publish),
+		WithSUBLeakObserver(detector.Observe, "127.0.0.1/32"),
 	}
 }
 
@@ -89,9 +90,8 @@ func TestSubLeakRouteObservationGate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var events []eventbus.Event
-			detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-			options := leakOptions(detector, func(e eventbus.Event) { events = append(events, e) })
+			detector := subleak.New(2, 24*time.Hour)
+			options := leakOptions(detector)
 			if tc.name == "auto JSON" {
 				options = append(options, WithSUBJsonUserAgentRegex("(?i)xray"))
 			}
@@ -113,8 +113,8 @@ func TestSubLeakRouteObservationGate(t *testing.T) {
 					t.Fatalf("%s %s status = %d, want %d; body=%s", tc.method, tc.path(subID), rec.Code, tc.wantCode, rec.Body.String())
 				}
 			}
-			if len(events) != tc.wantEvents {
-				t.Fatalf("leak events = %d, want %d", len(events), tc.wantEvents)
+			if reports := len(detector.Drain()); reports != tc.wantEvents {
+				t.Fatalf("leak events = %d, want %d", reports, tc.wantEvents)
 			}
 		})
 	}
@@ -122,9 +122,8 @@ func TestSubLeakRouteObservationGate(t *testing.T) {
 
 func TestSubLeakHTMLCustomThemeAndFailedRender(t *testing.T) {
 	t.Run("custom theme counts when links are exposed", func(t *testing.T) {
-		var events []eventbus.Event
-		detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-		router, subID := initHwidSubRouter(t, 0, leakOptions(detector, func(e eventbus.Event) { events = append(events, e) })...)
+		detector := subleak.New(2, 24*time.Hour)
+		router, subID := initHwidSubRouter(t, 0, leakOptions(detector)...)
 		theme := t.TempDir()
 		if err := os.WriteFile(filepath.Join(theme, "sub.html"), []byte(`{{range .links}}[{{.}}]{{end}}`), 0o644); err != nil {
 			t.Fatal(err)
@@ -133,15 +132,14 @@ func TestSubLeakHTMLCustomThemeAndFailedRender(t *testing.T) {
 			t.Fatal(err)
 		}
 		triggerLeakRequests(t, router, http.MethodGet, "/sub/"+subID, "", "text/html", "")
-		if len(events) != 1 {
-			t.Fatalf("custom theme leak events = %d, want 1", len(events))
+		if reports := len(detector.Drain()); reports != 1 {
+			t.Fatalf("custom theme leak events = %d, want 1", reports)
 		}
 	})
 
 	t.Run("failed render does not count", func(t *testing.T) {
-		var events []eventbus.Event
-		detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-		router, subID := initHwidSubRouter(t, 0, leakOptions(detector, func(e eventbus.Event) { events = append(events, e) })...)
+		detector := subleak.New(2, 24*time.Hour)
+		router, subID := initHwidSubRouter(t, 0, leakOptions(detector)...)
 		oldFS := distFS
 		distFS = fstest.MapFS{}
 		t.Cleanup(func() { distFS = oldFS })
@@ -154,18 +152,17 @@ func TestSubLeakHTMLCustomThemeAndFailedRender(t *testing.T) {
 				t.Fatalf("failed render status = %d, want 500", rec.Code)
 			}
 		}
-		if len(events) != 0 {
-			t.Fatalf("failed render events = %d, want 0", len(events))
+		if reports := len(detector.Drain()); reports != 0 {
+			t.Fatalf("failed render events = %d, want 0", reports)
 		}
 	})
 }
 
 func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 	t.Run("rate limited before handler", func(t *testing.T) {
-		var events []eventbus.Event
-		detector := newUnthrottledLeakDetector(2, 24*time.Hour)
+		detector := subleak.New(2, 24*time.Hour)
 		limiter := newSubRateLimiter(1, time.Minute)
-		options := append(leakOptions(detector, func(e eventbus.Event) { events = append(events, e) }),
+		options := append(leakOptions(detector),
 			WithSUBRateLimit(limiter, "127.0.0.1/32"))
 		router, subID := initHwidSubRouter(t, 0, options...)
 		for i := 0; i < 3; i++ {
@@ -179,15 +176,14 @@ func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 				t.Fatalf("rate limited fetch = %d %v", rec.Code, rec.Header())
 			}
 		}
-		if len(events) != 0 {
-			t.Fatalf("rate limited events = %d, want 0", len(events))
+		if reports := len(detector.Drain()); reports != 0 {
+			t.Fatalf("rate limited events = %d, want 0", reports)
 		}
 	})
 
 	t.Run("disabled HTML page", func(t *testing.T) {
-		var events []eventbus.Event
-		detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-		options := append(leakOptions(detector, func(e eventbus.Event) { events = append(events, e) }),
+		detector := subleak.New(2, 24*time.Hour)
+		options := append(leakOptions(detector),
 			WithSUBPageEnabled(false))
 		router, subID := initHwidSubRouter(t, 0, options...)
 		for i := 0; i < 3; i++ {
@@ -196,44 +192,58 @@ func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 				t.Fatalf("disabled page status = %d, want 404", rec.Code)
 			}
 		}
-		if len(events) != 0 {
-			t.Fatalf("disabled page events = %d, want 0", len(events))
+		if reports := len(detector.Drain()); reports != 0 {
+			t.Fatalf("disabled page events = %d, want 0", reports)
 		}
 	})
 
 	t.Run("invalid client address sentinel ignored", func(t *testing.T) {
-		var events []eventbus.Event
-		detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-		router, subID := initHwidSubRouter(t, 0, leakOptions(detector, func(e eventbus.Event) { events = append(events, e) })...)
+		detector := subleak.New(2, 24*time.Hour)
+		router, subID := initHwidSubRouter(t, 0, leakOptions(detector)...)
 		for i := 0; i < 3; i++ {
 			rec := leakRequest(t, router, http.MethodGet, "/sub/"+subID, "", "", "", "bad")
 			if rec.Code != http.StatusOK {
 				t.Fatalf("invalid address fetch status = %d, want 200", rec.Code)
 			}
 		}
-		if len(events) != 0 {
-			t.Fatalf("invalid address events = %d, want 0", len(events))
+		if reports := len(detector.Drain()); reports != 0 {
+			t.Fatalf("invalid address events = %d, want 0", reports)
 		}
 	})
 }
 
-func TestSubLeakObservationDoesNotChangeResponse(t *testing.T) {
-	var events []eventbus.Event
-	detector := newUnthrottledLeakDetector(2, 24*time.Hour)
-	router, subID := initHwidSubRouter(t, 0, leakOptions(detector, func(e eventbus.Event) { events = append(events, e) })...)
-	control := gin.New()
-	NewSUBController(control.Group("/"),
-		WithSUBPath("/sub/"), WithSUBJsonPath("/json/"), WithSUBClashPath("/clash/"),
-		WithSUBClashAutoDetect(true), WithSUBJsonAutoDetect(true), WithSUBJsonEnabled(true), WithSUBClashEnabled(true),
-		WithSUBEncryption(false),
-	)
+// What leaves the controller names the clients and stands for the subscription without its id.
+func TestSubLeakFeedCarriesClientsButNotTheSubscriptionID(t *testing.T) {
+	detector := subleak.New(2, 12*time.Hour)
+	router, subID := initHwidSubRouter(t, 0, leakOptions(detector)...)
+	triggerLeakRequests(t, router, http.MethodGet, "/sub/"+subID, "", "", "")
 
-	withLeak := leakRequest(t, router, http.MethodGet, "/sub/"+subID, "", "", "", "203.0.113.10")
-	without := leakRequest(t, control, http.MethodGet, "/sub/"+subID, "", "", "", "203.0.113.10")
-	if withLeak.Code != without.Code || withLeak.Body.String() != without.Body.String() || !reflect.DeepEqual(withLeak.Header(), without.Header()) {
-		t.Fatalf("detector changed response: leak=%d %q %v control=%d %q %v",
-			withLeak.Code, withLeak.Body.String(), withLeak.Header(),
-			without.Code, without.Body.String(), without.Header())
+	reports := detector.Drain()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want 1", len(reports))
 	}
-	_ = events
+	report := reports[0]
+	if report.DistinctIPs != 3 || len(report.SampleIPs) != 3 || len(report.Labels.Emails) == 0 {
+		t.Fatalf("report = %+v, want three addresses and the subscription's clients", report)
+	}
+	digest := subscriptionFetchKey(subID)
+	if strings.Contains(report.Label, subID) || report.Label == fmt.Sprintf("%x", digest[:8]) {
+		t.Fatalf("label %q exposes the subscription id or its plain digest", report.Label)
+	}
+}
+
+func TestUniqueCappedEmailsCleansAndCapsLabels(t *testing.T) {
+	long := strings.Repeat("x", 400)
+	raw := []string{
+		"  alice\n@example.com ", "alice @example.com", "bob", "carol", "dave", "erin", "frank", long, "",
+	}
+	got, more := uniqueCappedEmails(raw, subLeakEmailCap)
+	if len(got) != subLeakEmailCap || more != 2 {
+		t.Fatalf("got %d emails more=%d, want %d/2", len(got), more, subLeakEmailCap)
+	}
+	for _, label := range got {
+		if strings.ContainsAny(label, "\r\n\t") || utf8.RuneCountInString(label) > 129 {
+			t.Fatalf("label not normalized/bounded: %q", label)
+		}
+	}
 }

@@ -331,33 +331,51 @@ func TestFormatEmbed_SubLeakDetected(t *testing.T) {
 	long := strings.Repeat("z", 300)
 	embed, ok := sub.FormatEmbed(eventbus.Event{
 		Type:   eventbus.EventSubLeakDetected,
-		Source: "raw-secret-subid-123",
+		Source: "sub-leaked",
 		Data: &eventbus.SubLeakData{
-			Fingerprint:           "sub-leaked",
-			Emails:                []string{"alice", "bob", "evil*\nperson", long},
-			MoreEmails:            2,
-			MoreEmailsApprox:      true,
-			DistinctIPs:           6,
-			DistinctIPsLowerBound: true,
-			LimitIPs:              5,
-			WindowHours:           24,
-			SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+			LimitIPs:    5,
+			WindowHours: 24,
+			More:        4,
+			Subscriptions: []eventbus.SubLeak{
+				{
+					Label:                 "sub-leaked",
+					Emails:                []string{"alice", "bob", "evil*\nperson", long},
+					MoreEmails:            2,
+					MoreEmailsApprox:      true,
+					DistinctIPs:           6,
+					DistinctIPsLowerBound: true,
+					SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+				},
+				{Label: "other", Emails: []string{"carol"}, DistinctIPs: 7, SampleIPs: []string{"203.0.113.9"}},
+			},
 		},
 	})
 	if !ok {
 		t.Fatal("expected embed for sub.leak.detected")
 	}
-	if embed.Title != "Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours" || embed.Color != ColorRed {
+	if embed.Title != "Suspected subscription sharing" || embed.Color != ColorRed {
 		t.Errorf("title = %q color = 0x%X", embed.Title, embed.Color)
 	}
-	if len(embed.Fields) != 3 || embed.Fields[0].Name != "Fingerprint" || embed.Fields[0].Value != "sub-leaked" {
-		t.Errorf("unexpected fields: %+v", embed.Fields)
+	if len(embed.Fields) != 3 {
+		t.Fatalf("fields = %+v, want one per subscription and one for the rest", embed.Fields)
 	}
-	if !strings.Contains(embed.Fields[1].Value, "alice, bob, evil\\* person, zzz") || !strings.HasSuffix(embed.Fields[1].Value, "(+2 approx)") {
-		t.Errorf("clients field = %q", embed.Fields[1].Value)
+	first := embed.Fields[0]
+	if first.Name != "Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours" {
+		t.Errorf("first field name = %q", first.Name)
 	}
-	if strings.Contains(embed.Title+embed.Fields[0].Value+embed.Fields[1].Value, "raw-secret-subid-123") {
-		t.Fatal("embed disclosed raw event Source")
+	for _, want := range []string{"🔖 sub-leaked", "alice, bob, evil\\* person, zzz", "(+2 approx)", "🌐 198.51.100.1, 198.51.100.2"} {
+		if !strings.Contains(first.Value, want) {
+			t.Errorf("first field value %q lacks %q", first.Value, want)
+		}
+	}
+	if strings.Contains(first.Value, strings.Repeat("z", 129)) {
+		t.Errorf("first field did not cap a long label: %q", first.Value)
+	}
+	if second := embed.Fields[1]; second.Name != "Suspected subscription sharing: 7 distinct addresses (limit 5) within 24 hours" || !strings.Contains(second.Value, "🔖 other") {
+		t.Errorf("second field = %+v", second)
+	}
+	if rest := embed.Fields[2]; rest.Value != "…and 4 more" {
+		t.Errorf("rest field = %+v", rest)
 	}
 }
 
