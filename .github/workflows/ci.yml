@@ -367,6 +367,7 @@ jobs:
             TestAdjustTrafficsScopedBystanderIsolationPostgres
             TestAdjustTrafficsConcurrentActivationKeepsWinningDeadlinePostgres
             TestAdjustTrafficsMovePhaseAndStalePositivePostgres
+            TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
             TestNodeCutOffReachesLinkedInboundsPostgres
             TestClientCutOffByNodeUsageComesBackPostgres

@@ -1330,11 +1330,22 @@ func parseJSONInt64(raw json.RawMessage) (int64, bool) {
 	return r.Num().Int64(), true
 }
 
+// errMalformedInboundSettings marks deterministic persisted JSON decode/shape errors
+// so traffic accounting can degrade cleanly without rolling back healthy samples.
+var errMalformedInboundSettings = errors.New("malformed inbound settings")
+
+type settingsPatchResult struct {
+	settings   string
+	changed    bool
+	hasClients bool
+	matched    int
+}
+
 // patchSettingsClientsByEmail mutates only named entries once per match; fast-path
 // splices preserve bystander bytes verbatim, while fallback compacts via joinSettingsClients.
-func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mutate func(email string, fields map[string]json.RawMessage) (bool, error)) (string, bool, error) {
+func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mutate func(email string, fields map[string]json.RawMessage) (bool, error)) (settingsPatchResult, error) {
 	if len(emails) == 0 || strings.TrimSpace(raw) == "" {
-		return raw, false, nil
+		return settingsPatchResult{settings: raw}, nil
 	}
 	var idx *fastSettingsIndex
 	if root := database.GetDB(); root != nil {
@@ -1358,7 +1369,7 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 			}
 		}
 		if len(positions) == 0 {
-			return raw, false, nil
+			return settingsPatchResult{settings: raw, hasClients: true}, nil
 		}
 		slices.Sort(positions)
 		var replacements []clientReplacement
@@ -1366,18 +1377,18 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 			sp := idx.spans[pos]
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(raw[sp.start:sp.end]), &fields); err != nil {
-				return "", false, err
+				return settingsPatchResult{}, fmt.Errorf("parse inbound %d client entry: %w: %w", inboundID, errMalformedInboundSettings, err)
 			}
 			changed, err := mutate(sp.email, fields)
 			if err != nil {
-				return "", false, err
+				return settingsPatchResult{}, err
 			}
 			if !changed {
 				continue
 			}
 			encoded, err := json.Marshal(fields)
 			if err != nil {
-				return "", false, err
+				return settingsPatchResult{}, err
 			}
 			newSp := sp
 			if rawEnable, ok := fields["enable"]; ok {
@@ -1389,36 +1400,36 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 			replacements = append(replacements, clientReplacement{pos: pos, encoded: encoded, span: newSp})
 		}
 		if len(replacements) == 0 {
-			return raw, false, nil
+			return settingsPatchResult{settings: raw, hasClients: true, matched: len(positions)}, nil
 		}
 		newRaw, _, ok := idx.spliceReplaceMany(replacements, false)
 		if !ok {
-			return "", false, fmt.Errorf("splice inbound %d settings failed", inboundID)
+			return settingsPatchResult{}, fmt.Errorf("splice inbound %d settings failed", inboundID)
 		}
-		return newRaw, true, nil
+		return settingsPatchResult{settings: newRaw, changed: true, hasClients: true, matched: len(positions)}, nil
 	}
 
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &members); err != nil {
-		return "", false, fmt.Errorf("parse inbound %d settings: %w", inboundID, err)
+		return settingsPatchResult{}, fmt.Errorf("parse inbound %d settings: %w: %w", inboundID, errMalformedInboundSettings, err)
 	}
 	if members == nil {
-		return "", false, fmt.Errorf("parse inbound %d settings: null settings object", inboundID)
+		return settingsPatchResult{}, fmt.Errorf("parse inbound %d settings: %w: null object", inboundID, errMalformedInboundSettings)
 	}
 	rawClients, hasClients := members["clients"]
 	if !hasClients {
-		return raw, false, nil
+		return settingsPatchResult{settings: raw}, nil
 	}
 	trimmedClients := bytes.TrimSpace(rawClients)
 	if len(trimmedClients) == 0 || bytes.Equal(trimmedClients, []byte("null")) {
-		return raw, false, nil
+		return settingsPatchResult{settings: raw}, nil
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(trimmedClients, &entries); err != nil {
-		return "", false, fmt.Errorf("parse inbound %d settings clients: %w", inboundID, err)
+		return settingsPatchResult{}, fmt.Errorf("parse inbound %d settings clients: %w: %w", inboundID, errMalformedInboundSettings, err)
 	}
 	if len(entries) == 0 {
-		return raw, false, nil
+		return settingsPatchResult{settings: raw, hasClients: true}, nil
 	}
 	wanted := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
@@ -1427,6 +1438,7 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 		}
 	}
 	changed := false
+	matched := 0
 	for i, entry := range entries {
 		c, ok := readSettingsClient(entry)
 		if !ok {
@@ -1435,30 +1447,31 @@ func patchSettingsClientsByEmail(inboundID int, raw string, emails []string, mut
 		if _, hit := wanted[c.Email]; !hit {
 			continue
 		}
+		matched++
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(entry, &fields); err != nil {
-			return "", false, fmt.Errorf("parse inbound %d client %q: %w", inboundID, c.Email, err)
+			return settingsPatchResult{}, fmt.Errorf("parse inbound %d client entry: %w: %w", inboundID, errMalformedInboundSettings, err)
 		}
 		entryChanged, err := mutate(c.Email, fields)
 		if err != nil {
-			return "", false, err
+			return settingsPatchResult{}, err
 		}
 		if !entryChanged {
 			continue
 		}
 		encoded, err := json.Marshal(fields)
 		if err != nil {
-			return "", false, err
+			return settingsPatchResult{}, err
 		}
 		entries[i] = encoded
 		changed = true
 	}
 	if !changed {
-		return raw, false, nil
+		return settingsPatchResult{settings: raw, hasClients: true, matched: matched}, nil
 	}
 	joined, ok := joinSettingsClients(raw, members, entries)
 	if !ok {
-		return "", false, fmt.Errorf("encode inbound %d settings failed", inboundID)
+		return settingsPatchResult{}, fmt.Errorf("encode inbound %d settings failed", inboundID)
 	}
-	return joined, true, nil
+	return settingsPatchResult{settings: joined, changed: true, hasClients: true, matched: matched}, nil
 }

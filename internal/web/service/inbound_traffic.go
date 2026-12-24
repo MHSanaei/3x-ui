@@ -415,8 +415,20 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 		}
 	}
 
+	// Map each inbound to only its actually linked winning emails, skipping no-winner inbounds.
+	emailsByInbound := make(map[int][]string, len(inboundIDs))
+	for _, email := range activatedEmails {
+		for _, id := range inboundsByEmail[email] {
+			emailsByInbound[id] = append(emailsByInbound[id], email)
+		}
+	}
+	if len(emailsByInbound) == 0 {
+		return nil
+	}
+	targetInboundIDs := slices.Sorted(maps.Keys(emailsByInbound))
+
 	lifted := false
-	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+	for _, batch := range chunkInts(targetInboundIDs, sqlInChunk) {
 		var inbounds []*model.Inbound
 		if err := tx.Model(&model.Inbound{}).
 			Select("id", "settings").
@@ -426,7 +438,8 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 			return err
 		}
 		for _, ib := range inbounds {
-			newSettings, changed, err := patchSettingsClientsByEmail(ib.Id, ib.Settings, activatedEmails, func(email string, fields map[string]json.RawMessage) (bool, error) {
+			targetEmails := emailsByInbound[ib.Id]
+			res, err := patchSettingsClientsByEmail(ib.Id, ib.Settings, targetEmails, func(email string, fields map[string]json.RawMessage) (bool, error) {
 				deadline, ok := activatedByEmail[email]
 				if !ok {
 					return false, nil
@@ -438,13 +451,21 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 				fields["updated_at"] = json.RawMessage(strconv.FormatInt(now, 10))
 				return true, nil
 			})
+			if errors.Is(err, errMalformedInboundSettings) {
+				// Leave damaged settings untouched so one broken inbound cannot poison traffic polling.
+				logger.Warningf("adjustTraffics: skipping malformed settings on inbound %d (%v); %d activated client(s) deferred for repair", ib.Id, err, len(targetEmails))
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("patch activated settings for inbound %d: %w", ib.Id, err)
 			}
-			if !changed {
+			if res.hasClients && res.matched < len(targetEmails) {
+				logger.Warningf("adjustTraffics: inbound %d settings matched %d/%d linked activated client(s)", ib.Id, res.matched, len(targetEmails))
+			}
+			if !res.changed {
 				continue
 			}
-			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", newSettings).Error; err != nil {
+			if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", res.settings).Error; err != nil {
 				return err
 			}
 			lifted = true

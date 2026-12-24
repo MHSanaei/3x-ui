@@ -515,14 +515,14 @@ func testAdjustTrafficsMovePhaseAndStalePositive(t *testing.T, db *gorm.DB) {
 		if err := db.First(&ib, id).Error; err != nil {
 			t.Fatal(err)
 		}
-		patched, _, err := patchSettingsClientsByEmail(id, ib.Settings, []string{emailA}, func(_ string, fields map[string]json.RawMessage) (bool, error) {
+		res, err := patchSettingsClientsByEmail(id, ib.Settings, []string{emailA}, func(_ string, fields map[string]json.RawMessage) (bool, error) {
 			fields["expiryTime"] = json.RawMessage(fmt.Sprint(newerDeadline))
 			return true, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Model(&model.Inbound{}).Where("id = ?", id).Update("settings", patched).Error; err != nil {
+		if err := db.Model(&model.Inbound{}).Where("id = ?", id).Update("settings", res.settings).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -928,50 +928,99 @@ func TestPatchSettingsClientsValidationAndInt64(t *testing.T) {
 		}
 	}
 
-	// Legitimately non-client settings must return (raw, false, nil).
-	for _, raw := range []string{"", `{"network":"tcp"}`, `{"clients":null}`, `{"clients":[]}`} {
-		out, changed, err := patchSettingsClientsByEmail(1, raw, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
-			t.Fatalf("callback must not run for %q", raw)
+	// Legitimately non-client settings return hasClients=false; empty/missing client arrays report hasClients=true, matched=0.
+	for _, tc := range []struct {
+		raw        string
+		hasClients bool
+	}{
+		{"", false},
+		{`{"network":"tcp"}`, false},
+		{`{"clients":null}`, false},
+		{`{"clients":[]}`, true},
+		{`{"clients":[{"email":"other@x"}]}`, true},
+	} {
+		res, err := patchSettingsClientsByEmail(1, tc.raw, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
+			t.Fatalf("callback must not run for %q", tc.raw)
 			return false, nil
 		})
-		if err != nil || changed || out != raw {
-			t.Errorf("non-client patch(%q) = (%q, %v, %v), want (%q, false, nil)", raw, out, changed, err, raw)
+		if err != nil || res.changed || res.settings != tc.raw || res.hasClients != tc.hasClients || res.matched != 0 {
+			t.Errorf("patch(%q) = (%+v, %v), want hasClients=%v matched=0 changed=false err=nil", tc.raw, res, err, tc.hasClients)
 		}
 	}
 
-	// Malformed JSON or non-array clients must return an explicit error, not silent no-op.
-	for _, bad := range []string{`{"clients":[`, `{"clients":"not-array"}`, `{"clients":123}`, `not-json`} {
-		if _, _, err := patchSettingsClientsByEmail(1, bad, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
+	// Malformed JSON or non-array clients must return errMalformedInboundSettings.
+	for _, bad := range []string{`{"clients":[`, `{"clients":"not-array"}`, `{"clients":123}`, `not-json`, `null`} {
+		if _, err := patchSettingsClientsByEmail(1, bad, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
 			return false, nil
-		}); err == nil {
-			t.Errorf("patchSettingsClientsByEmail(%q) succeeded, want parse error", bad)
+		}); !errors.Is(err, errMalformedInboundSettings) {
+			t.Errorf("patchSettingsClientsByEmail(%q) err = %v, want errMalformedInboundSettings", bad, err)
 		}
+	}
+
+	// Callback errors must propagate unwrapped (never misclassified as malformed settings).
+	cbErr := errors.New("callback failure")
+	if _, err := patchSettingsClientsByEmail(1, `{"clients":[{"email":"a@x"}]}`, []string{"a@x"}, func(_ string, _ map[string]json.RawMessage) (bool, error) {
+		return false, cbErr
+	}); !errors.Is(err, cbErr) || errors.Is(err, errMalformedInboundSettings) {
+		t.Fatalf("callback err = %v, want unwrapped cbErr", err)
 	}
 
 	// Fallback path executes callback strictly once per matched entry and preserves semantics.
 	calls := 0
 	dupTop := `{"decryption":"none","decryption":"none","clients":[{"email":"a@x","expiryTime":-1000,"tgId":9007199254740993,"x":1},{"email":"b@x","y":2}]}`
-	patched, changed, err := patchSettingsClientsByEmail(1, dupTop, []string{"a@x"}, func(email string, fields map[string]json.RawMessage) (bool, error) {
+	res, err := patchSettingsClientsByEmail(1, dupTop, []string{"a@x"}, func(email string, fields map[string]json.RawMessage) (bool, error) {
 		calls++
 		fields["expiryTime"] = json.RawMessage("1800000000000")
 		return true, nil
 	})
-	if err != nil || !changed || calls != 1 {
-		t.Fatalf("fallback patch = changed:%v calls:%d err:%v, want true/1/nil", changed, calls, err)
+	if err != nil || !res.changed || !res.hasClients || res.matched != 1 || calls != 1 {
+		t.Fatalf("fallback patch = (%+v, calls:%d, err:%v), want changed/hasClients/matched=1/calls=1", res, calls, err)
 	}
-	if !strings.Contains(patched, `"tgId":9007199254740993`) || !strings.Contains(patched, `"y":2`) {
-		t.Fatalf("fallback patch lost semantic fields: %s", patched)
+	if !strings.Contains(res.settings, `"tgId":9007199254740993`) || !strings.Contains(res.settings, `"y":2`) {
+		t.Fatalf("fallback patch lost semantic fields: %s", res.settings)
 	}
+}
 
-	// Malformed settings on a linked inbound must roll back receipt, traffic, and client writes.
-	db := initTrafficTestDB(t)
+func TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLiveness(t *testing.T) {
+	testAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLiveness(t, initTrafficTestDB(t))
+}
+
+func TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres(t *testing.T) {
+	testAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLiveness(t, durablePostgresDB(t))
+}
+
+// Persisted malformed or non-array settings on one linked inbound must degrade cleanly
+// without poisoning the batch receipt or stalling subsequent healthy accounting (#7802).
+func testAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLiveness(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	svc := &InboundService{}
-	const duration = int64(-86400000)
-	email := "malformed-link@x"
-	goodIb := mkInbound(t, 46801, model.VLESS, clientsSettings(t, []model.Client{{ID: uuid.NewString(), Email: email, Enable: true, ExpiryTime: duration}}))
-	badIb := &model.Inbound{UserId: 1, Tag: "malformed-ib", Enable: true, Port: 46802, Protocol: model.VLESS, Settings: `{"clients":[`}
-	if err := db.Create(badIb).Error; err != nil {
-		t.Fatal(err)
+	tag := fmt.Sprintf("malformed-live-%d", time.Now().UnixNano())
+	const (
+		duration     = int64(-86400000)
+		badJSONRaw   = `{"clients":[`
+		badShapeRaw  = `{"clients":"not-array"}`
+		nonClientRaw = `{"network":"tcp"}`
+		bystanderExp = int64(1900000000000)
+	)
+	actEmail := tag + "-act@x"
+	healthyEmail := tag + "-healthy@x"
+	bystanderEmail := tag + "-by@x"
+	actID := uuid.NewString()
+	bystanderRaw := fmt.Sprintf(`{"id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","email":%q,"enable":false,"expiryTime":1700000000000}`, bystanderEmail)
+	actRaw := fmt.Sprintf(`{"id":%q,"email":%q,"enable":true,"expiryTime":%d}`, actID, actEmail, duration)
+	healthyRaw := fmt.Sprintf(`{"id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","email":%q,"enable":true,"expiryTime":0}`, healthyEmail)
+
+	goodIb := &model.Inbound{
+		UserId: 1, Tag: tag + "-good", Enable: true, Port: 46801, Protocol: model.VLESS,
+		Settings: `{"clients":[` + actRaw + `,` + bystanderRaw + `,` + healthyRaw + `],"decryption":"none"}`,
+	}
+	badJSONIb := &model.Inbound{UserId: 1, Tag: tag + "-badjson", Enable: true, Port: 46802, Protocol: model.VLESS, Settings: badJSONRaw}
+	badShapeIb := &model.Inbound{UserId: 1, Tag: tag + "-badshape", Enable: true, Port: 46803, Protocol: model.VLESS, Settings: badShapeRaw}
+	nonClientIb := &model.Inbound{UserId: 1, Tag: tag + "-nonclient", Enable: true, Port: 46804, Protocol: model.Tunnel, Settings: nonClientRaw}
+	for _, ib := range []*model.Inbound{goodIb, badJSONIb, badShapeIb, nonClientIb} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	cs, err := svc.GetClients(goodIb)
 	if err != nil {
@@ -980,32 +1029,183 @@ func TestPatchSettingsClientsValidationAndInt64(t *testing.T) {
 	if err := svc.clientService.SyncInbound(db, goodIb.Id, cs); err != nil {
 		t.Fatal(err)
 	}
-	var rec model.ClientRecord
-	if err := db.Where("email = ?", email).First(&rec).Error; err != nil {
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", bystanderEmail).UpdateColumns(map[string]any{
+		"enable": true, "expiry_time": bystanderExp, "comment": "intact",
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: badIb.Id}).Error; err != nil {
+	var actRec, beforeBystander model.ClientRecord
+	if err := db.Where("email = ?", actEmail).First(&actRec).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&xray.ClientTraffic{InboundId: goodIb.Id, Email: email, Enable: true, ExpiryTime: duration}).Error; err != nil {
+	if err := db.Where("email = ?", bystanderEmail).First(&beforeBystander).Error; err != nil {
 		t.Fatal(err)
+	}
+	for _, ibID := range []int{badJSONIb.Id, badShapeIb.Id, nonClientIb.Id} {
+		if err := db.Create(&model.ClientInbound{ClientId: actRec.Id, InboundId: ibID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []xray.ClientTraffic{
+		{InboundId: goodIb.Id, Email: actEmail, Enable: true, ExpiryTime: duration},
+		{InboundId: goodIb.Id, Email: healthyEmail, Enable: true},
+		{InboundId: goodIb.Id, Email: bystanderEmail, Enable: true, ExpiryTime: bystanderExp},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if _, _, err := svc.AddXrayTrafficBatch("batch-malformed-rollback", nil, []*xray.ClientTraffic{{Email: email, Up: 50, Down: 60}}); err == nil {
-		t.Fatal("AddXrayTrafficBatch succeeded despite malformed linked inbound settings, want error")
+	var bystanderWrite atomic.Bool
+	const cb = "test:malformed_bystander_guard"
+	if err := db.Callback().Update().After("gorm:update").Register(cb, func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "clients" {
+			return
+		}
+		for _, v := range tx.Statement.Vars {
+			if s, ok := v.(string); ok && s == bystanderEmail {
+				bystanderWrite.Store(true)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
-	var receipt model.XrayTrafficReceipt
-	if err := db.Where("id = ?", 1).First(&receipt).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("receipt leaked across malformed-settings rollback: %+v (%v)", receipt, err)
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(cb) })
+
+	// Batch 1: mixed activating client (with malformed linked inbounds) + healthy client.
+	batch1 := "batch-" + tag + "-1"
+	if _, _, err := svc.AddXrayTrafficBatch(batch1, nil, []*xray.ClientTraffic{
+		{Email: actEmail, Up: 10, Down: 20},
+		{Email: healthyEmail, Up: 50, Down: 75},
+	}); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(1) poisoned by malformed settings: %v", err)
 	}
-	if ct := readTraffic(t, db, email); ct.ExpiryTime != duration || ct.Up != 0 || ct.Down != 0 {
-		t.Fatalf("traffic leaked across malformed-settings rollback: %+v", ct)
+	// Duplicate receipt replay must be idempotent.
+	if _, _, err := svc.AddXrayTrafficBatch(batch1, nil, []*xray.ClientTraffic{
+		{Email: actEmail, Up: 10, Down: 20},
+		{Email: healthyEmail, Up: 50, Down: 75},
+	}); err != nil {
+		t.Fatalf("duplicate AddXrayTrafficBatch(1): %v", err)
 	}
-	if err := db.Where("email = ?", email).First(&rec).Error; err != nil || rec.ExpiryTime != duration {
-		t.Fatalf("clients row leaked across malformed-settings rollback: %d (%v)", rec.ExpiryTime, err)
+	// Batch 2: subsequent healthy sample must progress cleanly.
+	if _, _, err := svc.AddXrayTrafficBatch("batch-"+tag+"-2", nil, []*xray.ClientTraffic{
+		{Email: actEmail, Up: 5, Down: 10},
+		{Email: healthyEmail, Up: 30, Down: 40},
+	}); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(2): %v", err)
 	}
-	if c, ok := settingsClient(t, goodIb.Id, email); !ok || c.ExpiryTime != duration {
-		t.Fatalf("good sibling inbound leaked across malformed-settings rollback: %d (ok=%v)", c.ExpiryTime, ok)
+
+	if bystanderWrite.Load() {
+		t.Fatal("bystander clients row was updated during degraded activation")
+	}
+	var afterBystander model.ClientRecord
+	if err := db.Where("email = ?", bystanderEmail).First(&afterBystander).Error; err != nil {
+		t.Fatal(err)
+	}
+	if afterBystander.SnapshotRevision != beforeBystander.SnapshotRevision || !afterBystander.Enable || afterBystander.ExpiryTime != bystanderExp {
+		t.Fatalf("bystander mutated: %+v vs %+v", afterBystander, beforeBystander)
+	}
+
+	actTraffic := readTraffic(t, db, actEmail)
+	deadline := actTraffic.ExpiryTime
+	if deadline <= time.Now().UnixMilli() || actTraffic.Up != 15 || actTraffic.Down != 30 {
+		t.Fatalf("activated traffic = exp:%d up:%d down:%d, want future and (15,30)", actTraffic.ExpiryTime, actTraffic.Up, actTraffic.Down)
+	}
+	healthyTraffic := readTraffic(t, db, healthyEmail)
+	if healthyTraffic.Up != 80 || healthyTraffic.Down != 115 {
+		t.Fatalf("healthy traffic = (%d,%d), want (80,115)", healthyTraffic.Up, healthyTraffic.Down)
+	}
+	if err := db.Where("email = ?", actEmail).First(&actRec).Error; err != nil || actRec.ExpiryTime != deadline {
+		t.Fatalf("canonical clients.expiry_time = %d (%v), want %d", actRec.ExpiryTime, err, deadline)
+	}
+	if c, ok := settingsClient(t, goodIb.Id, actEmail); !ok || c.ExpiryTime != deadline {
+		t.Fatalf("valid sibling settings expiry = %d (ok=%v), want %d", c.ExpiryTime, ok, deadline)
+	}
+	// Damaged and non-client inbound bytes must stay untouched.
+	for _, want := range []struct {
+		id  int
+		raw string
+	}{{badJSONIb.Id, badJSONRaw}, {badShapeIb.Id, badShapeRaw}, {nonClientIb.Id, nonClientRaw}} {
+		var ib model.Inbound
+		if err := db.First(&ib, want.id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ib.Settings != want.raw {
+			t.Errorf("inbound %d settings modified: got %q, want %q", want.id, ib.Settings, want.raw)
+		}
+	}
+
+	// Restoring valid settings with negative expiry and running existing repair converges to deadline.
+	restoredSettings := `{"clients":[` + actRaw + `],"decryption":"none"}`
+	for _, id := range []int{badJSONIb.Id, badShapeIb.Id} {
+		if err := db.Model(&model.Inbound{}).Where("id = ?", id).Update("settings", restoredSettings).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := (&ClientService{}).RepairClientActivationExpiries(actRec.Id - 1); err != nil {
+		t.Fatalf("RepairClientActivationExpiries: %v", err)
+	}
+	for _, id := range []int{goodIb.Id, badJSONIb.Id, badShapeIb.Id} {
+		if c, ok := settingsClient(t, id, actEmail); !ok || c.ExpiryTime != deadline {
+			t.Errorf("post-repair inbound %d expiry = %d (ok=%v), want original %d", id, c.ExpiryTime, ok, deadline)
+		}
+	}
+	// A subsequent tick after repair must not restart the deadline.
+	if _, _, err := svc.AddXrayTrafficBatch("batch-"+tag+"-3", nil, []*xray.ClientTraffic{{Email: actEmail, Up: 1, Down: 1}}); err != nil {
+		t.Fatalf("AddXrayTrafficBatch(3): %v", err)
+	}
+	if got := readTraffic(t, db, actEmail).ExpiryTime; got != deadline {
+		t.Fatalf("deadline restarted after repair: got %d, want %d", got, deadline)
+	}
+}
+
+// Activation must pass only each inbound's actually linked activated emails, leaving
+// stale unlinked roster copies on another inbound untouched.
+func TestAdjustTrafficsScopesProjectionToPerInboundLinks(t *testing.T) {
+	db := initTrafficTestDB(t)
+	svc := &InboundService{}
+	const duration = int64(-86400000)
+	clientA := model.Client{ID: uuid.NewString(), Email: "disjoint-a@x", Enable: true, ExpiryTime: duration}
+	clientB := model.Client{ID: uuid.NewString(), Email: "disjoint-b@x", Enable: true, ExpiryTime: duration}
+	staleUnlinkedA := model.Client{ID: clientA.ID, Email: clientA.Email, Enable: true, ExpiryTime: duration}
+
+	ib1 := mkInbound(t, 46901, model.VLESS, clientsSettings(t, []model.Client{clientA}))
+	ib2 := mkInbound(t, 46902, model.VLESS, clientsSettings(t, []model.Client{clientB, staleUnlinkedA}))
+	// Link ONLY A->ib1 and B->ib2 (ib2 holds a stale unlinked copy of A in its JSON).
+	if err := svc.clientService.SyncInbound(db, ib1.Id, []model.Client{clientA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.clientService.SyncInbound(db, ib2.Id, []model.Client{clientB}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []xray.ClientTraffic{
+		{InboundId: ib1.Id, Email: clientA.Email, Enable: true, ExpiryTime: duration},
+		{InboundId: ib2.Id, Email: clientB.Email, Enable: true, ExpiryTime: duration},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return svc.addClientTraffic(tx, []*xray.ClientTraffic{
+			{Email: clientA.Email, Up: 10, Down: 20},
+			{Email: clientB.Email, Up: 30, Down: 40},
+		})
+	}); err != nil {
+		t.Fatalf("addClientTraffic: %v", err)
+	}
+
+	deadA := readTraffic(t, db, clientA.Email).ExpiryTime
+	deadB := readTraffic(t, db, clientB.Email).ExpiryTime
+	if c, ok := settingsClient(t, ib1.Id, clientA.Email); !ok || c.ExpiryTime != deadA {
+		t.Errorf("ib1 linked A expiry = %d (ok=%v), want %d", c.ExpiryTime, ok, deadA)
+	}
+	if c, ok := settingsClient(t, ib2.Id, clientB.Email); !ok || c.ExpiryTime != deadB {
+		t.Errorf("ib2 linked B expiry = %d (ok=%v), want %d", c.ExpiryTime, ok, deadB)
+	}
+	if c, ok := settingsClient(t, ib2.Id, clientA.Email); !ok || c.ExpiryTime != duration {
+		t.Errorf("ib2 stale unlinked A expiry = %d (ok=%v), want untouched %d", c.ExpiryTime, ok, duration)
 	}
 }
 
