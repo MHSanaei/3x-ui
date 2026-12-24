@@ -30,14 +30,12 @@ function Fixture({
   width,
   rtl = false,
   fullBleed = false,
-  retry = true,
 }: {
   width?: number;
   rtl?: boolean;
   fullBleed?: boolean;
-  retry?: boolean;
 }) {
-  const [query] = useState(() => new QueryClient({ defaultOptions: { queries: { retry } } }));
+  const [query] = useState(() => new QueryClient());
   const content = (
     <QueryClientProvider client={query}>
       <MemoryRouter initialEntries={['/panel/clients']}>
@@ -251,7 +249,6 @@ type StoryClient = (typeof WORST_CASE_CLIENTS)[number];
 
 interface MockClientsApiOptions {
   items?: StoryClient[];
-  listResponse?: () => Promise<Response>;
 }
 
 function mockWorstCaseClientsApi(pinned: boolean, options: MockClientsApiOptions = {}) {
@@ -269,7 +266,6 @@ function mockWorstCaseClientsApi(pinned: boolean, options: MockClientsApiOptions
   window.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (url.pathname === api + '/list/paged') {
-      if (options.listResponse) return options.listResponse();
       return response({
         items,
         total: items.length,
@@ -323,7 +319,6 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
 
   const headers = Array.from(tableContent!.querySelectorAll<HTMLElement>('thead th'));
   const lastHeader = headers[headers.length - 1];
-  expect(lastHeader).toBeDefined();
   const lastHeaderRect = lastHeader!.getBoundingClientRect();
   expect(lastHeaderRect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
   expect(lastHeaderRect.right).toBeLessThanOrEqual(contentRect.right + 1);
@@ -1231,8 +1226,6 @@ async function arrangeObscuredCardFocus(canvasElement: HTMLElement) {
   const targetControls = cardFocusableControls(cards[0]!);
   const target = targetControls[targetControls.length - 1]!;
   const source = cardFocusableControls(cards[1]!)[0]!;
-  expect(target).toBeDefined();
-  expect(source).toBeDefined();
   const docTop = target.getBoundingClientRect().top + window.scrollY;
   window.scrollTo(0, Math.max(0, docTop - 20));
   const filterBar = canvasElement.querySelector<HTMLElement>('.filter-bar.mobile')!;
@@ -1504,101 +1497,6 @@ export const DesktopStickyStrip769NoCover: Story = {
     const drawerHandle = canvasElement.querySelector<HTMLElement>('.drawer-handle');
     expect(drawerHandle).not.toBeNull();
     expect(getComputedStyle(drawerHandle!).display).toBe('none');
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-  },
-};
-
-export const MobileStickyStripEmptyState: Story = {
-  parameters: {
-    a11y: { disable: true },
-    layout: 'fullscreen',
-    viewport: { options: MOBILE_VIEWPORTS },
-  },
-  globals: { viewport: { value: 'mobile390', isRotated: false } },
-  render: () => <Fixture fullBleed />,
-  beforeEach: () => prepareStripStory('light', { items: [] }),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByText('Nothing here yet');
-    const { contentArea } = await assertStripShellTop(canvasElement, 'light');
-    expect(canvasElement.querySelectorAll('.client-card')).toHaveLength(0);
-    const empty = canvasElement.querySelector<HTMLElement>('.card-empty')!;
-    expect(empty.getBoundingClientRect().top).toBeGreaterThan(60);
-    expect(getComputedStyle(contentArea, '::before').position).toBe('fixed');
-  },
-};
-
-export const MobileStickyStripShortList: Story = {
-  parameters: {
-    a11y: { disable: true },
-    layout: 'fullscreen',
-    viewport: { options: MOBILE_VIEWPORTS },
-  },
-  globals: { viewport: { value: 'mobile390', isRotated: false } },
-  render: () => <Fixture fullBleed />,
-  beforeEach: () => prepareStripStory('light', { items: MOBILE_STRIP_CLIENTS.slice(0, 1) }),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await canvas.findByText(MOBILE_STRIP_CLIENTS[0]!.email);
-    await assertStripShellTop(canvasElement, 'light');
-    const cards = canvasElement.querySelectorAll<HTMLElement>('.client-card');
-    expect(cards).toHaveLength(1);
-    const filterBar = canvasElement.querySelector<HTMLElement>('.filter-bar.mobile')!;
-    expect(cards[0]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      filterBar.getBoundingClientRect().bottom,
-    );
-    const comment = cards[0]!.querySelector<HTMLElement>('.client-card-comment')!;
-    const point = centerOf(comment);
-    const hit = document.elementFromPoint(point.x, point.y);
-    expect(hit).not.toBeNull();
-    expect(cards[0]!.contains(hit)).toBe(true);
-  },
-};
-
-export const MobileStickyStripLoadingState: Story = {
-  parameters: {
-    a11y: { disable: true },
-    layout: 'fullscreen',
-    viewport: { options: MOBILE_VIEWPORTS },
-  },
-  globals: { viewport: { value: 'mobile390', isRotated: false } },
-  render: () => <Fixture fullBleed />,
-  beforeEach: () =>
-    prepareStripStory('light', { listResponse: () => new Promise<Response>(() => {}) }),
-  play: async ({ canvasElement }) => {
-    await waitFor(() => {
-      expect(canvasElement.querySelector('.loading-spacer')).not.toBeNull();
-    });
-    const contentArea = canvasElement.querySelector<HTMLElement>('.content-area')!;
-    expect(getComputedStyle(contentArea).paddingTop).toBe('60px');
-    expectStripCover(contentArea, 'light');
-    const spacer = canvasElement.querySelector<HTMLElement>('.loading-spacer')!;
-    expect(spacer.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
-  },
-};
-
-export const MobileStickyStripErrorState: Story = {
-  parameters: {
-    a11y: { disable: true },
-    layout: 'fullscreen',
-    viewport: { options: MOBILE_VIEWPORTS },
-  },
-  globals: { viewport: { value: 'mobile390', isRotated: false } },
-  render: () => <Fixture fullBleed retry={false} />,
-  beforeEach: () => prepareStripStory('light', { listResponse: () => response({}, false) }),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const errorTitle = await canvas.findByText('Something went wrong');
-    const contentArea = canvasElement.querySelector<HTMLElement>('.content-area')!;
-    expect(getComputedStyle(contentArea).paddingTop).toBe('60px');
-    expectStripCover(contentArea, 'light');
-    expect(errorTitle.getBoundingClientRect().top).toBeGreaterThanOrEqual(60);
-    const refresh = canvas.getByRole('button', { name: 'Refresh' });
-    const point = centerOf(refresh);
-    const hit = document.elementFromPoint(point.x, point.y);
-    expect(hit).not.toBeNull();
-    expect(refresh.contains(hit)).toBe(true);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
   },
 };

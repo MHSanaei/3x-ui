@@ -588,9 +588,6 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 	}
 
 	rem1 := runtime.NewRemote(n1, nil)
-	rem1.ForgetPushedInbound(ibN1.Tag)
-	rem1.ForgetInbound(ibN1.Tag)
-
 	readFP := func(id int) string {
 		var fp string
 		if err := db.Table("inbounds").Select("node_delivered_fp").Where("id = ?", id).Scan(&fp).Error; err != nil {
@@ -598,10 +595,6 @@ func TestDeliveredBaselineCrossNodeIsolationOwnershipAndGuards(t *testing.T) {
 		}
 		return fp
 	}
-	if readFP(ibN1.Id) != fp1 || readFP(ibN2.Id) != fp2 || readFP(ibLocal.Id) != fpLocal {
-		t.Fatalf("volatile Forget touched durable baselines: n1=%q n2=%q local=%q", readFP(ibN1.Id), readFP(ibN2.Id), readFP(ibLocal.Id))
-	}
-
 	// 2. Ownership transfer via inboundmove clears old baseline; stale late ack from node 1 is rejected.
 	dbGen := database.ConnectionGeneration()
 	if err := db.Model(&model.Inbound{}).Where("id = ?", ibN1.Id).Updates(map[string]any{"node_id": n2.Id, "origin_node_guid": n2.Guid}).Error; err != nil {

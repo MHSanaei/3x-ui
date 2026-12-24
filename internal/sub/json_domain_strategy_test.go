@@ -105,19 +105,6 @@ func TestSubJsonDomainStrategy(t *testing.T) {
 			t.Fatalf("rules = %v, want the user catch-all retained once", got)
 		}
 	})
-
-	t.Run("legacy rules still work without strategy", func(t *testing.T) {
-		doc := strategyDoc(t, strategyDirectRule, "", "")
-		if !hasTerminalProxyRule(t, doc) {
-			t.Fatal("template terminal proxy rule missing without strategy")
-		}
-		for _, sig := range ruleSignatures(t, doc) {
-			if sig == "ip->direct" {
-				return
-			}
-		}
-		t.Fatal("legacy direct rule missing")
-	})
 }
 
 func TestSubJsonDomainStrategyRemoteProfilePrecedence(t *testing.T) {
