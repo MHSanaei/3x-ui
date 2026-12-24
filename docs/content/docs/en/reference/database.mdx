@@ -96,6 +96,39 @@ SQLite uses `.maintenance-lock` and `.maintenance-intent` beside the resolved
 database file. These paths stay the same while a restore replaces a symlink
 target. Leave the lock files in place while the panel or any CLI process is running.
 
+## Clients table bloat check
+
+On PostgreSQL the panel looks at its `clients` table once within an hour of every
+start and then weekly. The check is read-only: it changes nothing and repairs
+nothing. SQLite skips it. The table is the one the panel itself uses, so a DSN with
+a `search_path` is followed into that schema.
+
+A healthy table logs nothing. Anything else is one `WARNING` line, at most once a day
+for the same result:
+
+```text
+postgres clients bloat check: table=public.clients outcome=unverified reason=pgstattuple_not_installed ... action=verify_with_pgstattuple_approx
+```
+
+| `outcome`        | Meaning                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `bloat_detected` | The table is at least 128 MiB and at least 70% and 64 MiB of it is free space. Reclaiming it is worth planning.      |
+| `unverified`     | The table is at least 128 MiB, but free space cannot be measured: `reason` says why, usually a missing `pgstattuple`. |
+| `skipped`        | The check could not look (`lock_timeout`, a restore in progress) and tries again within the hour.                     |
+| `failed`         | A query failed; `error=` carries the database message. It also tries again within the hour.                          |
+
+To let the check measure free space, a database administrator installs the extension
+and grants its approximate function to the panel's role:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+GRANT EXECUTE ON FUNCTION pgstattuple_approx(regclass) TO panel_role;
+```
+
+Reclaiming the space is maintenance the panel never runs on its own. `VACUUM FULL
+clients` rewrites the table under a lock that blocks the panel's reads and writes
+until it finishes; the opt-in runner below uses `pg_repack`, which does not.
+
 ## Optional automatic `public.clients` maintenance
 
 The read-only bloat detector (weekly diagnostics, thresholds 128 MiB / 70% / 64 MiB)
