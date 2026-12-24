@@ -355,17 +355,30 @@ func TestGetUpdateStatus(t *testing.T) {
 	}
 }
 
-func TestStartDetachedUpdateRecordsPIDBeforeRelease(t *testing.T) {
+func TestStartDetachedUpdateRecordsAndReapsPID(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("detached update launcher only runs on Linux")
 	}
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
 	resetUpdateSlot(t)
 	if !acquireUpdateSlot(1) {
 		t.Fatal("first acquire: got false, want true")
 	}
 	defer releaseUpdateSlot()
 
-	pid, err := startDetachedUpdate(exec.Command("sh", "-c", "exit 0"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	cmd := exec.Command("sh", "-c", "read _")
+	cmd.Stdin = r
+	pid, err := startDetachedUpdate(cmd, 1)
+	_ = r.Close()
 	if err != nil {
 		t.Fatalf("startDetachedUpdate: %v", err)
 	}
@@ -375,8 +388,30 @@ func TestStartDetachedUpdateRecordsPIDBeforeRelease(t *testing.T) {
 
 	updateMu.Lock()
 	gotPID := updatePID
+	updateStarted = time.Now().Add(-(updateStaleAfter + time.Second))
 	updateMu.Unlock()
 	if gotPID != pid {
 		t.Fatalf("recorded updatePID = %d, want %d", gotPID, pid)
+	}
+	if acquireUpdateSlot(2) {
+		t.Fatal("acquire past stale window while updater is alive: got true, want false")
+	}
+
+	_ = w.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		updateMu.Lock()
+		gotPID = updatePID
+		updateMu.Unlock()
+		if gotPID == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if gotPID != 0 {
+		t.Fatalf("updatePID after child exited = %d, want 0 (child was not reaped/cleared)", gotPID)
+	}
+	if !acquireUpdateSlot(2) {
+		t.Fatal("acquire past stale window after updater exited without status: got false, want true")
 	}
 }
