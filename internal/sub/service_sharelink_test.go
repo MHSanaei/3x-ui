@@ -3,6 +3,7 @@ package sub
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -294,6 +295,62 @@ func TestGenVlessLink_RealitySpiderXKeepsSpiderSettings(t *testing.T) {
 	u, _ := url.Parse(link)
 	if u.Query().Get("p") != "" || u.Query().Get("r") != "" {
 		t.Fatalf("spider settings leaked out of spx into the link's own query: %q", link)
+	}
+}
+
+func TestGenVlessLink_RealityPicksStablePerClient(t *testing.T) {
+	s := &SubService{}
+	inbound := realityTwoClientInbound()
+	names := make([]string, 32)
+	ids := make([]string, 32)
+	allowedNames := make(map[string]bool, len(names))
+	allowedIDs := make(map[string]bool, len(ids))
+	for i := range names {
+		names[i] = fmt.Sprintf("sni%02d.example.com", i)
+		ids[i] = fmt.Sprintf("%02x", i)
+		allowedNames[names[i]] = true
+		allowedIDs[ids[i]] = true
+	}
+	namesJSON, _ := json.Marshal(names)
+	idsJSON, _ := json.Marshal(ids)
+	inbound.StreamSettings = fmt.Sprintf(
+		`{"network":"tcp","security":"reality","realitySettings":{"serverNames":%s,"shortIds":%s,"settings":{"publicKey":"PBKvalue","fingerprint":"firefox","spiderX":"/seed"}}}`,
+		namesJSON, idsJSON,
+	)
+
+	pick := func(email string) (string, string) {
+		u, err := url.Parse(s.genVlessLink(inbound, email))
+		if err != nil {
+			t.Fatalf("parse link for %s: %v", email, err)
+		}
+		return u.Query().Get("sni"), u.Query().Get("sid")
+	}
+	for _, email := range []string{"alice", "bob"} {
+		sni1, sid1 := pick(email)
+		sni2, sid2 := pick(email)
+		if sni1 != sni2 || sid1 != sid2 {
+			t.Fatalf("%s REALITY picks not stable: (%q,%q) vs (%q,%q)", email, sni1, sid1, sni2, sid2)
+		}
+		if !allowedNames[sni1] || !allowedIDs[sid1] {
+			t.Fatalf("%s picks outside pool: sni=%q sid=%q", email, sni1, sid1)
+		}
+	}
+}
+
+func TestDeriveRealityPick(t *testing.T) {
+	pool := []any{"a", "b", "c"}
+	if got := deriveRealityPick(pool, "sni", "clientA"); got != deriveRealityPick(pool, "sni", "clientA") {
+		t.Fatalf("deriveRealityPick not deterministic: %v", got)
+	}
+	seen := make(map[any]bool)
+	for i := 0; i < 64; i++ {
+		seen[deriveRealityPick(pool, "sni", fmt.Sprintf("client%d", i))] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("deriveRealityPick did not spread clients across the pool: %v", seen)
+	}
+	if got := deriveRealityPick([]any{"only"}, "sni", "clientA"); got != "only" {
+		t.Fatalf("single-entry pool = %v, want only", got)
 	}
 }
 
