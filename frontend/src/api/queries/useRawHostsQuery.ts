@@ -33,10 +33,11 @@ async function fetchRawHosts(): Promise<RawHost[]> {
   return Array.isArray(validated.obj) ? validated.obj : [];
 }
 
-export function useRawHostsQuery() {
+export function useRawHostsQuery(options: { enabled?: boolean } = {}) {
   const query = useQuery({
     queryKey: keys.hosts.raw(),
     queryFn: fetchRawHosts,
+    enabled: options.enabled ?? true,
   });
 
   const hosts = useMemo(() => query.data ?? [], [query.data]);

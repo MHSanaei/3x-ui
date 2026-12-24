@@ -45,6 +45,7 @@ import {
 interface OutboundColumnsParams {
   testMode: OutboundTestMode;
   rows: OutboundRow[];
+  rowOffset: number;
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
   openEdit: (idx: number) => void;
@@ -60,6 +61,7 @@ interface OutboundColumnsParams {
 export function useOutboundColumns({
   testMode,
   rows,
+  rowOffset,
   outboundsTraffic,
   outboundTestStates,
   openEdit,
@@ -80,99 +82,102 @@ export function useOutboundColumns({
         key: 'action',
         align: 'center',
         width: 100,
-        render: (_v, _record, index) => (
-          <div className="action-cell">
-            <span className="row-index">{index + 1}</span>
-            <div className="action-buttons">
-              <Button
-                shape="circle"
-                size="small"
-                icon={<EditOutlined aria-hidden />}
-                aria-label={t('edit')}
-                onClick={() => openEdit(index)}
-              />
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    ...(_record.openvpnStatus && _record.tag
-                      ? [
-                          {
-                            key: 'openvpn-reconnect',
-                            label: t('pages.xray.openvpnReconnect'),
-                            disabled: ['disabled', 'notApplied'].includes(
-                              _record.openvpnStatus.state,
-                            ),
-                            onClick: () => reconnectOpenVPN(_record.tag ?? ''),
-                          },
-                        ]
-                      : []),
-                    ...(index > 0
-                      ? [
-                          {
-                            key: 'top',
-                            label: (
-                              <>
-                                <VerticalAlignTopOutlined aria-hidden />{' '}
-                                {t('pages.xray.outbound.moveToTop')}
-                              </>
-                            ),
-                            onClick: () => setFirst(index),
-                          },
-                        ]
-                      : []),
-                    {
-                      key: 'up',
-                      label: (
-                        <>
-                          <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
-                        </>
-                      ),
-                      disabled: index === 0,
-                      onClick: () => moveUp(index),
-                    },
-                    {
-                      key: 'down',
-                      label: (
-                        <>
-                          <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
-                        </>
-                      ),
-                      disabled: index === rows.length - 1,
-                      onClick: () => moveDown(index),
-                    },
-                    {
-                      key: 'reset',
-                      label: (
-                        <>
-                          <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
-                        </>
-                      ),
-                      onClick: () => onResetTraffic(rows[index].tag || ''),
-                    },
-                    {
-                      key: 'del',
-                      danger: true,
-                      label: (
-                        <>
-                          <DeleteOutlined aria-hidden /> {t('delete')}
-                        </>
-                      ),
-                      onClick: () => confirmDelete(index),
-                    },
-                  ],
-                }}
-              >
+        render: (_v, _record, index) => {
+          const rowIndex = rowOffset + index;
+          return (
+            <div className="action-cell">
+              <span className="row-index">{rowIndex + 1}</span>
+              <div className="action-buttons">
                 <Button
                   shape="circle"
                   size="small"
-                  icon={<MoreOutlined aria-hidden />}
-                  aria-label={t('more')}
+                  icon={<EditOutlined aria-hidden />}
+                  aria-label={t('edit')}
+                  onClick={() => openEdit(rowIndex)}
                 />
-              </Dropdown>
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      ...(_record.openvpnStatus && _record.tag
+                        ? [
+                            {
+                              key: 'openvpn-reconnect',
+                              label: t('pages.xray.openvpnReconnect'),
+                              disabled: ['disabled', 'notApplied'].includes(
+                                _record.openvpnStatus.state,
+                              ),
+                              onClick: () => reconnectOpenVPN(_record.tag ?? ''),
+                            },
+                          ]
+                        : []),
+                      ...(rowIndex > 0
+                        ? [
+                            {
+                              key: 'top',
+                              label: (
+                                <>
+                                  <VerticalAlignTopOutlined aria-hidden />{' '}
+                                  {t('pages.xray.outbound.moveToTop')}
+                                </>
+                              ),
+                              onClick: () => setFirst(rowIndex),
+                            },
+                          ]
+                        : []),
+                      {
+                        key: 'up',
+                        label: (
+                          <>
+                            <ArrowUpOutlined aria-hidden /> {t('pages.inbounds.form.moveUp')}
+                          </>
+                        ),
+                        disabled: rowIndex === 0,
+                        onClick: () => moveUp(rowIndex),
+                      },
+                      {
+                        key: 'down',
+                        label: (
+                          <>
+                            <ArrowDownOutlined aria-hidden /> {t('pages.inbounds.form.moveDown')}
+                          </>
+                        ),
+                        disabled: rowIndex === rows.length - 1,
+                        onClick: () => moveDown(rowIndex),
+                      },
+                      {
+                        key: 'reset',
+                        label: (
+                          <>
+                            <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
+                          </>
+                        ),
+                        onClick: () => onResetTraffic(rows[rowIndex].tag || ''),
+                      },
+                      {
+                        key: 'del',
+                        danger: true,
+                        label: (
+                          <>
+                            <DeleteOutlined aria-hidden /> {t('delete')}
+                          </>
+                        ),
+                        onClick: () => confirmDelete(rowIndex),
+                      },
+                    ],
+                  }}
+                >
+                  <Button
+                    shape="circle"
+                    size="small"
+                    icon={<MoreOutlined aria-hidden />}
+                    aria-label={t('more')}
+                  />
+                </Dropdown>
+              </div>
             </div>
-          </div>
-        ),
+          );
+        },
       },
       {
         title: t('pages.xray.outbound.tag'),
@@ -369,6 +374,7 @@ export function useOutboundColumns({
       i18n.language,
       testMode,
       rows,
+      rowOffset,
       outboundTestStates,
       outboundsTraffic,
       showEgressIp,

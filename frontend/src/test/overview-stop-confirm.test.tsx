@@ -13,7 +13,12 @@ function renderBar(
   {
     onStopXray = noop,
     onRestartXray = noop,
-  }: { onStopXray?: () => void; onRestartXray?: () => void } = {},
+    onLogout = noop,
+  }: {
+    onStopXray?: () => void;
+    onRestartXray?: () => void;
+    onLogout?: () => void | Promise<void>;
+  } = {},
 ) {
   const status = new Status();
   status.xray.state = state;
@@ -29,6 +34,7 @@ function renderBar(
       onHistoryRangeChange={() => undefined}
       onStopXray={onStopXray}
       onRestartXray={onRestartXray}
+      onLogout={onLogout}
       onOpenLogs={noop}
       onOpenXrayLogs={noop}
       onOpenAmneziaWGLogs={noop}
@@ -64,8 +70,20 @@ describe('OverviewActionBar stop confirmation', () => {
   });
 });
 
-// Stop on a stopped core only errors and sets the manual-stop flag. In the crash
-// state Stop is the one dashboard control that halts the restart loop.
+describe('OverviewActionBar logout', () => {
+  it('logs out from the dashboard header action bar', () => {
+    const onLogout = vi.fn();
+    renderBar('running', { onLogout });
+
+    const logout = screen.getByRole('button', { name: 'Log Out' });
+    const restart = screen.getByRole('button', { name: 'Restart' });
+    expect(logout.compareDocumentPosition(restart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(logout);
+
+    expect(onLogout).toHaveBeenCalledOnce();
+  });
+});
+
 describe('OverviewActionBar start / disabled stop', () => {
   it('offers Start and disables Stop when the core is stopped', () => {
     const onRestartXray = vi.fn();

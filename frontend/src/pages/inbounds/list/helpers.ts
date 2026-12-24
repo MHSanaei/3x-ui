@@ -81,6 +81,26 @@ export function readSettings(settings: unknown): {
   };
 }
 
+// Virtual tunnel protocols carry no streamSettings; their transport (and the
+// security layer they speak) comes from the protocol itself.
+export function virtualProtocolHints(
+  protocol: string,
+  settings: unknown,
+): { text: string; color: 'green' | 'blue' }[] {
+  const transport = (
+    (coerceInboundJsonField(settings) as { transport?: string }).transport || 'udp'
+  ).toUpperCase();
+  switch (protocol) {
+    case 'openvpn':
+      return [
+        { text: transport, color: 'green' },
+        { text: 'TLS', color: 'blue' },
+      ];
+    default:
+      return [];
+  }
+}
+
 export function isInboundMultiUser(record: { protocol: string }): boolean {
   switch (record.protocol) {
     case 'vmess':

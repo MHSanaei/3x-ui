@@ -10,6 +10,7 @@ import {
   Input,
   Layout,
   Modal,
+  Pagination,
   Result,
   Row,
   Space,
@@ -44,6 +45,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import { useClients } from '@/hooks/useClients';
+import { usePanelPagination } from '@/hooks/usePanelPagination';
 import { HttpUtil, SizeFormatter } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import AppSidebar from '@/layouts/AppSidebar';
@@ -97,6 +99,7 @@ export default function GroupsPage() {
     queryFn: fetchGroups,
   });
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
+  const { pageItems: visibleGroups, pagination } = usePanelPagination(groups);
   const loading = groupsQuery.isFetching;
   const fetched = groupsQuery.data !== undefined || groupsQuery.isError;
   const fetchError = groupsQuery.error ? (groupsQuery.error as Error).message : '';
@@ -651,7 +654,7 @@ export default function GroupsPage() {
                           <div className="group-cards">
                             {groups.length === 0
                               ? emptyState
-                              : groups.map((row) => (
+                              : visibleGroups.map((row) => (
                                   <div key={row.name} className="group-card">
                                     <div className="group-card-head">
                                       <div className="group-card-title">
@@ -732,15 +735,20 @@ export default function GroupsPage() {
                                     </dl>
                                   </div>
                                 ))}
+                            <Pagination
+                              {...pagination}
+                              size="small"
+                              style={{ marginTop: 12, textAlign: 'center' }}
+                            />
                           </div>
                         </Spin>
                       ) : (
                         <Table<GroupSummary>
-                          dataSource={groups}
+                          dataSource={visibleGroups}
                           columns={columns}
                           rowKey="name"
                           size="small"
-                          pagination={false}
+                          pagination={pagination}
                           loading={loading}
                           scroll={{ x: 'max-content' }}
                           locale={{ emptyText: emptyState }}

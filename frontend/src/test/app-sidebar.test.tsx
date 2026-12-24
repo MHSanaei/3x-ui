@@ -84,12 +84,23 @@ test('labels the palette shortcut with the modifier the platform actually uses',
   const chip = view.container.querySelector('.sidebar-command-kbd');
   expect(chip?.textContent).toBe('CtrlK');
 });
-test('opens the mobile drawer from the left', async () => {
+test('opens the full menu as a bottom sheet from the mobile bottom nav', async () => {
   await renderSidebar();
   fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
   await act(async () => {});
 
-  expect(document.querySelector('.ant-drawer-left')).not.toBeNull();
+  expect(document.querySelector('.ant-drawer-bottom')).not.toBeNull();
+});
+
+test('shows a bottom-nav item for every top-level route and marks the current one', async () => {
+  const view = await renderSidebar(['/clients']);
+  const items = Array.from(view.container.querySelectorAll<HTMLElement>('.mobile-bottom-item'));
+  const navItems = items.filter((item) => !item.classList.contains('mobile-bottom-more'));
+  expect(navItems).toHaveLength(12);
+  expect(navItems.filter((item) => item.getAttribute('aria-current') === 'page')).toHaveLength(1);
+  expect(view.container.querySelector('.mobile-bottom-item.is-active')?.textContent).toContain(
+    'Clients',
+  );
 });
 
 test('allows collapsing the active settings submenu and keeps it collapsed across hash changes', async () => {
@@ -121,6 +132,10 @@ test('preserves the active submenu open state across unpinned rail hover collaps
   const view = await renderSidebar(['/settings#general']);
   const sidebarRoot = view.container.querySelector('.ant-sidebar')!;
 
+  // Let the mount-time :hover sync fire first; jsdom reports :hover as false.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
   fireEvent.mouseEnter(sidebarRoot);
   await act(async () => {});
   expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');

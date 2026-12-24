@@ -109,7 +109,14 @@
     "support": "Підтримка",
     "qrTitle": "Скануйте. Імпортуйте. Підключайтеся.",
     "qrHint": "Відскануйте в клієнтському застосунку. Нікому не показуйте цей код.",
-    "saveQr": "Зберегти QR"
+    "saveQr": "Зберегти QR",
+    "tabVpn": "VPN",
+    "vpn": {
+      "title": "VPN connections",
+      "disabled": "Inbound disabled",
+      "downloadProfile": "Download OpenVPN profile",
+      "openvpnHint": "Import the downloaded profile in OpenVPN. It already includes the server certificate, TLS key, username and password."
+    }
   },
   "menu": {
     "theme": "Тема",
@@ -712,6 +719,7 @@
         "scanRescan": "Пересканувати",
         "spiderX": "SpiderX",
         "spiderXHint": "Сід на клієнта — панель формує з нього унікальний шлях spx для кожного клієнта; перегенеруйте, щоб оновити шляхи всіх",
+        "pathRegenerateHint": "Якщо змінити наявний шлях, перестануть працювати видані клієнтам посилання та правила зворотного проксі.",
         "shadowsocksRealityTcpOnly": "Shadowsocks REALITY вимагає, щоб мережа Shadowsocks була лише TCP. Рідний UDP не захищається REALITY.",
         "shadowsocksRealityJsonOnly": "Shadowsocks REALITY розповсюджується лише через JSON-підписку Xray. Експорт ss://, QR, Clash/Mihomo та інших URI пропускає цей inbound замість зниження захисту.",
         "getNewCert": "Отримати новий сертифікат",
@@ -830,7 +838,10 @@
         "autoSystemWfpBlockLeakTooltip": "Лише Windows, разом з авто-маршрутами системи: all блокує все поза TUN, allexceptlan робить те саме, але залишає доступною локальну мережу; dns утримує DNS (порти 53 і 853 та службу DNS-клієнта) усередині TUN; windnsclient охоплює лише цю службу; tcp, udp та icmp блокують протокол повністю; для окремих портів введіть tcp/ПОРТ, udp/ПОРТ, просто ПОРТ або діапазон ВІД-ДО; CIDR на початку (1.1.1.0/24:53, [::/0]:all) обмежує значення цими адресами; misconfigtun блокує версію IP, яку жоден маршрут не веде в TUN. Будь-якому значенню, що охоплює порт 53, потрібні DNS-сервери.",
         "maxVersion": "Максимальна версія",
         "headerName": "Назва заголовка",
-        "headerValue": "Значення заголовка"
+        "headerValue": "Значення заголовка",
+        "tunnelTransport": "Transport (udp or tcp)",
+        "tunnelPool": "VPN IPv4 pool (CIDR)",
+        "tunnelDns": "VPN DNS servers"
       },
       "info": {
         "mode": "Режим",
@@ -1179,6 +1190,8 @@
       "renewOnDay": "Подовжувати числа",
       "renewOnDayDesc": "Подовжувати цього числа кожного місяця, опівночі за часовим поясом панелі, замість інтервалу в днях. Якщо в місяці такого числа немає, подовження припаде на останній день.",
       "renewsUsed": "Подовжень витрачено",
+      "infoLimits": "Обмеження",
+      "infoIdentifiers": "Ідентифікатори",
       "bulkAdTagHint": "Введіть 32-значний hex-тег для встановлення або 'none' для очищення спонсорського каналу на MTProto.",
       "renewIntervalDesc": "Після завершення строку додає вказану кількість 24-годинних днів до попереднього терміну та скидає трафік клієнта. Залиште незалежне скидання трафіку вимкненим, якщо додаткове скидання не потрібне.",
       "renewWeeklyDesc": "Календарне подовження відбувається опівночі за часовим поясом панелі й також скидає трафік клієнта. Залиште незалежне скидання трафіку вимкненим, якщо додаткове скидання не потрібне.",
@@ -1217,7 +1230,13 @@
       "fieldLimitHwid": "Ліміт HWID",
       "fieldAdTag": "Рекламний тег",
       "fieldGroup": "Група",
-      "changes": "Зміни"
+      "changes": "Зміни",
+      "vpnCredentialsHint": "For VPN inbounds, the client email is the login name and the password below is the VPN password. Disabled clients are not allowed to sign in.",
+      "vpnUsername": "VPN username",
+      "vpnUsernameHint": "The client email is the username for every selected VPN protocol. Renaming it also reloads those inbounds.",
+      "vpnPassword": "VPN password",
+      "vpnPasswordHint": "Used by every selected VPN protocol. Changing it reloads those daemons with the new credentials.",
+      "vpnProtocols": "Used by these VPN inbounds:"
     },
     "groups": {
       "name": "Назва",
@@ -1620,9 +1639,6 @@
       "externalTrafficInformURI": "Інформаційний URI зовнішнього трафіку",
       "externalTrafficInformURIDesc": "Оновлення трафіку надсилаються на цей URI.",
       "externalTrafficInformInterval": "Інтервал зовнішніх сповіщень про трафік (секунди)",
-      "restartXrayOnClientDisable": "Перезапускати Xray після вимкнення клієнта",
-      "restartXrayOnClientDisableDesc": "Коли клієнт перестає обслуговуватися — автоматично (через термін дії чи ліміт трафіку) або вручну — перезапускати Xray, щоб його активні з'єднання обірвалися.",
-      "restartXrayOnClientDepleted": "Перезапускати Xray після вичерпання квоти або строку клієнта",
       "nodeTrafficFetchTimeout": "Час очікування отримання трафіку вузла (секунди)",
       "fragment": "Фрагментація",
       "fragmentDesc": "Увімкнути фрагментацію для пакету привітання TLS",
@@ -1908,10 +1924,16 @@
       "subHwidManualImportOnPageDesc": "Для підписки з лімітом HWID сторінка підписки все одно показує конфігурації MTProto, WireGuard і AmneziaWG, які Telegram, AmneziaVPN і роутери імпортують вручну. Їх зможе скопіювати будь-хто, хто відкриє посилання на підписку: ці конфігурації не прив'язані до пристрою. Telegram-бот надсилає клієнту ті самі конфігурації.",
       "subInfoNodeEnable": "Окремий інфо-конфіг / фіктивний вузол",
       "subInfoNodeEnableDesc": "Якщо увімкнено, примітка та залишок трафіку/днів відображаються окремим SOCKS-конфігом угорі, а після закінчення терміну/трафіку повертається лише статус.",
-      "subExpiredTemplate": "Шаблон закінчення терміну",
-      "subExpiredTemplateDesc": "Шаблон для фіктивного вузла, коли термін дії підписки закінчився.",
-      "subTrafficDepletedTemplate": "Шаблон вичерпання трафіку",
-      "subTrafficDepletedTemplateDesc": "Шаблон для фіктивного вузла, коли ліміт трафіку вичерпано.",
+      "subPlaceholder": "Placeholder",
+      "subPlaceholderIntro": "Коли підписка більше не може підключитися, список конфігурацій замінюється одним чітким повідомленням про причину.",
+      "subPlaceholderEnable": "Увімкнути повідомлення-заглушку",
+      "subPlaceholderEnableDesc": "Користувачі з протермінованою підпискою, вичерпаним трафіком або вимкнені отримують лише одне повідомлення-статус замість посилань конфігурації. Повідомлення показується як один статусний вузол.",
+      "subPlaceholderExpiredTemplate": "Повідомлення про завершення терміну",
+      "subPlaceholderExpiredTemplateDesc": "Текст, що показується після завершення терміну підписки. Підтримує змінні, як-от {{EMAIL}} і {{EXPIRE_DATE}}.",
+      "subPlaceholderDepletedTemplate": "Повідомлення про вичерпання трафіку",
+      "subPlaceholderDepletedTemplateDesc": "Текст, що показується після вичерпання трафіку. Підтримує змінні, як-от {{EMAIL}} і {{TRAFFIC_LEFT}}.",
+      "subPlaceholderDisabledTemplate": "Повідомлення про вимкнення",
+      "subPlaceholderDisabledTemplateDesc": "Текст, що показується, коли всі клієнти підписки вимкнені.",
       "subHappAutoDetect": "Автовизначення заголовків Happ",
       "subHappAutoDetectDesc": "Автоматично додавати маршрутизацію та заголовки Happ, коли User-Agent клієнта вказує на Happ.",
       "subHappProviderId": "Ідентифікатор провайдера (Provider ID)",

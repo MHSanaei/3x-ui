@@ -32,8 +32,7 @@
 
 @media (max-width: 768px) {
   .api-docs-page .content-area {
-    padding: 8px;
-    padding-top: 56px;
+    padding: 8px 8px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 }
 

@@ -40,6 +40,7 @@ const (
 	AmneziaWG   Protocol = "amneziawg"
 	TUIC        Protocol = "tuic"
 	MASQUE      Protocol = "masque"
+	OpenVPN     Protocol = "openvpn"
 )
 
 // User represents a user account in the 3x-ui panel.
@@ -48,6 +49,22 @@ type User struct {
 	Username   string `json:"username"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
+}
+
+// VirtualTunnel is an OpenVPN daemon the panel configures and supervises.
+type VirtualTunnel struct {
+	Id        int            `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name      string         `json:"name" gorm:"uniqueIndex;size:128"`
+	Protocol  string         `json:"protocol" gorm:"size:32"`
+	Config    string         `json:"config" gorm:"type:text"`
+	AutoStart bool           `json:"autoStart" gorm:"default:false"`
+	Clients   []TunnelClient `json:"-" gorm:"-"`
+}
+
+// TunnelClient is the in-memory credential projection of a panel client for a tunnel daemon.
+type TunnelClient struct {
+	Email    string
+	Password string
 }
 
 // Inbound represents an Xray inbound configuration with traffic statistics and settings.
@@ -74,7 +91,7 @@ type Inbound struct {
 	// Xray configuration fields
 	Listen            string   `json:"listen" form:"listen"`
 	Port              int      `json:"port" form:"port" validate:"gte=0,lte=65535" example:"443"`
-	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque" example:"vless"`
+	Protocol          Protocol `json:"protocol" form:"protocol" validate:"required,oneof=vmess vless trojan shadowsocks wireguard hysteria http mixed tunnel tun mtproto amneziawg tuic masque openvpn" example:"vless"`
 	Settings          string   `json:"settings" form:"settings"`
 	StreamSettings    string   `json:"streamSettings" form:"streamSettings"`
 	Tag               string   `json:"tag" form:"tag" gorm:"unique" example:"in-443-tcp"`
@@ -446,6 +463,13 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 	case MASQUE:
 		if converted, ok := MasqueClientsToCore(settings); ok {
 			settings = converted
+		}
+	case Mixed:
+		if healed, ok := xray.DropUnusableSocksIP([]byte(settings)); ok {
+			if i.Tag != "" {
+				logger.Warningf("Inbound %q: dropping \"ip\", it is not an IP address and Xray-core crashes on it", i.Tag)
+			}
+			settings = string(healed)
 		}
 	}
 	streamSettings := i.StreamSettings
@@ -1631,12 +1655,23 @@ type SubBalancer struct {
 	// inboundId -> leastLoad weight; absent entries mean 1.0. Only meaningful
 	// with Strategy "leastLoad" — xray ignores costs on every other strategy.
 	MemberWeights map[int]float64 `json:"memberWeights,omitempty" form:"memberWeights" gorm:"serializer:json;column:member_weights"`
-	SortOrder     int             `json:"sortOrder" form:"sortOrder" gorm:"column:sort_order" validate:"omitempty,gte=1" example:"1"`
+	// Per-balancer probe override for leastPing/leastLoad; nil uses the panel
+	// subJsonObservatory setting, and an empty member keeps the panel value.
+	Observatory *SubBalancerObservatory `json:"observatory,omitempty" form:"observatory" gorm:"serializer:json;column:observatory" validate:"omitempty" example:"{\"destination\":\"https://www.gstatic.com/generate_204\",\"interval\":\"2m\",\"sampling\":3}"`
+	SortOrder   int                     `json:"sortOrder" form:"sortOrder" gorm:"column:sort_order" validate:"omitempty,gte=1" example:"1"`
 	// No gorm default:true — a bool default makes an explicit false at insert
 	// collapse back to the column default (zero value is skipped).
 	Enabled   bool  `json:"enabled" form:"enabled" example:"true"`
 	CreatedAt int64 `json:"createdAt" gorm:"autoCreateTime:milli" example:"1710000000000"`
 	UpdatedAt int64 `json:"updatedAt" gorm:"autoUpdateTime:milli" example:"1710000000000"`
+}
+
+// SubBalancerObservatory overrides the burst observatory probe of one
+// leastPing/leastLoad balancer: interval >= 60s, sampling 1-1000, http(s) URL.
+type SubBalancerObservatory struct {
+	Destination string `json:"destination,omitempty" form:"destination" validate:"omitempty" example:"https://www.gstatic.com/generate_204"`
+	Interval    string `json:"interval,omitempty" form:"interval" validate:"omitempty" example:"2m"`
+	Sampling    int    `json:"sampling,omitempty" form:"sampling" validate:"omitempty,gte=1,lte=1000" example:"3"`
 }
 
 func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientMergeConflict {

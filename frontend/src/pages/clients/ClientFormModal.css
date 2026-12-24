@@ -4,6 +4,103 @@
   margin-bottom: 0;
 }
 
+/* Rows bleed half a gutter past their column, so the body keeps that much
+   padding and a stable scrollbar gutter or the right column sits under it. */
+.client-form-body.ant-modal-body {
+  padding-inline: 8px;
+  padding-block: 4px 8px;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 12px;
+}
+
+.client-form-modal .ant-form-item {
+  margin-bottom: 16px;
+}
+
+/* Long labels, help text and tags must wrap inside their column, not widen it. */
+.client-form-modal .ant-modal-title,
+.client-form-modal .ant-form-item-label > label,
+.client-form-modal .ant-form-item-extra,
+.client-form-modal .ant-alert-message,
+.client-form-modal .ant-alert-description,
+.client-form-modal .ant-tabs-tab-btn,
+.client-form-modal .ant-btn > span:not(.ant-btn-icon) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.client-form-modal .ant-form-item-label > label {
+  height: auto;
+  max-width: 100%;
+}
+
+.client-form-modal .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The switch and its sentence share one line; the sentence wraps first.
+   Antd's xs form rule forces label and control to full width, hence important. */
+.client-form-modal .client-form-switch-item .ant-form-item-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.client-form-modal .client-form-switch-item .ant-form-item-label {
+  padding: 0;
+  flex: 0 1 auto !important;
+  width: auto !important;
+}
+
+.client-form-modal .client-form-switch-item .ant-form-item-control {
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+/* Attached inbounds: chips wrap in a capped, scrollable list instead of
+   stretching the form one full-width row per inbound. */
+.client-form-inbounds .ant-select-content {
+  max-height: 96px;
+  overflow-y: auto;
+  gap: 2px 4px;
+  padding-block: 2px;
+  scrollbar-width: thin;
+}
+
+.client-form-inbounds .ant-select-content-item {
+  max-width: 100%;
+}
+
+.client-form-inbounds .ant-select-selection-item {
+  max-width: 100%;
+  margin-inline-end: 0;
+}
+
+.client-form-inbounds .ant-select-selection-item-content {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.client-form-inbounds .ant-select-input {
+  min-width: 40px;
+}
+
+.vpn-credentials {
+  margin-bottom: 16px;
+}
+
+.vpn-credentials-protocols {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary);
+}
+
 /* Four labelled buttons are wider than a phone and would widen the modal past the
    screen, so below the md breakpoint the two extra actions keep only their icon. */
 .client-form-footer {
@@ -15,6 +112,7 @@
 
 .client-form-footer-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-inline-start: auto;
 }

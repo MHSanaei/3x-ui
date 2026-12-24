@@ -29,6 +29,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/controller"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/job"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
@@ -179,6 +180,19 @@ func gateDatabaseJob(next cron.Job) cron.Job {
 	})
 }
 
+const maxRequestBodyBytes = 10 << 20 // 10 MiB
+
+// panelMaxBodyBytesMiddleware exempts streaming DB restores and 16 MiB
+// inbound-move staging routes from the 10 MiB global body cap.
+func panelMaxBodyBytesMiddleware() gin.HandlerFunc {
+	return middleware.MaxBodyBytes(
+		maxRequestBodyBytes,
+		"/panel/api/server/importDB",
+		runtime.InboundMovePeerPath+"/apply",
+		runtime.InboundMovePeerPath+"/preflight",
+	)
+}
+
 func (s *Server) initRouter() (*gin.Engine, error) {
 	if config.IsDebug() {
 		gin.SetMode(gin.DebugMode)
@@ -200,8 +214,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	// carry no body and are left untouched. Database restore legitimately accepts
 	// large backups and streams them to disk, so only its exact route suffix is
 	// exempt. Follow-up: make the limit a setting.
-	const maxRequestBodyBytes = 10 << 20 // 10 MiB
-	engine.Use(middleware.MaxBodyBytes(maxRequestBodyBytes, "/panel/api/server/importDB"))
+	engine.Use(panelMaxBodyBytesMiddleware())
 
 	webDomain, err := s.settingService.GetWebDomain()
 	if err != nil {
@@ -330,6 +343,7 @@ const (
 	cadenceMtproto       = "@every 10s"
 	cadenceAmneziaWG     = "@every 10s"
 	cadenceTuic          = "@every 10s"
+	cadenceVirtualVPN    = "@every 10s"
 	cadenceClientIPScan  = "@every 10s"
 	cadenceNodeHeartbeat = "@every 5s"
 	cadenceNodeTraffic   = "@every 5s"
@@ -376,6 +390,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	tuicJob := job.NewTuicJob()
 	_, _ = s.cron.AddJob(cadenceTuic, tuicJob)
 	go gateDatabaseJob(tuicJob).Run()
+
+	// OpenVPN exposes per-client counters in its status file.
+	_, _ = s.cron.AddJob(cadenceVirtualVPN, job.NewVirtualTrafficJob())
 
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
@@ -825,6 +842,8 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		_ = s.discordGateway.Start(s.ctx)
 	}
 
+	virtualtunnel.StartEnabledInbounds()
+
 	return nil
 }
 
@@ -841,6 +860,7 @@ func (s *Server) StopPanelOnly(ctx context.Context) error {
 
 func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
+	virtualtunnel.StopAll()
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {

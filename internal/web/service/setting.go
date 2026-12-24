@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -37,14 +38,17 @@ import (
 var xrayTemplateConfig string
 
 const (
-	DefaultSubClashUserAgentRegex     = `(?i)(clash|mihomo|rabbit-hole)`
-	DefaultExternalSubUserAgent       = "v2rayNG/1.8.5"
-	DefaultSubJsonUserAgentRegex      = ``
-	DefaultRemarkTemplate             = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D"
-	DefaultSubExpiredTemplate         = "⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}"
-	DefaultSubTrafficDepletedTemplate = "🚫 {{EMAIL}} | Traffic Depleted | {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
-	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
-	maxRegexLength                    = 2048
+	DefaultSubClashUserAgentRegex         = `(?i)(clash|mihomo|rabbit-hole)`
+	DefaultExternalSubUserAgent           = "v2rayNG/1.8.5"
+	DefaultSubJsonUserAgentRegex          = ``
+	DefaultRemarkTemplate                 = "{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D"
+	DefaultSubExpiredTemplate             = "⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}"
+	DefaultSubTrafficDepletedTemplate     = "🚫 {{EMAIL}} | Traffic Depleted | {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
+	DefaultSubPlaceholderExpiredTemplate  = "⛔ {{EMAIL}} | Subscription expired: {{EXPIRE_DATE}}"
+	DefaultSubPlaceholderDepletedTemplate = "🚫 {{EMAIL}} | Traffic depleted: {{TRAFFIC_USED}}/{{TRAFFIC_TOTAL}}"
+	DefaultSubPlaceholderDisabledTemplate = "⛔ {{EMAIL}} | Subscription disabled"
+	DefaultTrustedProxyCIDRs              = "127.0.0.1/32,::1/128"
+	maxRegexLength                        = 2048
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -70,163 +74,167 @@ var defaultValueMap = map[string]string{
 	// cert are minted lazily on first use, and the node-side trust CA is pasted
 	// in by the operator. Kept out of entity.AllSetting so private keys never
 	// reach the settings UI/export.
-	"nodeMtlsCaCertPem":           "",
-	"nodeMtlsCaKeyPem":            "",
-	"nodeMtlsClientCertPem":       "",
-	"nodeMtlsClientKeyPem":        "",
-	"nodeMtlsClientCertSha256":    "",
-	"nodeMtlsClientCAPem":         "",
-	"webBasePath":                 normalizeBasePath(getEnv("XUI_INIT_WEB_BASE_PATH", "/")),
-	"sessionMaxAge":               "360",
-	"publicIpRefreshMinutes":      "5",
-	"publicIpv6Detect":            "true",
-	"publicIpv4Override":          "",
-	"publicIpv6Override":          "",
-	"trustedProxyCIDRs":           DefaultTrustedProxyCIDRs,
-	"realityScanCandidates":       DefaultRealityScanCandidatesCSV,
-	"realityWatch":                "{}",
-	"ipLimitAllowlist":            "",
-	"pageSize":                    "25",
-	"expireDiff":                  "0",
-	"trafficDiff":                 "0",
-	"remarkTemplate":              DefaultRemarkTemplate,
-	"subShowIdentityOnAllLinks":   "false",
-	"subInfoNodeEnable":           "false",
-	"subHwidRejectWithConfig":     "false",
-	"subHwidManualImportOnPage":   "false",
-	"mcpEnable":                   "false",
-	"subHostSortMode":             "inbound-first",
-	"inboundListOrder":            "id",
-	"subCalendarExpireInclusive":  "false",
-	"subExpiredTemplate":          DefaultSubExpiredTemplate,
-	"subTrafficDepletedTemplate":  DefaultSubTrafficDepletedTemplate,
-	"timeLocation":                "Local",
-	"tgBotEnable":                 "false",
-	"tgBotToken":                  "",
-	"tgBotProxy":                  "",
-	"tgBotAPIServer":              "",
-	"tgBotChatId":                 "",
-	"tgRunTime":                   "@daily",
-	"tgBotBackup":                 "false",
-	"tgCpu":                       "80",
-	"tgMemory":                    "80",
-	"tgLang":                      "en-US",
-	"wechatEnable":                "false",
-	"wechatMode":                  "wecom",
-	"wechatWebhookURL":            "",
-	"wechatToken":                 "",
-	"wechatLang":                  "en-US",
-	"wechatReportEnable":          "false",
-	"wechatRunTime":               "@daily",
-	"wechatEnabledEvents":         "login.attempt,cpu.high",
-	"wechatCpu":                   "80",
-	"wechatMemory":                "80",
-	"twoFactorEnable":             "false",
-	"twoFactorToken":              "",
-	"happLinkEnable":              "false",
-	"subEnable":                   "true",
-	"subJsonEnable":               "false",
-	"subJsonAutoDetect":           "false",
-	"subJsonAlwaysArray":          "false",
-	"subJsonUserAgentRegex":       "",
-	"subClashAutoDetect":          "false",
-	"subClashUserAgentRegex":      "",
-	"subTitle":                    "",
-	"subSupportUrl":               "",
-	"subProfileMode":              SubProfileModeNone,
-	"subProfileUrl":               "",
-	"subAnnounce":                 "",
-	"subEnableRouting":            "false",
-	"subRoutingRules":             "",
-	"subHideSettings":             "false",
-	"subHappAutoDetect":           "false",
-	"subHappProviderId":           "",
-	"subHappNewUrl":               "",
-	"subHappFallbackUrl":          "",
-	"subHappSubInfoColor":         "blue",
-	"subHappSubInfoText":          "",
-	"subHappSubInfoButtonText":    "",
-	"subHappSubInfoButtonLink":    "",
-	"subHappSubExpire":            "false",
-	"subHappSubExpireButtonLink":  "",
-	"subHappNotificationExpire":   "false",
-	"subHappNoLimit":              "false",
-	"subHappAlwaysHwid":           "false",
-	"subHappTunMode":              "",
-	"subHappTunType":              "",
-	"subHappExcludeRoutes":        "",
-	"subHappExcludeApns":          "false",
-	"subHappColorProfile":         "",
-	"subHappPingType":             "",
-	"subHappAutoConnect":          "false",
-	"subHappAutoConnectType":      "lowestdelay",
-	"subHappPerAppMode":           "off",
-	"subHappPerAppList":           "",
-	"subHappLocalProxyAuth":       "auto",
-	"subIncyEnableRouting":        "false",
-	"subIncyRoutingRules":         "",
-	"subIncyAppAutoDetect":        "false",
-	"subIncyProfileDescription":   "",
-	"subIncySortOrder":            "",
-	"subIncySupportEmail":         "",
-	"subIncyAnnounceUrl":          "",
-	"subIncyPremiumUrl":           "",
-	"subIncyBannerText":           "",
-	"subIncyBannerButtonText":     "",
-	"subIncyBannerButtonUrl":      "",
-	"subIncyBannerBgColor":        "",
-	"subIncyBannerButtonColor":    "",
-	"subIncyHideUrl":              "",
-	"subIncyHideCheck":            "",
-	"subIncyNoLimitEnabled":       "",
-	"subIncyPerAppEnable":         "",
-	"subIncyPerAppMode":           "",
-	"subIncyPerAppList":           "",
-	"subIncyFragmentationEnable":  "",
-	"subIncyFragmentLength":       "",
-	"subIncyFragmentInterval":     "",
-	"subIncyFragmentPackets":      "",
-	"subIncyNoisesEnable":         "",
-	"subIncyNoisesType":           "",
-	"subIncyNoisesPacket":         "",
-	"subIncyNoisesDelay":          "",
-	"subIncyResolveEnable":        "",
-	"subIncyResolveDnsDomain":     "",
-	"subIncyResolveDnsIp":         "",
-	"subListen":                   "",
-	"subPort":                     "2096",
-	"subPath":                     "/sub/",
-	"subDomain":                   "",
-	"subCertFile":                 "",
-	"subKeyFile":                  "",
-	"externalSubUserAgent":        DefaultExternalSubUserAgent,
-	"subUpdates":                  "12",
-	"subRateLimitEnable":          "false",
-	"subRateLimit":                "60",
-	"subEncrypt":                  "true",
-	"subURI":                      "",
-	"subJsonPath":                 "/json/",
-	"subJsonURI":                  "",
-	"subClashEnable":              "false",
-	"subClashPath":                "/clash/",
-	"subClashURI":                 "",
-	"subClashEnableRouting":       "false",
-	"subClashRules":               "",
-	"subClashRemoteDNS":           "false",
-	"subJsonMux":                  "",
-	"subJsonRules":                "",
-	"subJsonRoutingRules":         "",
-	"subJsonDns":                  "",
-	"subJsonFinalMask":            "",
-	"subJsonObservatory":          "",
-	"subThemeDir":                 "",
-	"datepicker":                  "gregorian",
-	"warp":                        "",
-	"warpUpdateInterval":          "0",
-	"nord":                        "",
-	"pia":                         "",
-	"externalTrafficInformEnable": "false",
-	"externalTrafficInformURI":    "",
+	"nodeMtlsCaCertPem":              "",
+	"nodeMtlsCaKeyPem":               "",
+	"nodeMtlsClientCertPem":          "",
+	"nodeMtlsClientKeyPem":           "",
+	"nodeMtlsClientCertSha256":       "",
+	"nodeMtlsClientCAPem":            "",
+	"webBasePath":                    normalizeBasePath(getEnv("XUI_INIT_WEB_BASE_PATH", "/")),
+	"sessionMaxAge":                  "360",
+	"publicIpRefreshMinutes":         "5",
+	"publicIpv6Detect":               "true",
+	"publicIpv4Override":             "",
+	"publicIpv6Override":             "",
+	"trustedProxyCIDRs":              DefaultTrustedProxyCIDRs,
+	"realityScanCandidates":          DefaultRealityScanCandidatesCSV,
+	"realityWatch":                   "{}",
+	"ipLimitAllowlist":               "",
+	"pageSize":                       "25",
+	"expireDiff":                     "0",
+	"trafficDiff":                    "0",
+	"remarkTemplate":                 DefaultRemarkTemplate,
+	"subShowIdentityOnAllLinks":      "false",
+	"subInfoNodeEnable":              "false",
+	"subHwidRejectWithConfig":        "false",
+	"subHwidManualImportOnPage":      "false",
+	"mcpEnable":                      "false",
+	"subHostSortMode":                "inbound-first",
+	"inboundListOrder":               "id",
+	"subCalendarExpireInclusive":     "false",
+	"subExpiredTemplate":             DefaultSubExpiredTemplate,
+	"subTrafficDepletedTemplate":     DefaultSubTrafficDepletedTemplate,
+	"subPlaceholderEnable":           "false",
+	"subPlaceholderExpiredTemplate":  DefaultSubPlaceholderExpiredTemplate,
+	"subPlaceholderDepletedTemplate": DefaultSubPlaceholderDepletedTemplate,
+	"subPlaceholderDisabledTemplate": DefaultSubPlaceholderDisabledTemplate,
+	"timeLocation":                   "Local",
+	"tgBotEnable":                    "false",
+	"tgBotToken":                     "",
+	"tgBotProxy":                     "",
+	"tgBotAPIServer":                 "",
+	"tgBotChatId":                    "",
+	"tgRunTime":                      "@daily",
+	"tgBotBackup":                    "false",
+	"tgCpu":                          "80",
+	"tgMemory":                       "80",
+	"tgLang":                         "en-US",
+	"wechatEnable":                   "false",
+	"wechatMode":                     "wecom",
+	"wechatWebhookURL":               "",
+	"wechatToken":                    "",
+	"wechatLang":                     "en-US",
+	"wechatReportEnable":             "false",
+	"wechatRunTime":                  "@daily",
+	"wechatEnabledEvents":            "login.attempt,cpu.high",
+	"wechatCpu":                      "80",
+	"wechatMemory":                   "80",
+	"twoFactorEnable":                "false",
+	"twoFactorToken":                 "",
+	"happLinkEnable":                 "false",
+	"subEnable":                      "true",
+	"subJsonEnable":                  "false",
+	"subJsonAutoDetect":              "false",
+	"subJsonAlwaysArray":             "false",
+	"subJsonUserAgentRegex":          "",
+	"subClashAutoDetect":             "false",
+	"subClashUserAgentRegex":         "",
+	"subTitle":                       "",
+	"subSupportUrl":                  "",
+	"subProfileMode":                 SubProfileModeNone,
+	"subProfileUrl":                  "",
+	"subAnnounce":                    "",
+	"subEnableRouting":               "false",
+	"subRoutingRules":                "",
+	"subHideSettings":                "false",
+	"subHappAutoDetect":              "false",
+	"subHappProviderId":              "",
+	"subHappNewUrl":                  "",
+	"subHappFallbackUrl":             "",
+	"subHappSubInfoColor":            "blue",
+	"subHappSubInfoText":             "",
+	"subHappSubInfoButtonText":       "",
+	"subHappSubInfoButtonLink":       "",
+	"subHappSubExpire":               "false",
+	"subHappSubExpireButtonLink":     "",
+	"subHappNotificationExpire":      "false",
+	"subHappNoLimit":                 "false",
+	"subHappAlwaysHwid":              "false",
+	"subHappTunMode":                 "",
+	"subHappTunType":                 "",
+	"subHappExcludeRoutes":           "",
+	"subHappExcludeApns":             "false",
+	"subHappColorProfile":            "",
+	"subHappPingType":                "",
+	"subHappAutoConnect":             "false",
+	"subHappAutoConnectType":         "lowestdelay",
+	"subHappPerAppMode":              "off",
+	"subHappPerAppList":              "",
+	"subHappLocalProxyAuth":          "auto",
+	"subIncyEnableRouting":           "false",
+	"subIncyRoutingRules":            "",
+	"subIncyAppAutoDetect":           "false",
+	"subIncyProfileDescription":      "",
+	"subIncySortOrder":               "",
+	"subIncySupportEmail":            "",
+	"subIncyAnnounceUrl":             "",
+	"subIncyPremiumUrl":              "",
+	"subIncyBannerText":              "",
+	"subIncyBannerButtonText":        "",
+	"subIncyBannerButtonUrl":         "",
+	"subIncyBannerBgColor":           "",
+	"subIncyBannerButtonColor":       "",
+	"subIncyHideUrl":                 "",
+	"subIncyHideCheck":               "",
+	"subIncyNoLimitEnabled":          "",
+	"subIncyPerAppEnable":            "",
+	"subIncyPerAppMode":              "",
+	"subIncyPerAppList":              "",
+	"subIncyFragmentationEnable":     "",
+	"subIncyFragmentLength":          "",
+	"subIncyFragmentInterval":        "",
+	"subIncyFragmentPackets":         "",
+	"subIncyNoisesEnable":            "",
+	"subIncyNoisesType":              "",
+	"subIncyNoisesPacket":            "",
+	"subIncyNoisesDelay":             "",
+	"subIncyResolveEnable":           "",
+	"subIncyResolveDnsDomain":        "",
+	"subIncyResolveDnsIp":            "",
+	"subListen":                      "",
+	"subPort":                        "2096",
+	"subPath":                        "/sub/",
+	"subDomain":                      "",
+	"subCertFile":                    "",
+	"subKeyFile":                     "",
+	"externalSubUserAgent":           DefaultExternalSubUserAgent,
+	"subUpdates":                     "12",
+	"subRateLimitEnable":             "false",
+	"subRateLimit":                   "60",
+	"subEncrypt":                     "true",
+	"subURI":                         "",
+	"subJsonPath":                    "/json/",
+	"subJsonURI":                     "",
+	"subClashEnable":                 "false",
+	"subClashPath":                   "/clash/",
+	"subClashURI":                    "",
+	"subClashEnableRouting":          "false",
+	"subClashRules":                  "",
+	"subClashRemoteDNS":              "false",
+	"subJsonMux":                     "",
+	"subJsonRules":                   "",
+	"subJsonRoutingRules":            "",
+	"subJsonDns":                     "",
+	"subJsonFinalMask":               "",
+	"subJsonObservatory":             "",
+	"subThemeDir":                    "",
+	"datepicker":                     "gregorian",
+	"warp":                           "",
+	"warpUpdateInterval":             "0",
+	"nord":                           "",
+	"pia":                            "",
+	"externalTrafficInformEnable":    "false",
+	"externalTrafficInformURI":       "",
 
 	externalTrafficInformIntervalKey: "5",
 
@@ -613,6 +621,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := checkListenAddressLocal(webListenerName, ip); err != nil {
+		return err
+	}
 	if err := s.checkListenerSetting("webListen", ip); err != nil {
 		return err
 	}
@@ -778,6 +789,23 @@ func (s *SettingService) SetTwoFactorToken(value string) error {
 	return s.setString("twoFactorToken", value)
 }
 
+// ResetTwoFactorOnCredentialUpdate applies the existing credential-change
+// 2FA policy within the same transaction as the authenticated user update.
+func (s *SettingService) ResetTwoFactorOnCredentialUpdate(tx *gorm.DB) error {
+	raw, err := getStringSetting(tx, "twoFactorEnable")
+	if err != nil {
+		return err
+	}
+	enabled, err := strconv.ParseBool(effectiveSettingValue("twoFactorEnable", raw))
+	if err != nil || !enabled {
+		return err
+	}
+	if err := saveSettingOn(tx, "twoFactorEnable", "false"); err != nil {
+		return err
+	}
+	return saveSettingOn(tx, "twoFactorToken", "")
+}
+
 func (s *SettingService) VerifyTwoFactorCode(code string) error {
 	enabled, err := s.GetTwoFactorEnable()
 	if err != nil {
@@ -810,6 +838,10 @@ func (s *SettingService) GetListenPort() (int, error) {
 }
 
 func (s *SettingService) SetPort(port int) error {
+	// The settings page enforces this range; the CLI reaches here without it.
+	if port < 1 || port > math.MaxUint16 {
+		return common.NewErrorf("web port %d is not a valid port: use 1-65535", port)
+	}
 	if err := s.checkListenerSetting("webPort", strconv.Itoa(port)); err != nil {
 		return err
 	}
@@ -939,6 +971,22 @@ func (s *SettingService) GetSubExpiredTemplate() (string, error) {
 
 func (s *SettingService) GetSubTrafficDepletedTemplate() (string, error) {
 	return s.getString("subTrafficDepletedTemplate")
+}
+
+func (s *SettingService) GetSubPlaceholderEnable() (bool, error) {
+	return s.getBool("subPlaceholderEnable")
+}
+
+func (s *SettingService) GetSubPlaceholderExpiredTemplate() (string, error) {
+	return s.getString("subPlaceholderExpiredTemplate")
+}
+
+func (s *SettingService) GetSubPlaceholderDepletedTemplate() (string, error) {
+	return s.getString("subPlaceholderDepletedTemplate")
+}
+
+func (s *SettingService) GetSubPlaceholderDisabledTemplate() (string, error) {
+	return s.getString("subPlaceholderDisabledTemplate")
 }
 
 func (s *SettingService) GetSecret() ([]byte, error) {
@@ -1943,7 +1991,14 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err != nil {
 		return err
 	}
-	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+	current, err := livePanelListeners()
+	if err != nil {
+		return err
+	}
+	if err := checkChangedListenAddresses(current, listeners); err != nil {
+		return err
+	}
+	if err := checkPanelListenersFreeFrom(database.GetDB(), current, listeners); err != nil {
 		return err
 	}
 

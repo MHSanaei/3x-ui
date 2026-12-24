@@ -32,6 +32,7 @@ import {
   canEnableReality,
   canEnableSniffing,
   canEnableStream,
+  isVirtualTunnelProtocol,
   canEnableTls,
   isSS2022,
 } from '@/lib/xray/protocol-capabilities';
@@ -81,6 +82,7 @@ import {
   TunFields,
   TunnelFields,
   VlessFields,
+  VirtualTunnelFields,
   WireguardFields,
 } from './protocols';
 import {
@@ -102,6 +104,9 @@ import type { DBInbound } from '@/models/dbinbound';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 
 const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
+const VIRTUAL_TUNNEL_PORTS: Record<string, number> = {
+  openvpn: 1194,
+};
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
 const SHARE_ADDR_HOSTNAME_RE =
   /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
@@ -557,6 +562,7 @@ export default function InboundFormModal({
       const next = getV('protocol') as string;
       const settings = createDefaultInboundSettings(next) ?? undefined;
       setV('settings', settings);
+      if (VIRTUAL_TUNNEL_PORTS[next]) setV('port', VIRTUAL_TUNNEL_PORTS[next]);
       if (!NODE_ELIGIBLE_PROTOCOLS[next]) {
         setV('nodeId', null);
       }
@@ -586,7 +592,11 @@ export default function InboundFormModal({
           masqueSettings: { path: MASQUE_DEFAULT_PATH },
           tlsSettings: createMasqueTlsSettingsWithDefaultCert(),
         });
-      } else if (next === Protocols.WIREGUARD || next === Protocols.TUNNEL) {
+      } else if (
+        next === Protocols.WIREGUARD ||
+        next === Protocols.TUNNEL ||
+        isVirtualTunnelProtocol(next)
+      ) {
         setV('streamSettings', { security: 'none' });
       } else {
         const current = getV('streamSettings') as { network?: string } | undefined;
@@ -748,7 +758,7 @@ export default function InboundFormModal({
         <Input placeholder={t('pages.inbounds.monitorDesc')} />
       </FormField>
 
-      {protocol !== Protocols.MTPROTO && (
+      {protocol !== Protocols.MTPROTO && !isVirtualTunnelProtocol(protocol) && (
         <>
           <FormField
             name="shareAddrStrategy"
@@ -919,6 +929,8 @@ export default function InboundFormModal({
       )}
 
       {protocol === Protocols.TUIC && <TuicFields />}
+
+      {isVirtualTunnelProtocol(protocol) && <VirtualTunnelFields protocol={protocol} />}
 
       {protocol === Protocols.MASQUE && <MasqueSettingsFields />}
 
@@ -1283,7 +1295,8 @@ export default function InboundFormModal({
         cancelText={t('close')}
         confirmLoading={saving}
         mask={{ closable: false }}
-        width={780}
+        className="inbound-form-modal"
+        width={700}
         onOk={submit}
         onCancel={onClose}
         destroyOnHidden
@@ -1323,6 +1336,7 @@ export default function InboundFormModal({
                     Protocols.AMNEZIAWG,
                     Protocols.TUIC,
                     Protocols.MASQUE,
+                    Protocols.OPENVPN,
                   ] as string[]
                 ).includes(protocol) ||
                 isFallbackHost ||

@@ -29,6 +29,7 @@ import {
   shadowsocksNetworkLabel,
   tunnelNetworkLabel,
   mixedNetworkLabel,
+  virtualProtocolHints,
   formatHostRemarksLabel,
 } from './helpers';
 import type {
@@ -424,6 +425,13 @@ export function useInboundColumns({
                   Reality
                 </Tag>,
               );
+          } else {
+            for (const hint of virtualProtocolHints(record.protocol, record.settings))
+              tags.push(
+                <Tag key={hint.text} color={hint.color}>
+                  {hint.text}
+                </Tag>,
+              );
           }
           return <div className="protocol-tags">{tags}</div>;
         },
@@ -483,7 +491,7 @@ export function useInboundColumns({
               )}
               {cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
-                  {t('online')}: {onlineStatusLabel(cc, t)}
+                  {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
               {online > 0 && (

@@ -15,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -36,7 +37,12 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 
 func (s *InboundService) AddTrafficContext(ctx context.Context, inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
 	return s.addTrafficContext(ctx, func(tx *gorm.DB) error {
-		return s.accountInboundTraffic(tx, inboundTraffics, clientTraffics)
+		if err := s.accountInboundTraffic(tx, inboundTraffics, clientTraffics); err != nil {
+			return err
+		}
+		// Sidecar protocols (VPN, MTProto) never cross an Xray outbound, so
+		// their net deltas are the only source for outbound stats.
+		return (&outbound.OutboundService{}).AddTrafficTx(tx, inboundTraffics)
 	})
 }
 
@@ -172,15 +178,16 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 	var err error
 
 	for _, traffic := range traffics {
-		if traffic.IsInbound {
-			err = tx.Model(&model.Inbound{}).Where("tag = ? AND node_id IS NULL", traffic.Tag).
-				Updates(map[string]any{
-					"up":   gorm.Expr(database.ClampedAddExpr("up"), traffic.Up),
-					"down": gorm.Expr(database.ClampedAddExpr("down"), traffic.Down),
-				}).Error
-			if err != nil {
-				return err
-			}
+		if traffic == nil || !traffic.IsInbound || (traffic.Up == 0 && traffic.Down == 0) {
+			continue
+		}
+		err = tx.Model(&model.Inbound{}).Where("tag = ? AND node_id IS NULL", traffic.Tag).
+			Updates(map[string]any{
+				"up":   gorm.Expr(database.ClampedAddExpr("up"), traffic.Up),
+				"down": gorm.Expr(database.ClampedAddExpr("down"), traffic.Down),
+			}).Error
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -195,11 +202,34 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 		return fmt.Errorf("resolve client traffic identities: %w", err)
 	}
 
-	emails := make([]string, 0, len(traffics))
+	var (
+		activeEmails  []string
+		idleEmails    []string
+		activeByEmail map[string]*xray.ClientTraffic
+	)
 	for _, traffic := range traffics {
-		emails = append(emails, traffic.Email)
+		if traffic.Up != 0 || traffic.Down != 0 {
+			activeEmails = append(activeEmails, traffic.Email)
+			if activeByEmail == nil {
+				activeByEmail = make(map[string]*xray.ClientTraffic)
+			}
+			activeByEmail[traffic.Email] = traffic
+			continue
+		}
+		idleEmails = append(idleEmails, traffic.Email)
 	}
-	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(traffics))
+	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(activeEmails))
+	// Observed 0/0 rows can still start a negative delayed-start expiry (#7536);
+	// scope every idle chunk directly so unrelated dormant rows are never scanned.
+	for _, batch := range chunkStrings(idleEmails, sqlInChunk) {
+		var page []*xray.ClientTraffic
+		if err = tx.Model(xray.ClientTraffic{}).
+			Where("email IN ? AND expiry_time < 0", batch).
+			Find(&page).Error; err != nil {
+			return err
+		}
+		dbClientTraffics = append(dbClientTraffics, page...)
+	}
 	// Match purely by email. client_traffics is email-keyed (one shared row per
 	// email regardless of how many inbounds the client is attached to), and these
 	// emails come from the local xray's report, so they always belong to a client
@@ -209,33 +239,26 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	// shared row then carried the node inbound's id (AddClientStat used to use
 	// OnConflict DoNothing and never refreshed it; it now refreshes inbound_id on
 	// conflict, but this filter was removed rather than relying on that ordering).
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
+	for _, batch := range chunkStrings(activeEmails, sqlInChunk) {
 		var page []*xray.ClientTraffic
 		if err = tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&page).Error; err != nil {
 			return err
 		}
 		dbClientTraffics = append(dbClientTraffics, page...)
 	}
-	// One id order across the chunks keeps the row UPDATEs below lock-compatible.
-	slices.SortFunc(dbClientTraffics, func(a, b *xray.ClientTraffic) int { return cmp.Compare(a.Id, b.Id) })
 
 	// Avoid empty slice error
 	if len(dbClientTraffics) == 0 {
 		return nil
 	}
+	// One id order across the chunks keeps the row UPDATEs below lock-compatible.
+	slices.SortFunc(dbClientTraffics, func(a, b *xray.ClientTraffic) int { return cmp.Compare(a.Id, b.Id) })
 
 	dbClientTraffics, convertedExpiryByEmail, err := s.adjustTraffics(tx, dbClientTraffics)
 	if err != nil {
 		return err
 	}
 
-	// Index by email for O(N) merge.
-	trafficByEmail := make(map[string]*xray.ClientTraffic, len(traffics))
-	for i := range traffics {
-		if traffics[i] != nil {
-			trafficByEmail[traffics[i].Email] = traffics[i]
-		}
-	}
 	now := time.Now().UnixMilli()
 	// Use atomic per-row UPDATE instead of read-modify-write Save. tx.Save
 	// issues UPDATEs in slice order, which varies between concurrent callers;
@@ -243,7 +266,7 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	// deadlock. An atomic "SET up = up + ?" never holds a row lock across a
 	// subsequent lock acquisition, so concurrent writers cannot deadlock.
 	for _, ct := range dbClientTraffics {
-		t, ok := trafficByEmail[ct.Email]
+		t, ok := activeByEmail[ct.Email]
 		if !ok || (t.Up == 0 && t.Down == 0) {
 			continue
 		}
@@ -459,6 +482,24 @@ func apiUserFromClient(client map[string]any, cipher string) map[string]any {
 	return user
 }
 
+// linkedInboundIDs returns the inbounds the named clients are attached to, each once: an inbound
+// hosting many of them must not be read and saved again for every chunk of emails.
+func linkedInboundIDs(tx *gorm.DB, emails []string) ([]int, error) {
+	var linked []int
+	for _, batch := range chunkStrings(emails, sqliteMaxVars) {
+		var ids []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email IN ?", batch).
+			Distinct().
+			Pluck("client_inbounds.inbound_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		linked = append(linked, ids...)
+	}
+	return uniqueInts(linked), nil
+}
+
 // Candidates and renewals are not the same set: a skipped candidate keeps its
 // counters, so only the clients actually reset may lose their cross-panel rows.
 func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, error) {
@@ -519,20 +560,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	for _, traffic := range traffics {
 		renewEmails = append(renewEmails, traffic.Email)
 	}
-	for _, batch := range chunkStrings(renewEmails, sqliteMaxVars) {
-		var ids []int
-		if err = tx.Table("client_inbounds").
-			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-			Where("clients.email IN ?", batch).
-			Distinct().
-			Pluck("client_inbounds.inbound_id", &ids).Error; err != nil {
-			return false, 0, err
-		}
-		inbound_ids = append(inbound_ids, ids...)
+	if inbound_ids, err = linkedInboundIDs(tx, renewEmails); err != nil {
+		return false, 0, err
 	}
-	// Dedupe so an inbound hosting N expired clients is fetched and saved once
-	// per tick instead of N times across chunk boundaries.
-	inbound_ids = uniqueInts(inbound_ids)
 	// Chunked to stay under SQLite's bind-variable limit when many inbounds
 	// are touched in a single tick.
 	for _, batch := range chunkInts(inbound_ids, sqliteMaxVars) {
@@ -658,6 +688,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	// A renewed client starts a fresh quota window: drop the cross-panel rows
 	// too, or the stale pushed totals would re-deplete it immediately.
 	if err = clearGlobalTraffic(tx, renewedEmails...); err != nil {
+		return false, 0, err
+	}
+	if err = closeNodePeriods(tx, renewedEmails, 0); err != nil {
 		return false, 0, err
 	}
 	mutationBatch.renewedEmails = append(mutationBatch.renewedEmails, renewedEmails...)
@@ -1278,13 +1311,20 @@ func (s *InboundService) GetClientTrafficTgBot(tgId int64) ([]*xray.ClientTraffi
 // last_online on a non-zero delta, so idle-but-connected clients would
 // otherwise show a stale "last online" while being reported online.
 func (s *InboundService) BumpClientsLastOnline(emails []string) error {
+	return s.BumpClientsLastOnlineContext(context.Background(), emails)
+}
+
+func (s *InboundService) BumpClientsLastOnlineContext(ctx context.Context, emails []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	uniq := uniqueNonEmptyStrings(emails)
 	if len(uniq) == 0 {
 		return nil
 	}
 	now := time.Now().UnixMilli()
-	return submitTrafficWriteBackground(func() error {
-		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+	return submitTrafficWriteContext(ctx, func() error {
+		return database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -1295,7 +1335,7 @@ func (s *InboundService) BumpClientsLastOnline(emails []string) error {
 			}
 			return nil
 		})
-	})
+	}, true)
 }
 
 func (s *InboundService) GetActiveClientTraffics(emails []string) ([]*xray.ClientTraffic, error) {

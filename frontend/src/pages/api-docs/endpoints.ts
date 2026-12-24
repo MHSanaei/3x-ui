@@ -2630,6 +2630,17 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/virtualConnections/:email',
+        summary:
+          'Return the OpenVPN connection details for every attached OpenVPN inbound. Each object carries the inbound address, port, transport, username and password, plus a ready-to-import profile that embeds the CA certificate, tls-crypt key and login credentials. The server address follows the inbound share-address strategy. Sent with Cache-Control: no-store because it contains credentials.',
+        params: [
+          { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": [\n    {\n      "inboundId": 29,\n      "protocol": "openvpn",\n      "remark": "Office VPN",\n      "tag": "in-1194-openvpn",\n      "enable": true,\n      "server": "vpn.example.com",\n      "port": 1194,\n      "transport": "udp",\n      "username": "alice@example.test",\n      "password": "s3cret-Pass",\n      "configFilename": "Office VPN - alice@example.test.ovpn",\n      "config": "client\\ndev tun\\n..."\n    }\n  ]\n}',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/links/:email',
         summary:
           'Return every URL for one client across all attached inbounds, one per advertised endpoint: the managed hosts of the inbound, else its streamSettings.externalProxy entries, else its own address. Supported protocols: vmess, vless, trojan, shadowsocks, hysteria, mtproto. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing.',
@@ -3513,7 +3524,7 @@ export const sections: readonly Section[] = [
         body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
         responseObjectSchema: { type: 'object', additionalProperties: true },
         response:
-          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "address": "example.com", "port": 443, "password": "secret" },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
       },
       {
         method: 'POST',

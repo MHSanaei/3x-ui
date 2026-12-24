@@ -1,0 +1,64 @@
+.vpn-connection-list {
+  display: grid;
+  gap: 12px;
+}
+
+.vpn-connection-card .ant-card-body {
+  padding: 14px;
+}
+
+.vpn-connection-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.vpn-connection-remark {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.vpn-connection-hint {
+  margin-bottom: 10px;
+}
+
+.vpn-connection-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 14px;
+}
+
+.vpn-connection-field {
+  display: grid;
+  grid-template-columns: minmax(78px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+
+.vpn-connection-label {
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.vpn-connection-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.vpn-connection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.vpn-connection-file {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

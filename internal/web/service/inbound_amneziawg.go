@@ -438,24 +438,24 @@ func (s *InboundService) checkForwardedPortsConflict(ctx portConflictContext, fo
 		if ctx.onNode {
 			continue
 		}
-		var socksPort int
+		var relayPort int
 		switch ib.Protocol {
 		case model.AmneziaWG:
 			if amneziawgKernelMode(ib) {
 				continue
 			}
-			socksPort = amneziawgnet.SOCKSPortForInbound(ib.Id)
+			relayPort = amneziawgnet.SOCKSPortForInbound(ib.Id)
 		case model.TUIC:
-			socksPort = tuic.SOCKSPortForInbound(ib.Id)
+			relayPort = tuic.RelayPortForInbound(ib.Id)
 		default:
 			continue
 		}
-		if amneziawg.ForwardedPortsInclude(forwardedPorts, socksPort) {
+		if amneziawg.ForwardedPortsInclude(forwardedPorts, relayPort) {
 			name := ib.Remark
 			if name == "" {
 				name = ib.Tag
 			}
-			return fmt.Sprintf("inbound '%s' (#%d)'s own SOCKS5 relay port (%d)", name, ib.Id, socksPort)
+			return fmt.Sprintf("inbound '%s' (#%d)'s own internal relay port (%d)", name, ib.Id, relayPort)
 		}
 	}
 	return ""

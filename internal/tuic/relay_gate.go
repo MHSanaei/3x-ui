@@ -32,7 +32,7 @@ type RelayGate struct {
 // ManagedRelayGate uses the same bounded slots as the loopback relay ports.
 // The owner check prevents a reused slot from forwarding through a deleted inbound.
 func ManagedRelayGate(port int) *RelayGate {
-	index := port - SOCKSBasePort - 1
+	index := port - RelayBasePort - 1
 	if index < 0 || index >= len(relayGates) {
 		return nil
 	}
@@ -101,7 +101,7 @@ func (g *RelayGate) Invalidate(owner int) {
 	g.mu.Unlock()
 }
 
-// BeginUpdate blocks new handshakes and drains only local SOCKS authentication.
+// BeginUpdate blocks new handshakes and drains only requests being sent to Xray.
 // Existing TCP streams and UDP associations do not hold this gate.
 func (g *RelayGate) BeginUpdate(ctx context.Context) (*RelayUpdate, error) {
 	select {

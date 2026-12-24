@@ -40,6 +40,7 @@ import {
 
 interface OutboundCardListProps {
   rows: OutboundRow[];
+  rowOffset?: number;
   testMode: OutboundTestMode;
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
@@ -53,6 +54,7 @@ interface OutboundCardListProps {
 
 export default function OutboundCardList({
   rows,
+  rowOffset = 0,
   testMode,
   outboundsTraffic,
   outboundTestStates,
@@ -142,132 +144,140 @@ export default function OutboundCardList({
   }
   return (
     <>
-      {rows.map((record, index) => (
-        <div key={record.key} className="outbound-card">
-          <div className="card-head">
-            <div className="card-identity">
-              <span className="card-num">{index + 1}</span>
-              <Tooltip title={record.tag}>
-                <span className="tag-name">{record.tag}</span>
-              </Tooltip>
-              <Tag color="green">{record.protocol}</Tag>
-              {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
-              {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
-                record.protocol as never,
-              ) && (
-                <>
-                  <Tag>{record.streamSettings?.network}</Tag>
-                  {showSecurity(record.streamSettings?.security) && (
-                    <Tag color="purple">{record.streamSettings?.security}</Tag>
-                  )}
-                </>
-              )}
-            </div>
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: [
-                  ...(record.openvpnStatus && record.tag
-                    ? [
-                        {
-                          key: 'openvpn-reconnect',
-                          label: t('pages.xray.openvpnReconnect'),
-                          disabled: ['disabled', 'notApplied'].includes(record.openvpnStatus.state),
-                          onClick: () => reconnectOpenVPN(record.tag ?? ''),
-                        },
-                      ]
-                    : []),
-                  ...(index > 0
-                    ? [
-                        {
-                          key: 'top',
-                          label: (
-                            <>
-                              <VerticalAlignTopOutlined aria-hidden />{' '}
-                              {t('pages.xray.outbound.moveToTop')}
-                            </>
-                          ),
-                          onClick: () => setFirst(index),
-                        },
-                      ]
-                    : []),
-                  {
-                    key: 'edit',
-                    label: (
-                      <>
-                        <EditOutlined aria-hidden /> {t('edit')}
-                      </>
-                    ),
-                    onClick: () => openEdit(index),
-                  },
-                  {
-                    key: 'reset',
-                    label: (
-                      <>
-                        <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
-                      </>
-                    ),
-                    onClick: () => onResetTraffic(record.tag || ''),
-                  },
-                  {
-                    key: 'del',
-                    danger: true,
-                    label: (
-                      <>
-                        <DeleteOutlined aria-hidden /> {t('delete')}
-                      </>
-                    ),
-                    onClick: () => confirmDelete(index),
-                  },
-                ],
-              }}
-            >
-              <Button
-                shape="circle"
-                size="small"
-                icon={<MoreOutlined aria-hidden />}
-                aria-label={t('more')}
-              />
-            </Dropdown>
-          </div>
-          {outboundAddresses(record).length > 0 && (
-            <div className="address-list">
-              {outboundAddresses(record).map((addr) => (
-                <Tooltip key={addr} title={addr}>
-                  <span className="address-pill">{addr}</span>
+      {rows.map((record, index) => {
+        const rowIndex = rowOffset + index;
+        return (
+          <div key={record.key} className="outbound-card">
+            <div className="card-head">
+              <div className="card-identity">
+                <span className="card-num">{rowIndex + 1}</span>
+                <Tooltip title={record.tag}>
+                  <span className="tag-name">{record.tag}</span>
                 </Tooltip>
-              ))}
+                <Tag color="green">{record.protocol}</Tag>
+                {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
+                {[
+                  Protocols.VMess,
+                  Protocols.VLESS,
+                  Protocols.Trojan,
+                  Protocols.Shadowsocks,
+                ].includes(record.protocol as never) && (
+                  <>
+                    <Tag>{record.streamSettings?.network}</Tag>
+                    {showSecurity(record.streamSettings?.security) && (
+                      <Tag color="purple">{record.streamSettings?.security}</Tag>
+                    )}
+                  </>
+                )}
+              </div>
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: [
+                    ...(record.openvpnStatus && record.tag
+                      ? [
+                          {
+                            key: 'openvpn-reconnect',
+                            label: t('pages.xray.openvpnReconnect'),
+                            disabled: ['disabled', 'notApplied'].includes(
+                              record.openvpnStatus.state,
+                            ),
+                            onClick: () => reconnectOpenVPN(record.tag ?? ''),
+                          },
+                        ]
+                      : []),
+                    ...(rowIndex > 0
+                      ? [
+                          {
+                            key: 'top',
+                            label: (
+                              <>
+                                <VerticalAlignTopOutlined aria-hidden />{' '}
+                                {t('pages.xray.outbound.moveToTop')}
+                              </>
+                            ),
+                            onClick: () => setFirst(rowIndex),
+                          },
+                        ]
+                      : []),
+                    {
+                      key: 'edit',
+                      label: (
+                        <>
+                          <EditOutlined aria-hidden /> {t('edit')}
+                        </>
+                      ),
+                      onClick: () => openEdit(rowIndex),
+                    },
+                    {
+                      key: 'reset',
+                      label: (
+                        <>
+                          <RetweetOutlined aria-hidden /> {t('pages.inbounds.resetTraffic')}
+                        </>
+                      ),
+                      onClick: () => onResetTraffic(record.tag || ''),
+                    },
+                    {
+                      key: 'del',
+                      danger: true,
+                      label: (
+                        <>
+                          <DeleteOutlined aria-hidden /> {t('delete')}
+                        </>
+                      ),
+                      onClick: () => confirmDelete(rowIndex),
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  shape="circle"
+                  size="small"
+                  icon={<MoreOutlined aria-hidden />}
+                  aria-label={t('more')}
+                />
+              </Dropdown>
             </div>
-          )}
-          {renderEgress(record.testKey)}
-          <div className="card-foot">
-            <span className="traffic-up">
-              ↑ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).up)}
-            </span>
-            <span className="traffic-sep" />
-            <span className="traffic-down">
-              ↓ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).down)}
-            </span>
-            <span className="card-test">
-              {testResult(outboundTestStates, record.testKey) ? (
-                <TestResultPopover result={testResult(outboundTestStates, record.testKey)!} />
-              ) : isTesting(outboundTestStates, record.testKey) ? (
-                <LoadingOutlined aria-hidden />
-              ) : null}
-              <Button
-                type="primary"
-                shape="circle"
-                size="small"
-                loading={isTesting(outboundTestStates, record.testKey)}
-                disabled={isUntestable(record) || isTesting(outboundTestStates, record.testKey)}
-                icon={<ThunderboltOutlined aria-hidden />}
-                aria-label={t('check')}
-                onClick={() => onTest(record.key, testMode)}
-              />
-            </span>
+            {outboundAddresses(record).length > 0 && (
+              <div className="address-list">
+                {outboundAddresses(record).map((addr) => (
+                  <Tooltip key={addr} title={addr}>
+                    <span className="address-pill">{addr}</span>
+                  </Tooltip>
+                ))}
+              </div>
+            )}
+            {renderEgress(record.testKey)}
+            <div className="card-foot">
+              <span className="traffic-up">
+                ↑ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).up)}
+              </span>
+              <span className="traffic-sep" />
+              <span className="traffic-down">
+                ↓ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).down)}
+              </span>
+              <span className="card-test">
+                {testResult(outboundTestStates, record.testKey) ? (
+                  <TestResultPopover result={testResult(outboundTestStates, record.testKey)!} />
+                ) : isTesting(outboundTestStates, record.testKey) ? (
+                  <LoadingOutlined aria-hidden />
+                ) : null}
+                <Button
+                  type="primary"
+                  shape="circle"
+                  size="small"
+                  loading={isTesting(outboundTestStates, record.testKey)}
+                  disabled={isUntestable(record) || isTesting(outboundTestStates, record.testKey)}
+                  icon={<ThunderboltOutlined aria-hidden />}
+                  aria-label={t('check')}
+                  onClick={() => onTest(record.key, testMode)}
+                />
+              </span>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }

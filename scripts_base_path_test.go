@@ -62,7 +62,7 @@ case "$1" in
         esac
         exit 0 ;;
     -getCert)
-        if [[ "$TEST_READ_MODE" == ssl_failure ]]; then
+        if [[ "$TEST_READ_MODE" == ssl_failure || "$TEST_READ_MODE" == loopback_failure ]]; then
             echo 'cert:'
         else
             echo 'cert: /tmp/panel.example/fullchain.pem'
@@ -156,6 +156,10 @@ prompt_and_setup_ssl() {
     if [[ "$TEST_READ_MODE" == ssl_failure ]]; then
         printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
         return 1
+    fi
+    if [[ "$TEST_READ_MODE" == loopback_failure ]]; then
+        printf 'ssl\n' >> "$TEST_SETTINGS_DIR/lifecycle"
+        return 2
     fi
 }
 write_install_result() { printf '%s\n' "$@" > "$TEST_SETTINGS_DIR/result"; }
@@ -402,6 +406,20 @@ func TestInstallerSSLFailureKeepsServiceSetup(t *testing.T) {
 	}
 }
 
+// Status 2 is the failed loopback write from prompt_and_setup_ssl: unlike a certificate
+// failure (1), it must stop the install before the panel starts unrestricted.
+func TestInstallerLoopbackFailureStopsServiceSetup(t *testing.T) {
+	dir, out, err := runScriptConfig(t, "install.sh", "/a/", true, "loopback_failure", 1, true)
+	if err == nil || !strings.Contains(out, "could not be restricted to 127.0.0.1") {
+		t.Fatalf("a failed loopback write must stop the install: %v\n%s", err, out)
+	}
+	for name, want := range map[string]string{"lifecycle": "ssl\n", "restarts": ""} {
+		if actual := readScriptState(t, dir, name); actual != want {
+			t.Errorf("%s after a failed loopback write = %q, want %q: no migration, fail2ban, unit or start", name, actual, want)
+		}
+	}
+}
+
 func TestInstallMigrationFailurePreventsServiceStart(t *testing.T) {
 	dir, out, err := runScriptConfig(t, "install.sh", "/a/", false, "migration_failure", 1, true)
 	if err == nil || !strings.Contains(out, "Database migration failed") {
@@ -452,12 +470,19 @@ fi
 					t.Fatal(err)
 				}
 			}
+			if distro.name == "ubuntu" {
+				if err := os.Link(filepath.Join(dir, distro.unit), filepath.Join(dir, "x-ui/x-ui.service")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			driver := `red= green= yellow= blue= plain=
 xui_folder="$TEST_ROOT/x-ui"
 xui_service="$TEST_ROOT/systemd"
 release="$TEST_DISTRO"
 XUI_UPDATE_TAG=test
-curl_bin=fake_curl
+XUI_ALLOW_UNVERIFIED_UPDATE=true
+curl_cmd=(fake_curl)
+require_repo_files() { :; }
 load_xui_env() { :; }
 setup_fail2ban() { :; }
 config_after_update() { :; }
@@ -476,13 +501,18 @@ fake_curl() {
     esac
 }
 `
-			driver += scriptFunction(t, "update.sh", "_fail") + scriptFunction(t, "update.sh", "_install_xui_service_unit")
+			driver += scriptFunction(t, "update.sh", "_fail") + scriptFunction(t, "update.sh", "_install_xui_service_unit") +
+				scriptFunction(t, "update.sh", "is_nonempty_regular_file") +
+				scriptFunction(t, "update.sh", "is_legacy_checksum_tag") +
+				scriptFunction(t, "update.sh", "verify_release_checksum") +
+				scriptFunction(t, "update.sh", "_report_update_exit") +
+				scriptFunction(t, "update.sh", "_write_update_status")
 			driver += strings.NewReplacer(
 				"/etc/init.d/x-ui", "$TEST_ROOT/init.d/x-ui",
 				"/usr/bin/x-ui", "$TEST_ROOT/bin/x-ui",
 				"/var/log/x-ui", "$TEST_ROOT/log",
 			).Replace(scriptFunction(t, "update.sh", "update_x-ui"))
-			driver += "update_x-ui\n"
+			driver += "xui_update_run_id=1\nxui_update_status_file=\"$TEST_ROOT/status.json\"\ntrap _report_update_exit EXIT\nupdate_x-ui\n"
 
 			run := func(failMigration string) (string, error) {
 				t.Helper()

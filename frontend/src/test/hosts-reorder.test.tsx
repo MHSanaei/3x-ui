@@ -72,16 +72,23 @@ describe('Hosts page reordering', () => {
     });
   });
 
+  function reorderPostCalls() {
+    return vi
+      .mocked(HttpUtil.post)
+      .mock.calls.filter(([url]) => url === '/panel/api/hosts/reorder');
+  }
+
   it('persists one cross-inbound reorder on drop and reloads the saved order', async () => {
     await openHosts();
     drag('b', 'a');
     await waitFor(() =>
-      expect(HttpUtil.post).toHaveBeenCalledExactlyOnceWith(
+      expect(HttpUtil.post).toHaveBeenCalledWith(
         '/panel/api/hosts/reorder',
         { ids: ['b', 'a', 'c'] },
         { headers: { 'Content-Type': 'application/json' } },
       ),
     );
+    expect(reorderPostCalls()).toHaveLength(1);
     await waitFor(() => expect(rowOrder()).toEqual(['b', 'a', 'c']));
   });
 
@@ -91,7 +98,7 @@ describe('Hosts page reordering', () => {
     drag('a', 'b');
     drag('b', 'a', true);
     drag('b', 'a', false, true);
-    expect(HttpUtil.post).not.toHaveBeenCalled();
+    expect(reorderPostCalls()).toHaveLength(0);
     expect(rowOrder()).toEqual(['a', 'b', 'c']);
   });
 
@@ -103,12 +110,13 @@ describe('Hosts page reordering', () => {
     drag('a', 'c', after);
     await waitFor(() => expect(rowOrder()).toEqual(expected));
     await waitFor(() =>
-      expect(HttpUtil.post).toHaveBeenCalledExactlyOnceWith(
+      expect(HttpUtil.post).toHaveBeenCalledWith(
         '/panel/api/hosts/reorder',
         { ids: expected },
         { headers: { 'Content-Type': 'application/json' } },
       ),
     );
+    expect(reorderPostCalls()).toHaveLength(1);
   });
 
   it('persists a touch drag in the mobile RTL cards', async () => {
@@ -128,7 +136,7 @@ describe('Hosts page reordering', () => {
     fireEvent.pointerMove(document, event);
     fireEvent.pointerUp(document, event);
     await waitFor(() => expect(rowOrder()).toEqual(['b', 'a', 'c']));
-    await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reorderPostCalls()).toHaveLength(1));
   });
 
   it('cancels an active drag on unmount', async () => {
@@ -141,34 +149,39 @@ describe('Hosts page reordering', () => {
     view.unmount();
     fireEvent.pointerMove(document, { pointerId: 1, clientY: 40, clientX: 10 });
     fireEvent.pointerUp(document, { pointerId: 1 });
-    expect(HttpUtil.post).not.toHaveBeenCalled();
+    expect(reorderPostCalls()).toHaveLength(0);
   });
 
   it('restores the visible order after failed persistence', async () => {
-    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(false, 'Cannot save order'));
+    vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) =>
+      url === '/panel/api/setting/defaultSettings'
+        ? new Msg(true, '', {})
+        : new Msg(false, 'Cannot save order'),
+    );
     await openHosts();
     drag('a', 'c', true);
-    await screen.findByText('Cannot save order');
+    await screen.findByText('Cannot save order', {}, { timeout: 5000 });
     expect(rowOrder()).toEqual(['a', 'b', 'c']);
   });
 
   it('prevents overlapping reorders while a save is pending', async () => {
     let finish: ((result: Msg<unknown>) => void) | undefined;
-    vi.spyOn(HttpUtil, 'post').mockImplementation(
-      () =>
-        new Promise<Msg<unknown>>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    vi.spyOn(HttpUtil, 'post').mockImplementation((url) => {
+      if (url === '/panel/api/setting/defaultSettings')
+        return Promise.resolve(new Msg(true, '', {}));
+      return new Promise<Msg<unknown>>((resolve) => {
+        finish = resolve;
+      });
+    });
     await openHosts();
     drag('b', 'a');
-    await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reorderPostCalls()).toHaveLength(1));
     expect(
       (screen.getByRole('button', { name: 'Drag to reorder Host C' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
     drag('c', 'a');
-    expect(HttpUtil.post).toHaveBeenCalledTimes(1);
+    expect(reorderPostCalls()).toHaveLength(1);
     await act(async () => {
       finish?.(new Msg(false, 'Cannot save order'));
     });
@@ -179,9 +192,9 @@ describe('Hosts page reordering', () => {
     await openHosts();
     fireEvent.click(screen.getAllByRole('button', { name: 'Move down' })[0]);
     await waitFor(() => expect(rowOrder()).toEqual(['b', 'a', 'c']));
-    expect(HttpUtil.post).toHaveBeenCalledTimes(1);
+    expect(reorderPostCalls()).toHaveLength(1);
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
     fireEvent.click(screen.getAllByRole('checkbox')[1]);
-    expect(HttpUtil.post).toHaveBeenCalledTimes(1);
+    expect(reorderPostCalls()).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   AutoComplete,
   Button,
   Col,
@@ -27,6 +28,7 @@ import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form
 import { HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
+import { isVirtualTunnelProtocol } from '@/lib/xray/protocol-capabilities';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { ExternalLinksFormSchema, type ExternalLinkRow } from '@/schemas/external-link';
 import ClientExternalLinksFields from './ClientExternalLinksFields';
@@ -69,6 +71,7 @@ const MULTI_CLIENT_PROTOCOLS = new Set([
   'amneziawg',
   'tuic',
   'masque',
+  'openvpn',
 ]);
 
 const CLIENT_FORM_MODAL_Z_INDEX = 1000;
@@ -105,8 +108,6 @@ interface ClientFormModalProps {
   open: boolean;
   mode: Mode;
   client: ClientRecord | null;
-  /** Add mode only: an existing client whose limits and attachments seed the new one. */
-  cloneOf?: ClientRecord | null;
   inbounds: InboundOption[];
   attachedExternalLinks?: ExternalLink[];
   attachedIds?: number[];
@@ -239,46 +240,10 @@ export function resolveTotalBytes(
   return gbToBytes(displayedGB);
 }
 
-const MTPROTO_AD_TAG = /^[0-9a-fA-F]{32}$/;
-
-function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
-  const et = Number(source.expiryTime) || 0;
-  return {
-    flow: source.flow || '',
-    security:
-      !source.security || source.security === 'none' || source.security === 'zero'
-        ? 'auto'
-        : source.security,
-    totalGB: bytesToGB(source.totalGB || 0),
-    reset: Number(source.reset) || 0,
-    resetDay: Number(source.resetDay) || 0,
-    resetWeekday: Number(source.resetWeekday) || 0,
-    resetMax: Number(source.resetMax) || 0,
-    trafficReset: (source.trafficReset as ClientFormValues['trafficReset']) || 'never',
-    trafficResetDay: Number(source.trafficResetDay) || 1,
-    limitIp: source.limitIp || 0,
-    limitHwid: source.limitHwid || 0,
-    wgDeviceLimit: source.wgDeviceLimit || 5,
-    group: source.group || '',
-    comment: source.comment || '',
-    enable: !!source.enable,
-    delayedStart: et < 0,
-    delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
-    expiryDate: et > 0 ? et : 0,
-    inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
-    clientHostRuleIds: [
-      ...new Set((source.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0)),
-    ],
-    wgKeepAlive: source.keepAlive,
-    adTag: source.adTag || '',
-  };
-}
-
 export default function ClientFormModal({
   open,
   mode,
   client,
-  cloneOf,
   inbounds,
   attachedExternalLinks = [],
   attachedIds = [],
@@ -387,8 +352,8 @@ export default function ClientFormModal({
     if (!open) return;
 
     if (isEdit && client) {
-      const policies = clientPolicySeed(client, attachedIds);
-      const seedIds = policies.inboundIds;
+      const et = Number(client.expiryTime) || 0;
+      const seedIds = Array.isArray(attachedIds) ? attachedIds : [];
       const attachedWireguardId = seedIds.find((id) => wireguardIds.has(id));
       const attachedAmneziawgId = seedIds.find((id) => amneziawgIds.has(id));
       const wgTunnelIPs =
@@ -402,9 +367,32 @@ export default function ClientFormModal({
         uuid: client.uuid || '',
         password: client.password || '',
         auth: client.auth || '',
-        ...policies,
+        flow: client.flow || '',
+        security:
+          !client.security || client.security === 'none' || client.security === 'zero'
+            ? 'auto'
+            : client.security,
         reverseTag: client.reverse?.tag || '',
+        clientHostRuleIds: [
+          ...new Set(
+            (client.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0),
+          ),
+        ],
+        totalGB: bytesToGB(client.totalGB || 0),
+        reset: Number(client.reset) || 0,
+        resetDay: Number(client.resetDay) || 0,
+        resetWeekday: Number(client.resetWeekday) || 0,
+        resetMax: Number(client.resetMax) || 0,
+        trafficReset: (client.trafficReset as ClientFormValues['trafficReset']) || 'never',
+        trafficResetDay: Number(client.trafficResetDay) || 1,
+        limitIp: client.limitIp || 0,
+        limitHwid: client.limitHwid || 0,
+        wgDeviceLimit: client.wgDeviceLimit || 5,
         tgId: Number(client.tgId) || 0,
+        group: client.group || '',
+        comment: client.comment || '',
+        enable: !!client.enable,
+        inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
         externalLinks: toExternalLinkRows(attachedExternalLinks),
         wgPrivateKey: client.privateKey || '',
         wgPublicKey: client.publicKey || '',
@@ -412,28 +400,24 @@ export default function ClientFormModal({
         wgAllowedIPs: wgTunnelIPs ?? client.allowedIPs ?? '',
         awgAllowedIPs: awgTunnelIPs ?? client.allowedIPs ?? '',
         awgForwardedPorts: client.forwardedPorts || '',
+        wgKeepAlive: client.keepAlive,
         secret: client.secret || '',
+        adTag: client.adTag || '',
       };
+      if (et < 0) {
+        seed.delayedStart = true;
+        seed.delayedDays = Math.round(et / -86400000);
+        seed.expiryDate = 0;
+      } else {
+        seed.delayedStart = false;
+        seed.delayedDays = 0;
+        seed.expiryDate = et > 0 ? et : 0;
+      }
       methods.reset(seed);
       void loadIps();
       void loadHwids();
     } else {
       const wgKeypair = Wireguard.generateKeypair();
-      let policies: Partial<Values> = {};
-      if (cloneOf) {
-        const source = clientPolicySeed(cloneOf, attachedIds);
-        const keepAliveSchema = source.inboundIds.some((id) => wireguardIds.has(id))
-          ? OptionalNumericKeepAliveInputSchema
-          : OptionalAmneziaWGKeepAliveInputSchema;
-        const keepAlive = keepAliveSchema.safeParse(source.wgKeepAlive);
-        policies = {
-          ...source,
-          wgKeepAlive: keepAlive.success
-            ? (keepAlive.data ?? EMPTY.wgKeepAlive)
-            : EMPTY.wgKeepAlive,
-          adTag: MTPROTO_AD_TAG.test(source.adTag.trim()) ? source.adTag : '',
-        };
-      }
       methods.reset({
         ...EMPTY,
         email: RandomUtil.randomLowerAndNum(10),
@@ -443,7 +427,6 @@ export default function ClientFormModal({
         auth: RandomUtil.randomLowerAndNum(16),
         wgPrivateKey: wgKeypair.privateKey,
         wgPublicKey: wgKeypair.publicKey,
-        ...policies,
       });
     }
 
@@ -536,6 +519,15 @@ export default function ClientFormModal({
   const showMtproto = useMemo(
     () => (inboundIds || []).some((id) => mtprotoIds.has(id)),
     [inboundIds, mtprotoIds],
+  );
+
+  const showVirtualTunnel = useMemo(
+    () =>
+      (inboundIds || []).some((id) => {
+        const protocol = inbounds.find((row) => row.id === id)?.protocol;
+        return protocol === 'openvpn';
+      }),
+    [inboundIds, inbounds],
   );
 
   function regenerateWireguardKeys() {
@@ -822,8 +814,7 @@ export default function ClientFormModal({
     const expiryTime = values.delayedStart
       ? -86400000 * (Number(values.delayedDays) || 0)
       : values.expiryDate || 0;
-    const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
-    const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
+    const totalBytes = resolveTotalBytes(client ? (client.totalGB ?? 0) : null, values.totalGB);
     const clientPayload: Record<string, unknown> = {
       email: values.email.trim(),
       subId: values.subId,
@@ -900,7 +891,7 @@ export default function ClientFormModal({
 
     if (showMtproto) {
       const adTag = values.adTag.trim();
-      if (adTag !== '' && !MTPROTO_AD_TAG.test(adTag)) {
+      if (adTag !== '' && !/^[0-9a-fA-F]{32}$/.test(adTag)) {
         messageApi.error(t('pages.inbounds.form.mtgAdTagInvalid'));
         return;
       }
@@ -955,12 +946,9 @@ export default function ClientFormModal({
         title={isEdit ? t('pages.clients.editClient') : t('pages.clients.addClient')}
         destroyOnHidden
         className="client-form-modal"
-        width={720}
+        classNames={{ body: 'client-form-body' }}
+        width={640}
         zIndex={CLIENT_FORM_MODAL_Z_INDEX}
-        style={{ top: 20 }}
-        styles={{
-          body: { maxHeight: 'calc(100vh - 160px)', overflowY: 'auto', overflowX: 'hidden' },
-        }}
         onCancel={close}
         afterClose={() => setActiveTab('basic')}
         footer={
@@ -1017,7 +1005,7 @@ export default function ClientFormModal({
                   children: (
                     <>
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             label={t('pages.clients.email')}
                             required
@@ -1043,7 +1031,7 @@ export default function ClientFormModal({
                             </Space.Compact>
                           </Form.Item>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="totalGB"
                             label={t('pages.clients.totalGB')}
@@ -1053,7 +1041,7 @@ export default function ClientFormModal({
                             <InputNumber min={0} step={1} style={{ width: '100%' }} />
                           </FormField>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             htmlFor={`${uid}-limit-ip`}
                             label={t('pages.clients.limitIp')}
@@ -1094,7 +1082,7 @@ export default function ClientFormModal({
                             </span>
                           </Form.Item>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             htmlFor={`${uid}-limit-hwid`}
                             label={t('pages.clients.limitHwid')}
@@ -1128,7 +1116,7 @@ export default function ClientFormModal({
                           </Form.Item>
                         </Col>
                         {showWireguard && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="wgDeviceLimit"
                               label={`WireGuard · ${t('pages.clients.wgDevices.limit')}`}
@@ -1153,8 +1141,8 @@ export default function ClientFormModal({
                         )}
                       </Row>
 
-                      <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                      <Row gutter={16} align="bottom">
+                        <Col xs={24} sm={12}>
                           {delayedStart ? (
                             <FormField
                               name="delayedDays"
@@ -1178,8 +1166,9 @@ export default function ClientFormModal({
                             </Form.Item>
                           )}
                         </Col>
-                        <Col xs={12} md={6}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
+                            className="client-form-switch-item"
                             label={t('pages.clients.delayedStart')}
                             htmlFor={`${uid}-delayed-start`}
                           >
@@ -1197,7 +1186,7 @@ export default function ClientFormModal({
                       </Row>
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="trafficReset"
                             label={t('pages.inbounds.periodicTrafficResetTitle')}
@@ -1211,7 +1200,7 @@ export default function ClientFormModal({
                           </FormField>
                         </Col>
                         {trafficReset === 'monthly' && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="trafficResetDay"
                               label={t('pages.inbounds.periodicTrafficResetDay')}
@@ -1232,12 +1221,12 @@ export default function ClientFormModal({
                       />
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField name="comment" label={t('pages.clients.comment')}>
                             <Input />
                           </FormField>
                         </Col>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <FormField
                             name="group"
                             label={t('pages.clients.group')}
@@ -1254,7 +1243,7 @@ export default function ClientFormModal({
                       </Row>
 
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
+                        <Col xs={24} sm={12}>
                           <Form.Item
                             label={t('pages.clients.hostRuleOverride')}
                             htmlFor={`${uid}-host-rule-override`}
@@ -1280,7 +1269,7 @@ export default function ClientFormModal({
                           </Form.Item>
                         </Col>
                         {showReverseTag && (
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField name="reverseTag" label={t('pages.clients.reverseTag')}>
                               <Input placeholder={t('pages.clients.reverseTagPlaceholder')} />
                             </FormField>
@@ -1290,7 +1279,7 @@ export default function ClientFormModal({
 
                       {tgBotEnable && (
                         <Row gutter={16}>
-                          <Col xs={24} md={12}>
+                          <Col xs={24} sm={12}>
                             <FormField
                               name="tgId"
                               label={t('pages.clients.telegramId')}
@@ -1308,6 +1297,7 @@ export default function ClientFormModal({
                       )}
 
                       <Form.Item
+                        className="client-form-inbounds"
                         label={t('pages.clients.attachedInbounds')}
                         required={!isEdit}
                         htmlFor={`${uid}-inbounds`}
@@ -1352,6 +1342,62 @@ export default function ClientFormModal({
                   label: t('pages.clients.tabCredentials'),
                   children: (
                     <>
+                      {showVirtualTunnel && (
+                        <div className="vpn-credentials">
+                          <Alert
+                            style={{ marginBottom: 12 }}
+                            type="info"
+                            showIcon
+                            title={t('pages.clients.vpnCredentialsHint')}
+                          />
+                          <Form.Item
+                            htmlFor={`${uid}-vpn-username`}
+                            label={t('pages.clients.vpnUsername')}
+                            tooltip={t('pages.clients.vpnUsernameHint')}
+                          >
+                            <Input
+                              id={`${uid}-vpn-username`}
+                              value={email}
+                              style={{ flex: 1 }}
+                              onChange={(e) => methods.setValue('email', e.target.value)}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            htmlFor={`${uid}-vpn-password`}
+                            label={t('pages.clients.vpnPassword')}
+                            tooltip={t('pages.clients.vpnPasswordHint')}
+                          >
+                            <Space.Compact style={{ display: 'flex' }}>
+                              <Input
+                                id={`${uid}-vpn-password`}
+                                value={password}
+                                style={{ flex: 1 }}
+                                onChange={(e) => methods.setValue('password', e.target.value)}
+                              />
+                              <Button
+                                aria-label={t('regenerate')}
+                                icon={<ReloadOutlined aria-hidden />}
+                                onClick={regeneratePassword}
+                              />
+                            </Space.Compact>
+                          </Form.Item>
+                          <div className="vpn-credentials-protocols">
+                            <span>{t('pages.clients.vpnProtocols')}</span>
+                            {(inboundIds || [])
+                              .map((id) => inbounds.find((ib) => ib.id === id))
+                              .filter(
+                                (ib): ib is InboundOption =>
+                                  !!ib && isVirtualTunnelProtocol(ib.protocol || ''),
+                              )
+                              .map((ib) => (
+                                <Tag key={ib.id} color="geekblue">
+                                  {(ib.protocol || '').toUpperCase()} ·{' '}
+                                  {formatInboundLabel(ib.tag, ib.remark)}
+                                </Tag>
+                              ))}
+                          </div>
+                        </div>
+                      )}
                       <Form.Item label={t('pages.clients.uuid')} htmlFor={`${uid}-uuid`}>
                         <Space.Compact style={{ display: 'flex' }}>
                           <Input
@@ -1368,29 +1414,31 @@ export default function ClientFormModal({
                         </Space.Compact>
                       </Form.Item>
 
-                      <Form.Item
-                        htmlFor={`${uid}-password`}
-                        label={t('pages.clients.password')}
-                        tooltip={t('pages.clients.passwordDesc')}
-                      >
-                        <Space.Compact style={{ display: 'flex' }}>
-                          <Input
-                            id={`${uid}-password`}
-                            aria-describedby={`${uid}-password-hint`}
-                            value={password}
-                            style={{ flex: 1 }}
-                            onChange={(e) => methods.setValue('password', e.target.value)}
-                          />
-                          <Button
-                            aria-label={t('regenerate')}
-                            icon={<ReloadOutlined aria-hidden />}
-                            onClick={regeneratePassword}
-                          />
-                        </Space.Compact>
-                        <span id={`${uid}-password-hint`} hidden>
-                          {t('pages.clients.passwordDesc')}
-                        </span>
-                      </Form.Item>
+                      {!showVirtualTunnel && (
+                        <Form.Item
+                          htmlFor={`${uid}-password`}
+                          label={t('pages.clients.password')}
+                          tooltip={t('pages.clients.passwordDesc')}
+                        >
+                          <Space.Compact style={{ display: 'flex' }}>
+                            <Input
+                              id={`${uid}-password`}
+                              aria-describedby={`${uid}-password-hint`}
+                              value={password}
+                              style={{ flex: 1 }}
+                              onChange={(e) => methods.setValue('password', e.target.value)}
+                            />
+                            <Button
+                              aria-label={t('regenerate')}
+                              icon={<ReloadOutlined aria-hidden />}
+                              onClick={regeneratePassword}
+                            />
+                          </Space.Compact>
+                          <span id={`${uid}-password-hint`} hidden>
+                            {t('pages.clients.passwordDesc')}
+                          </span>
+                        </Form.Item>
+                      )}
 
                       <Form.Item
                         htmlFor={`${uid}-sub-id`}

@@ -11,6 +11,7 @@ import {
   CloudServerOutlined,
   ControlOutlined,
   FileTextOutlined,
+  LogoutOutlined,
   PlayCircleOutlined,
   PoweroffOutlined,
   ReloadOutlined,
@@ -32,6 +33,7 @@ interface OverviewActionBarProps {
   onHistoryRangeChange: (range: OverviewRange) => void;
   onStopXray: () => void | Promise<void>;
   onRestartXray: () => void;
+  onLogout: () => void | Promise<void>;
   onOpenLogs: () => void;
   onOpenXrayLogs: () => void;
   onOpenAmneziaWGLogs: () => void;
@@ -71,6 +73,7 @@ export default function OverviewActionBar({
   onHistoryRangeChange,
   onStopXray,
   onRestartXray,
+  onLogout,
   onOpenLogs,
   onOpenXrayLogs,
   onOpenAmneziaWGLogs,
@@ -90,6 +93,12 @@ export default function OverviewActionBar({
 
   const actionGroups: BarAction[][] = [
     [
+      {
+        key: 'logout',
+        icon: <LogoutOutlined aria-hidden />,
+        text: t('logout'),
+        onClick: onLogout,
+      },
       {
         key: 'restart',
         icon: isStopped ? <PlayCircleOutlined aria-hidden /> : <ReloadOutlined aria-hidden />,

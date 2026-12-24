@@ -21,6 +21,7 @@ import type { TunnelInboundSettings } from '@/schemas/protocols/inbound/tunnel';
 import type { VlessClient, VlessInboundSettings } from '@/schemas/protocols/inbound/vless';
 import type { VmessClient, VmessInboundSettings } from '@/schemas/protocols/inbound/vmess';
 import type { WireguardInboundSettings } from '@/schemas/protocols/inbound/wireguard';
+import type { OpenvpnInboundSettings } from '@/schemas/protocols/inbound/virtualtunnel';
 
 // Plain-object factories for protocol clients. Each returns a Zod-parsable
 // object matching the wire shape. Random fields (id, password, auth,
@@ -389,7 +390,12 @@ export type AnyInboundSettings =
   | MtprotoInboundSettings
   | AmneziawgInboundSettings
   | TuicInboundSettings
-  | MasqueInboundSettings;
+  | MasqueInboundSettings
+  | OpenvpnInboundSettings;
+
+export function createDefaultOpenvpnInboundSettings(): OpenvpnInboundSettings {
+  return { transport: 'udp', ipv4PoolCidr: '10.66.0.0/16', dnsServers: '1.1.1.1' };
+}
 
 export function createDefaultInboundSettings(protocol: string): AnyInboundSettings | null {
   switch (protocol) {
@@ -421,6 +427,8 @@ export function createDefaultInboundSettings(protocol: string): AnyInboundSettin
       return createDefaultTuicInboundSettings();
     case 'masque':
       return createDefaultMasqueInboundSettings();
+    case 'openvpn':
+      return createDefaultOpenvpnInboundSettings();
     default:
       return null;
   }

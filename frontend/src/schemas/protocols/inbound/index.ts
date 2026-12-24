@@ -14,6 +14,7 @@ import { TunnelInboundSettingsSchema } from './tunnel';
 import { VlessInboundSettingsSchema } from './vless';
 import { VmessInboundSettingsSchema } from './vmess';
 import { WireguardInboundSettingsSchema } from './wireguard';
+import { OpenvpnInboundSettingsSchema } from './virtualtunnel';
 
 export * from './amneziawg';
 export * from './http';
@@ -29,6 +30,7 @@ export * from './tunnel';
 export * from './vless';
 export * from './vmess';
 export * from './wireguard';
+export * from './virtualtunnel';
 
 // Tagged-wrapper discriminated union. The discriminator (`protocol`) lives on
 // the wrapper, not inside `settings`, mirroring the wire format Xray emits:
@@ -50,5 +52,6 @@ export const InboundSettingsSchema = z.discriminatedUnion('protocol', [
   z.object({ protocol: z.literal('amneziawg'), settings: AmneziawgInboundSettingsSchema }),
   z.object({ protocol: z.literal('tuic'), settings: TuicInboundSettingsSchema }),
   z.object({ protocol: z.literal('masque'), settings: MasqueInboundSettingsSchema }),
+  z.object({ protocol: z.literal('openvpn'), settings: OpenvpnInboundSettingsSchema }),
 ]);
 export type InboundSettings = z.infer<typeof InboundSettingsSchema>;

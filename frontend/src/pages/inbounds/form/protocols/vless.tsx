@@ -50,21 +50,23 @@ export default function VlessFields({
         <Input />
       </FormField>
       <Form.Item htmlFor={`${uid}-authKind`} label={t('pages.inbounds.vlessAuthGenerate')}>
-        <Space size={8} wrap>
+        <div className="vless-auth-controls">
           <NativeSelect
             id={`${uid}-authKind`}
             value={authKind}
             onChange={(v) => setAuthKind(v)}
             options={authOptions}
-            style={{ width: 240 }}
+            style={{ flex: '1 1 180px', minWidth: 0, maxWidth: 240 }}
           />
-          <Button type="primary" loading={saving} onClick={() => getNewVlessEnc(authKind)}>
-            {t('pages.inbounds.vlessAuthGenerateButton')}
-          </Button>
-          <Button danger onClick={clearVlessEnc}>
-            {t('clear')}
-          </Button>
-        </Space>
+          <Space size={8}>
+            <Button type="primary" loading={saving} onClick={() => getNewVlessEnc(authKind)}>
+              {t('pages.inbounds.vlessAuthGenerateButton')}
+            </Button>
+            <Button danger onClick={clearVlessEnc}>
+              {t('clear')}
+            </Button>
+          </Space>
+        </div>
         <Typography.Text type="secondary" className="vless-auth-state">
           {t('pages.inbounds.vlessAuthSelected', { auth: selectedVlessAuth })}
         </Typography.Text>

@@ -174,6 +174,10 @@ export interface AllSetting {
   subKeyFile: string;
   subListen: string;
   subPath: string;
+  subPlaceholderDepletedTemplate: string;
+  subPlaceholderDisabledTemplate: string;
+  subPlaceholderEnable: boolean;
+  subPlaceholderExpiredTemplate: string;
   subPort: number;
   subProfileMode: string;
   subProfileUrl: string;
@@ -394,6 +398,10 @@ export interface AllSettingView {
   subKeyFile: string;
   subListen: string;
   subPath: string;
+  subPlaceholderDepletedTemplate: string;
+  subPlaceholderDisabledTemplate: string;
+  subPlaceholderEnable: boolean;
+  subPlaceholderExpiredTemplate: string;
   subPort: number;
   subProfileMode: string;
   subProfileUrl: string;

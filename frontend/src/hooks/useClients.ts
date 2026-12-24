@@ -329,16 +329,13 @@ export function useClients(options: UseClientsOptions = {}) {
     await invalidateAll();
   }, [invalidateAll]);
 
-  const hydrate = useCallback(
-    async (email: string, strict = false): Promise<ClientHydrate | null> => {
-      if (!email) return null;
-      const msg = await HttpUtil.get(clientManagementPath('get', email));
-      if (!msg?.success || !msg.obj) return null;
-      const validated = parseMsg(msg, ClientHydrateSchema, 'clients/get', { strict });
-      return validated.obj;
-    },
-    [],
-  );
+  const hydrate = useCallback(async (email: string): Promise<ClientHydrate | null> => {
+    if (!email) return null;
+    const msg = await HttpUtil.get(clientManagementPath('get', email));
+    if (!msg?.success || !msg.obj) return null;
+    const validated = parseMsg(msg, ClientHydrateSchema, 'clients/get');
+    return validated.obj;
+  }, []);
 
   const createMut = useMutation({
     mutationFn: (payload: unknown) =>

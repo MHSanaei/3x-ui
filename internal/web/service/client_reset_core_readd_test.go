@@ -26,10 +26,18 @@ func (acceptingHandler) AlterInbound(context.Context, *command.AlterInboundReque
 // account builder, sidecar protocols only change through UpdateInbound.
 type coreReAddProbe struct {
 	fakeNodeRuntime
-	mu       sync.Mutex
-	addUsers []map[string]any
-	addErrs  []error
-	updated  []model.Inbound
+	mu          sync.Mutex
+	addUsers    []map[string]any
+	addErrs     []error
+	removeUsers []string
+	updated     []model.Inbound
+}
+
+func (p *coreReAddProbe) RemoveUser(_ context.Context, _ *model.Inbound, email string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.removeUsers = append(p.removeUsers, email)
+	return nil
 }
 
 func (p *coreReAddProbe) AddUser(_ context.Context, ib *model.Inbound, user map[string]any) error {

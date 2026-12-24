@@ -27,6 +27,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -171,7 +172,24 @@ func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCy
 	if err != nil {
 		return nil, err
 	}
-	return cycles, nil
+	return cycles, overlayCycleUsage(database.GetDB(), cycles)
+}
+
+// overlayCycleUsage raises the counters to the usage a client was cut off on, which another panel or one
+// node may have counted: by the stored ones it would look switched off by hand.
+func overlayCycleUsage(tx *gorm.DB, cycles []ClientResetCycle) error {
+	rows := make([]xray.ClientTraffic, len(cycles))
+	for i, c := range cycles {
+		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
+	}
+	overlayGlobalTrafficValues(tx, rows)
+	if err := overlayNodeUsage(tx, rows); err != nil {
+		return err
+	}
+	for i := range cycles {
+		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
+	}
+	return nil
 }
 
 // quotaDisabledEmails lists the disabled clients whose usage reached their quota,
@@ -182,25 +200,19 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 	if err := clientResetCycles(tx).Where("c.enable = ?", false).Scan(&cycles).Error; err != nil {
 		return nil, err
 	}
-	// Cross-panel usage depletes too: a client cut off on pushed usage was the quota's doing.
-	rows := make([]xray.ClientTraffic, len(cycles))
-	for i, c := range cycles {
-		rows[i] = xray.ClientTraffic{Email: c.Email, Up: c.Up, Down: c.Down, Total: c.Total}
-	}
-	overlayGlobalTrafficValues(tx, rows)
-	for i := range cycles {
-		cycles[i].Up, cycles[i].Down = rows[i].Up, rows[i].Down
-	}
-	var in map[string]bool
 	if within != nil {
-		in = make(map[string]bool, len(within))
+		in := make(map[string]bool, len(within))
 		for _, e := range within {
 			in[e] = true
 		}
+		cycles = slices.DeleteFunc(cycles, func(c ClientResetCycle) bool { return !in[c.Email] })
+	}
+	if err := overlayCycleUsage(tx, cycles); err != nil {
+		return nil, err
 	}
 	var emails []string
 	for _, c := range cycles {
-		if c.Depleted() && (in == nil || in[c.Email]) {
+		if c.Depleted() {
 			emails = append(emails, c.Email)
 		}
 	}
@@ -260,6 +272,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	client.UpdatedAt = now
 
+	if allVirtualTunnelInbounds(payload.InboundIds) {
+		return s.createVirtualInboundClients(client, payload, now)
+	}
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
 		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, nil); handled {
 			return needRestart, err
@@ -1127,6 +1142,13 @@ func (s *ClientService) fillProtocolDefaultsAgainstExisting(c *model.Client, ib 
 		if c.Password == "" {
 			c.Password = strings.ReplaceAll(uuid.NewString(), "-", "")
 		}
+	case model.OpenVPN:
+		if c.ID == "" {
+			c.ID = uuid.NewString()
+		}
+		if c.Password == "" {
+			c.Password = strings.ReplaceAll(uuid.NewString(), "-", "")
+		}
 	}
 	return nil
 }
@@ -1979,6 +2001,12 @@ func (s *ClientService) updateBatchedNonTunnel(
 	var errs []error
 	outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
 		wp := activePlans[i]
+		if virtualtunnel.IsVirtualInboundProtocol(wp.inbound.Protocol) {
+			if err := virtualtunnel.ReconcileInbound(wp.inbound.Id); err != nil {
+				return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, err)}
+			}
+			return inboundApplyOutcome{}
+		}
 		revoking := clientEditRevokesAccess(&wp.oldClient, &wp.newClient)
 		rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
 		if perr != nil {
@@ -2126,14 +2154,17 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			return err
 		}
 		// A later create can commit while this delete's node turn is waiting.
-		var currentID int
-		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", existing.Email).Scan(&currentID).Error; err != nil {
+		var current struct {
+			ID    int
+			SubID string
+		}
+		if err := tx.Model(&model.ClientRecord{}).Select("id", "sub_id").Where("email = ?", existing.Email).Scan(&current).Error; err != nil {
 			return err
 		}
-		if currentID == 0 {
+		if current.ID == 0 {
 			return nil
 		}
-		if currentID != id {
+		if current.ID != id {
 			return errClientDeleteIncarnationChanged
 		}
 		if identity != "" {
@@ -2168,24 +2199,22 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		if err := tx.Where("client_id = ?", id).Delete(&model.ClientExternalLink{}).Error; err != nil {
 			return err
 		}
-		if err := clearClientHwidsBySubIDTx(tx, existing.SubID); err != nil {
-			return err
+		res := tx.Delete(&model.ClientRecord{}, id)
+		if res.Error != nil {
+			return res.Error
 		}
-		if !keepTraffic && existing.Email != "" {
-			if err := tx.Where("email = ?", existing.Email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-				return err
-			}
-			if err := clearGlobalTraffic(tx, existing.Email); err != nil {
-				return err
-			}
-			if err := tx.Where("client_email = ?", existing.Email).Delete(&model.InboundClientIps{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("email = ?", existing.Email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
+		if res.RowsAffected != 1 {
+			return errors.New("client record missing during final deletion")
+		}
+		if trimmedSubID := strings.TrimSpace(current.SubID); trimmedSubID != "" {
+			if err := deleteUnownedOrphanHWIDs(tx, []string{trimmedSubID}); err != nil {
 				return err
 			}
 		}
-		return tx.Delete(&model.ClientRecord{}, id).Error
+		if !keepTraffic && existing.Email != "" {
+			return deleteFinalOrphanTraffic(tx, []string{existing.Email})
+		}
+		return nil
 	}, func() { NotifyReplicaRetirementsPending(promotedReplicaNodes...) }); err != nil {
 		withdrawClientTombstones(existing.Email)
 		return needRestart, err
@@ -2729,16 +2758,7 @@ func (s *ClientService) deleteLegacyClientByEmail(ctx context.Context, inboundSv
 		if currentID != 0 {
 			return errClientDeleteIncarnationChanged
 		}
-		if err := tx.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-			return err
-		}
-		if err := clearGlobalTraffic(tx, email); err != nil {
-			return err
-		}
-		if err := tx.Where("client_email = ?", email).Delete(&model.InboundClientIps{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error
+		return deleteFinalOrphanTraffic(tx, []string{email})
 	})
 }
 

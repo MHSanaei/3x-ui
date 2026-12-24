@@ -114,7 +114,7 @@ func removalLeavesXraySessions(inbound *model.Inbound) bool {
 		return false
 	}
 	switch inbound.Protocol {
-	case model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard:
+	case model.MTProto, model.AmneziaWG, model.TUIC, model.WireGuard, model.OpenVPN:
 		return false
 	default:
 		return true
@@ -122,18 +122,37 @@ func removalLeavesXraySessions(inbound *model.Inbound) bool {
 }
 
 func queueLocalDepletionRestart(batch *trafficMutationBatch) {
-	for _, plan := range batch.localPlans {
-		if plan.action != trafficRemoveUser || !removalLeavesXraySessions(&plan.inbound) {
-			continue
-		}
-		enabled, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
-		if err != nil {
-			logger.Warning("get restartXrayOnClientDepleted failed:", err)
-		} else if enabled {
-			markSessionDropPending()
-		}
+	if batch == nil {
 		return
 	}
+	hasRemoval := false
+	for _, plan := range batch.localPlans {
+		if plan.action == trafficRemoveUser && removalLeavesXraySessions(&plan.inbound) {
+			hasRemoval = true
+			break
+		}
+	}
+	if !hasRemoval {
+		return
+	}
+	enabled, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
+	if err != nil {
+		logger.Warning("get restartXrayOnClientDepleted failed:", err)
+		return
+	}
+	if !enabled {
+		return
+	}
+	if batch.localOutcome.removalsConfirmed && batch.localOutcome.process != nil && batch.localOutcome.config != nil {
+		if lock.TryLock() {
+			skip := targetedCutoffAuthorityValidLocked(batch.localOutcome.process, batch.localOutcome.config)
+			lock.Unlock()
+			if skip {
+				return
+			}
+		}
+	}
+	markSessionDropPending()
 }
 
 // ApplyPendingDepletionRestart drops sessions for a committed local depletion batch.

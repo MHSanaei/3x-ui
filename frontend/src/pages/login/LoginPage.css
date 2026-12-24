@@ -1,58 +1,58 @@
 .login-app {
-  --bg-page: #eef2ff;
-  --bg-card: rgba(255, 255, 255, 0.72);
+  --bg-page: #f4f5fb;
+  --bg-card: rgba(255, 255, 255, 0.78);
   --bg-card-solid: #ffffff;
-  --color-text: rgba(0, 0, 0, 0.88);
-  --color-text-subtle: rgba(0, 0, 0, 0.55);
+  --color-text: #101322;
+  --color-text-subtle: #5b6178;
   --color-accent: #6366f1;
-  --color-border: rgba(255, 255, 255, 0.6);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.04), 0 18px 50px rgba(99, 102, 241, 0.18);
-  --blob-1: rgba(99, 102, 241, 0.55);
-  --blob-2: rgba(236, 72, 153, 0.5);
-  --blob-3: rgba(20, 184, 166, 0.4);
-  --blob-4: rgba(251, 191, 36, 0.35);
-  --blob-5: rgba(56, 189, 248, 0.4);
-  --grid-color: rgba(99, 102, 241, 0.06);
+  --color-border: rgba(99, 102, 241, 0.16);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 12px 32px -14px rgba(79, 70, 229, 0.2);
+  --blob-1: rgba(99, 102, 241, 0.5);
+  --blob-2: rgba(139, 92, 246, 0.45);
+  --blob-3: rgba(129, 140, 248, 0.35);
+  --blob-4: rgba(168, 85, 247, 0.28);
+  --blob-5: rgba(56, 189, 248, 0.22);
+  --grid-color: rgba(99, 102, 241, 0.07);
   --vignette: radial-gradient(ellipse at center, transparent 30%, rgba(0, 0, 0, 0.05) 100%);
 
   position: relative;
   min-height: 100vh;
   overflow: hidden;
-  background: linear-gradient(135deg, #eef2ff 0%, #fdf2f8 50%, #ecfeff 100%);
+  background: radial-gradient(ellipse at 50% 0%, #eef0ff 0%, #f4f5fb 55%, #ede9fe 100%);
 }
 
 .login-app.is-dark {
-  --bg-page: #0d1117;
-  --bg-card: rgba(28, 30, 36, 0.55);
-  --bg-card-solid: #1c1e22;
-  --color-text: rgba(255, 255, 255, 0.92);
-  --color-text-subtle: rgba(255, 255, 255, 0.55);
-  --color-accent: #3b82f6;
-  --color-border: rgba(255, 255, 255, 0.1);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 20px 60px rgba(59, 130, 246, 0.22);
-  --blob-1: rgba(96, 165, 250, 0.42);
-  --blob-2: rgba(59, 130, 246, 0.42);
-  --blob-3: rgba(37, 99, 235, 0.35);
-  --blob-4: rgba(251, 146, 60, 0.18);
-  --blob-5: rgba(129, 140, 248, 0.3);
-  --grid-color: rgba(255, 255, 255, 0.04);
+  --bg-page: #0e1018;
+  --bg-card: rgba(21, 24, 39, 0.72);
+  --bg-card-solid: #151827;
+  --color-text: #eef1ff;
+  --color-text-subtle: #9aa3c7;
+  --color-accent: #818cf8;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px -14px rgba(0, 0, 0, 0.45);
+  --blob-1: rgba(99, 102, 241, 0.35);
+  --blob-2: rgba(139, 92, 246, 0.32);
+  --blob-3: rgba(129, 140, 248, 0.25);
+  --blob-4: rgba(168, 85, 247, 0.2);
+  --blob-5: rgba(56, 189, 248, 0.16);
+  --grid-color: rgba(129, 140, 248, 0.06);
   --vignette: radial-gradient(ellipse at center, transparent 25%, rgba(0, 0, 0, 0.5) 100%);
-  background: radial-gradient(ellipse at 25% 20%, #152038 0%, #0d1117 60%);
+  background: radial-gradient(ellipse at 25% 15%, #161b3a 0%, #0e1018 65%);
 }
 
 .login-app.is-dark.is-ultra {
-  --bg-page: #000;
-  --bg-card: rgba(15, 17, 28, 0.6);
-  --bg-card-solid: #101013;
+  --bg-page: #05060b;
+  --bg-card: rgba(12, 14, 24, 0.72);
+  --bg-card-solid: #0c0e18;
   --color-border: rgba(255, 255, 255, 0.06);
-  --blob-1: rgba(99, 102, 241, 0.3);
-  --blob-2: rgba(236, 72, 153, 0.22);
-  --blob-3: rgba(34, 211, 238, 0.2);
-  --blob-4: rgba(251, 146, 60, 0.15);
-  --blob-5: rgba(168, 85, 247, 0.25);
+  --blob-1: rgba(99, 102, 241, 0.22);
+  --blob-2: rgba(139, 92, 246, 0.2);
+  --blob-3: rgba(129, 140, 248, 0.16);
+  --blob-4: rgba(168, 85, 247, 0.14);
+  --blob-5: rgba(56, 189, 248, 0.12);
   --grid-color: rgba(255, 255, 255, 0.025);
   --vignette: radial-gradient(ellipse at center, transparent 20%, rgba(0, 0, 0, 0.8) 100%);
-  background: radial-gradient(ellipse at 25% 20%, #0a0a1a 0%, #000 60%);
+  background: radial-gradient(ellipse at 25% 20%, #0a0a1a 0%, #05060b 60%);
 }
 
 .login-app::before,
@@ -243,7 +243,7 @@
     135deg,
     rgba(255, 255, 255, 0.5),
     rgba(255, 255, 255, 0) 40%,
-    rgba(99, 102, 241, 0.25) 80%
+    rgba(139, 92, 246, 0.35) 80%
   );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -258,7 +258,7 @@
     135deg,
     rgba(255, 255, 255, 0.15),
     rgba(255, 255, 255, 0) 40%,
-    rgba(59, 130, 246, 0.4) 80%
+    rgba(129, 140, 248, 0.4) 80%
   );
 }
 
@@ -281,14 +281,14 @@
   font-weight: 700;
   letter-spacing: 1.5px;
   color: var(--color-text);
-  background: linear-gradient(135deg, var(--color-accent), #ec4899);
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 .login-app.is-dark .brand-name {
-  background: linear-gradient(135deg, #60a5fa, #1d4ed8);
+  background: linear-gradient(135deg, #a5b4fc, #c4b5fd);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -299,11 +299,11 @@
   width: 40px;
   height: 3px;
   border-radius: 2px;
-  background: linear-gradient(90deg, var(--color-accent), #ec4899);
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
 }
 
 .login-app.is-dark .brand-accent {
-  background: linear-gradient(90deg, #60a5fa, #1d4ed8);
+  background: linear-gradient(90deg, #a5b4fc, #c4b5fd);
 }
 
 .welcome {

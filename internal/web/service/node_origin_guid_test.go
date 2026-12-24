@@ -482,3 +482,46 @@ func TestSetRemoteTraffic_RefusesAnOversizedForwardedOrigin(t *testing.T) {
 		t.Fatalf("origin = %d bytes (%v), want the reporting node's GUID", len(ib.OriginNodeGuid), err)
 	}
 }
+
+// A single-inbound read must carry the same read-time origin GUID as the list
+// endpoints; without it the page loses online attribution after edit hydration.
+func TestGetInboundDetail_AnnotatesLocalOriginGuid(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	selfGuid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		t.Fatalf("GetPanelGuid: %v", err)
+	}
+	local := &model.Inbound{
+		Tag: "local", Enable: true, Port: 443, Protocol: model.VLESS, Settings: `{"clients":[]}`,
+	}
+	if err := db.Create(local).Error; err != nil {
+		t.Fatalf("create local inbound: %v", err)
+	}
+	remote := &model.Inbound{
+		Tag: "remote", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: `{"clients":[]}`,
+		OriginNodeGuid: "node2-guid",
+	}
+	if err := db.Create(remote).Error; err != nil {
+		t.Fatalf("create remote inbound: %v", err)
+	}
+	svc := &InboundService{}
+	for _, tc := range []struct {
+		name string
+		id   int
+		want string
+	}{
+		{"local", local.Id, selfGuid},
+		{"remote", remote.Id, "node2-guid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail, err := svc.GetInboundDetail(tc.id)
+			if err != nil {
+				t.Fatalf("GetInboundDetail: %v", err)
+			}
+			if detail.OriginNodeGuid != tc.want {
+				t.Fatalf("OriginNodeGuid = %q, want %q", detail.OriginNodeGuid, tc.want)
+			}
+		})
+	}
+}

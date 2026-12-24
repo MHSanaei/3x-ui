@@ -46,25 +46,25 @@ func (s *OutboundService) AddTrafficTx(tx *gorm.DB, traffics []*xray.Traffic) er
 	var err error
 
 	for _, traffic := range traffics {
-		if traffic.IsOutbound {
+		if traffic == nil || !traffic.IsOutbound || (traffic.Up == 0 && traffic.Down == 0) {
+			continue
+		}
+		var outbound model.OutboundTraffics
 
-			var outbound model.OutboundTraffics
+		err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
+			FirstOrCreate(&outbound).Error
+		if err != nil {
+			return err
+		}
 
-			err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
-				FirstOrCreate(&outbound).Error
-			if err != nil {
-				return err
-			}
+		outbound.Tag = traffic.Tag
+		outbound.Up = saturatingAdd(outbound.Up, traffic.Up)
+		outbound.Down = saturatingAdd(outbound.Down, traffic.Down)
+		outbound.Total = saturatingAdd(outbound.Up, outbound.Down)
 
-			outbound.Tag = traffic.Tag
-			outbound.Up = saturatingAdd(outbound.Up, traffic.Up)
-			outbound.Down = saturatingAdd(outbound.Down, traffic.Down)
-			outbound.Total = saturatingAdd(outbound.Up, outbound.Down)
-
-			err = tx.Save(&outbound).Error
-			if err != nil {
-				return err
-			}
+		err = tx.Save(&outbound).Error
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -278,35 +278,8 @@ func extractOutboundEndpoints(ob map[string]any) []string {
 		}
 	}
 	switch protocol {
-	case "vmess":
-		if vnext, ok := settings["vnext"].([]any); ok {
-			for _, v := range vnext {
-				if vm, ok := v.(map[string]any); ok {
-					addServer(vm["address"], vm["port"])
-				}
-			}
-		}
-	case "vless":
-		if vnext, ok := settings["vnext"].([]any); ok {
-			for _, v := range vnext {
-				if vm, ok := v.(map[string]any); ok {
-					addServer(vm["address"], vm["port"])
-				}
-			}
-		}
-		if len(out) == 0 {
-			addServer(settings["address"], settings["port"])
-		}
-	case "hysteria", "masque":
+	case "vmess", "vless", "trojan", "shadowsocks", "http", "socks", "hysteria", "masque":
 		addServer(settings["address"], settings["port"])
-	case "trojan", "shadowsocks", "http", "socks":
-		if servers, ok := settings["servers"].([]any); ok {
-			for _, sv := range servers {
-				if sm, ok := sv.(map[string]any); ok {
-					addServer(sm["address"], sm["port"])
-				}
-			}
-		}
 	case "wireguard":
 		if peers, ok := settings["peers"].([]any); ok {
 			for _, p := range peers {

@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -356,6 +357,10 @@ func (a *InboundController) addInbound(c *gin.Context) {
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
 	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		a.addVirtualInbound(c, inbound, user.Id)
+		return
+	}
 
 	inbound, needRestart, err := svc.AddInboundContext(c.Request.Context(), inbound)
 	if err != nil {
@@ -381,6 +386,9 @@ func (a *InboundController) delInbound(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundDeleteSuccess"), err)
+		return
+	}
+	if a.delVirtualInbound(c, id) {
 		return
 	}
 	needRestart, err := a.inboundService.DelInbound(id)
@@ -454,6 +462,10 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	// keeps the wire shape consistent.
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
+	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		a.updateVirtualInbound(c, id, inbound)
+		return
 	}
 	svc.ArmRestart = a.xrayService.SetToNeedRestart
 	inbound, needRestart, err := svc.UpdateInboundContext(c.Request.Context(), inbound)
@@ -541,6 +553,9 @@ func (a *InboundController) setInboundEnable(c *gin.Context) {
 	var f form
 	if err := c.ShouldBind(&f); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if a.setVirtualInboundEnabled(c, id, f.Enable) {
 		return
 	}
 	needRestart, err := a.inboundService.SetInboundEnable(id, f.Enable)
@@ -801,10 +816,32 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		c.Header(snapshotdiag.Header, traceparent)
 	}
 	user := session.GetLoginUser(c)
-	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.Id, c.Query("revision"), c.Query("structureRevision"), c.Query("omitLastOnline") == "1")
+	query := c.Request.URL.Query()
+	if query.Has("structurePart") || query.Has("partToken") {
+		a.getTrafficSnapshotPart(c, ctx, diagnostic, user.Id)
+		return
+	}
+	structureMode := c.Query("structureMode")
+	if structureMode != "" && structureMode != runtime.SnapshotStructureModePartsV1 {
+		writeSnapshotError(c, http.StatusBadRequest, "", "invalid snapshot structure mode")
+		return
+	}
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshotWithMode(ctx, user.Id, c.Query("revision"), c.Query("structureRevision"), c.Query("omitLastOnline") == "1", structureMode)
 	if err != nil {
 		if diagnostic != nil {
 			logSnapshotResponse(diagnostic, "build", snapshotServerOutcome(ctx, "database"), false, false, nil, 0)
+		}
+		if errors.Is(err, service.ErrSnapshotInvalidRequest) {
+			writeSnapshotError(c, http.StatusBadRequest, "", err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrSnapshotPartStale) {
+			writeSnapshotError(c, http.StatusConflict, wirecodec.SnapshotPartStaleCode, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrSnapshotRevisionInvalid) {
+			writeSnapshotError(c, http.StatusInternalServerError, "", err.Error())
+			return
 		}
 		jsonObj(c, nil, err)
 		return
@@ -849,6 +886,82 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 	}
 	logSnapshotResponse(diagnostic, "response", snapshotServerOutcome(ctx, result), snapshot.Structure != nil,
 		writer.Header().Get("Content-Encoding") == "gzip", writer, snapshotdiag.Measure(time.Since(builtAt)-writer.write))
+}
+
+func (a *InboundController) getTrafficSnapshotPart(c *gin.Context, ctx context.Context, diagnostic *snapshotdiag.ServerAttempt, userID int) {
+	c.Header("Cache-Control", "no-store")
+	query := c.Request.URL.Query()
+	if query.Has("structureMode") || query.Has("revision") || query.Has("structureRevision") || query.Has("omitLastOnline") {
+		writeSnapshotError(c, http.StatusBadRequest, "", "invalid snapshot part parameters")
+		return
+	}
+	rawID := c.Query("structurePart")
+	partToken := c.Query("partToken")
+	inboundID, parseErr := strconv.Atoi(rawID)
+	if parseErr != nil || inboundID <= 0 || strconv.Itoa(inboundID) != rawID || !service.IsValidSnapshotPartToken(partToken) {
+		writeSnapshotError(c, http.StatusBadRequest, "", "invalid snapshot part parameters")
+		return
+	}
+	part, err := a.inboundService.GetNodeTrafficSnapshotPart(ctx, userID, inboundID, partToken)
+	if err != nil {
+		if diagnostic != nil {
+			outcome := "database"
+			if errors.Is(err, service.ErrSnapshotPartStale) {
+				outcome = "stale_part"
+			}
+			logSnapshotResponse(diagnostic, "part", snapshotServerOutcome(ctx, outcome), true, false, nil, 0)
+		}
+		switch {
+		case errors.Is(err, service.ErrSnapshotInvalidRequest):
+			writeSnapshotError(c, http.StatusBadRequest, "", err.Error())
+		case errors.Is(err, service.ErrSnapshotPartStale):
+			writeSnapshotError(c, http.StatusConflict, wirecodec.SnapshotPartStaleCode, err.Error())
+		case errors.Is(err, service.ErrSnapshotRevisionInvalid):
+			writeSnapshotError(c, http.StatusInternalServerError, "", err.Error())
+		default:
+			writeSnapshotError(c, http.StatusInternalServerError, "", "failed to load snapshot structure part")
+		}
+		return
+	}
+	c.Header(wirecodec.SnapshotPartTokenHeader, partToken)
+	writePart := func() {
+		writeNodeObj(c, part, nil, func() *nodepb.Envelope {
+			return &nodepb.Envelope{
+				Obj: &nodepb.Envelope_Inbound{
+					Inbound: runtime.InboundPartToProto(part),
+				},
+			}
+		})
+	}
+	if diagnostic == nil {
+		writePart()
+		return
+	}
+	writer := &snapshotResponseWriter{ResponseWriter: c.Writer}
+	c.Writer = writer
+	defer func() { c.Writer = writer.ResponseWriter }()
+	builtAt, errorCount := time.Now(), len(c.Errors)
+	writePart()
+	result := "success"
+	if writer.failed {
+		result = "write_error"
+	} else if len(c.Errors) > errorCount {
+		result = "encode_error"
+	}
+	logSnapshotResponse(diagnostic, "part", snapshotServerOutcome(ctx, result), true,
+		writer.Header().Get("Content-Encoding") == "gzip", writer, snapshotdiag.Measure(time.Since(builtAt)-writer.write))
+}
+
+func writeSnapshotError(c *gin.Context, status int, code, msg string) {
+	if wantsProtobufResponse(c) {
+		writeProtoEnvelope(c, status, &nodepb.Envelope{Success: false, Code: code, Msg: msg})
+		return
+	}
+	c.JSON(status, struct {
+		Success bool   `json:"success"`
+		Code    string `json:"code,omitempty"`
+		Msg     string `json:"msg"`
+	}{Success: false, Code: code, Msg: msg})
 }
 
 type snapshotResponseWriter struct {

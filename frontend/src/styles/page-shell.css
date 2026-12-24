@@ -7,10 +7,12 @@
 .groups-page,
 .api-docs-page,
 .sponsors-page {
-  --bg-page: #e6e8ec;
-  --bg-card: #ffffff;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
   min-height: 100vh;
-  background: var(--bg-page);
+  background-color: var(--bg-page);
+  background-image: var(--xui-page-glow);
+  background-attachment: fixed;
 }
 
 .index-page.is-dark,
@@ -22,8 +24,8 @@
 .groups-page.is-dark,
 .api-docs-page.is-dark,
 .sponsors-page.is-dark {
-  --bg-page: #1a1b1f;
-  --bg-card: #23252b;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
 }
 
 .index-page.is-dark.is-ultra,
@@ -35,8 +37,8 @@
 .groups-page.is-dark.is-ultra,
 .api-docs-page.is-dark.is-ultra,
 .sponsors-page.is-dark.is-ultra {
-  --bg-page: #000;
-  --bg-card: #101013;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
 }
 
 .index-page .ant-layout,
@@ -81,18 +83,18 @@
 }
 
 @media (max-width: 768px) {
-  /* Leave top clearance for the fixed mobile .drawer-handle (top: 12px, height: 40px). */
+  /* Keep the last row reachable above the fixed bottom navigation. */
   .clients-page .content-area,
   .inbounds-page .content-area,
   .nodes-page .content-area,
   .groups-page .content-area,
   .hosts-page .content-area {
-    padding: 60px 8px 8px;
+    padding: 8px 8px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   .xray-page .content-area,
   .settings-page .content-area {
-    padding: 60px 12px 12px;
+    padding: 12px 12px calc(64px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -201,20 +203,22 @@ body.dark .ant-dropdown-menu-item-divider {
 /* Hosts page shares the standard panel page shell (background, transparent
    layout, content padding, summary-card padding). */
 .hosts-page {
-  --bg-page: #e6e8ec;
-  --bg-card: #ffffff;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
   min-height: 100vh;
-  background: var(--bg-page);
+  background-color: var(--bg-page);
+  background-image: var(--xui-page-glow);
+  background-attachment: fixed;
 }
 
 .hosts-page.is-dark {
-  --bg-page: #1a1b1f;
-  --bg-card: #23252b;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
 }
 
 .hosts-page.is-dark.is-ultra {
-  --bg-page: #000;
-  --bg-card: #101013;
+  --bg-page: var(--xui-page);
+  --bg-card: var(--xui-surface);
 }
 
 .hosts-page .ant-layout,
@@ -231,4 +235,40 @@ body.dark .ant-dropdown-menu-item-divider {
   .hosts-page .summary-card {
     padding: 8px;
   }
+}
+
+/* Global component polish for the redesign: gradient primary actions, softer
+   table headers, bordered dialogs. Login shares the tokens but not this file. */
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(
+    .ant-btn-link
+  ) {
+  background-image: var(--xui-brand-gradient);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 1px 2px rgb(99 102 241 / 22%);
+}
+
+.ant-btn-primary:not(.ant-btn-dangerous):not(.ant-btn-background-ghost):not(.ant-btn-text):not(
+    .ant-btn-link
+  ):hover {
+  filter: brightness(1.07);
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ant-modal .ant-modal-content {
+  border: 1px solid var(--xui-border);
+  box-shadow: var(--xui-shadow-pop);
+}
+
+.ant-tabs-top > .ant-tabs-nav::before {
+  border-bottom-color: var(--xui-border);
+}
+
+.ant-card {
+  border-color: var(--ant-color-border-secondary);
 }

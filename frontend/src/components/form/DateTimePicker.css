@@ -7,27 +7,24 @@
   width: 100%;
 }
 
+/* The library's fixed popup has no border; give it the same framed edge as the time columns. */
+.jdp-wrap div[style*='position: fixed'] {
+  border: 1px solid var(--ant-color-border) !important;
+}
+
 .jdp-wrap input {
   direction: ltr;
   text-align: left;
   unicode-bidi: plaintext;
+  color: var(--ant-color-text) !important;
+  background-color: var(--ant-color-bg-container) !important;
+  border-color: var(--ant-color-border) !important;
+  border-radius: var(--ant-border-radius) !important;
+  font-family: inherit !important;
 }
 
-.jdp-dark .jdp-wrap input,
-.jdp-dark input {
-  color: rgba(255, 255, 255, 0.88) !important;
-  background-color: #23252b !important;
-}
-
-.jdp-ultra .jdp-wrap input,
-.jdp-ultra input {
-  color: rgba(255, 255, 255, 0.88) !important;
-  background-color: #101013 !important;
-}
-
-.jdp-dark input::placeholder,
-.jdp-ultra input::placeholder {
-  color: rgba(255, 255, 255, 0.3) !important;
+.jdp-wrap input::placeholder {
+  color: var(--ant-color-text-placeholder) !important;
 }
 
 .jdp-disabled {
@@ -53,21 +50,12 @@
   cursor: pointer;
   font-size: 12px;
   line-height: 1;
-  color: rgba(0, 0, 0, 0.25);
+  color: var(--ant-color-text-placeholder);
   transition: color 0.2s;
 }
 
 .jdp-wrap .jdp-clear:hover {
-  color: rgba(0, 0, 0, 0.45);
-}
-
-.jdp-dark .jdp-clear {
-  color: rgba(255, 255, 255, 0.3);
-}
-
-.jdp-dark .jdp-clear:hover,
-.jdp-ultra .jdp-clear:hover {
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--ant-color-text-secondary);
 }
 
 /* With no value the library still paints today's date into its readOnly input;

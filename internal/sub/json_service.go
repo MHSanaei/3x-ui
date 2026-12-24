@@ -5,19 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -328,7 +329,9 @@ func (s *SubJsonService) getJSON(subId, host string, alwaysReturnArray bool, obs
 	traffic.Enable = hasEnabledClient
 	header = subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
+	if mode, remark := subReq.resolvePlaceholderRemark(subId, emails, traffic); mode != placeholderNone {
+		configArray = []json_util.RawMessage{s.genStatusNodeConfig(statusNode{remark: remark})}
+	} else if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
 		dummyConfig := s.genStatusNodeConfig(statusNode{remark: remark})
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
 			configArray = []json_util.RawMessage{dummyConfig}
@@ -366,88 +369,21 @@ const (
 	subBalancerProbeURL = "https://www.google.com/generate_204"
 )
 
-// subBalancerObservatoryConfig is the panel-wide burstObservatory ping config
-// emitted into every client-side balancer doc (subJsonObservatory setting).
-type subBalancerObservatoryConfig struct {
-	Destination  string `json:"destination"`
-	Connectivity string `json:"connectivity"`
-	Interval     string `json:"interval"`
-	Sampling     int    `json:"sampling"`
-	Timeout      string `json:"timeout"`
-	HTTPMethod   string `json:"httpMethod"`
-}
+type subBalancerObservatoryConfig = service.SubBalancerObservatoryConfig
 
 func defaultSubBalancerObservatoryConfig() subBalancerObservatoryConfig {
-	return subBalancerObservatoryConfig{
-		Destination:  subBalancerProbeURL,
-		Connectivity: "",
-		Interval:     "1m",
-		Sampling:     2,
-		Timeout:      "5s",
-		HTTPMethod:   "HEAD",
-	}
+	return service.DefaultSubBalancerObservatoryConfig()
 }
 
-// SetObservatoryConfig overrides defaults from the panel JSON setting. An empty
-// cfg keeps all defaults; invalid values fall back with a warning, never panic.
+// SetObservatoryConfig applies the historical lax panel setting parsing.
 func (s *SubJsonService) SetObservatoryConfig(cfg string) {
-	s.observatory = defaultSubBalancerObservatoryConfig()
-	if cfg == "" {
-		return
-	}
-	var parsed subBalancerObservatoryConfig
-	if err := json.Unmarshal([]byte(cfg), &parsed); err != nil {
-		logger.Warningf("subJsonObservatory: invalid JSON %q, using defaults: %v", cfg, err)
-		return
-	}
-	if parsed.Destination != "" {
-		if validProbeURL(parsed.Destination) {
-			s.observatory.Destination = parsed.Destination
-		} else {
-			logger.Warningf("subJsonObservatory: invalid destination %q, keeping default %q", parsed.Destination, s.observatory.Destination)
-		}
-	}
-	if parsed.Connectivity != "" {
-		if validProbeURL(parsed.Connectivity) {
-			s.observatory.Connectivity = parsed.Connectivity
-		} else {
-			logger.Warningf("subJsonObservatory: invalid connectivity %q, keeping default (skip)", parsed.Connectivity)
-		}
-	}
-	if parsed.Interval != "" {
-		if _, err := time.ParseDuration(parsed.Interval); err == nil {
-			s.observatory.Interval = parsed.Interval
-		} else {
-			logger.Warningf("subJsonObservatory: invalid interval %q, keeping default %q", parsed.Interval, s.observatory.Interval)
-		}
-	}
-	if parsed.Sampling > 0 {
-		s.observatory.Sampling = parsed.Sampling
-	}
-	if parsed.Timeout != "" {
-		if _, err := time.ParseDuration(parsed.Timeout); err == nil {
-			s.observatory.Timeout = parsed.Timeout
-		} else {
-			logger.Warningf("subJsonObservatory: invalid timeout %q, keeping default %q", parsed.Timeout, s.observatory.Timeout)
-		}
-	}
-	if parsed.HTTPMethod == "HEAD" || parsed.HTTPMethod == "GET" {
-		s.observatory.HTTPMethod = parsed.HTTPMethod
-	}
+	s.observatory = service.ParseSubBalancerObservatoryConfig(cfg)
 }
 
-// validProbeURL accepts only absolute http(s) URLs so a malformed probe or
-// connectivity value can't slip into the emitted burstObservatory.
-func validProbeURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u == nil {
-		return false
-	}
-	return u.Scheme == "http" || u.Scheme == "https"
-}
-
-func (s *SubJsonService) balancerObservatory(prefix string) map[string]any {
-	o := s.observatory
+// balancerObservatory is the burst observatory of one balancer: the panel
+// config under its override, with an unsafe timing override discarded.
+func (s *SubJsonService) balancerObservatory(prefix string, balancer *model.SubBalancer) map[string]any {
+	o := service.ResolveSubBalancerObservatory(s.observatory, balancer.Observatory)
 	return map[string]any{
 		"subjectSelector": []string{prefix},
 		"pingConfig": map[string]any{
@@ -721,7 +657,7 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 	// leastPing/leastLoad require a burst observatory (Xray refuses to start
 	// them without one); fallbackTag above covers the probe-outage case.
 	if isObservatory {
-		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix)
+		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix, balancer)
 	}
 
 	config, _ := json.MarshalIndent(newConfigJson, "", "  ")
@@ -730,18 +666,13 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 
 func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []json_util.RawMessage {
 	var newJsonArray []json_util.RawMessage
-	ssState := service.ShadowsocksRealityInvalid
 	if inbound.Protocol == model.Shadowsocks {
 		state, err := service.ClassifyShadowsocksReality(inbound)
 		if err != nil || (state != service.ShadowsocksRealityOrdinary && state != service.ShadowsocksRealityProtected) {
 			return nil
 		}
-		ssState = state
 	}
 	stream := s.streamData(inbound.StreamSettings, subKey(client))
-	if inbound.Protocol == model.Shadowsocks && ssState == service.ShadowsocksRealityOrdinary {
-		dropInactiveShadowsocksReality(stream)
-	}
 
 	// When externalProxy is empty the JSON config falls back to a
 	// synthetic one whose `dest` is the host the client connects to.
@@ -827,7 +758,8 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		}
 		// A host's legacy hop still needs the mask; the last-merged hop, the host's, wins.
 		maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-		maskcompat.NormalizeUDPHop(newStream["finalmask"])
+		maskcompat.NormalizeSocketMask(newStream["finalmask"])
+		streamcompat.ReplaceRefusedValues(newStream)
 		streamSettings, _ := json.MarshalIndent(newStream, "", "  ")
 		hostMux := hostMuxOverride(extPrxy)
 
@@ -846,7 +778,11 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 			if vc.Flow != "" && !vlessFlowAllowed(newNetwork, security, subReq.linkSettings(inbound)) {
 				vc.Flow = ""
 			}
-			newOutbounds = append(newOutbounds, s.genVless(subReq, inbound, streamSettings, vc, jsonMux(mux, hostMux)))
+			vlessMux := jsonMux(mux, hostMux)
+			if newNetwork == "xdrive" {
+				vlessMux = muxWithoutQUICBypass(vlessMux)
+			}
+			newOutbounds = append(newOutbounds, s.genVless(subReq, inbound, streamSettings, vc, vlessMux))
 		case "trojan", "shadowsocks":
 			newOutbounds = append(newOutbounds, s.genServer(subReq, inbound, streamSettings, client, jsonMux(mux, hostMux)))
 		case "hysteria":
@@ -870,6 +806,11 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 		transport, _ := newStream["network"].(string)
 		newConfigJson["outbounds"] = newOutbounds
 		newConfigJson["remarks"] = subReq.endpointRemark(inbound, client.Email, extPrxy, transport)
+		// Raw links get the host's description through appendHappServerDescription; JSON
+		// configs carry it as Happ's meta.serverDescription, ignored by Xray like remarks (#7709).
+		if desc := externalProxyToEndpoint(extPrxy).ServerDescription; desc != "" {
+			newConfigJson["meta"] = map[string]any{"serverDescription": desc}
+		}
 
 		newConfig, _ := json.MarshalIndent(newConfigJson, "", "  ")
 		newJsonArray = append(newJsonArray, newConfig)
@@ -878,21 +819,9 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 	return newJsonArray
 }
 
-// dropInactiveShadowsocksReality keeps server-only REALITY blocks out of an
-// ordinary SS client stream; protected rows keep their sanitized projection.
-func dropInactiveShadowsocksReality(stream map[string]any) {
-	for key := range stream {
-		if strings.EqualFold(key, "realitySettings") {
-			delete(stream, key)
-		}
-	}
-}
-
 func (s *SubJsonService) streamData(stream string, clientKey string) map[string]any {
-	streamSettings := unmarshalStreamSettings(stream)
-	if streamSettings == nil {
-		streamSettings = map[string]any{}
-	}
+	streamSettings := activeStream(unmarshalStreamSettings(stream))
+	model.NormalizeXhttpExtra(streamSettings)
 	security, _ := streamSettings["security"].(string)
 	switch security {
 	case "tls":
@@ -908,8 +837,9 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 			delete(streamSettings, "realitySettings")
 		}
 	}
-	delete(streamSettings, "sockopt")
-	dropServerOnlyFinalMasks(streamSettings["finalmask"])
+	if finalmask, ok := streamSettings["finalmask"].(map[string]any); ok {
+		streamSettings["finalmask"] = clientFinalMask(finalmask)
+	}
 
 	// The inbound's own hop range becomes a mask first, so the global default yields to it.
 	maskcompat.UpgradeLegacyUDPHop(streamSettings["finalmask"])
@@ -926,6 +856,11 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 		streamSettings["wsSettings"] = s.removeAcceptProxy(streamSettings["wsSettings"])
 	case "httpupgrade":
 		streamSettings["httpupgradeSettings"] = s.removeAcceptProxy(streamSettings["httpupgradeSettings"])
+	case "hysteria":
+		if hysteria, ok := streamSettings["hysteriaSettings"].(map[string]any); ok {
+			delete(hysteria, "masquerade")
+			delete(hysteria, "udpIdleTimeout")
+		}
 	case "xhttp":
 		streamSettings["xhttpSettings"] = s.removeAcceptProxy(streamSettings["xhttpSettings"])
 		if xhttp, ok := streamSettings["xhttpSettings"].(map[string]any); ok {
@@ -937,10 +872,10 @@ func (s *SubJsonService) streamData(stream string, clientKey string) map[string]
 			// Values matching xray-core's own defaults stay off the wire:
 			// old panels seeded them into every stored config and the
 			// literal scMinPostsIntervalMs=30 is a DPI fingerprint (#5141).
-			if v, _ := xhttp["scMaxEachPostBytes"].(string); v == "" || v == "1000000" {
+			if v := xhttpRange(xhttp["scMaxEachPostBytes"]); v == "" || v == "1000000" {
 				delete(xhttp, "scMaxEachPostBytes")
 			}
-			if v, _ := xhttp["scMinPostsIntervalMs"].(string); v == "" || v == "30" {
+			if v := xhttpRange(xhttp["scMinPostsIntervalMs"]); v == "" || v == "30" {
 				delete(xhttp, "scMinPostsIntervalMs")
 			}
 		}
@@ -1066,6 +1001,7 @@ func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_ut
 		"security": security,
 		"level":    8,
 	}
+	addMultiplex(outbound.Settings, outbound.Mux)
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
@@ -1092,9 +1028,22 @@ func (s *SubJsonService) genVless(subReq *SubService, inbound *model.Inbound, st
 		settings["flow"] = client.Flow
 		outbound.Mux = muxWithoutTCP(mux)
 	}
+	addMultiplex(settings, outbound.Mux)
 	outbound.Settings = settings
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
+}
+
+// addMultiplex repeats mux as the settings.multiplex clients on xray-core 26.12.22 (#7364) read;
+// they ignore the outbound-level mux, which older clients still need.
+func addMultiplex(settings map[string]any, mux json_util.RawMessage) {
+	var legacy map[string]any
+	if json.Unmarshal(mux, &legacy) != nil {
+		return
+	}
+	if multiplex := outboundcompat.Multiplex(legacy); multiplex != nil {
+		settings["multiplex"] = multiplex
+	}
 }
 
 // XTLS flows reject TCP mux.cool ("unexpected network TCP"); concurrency -1
@@ -1115,52 +1064,50 @@ func muxWithoutTCP(mux string) json_util.RawMessage {
 	return json_util.RawMessage(out)
 }
 
-func (s *SubJsonService) genServer(subReq *SubService, inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client, mux string) json_util.RawMessage {
-	outbound := Outbound{}
-
-	serverData := make([]ServerSetting, 1)
-	serverData[0] = ServerSetting{
-		Address:  inbound.Listen,
-		Port:     inbound.Port,
-		Level:    8,
-		Password: client.Password,
+// muxWithoutQUICBypass drops xudpProxyUDP443 "skip", which sends QUIC around the multiplexed
+// connection: XDRIVE has no other one, and the core refuses the outbound.
+func muxWithoutQUICBypass(mux string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(mux), &m) != nil || m["xudpProxyUDP443"] != "skip" {
+		return mux
 	}
+	delete(m, "xudpProxyUDP443")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return mux
+	}
+	return string(out)
+}
 
+func (s *SubJsonService) genServer(subReq *SubService, inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client, mux string) json_util.RawMessage {
+	settings := map[string]any{
+		"address":  inbound.Listen,
+		"port":     inbound.Port,
+		"password": client.Password,
+		"level":    8,
+	}
 	if inbound.Protocol == model.Shadowsocks {
 		inboundSettings := subReq.linkSettings(inbound)
 		method, _ := inboundSettings["method"].(string)
-		serverData[0].Method = method
+		settings["method"] = method
 
 		// server password in multi-user 2022 protocols
 		if strings.HasPrefix(method, "2022") {
 			if serverPassword, ok := inboundSettings["password"].(string); ok {
-				serverData[0].Password = fmt.Sprintf("%s:%s", serverPassword, client.Password)
+				settings["password"] = fmt.Sprintf("%s:%s", serverPassword, client.Password)
 			}
 		}
 	}
 
-	outbound.Protocol = string(inbound.Protocol)
-	outbound.Tag = "proxy"
+	// Flat like genVnext and genVless: xray-core 26.12.22 (#7599) refuses the "servers" list.
+	outbound := Outbound{
+		Protocol:       string(inbound.Protocol),
+		Tag:            "proxy",
+		StreamSettings: streamSettings,
+		Settings:       settings,
+	}
 	if mux != "" {
 		outbound.Mux = json_util.RawMessage(mux)
-	}
-	outbound.StreamSettings = streamSettings
-
-	// Wrap the endpoint in a "servers" array (the standard Xray schema for
-	// Shadowsocks/Trojan outbounds). The flat top-level form only parses on very
-	// recent xray-core; older bundled cores (e.g. in v2rayN) reject it, so SS
-	// links fail to connect. See genVnext/genVless for the VMess/VLESS shape.
-	server := map[string]any{
-		"address":  serverData[0].Address,
-		"port":     serverData[0].Port,
-		"password": serverData[0].Password,
-		"level":    8,
-	}
-	if inbound.Protocol == model.Shadowsocks {
-		server["method"] = serverData[0].Method
-	}
-	outbound.Settings = map[string]any{
-		"servers": []any{server},
 	}
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
@@ -1191,19 +1138,14 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 		"version": int(version),
 		"auth":    client.Auth,
 	}
-	if udpIdleTimeout, ok := hyStream["udpIdleTimeout"].(float64); ok {
-		outHyStream["udpIdleTimeout"] = int(udpIdleTimeout)
-	}
-	if masquerade, ok := hyStream["masquerade"].(map[string]any); ok {
-		outHyStream["masquerade"] = masquerade
-	}
 	newStream["hysteriaSettings"] = outHyStream
 
 	if finalmask, ok := hyStream["finalmask"].(map[string]any); ok {
-		newStream["finalmask"] = mergeFinalMask(newStream["finalmask"], finalmask)
+		newStream["finalmask"] = mergeFinalMask(newStream["finalmask"], clientFinalMask(finalmask))
 	}
 	maskcompat.UpgradeLegacyUDPHop(newStream["finalmask"])
-	maskcompat.NormalizeUDPHop(newStream["finalmask"])
+	maskcompat.NormalizeSocketMask(newStream["finalmask"])
+	streamcompat.ReplaceRefusedValues(newStream)
 
 	newStream["network"] = "hysteria"
 	newStream["security"] = "tls"
@@ -1214,8 +1156,8 @@ func (s *SubJsonService) genHy(subReq *SubService, inbound *model.Inbound, newSt
 	return result
 }
 
-// genMasque builds the client side of a MASQUE inbound: the server reads only the
-// path, and authenticates the CONNECT-IP request by the client's email and password.
+// genMasque builds the client side of a MASQUE inbound: the server reads only the path and checks the
+// client's email and password. Its xmux is for the clients, the listener has no use for it.
 func (s *SubJsonService) genMasque(inbound *model.Inbound, newStream map[string]any, client model.Client) json_util.RawMessage {
 	outbound := Outbound{
 		Protocol: string(inbound.Protocol),
@@ -1229,6 +1171,9 @@ func (s *SubJsonService) genMasque(inbound *model.Inbound, newStream map[string]
 	if server, ok := newStream["masqueSettings"].(map[string]any); ok {
 		if path, ok := server["path"].(string); ok && path != "" {
 			masqueSettings["path"] = path
+		}
+		if xmux, ok := nonEmptyShareObject(server["xmux"]); ok {
+			masqueSettings["xmux"] = xmux
 		}
 	}
 	newStream["masqueSettings"] = masqueSettings
@@ -1277,6 +1222,10 @@ func (s *SubJsonService) genWireguard(subReq *SubService, inbound *model.Inbound
 	}
 	if mtu, ok := inboundSettings["mtu"].(float64); ok && mtu > 0 {
 		settings["mtu"] = int(mtu)
+	}
+	dns, _ := inboundSettings["dns"].(string)
+	if servers := link.BareIPs(dns); len(servers) > 0 {
+		settings["remoteDNS"] = servers
 	}
 
 	outbound := map[string]any{
@@ -1355,13 +1304,4 @@ type Outbound struct {
 	StreamSettings json_util.RawMessage `json:"streamSettings"`
 	Mux            json_util.RawMessage `json:"mux,omitempty"`
 	Settings       map[string]any       `json:"settings,omitempty"`
-}
-
-type ServerSetting struct {
-	Password string `json:"password"`
-	Level    int    `json:"level"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Flow     string `json:"flow,omitempty"`
-	Method   string `json:"method,omitempty"`
 }
