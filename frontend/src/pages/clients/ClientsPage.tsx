@@ -101,7 +101,11 @@ import ClientColumnPicker from './ClientColumnPicker';
 import { useHiddenClientColumns } from './columnVisibility';
 import type { HideableClientColumn } from './columnVisibility';
 import ResizableHeaderCell from './ResizableHeaderCell';
-import { CLIENT_COLUMN_SIZING, useClientColumnWidths } from './useColumnWidths';
+import {
+  CLIENT_COLUMN_MIN_WIDTH,
+  CLIENT_COLUMN_SIZING,
+  useClientColumnWidths,
+} from './useColumnWidths';
 import type { ClientColumnKey } from './useColumnWidths';
 import { emptyFilters, activeFilterCount } from './filters';
 import { useClientSelection } from './useClientSelection';
@@ -331,7 +335,6 @@ const DEFAULT_SORT = SORT_OPTIONS[0];
 
 // Fork's pre-sync widths: upstream's tighter defaults were reverted in 3578b088.
 const FORK_COLUMN_WIDTHS: Partial<Record<ClientColumnKey, number>> = {
-  email: 220,
   group: 130,
   inboundIds: 170,
   expiryTime: 130,
@@ -1220,15 +1223,8 @@ export default function ClientsPage() {
     [],
   );
 
-  const {
-    customWidths,
-    hasCustomWidths,
-    previewColumnWidth,
-    commitColumnWidth,
-    discardColumnPreview,
-    resetColumnWidth,
-    resetAllWidths,
-  } = useClientColumnWidths();
+  const { customWidths, hasCustomWidths, commitColumnWidth, resetColumnWidth, resetAllWidths } =
+    useClientColumnWidths();
 
   const headerCellFor = useCallback(
     (key: ClientColumnKey, columnLabel: string) => () =>
@@ -1236,12 +1232,10 @@ export default function ClientsPage() {
         columnKey: key,
         resizeLabel: t('pages.clients.resizeColumn', { column: columnLabel }),
         minWidth: CLIENT_COLUMN_SIZING[key].minWidth,
-        onResize: (width: number) => previewColumnWidth(key, width),
         onResizeEnd: (width: number) => commitColumnWidth(key, width),
-        onResizeCancel: discardColumnPreview,
         onResetWidth: () => resetColumnWidth(key),
       }) as React.HTMLAttributes<HTMLElement>,
-    [t, previewColumnWidth, commitColumnWidth, discardColumnPreview, resetColumnWidth],
+    [t, commitColumnWidth, resetColumnWidth],
   );
 
   const tableComponents = useMemo(() => ({ header: { cell: ResizableHeaderCell } }), []);
@@ -1329,8 +1323,6 @@ export default function ClientsPage() {
       {
         title: clientLabel,
         key: 'email',
-        width: columnWidth('email'),
-        onHeaderCell: headerCellFor('email', clientLabel),
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email-line">
@@ -1530,7 +1522,7 @@ export default function ClientsPage() {
       if (typeof col.width === 'number') {
         totalWidth += col.width;
       } else if (col.key === 'email') {
-        totalWidth += CLIENT_COLUMN_SIZING.email.minWidth;
+        totalWidth += CLIENT_COLUMN_MIN_WIDTH;
       }
     }
     return totalWidth;

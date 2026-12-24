@@ -173,6 +173,7 @@
       "xraySwitchClickDesk": "Choose carefully, as older versions may not be compatible with current configurations.",
       "updatePanel": "Update Panel",
       "panelUpdateDesc": "This will update 3X-UI itself to the latest release and restart the panel service.",
+      "panelUpdateDockerNotice": "This panel runs from a Docker image and cannot update itself in place. Pull your configured image and tag and recreate the container on the host, or update your source checkout and rebuild for build-based Compose.",
       "currentPanelVersion": "Current panel version",
       "latestPanelVersion": "Latest panel version",
       "panelUpToDate": "Panel is up to date",
@@ -2332,7 +2333,8 @@
       "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
       "postgresMaintenance": {
         "title": "PostgreSQL Maintenance",
-        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "descriptionText": "The switch sets the desired state; the badge shows verified host readiness. Runs only when public.clients exceeds all bloat thresholds and host safety checks pass, using the server's local timezone.",
+        "setupHint": "To provision and enroll this host, run sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Maintenance time",
         "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
         "status": {

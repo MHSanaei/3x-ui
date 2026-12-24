@@ -216,9 +216,8 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 			return nil, err
 		}
 		if pid > 0 {
-			localTCP, _ := conn.LocalAddr().(*net.TCPAddr)
-			remoteTCP, _ := conn.RemoteAddr().(*net.TCPAddr)
-			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, localTCP, remoteTCP); err != nil {
+			tcp, _ := conn.(*net.TCPConn)
+			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, tcp); err != nil {
 				_ = conn.Close()
 				x.connMu.Lock()
 				if x.connGen == gen {
@@ -228,8 +227,13 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 				return nil, err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		running := pid == 0 || proc.IsRunning()
 		x.connMu.Lock()
-		if x.closed || x.connGen != gen || proc.Retired() {
+		if x.closed || x.connGen != gen || proc.Retired() || !running {
 			if x.connGen == gen {
 				x.lastDialErr = ErrXrayNotRunning
 			}
@@ -245,32 +249,35 @@ func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Con
 
 const maxPeerOwnershipSettle = 500 * time.Millisecond
 
-func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, localTCP, remoteTCP *net.TCPAddr) error {
-	deadline := time.Now().Add(maxPeerOwnershipSettle)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
+func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, tcp *net.TCPConn) error {
+	if tcp == nil {
+		return ErrXrayEndpointOwnership
 	}
+	local, _ := tcp.LocalAddr().(*net.TCPAddr)
+	remote, _ := tcp.RemoteAddr().(*net.TCPAddr)
+	settle, cancel := context.WithTimeout(ctx, maxPeerOwnershipSettle)
+	defer cancel()
+
+	verifier := connectedPeerVerifier{conn: tcp}
 	delay := 5 * time.Millisecond
-	var err error
+	var lastErr error
 	for {
 		if proc.Retired() || !proc.IsRunning() {
 			return ErrXrayNotRunning
 		}
+		if err := settle.Err(); err != nil {
+			return errors.Join(lastErr, err)
+		}
 		peerOwnershipScans.Add(1)
-		err = VerifyConnectedTCPPeer(pid, localTCP, remoteTCP)
-		if err == nil || errors.Is(err, ErrSocketOwnershipUnavailable) {
-			return err
+		lastErr = verifier.verify(settle, pid, local, remote)
+		if lastErr == nil || (errors.Is(lastErr, ErrSocketOwnershipUnavailable) && !errors.Is(lastErr, ErrXrayEndpointOwnership)) {
+			return lastErr
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return err
-		}
-		wait := min(delay, remaining)
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(delay)
 		select {
-		case <-ctx.Done():
+		case <-settle.Done():
 			timer.Stop()
-			return err
+			return errors.Join(lastErr, settle.Err())
 		case <-timer.C:
 		}
 		delay = min(delay*2, 50*time.Millisecond)

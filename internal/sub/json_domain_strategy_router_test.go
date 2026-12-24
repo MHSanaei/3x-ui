@@ -218,6 +218,7 @@ func TestSubJsonRoutingProfileIPRulesReachDomains(t *testing.T) {
 	}{
 		{"the default strategy", `{` + lists + `}`, true, 1},
 		{"IPIfNonMatch named", `{"DomainStrategy":"IPIfNonMatch",` + lists + `}`, true, 1},
+		{"IPIfNonMatch in the lower case the core also reads", `{"DomainStrategy":"ipifnonmatch",` + lists + `}`, true, 1},
 		{"AsIs keeps domains away from the IP lists", `{"DomainStrategy":"AsIs",` + lists + `}`, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
