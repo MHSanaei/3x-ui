@@ -319,6 +319,7 @@
   display: inline-flex;
   align-items: center;
   max-width: 100%;
+  overflow: hidden;
   white-space: normal;
   margin-inline-end: 0;
 }

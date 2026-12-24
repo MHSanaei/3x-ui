@@ -490,6 +490,50 @@ export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
   },
 };
 
+// In a window narrow enough to scroll, the table's own width is fixed by its columns: a column
+// dragged wider must widen the table, not take the Client column's room until the release.
+export const DesktopColumnDragLeavesTheClientColumnItsRoom: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1024} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByText(WORST_CASE_CLIENTS[0]!.email);
+    const clientCell = canvasElement.querySelector<HTMLElement>('tbody td .email-cell')!;
+    const clientWidth = () => clientCell.closest('td')!.getBoundingClientRect().width;
+    const before = clientWidth();
+    const handle = canvasElement.querySelector<HTMLElement>(
+      'thead th[data-col-key="inboundIds"] .col-resize-handle',
+    )!;
+    const x = handle.getBoundingClientRect().left + 4;
+    const drag = (pointerId: number) => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId, clientX: x }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, pointerId, clientX: x + 120 }),
+      );
+    };
+
+    // A cancelled gesture leaves the table as wide as it was.
+    const table = canvasElement.querySelector<HTMLElement>('.ant-table-content table')!;
+    const tableWidth = table.style.width;
+    drag(2);
+    expect(table.style.width).not.toBe(tableWidth);
+    window.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 2 }));
+    expect(table.style.width).toBe(tableWidth);
+
+    drag(1);
+    expect(clientWidth()).toBeGreaterThanOrEqual(before - 1);
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toEqual({
+        inboundIds: CLIENT_COLUMN_SIZING.inboundIds.defaultWidth + 120,
+      });
+    });
+    expect(clientWidth()).toBeGreaterThanOrEqual(before - 1);
+  },
+};
+
 export const DesktopColumnResizeAndReflow: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} />,

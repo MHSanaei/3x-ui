@@ -70,10 +70,13 @@ export default function ResizableHeaderCell({
     const startWidth = th.getBoundingClientRect().width;
     // The gesture moves the column's <col> itself: a width kept in React state would re-render
     // every row of the table on each pointer move.
-    const col = th.closest('table')?.querySelector('colgroup')?.children[th.cellIndex] as
-      | HTMLElement
-      | undefined;
+    const table = th.closest('table');
+    const col = table?.querySelector('colgroup')?.children[th.cellIndex] as HTMLElement | undefined;
     const widthBefore = col?.style.width ?? '';
+    // The table is as wide as its columns, so it grows with the one being dragged; left as it
+    // was, a scrolling table would take the extra width out of its fluid column.
+    const tableWidthBefore = table?.style.width ?? '';
+    const tableWidth = parseFloat(tableWidthBefore);
     const isRtl = getComputedStyle(th).direction === 'rtl';
     let hasMoved = false;
     let lastWidth = clamp(startWidth);
@@ -104,8 +107,9 @@ export default function ResizableHeaderCell({
         document.body.classList.remove('is-col-resizing');
         if (commit) {
           onResizeEnd(lastWidth);
-        } else if (col) {
-          col.style.width = widthBefore;
+        } else {
+          if (col) col.style.width = widthBefore;
+          if (table) table.style.width = tableWidthBefore;
         }
       }
     };
@@ -121,6 +125,9 @@ export default function ResizableHeaderCell({
       }
       lastWidth = clamp(startWidth + delta);
       if (col) col.style.width = `${lastWidth}px`;
+      if (table && Number.isFinite(tableWidth)) {
+        table.style.width = `${tableWidth + lastWidth - startWidth}px`;
+      }
     };
 
     const handleUp = (upEvent: PointerEvent) => {
