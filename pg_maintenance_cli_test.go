@@ -88,19 +88,117 @@ func TestOfflinePanelServiceConfigOverrides(t *testing.T) {
 }
 
 func TestComputeTraverseACLSpecPreservesMasks(t *testing.T) {
-	spec, err := computeTraverseACLSpec("user::rwx\ngroup::---\nother::---\n", "xui-pg-maintenance")
-	if err != nil || spec != "u:xui-pg-maintenance:--x,m::--x" {
-		t.Fatalf("basic dir spec = %q, %v", spec, err)
+	for _, tc := range []struct {
+		name string
+		acl  string
+		want string
+	}{
+		{
+			name: "plain 0700 directory without mask",
+			acl:  "user::rwx\ngroup::---\nother::---\n",
+			want: "u:xui-pg-maintenance:--x,m::--x",
+		},
+		{
+			name: "redundant mask::--- left after setfacl -x with group::---",
+			acl:  "user::rwx\ngroup::---\nmask::---\nother::---\n",
+			want: "u:xui-pg-maintenance:--x,m::--x",
+		},
+		{
+			name: "non-x mask with no latent x preserves r bit",
+			acl:  "user::rwx\ngroup::r--\ngroup:dba:r--\nmask::r--\nother::---\n",
+			want: "u:xui-pg-maintenance:--x,m::r-x",
+		},
+		{
+			name: "existing x mask unchanged",
+			acl:  "user::rwx\ngroup::r-x\ngroup:dba:r-x\nmask::r-x\nother::---\n",
+			want: "u:xui-pg-maintenance:--x",
+		},
+		{
+			name: "default ACL entries ignored when checking access mask",
+			acl:  "user::rwx\ngroup::---\nmask::---\nother::---\ndefault:user::rwx\ndefault:group::r-x\ndefault:mask::r-x\ndefault:other::---\n",
+			want: "u:xui-pg-maintenance:--x,m::--x",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := computeTraverseACLSpec(tc.acl, "xui-pg-maintenance")
+			if err != nil || got != tc.want {
+				t.Fatalf("computeTraverseACLSpec = %q, %v; want %q", got, err, tc.want)
+			}
+		})
 	}
-	spec, err = computeTraverseACLSpec("user::rwx\ngroup::r-x\ngroup:dba:r-x\nmask::r-x\nother::---\n", "xui-pg-maintenance")
-	if err != nil || spec != "u:xui-pg-maintenance:--x" {
-		t.Fatalf("permissive mask spec = %q, %v", spec, err)
+
+	for _, tc := range []struct {
+		name string
+		acl  string
+	}{
+		{
+			name: "restrictive mask with latent owning group x",
+			acl:  "user::rwx\ngroup::rwx\t#effective:rw-\nmask::rw-\nother::---\n",
+		},
+		{
+			name: "restrictive mask with latent named group x",
+			acl:  "user::rwx\ngroup::---\ngroup:dba:--x\t#effective:---\nmask::---\nother::---\n",
+		},
+		{
+			name: "restrictive mask with latent named user x",
+			acl:  "user::rwx\ngroup::---\nuser:alice:r-x\t#effective:r--\nmask::r--\nother::---\n",
+		},
+		{
+			name: "existing deliberate runner ACL entry",
+			acl:  "user::rwx\nuser:xui-pg-maintenance:---\ngroup::---\nmask::---\nother::---\n",
+		},
+		{
+			name: "unsupported ACL tag",
+			acl:  "user::rwx\nspecial::r-x\ngroup::---\nother::---\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := computeTraverseACLSpec(tc.acl, "xui-pg-maintenance"); err == nil {
+				t.Fatalf("%s was unexpectedly accepted: %q", tc.name, got)
+			}
+		})
 	}
-	if _, err := computeTraverseACLSpec("user::rwx\ngroup::rwx\ngroup:dba:rwx\t#effective:rw-\nmask::rw-\nother::---\n", "xui-pg-maintenance"); err == nil {
-		t.Fatal("restrictive mask without x was unexpectedly accepted")
+}
+
+func TestTraverseACLOnDisposableDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux POSIX ACL tools")
 	}
-	if _, err := computeTraverseACLSpec("user::rwx\nuser:xui-pg-maintenance:---\ngroup::---\nmask::---\nother::---\n", "xui-pg-maintenance"); err == nil {
-		t.Fatal("existing runner ACL entry was unexpectedly overwritten")
+	if _, err := exec.LookPath("getfacl"); err != nil {
+		t.Skip("getfacl not installed")
+	}
+	if _, err := exec.LookPath("setfacl"); err != nil {
+		t.Skip("setfacl not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "pgdata")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce leftover mask::--- after removing a previous user ACL, plus a default ACL that must stay intact.
+	if out, err := exec.Command("setfacl", "-m", "u:nobody:--x,d:u::rwx,d:g::---,d:o::---", dir).CombinedOutput(); err != nil {
+		t.Skipf("filesystem does not support POSIX ACLs: %s (%v)", strings.TrimSpace(string(out)), err)
+	}
+	if out, err := exec.Command("setfacl", "-x", "u:nobody", dir).CombinedOutput(); err != nil {
+		t.Fatalf("setfacl -x: %s (%v)", strings.TrimSpace(string(out)), err)
+	}
+	before, err := exec.Command("getfacl", "-cp", "--", dir).Output()
+	if err != nil {
+		t.Fatalf("getfacl before: %v", err)
+	}
+	spec, err := computeTraverseACLSpec(string(before), "nobody")
+	if err != nil {
+		t.Fatalf("computeTraverseACLSpec on leftover mask::--- failed: %v\nACL:\n%s", err, string(before))
+	}
+	if out, err := exec.Command("setfacl", "-n", "-m", spec, dir).CombinedOutput(); err != nil {
+		t.Fatalf("setfacl -n -m %s: %s (%v)", spec, strings.TrimSpace(string(out)), err)
+	}
+	after, err := exec.Command("getfacl", "-cp", "--", dir).Output()
+	if err != nil {
+		t.Fatalf("getfacl after: %v", err)
+	}
+	aclText := string(after)
+	if !strings.Contains(aclText, "user:nobody:--x") || !strings.Contains(aclText, "group::---") || !strings.Contains(aclText, "default:group::---") {
+		t.Fatalf("unexpected resulting ACL:\n%s", aclText)
 	}
 }
 

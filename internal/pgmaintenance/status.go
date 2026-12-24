@@ -139,6 +139,18 @@ func InspectHostStatusWithConfig(ctx context.Context, dbType, dsn string, cfgErr
 		session.Close()
 	}
 
+	if SetupPublicationIncomplete() {
+		out.PreflightOK = false
+		out.PreflightReason = "setup_publication_incomplete"
+		out.PreflightGuidance = "a previous maintenance setup publication was interrupted or rolled back incompletely; inspect backups in " + StateDir() + " and re-run setup or uninstall explicitly"
+		out.RunnerObservedFresh = false
+		out.EnrollmentHealthy = false
+		out.PanelStatus = StatusNotConfigured
+		if !out.SettingEnabled {
+			out.PanelStatus = StatusDisabled
+		}
+		return out
+	}
 	if out.EnrolledMatchesDB && !out.RecoveryRequired && currentRelOID != 0 && currentRelOID == e.RelationOID {
 		out.EnrolledMatchesPanel = true
 		out.RunnerObservedFresh = stateLoaded && healthyEnrollmentObservation(e, state, time.Now())
@@ -205,6 +217,9 @@ func healthyEnrollmentObservation(e Enrollment, state State, now time.Time) bool
 func WithVerifiedEnrollment(ctx context.Context, dsn, expectedTarget string, activate func() error) error {
 	if runtime.GOOS != "linux" || isContainerHost() {
 		return errors.New("automatic PostgreSQL maintenance is unsupported on this host")
+	}
+	if SetupPublicationIncomplete() {
+		return errors.New("PostgreSQL maintenance setup publication is incomplete; re-run host setup or uninstall before enabling")
 	}
 	e, _, err := resolvePanelTarget(ctx, dsn)
 	if err != nil {

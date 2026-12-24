@@ -22,9 +22,10 @@ const (
 
 	DefaultStateDir = "/etc/3x-ui/postgres-maintenance"
 
-	EnrollmentFileName = "enrollment.json"
-	StateFileName      = "state.json"
-	CompactionMarker   = "compaction.operation"
+	EnrollmentFileName     = "enrollment.json"
+	StateFileName          = "state.json"
+	CompactionMarker       = "compaction.operation"
+	SetupPublicationMarker = "publication.in_progress"
 
 	StateVersion      = 1
 	EnrollmentVersion = 1
@@ -203,6 +204,17 @@ func StatePath() string {
 	return filepath.Join(StateDir(), StateFileName)
 }
 
+func SetupPublicationMarkerPath() string {
+	return filepath.Join(StateDir(), SetupPublicationMarker)
+}
+
+// SetupPublicationIncomplete reports whether a previous root setup publication
+// was interrupted or failed closed without completing rollback.
+func SetupPublicationIncomplete() bool {
+	_, err := os.Lstat(SetupPublicationMarkerPath())
+	return err == nil
+}
+
 func TargetKey(e Enrollment) string {
 	return e.SystemIdentifier + ":" + strconv.FormatUint(uint64(e.DatabaseOID), 10)
 }
@@ -248,6 +260,12 @@ func PanelStatus(enabled, postgres bool, dsn string) string {
 			return StatusDisabled
 		}
 		return StatusUnsupported
+	}
+	if SetupPublicationIncomplete() {
+		if !enabled {
+			return StatusDisabled
+		}
+		return StatusNotConfigured
 	}
 	e, marker, err := resolvePanelTarget(context.Background(), dsn)
 	if err != nil {

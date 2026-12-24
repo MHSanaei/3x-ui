@@ -36,6 +36,7 @@ type TimerController interface {
 	StopTimer(ctx context.Context) (wasEnabled, wasActive bool, err error)
 	ServiceActiveState(ctx context.Context) (string, error)
 	StartTimer(ctx context.Context) error
+	EnableTimer(ctx context.Context) error
 	DisableAndStopTimer(ctx context.Context) error
 	DaemonReload(ctx context.Context) error
 }
@@ -74,13 +75,32 @@ func (c SystemdTimerController) StartTimer(ctx context.Context) error {
 	return exec.CommandContext(ctx, "systemctl", "start", "3x-ui-pg-maintenance.timer").Run()
 }
 
+func (c SystemdTimerController) EnableTimer(ctx context.Context) error {
+	return exec.CommandContext(ctx, "systemctl", "enable", "3x-ui-pg-maintenance.timer").Run()
+}
+
 func (c SystemdTimerController) DisableAndStopTimer(ctx context.Context) error {
-	disableErr := exec.CommandContext(ctx, "systemctl", "disable", "--now", "3x-ui-pg-maintenance.timer").Run()
-	stopErr := exec.CommandContext(ctx, "systemctl", "stop", "3x-ui-pg-maintenance.timer").Run()
-	if disableErr != nil && stopErr != nil {
-		return errors.Join(disableErr, stopErr)
+	timerPath := filepath.Join(c.UnitDir, "3x-ui-pg-maintenance.timer")
+	_, statErr := os.Lstat(timerPath)
+	unitExists := !errors.Is(statErr, os.ErrNotExist)
+	var errs []error
+	if unitExists {
+		if err := exec.CommandContext(ctx, "systemctl", "disable", "--now", "3x-ui-pg-maintenance.timer").Run(); err != nil {
+			errs = append(errs, fmt.Errorf("disable timer: %w", err))
+		}
 	}
-	return disableErr
+	if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "3x-ui-pg-maintenance.timer").Run() == nil {
+		if err := exec.CommandContext(ctx, "systemctl", "stop", "3x-ui-pg-maintenance.timer").Run(); err != nil {
+			errs = append(errs, fmt.Errorf("stop timer: %w", err))
+		}
+	}
+	if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "3x-ui-pg-maintenance.timer").Run() == nil {
+		errs = append(errs, errors.New("3x-ui-pg-maintenance.timer is still active"))
+	}
+	if unitExists && exec.CommandContext(ctx, "systemctl", "is-enabled", "--quiet", "3x-ui-pg-maintenance.timer").Run() == nil {
+		errs = append(errs, errors.New("3x-ui-pg-maintenance.timer is still enabled"))
+	}
+	return errors.Join(errs...)
 }
 
 func (c SystemdTimerController) DaemonReload(ctx context.Context) error {
@@ -122,7 +142,7 @@ type ApplySetupResult struct {
 
 // ApplySetup holds host-first and exclusive PostgreSQL coordination continuously across
 // host preparation, SQL provisioning, runner enrollment validation, and atomic bundle publication.
-func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, error) {
+func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResult, retErr error) {
 	if runtime.GOOS != "linux" || isContainerHost() {
 		return ApplySetupResult{}, &SetupError{
 			Reason:   "unsupported_host",
@@ -152,14 +172,24 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 		return ApplySetupResult{}, err
 	}
 	publishStarted := false
-	restoreTimerIfNeeded := func() {
-		if !publishStarted && wasActive {
-			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = req.Timer.StartTimer(bgCtx)
+	timerDisabledForPublish := false
+	defer func() {
+		if publishStarted || retErr == nil {
+			return
 		}
-	}
-	defer restoreTimerIfNeeded()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if timerDisabledForPublish && wasEnabled {
+			if err := req.Timer.EnableTimer(bgCtx); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore prior enabled timer: %w", err))
+			}
+		}
+		if wasActive {
+			if err := req.Timer.StartTimer(bgCtx); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore prior active timer: %w", err))
+			}
+		}
+	}()
 
 	svcState, err := req.Timer.ServiceActiveState(ctx)
 	if err != nil {
@@ -385,16 +415,23 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 	_, priorEnrollErr := os.Lstat(priorEnrollPath)
 	hadPriorEnrollment := priorEnrollErr == nil
 
-	// Snapshot every existing live file into a same-directory backup before publishing anything.
+	// Snapshot every existing live file into same-directory backups kept separate from staged temp files.
+	cleanupBackups := func() {
+		for _, spec := range liveFiles {
+			if spec.backupPath != "" {
+				_ = os.Remove(spec.backupPath)
+			}
+		}
+	}
 	for i := range liveFiles {
 		backupPath, existed, err := backupExistingFile(liveFiles[i].livePath, "."+filepath.Base(liveFiles[i].livePath)+".bak.")
 		if err != nil {
+			cleanupBackups()
 			return ApplySetupResult{}, fmt.Errorf("backup prior %s: %w", filepath.Base(liveFiles[i].livePath), err)
 		}
 		if existed {
 			liveFiles[i].backupPath = backupPath
 			liveFiles[i].existed = true
-			trackTemp(backupPath)
 		}
 	}
 
@@ -404,6 +441,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 	if !hadHostLock {
 		newLock, err := createHostLockExclusive(ctx, enrollment, stateUID, stateGID)
 		if err != nil {
+			cleanupBackups()
 			if errors.Is(err, os.ErrExist) {
 				return ApplySetupResult{}, errors.New("PostgreSQL maintenance host lock appeared concurrently; retry setup")
 			}
@@ -411,6 +449,27 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 		}
 		hostLock = newLock
 		createdLock = true
+	}
+
+	// Durably disable the prior timer and write the root-owned publication guard before any live rename,
+	// so SIGKILL or reboot mid-publication cannot auto-start or manually execute an unknown bundle.
+	if wasEnabled {
+		if err := req.Timer.DisableAndStopTimer(ctx); err != nil {
+			cleanupBackups()
+			if createdLock && !hadPriorEnrollment {
+				_ = os.Remove(lockPath)
+			}
+			return ApplySetupResult{}, fmt.Errorf("disable timer before publication: %w", err)
+		}
+		timerDisabledForPublish = true
+	}
+	pubMarkerPath := filepath.Join(req.Paths.StateDir, SetupPublicationMarker)
+	if err := writeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+		cleanupBackups()
+		if createdLock && !hadPriorEnrollment {
+			_ = os.Remove(lockPath)
+		}
+		return ApplySetupResult{}, fmt.Errorf("write publication guard: %w", err)
 	}
 
 	publishStarted = true
@@ -460,11 +519,50 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 			pubErr = fmt.Errorf("daemon_reload: %w", err)
 		}
 	}
+	if pubErr == nil {
+		for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
+			if err := syncDir(dir); err != nil {
+				pubErr = fmt.Errorf("sync %s: %w", dir, err)
+				break
+			}
+		}
+	}
+	if pubErr == nil {
+		if req.beforePublishStep != nil {
+			if err := req.beforePublishStep("final_lease_check"); err != nil {
+				pubErr = fmt.Errorf("final_lease_check: %w", err)
+			}
+		}
+	}
+	if pubErr == nil {
+		if err := revalidateSessionUnderLease(ctx, session, coord, req.ExpectedTarget); err != nil {
+			pubErr = fmt.Errorf("final lease check: %w", err)
+		}
+	}
 
 	if pubErr == nil {
-		syncDirQuiet(filepath.Dir(req.Paths.RunnerBin))
-		syncDirQuiet(req.Paths.StateDir)
-		syncDirQuiet(req.Paths.UnitDir)
+		if err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+			pubErr = fmt.Errorf("clear publication guard: %w", err)
+		}
+	}
+
+	if pubErr == nil {
+		cleanupBackups()
+		if timerDisabledForPublish && wasEnabled {
+			restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 15*time.Second)
+			var timerErr error
+			if err := req.Timer.EnableTimer(restoreCtx); err != nil {
+				timerErr = errors.Join(timerErr, fmt.Errorf("re-enable timer after commit: %w", err))
+			} else if wasActive {
+				if err := req.Timer.StartTimer(restoreCtx); err != nil {
+					timerErr = errors.Join(timerErr, fmt.Errorf("restart timer after commit: %w", err))
+				}
+			}
+			cancelRestore()
+			if timerErr != nil {
+				return ApplySetupResult{}, fmt.Errorf("bundle committed cleanly, but restoring previous timer state failed: %w", timerErr)
+			}
+		}
 		return ApplySetupResult{
 			Enrollment:      enrollment,
 			State:           state,
@@ -473,21 +571,35 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 		}, nil
 	}
 
+	// Clean up unused backups for files whose live paths were never modified.
+	for i := publishedCount; i < len(liveFiles); i++ {
+		if liveFiles[i].backupPath != "" {
+			_ = os.Remove(liveFiles[i].backupPath)
+			liveFiles[i].backupPath = ""
+		}
+	}
+
 	// Roll back every published file in reverse order using a fresh non-cancelled context.
+	// Retain any backup copy whose restoration fails so prior bytes stay recoverable on disk.
 	rbCtx, cancelRB := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelRB()
 	var rbErr error
+	var retainedBackups []string
 	for i := publishedCount - 1; i >= 0; i-- {
 		spec := liveFiles[i]
 		if req.beforeRollbackStep != nil {
 			if err := req.beforeRollbackStep(spec.step); err != nil {
 				rbErr = errors.Join(rbErr, fmt.Errorf("rollback %s: %w", spec.step, err))
+				if spec.backupPath != "" {
+					retainedBackups = append(retainedBackups, spec.backupPath)
+				}
 				continue
 			}
 		}
 		if spec.existed {
 			if err := os.Rename(spec.backupPath, spec.livePath); err != nil {
 				rbErr = errors.Join(rbErr, fmt.Errorf("restore %s: %w", filepath.Base(spec.livePath), err))
+				retainedBackups = append(retainedBackups, spec.backupPath)
 			}
 		} else {
 			if err := os.Remove(spec.livePath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -500,9 +612,11 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 			rbErr = errors.Join(rbErr, fmt.Errorf("rollback daemon-reload: %w", err))
 		}
 	}
-	syncDirQuiet(filepath.Dir(req.Paths.RunnerBin))
-	syncDirQuiet(req.Paths.StateDir)
-	syncDirQuiet(req.Paths.UnitDir)
+	for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
+		if err := syncDir(dir); err != nil {
+			rbErr = errors.Join(rbErr, fmt.Errorf("rollback sync %s: %w", dir, err))
+		}
+	}
 
 	if rbErr == nil && createdLock && !hadPriorEnrollment {
 		if _, statErr := os.Lstat(priorEnrollPath); errors.Is(statErr, os.ErrNotExist) {
@@ -511,22 +625,41 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (ApplySetupResult, e
 	}
 
 	if rbErr == nil {
-		if wasActive && hadPriorEnrollment {
-			if startErr := req.Timer.StartTimer(rbCtx); startErr != nil {
-				rbErr = fmt.Errorf("restore prior active timer: %w", startErr)
+		if err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+			rbErr = errors.Join(rbErr, fmt.Errorf("clear publication guard after rollback: %w", err))
+		}
+	}
+
+	if rbErr == nil && hadPriorEnrollment {
+		if timerDisabledForPublish && wasEnabled {
+			if err := req.Timer.EnableTimer(rbCtx); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("restore prior enabled timer: %w", err))
+			}
+		}
+		if rbErr == nil && wasActive {
+			if err := req.Timer.StartTimer(rbCtx); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("restore prior active timer: %w", err))
 			}
 		}
 	}
 
 	if rbErr != nil {
-		// Fail closed across reboot when rollback is incomplete or uncertain.
-		_ = req.Timer.DisableAndStopTimer(rbCtx)
+		// Fail closed across reboot when rollback or timer restoration is incomplete.
+		disableErr := req.Timer.DisableAndStopTimer(rbCtx)
+		timerDetail := "verified 3x-ui-pg-maintenance.timer is stopped and disabled to fail closed across reboot"
+		if disableErr != nil {
+			timerDetail = "failed to verify that 3x-ui-pg-maintenance.timer is stopped and disabled; run 'systemctl disable --now 3x-ui-pg-maintenance.timer' immediately"
+		}
+		backupDetail := ""
+		if len(retainedBackups) > 0 {
+			backupDetail = " Retained backup file(s): " + strings.Join(retainedBackups, ", ") + "."
+		}
 		return ApplySetupResult{}, &SetupError{
 			Reason: "bundle_publication_failed_closed",
-			Guidance: "setup publication failed and rollback was incomplete; stopped and disabled 3x-ui-pg-maintenance.timer " +
-				"to prevent a half-published bundle from running across reboot. Existing state, cooldown, and recovery evidence were preserved; " +
-				"re-run setup or run --uninstall explicitly to repair",
-			Cause: errors.Join(pubErr, rbErr),
+			Guidance: "setup publication failed and rollback was incomplete; " + timerDetail + ". " +
+				"Publication guard (" + pubMarkerPath + "), state, cooldown, and recovery evidence were preserved." +
+				backupDetail + " Re-run setup or run --uninstall explicitly to repair",
+			Cause: errors.Join(pubErr, rbErr, disableErr),
 		}
 	}
 
@@ -704,9 +837,37 @@ func backupExistingFile(livePath, prefix string) (string, bool, error) {
 	return bakPath, true, nil
 }
 
-func syncDirQuiet(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
+func writeDurablePublicationMarker(markerPath, stateDir string) error {
+	if err := checkRegularTarget(markerPath); err != nil {
+		return err
 	}
+	staged, err := stageBytes(stateDir, "."+SetupPublicationMarker+".", []byte("in_progress\n"), 0o644, -1, -1)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(staged, markerPath); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	return syncDir(stateDir)
+}
+
+func removeDurablePublicationMarker(markerPath, stateDir string) error {
+	if err := os.Remove(markerPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDir(stateDir)
+}
+
+func syncDir(dir string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	return errors.Join(syncErr, closeErr)
 }

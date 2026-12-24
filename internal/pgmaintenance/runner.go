@@ -124,6 +124,10 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 	if runtime.GOOS != "linux" || isContainerHost() {
 		return State{Version: StateVersion, Outcome: OutcomeUnsupported, Reason: "unsupported_host"}, nil
 	}
+	if SetupPublicationIncomplete() {
+		return State{Version: StateVersion, Outcome: OutcomePreflightFailed, Reason: "setup_publication_incomplete"},
+			errors.New("PostgreSQL maintenance setup publication was interrupted; re-run host setup or uninstall first")
+	}
 	enrollmentPath := EnrollmentPath()
 	enrollment, err := ReadEnrollment(enrollmentPath)
 	if err != nil {

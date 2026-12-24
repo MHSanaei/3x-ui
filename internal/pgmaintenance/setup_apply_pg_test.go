@@ -2,9 +2,11 @@ package pgmaintenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,9 +22,12 @@ type fakeTimerController struct {
 	serviceState   string
 	stopCalls      int
 	startCalls     int
+	enableCalls    int
 	disableCalls   int
 	reloadCalls    int
 	failStart      error
+	failEnable     error
+	failDisable    error
 	failDaemonRel  error
 	failNextReload bool
 }
@@ -47,8 +52,20 @@ func (f *fakeTimerController) StartTimer(_ context.Context) error {
 	return nil
 }
 
+func (f *fakeTimerController) EnableTimer(_ context.Context) error {
+	f.enableCalls++
+	if f.failEnable != nil {
+		return f.failEnable
+	}
+	f.enabled = true
+	return nil
+}
+
 func (f *fakeTimerController) DisableAndStopTimer(_ context.Context) error {
 	f.disableCalls++
+	if f.failDisable != nil {
+		return f.failDisable
+	}
 	f.enabled = false
 	f.active = false
 	return nil
@@ -299,10 +316,11 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 		t.Fatalf("active service refusal = %v, timer.active=%t", err, activeTimer.active)
 	}
 
-	// 5. Injected failure before EVERY publication step must roll back v2 to coherent v1, preserve inode & cooldown, and restart prior active timer.
+	// 5. Injected failure before EVERY publication step (including final lease check) must roll back v2 to coherent v1,
+	// clear the publication guard, preserve inode & cooldown, and restore prior enabled+active timer state.
 	publishSteps := []string{
 		"publish_runner", "publish_env", "publish_service", "publish_timer",
-		"publish_state", "publish_enrollment", "daemon_reload",
+		"publish_state", "publish_enrollment", "daemon_reload", "final_lease_check",
 	}
 	for _, failStep := range publishSteps {
 		t.Run("rollback_before_"+failStep, func(t *testing.T) {
@@ -324,8 +342,8 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 			if !errors.As(err, &se) || se.Reason != "bundle_publication_rolled_back" {
 				t.Fatalf("step %s err = %v, want bundle_publication_rolled_back", failStep, err)
 			}
-			if !rbTimer.active || rbTimer.disableCalls != 0 {
-				t.Fatalf("step %s did not restore prior active timer: active=%t disableCalls=%d", failStep, rbTimer.active, rbTimer.disableCalls)
+			if !rbTimer.enabled || !rbTimer.active || SetupPublicationIncomplete() {
+				t.Fatalf("step %s did not restore timer/clear guard: enabled=%t active=%t guard=%t", failStep, rbTimer.enabled, rbTimer.active, SetupPublicationIncomplete())
 			}
 			runnerBytes, err := os.ReadFile(runnerBin)
 			if err != nil || !strings.Contains(string(runnerBytes), "runner-v1") {
@@ -346,40 +364,147 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 		})
 	}
 
-	// 6. Rollback failure must FAIL CLOSED across reboot (disable+stop timer) while preserving lock inode and evidence.
-	failClosedTimer := &fakeTimerController{enabled: true, active: true}
-	_, err = ApplySetup(ctx, ApplySetupRequest{
-		PanelDSN:        panelDSN,
-		MaintainDSN:     panelDSN,
-		Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
-		Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
-		Timer:           failClosedTimer,
-		StageEnrollment: makeStageEnroll("v2"),
-		beforePublishStep: func(step string) error {
-			if step == "publish_enrollment" {
-				return errors.New("injected publish error")
-			}
-			return nil
-		},
-		beforeRollbackStep: func(step string) error {
-			if step == "publish_runner" {
-				return errors.New("injected rollback error")
-			}
-			return nil
-		},
+	// 5b. Pre-publication error must report timer restart failure truthfully instead of swallowing it.
+	t.Run("pre_publication_error_reports_timer_restart_failure", func(t *testing.T) {
+		badTimer := &fakeTimerController{enabled: true, active: true, failStart: errors.New("injected start error")}
+		_, err := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:    panelDSN,
+			MaintainDSN: panelDSN,
+			Plan:        ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:       BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+			Timer:       badTimer,
+			Prepare: func(context.Context, database.PostgresCoordinationOwner, *PreflightSession, *ApplySetupPlan) error {
+				return errors.New("injected prepare failure")
+			},
+			StageEnrollment: makeStageEnroll("v2"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "injected prepare failure") || !strings.Contains(err.Error(), "injected start error") {
+			t.Fatalf("pre-publication error dropped timer restart failure: %v", err)
+		}
 	})
-	if !errors.As(err, &se) || se.Reason != "bundle_publication_failed_closed" {
-		t.Fatalf("incomplete rollback err = %v, want bundle_publication_failed_closed", err)
+
+	// 6. Rollback failure on runner, env, and state must RETAIN actual old backup bytes, keep publication guard,
+	// fail closed across reboot, and report timer disable failures truthfully without leaking DSNs.
+	for _, tc := range []struct {
+		step         string
+		backupDir    string
+		backupGlob   string
+		wantContains string
+		wantMode     os.FileMode
+	}{
+		{step: "publish_runner", backupDir: filepath.Dir(runnerBin), backupGlob: ".3x-ui-pg-maintenance.bak.*", wantContains: "runner-v1", wantMode: 0o755},
+		{step: "publish_env", backupDir: stateDir, backupGlob: ".runner.env.bak.*", wantContains: "XUI_PG_MAINTENANCE_DATA_DIR=", wantMode: 0o640},
+		{step: "publish_state", backupDir: stateDir, backupGlob: ".state.json.bak.*", wantContains: `"completed_verified"`, wantMode: 0o640},
+	} {
+		t.Run("incomplete_rollback_retains_backup_"+tc.step, func(t *testing.T) {
+			_, cleanErr := ApplySetup(ctx, ApplySetupRequest{
+				PanelDSN:        panelDSN,
+				MaintainDSN:     panelDSN,
+				Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+				Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV1, ServiceSrc: svcV1, TimerSrc: timerV1, RunnerUID: -1, RunnerGID: -1},
+				Timer:           &fakeTimerController{},
+				StageEnrollment: makeStageEnroll("v1"),
+			})
+			if cleanErr != nil {
+				t.Fatalf("reset v1: %v", cleanErr)
+			}
+			if err := WriteState(StatePath(), seededState); err != nil {
+				t.Fatal(err)
+			}
+
+			failClosedTimer := &fakeTimerController{enabled: true, active: true}
+			_, err := ApplySetup(ctx, ApplySetupRequest{
+				PanelDSN:        panelDSN,
+				MaintainDSN:     panelDSN,
+				Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+				Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+				Timer:           failClosedTimer,
+				StageEnrollment: makeStageEnroll("v2"),
+				beforePublishStep: func(step string) error {
+					if step == "publish_enrollment" {
+						return errors.New("injected publish error")
+					}
+					return nil
+				},
+				beforeRollbackStep: func(step string) error {
+					if step == tc.step {
+						return errors.New("injected rollback error on " + tc.step)
+					}
+					return nil
+				},
+			})
+			if !errors.As(err, &se) || se.Reason != "bundle_publication_failed_closed" {
+				t.Fatalf("incomplete rollback err = %v, want bundle_publication_failed_closed", err)
+			}
+			if failClosedTimer.enabled || failClosedTimer.active || failClosedTimer.disableCalls == 0 {
+				t.Fatalf("incomplete rollback did not fail closed across reboot: %+v", failClosedTimer)
+			}
+			if !SetupPublicationIncomplete() {
+				t.Fatal("incomplete rollback removed publication.in_progress guard")
+			}
+			if st, runErr := NewRunner().Run(ctx); runErr == nil || st.Reason != "setup_publication_incomplete" {
+				t.Fatalf("runner ran despite incomplete publication: state=%+v err=%v", st, runErr)
+			}
+			matches, globErr := filepath.Glob(filepath.Join(tc.backupDir, tc.backupGlob))
+			if globErr != nil || len(matches) == 0 {
+				t.Fatalf("backup file for %s was deleted instead of retained (glob=%s, err=%v)", tc.step, tc.backupGlob, globErr)
+			}
+			bakPath := matches[len(matches)-1]
+			bakInfo, statErr := os.Stat(bakPath)
+			if statErr != nil || bakInfo.Mode().Perm() != tc.wantMode {
+				t.Fatalf("retained backup %s mode = %v, want %v (err=%v)", bakPath, bakInfo.Mode().Perm(), tc.wantMode, statErr)
+			}
+			bakBytes, readErr := os.ReadFile(bakPath)
+			if readErr != nil || !strings.Contains(string(bakBytes), tc.wantContains) {
+				t.Fatalf("retained backup %s missing expected prior bytes: %v", bakPath, readErr)
+			}
+			if strings.Contains(err.Error(), "Provision-Secret-Password") {
+				t.Fatalf("fail-closed guidance leaked secret: %v", err)
+			}
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+			if lockInfoAfter, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoAfter) {
+				t.Fatalf("fail-closed rollback altered host lock inode: %v", err)
+			}
+		})
 	}
-	if failClosedTimer.enabled || failClosedTimer.active || failClosedTimer.disableCalls == 0 {
-		t.Fatalf("incomplete rollback did not fail closed across reboot: %+v", failClosedTimer)
-	}
-	if lockInfoAfter, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoAfter) {
-		t.Fatalf("fail-closed rollback removed or replaced host lock inode: %v", err)
-	}
-	if preservedState, err := ReadState(StatePath()); err != nil || !preservedState.LastSuccessUTC.Equal(cooldownTime) {
-		t.Fatalf("fail-closed rollback erased cooldown evidence: %+v, %v", preservedState, err)
-	}
+
+	// 6b. If DisableAndStopTimer itself fails during fail-closed handling, report truthfully and never claim disabled.
+	t.Run("incomplete_rollback_reports_disable_failure_truthfully", func(t *testing.T) {
+		disableFailTimer := &fakeTimerController{enabled: false, active: true, failDisable: errors.New("systemctl disable failed")}
+		_, err := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+			Timer:           disableFailTimer,
+			StageEnrollment: makeStageEnroll("v2"),
+			beforePublishStep: func(step string) error {
+				if step == "publish_enrollment" {
+					return errors.New("injected publish error")
+				}
+				return nil
+			},
+			beforeRollbackStep: func(step string) error {
+				if step == "publish_runner" {
+					return errors.New("injected rollback error")
+				}
+				return nil
+			},
+		})
+		if !errors.As(err, &se) || se.Reason != "bundle_publication_failed_closed" {
+			t.Fatalf("err = %v, want bundle_publication_failed_closed", err)
+		}
+		if !strings.Contains(se.Guidance, "failed to verify") || !errors.Is(err, disableFailTimer.failDisable) {
+			t.Fatalf("guidance falsely claimed timer disabled or dropped disableErr: guidance=%q err=%v", se.Guidance, err)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(filepath.Dir(runnerBin), ".3x-ui-pg-maintenance.bak.*")); len(matches) > 0 {
+			for _, m := range matches {
+				_ = os.Remove(m)
+			}
+		}
+	})
 
 	// 7. Subsequent retry succeeds cleanly, publishes v2, and keeps the exact same host lock inode and cooldown history.
 	retryTimer := &fakeTimerController{enabled: false, active: false}
@@ -475,4 +600,301 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 			t.Fatalf("failed enrollment unlinked or replaced pre-existing host lock inode: err=%v", err)
 		}
 	})
+}
+
+type fileTimerState struct {
+	Enabled bool `json:"enabled"`
+	Active  bool `json:"active"`
+}
+
+type fileTimerController struct {
+	path string
+}
+
+func (c fileTimerController) read() fileTimerState {
+	var st fileTimerState
+	if data, err := os.ReadFile(c.path); err == nil {
+		_ = json.Unmarshal(data, &st)
+	}
+	return st
+}
+
+func (c fileTimerController) write(st fileTimerState) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(c.path, data, 0o600)
+}
+
+func (c fileTimerController) StopTimer(_ context.Context) (bool, bool, error) {
+	st := c.read()
+	wasEnabled, wasActive := st.Enabled, st.Active
+	st.Active = false
+	return wasEnabled, wasActive, c.write(st)
+}
+
+func (c fileTimerController) ServiceActiveState(_ context.Context) (string, error) { return "", nil }
+
+func (c fileTimerController) StartTimer(_ context.Context) error {
+	st := c.read()
+	st.Active = true
+	return c.write(st)
+}
+
+func (c fileTimerController) EnableTimer(_ context.Context) error {
+	st := c.read()
+	st.Enabled = true
+	return c.write(st)
+}
+
+func (c fileTimerController) DisableAndStopTimer(_ context.Context) error {
+	return c.write(fileTimerState{Enabled: false, Active: false})
+}
+
+func (c fileTimerController) DaemonReload(_ context.Context) error { return nil }
+
+func TestApplySetupCrashHelper(t *testing.T) {
+	if os.Getenv("XUI_TEST_APPLY_CRASH_HELPER") != "1" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	panelDSN := os.Getenv("XUI_TEST_CRASH_DSN")
+	dataDir := os.Getenv("XUI_TEST_CRASH_DATADIR")
+	fakeRepack := os.Getenv("XUI_TEST_CRASH_REPACK")
+	sysID := os.Getenv("XUI_TEST_CRASH_SYSID")
+	stateDir := os.Getenv(StateDirEnv)
+	runnerBin := os.Getenv("XUI_TEST_CRASH_RUNNER")
+	unitDir := os.Getenv("XUI_TEST_CRASH_UNITDIR")
+	panelBin := os.Getenv("XUI_TEST_CRASH_PANELBIN")
+	svcSrc := os.Getenv("XUI_TEST_CRASH_SVCSRC")
+	timerSrc := os.Getenv("XUI_TEST_CRASH_TIMERSRC")
+	timerFile := os.Getenv("XUI_TEST_CRASH_TIMERFILE")
+	readyFile := os.Getenv("XUI_TEST_CRASH_READYFILE")
+
+	_, err := ApplySetup(ctx, ApplySetupRequest{
+		PanelDSN:    panelDSN,
+		MaintainDSN: panelDSN,
+		Plan:        ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+		Paths:       BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelBin, ServiceSrc: svcSrc, TimerSrc: timerSrc, RunnerUID: -1, RunnerGID: -1},
+		Timer:       fileTimerController{path: timerFile},
+		StageEnrollment: func(ctx context.Context, owner database.PostgresCoordinationOwner, _ string, plan ApplySetupPlan) (Enrollment, State, error) {
+			s, err := OpenPreflightSession(ctx, panelDSN)
+			if err != nil {
+				return Enrollment{}, State{}, err
+			}
+			defer s.Close()
+			if err := database.VerifyExclusivePostgresCoordination(ctx, s.conn, owner); err != nil {
+				return Enrollment{}, State{}, err
+			}
+			e := Enrollment{
+				Version: EnrollmentVersion, Database: s.Config.Database, Host: s.Config.Host, Port: s.Config.Port,
+				SystemIdentifier: sysID, DatabaseOID: s.DatabaseOID, RelationOID: s.RelationOID,
+				PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5", DataDir: plan.DataDir, EnrolledUTC: time.Now().UTC(),
+			}
+			st := newState()
+			st.EnrolledTarget = TargetKey(e)
+			if existing, err := ReadState(StatePath()); err == nil && existing.EnrolledTarget == st.EnrolledTarget {
+				st.LastAttemptLocalDate = existing.LastAttemptLocalDate
+				st.LastAttemptUTC = existing.LastAttemptUTC
+				st.LastSuccessUTC = existing.LastSuccessUTC
+				if existing.Outcome == OutcomeCompletedVerified {
+					st.Outcome = existing.Outcome
+				}
+			}
+			return e, st, nil
+		},
+		beforePublishStep: func(step string) error {
+			if step == "publish_enrollment" {
+				if err := os.WriteFile(readyFile, []byte("ready\n"), 0o600); err != nil {
+					return err
+				}
+				time.Sleep(30 * time.Second)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("crash helper unexpectedly exited before kill: %v", err)
+	}
+}
+
+func TestApplySetupAbruptKillFailClosed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux host")
+	}
+	adminConn, _, panelDSN, _, _, dataDir := setupDisposableProvisionDB(t, "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE", true)
+	stateDir := t.TempDir()
+	t.Setenv(StateDirEnv, stateDir)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+
+	var sysID string
+	if err := adminConn.QueryRow(ctx, `SELECT system_identifier::text FROM pg_catalog.pg_control_system()`).Scan(&sysID); err != nil {
+		t.Fatal(err)
+	}
+	fakeRepack := filepath.Join(t.TempDir(), "pg_repack")
+	if err := os.WriteFile(fakeRepack, []byte("#!/bin/sh\necho 'pg_repack 1.5.3'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unitDir := filepath.Join(t.TempDir(), "systemd")
+	runnerBin := filepath.Join(t.TempDir(), "libexec", "3x-ui-pg-maintenance")
+	panelV1, svcV1, timerV1 := writeTestBundleSources(t, "v1")
+	panelV2, svcV2, timerV2 := writeTestBundleSources(t, "v2")
+	timerFile := filepath.Join(t.TempDir(), "timer-state.json")
+	timerCtrl := fileTimerController{path: timerFile}
+	if err := timerCtrl.write(fileTimerState{Enabled: true, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	stageEnroll := func(ctx context.Context, owner database.PostgresCoordinationOwner, _ string, plan ApplySetupPlan) (Enrollment, State, error) {
+		s, err := OpenPreflightSession(ctx, panelDSN)
+		if err != nil {
+			return Enrollment{}, State{}, err
+		}
+		defer s.Close()
+		if err := database.VerifyExclusivePostgresCoordination(ctx, s.conn, owner); err != nil {
+			return Enrollment{}, State{}, err
+		}
+		e := Enrollment{
+			Version: EnrollmentVersion, Database: s.Config.Database, Host: s.Config.Host, Port: s.Config.Port,
+			SystemIdentifier: sysID, DatabaseOID: s.DatabaseOID, RelationOID: s.RelationOID,
+			PgRepackVersion: "1.5.3", PgstattupleVersion: "1.5", DataDir: plan.DataDir, EnrolledUTC: time.Now().UTC(),
+		}
+		st := newState()
+		st.EnrolledTarget = TargetKey(e)
+		if existing, err := ReadState(StatePath()); err == nil && existing.EnrolledTarget == st.EnrolledTarget {
+			st.LastAttemptLocalDate = existing.LastAttemptLocalDate
+			st.LastAttemptUTC = existing.LastAttemptUTC
+			st.LastSuccessUTC = existing.LastSuccessUTC
+			if existing.Outcome == OutcomeCompletedVerified {
+				st.Outcome = existing.Outcome
+			}
+		}
+		return e, st, nil
+	}
+
+	// Seed coherent v1 bundle with verified cooldown history and enabled+active timer.
+	resV1, err := ApplySetup(ctx, ApplySetupRequest{
+		PanelDSN:        panelDSN,
+		MaintainDSN:     panelDSN,
+		Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+		Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV1, ServiceSrc: svcV1, TimerSrc: timerV1, RunnerUID: -1, RunnerGID: -1},
+		Timer:           timerCtrl,
+		StageEnrollment: stageEnroll,
+	})
+	if err != nil {
+		t.Fatalf("seed v1: %v", err)
+	}
+	cooldownTime := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
+	seeded := resV1.State
+	seeded.Outcome = OutcomeCompletedVerified
+	seeded.LastAttemptLocalDate = "2026-12-23"
+	seeded.LastAttemptUTC = cooldownTime
+	seeded.LastSuccessUTC = cooldownTime
+	seeded.LastObservedUTC = time.Now().UTC().Truncate(time.Second)
+	if err := WriteState(StatePath(), seeded); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := hostLockPath(resV1.Enrollment.Host, resV1.Enrollment.Port, resV1.Enrollment.Database)
+	lockInfoBefore, err := os.Lstat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Spawn a real subprocess that pauses mid-publication, then abruptly SIGKILL it.
+	readyFile := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestApplySetupCrashHelper$")
+	cmd.Env = append(os.Environ(),
+		"XUI_TEST_APPLY_CRASH_HELPER=1",
+		"XUI_TEST_CRASH_DSN="+panelDSN,
+		"XUI_TEST_CRASH_DATADIR="+dataDir,
+		"XUI_TEST_CRASH_REPACK="+fakeRepack,
+		"XUI_TEST_CRASH_SYSID="+sysID,
+		StateDirEnv+"="+stateDir,
+		"XUI_TEST_CRASH_RUNNER="+runnerBin,
+		"XUI_TEST_CRASH_UNITDIR="+unitDir,
+		"XUI_TEST_CRASH_PANELBIN="+panelV2,
+		"XUI_TEST_CRASH_SVCSRC="+svcV2,
+		"XUI_TEST_CRASH_TIMERSRC="+timerV2,
+		"XUI_TEST_CRASH_TIMERFILE="+timerFile,
+		"XUI_TEST_CRASH_READYFILE="+readyFile,
+	)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start crash helper: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatal("crash helper did not reach publication boundary in time")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("SIGKILL crash helper: %v", err)
+	}
+	_ = cmd.Wait()
+
+	// After abrupt SIGKILL: timer is durably disabled+stopped across reboot, publication guard exists,
+	// runner and activation refuse execution, and backups/cooldown/lock inode survive intact.
+	afterKillTimer := timerCtrl.read()
+	if afterKillTimer.Enabled || afterKillTimer.Active {
+		t.Fatalf("timer remained enabled/active across abrupt kill: %+v", afterKillTimer)
+	}
+	if !SetupPublicationIncomplete() {
+		t.Fatal("publication.in_progress marker missing after abrupt kill")
+	}
+	if st, runErr := NewRunner().Run(ctx); runErr == nil || st.Reason != "setup_publication_incomplete" {
+		t.Fatalf("runner executed after abrupt kill: state=%+v err=%v", st, runErr)
+	}
+	if err := WithVerifiedEnrollment(ctx, panelDSN, "", func() error { return nil }); err == nil || !strings.Contains(err.Error(), "publication is incomplete") {
+		t.Fatalf("activation accepted incomplete publication: %v", err)
+	}
+	envPath := filepath.Join(t.TempDir(), "x-ui")
+	if err := os.WriteFile(envPath, []byte("XUI_DB_TYPE=postgres\nXUI_DB_DSN="+panelDSN+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostSt := InspectHostStatus(ctx, envPath)
+	if hostSt.PreflightOK || hostSt.PreflightReason != "setup_publication_incomplete" || hostSt.EnrollmentHealthy || hostSt.PanelStatus == StatusReady {
+		t.Fatalf("status did not report incomplete publication: %+v", hostSt)
+	}
+	runnerBaks, _ := filepath.Glob(filepath.Join(filepath.Dir(runnerBin), ".3x-ui-pg-maintenance.bak.*"))
+	if len(runnerBaks) == 0 {
+		t.Fatal("v1 runner backup missing after abrupt kill")
+	}
+	if bakBytes, err := os.ReadFile(runnerBaks[0]); err != nil || !strings.Contains(string(bakBytes), "runner-v1") {
+		t.Fatalf("retained runner backup corrupted: %q, %v", string(bakBytes), err)
+	}
+	if lockInfoAfter, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoAfter) {
+		t.Fatalf("abrupt kill altered host lock inode: %v", err)
+	}
+
+	// Explicit retry succeeds cleanly, clears publication guard, commits v2, and keeps lock inode & cooldown history.
+	resRetry, err := ApplySetup(ctx, ApplySetupRequest{
+		PanelDSN:        panelDSN,
+		MaintainDSN:     panelDSN,
+		Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+		Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+		Timer:           timerCtrl,
+		StageEnrollment: stageEnroll,
+	})
+	if err != nil {
+		t.Fatalf("retry ApplySetup after abrupt kill: %v", err)
+	}
+	if SetupPublicationIncomplete() {
+		t.Fatal("publication.in_progress marker was not cleared after clean retry")
+	}
+	if resRetry.State.Outcome != OutcomeCompletedVerified || !resRetry.State.LastSuccessUTC.Equal(cooldownTime) {
+		t.Fatalf("retry lost cooldown history: %+v", resRetry.State)
+	}
+	if lockInfoFinal, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoFinal) {
+		t.Fatalf("retry changed host lock inode: %v", err)
+	}
 }

@@ -458,8 +458,13 @@ func TestProvisionAndEnrollCoordinateWithActiveOperations(t *testing.T) {
 	if _, err := OpenPreflightSession(ctx, panelDSN); !errors.As(err, &se) || se.Reason != "restore_pending" {
 		t.Fatalf("preflight during restore_pending = %v, want restore_pending", err)
 	}
-	if _, _, err := Enroll(ctx, cfg); err == nil || !strings.Contains(err.Error(), "restore is pending") {
-		t.Fatalf("Enroll during restore_pending = %v, want restore pending refusal", err)
+	if _, _, err := Enroll(ctx, cfg); err == nil || !errors.Is(err, database.ErrPostgresRestorePending) {
+		t.Fatalf("Enroll during restore_pending = %v, want ErrPostgresRestorePending", err)
+	}
+	for _, p := range []string{EnrollmentPath(), StatePath(), hostLockPath(cfg.Host, cfg.Port, cfg.Database)} {
+		if _, statErr := os.Lstat(p); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("rejected restore_pending enrollment left %s behind: %v", p, statErr)
+		}
 	}
 	if _, err := adminConn.Exec(ctx, `DROP SCHEMA xui_maintenance CASCADE`); err != nil {
 		t.Fatal(err)
@@ -494,6 +499,15 @@ func TestProvisionRepackDenyByDefaultACLsAndSafety(t *testing.T) {
 
 	assertRepackPrivileges := func(t *testing.T, adminConn *pgx.Conn, panelRole, unrelatedRole string) {
 		t.Helper()
+		allowOIDs := make(map[uint32]bool, len(OwnerModeRepackFunctions))
+		for _, sig := range OwnerModeRepackFunctions {
+			var oid int64
+			if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure($1)::oid::bigint`, sig).Scan(&oid); err != nil {
+				t.Fatalf("resolve allowlisted %s: %v", sig, err)
+			}
+			allowOIDs[uint32(oid)] = true
+		}
+
 		rows, err := adminConn.Query(ctx, `SELECT
 			p.oid::bigint,
 			pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)),
@@ -510,16 +524,6 @@ func TestProvisionRepackDenyByDefaultACLsAndSafety(t *testing.T) {
 		if err != nil {
 			t.Fatalf("query repack privileges: %v", err)
 		}
-		defer rows.Close()
-
-		allowOIDs := make(map[uint32]bool, len(OwnerModeRepackFunctions))
-		for _, sig := range OwnerModeRepackFunctions {
-			var oid int64
-			if err := adminConn.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure($1)::oid::bigint`, sig).Scan(&oid); err != nil {
-				t.Fatalf("resolve allowlisted %s: %v", sig, err)
-			}
-			allowOIDs[uint32(oid)] = true
-		}
 
 		allowCount, nonAllowCount := 0, 0
 		for rows.Next() {
@@ -527,6 +531,7 @@ func TestProvisionRepackDenyByDefaultACLsAndSafety(t *testing.T) {
 			var ident string
 			var panelExec, publicExec, unrelatedExec bool
 			if err := rows.Scan(&oid, &ident, &panelExec, &publicExec, &unrelatedExec); err != nil {
+				rows.Close()
 				t.Fatal(err)
 			}
 			wantPanel := allowOIDs[uint32(oid)]
@@ -536,13 +541,17 @@ func TestProvisionRepackDenyByDefaultACLsAndSafety(t *testing.T) {
 				nonAllowCount++
 			}
 			if publicExec || unrelatedExec || panelExec != wantPanel {
+				rows.Close()
 				t.Fatalf("function %s privileges panel=%t public=%t unrelated=%t (want panel=%t public=false unrelated=false)",
 					ident, panelExec, publicExec, unrelatedExec, wantPanel)
 			}
 		}
 		if err := rows.Err(); err != nil {
+			rows.Close()
 			t.Fatal(err)
 		}
+		rows.Close()
+
 		if allowCount != len(OwnerModeRepackFunctions) || nonAllowCount == 0 {
 			t.Fatalf("unexpected function counts: allow=%d nonAllow=%d", allowCount, nonAllowCount)
 		}

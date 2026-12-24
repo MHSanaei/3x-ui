@@ -171,40 +171,76 @@ func parseSystemdEnvironmentFiles(prop string) ([]string, error) {
 	return files, nil
 }
 
-// computeTraverseACLSpec returns the minimal setfacl -n -m spec for traversal without widening existing masks.
+func validACLPermBits(bits string) bool {
+	return len(bits) == 3 &&
+		(bits[0] == 'r' || bits[0] == '-') &&
+		(bits[1] == 'w' || bits[1] == '-') &&
+		(bits[2] == 'x' || bits[2] == '-')
+}
+
+// computeTraverseACLSpec returns the minimal setfacl -n -m spec for traversal
+// without broadening effective permissions of any existing group or named entry.
 func computeTraverseACLSpec(accessACL, runnerUser string) (string, error) {
 	hasMask := false
+	maskBits := ""
 	groupBits := ""
-	userPrefix := "user:" + runnerUser + ":"
-	for _, line := range strings.Split(accessACL, "\n") {
-		line = strings.TrimSpace(line)
+	hasLatentX := false
+
+	for _, rawLine := range strings.Split(accessACL, "\n") {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if idx := strings.IndexByte(line, '#'); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])
 		}
-		if strings.HasPrefix(line, userPrefix) {
-			return "", fmt.Errorf("existing runner ACL for %s does not permit traversal; adjust it explicitly", runnerUser)
+		if line == "" || strings.HasPrefix(line, "default:") {
+			continue
 		}
-		if strings.HasPrefix(line, "mask::") {
-			bits := strings.TrimSpace(strings.TrimPrefix(line, "mask::"))
-			if len(bits) != 3 || bits[2] != 'x' {
-				return "", errors.New("ACL mask blocks traversal; changing it could broaden other permissions")
+		parts := strings.Split(line, ":")
+		if len(parts) != 3 {
+			return "", fmt.Errorf("unsupported ACL entry %q; adjust traversal permissions explicitly", line)
+		}
+		kind, qual, bits := parts[0], parts[1], strings.TrimSpace(parts[2])
+		if !validACLPermBits(bits) {
+			return "", fmt.Errorf("unsupported ACL permission bits in %q; adjust traversal permissions explicitly", line)
+		}
+		switch kind {
+		case "user":
+			if qual == runnerUser {
+				return "", fmt.Errorf("existing runner ACL for %s does not permit traversal; adjust it explicitly", runnerUser)
+			}
+			if qual != "" && bits[2] == 'x' {
+				hasLatentX = true
+			}
+		case "group":
+			if qual == "" {
+				groupBits = bits
+			}
+			if bits[2] == 'x' {
+				hasLatentX = true
+			}
+		case "mask":
+			if qual != "" {
+				return "", fmt.Errorf("unsupported ACL mask entry %q; adjust traversal permissions explicitly", line)
 			}
 			hasMask = true
-		}
-		if strings.HasPrefix(line, "group::") {
-			groupBits = strings.TrimSpace(strings.TrimPrefix(line, "group::"))
+			maskBits = bits
+		case "other":
+		default:
+			return "", fmt.Errorf("unsupported ACL tag %q; adjust traversal permissions explicitly", kind)
 		}
 	}
 	if hasMask {
-		return fmt.Sprintf("u:%s:--x", runnerUser), nil
+		if maskBits[2] == 'x' {
+			return fmt.Sprintf("u:%s:--x", runnerUser), nil
+		}
+		if hasLatentX {
+			return "", errors.New("ACL mask blocks traversal and another group or named entry has latent execute permission; changing it could broaden other permissions")
+		}
+		return fmt.Sprintf("u:%s:--x,m::%sx", runnerUser, maskBits[:2]), nil
 	}
-	if len(groupBits) != 3 ||
-		(groupBits[0] != 'r' && groupBits[0] != '-') ||
-		(groupBits[1] != 'w' && groupBits[1] != '-') ||
-		(groupBits[2] != 'x' && groupBits[2] != '-') {
+	if !validACLPermBits(groupBits) {
 		return "", errors.New("cannot read group permissions from directory ACL")
 	}
 	return fmt.Sprintf("u:%s:--x,m::%sx", runnerUser, groupBits[:2]), nil

@@ -3,6 +3,7 @@ Description=3x-ui PostgreSQL clients one-shot maintenance
 After=postgresql.service
 Wants=postgresql.service
 ConditionPathExists=/etc/3x-ui/postgres-maintenance/enrollment.json
+ConditionPathExists=!/etc/3x-ui/postgres-maintenance/publication.in_progress
 
 [Service]
 Type=oneshot

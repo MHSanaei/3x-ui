@@ -177,7 +177,7 @@ if [[ "$UNINSTALL" == true ]]; then
   fi
   rm -f "$UNIT_DIR/3x-ui-pg-maintenance.service" "$UNIT_DIR/3x-ui-pg-maintenance.timer"
   systemctl daemon-reload
-  rm -f "$RUNNER_BIN"
+  rm -f "$RUNNER_BIN" "$STATE_DIR/publication.in_progress"
   log "PostgreSQL maintenance uninstalled. Enrollment, cooldown and recovery evidence were preserved in $STATE_DIR."
   if [[ -e "$STATE_DIR/compaction.operation" ]]; then
     log "Resolve the retained compaction marker using the host recovery procedure before reenrolling."
