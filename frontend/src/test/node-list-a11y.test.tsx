@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
@@ -72,7 +72,9 @@ describe('NodeList screen-reader names', () => {
   it('announces the node error from the status column', () => {
     renderList();
 
-    expect(screen.getByRole('img', { name: failing.lastError }).tagName).toBe('SPAN');
+    expect(screen.getByRole('button', { name: 'Offline' })).toHaveAccessibleDescription(
+      `${failing.lastError} Configuration Unknown Node offline.`,
+    );
   });
 
   it('names the enable switch', () => {
@@ -99,19 +101,16 @@ describe('NodeList frozen errors on a disabled row', () => {
       lastError: frozenProbe,
       configDirty: true,
     });
-    expect(screen.getByText('Disabled')).toBeTruthy();
-    expect(screen.getByText('Config sync paused')).toBeVisible();
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-    expect(screen.queryByText('Xray report')).toBeNull();
-    expect(screen.queryByRole('img', { name: `${frozenProbe} · ${frozenXray}` })).toBeNull();
-    expect(screen.queryByRole('img', { name: frozenProbe })).toBeNull();
-    expect(screen.queryByRole('img', { name: frozenXray })).toBeNull();
-    const status = screen.getByText('Disabled').closest('button');
-    expect(status).toBeTruthy();
-    fireEvent.focus(status as HTMLElement);
+    const status = screen.getByRole('button', { name: 'Disabled' });
+    expect(status).toHaveAccessibleDescription(configDescription(pausedSummary));
+    fireEvent.focus(status);
+
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip.textContent).not.toContain(frozenProbe);
-    expect(tooltip.textContent).not.toContain(frozenXray);
+    expect(tooltip).toHaveTextContent('Config sync paused');
+    expect(tooltip).not.toHaveTextContent('Config sync pending');
+    expect(tooltip).not.toHaveTextContent('Xray report');
+    expect(tooltip).not.toHaveTextContent(frozenProbe);
+    expect(tooltip).not.toHaveTextContent(frozenXray);
   });
 
   // The suppression is bounded to the Disabled presentation: a row showing Offline
@@ -120,20 +119,21 @@ describe('NodeList frozen errors on a disabled row', () => {
     renderList({ ...failing, enable: false });
 
     expect(screen.getByText('Offline')).toBeTruthy();
-    expect(screen.getByRole('img', { name: failing.lastError })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Offline' })).toHaveAccessibleDescription(
+      `${failing.lastError} Configuration Unknown Node offline.`,
+    );
   });
 });
 
 const onlineNode: NodeRecord = { ...failing, status: 'online', lastError: '' };
 
-function configTag(label: string): HTMLElement {
-  return screen.getByText(label);
-}
-
-function configSummary(label: string): string {
-  const status = screen.getByRole('img', { name: label });
-  const descriptionId = status.getAttribute('aria-describedby');
-  return `${label}. ${document.getElementById(descriptionId ?? '')?.textContent}`;
+function configDescription(summary: string, pending = false, connectionError?: string) {
+  const separator = summary.indexOf('. ');
+  const label = summary.slice(0, separator);
+  const details = summary.slice(separator + 2);
+  return [connectionError, 'Configuration', label, pending && 'Config sync pending', details]
+    .filter(Boolean)
+    .join(' ');
 }
 
 interface ConfigStatusCase {
@@ -144,8 +144,8 @@ interface ConfigStatusCase {
   absent?: string[];
   statusText?: string;
   statusButtonName?: string;
-  statusImgName?: string;
-  pendingTagAlongside?: boolean;
+  connectionError?: string;
+  simultaneousPending?: boolean;
 }
 
 const pendingSummary = 'Config sync pending. Configuration is waiting to sync.';
@@ -175,7 +175,7 @@ const configCases: ConfigStatusCase[] = [
     absent: ['Config sync pending'],
   },
   {
-    name: 'disabled clean node has no sync tag',
+    name: 'disabled clean node reports unknown configuration',
     node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: false },
     label: 'Unknown',
     summary: offlineUnknownSummary,
@@ -232,6 +232,7 @@ const configCases: ConfigStatusCase[] = [
     label: 'Master sync clear',
     summary: clearSummary,
     statusText: 'Online (Xray Error)',
+    connectionError: 'core crashed',
     absent: ['Apply failed'],
   },
   {
@@ -253,15 +254,15 @@ const configCases: ConfigStatusCase[] = [
     label: 'Master sync clear',
     summary: clearSummary,
     statusText: 'Online (Xray Error)',
-    statusImgName: 'core exited during startup',
+    connectionError: 'core exited during startup',
   },
   {
-    name: 'keeps pending sync and a process crash in their respective columns',
+    name: 'keeps pending sync and a process crash distinct',
     node: { ...onlineNode, xrayState: 'error', xrayError: 'core crashed', configDirty: true },
     label: 'Config sync pending',
     summary: pendingSummary,
     statusText: 'Online (Xray Error)',
-    statusImgName: 'core crashed',
+    connectionError: 'core crashed',
     absent: ['Xray report'],
   },
   {
@@ -276,7 +277,7 @@ const configCases: ConfigStatusCase[] = [
     node: { ...onlineNode, xrayState: 'running', xrayError: reportReason, configDirty: true },
     label: 'Xray report',
     summary: `Xray report. ${reportReason} Configuration is waiting to sync.`,
-    pendingTagAlongside: true,
+    simultaneousPending: true,
   },
   {
     name: 'does not infer a clear queue from an absent field',
@@ -290,7 +291,7 @@ const configCases: ConfigStatusCase[] = [
     node: { ...onlineNode, xrayState: 'error', xrayError: reportReason },
     label: 'Unknown',
     summary: noSyncStateSummary,
-    statusImgName: reportReason,
+    connectionError: reportReason,
   },
   {
     name: 'keeps the held-back reason when a probe error is also present',
@@ -302,7 +303,7 @@ const configCases: ConfigStatusCase[] = [
     },
     label: 'Xray report',
     summary: `Xray report. ${refusedReason}`,
-    statusImgName: `probe timed out · ${refusedReason}`,
+    connectionError: 'probe timed out',
   },
   {
     name: 'keeps the stopped status label and treats the configuration as unknown',
@@ -417,149 +418,142 @@ const configCases: ConfigStatusCase[] = [
 ];
 
 describe('NodeList configuration status', () => {
-  it('exposes report and pending details as a named, described focusable status', async () => {
-    const reason = 'config apply failed: stop timed out';
-    renderList({ ...onlineNode, xrayState: 'running', xrayError: reason, configDirty: true });
+  it('keeps direct configuration in the Status tooltip and out of the table', async () => {
+    renderList({ ...onlineNode, configDirty: false });
 
-    const status = screen.getByRole('img', {
-      name: 'Xray report',
-      description: `${reason} Configuration is waiting to sync.`,
+    expect(screen.queryByRole('columnheader', { name: 'Configuration' })).toBeNull();
+    expect(screen.queryByText('Master sync clear')).toBeNull();
+    const status = screen.getByRole('button', { name: 'Online' });
+    expect(status).toHaveAccessibleDescription(/Master sync clear/);
+    fireEvent.click(status);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Connection details');
+    expect(tooltip).toHaveTextContent('Master sync clear');
+  });
+
+  it('keeps the same named and described button when focus opens and closes its tooltip', async () => {
+    renderList({
+      ...onlineNode,
+      xrayState: 'running',
+      xrayError: reportReason,
+      lastError: 'probe timed out',
+      configDirty: true,
     });
-    const closedDescriptionId = status.getAttribute('aria-describedby');
+
+    const status = screen.getByRole('button', { name: 'Online (Xray Error)' });
+    expect(status).toHaveAccessibleDescription(
+      configDescription(
+        `Xray report. ${reportReason} Configuration is waiting to sync.`,
+        true,
+        'probe timed out',
+      ),
+    );
     expect(status.tabIndex).toBe(0);
     fireEvent.focus(status);
-    expect((await screen.findByRole('tooltip')).textContent).toBe(
-      `${reason}Configuration is waiting to sync.`,
-    );
-    expect(
-      screen.getByRole('img', {
-        name: 'Xray report',
-        description: `${reason} Configuration is waiting to sync.`,
-      }),
-    ).toBe(status);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(within(tooltip).getAllByText(reportReason)).toHaveLength(1);
+    expect(tooltip).toHaveTextContent('probe timed out');
+    expect(tooltip).toHaveTextContent('Config sync pending');
+    const descriptionId = status.getAttribute('aria-describedby');
+    expect(document.getElementById(descriptionId ?? '')).toBe(tooltip);
+    expect(screen.getByRole('button', { name: 'Online (Xray Error)' })).toBe(status);
+
     fireEvent.blur(status);
-    await waitFor(() => expect(status.getAttribute('aria-describedby')).toBe(closedDescriptionId));
     await waitFor(() =>
-      expect(
-        screen.getByRole('img', {
-          name: 'Xray report',
-          description: `${reason} Configuration is waiting to sync.`,
-        }),
-      ).toBe(status),
+      expect(status).toHaveAccessibleDescription(
+        configDescription(
+          `Xray report. ${reportReason} Configuration is waiting to sync.`,
+          true,
+          'probe timed out',
+        ),
+      ),
     );
   });
 
-  it.each(configCases)('$name', (row) => {
+  it.each(configCases)('$name', async (row) => {
     renderList(row.node);
+    const status = screen.getByRole('button', {
+      name: row.statusButtonName ?? row.statusText,
+      description: configDescription(row.summary, row.simultaneousPending, row.connectionError),
+    });
 
-    expect(configSummary(row.label)).toBe(row.summary);
-    for (const text of row.absent ?? []) expect(screen.queryByText(text)).toBeNull();
-    if (row.statusText) expect(screen.getByText(row.statusText)).toBeTruthy();
-    if (row.statusButtonName) {
-      expect(screen.getByRole('button', { name: row.statusButtonName })).toBeTruthy();
+    fireEvent.focus(status);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(within(tooltip).getByRole('heading', { name: 'Configuration' })).toBeInTheDocument();
+    expect(within(tooltip).getByText(row.label)).toBeInTheDocument();
+    for (const text of row.absent ?? []) expect(within(tooltip).queryByText(text)).toBeNull();
+    expect(status).toHaveAccessibleDescription(
+      expect.stringContaining(configDescription(row.summary, row.simultaneousPending)),
+    );
+    if (row.connectionError) expect(tooltip).toHaveTextContent(row.connectionError);
+    if (row.simultaneousPending) {
+      expect(within(tooltip).getByText('Config sync pending')).toBeInTheDocument();
     }
-    if (row.statusImgName) {
-      expect(screen.getByRole('img', { name: row.statusImgName })).toBeTruthy();
-    }
-    if (row.pendingTagAlongside) {
-      const report = screen.getByRole('img', { name: row.label });
-      const pending = screen.getByText('Config sync pending');
-      expect(pending.closest('tr')).toBe(report.closest('tr'));
-      expect(report).toBeVisible();
-      expect(pending).toBeVisible();
+    if (
+      row.label === 'Config sync paused' ||
+      (row.label === 'Config sync pending' && row.statusButtonName === 'Online')
+    ) {
+      expect(status.querySelector('.node-status-sync')).not.toBeNull();
     }
   });
 
-  it('keeps offline diagnostics and the disabled switch beside the paused tag', () => {
+  it('keeps the offline diagnosis and paused sync alongside the disabled switch', () => {
     renderList({ ...failing, enable: false, status: 'offline', configDirty: true });
-
-    expect(screen.getByRole('img', { name: failing.lastError })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /^Offline/ })).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
+    expect(screen.getByRole('button', { name: 'Offline' })).toHaveAccessibleDescription(
+      configDescription(pausedSummary, false, failing.lastError),
+    );
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toHaveAttribute(
+      'aria-checked',
       'false',
     );
-    expect(screen.getByText('Config sync paused')).toBeTruthy();
   });
 
   it('keeps one mounted row while paused becomes pending then clean', () => {
     renderWithProviders(<TransitionHarness />);
 
     const toggle = screen.getByRole('switch', { name: 'Enabled' });
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByText('Config sync paused')).toBeTruthy();
-    expect(screen.queryByText('Config sync pending')).toBeNull();
+    const status = screen.getByRole('button', { name: 'Disabled' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(status).toHaveAccessibleDescription(configDescription(pausedSummary));
 
     fireEvent.click(screen.getByRole('button', { name: 'Enable' }));
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
-    expect(toggle.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Config sync pending')).toBeTruthy();
-    expect(screen.queryByText('Config sync paused')).toBeNull();
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('button', { name: 'Online' })).toBe(status);
+    expect(status).toHaveAccessibleDescription(configDescription(pendingSummary));
+    expect(status.querySelector('.online-dot')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-    expect(screen.queryByText('Config sync paused')).toBeNull();
-    expect(configSummary('Master sync clear')).toBe(
-      'Master sync clear. No configuration is waiting for master sync.',
-    );
+    expect(status).toHaveAccessibleDescription(configDescription(clearSummary));
+    expect(status.querySelector('.node-status-sync')).toBeNull();
   });
 
   it('keeps the online status affordance when the master sync queue is clear', () => {
     renderList({ ...onlineNode, xrayState: 'running', xrayError: '', configDirty: false });
 
-    expect(configSummary('Master sync clear')).toBe(
-      'Master sync clear. No configuration is waiting for master sync.',
-    );
     const status = screen.getByRole('button', { name: 'Online' });
+    expect(status).toHaveAccessibleDescription(configDescription(clearSummary));
     expect(status.className).toContain('node-status-healthy');
     expect(status.querySelector('.online-dot')).not.toBeNull();
     expect(status.querySelector('.xray-error-dot')).toBeNull();
-    expect(screen.queryByText('Config sync pending')).toBeNull();
+    expect(status.querySelector('.node-status-sync')).toBeNull();
   });
 
-  it('keeps a running node report and pending sync visible', () => {
-    const reason = 'config refused: address already in use';
+  it('keeps the visible Xray error indicator when sync is pending', () => {
     renderList({
       ...onlineNode,
       xrayState: 'running',
-      xrayError: reason,
+      xrayError: refusedReason,
       configDirty: true,
     });
 
-    expect(screen.getByText('Online (Xray Error)')).toBeTruthy();
-    const status = screen.getByText('Online (Xray Error)').closest('button');
-    expect(status?.className).not.toContain('node-status-healthy');
-    expect(status?.querySelector('.xray-error-dot')).not.toBeNull();
-    expect(screen.getByRole('img', { name: reason })).toBeTruthy();
-    expect(configSummary('Xray report')).toBe(
-      `Xray report. ${reason} Configuration is waiting to sync.`,
+    const status = screen.getByRole('button', { name: 'Online (Xray Error)' });
+    expect(status).toHaveAccessibleDescription(
+      configDescription(`Xray report. ${refusedReason} Configuration is waiting to sync.`, true),
     );
-  });
-
-  it('opens the running-core report on keyboard focus', async () => {
-    const reason = 'config refused: address already in use';
-    renderList({ ...onlineNode, xrayState: 'running', xrayError: reason });
-
-    const tag = configTag('Xray report');
-    expect(tag.getAttribute('tabindex')).toBe('0');
-    fireEvent.focus(tag);
-
-    expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
-  });
-
-  it('keeps queued work accessible when sync is paused for a disabled node', async () => {
-    renderList({ ...onlineNode, enable: false, configDirty: true });
-
-    expect(screen.getByText('Disabled')).toBeTruthy();
-    const tag = configTag('Config sync paused');
-    expect(configSummary(tag.textContent ?? '')).toBe(
-      'Config sync paused. Configuration is waiting to sync.',
-    );
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-    fireEvent.focus(tag);
-    expect((await screen.findByRole('tooltip')).textContent).toBe(
-      'Configuration is waiting to sync.',
-    );
+    expect(status.className).not.toContain('node-status-healthy');
+    expect(status.querySelector('.xray-error-dot')).not.toBeNull();
   });
 
   it('does not advertise the reported Xray state while a sub-node is disabled', async () => {
@@ -573,10 +567,13 @@ describe('NodeList configuration status', () => {
     });
 
     expect(screen.getByText('Disabled')).toBeTruthy();
-    const tag = configTag('Unknown');
-    expect(configSummary(tag.textContent ?? '')).toBe('Unknown. Node disabled.');
-    fireEvent.focus(tag);
-    expect((await screen.findByRole('tooltip')).textContent).toBe('Node disabled.');
+    const status = screen.getByRole('button', { name: 'Disabled' });
+    expect(status).toHaveAccessibleDescription(configDescription(disabledUnknownSummary));
+    fireEvent.focus(status);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Node disabled.');
+    expect(tooltip).not.toHaveTextContent('Xray · running');
+    expect(tooltip).not.toHaveTextContent('Master sync clear');
   });
 
   it('does not present a stale forwarded Xray error state in the offline status tooltip', async () => {
