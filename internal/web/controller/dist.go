@@ -100,7 +100,7 @@ func marshalJSString(s string) string {
 	return string(b)
 }
 
-func serveDistPage(c *gin.Context, status int, name string) {
+func serveDistPage(c *gin.Context, name string) {
 	body, err := fs.ReadFile(distFS, "dist/"+name)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "missing embedded page: %s", name)
@@ -147,5 +147,5 @@ func serveDistPage(c *gin.Context, status int, name string) {
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
 	c.Header("Last-Modified", distPageBuildTime.UTC().Format(http.TimeFormat))
-	c.Data(status, "text/html; charset=utf-8", out)
+	c.Data(http.StatusOK, "text/html; charset=utf-8", out)
 }

@@ -41,6 +41,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
@@ -1882,7 +1883,10 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 		tmp.Close()
 		defer os.Remove(tmpPath)
 
-		if err := database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath); err != nil {
+		err = s.withPostgresBackupProtection(func(*os.File) error {
+			return database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath)
+		})
+		if err != nil {
 			return nil, "", err
 		}
 		data, err := os.ReadFile(tmpPath)
@@ -2161,6 +2165,9 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 		dbReopened = false
 		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
 	}
+	if err := saveSettingOn(database.GetDB(), pgmaintenance.EnabledSettingKey, "false"); err != nil {
+		return common.NewErrorf("Imported DB but failed to disable automatic maintenance: %v", err)
+	}
 
 	if err := releaseRestore(); err != nil {
 		return err
@@ -2226,21 +2233,31 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 	if err != nil {
 		return nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
-	cmd.Env = env
-	// Stop waiting for the output pipes shortly after pg_dump is killed.
-	cmd.WaitDelay = 10 * time.Second
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+	var out bytes.Buffer
+	err = s.withPostgresBackupProtection(func(hostLock *os.File) error {
+		ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
+			"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
+		cmd.Env = env
+		if hostLock != nil {
+			cmd.ExtraFiles = []*os.File{hostLock}
 		}
-		return nil, common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		// Stop waiting for the output pipes shortly after pg_dump is killed.
+		cmd.WaitDelay = 10 * time.Second
+		var stderr bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+			}
+			return common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out.Bytes(), nil
 }
@@ -2334,6 +2351,108 @@ func checkRestrictedRestoreSQL(path string) error {
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
+// writePgRestoreListPreservingHostExtensions bypasses DROP/CREATE only for
+// the two installed, host-owned maintenance extensions.
+func writePgRestoreListPreservingHostExtensions(ctx context.Context, bin, dumpPath, listPath string) error {
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	list, err := cmd.Output()
+	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return fmt.Errorf("read PostgreSQL restore list: %w", contextErr)
+		}
+		return fmt.Errorf("read PostgreSQL restore list: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var installed []restoreExtension
+	if err := database.GetDB().WithContext(ctx).Raw(`SELECT e.extname AS name,
+		pg_catalog.pg_has_role(e.extowner, 'USAGE') AS owned,
+		EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+			JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			WHERE d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass AND d.refobjid = e.oid
+			  AND d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.deptype = 'e'
+			  AND ((e.extname = 'pg_repack' AND n.nspname = 'repack' AND p.proname = 'repack_swap'
+			        AND p.proargtypes[0] = 'pg_catalog.oid'::pg_catalog.regtype AND p.pronargs = 1)
+			    OR (e.extname = 'pgstattuple' AND p.proname = 'pgstattuple_approx'
+			        AND p.proargtypes[0] = 'pg_catalog.regclass'::pg_catalog.regtype AND p.pronargs = 1))
+		) AS compatible
+		FROM pg_catalog.pg_extension e`).Scan(&installed).Error; err != nil {
+		return fmt.Errorf("inspect destination extensions: %w", err)
+	}
+	destination := make(map[string]restoreExtension, len(installed))
+	for _, e := range installed {
+		destination[e.Name] = e
+	}
+	filtered, err := filterPgRestoreList(list, destination)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(listPath, filtered, 0o600); err != nil {
+		return fmt.Errorf("write PostgreSQL restore list: %w", err)
+	}
+	return nil
+}
+
+func extensionRestoreEntry(line string) (name string, definition bool) {
+	if strings.HasPrefix(strings.TrimSpace(line), ";") {
+		return "", false
+	}
+	_, entry, ok := strings.Cut(line, ";")
+	if !ok {
+		return "", false
+	}
+	fields := strings.Fields(entry)
+	if len(fields) < 5 {
+		return "", false
+	}
+	entry = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entry), fields[0]))
+	entry = strings.TrimSpace(strings.TrimPrefix(entry, fields[1]))
+	if name, ok := strings.CutPrefix(entry, "EXTENSION - "); ok {
+		return strings.TrimSpace(name), true
+	}
+	if name, ok := strings.CutPrefix(entry, "COMMENT - EXTENSION "); ok {
+		return strings.TrimSpace(name), false
+	}
+	return "", false
+}
+
+type restoreExtension struct {
+	Name       string
+	Owned      bool
+	Compatible bool
+}
+
+func filterPgRestoreList(list []byte, destination map[string]restoreExtension) ([]byte, error) {
+	var out strings.Builder
+	lines := strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n")
+	preserve := make(map[string]bool, 2)
+	for _, line := range lines {
+		name, definition := extensionRestoreEntry(line)
+		if !definition || (name != "pg_repack" && name != "pgstattuple") {
+			continue
+		}
+		extension, installed := destination[name]
+		if !installed {
+			return nil, fmt.Errorf("restore requires PostgreSQL extension %q on the destination", name)
+		}
+		if !extension.Owned {
+			if !extension.Compatible {
+				return nil, fmt.Errorf("restore requires a compatible host-managed PostgreSQL extension %q", name)
+			}
+			preserve[name] = true
+		}
+	}
+	for _, line := range lines {
+		name, _ := extensionRestoreEntry(line)
+		if !preserve[name] {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return []byte(out.String()), nil
+}
+
 const (
 	importKindUnknown = iota
 	importKindPgDump
@@ -2414,6 +2533,11 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 		if migrationErr != nil {
 			return migrationErr
 		}
+		if imported {
+			if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
+				return err
+			}
+		}
 		return database.ClearPostgresRestorePending(db)
 	})
 	if migrationErr != nil {
@@ -2479,10 +2603,23 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 	if err := sqlFile.Close(); err != nil {
 		return err
 	}
+	listFile, err := os.CreateTemp("", "x-ui-pg-restore-*.list")
+	if err != nil {
+		return fmt.Errorf("stage PostgreSQL restore list: %w", err)
+	}
+	listPath := listFile.Name()
+	if err := listFile.Close(); err != nil {
+		_ = os.Remove(listPath)
+		return err
+	}
+	defer os.Remove(listPath)
+	if err := writePgRestoreListPreservingHostExtensions(prepare, bin, tempPath, listPath); err != nil {
+		return err
+	}
 	// Render completely before opening a transaction. If archive decoding fails,
 	// no partly emitted SQL can reach the destination.
 	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--use-list="+listPath, "--file", sqlFile.Name(), tempPath)
 	var stderr bytes.Buffer
 	render.Stderr = &stderr
 	if err := render.Run(); err != nil {

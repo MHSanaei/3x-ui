@@ -452,6 +452,9 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 
 	node := reconcileTestNode(t, ts, "drift-node", "all", nil)
 	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	seedInboundConflictNode(t, "desired-name", "", 9443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 	if err := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "desired-name").Update("origin_node_guid", node.Guid).Error; err != nil {
 		t.Fatalf("set origin guid: %v", err)
@@ -677,6 +680,9 @@ func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) 
 
 	node := reconcileTestNode(t, ts, "prep-budget-node", "all", nil)
 	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
 	for i, tag := range []string{"desired-first", "desired-next"} {
 		seedInboundConflictNode(t, tag, "", 18443+i, model.VLESS, `{"network":"tcp","security":"tls"}`, `{"clients":[],"decryption":"none"}`, &node.Id)
 	}

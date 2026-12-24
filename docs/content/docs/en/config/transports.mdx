@@ -174,6 +174,8 @@ TLS. Masks are configured per direction:
   Xray 26.9.9 a client hops only through the `udphop` mask, so the panel converts
   an older client `quicParams.udpHop` to it. `brutal` is for Hysteria only: Xray
   26.12.22 refuses it on XHTTP, where the panel turns a stored one into `bbr`.
+  Brutal rates belong to the side they are set on: an inbound's **Brutal Up** is what
+  the server sends, so its clients' download, and clients get the two rates swapped.
 
 `filter` (Xray 26.10.21) drops an inbound's connections by source IP:
 `allowedSourceIPs` admits only the listed sources, `blockedSourceIPs` drops its

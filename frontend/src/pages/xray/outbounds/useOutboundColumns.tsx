@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dropdown, Tag, Tooltip } from 'antd';
+import { Button, Dropdown, Switch, Tag, Tooltip } from 'antd';
+import OutboundAvailabilityTag from './OutboundAvailabilityTag';
 import OpenVPNStatusTag from './OpenVPNStatusTag';
 import {
   RetweetOutlined,
@@ -19,6 +20,7 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
+import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import type {
   OutboundTestMode,
@@ -53,6 +55,7 @@ interface OutboundColumnsParams {
   moveUp: (idx: number) => void;
   moveDown: (idx: number) => void;
   confirmDelete: (idx: number) => void;
+  toggleOutbound: (idx: number, enabled: boolean) => void;
   onResetTraffic: (tag: string) => void;
   onTest: (index: number, mode: string) => void;
   reconnectOpenVPN: (tag: string) => void;
@@ -69,6 +72,7 @@ export function useOutboundColumns({
   moveUp,
   moveDown,
   confirmDelete,
+  toggleOutbound,
   onResetTraffic,
   onTest,
   reconnectOpenVPN,
@@ -183,11 +187,20 @@ export function useOutboundColumns({
         title: t('pages.xray.outbound.tag'),
         key: 'identity',
         align: 'left',
-        render: (_v, record) => (
+        render: (_v, record, index) => (
           <div className="identity-cell">
-            <Tooltip title={record.tag}>
-              <span className="tag-name">{record.tag}</span>
-            </Tooltip>
+            <span className="tag-line">
+              <Switch
+                size="small"
+                aria-label={`${t('enable')} ${record.tag ?? ''}`.trim()}
+                checked={!isOutboundDisabled(record)}
+                onChange={(checked) => toggleOutbound(rowOffset + index, checked)}
+              />
+              <Tooltip title={record.tag}>
+                <span className="tag-name">{record.tag}</span>
+              </Tooltip>
+              <OutboundAvailabilityTag row={record} />
+            </span>
             <div className="protocol-line">
               <Tag color="green">{record.protocol}</Tag>
               {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
@@ -255,7 +268,7 @@ export function useOutboundColumns({
         ),
         key: 'egress',
         align: 'left',
-        width: 210,
+        width: 190,
         render: (_v, record) => {
           const egress = testResult(outboundTestStates, record.testKey)?.egress;
           const addresses = [
@@ -318,7 +331,7 @@ export function useOutboundColumns({
         title: t('pages.inbounds.traffic'),
         key: 'traffic',
         align: 'left',
-        width: 200,
+        width: 180,
         render: (_v, record) => {
           const tr = trafficFor(outboundsTraffic, record);
           return (
@@ -334,9 +347,9 @@ export function useOutboundColumns({
         title: t('pages.nodes.latency'),
         key: 'testResult',
         align: 'left',
-        width: 140,
+        width: 120,
         render: (_v, record) => {
-          const r = testResult(outboundTestStates, record.testKey);
+          const r = record.lostVia === undefined && testResult(outboundTestStates, record.testKey);
           if (!r)
             return isTesting(outboundTestStates, record.testKey) ? (
               <LoadingOutlined aria-label={t('loading')} />

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
@@ -95,6 +96,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 
+	subPageEnable, err := s.settingService.GetSubPageEnable()
+	if err != nil {
+		subPageEnable = true
+	}
+
 	subClashAutoDetect, err := s.settingService.GetSubClashAutoDetect()
 	if err != nil {
 		subClashAutoDetect = false
@@ -165,6 +171,23 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		}
 	}
 
+	var subLeakDetectorInst *subLeakDetector
+	if subLeakAlertEnable, err := s.settingService.GetSubLeakAlertEnable(); err == nil && subLeakAlertEnable {
+		maxIPs, err := s.settingService.GetSubLeakAlertMaxIPs()
+		if err != nil || maxIPs < subLeakMinMaxIPs {
+			maxIPs = subLeakDefaultMaxIPs
+		}
+		windowHours, err := s.settingService.GetSubLeakAlertWindowHours()
+		if err != nil || windowHours < subLeakMinWindowHours {
+			windowHours = subLeakDefaultWindowHours
+		}
+		windowHours = min(windowHours, subLeakMaxWindowHours)
+		subLeakDetectorInst = newSubLeakDetector(maxIPs, time.Duration(windowHours)*time.Hour)
+		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+			subRateTrustedCIDRs = value
+		}
+	}
+
 	SubJsonMux, err := s.settingService.GetSubJsonMux()
 	if err != nil {
 		SubJsonMux = ""
@@ -173,6 +196,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	SubJsonRules, err := s.settingService.GetSubJsonRules()
 	if err != nil {
 		SubJsonRules = ""
+	}
+
+	SubJsonDomainStrategy, err := s.settingService.GetSubJsonDomainStrategy()
+	if err != nil {
+		SubJsonDomainStrategy = ""
 	}
 
 	SubJsonRoutingRules, err := s.settingService.GetSubJsonRoutingRules()
@@ -380,11 +408,13 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBJsonAlwaysArray(subJsonAlwaysArray),
 		WithSUBJsonEnabled(subJsonEnable),
 		WithSUBClashEnabled(subClashEnable),
+		WithSUBPageEnabled(subPageEnable),
 		WithSUBEncryption(Encrypt),
 		WithSUBRemarkTemplate(RemarkTemplate),
 		WithSUBUpdateInterval(SubUpdates),
 		WithSUBJsonMux(SubJsonMux),
 		WithSUBJsonRules(SubJsonRules),
+		WithSUBJsonDomainStrategy(SubJsonDomainStrategy),
 		WithSUBJsonRoutingRules(SubJsonRoutingRules),
 		WithSUBJsonDns(SubJsonDns),
 		WithSUBJsonFinalMask(SubJsonFinalMask),
@@ -405,6 +435,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBIncyEnableRouting(SubIncyEnableRouting),
 		WithSUBIncyRoutingRules(SubIncyRoutingRules),
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),
+		WithSUBLeakDetector(subLeakDetectorInst, subRateTrustedCIDRs, func(e eventbus.Event) {
+			if bus := service.GetEventBus(); bus != nil {
+				bus.Publish(e)
+			}
+		}),
 	)
 
 	return engine, nil

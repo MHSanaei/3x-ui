@@ -8,24 +8,31 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 type queuedClientCreate struct {
-	turn     *nodeConfigTurn
-	remote   *runtime.Remote
-	tag      string
-	client   string
-	advance  func()
-	queuedAt time.Time
+	turn      *nodeConfigTurn
+	remote    *runtime.Remote
+	inboundID int
+	nodeID    int
+	tag       string
+	client    string
+	prevFP    string
+	nextFP    string
+	advance   func() bool
+	queuedAt  time.Time
 }
 
 func (q *queuedClientCreate) prepare(turn *nodeConfigTurn, remote *runtime.Remote, previous, inbound *model.Inbound, client string, prunedOrphans bool) {
-	q.turn, q.remote, q.tag, q.client = turn, remote, inbound.Tag, client
+	q.turn, q.remote, q.inboundID, q.nodeID, q.tag, q.client = turn, remote, inbound.Id, turn.nodeID, inbound.Tag, client
 	q.queuedAt = time.Now()
 	if !prunedOrphans {
+		q.prevFP = runtime.InboundWireFingerprint(previous, turn.nodeID)
+		q.nextFP = runtime.InboundWireFingerprint(inbound, turn.nodeID)
 		q.advance = remote.PreparePushedInboundAdvance(previous, inbound)
 	}
 }
@@ -78,8 +85,9 @@ func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, spare chan 
 		}
 		changed := queue.changes()
 		type batchKey struct {
-			remote *runtime.Remote
-			client string
+			remote     *runtime.Remote
+			client     string
+			generation uint64
 		}
 		var batches [][]*queuedClientCreate
 		positions := make(map[batchKey]int)
@@ -87,7 +95,7 @@ func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, spare chan 
 		for _, push := range pending {
 			select {
 			case <-push.turn.ready:
-				key := batchKey{remote: push.remote, client: push.client}
+				key := batchKey{remote: push.remote, client: push.client, generation: push.turn.generation}
 				i, found := positions[key]
 				if !found {
 					i = len(batches)
@@ -173,6 +181,14 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		tags[i] = push.tag
 	}
 	remote := batch[0].remote
+	generation := batch[0].turn.generation
+	if err := checkNodeDeliveryPeer(ctx, database.GetDB(), remote, nodeID, generation); err != nil {
+		for _, push := range batch {
+			remote.ForgetPushedInbound(push.tag)
+		}
+		s.recordClientNodePush(nodeID, false, runtime.ClientApplyResult{}, err)
+		return
+	}
 	started := time.Now()
 	result, acknowledged, err := remote.AddClientGroup(ctx, tags, json.RawMessage(batch[0].client))
 	if err != nil {
@@ -185,7 +201,19 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 			s.recordClientNodePush(nodeID, i < len(acknowledged) && acknowledged[i] && result.DownstreamPending, result, nil)
 			continue
 		}
-		push.advance()
+		if push.advance() {
+			if pErr := advanceInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
+				inboundID:  push.inboundID,
+				nodeID:     push.nodeID,
+				generation: generation,
+				remote:     remote,
+			}, push.prevFP, push.nextFP); pErr != nil {
+				remote.ForgetPushedInbound(push.tag)
+				logger.Warningf("client create baseline advance failed for node %d inbound %d: %v", nodeID, push.inboundID, pErr)
+				s.recordClientNodePush(nodeID, true, result, pErr)
+				continue
+			}
+		}
 		s.recordClientNodePush(nodeID, true, result, nil)
 	}
 	logger.Debugf("client create node apply: node_id=%d inbounds=%d queue_wait_ms=%d rpc_ms=%d",

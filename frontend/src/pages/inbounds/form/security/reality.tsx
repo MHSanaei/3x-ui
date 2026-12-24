@@ -20,7 +20,7 @@ import dayjs from 'dayjs';
 
 import { selectTagRender } from '@/components/form';
 import { FormField, RegeneratableInputField } from '@/components/form/rhf';
-import { UTLS_FINGERPRINT } from '@/schemas/primitives';
+import { REALITY_FINGERPRINTS } from '@/schemas/primitives';
 import {
   validateRealityClientVer,
   validateRealityMaxClientVer,
@@ -126,15 +126,13 @@ export default function RealityForm({
         name={['streamSettings', 'realitySettings', 'xver']}
         label={t('pages.inbounds.form.xver')}
       >
-        <InputNumber min={0} />
+        <InputNumber min={0} max={2} />
       </FormField>
       <FormField
         name={['streamSettings', 'realitySettings', 'settings', 'fingerprint']}
         label="uTLS"
       >
-        <NativeSelect
-          options={Object.values(UTLS_FINGERPRINT).map((fp) => ({ value: fp, label: fp }))}
-        />
+        <NativeSelect options={REALITY_FINGERPRINTS.map((fp) => ({ value: fp, label: fp }))} />
       </FormField>
       <Form.Item
         htmlFor={`${uid}-target`}
@@ -393,6 +391,7 @@ export default function RealityForm({
         ]}
       />
       <RealityWatchSection
+        key={inboundId ?? 'draft'}
         inboundId={inboundId}
         onNode={onNode}
         scanRealityCandidates={scanRealityCandidates}

@@ -352,13 +352,21 @@ func applyJsonRouting(configJson map[string]any, spec jsonRoutingSpec) {
 			rules = append(rules, entry)
 		}
 	}
-	rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
+	if !resolvesUnmatchedDomains(domainStrategy) {
+		rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
+	}
 
 	configJson["dns"] = dns
 	configJson["routing"] = map[string]any{
 		"domainStrategy": domainStrategy,
 		"rules":          rules,
 	}
+}
+
+// resolvesUnmatchedDomains reports the strategy under which the router resolves a domain only
+// after no rule matched it: a catch-all rule would then keep every IP rule from its address.
+func resolvesUnmatchedDomains(domainStrategy any) bool {
+	return domainStrategy == "IPIfNonMatch"
 }
 
 func stringList(list []string) []string {

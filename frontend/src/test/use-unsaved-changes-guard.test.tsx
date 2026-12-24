@@ -13,6 +13,14 @@ import { HttpUtil, Msg } from '@/utils';
 
 const originalLocationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
 
+function outboundsButton() {
+  const button = screen
+    .getAllByRole('button', { name: 'Outbounds' })
+    .find((element) => !element.closest('.mobile-bottom-nav'));
+  if (!button) throw new Error('Outbounds button not found');
+  return button;
+}
+
 function stubWindowLocation(initialHref = 'http://localhost/panel/settings') {
   const url = new URL(initialHref);
   const replace = vi.fn();
@@ -417,7 +425,7 @@ describe('XrayPage unsaved changes guard', () => {
     expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
 
     // Add an unsaved outbound directly on /outbound.
-    fireEvent.click(screen.getByRole('button', { name: 'Outbounds' }));
+    fireEvent.click(outboundsButton());
     const addModal = await screen.findByRole('dialog');
     chooseSelectOption('protocol', 'freedom');
     fireEvent.change(within(addModal).getByPlaceholderText('unique-tag'), {
@@ -529,7 +537,7 @@ describe('XrayPage unsaved changes guard', () => {
         </ConfigProvider>,
       );
       const saveBtn = await screen.findByRole('button', { name: 'Save' });
-      fireEvent.click(screen.getByRole('button', { name: 'Outbounds' }));
+      fireEvent.click(outboundsButton());
       const addModal = await screen.findByRole('dialog');
       chooseSelectOption('protocol', 'freedom');
       fireEvent.change(within(addModal).getByPlaceholderText('unique-tag'), {
@@ -617,7 +625,7 @@ describe('XrayPage unsaved changes guard', () => {
     );
 
     const saveBtn = await screen.findByRole('button', { name: 'Save' });
-    fireEvent.click(screen.getByRole('button', { name: 'Outbounds' }));
+    fireEvent.click(outboundsButton());
     const addModal = await screen.findByRole('dialog');
     chooseSelectOption('protocol', 'freedom');
     fireEvent.change(within(addModal).getByPlaceholderText('unique-tag'), {

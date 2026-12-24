@@ -26,12 +26,10 @@ import DynamicEchHelper from '@/components/form/DynamicEchHelper';
 import { FormField } from '@/components/form/rhf';
 import {
   ALPN_OPTION,
-  DOMAIN_STRATEGY_OPTION,
   TLS_VERSION_OPTION,
   USAGE_OPTION,
   UTLS_FINGERPRINT,
 } from '@/schemas/primitives';
-import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
 
 const { TextArea } = Input;
 
@@ -170,70 +168,6 @@ function CertRow({
         </FormField>
       )}
     </div>
-  );
-}
-
-function EchSockoptSection() {
-  const { t } = useTranslation();
-  const uid = useId();
-  const { control, setValue } = useFormContext();
-  const echSockopt = useWatch({ control, name: 'streamSettings.tlsSettings.echSockopt' });
-  const on = !!echSockopt;
-  return (
-    <>
-      <Form.Item
-        htmlFor={`${uid}-echSockopt`}
-        label={t('pages.inbounds.form.echSockopt')}
-        tooltip={t('pages.inbounds.form.echSockoptTip')}
-      >
-        <Switch
-          id={`${uid}-echSockopt`}
-          aria-describedby={`${uid}-echSockopt-hint`}
-          checked={on}
-          onChange={(v) =>
-            setValue(
-              'streamSettings.tlsSettings.echSockopt',
-              v ? SockoptStreamSettingsSchema.parse({}) : undefined,
-            )
-          }
-        />
-        <span id={`${uid}-echSockopt-hint`} hidden>
-          {t('pages.inbounds.form.echSockoptTip')}
-        </span>
-      </Form.Item>
-      {on && (
-        <>
-          <FormField
-            name={['streamSettings', 'tlsSettings', 'echSockopt', 'dialerProxy']}
-            label={t('pages.inbounds.form.dialerProxy')}
-          >
-            <Input />
-          </FormField>
-          <FormField
-            name={['streamSettings', 'tlsSettings', 'echSockopt', 'domainStrategy']}
-            label={t('pages.xray.wireguard.domainStrategy')}
-          >
-            <NativeSelect
-              options={Object.values(DOMAIN_STRATEGY_OPTION).map((v) => ({ value: v, label: v }))}
-            />
-          </FormField>
-          <FormField
-            name={['streamSettings', 'tlsSettings', 'echSockopt', 'tcpFastOpen']}
-            label={t('pages.inbounds.form.tcpFastOpen')}
-            valueProp="checked"
-          >
-            <Switch />
-          </FormField>
-          <FormField
-            name={['streamSettings', 'tlsSettings', 'echSockopt', 'tcpMptcp']}
-            label={t('pages.inbounds.form.multipathTcp')}
-            valueProp="checked"
-          >
-            <Switch />
-          </FormField>
-        </>
-      )}
-    </>
   );
 }
 
@@ -466,7 +400,6 @@ export default function TlsForm({
       >
         <Input placeholder="/path/to/sslkeylog.txt" />
       </FormField>
-      <EchSockoptSection />
       <EchKeySection saving={saving} getNewEchCert={getNewEchCert} clearEchCert={clearEchCert} />
       <Form.Item
         htmlFor={`${uid}-pinnedPeerCertSha256`}

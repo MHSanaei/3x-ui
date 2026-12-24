@@ -481,7 +481,10 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
     });
   }, [openPrompt, refresh, t]);
 
+  // An inbound still loading for Edit must not replace a form opened after that click.
+  const formRequest = useRef(0);
   const onAddInbound = useCallback(() => {
+    formRequest.current += 1;
     setFormMode('add');
     setFormDbInbound(null);
     setFormOpen(true);
@@ -689,9 +692,10 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
         'detachClients',
       ];
       let target = dbInbound;
+      const request = key === 'edit' ? ++formRequest.current : 0;
       if (hydratingKeys.includes(key) && !backendExport) {
         const hydrated = await hydrateInbound(dbInbound.id);
-        if (!hydrated) return;
+        if (!hydrated || (key === 'edit' && request !== formRequest.current)) return;
         target = hydrated;
       }
       let master: DBInbound | null = null;
@@ -850,11 +854,15 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
                             value={0}
                             formatter={() => (
                               <span>
-                                <ArrowUpOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totals.up)}
+                                <span className="nowrap">
+                                  <ArrowUpOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totals.up)}
+                                </span>
                                 {' / '}
-                                <ArrowDownOutlined aria-hidden />{' '}
-                                {SizeFormatter.sizeFormat(totals.down)}
+                                <span className="nowrap">
+                                  <ArrowDownOutlined aria-hidden />{' '}
+                                  {SizeFormatter.sizeFormat(totals.down)}
+                                </span>
                               </span>
                             )}
                           />

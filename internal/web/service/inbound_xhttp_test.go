@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func TestValidateXhttpDownload(t *testing.T) {
@@ -27,6 +28,42 @@ func TestValidateXhttpDownload(t *testing.T) {
 		if tc.field == "" && err != nil || tc.field != "" && (err == nil || !strings.Contains(err.Error(), tc.field)) {
 			t.Fatalf("%s: %v", tc.to, err)
 		}
+	}
+}
+
+// The core parses h2Params only when the listener starts, where a bad value stops every inbound.
+func TestInboundBuildInputRefusesH2ParamsTheCoreCannotParse(t *testing.T) {
+	stream := func(xhttp string) string {
+		return `{"network":"xhttp","security":"none","xhttpSettings":{"path":"/x",` + xhttp + `}}`
+	}
+	for _, tc := range []struct {
+		name, xhttp string
+		refused     bool
+	}{
+		{"numbers", `"h2Params":{"MaxReadFrameSize":16384,"MaxConcurrentStreams":512}`, false},
+		{"none", `"mode":"auto"`, false},
+		{"a quoted number", `"h2Params":{"MaxReadFrameSize":"16384"}`, true},
+		{"a fraction", `"h2Params":{"MaxReadFrameSize":16384.5}`, true},
+		{"a duration written as text", `"h2Params":{"PingTimeout":"15s"}`, true},
+		{"not an object", `"h2Params":[16384]`, true},
+		{"the copy inside extra, which replaces the outer one", `"h2Params":{"MaxReadFrameSize":16384},"extra":{"h2Params":{"MaxReadFrameSize":"16384"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := 1
+			err := validateInboundBuildInput(&model.Inbound{Protocol: model.VLESS, NodeID: &node, StreamSettings: stream(tc.xhttp)})
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("refused a value the core parses: %v", err)
+				}
+				return
+			}
+			if reason := wirecodec.InboundConfigReason(err); reason != wirecodec.InboundValidationFailed {
+				t.Fatalf("err = %v with reason %q, want %q", err, reason, wirecodec.InboundValidationFailed)
+			}
+			if !strings.Contains(err.Error(), "h2Params") {
+				t.Fatalf("err = %v, want it to name h2Params", err)
+			}
+		})
 	}
 }
 

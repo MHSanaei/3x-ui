@@ -1,91 +1,31 @@
 import { isCIDR, MAX_RANDOM_CIDR_COUNT, randomIPsFromCIDR } from '@/lib/hosts/host-cidr';
 import type { ExternalProxyEntry } from '@/schemas/protocols/stream/external-proxy';
-import type { HostFormValues, HostRecord } from '@/schemas/api/host';
+import type { HostRecord } from '@/schemas/api/host';
 import type { Inbound } from '@/schemas/api/inbound';
 import { resolveAddr } from '@/lib/xray/inbound-link';
-
-// The subset of a host that affects its share link. Mirrors the fields the
-// backend's hostToExternalProxyMap reads.
-export type HostLinkInput = Pick<
-  HostFormValues,
-  | 'security'
-  | 'address'
-  | 'port'
-  | 'remark'
-  | 'sni'
-  | 'alpn'
-  | 'fingerprint'
-  | 'pinnedPeerCertSha256'
-  | 'verifyPeerCertByName'
-  | 'echConfigList'
-  | 'cipherSuites'
-  | 'overrideSniFromAddress'
-  | 'keepSniBlank'
-  | 'vlessRoute'
-  | 'allowInsecure'
->;
-
-// hostToExternalProxyEntry projects a host onto the ExternalProxyEntry shape the
-// share-link preview generators already understand — the frontend mirror of the
-// backend's hostToExternalProxyMap. security "reality"/"same" keep the inbound's
-// base TLS (forceTls "same"); the preview falls back to port 443 when the host
-// inherits the inbound port (port 0).
-export function hostToExternalProxyEntry(host: HostLinkInput): ExternalProxyEntry {
-  const forceTls = host.security === 'tls' || host.security === 'none' ? host.security : 'same';
-
-  let sni: string | undefined;
-  if (host.keepSniBlank) {
-    sni = undefined;
-  } else if (host.overrideSniFromAddress) {
-    sni = host.address || undefined;
-  } else {
-    sni = host.sni || undefined;
-  }
-
-  return {
-    forceTls,
-    dest: host.address || '',
-    port: host.port && host.port > 0 ? host.port : 443,
-    remark: host.remark || '',
-    sni,
-    fingerprint: host.fingerprint,
-    alpn: host.alpn && host.alpn.length > 0 ? host.alpn : undefined,
-    pinnedPeerCertSha256:
-      host.pinnedPeerCertSha256 && host.pinnedPeerCertSha256.length > 0
-        ? host.pinnedPeerCertSha256
-        : undefined,
-    verifyPeerCertByName: host.verifyPeerCertByName || undefined,
-    echConfigList: host.echConfigList || undefined,
-    cipherSuites: host.cipherSuites || undefined,
-    vlessRoute: host.vlessRoute || undefined,
-    allowInsecure: host.allowInsecure || undefined,
-  };
-}
 
 function splitAdvertisedHost(value: string, inboundPort: number): [string, number] {
   const host = value.trim();
   if (host.split(':').length > 2 && !host.includes('[')) {
     return [host, inboundPort];
   }
+  let addr = host;
+  let port = 0;
   const lastColon = host.lastIndexOf(':');
   if (lastColon !== -1 && lastColon < host.length - 1) {
     const portStr = host.slice(lastColon + 1);
     if (/^\d+$/.test(portStr)) {
-      const port = Number(portStr);
-      if (port >= 0 && port <= 65535) {
-        let addr = host.slice(0, lastColon);
-        if (addr.startsWith('[') && addr.endsWith(']')) {
-          addr = addr.slice(1, -1);
-        }
-        return [addr, port];
+      const parsed = Number(portStr);
+      if (parsed >= 0 && parsed <= 65535) {
+        addr = host.slice(0, lastColon);
+        port = parsed;
       }
     }
   }
-  let addr = host;
   if (addr.startsWith('[') && addr.endsWith(']')) {
     addr = addr.slice(1, -1);
   }
-  return [addr, inboundPort];
+  return [addr, port === 0 ? inboundPort : port];
 }
 
 function randomSni(snis: string[]): string {

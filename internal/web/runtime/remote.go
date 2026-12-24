@@ -152,8 +152,12 @@ func remoteIOError(err error) error {
 }
 
 type Remote struct {
-	node        *model.Node
-	configLimit int // protected by mu
+	node         *model.Node
+	dbGeneration uint64
+	configLimit  int // protected by mu
+
+	maxResponseBytes          int64
+	maxSnapshotAggregateBytes int64
 
 	mu             sync.RWMutex
 	remoteIDByTag  map[string]int
@@ -211,15 +215,29 @@ type RemoteInboundOption struct {
 }
 
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
+	generation := database.ConnectionGeneration()
 	return &Remote{
-		node:                   n,
-		inboundRetryGeneration: database.ConnectionGeneration(),
-		snapshotGate:           make(chan struct{}, 1),
-		remoteIDByTag:          make(map[string]int),
-		adoptedAliases:         make(map[string]string),
-		pushedFP:               make(map[string]pushedInboundState),
-		egressResolver:         r,
+		node:                      cloneRemoteNode(withOpenToken(n)),
+		dbGeneration:              generation,
+		maxResponseBytes:          maxRemoteResponseBytes,
+		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
+		inboundRetryGeneration:    generation,
+		snapshotGate:              make(chan struct{}, 1),
+		remoteIDByTag:             make(map[string]int),
+		adoptedAliases:            make(map[string]string),
+		pushedFP:                  make(map[string]pushedInboundState),
+		egressResolver:            r,
 	}
+}
+
+// MatchesDeliveryEnrollment checks the immutable peer selected for dispatch.
+func (r *Remote) MatchesDeliveryEnrollment(node *model.Node) bool {
+	if node == nil {
+		return false
+	}
+	node = withOpenToken(node)
+	return r.dbGeneration == database.ConnectionGeneration() &&
+		SameNodeEnrollment(r.node, node) && r.node.Guid == node.Guid
 }
 
 func (r *Remote) Name() string { return "node:" + r.node.Name }
@@ -393,12 +411,16 @@ func (r *Remote) requirePreserveClientTraffic(ctx context.Context) error {
 // httpClient lazily builds and caches the per-node client honoring the TLS
 // verify mode, so Remote ops don't fall back to system CA on skip/pin (#5264).
 func (r *Remote) httpClient() (*http.Client, error) {
-	r.clientOnce.Do(func() {
-		proxyURL := ""
-		if r.node.OutboundTag != "" && r.egressResolver != nil {
-			proxyURL = r.egressResolver.NodeEgressProxyURL(r.node.Id)
+	if r.node.OutboundTag != "" && r.egressResolver != nil {
+		// Resolved per call, since a pin can be lost at any time; HTTPClientForNode keeps the client.
+		proxyURL, err := r.egressResolver.NodeEgressProxyURL(r.node.Id, r.node.OutboundTag)
+		if err != nil {
+			return nil, err
 		}
-		r.client, r.clientErr = HTTPClientForNode(r.node, proxyURL)
+		return HTTPClientForNode(r.node, proxyURL)
+	}
+	r.clientOnce.Do(func() {
+		r.client, r.clientErr = HTTPClientForNode(r.node, "")
 	})
 	return r.client, r.clientErr
 }
@@ -432,18 +454,18 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 }
 
 func (r *Remote) doWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) (*envelope, error) {
-	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, maxRemoteResponseBytes)
+	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, r.maxResponseBytes)
 }
 
 func (r *Remote) doWithTimeoutAndLimit(ctx context.Context, method, path string, body any, timeout time.Duration, maxResponseBytes int64) (*envelope, error) {
 	if maxResponseBytes <= 0 {
 		return nil, fmt.Errorf("%s %s: %w (remaining budget 0 bytes)", method, path, errSnapshotSplitSizeLimit)
 	}
-	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, min(maxResponseBytes, int64(maxRemoteResponseBytes)))
+	return r.doScopedRequestWithLimit(ctx, method, path, body, timeout, false, min(maxResponseBytes, r.maxResponseBytes))
 }
 
 func (r *Remote) doRequest(ctx context.Context, method, path string, body any, refuseRedirects bool) (*envelope, error) {
-	return r.doScopedRequestWithLimit(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects, maxRemoteResponseBytes)
+	return r.doScopedRequestWithLimit(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects, r.maxResponseBytes)
 }
 
 // compressConfigIfSmaller keeps the wire body within the same cap as the
@@ -1030,14 +1052,19 @@ func (r *Remote) recordPushedInbound(ib *model.Inbound) {
 	r.mu.Unlock()
 }
 
+// InboundWireFingerprint returns the canonical SHA-256 fingerprint of ib's node wire payload.
+func InboundWireFingerprint(ib *model.Inbound, nodeID int) string {
+	return wireFingerprint(wireInbound(ib, nodeID))
+}
+
 // RecordAdoptedInbound stamps the exact payload fingerprint after the master
 // adopts a node's settings serialization.
 func (r *Remote) RecordAdoptedInbound(ib *model.Inbound) {
 	r.recordPushedInbound(ib)
 }
 
-// ForgetPushedInbound drops the reconcile-skip fingerprint once the node is seen
-// without the payload it stamped, so the next reconcile re-sends the inbound.
+// ForgetPushedInbound drops the volatile reconcile-skip fingerprint so the next
+// reconcile re-sends the inbound; durable delivery baselines stay intact in DB.
 func (r *Remote) ForgetPushedInbound(tag string) {
 	prefix := nodeInboundTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
@@ -1085,18 +1112,23 @@ func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption
 	r.mu.RLock()
 	established := r.adoptedAliases[ib.Tag] == remote.Tag
 	r.mu.RUnlock()
-	// Only a new association accepts the node's deployed payload as the desired
-	// one; re-stamping an established alias would hide every later master edit.
+	// Accept only when the row matches its durable baseline (or is genuinely unknown
+	// after upgrade); differing rows hold unsent master edits and stay unstamped.
+	var accept bool
 	var adopted pushedInboundState
 	if !established {
-		adopted = stampPushedInbound(ib, r.node.Id)
+		state := stampPushedInbound(ib, r.node.Id)
+		accept = ib.NodeDeliveredFp == "" || ib.NodeDeliveredFp == state.fingerprint
+		if accept {
+			adopted = state
+		}
 	}
 	r.mu.Lock()
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
 	r.catalogVersion++
-	if !established {
+	if accept {
 		r.pushedFP[ib.Tag] = adopted
 	}
 	r.mu.Unlock()
@@ -1112,26 +1144,25 @@ func (r *Remote) AdoptedInboundAliases() []string {
 	return aliases
 }
 
-// AdvancePushedInbound moves the reconcile-skip fingerprint from an inbound's
-// pre-edit payload to its post-edit payload once every per-client push for the
-// edit succeeded. It advances only when the recorded fingerprint proves the
-// node held the exact pre-edit state; otherwise the stale fingerprint stays and
-// the next reconcile re-sends the full inbound.
-func (r *Remote) AdvancePushedInbound(prevIb, ib *model.Inbound) {
-	r.PreparePushedInboundAdvance(prevIb, ib)()
+// AdvancePushedInbound advances the volatile skip fingerprint only when the recorded
+// pre-edit state matches prevIb; returns whether the fingerprint advanced.
+func (r *Remote) AdvancePushedInbound(prevIb, ib *model.Inbound) bool {
+	return r.PreparePushedInboundAdvance(prevIb, ib)()
 }
 
 // PreparePushedInboundAdvance keeps large settings blobs out of pending client batches.
-func (r *Remote) PreparePushedInboundAdvance(prevIb, ib *model.Inbound) func() {
+func (r *Remote) PreparePushedInboundAdvance(prevIb, ib *model.Inbound) func() bool {
 	tag := ib.Tag
 	prevFP := wireFingerprint(wireInbound(prevIb, r.node.Id))
 	next := stampPushedInbound(ib, r.node.Id)
-	return func() {
+	return func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.pushedFP[tag].fingerprint == prevFP {
-			r.pushedFP[tag] = next
+		if r.pushedFP[tag].fingerprint != prevFP {
+			return false
 		}
+		r.pushedFP[tag] = next
+		return true
 	}
 }
 

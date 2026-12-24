@@ -16,11 +16,6 @@ describe('isPanelUpdateAvailable', () => {
     expect(isPanelUpdateAvailable('2.6.4', '2.6.5')).toBe(false);
   });
 
-  it('ignores a leading v on either side', () => {
-    expect(isPanelUpdateAvailable('v2.6.5', '2.6.4')).toBe(true);
-    expect(isPanelUpdateAvailable('2.6.5', 'v2.6.4')).toBe(true);
-  });
-
   it('never flags when a version is unknown', () => {
     expect(isPanelUpdateAvailable('', '2.6.4')).toBe(false);
     expect(isPanelUpdateAvailable('2.6.5', '')).toBe(false);

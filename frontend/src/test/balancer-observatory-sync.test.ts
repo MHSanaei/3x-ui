@@ -98,6 +98,12 @@ describe('syncObservatories', () => {
       selectors: ['ll-out'],
     },
     {
+      name: 'leastLoad in the letter case the core also reads',
+      balancers: [{ tag: 'll', selector: ['ll-out'], strategy: { type: 'leastload' } }],
+      expected: 'burstObservatory' as const,
+      selectors: ['ll-out'],
+    },
+    {
       name: 'leastLoad with fallback',
       balancers: [
         { tag: 'll', selector: ['ll-out'], fallbackTag: 'direct', strategy: { type: 'leastLoad' } },
@@ -246,43 +252,6 @@ describe('syncObservatories', () => {
     expectObserver(t, expected, selectors);
   });
 
-  it('does not create burstObservatory for a fresh random balancer (stays hot-appliable)', () => {
-    const t = tpl({ balancers: [{ tag: 'b1', selector: ['direct'] }] });
-    syncObservatories(t);
-    expect(t.burstObservatory).toBeUndefined();
-    expect(t.observatory).toBeUndefined();
-  });
-
-  it('does not create burstObservatory for roundRobin without fallback', () => {
-    const t = tpl({
-      balancers: [{ tag: 'b1', selector: ['a'], strategy: { type: 'roundRobin' } }],
-    });
-    syncObservatories(t);
-    expect(t.burstObservatory).toBeUndefined();
-  });
-
-  it('creates burstObservatory for a random balancer with a fallbackTag (#5605)', () => {
-    const t = tpl({
-      balancers: [{ tag: 'OverProxy', selector: ['opera-proxy'], fallbackTag: 'warp' }],
-    });
-    syncObservatories(t);
-    expect(t.burstObservatory).toBeDefined();
-    expect((t.burstObservatory as { subjectSelector: string[] }).subjectSelector).toEqual([
-      'opera-proxy',
-    ]);
-  });
-
-  it('creates burstObservatory for roundRobin with a fallbackTag', () => {
-    const t = tpl({
-      balancers: [
-        { tag: 'b1', selector: ['a'], fallbackTag: 'warp', strategy: { type: 'roundRobin' } },
-      ],
-    });
-    syncObservatories(t);
-    expect(t.burstObservatory).toBeDefined();
-    expect((t.burstObservatory as { subjectSelector: string[] }).subjectSelector).toEqual(['a']);
-  });
-
   it('treats an empty-string fallbackTag as no fallback (stays hot-appliable)', () => {
     const t = tpl({ balancers: [{ tag: 'b1', selector: ['a'], fallbackTag: '' }] });
     syncObservatories(t);
@@ -320,20 +289,6 @@ describe('syncObservatories', () => {
     syncObservatories(t);
     expect(t.burstObservatory).toBeDefined();
     expect((t.burstObservatory as { subjectSelector: string[] }).subjectSelector).toEqual(['b']);
-  });
-
-  it('creates burstObservatory for leastLoad (required by the strategy)', () => {
-    const t = tpl({ balancers: [{ tag: 'b1', selector: ['a'], strategy: { type: 'leastLoad' } }] });
-    syncObservatories(t);
-    expect(t.burstObservatory).toBeDefined();
-    expect((t.burstObservatory as { subjectSelector: string[] }).subjectSelector).toEqual(['a']);
-  });
-
-  it('creates observatory for leastPing when no burst observer is required', () => {
-    const t = tpl({ balancers: [{ tag: 'b1', selector: ['a'], strategy: { type: 'leastPing' } }] });
-    syncObservatories(t);
-    expect(t.observatory).toBeDefined();
-    expect((t.observatory as { subjectSelector: string[] }).subjectSelector).toEqual(['a']);
   });
 
   it('uses only burstObservatory when leastPing is mixed with leastLoad', () => {

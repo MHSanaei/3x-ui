@@ -54,7 +54,10 @@ func TestInboundMovePeerTransportVerifiesIdentityAndRejectsRedirects(t *testing.
 		t.Fatalf("move request followed a redirect: %v, redirects=%d", err, redirects.Load())
 	}
 	node.TlsVerifyMode = "unrecognized"
-	if _, err := r.IdentifyInboundMovePeer(t.Context()); !errors.Is(err, ErrInboundMovePeerTLS) || requests.Load() != 3 {
+	if r.node.TlsVerifyMode != "pin" {
+		t.Fatal("editing the input node changed an existing Remote's TLS policy")
+	}
+	if _, err := NewRemote(node, nil).IdentifyInboundMovePeer(t.Context()); !errors.Is(err, ErrInboundMovePeerTLS) || requests.Load() != 3 {
 		t.Fatalf("unverified transport used: %v, requests=%d", err, requests.Load())
 	}
 }

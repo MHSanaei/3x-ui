@@ -6,8 +6,14 @@ import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
-import { Wireguard } from '@/utils';
-import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
+import { deriveWireguardPublicKey } from '@/utils';
+import { AmneziaWGOutboundSettingsSchema } from '@/schemas/protocols/outbound';
+import {
+  formValuesToWirePayload,
+  isSupportedOutboundProtocol,
+  isVisionFlow,
+  rawOutboundToFormValues,
+} from '@/lib/xray/outbound-form-adapter';
 import { parseJsonObject } from '@/lib/xray/json-error';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
@@ -17,8 +23,8 @@ import {
   normalizeOpenVPNServerName,
 } from '@/schemas/protocols/outbound/openvpn';
 import {
-  canEnableReality,
-  canEnableStream,
+  canEnableOutboundReality,
+  canEnableOutboundStream,
   canEnableOutboundTls,
   canEnableTlsFlow,
 } from '@/lib/xray/protocol-capabilities';
@@ -37,7 +43,10 @@ import {
   buildAddModeValues,
   hysteriaStreamSlice,
   masqueStreamSlice,
+  newProtocolValues,
   newStreamSlice,
+  newTlsAlpn,
+  streamForProtocol,
 } from './outbound-form-helpers';
 import {
   BlackholeFields,
@@ -62,7 +71,7 @@ import {
   HysteriaForm,
   KcpForm,
   MasqueForm,
-  MuxForm,
+  MultiplexForm,
   RawForm,
   SockoptForm,
   WsForm,
@@ -80,6 +89,7 @@ interface OutboundFormModalProps {
   outbound: Record<string, unknown> | null;
   existingTags: string[];
   dialerProxyTags?: string[];
+  disabledTags?: ReadonlySet<string>;
   onClose: () => void;
   onConfirm: (outbound: Record<string, unknown>) => void;
 }
@@ -89,6 +99,7 @@ export default function OutboundFormModal({
   outbound: outboundProp,
   existingTags,
   dialerProxyTags,
+  disabledTags,
   onClose,
   onConfirm,
   openvpnEnabled,
@@ -138,9 +149,12 @@ export default function OutboundFormModal({
     | string
     | undefined;
 
-  const streamAllowed = protocol !== 'openvpn' && canEnableStream({ protocol });
+  const streamAllowed = canEnableOutboundStream({ protocol });
   const tlsAllowed = canEnableOutboundTls({ protocol, streamSettings: { network, security } });
-  const realityAllowed = canEnableReality({ protocol, streamSettings: { network, security } });
+  const realityAllowed = canEnableOutboundReality({
+    protocol,
+    streamSettings: { network, security },
+  });
   const tlsFlowAllowed = canEnableTlsFlow({
     protocol,
     settings: { encryption },
@@ -167,6 +181,10 @@ export default function OutboundFormModal({
 
   // The current tag is preserved when the parsed link doesn't carry one.
   function applyImportedOutbound(parsed: Record<string, unknown>) {
+    if (!isSupportedOutboundProtocol(parsed.protocol)) {
+      messageApi.error(t('pages.xray.outboundForm.linkInvalid'));
+      return;
+    }
     const currentTag = methods.getValues('tag');
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
@@ -198,19 +216,26 @@ export default function OutboundFormModal({
 
   useEffect(() => {
     if (!streamAllowed) return;
-    /*
-     * Wireguard dials its own UDP — only finalmask/sockopt apply, never a
-     * transport. Don't seed network 'tcp'; clear a leftover one (from a
-     * protocol switch) so the transmission/security blocks stay hidden.
-     */
+    // The watched network lags one render behind a reset, so read the stream the form holds now.
+    const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
+    // Wireguard dials its own UDP: only finalmask and sockopt apply. A stored transport is cleared,
+    // so the transmission and security blocks stay hidden.
     if (protocol === 'wireguard') {
-      if (network) methods.setValue('streamSettings', { security: 'none' } as StreamValue);
+      if (!stream.network) return;
+      const { sockopt, finalmask } = stream;
+      methods.setValue('streamSettings', {
+        ...(sockopt !== undefined && { sockopt }),
+        ...(finalmask !== undefined && { finalmask }),
+      } as StreamValue);
       return;
     }
-    if (network) return;
+    if (stream.network) return;
+    // A stream that names no transport still carries sockopt, masks or TLS over the default RAW.
     methods.setValue('streamSettings', {
-      ...newStreamSlice('tcp'),
       security: 'none',
+      ...stream,
+      ...newStreamSlice('tcp'),
+      ...(stream.tcpSettings !== undefined && { tcpSettings: stream.tcpSettings }),
     } as StreamValue);
   }, [streamAllowed, network, protocol, methods]);
 
@@ -236,17 +261,7 @@ export default function OutboundFormModal({
 
   useEffect(() => {
     if (protocol !== 'wireguard') return;
-    const sk = (wgSecretKey ?? '').trim();
-    if (!sk) {
-      methods.setValue('settings.pubKey', '');
-      return;
-    }
-    try {
-      const { publicKey } = Wireguard.generateKeypair(sk);
-      methods.setValue('settings.pubKey', publicKey);
-    } catch {
-      methods.setValue('settings.pubKey', '');
-    }
+    methods.setValue('settings.pubKey', deriveWireguardPublicKey(wgSecretKey?.trim()));
   }, [protocol, wgSecretKey, methods]);
 
   useEffect(() => {
@@ -254,19 +269,11 @@ export default function OutboundFormModal({
     const sub = methods.watch((_value, { name, type }) => {
       if (name !== 'protocol' || type !== 'change') return;
       const nextProtocol = methods.getValues('protocol');
-      const next = rawOutboundToFormValues({ protocol: nextProtocol });
+      const next = newProtocolValues(nextProtocol);
       methods.setValue('settings', next.settings);
-      const currentNetwork = methods.getValues('streamSettings.network') ?? '';
-      if (nextProtocol === 'hysteria') {
-        methods.setValue('streamSettings', hysteriaStreamSlice() as StreamValue);
-      } else if (nextProtocol === 'masque') {
-        methods.setValue('streamSettings', masqueStreamSlice() as StreamValue);
-      } else if (currentNetwork === 'hysteria' || currentNetwork === 'masque') {
-        methods.setValue('streamSettings', {
-          ...newStreamSlice('tcp'),
-          security: 'none',
-        } as StreamValue);
-      }
+      methods.setValue('passthroughSettings', undefined);
+      const stream = methods.getValues('streamSettings') as Record<string, unknown> | undefined;
+      methods.setValue('streamSettings', streamForProtocol(nextProtocol, stream) as StreamValue);
     });
     return () => sub.unsubscribe();
   }, [methods]);
@@ -279,7 +286,7 @@ export default function OutboundFormModal({
     if (next === 'tls') {
       cleaned.tlsSettings = {
         serverName: '',
-        alpn: [],
+        alpn: newTlsAlpn(protocol, network),
         fingerprint: '',
         echConfigList: '',
         verifyPeerCertByName: '',
@@ -304,11 +311,13 @@ export default function OutboundFormModal({
    * wsSettings, etc.) so the DU branch matches. Preserve security if
    * the new network supports it, otherwise force back to 'none'.
    */
-  // xray-core 26.10.17 (#7182) dials XDRIVE only through Mux, so picking XDRIVE turns Mux on.
+  // XDRIVE multiplexes even when nothing asks for it and refuses "skip" (validateXDrive).
   function onNetworkChange(next: string) {
     const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
     methods.setValue('streamSettings', applyNetworkChange(protocol, stream, next) as StreamValue);
-    if (next === 'xdrive') methods.setValue('mux.enabled', true);
+    if (next === 'xdrive' && methods.getValues('multiplex.xudpProxyUDP443') === 'skip') {
+      methods.setValue('multiplex.xudpProxyUDP443', 'reject');
+    }
   }
 
   function onXmuxToggle(checked: boolean) {
@@ -344,6 +353,15 @@ export default function OutboundFormModal({
       return null;
     }
     const obj: Record<string, unknown> = { ...result.value };
+    if (Object.hasOwn(obj, 'protocol') && !isSupportedOutboundProtocol(obj.protocol)) {
+      messageApi.error(
+        t('pages.inbounds.toasts.invalidField', {
+          field: t('protocol'),
+          reason: t('pages.login.toasts.invalidFormData'),
+        }),
+      );
+      return null;
+    }
     // Keep the form's current tag when pasted JSON omits the "tag" key (mirrors importLink).
     const currentTag = methods.getValues('tag') ?? '';
     if (!Object.hasOwn(obj, 'tag') && currentTag.trim()) obj.tag = currentTag;
@@ -398,6 +416,25 @@ export default function OutboundFormModal({
     } else {
       if (!(await methods.trigger()) || pending !== action.current) return;
       values = methods.getValues();
+    }
+    if (values.protocol === 'amneziawg') {
+      // InputNumber returns null when cleared. Both optional fields use zero for automatic selection.
+      const result = AmneziaWGOutboundSettingsSchema.safeParse({
+        ...values.settings,
+        mtu: values.settings.mtu ?? 0,
+        listenPort: values.settings.listenPort ?? 0,
+      });
+      if (!result.success) {
+        const issue = result.error.issues[0];
+        messageApi.error(
+          t('pages.inbounds.toasts.invalidField', {
+            field: issue.path.join('.'),
+            reason: issue.message,
+          }),
+        );
+        return;
+      }
+      values = { ...values, settings: result.data };
     }
     if (values.protocol === 'openvpn') {
       const profile = values.settings.profile;
@@ -662,9 +699,7 @@ export default function OutboundFormModal({
                         </FormField>
                       )}
 
-                      {/* Vision seed knobs only meaningful for the exact
-                          xtls-rprx-vision flow, on TCP+(tls|reality). */}
-                      {flow === 'xtls-rprx-vision' && (
+                      {isVisionFlow(flow) && (
                         <>
                           <FormField
                             label={t('pages.xray.outboundForm.visionTestpre')}
@@ -678,7 +713,7 @@ export default function OutboundFormModal({
                                 <FormField key={i} name={['settings', 'testseed', i]} noStyle>
                                   <InputNumber
                                     aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
-                                    min={1}
+                                    min={i % 2}
                                     style={{ width: '25%' }}
                                   />
                                 </FormField>
@@ -714,6 +749,7 @@ export default function OutboundFormModal({
                         protocol !== 'openvpn' && (
                           <SockoptForm
                             outboundTags={dialerProxyTags ?? existingTags}
+                            disabledTags={disabledTags}
                             warnMissingDialerProxy
                             showDomainStrategy={protocol !== 'freedom'}
                           />
@@ -730,12 +766,17 @@ export default function OutboundFormModal({
                               onChange={field.onChange}
                               network={network}
                               protocol={protocol}
+                              onKcpMtu={(mtu) =>
+                                methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
+                                  shouldDirty: true,
+                                })
+                              }
                             />
                           )}
                         />
                       )}
 
-                      <MuxForm protocol={protocol} network={network} flow={flow} />
+                      <MultiplexForm protocol={protocol} network={network} flow={flow} />
                     </>
                   ),
                 },

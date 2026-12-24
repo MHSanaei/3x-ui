@@ -63,6 +63,8 @@ export interface AllSetting {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -162,6 +164,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -172,7 +175,11 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPlaceholderDepletedTemplate: string;
   subPlaceholderDisabledTemplate: string;
@@ -287,6 +294,9 @@ export interface AllSettingView {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceStatus: string;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -386,6 +396,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -396,7 +407,11 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
+  subPageEnable?: boolean | null;
   subPath: string;
   subPlaceholderDepletedTemplate: string;
   subPlaceholderDisabledTemplate: string;
@@ -1430,9 +1445,15 @@ export interface NodeSnapshotAttachment {
   inboundId: number;
 }
 
+export interface NodeSnapshotInboundRef {
+  id: number;
+  token: string;
+}
+
 export interface NodeSnapshotStructure {
   attachments: NodeSnapshotAttachment[];
-  inbounds: Inbound | null[];
+  inboundRefs?: NodeSnapshotInboundRef[];
+  inbounds: Inbound[] | null;
 }
 
 export interface NodeTelemetry {
@@ -1755,10 +1776,17 @@ export interface SubBalancer {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   remark: string;
   sortOrder: number;
   strategy: string;
   updatedAt: number;
+}
+
+export interface SubBalancerObservatory {
+  destination?: string;
+  interval?: string;
+  sampling?: number;
 }
 
 export interface SubBalancerProblem {
@@ -1773,6 +1801,7 @@ export interface SubBalancerWithProblems {
   id: number;
   inboundIds: number[];
   memberWeights?: Record<number, number>;
+  observatory?: SubBalancerObservatory | null;
   problems: SubBalancerProblem[];
   remark: string;
   sortOrder: number;

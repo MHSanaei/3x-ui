@@ -492,6 +492,41 @@ type inboundOptionRow struct {
 
 const inboundOptionColumns = "inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision"
 
+// resolveInboundOptionRows fills hints for rows and rereads cache misses whole so
+// each row's metadata and hints share one revision.
+func resolveInboundOptionRows(db *gorm.DB, rows []inboundOptionRow, loadFull func([]int) ([]inboundOptionRow, error)) (map[int]inboundOptionRow, map[int]inboundOptionHints, error) {
+	fresh := make(map[int]inboundOptionRow, len(rows))
+	hints := make(map[int]inboundOptionHints, len(rows))
+	var missing []int
+	for _, r := range rows {
+		fresh[r.Id] = r
+		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
+			hints[r.Id] = cached
+		} else {
+			missing = append(missing, r.Id)
+		}
+	}
+	sort.Ints(missing)
+	for _, ids := range chunkInts(missing, sqlInChunk) {
+		full, err := loadFull(ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range full {
+			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
+			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
+			hints[r.Id] = derived
+			r.StreamSettings, r.Settings = "", ""
+			fresh[r.Id] = r
+		}
+	}
+	return fresh, hints, nil
+}
+
+func inboundOptionRowFlowCapable(r inboundOptionRow, h inboundOptionHints) bool {
+	return !r.DisableFlow && h.tlsFlowCapable
+}
+
 // GetInboundOptions reads the settings blobs only for inbounds whose structural
 // revision it has not derived hints for yet; row metadata is read on every call.
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
@@ -509,33 +544,15 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-
-	hints := make(map[int]inboundOptionHints, len(rows))
-	var missing []int
-	for _, r := range rows {
-		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
-			hints[r.Id] = cached
-		} else {
-			missing = append(missing, r.Id)
-		}
-	}
-	// A miss takes the whole row from the later read, so its metadata and hints
-	// share a revision; a row removed between the reads drops out of the list.
-	reread := make(map[int]inboundOptionRow, len(missing))
-	for _, ids := range chunkInts(missing, sqlInChunk) {
+	fresh, hints, err := resolveInboundOptionRows(db, rows, func(ids []int) ([]inboundOptionRow, error) {
 		var full []inboundOptionRow
-		if err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
+		err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
 			Where("inbounds.id IN ?", ids).
-			Scan(&full).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range full {
-			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
-			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
-			hints[r.Id] = derived
-			r.StreamSettings, r.Settings = "", ""
-			reread[r.Id] = r
-		}
+			Scan(&full).Error
+		return full, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]InboundOption, 0, len(rows))
@@ -544,8 +561,8 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		if !ok {
 			continue
 		}
-		if fresh, missed := reread[r.Id]; missed {
-			r = fresh
+		if updated, missed := fresh[r.Id]; missed {
+			r = updated
 		}
 		shareAddrStrategy := r.ShareAddrStrategy
 		if shareAddrStrategy == "node" {
@@ -562,7 +579,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Network:            h.network,
 			Security:           h.security,
 			TlsServerName:      h.tlsServerName,
-			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
+			TlsFlowCapable:     inboundOptionRowFlowCapable(r, h),
 			SsMethod:           h.ssMethod,
 			WgPublicKey:        h.wireguard.PublicKey,
 			WgMtu:              h.wireguard.MTU,
@@ -881,6 +898,9 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 		return err
 	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
+	}
+	if err := validateXhttpH2Params(inbound.StreamSettings); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := xray.CheckStreamBuildCost([]byte(inbound.StreamSettings)); err != nil {
@@ -2199,6 +2219,7 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	defer InvalidateSubData()
+	dbGen := database.ConnectionGeneration()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, err
@@ -2215,7 +2236,16 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 
 	db := database.GetDB()
 	changed := false
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	var turn *nodeConfigTurn
+	defer func() {
+		if turn != nil {
+			turn.release()
+		}
+	}()
+	if err := runSerializedTxThen(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != dbGen {
+			return ErrDatabaseRestoring
+		}
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
 			return err
@@ -2250,6 +2280,10 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
+	}, func() {
+		if changed && inbound.NodeID != nil {
+			turn = reserveNodeConfigTurn(*inbound.NodeID, id, nodeClientDelta)
+		}
 	}); err != nil {
 		return false, err
 	}
@@ -2260,6 +2294,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		xrayState.noteConfigChange()
 	}
 	inbound.Enable = enable
+	if inbound.NodeID != nil && turn == nil {
+		return false, nil
+	}
 
 	needRestart := false
 	rt, push, _, perr := s.nodePushPlan(inbound)
@@ -2274,8 +2311,35 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	// settings/client history and just flips the enable flag.
 	if inbound.NodeID != nil {
 		if push {
-			if err := rt.UpdateInbound(context.Background(), inbound, inbound); err != nil {
+			ctx, cancel := nodePushContext()
+			defer cancel()
+			if !turn.wait(ctx) || !turn.queue.acquireLive() {
+				return false, nil
+			}
+			defer turn.queue.releaseLive()
+			nodeID := *inbound.NodeID
+			if err := checkNodeDeliveryPeer(ctx, db, rt, nodeID, dbGen); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
+				return false, nil
+			}
+			if err := rt.UpdateInbound(ctx, inbound, inbound); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
+			} else if rem, ok := rt.(*runtime.Remote); ok {
+				fp := runtime.InboundWireFingerprint(inbound, nodeID)
+				if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
+					inboundID:  inbound.Id,
+					nodeID:     nodeID,
+					generation: dbGen,
+					remote:     rem,
+				}, fp); pErr != nil {
+					rem.ForgetPushedInbound(inbound.Tag)
+					logger.Warningf("SetInboundEnable: persist delivered baseline for node %d inbound %d failed: %v", nodeID, inbound.Id, pErr)
+				}
 			}
 		}
 		return false, nil

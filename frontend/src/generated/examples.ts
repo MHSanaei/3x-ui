@@ -51,6 +51,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -150,6 +152,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonAlwaysArray": false,
     "subJsonAutoDetect": false,
     "subJsonDns": "",
+    "subJsonDomainStrategy": "",
     "subJsonEnable": false,
     "subJsonFinalMask": "",
     "subJsonMux": "",
@@ -160,7 +163,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
+    "subPageEnable": null,
     "subPath": "",
     "subPlaceholderDepletedTemplate": "",
     "subPlaceholderDisabledTemplate": "",
@@ -274,6 +281,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceStatus": "disabled",
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -373,6 +383,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonAlwaysArray": false,
     "subJsonAutoDetect": false,
     "subJsonDns": "",
+    "subJsonDomainStrategy": "",
     "subJsonEnable": false,
     "subJsonFinalMask": "",
     "subJsonMux": "",
@@ -383,7 +394,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
+    "subPageEnable": null,
     "subPath": "",
     "subPlaceholderDepletedTemplate": "",
     "subPlaceholderDisabledTemplate": "",
@@ -1697,6 +1712,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "email": "user1",
     "inboundId": 1
   },
+  "NodeSnapshotInboundRef": {
+    "id": 1,
+    "token": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
   "NodeSnapshotStructure": {
     "attachments": [
       {
@@ -1704,9 +1723,13 @@ export const EXAMPLES: Record<string, unknown> = {
         "inboundId": 1
       }
     ],
-    "inbounds": [
-      null
-    ]
+    "inboundRefs": [
+      {
+        "id": 1,
+        "token": "0000000000000000000000000000000000000000000000000000000000000001"
+      }
+    ],
+    "inbounds": null
   },
   "NodeTelemetry": {
     "cpuPct": 12.5,
@@ -2100,10 +2123,20 @@ export const EXAMPLES: Record<string, unknown> = {
       3
     ],
     "memberWeights": {},
+    "observatory": {
+      "destination": "https://www.gstatic.com/generate_204",
+      "interval": "2m",
+      "sampling": 3
+    },
     "remark": "auto-fastest",
     "sortOrder": 1,
     "strategy": "random",
     "updatedAt": 1710000000000
+  },
+  "SubBalancerObservatory": {
+    "destination": "https://www.gstatic.com/generate_204",
+    "interval": "2m",
+    "sampling": 3
   },
   "SubBalancerProblem": {
     "code": "unknown_inbound",
@@ -2122,6 +2155,11 @@ export const EXAMPLES: Record<string, unknown> = {
       3
     ],
     "memberWeights": {},
+    "observatory": {
+      "destination": "https://www.gstatic.com/generate_204",
+      "interval": "2m",
+      "sampling": 3
+    },
     "problems": [
       {
         "code": "unknown_inbound",

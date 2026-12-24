@@ -40,6 +40,9 @@ export default function TunnelFields() {
       >
         <Switch />
       </FormField>
+      <FormField name={['settings', 'userLevel']} label={t('pages.xray.tun.userLevel')}>
+        <InputNumber min={0} placeholder="0" />
+      </FormField>
     </>
   );
 }

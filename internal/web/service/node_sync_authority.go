@@ -189,6 +189,9 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 	if !turn.wait(ctx) {
 		return false, 0, ctx.Err()
 	}
+	if turn.generation != database.ConnectionGeneration() {
+		return false, 0, ErrNodeReconcileSuperseded
+	}
 	// Client mutations that folded into this turn may have advanced dirtyAt.
 	node, err := loadCurrentNodeScope(ctx, sampled)
 	if err != nil {
@@ -207,6 +210,9 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 		return false, dirtyAt, err
 	}
 	recheck := func() error {
+		if turn.generation != database.ConnectionGeneration() {
+			return ErrNodeReconcileSuperseded
+		}
 		current, err := loadCurrentNodeScope(ctx, &node)
 		if err != nil {
 			return err
@@ -236,7 +242,7 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 		return false, dirtyAt, err
 	}
 	defer fence.phase.CompareAndSwap(active, &nodeConfigPhase{awaitingObservation: true})
-	if err := s.reconcileNode(ctx, rt, &node, recheck); err != nil {
+	if err := s.reconcileNode(ctx, rt, &node, turn.generation, recheck); err != nil {
 		return false, dirtyAt, err
 	}
 	if err := recheck(); err != nil {

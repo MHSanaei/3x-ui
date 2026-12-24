@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the 3x-ui PostgreSQL maintenance scheduling check every minute
+ConditionPathExists=/etc/3x-ui/postgres-maintenance/enrollment.json
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=3x-ui-pg-maintenance.service
+
+[Install]
+WantedBy=timers.target

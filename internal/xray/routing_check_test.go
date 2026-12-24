@@ -34,7 +34,7 @@ func TestPrepareApplyRoutingConfigRefusesWhatTheCoreRefuses(t *testing.T) {
 }
 
 // A save must not fail because a geo file is not downloaded yet, an env: port has no value in the
-// panel's own environment, or a rule the core never gets to see is broken.
+// panel's own environment, or a rule or a list the core never builds is broken.
 func TestValidateRoutingLeavesToTheCoreWhatOnlyItKnows(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for name, routing := range map[string]string{
@@ -43,6 +43,7 @@ func TestValidateRoutingLeavesToTheCoreWhatOnlyItKnows(t *testing.T) {
 		"missing file":   `{"rules":[{"ip":["!geoip:ir","ext:nowhere.dat:x"],"domain":["geosite:cn@ads","ext-site:nowhere.dat:y"],"outboundTag":"direct"}]}`,
 		"env port":       `{"rules":[{"port":"env:MY_PORT","outboundTag":"direct"}]}`,
 		"disabled":       `{"rules":[{"enabled":false,"attrs":{"a":"*"}}]}`,
+		"replaced list":  `{"rules":[{"domain":["regexp:*"],"domains":["example.com"],"outboundTag":"direct"}]}`,
 		"comma strings":  `{"rules":[{"inboundTag":"a,b","network":["tcp","udp"],"protocol":"tls","balancerTag":"b"}]}`,
 		"only localOS":   `{"rules":[{"localOS":["linux"],"outboundTag":"direct"}]}`,
 		"only process":   `{"rules":[{"process":["self/"],"outboundTag":"direct"}]}`,
