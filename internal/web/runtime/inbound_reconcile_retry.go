@@ -16,6 +16,10 @@ import (
 
 type inboundReconcileAttemptKey struct{}
 
+func isScheduledReconcile(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(inboundReconcileAttemptKey{}) != nil
+}
+
 // ErrInboundReconcileCoolingDown keeps the desired revision dirty without
 // logging the same rejection on ticks that did not make an attempt.
 var ErrInboundReconcileCoolingDown = errors.New("inbound config retry is cooling down")

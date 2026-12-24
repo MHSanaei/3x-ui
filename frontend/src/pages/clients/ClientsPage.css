@@ -1,5 +1,26 @@
 .clients-page .ant-table-tbody > tr > td.client-actions-cell {
-  padding-inline: 4px;
+  padding-inline: 6px;
+}
+
+.client-actions-cell-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.client-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 22px);
+  gap: 1px 2px;
+  align-items: center;
+  justify-items: center;
+}
+
+.client-actions-grid .ant-btn.ant-btn-sm {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  min-width: 22px;
 }
 
 .clients-page .ant-pagination-options-size-changer,
@@ -46,6 +67,19 @@
   background: var(--bg-card);
 }
 
+@media (max-width: 768px) {
+  /* Cover the reserved drawer strip above the sticky filter so scrolled cards
+     neither show through nor take taps there; height mirrors the filter offset. */
+  .clients-page .content-area::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto;
+    height: 60px;
+    z-index: 11;
+    background: var(--bg-page);
+  }
+}
+
 .filter-bar.mobile > * {
   flex: 0 0 auto;
 }
@@ -73,10 +107,39 @@
 
 .summary-stat {
   margin: -4px -8px;
-  padding: 4px 8px;
+  padding: 8px 12px;
   border-radius: 8px;
   cursor: pointer;
   transition: background-color 120ms ease;
+}
+
+.clients-page .summary-card .ant-statistic-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+  margin-bottom: 6px;
+}
+
+.clients-page .summary-card .ant-statistic-content {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clients-page .summary-card .ant-statistic-content-prefix {
+  margin-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  font-size: 18px;
+}
+
+.clients-page .summary-card .dot {
+  width: 10px;
+  height: 10px;
+  margin-right: 0;
 }
 
 .summary-stat:hover,
@@ -249,9 +312,152 @@
   min-width: 100%;
 }
 
-/* Translated status and relative-expiry labels wrap at spaces instead of widening the table. */
-.clients-page .client-label-col .ant-tag {
+/* Status and relative-expiry badges stay inside their cell by wrapping at spaces: a translated
+   label is longer than its column, and cutting it off hides what it says. */
+.clients-page .client-inline-tag,
+.clients-page .client-nowrap-col .ant-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
   white-space: normal;
+  margin-inline-end: 0;
+}
+
+.clients-page .client-group-tag {
+  display: inline-block;
+  margin: 0;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.client-inbound-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.client-inbound-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-inbound-overflow {
+  flex: 0 0 auto;
+  margin: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.client-status-speed-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.client-status-speed-badge {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.client-speed-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.client-speed-line {
+  white-space: nowrap;
+}
+
+.client-speed-up {
+  color: var(--ant-color-info-text, var(--ant-color-primary));
+}
+
+.client-speed-down {
+  color: var(--ant-color-success-text, var(--ant-color-success));
+}
+
+.client-speed-idle {
+  color: var(--ant-color-text-quaternary);
+  font-size: 12px;
+  white-space: nowrap;
+  padding-inline-end: 4px;
+}
+
+/* Resizable table column headers. */
+.clients-page .ant-table-thead > tr > th.resizable-th {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clients-page .col-resize-handle {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+  z-index: 2;
+}
+
+.clients-page .col-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.clients-page .col-resize-handle:hover::after,
+.clients-page .col-resize-handle:focus-visible::after,
+.clients-page th.resizable-th.is-resizing .col-resize-handle::after {
+  background: var(--ant-color-primary);
+}
+
+.clients-page .col-resize-handle:focus-visible {
+  outline: none;
+}
+
+body.is-col-resizing,
+body.is-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .client-cards {

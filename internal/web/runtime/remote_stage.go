@@ -40,7 +40,10 @@ var ErrInboundStageDisabled = errors.New("large VLESS inbound sync is disabled o
 
 var globalSenderStageGate = make(chan struct{}, maxGlobalSenderStages)
 
-type inboundReconcileRecheckKey struct{}
+type (
+	inboundReconcileRecheckKey struct{}
+	inboundReconcileTargetKey  struct{}
+)
 
 // WithInboundReconcileRecheck attaches a supersession check executed across staged RPC boundaries.
 func WithInboundReconcileRecheck(ctx context.Context, fn func() error) context.Context {
@@ -48,6 +51,19 @@ func WithInboundReconcileRecheck(ctx context.Context, fn func() error) context.C
 		return ctx
 	}
 	return context.WithValue(ctx, inboundReconcileRecheckKey{}, fn)
+}
+
+// WithInboundReconcileTarget attaches the resolved remote catalog entry for scheduled UPDATE staging proof.
+func WithInboundReconcileTarget(ctx context.Context, target RemoteInboundOption) context.Context {
+	return context.WithValue(ctx, inboundReconcileTargetKey{}, target)
+}
+
+func inboundReconcileTarget(ctx context.Context) (RemoteInboundOption, bool) {
+	if ctx == nil {
+		return RemoteInboundOption{}, false
+	}
+	target, ok := ctx.Value(inboundReconcileTargetKey{}).(RemoteInboundOption)
+	return target, ok
 }
 
 func runInboundReconcileRecheck(ctx context.Context) error {
@@ -255,7 +271,11 @@ func (r *Remote) pushInboundStaged(ctx context.Context, op nodepb.InboundStageOp
 
 	targetTag := pbReq.Tag
 	if op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE {
-		targetTag = r.remoteTargetTagForUpdate(remoteID, oldTag)
+		if target, ok := inboundReconcileTarget(ctx); ok && target.Id == remoteID && strings.TrimSpace(target.Tag) != "" {
+			targetTag = target.Tag
+		} else {
+			targetTag = r.remoteTargetTagForUpdate(remoteID, oldTag)
+		}
 	} else if strings.TrimSpace(targetTag) == "" {
 		return wirecodec.InboundValidationFailed
 	}
@@ -411,9 +431,18 @@ func (r *Remote) finalizeStagedOutcome(ctx context.Context, dbGen, identityEpoch
 	}
 	if op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE && oldTag != "" && oldTag != ib.Tag {
 		delete(r.remoteIDByTag, oldTag)
+		delete(r.adoptedAliases, oldTag)
 		delete(r.pushedFP, oldTag)
 		delete(r.inboundRetries, oldTag)
 		r.catalogVersion++
+	}
+	if op == nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE && remoteTag != "" {
+		if alias, ok := r.adoptedAliases[ib.Tag]; ok && alias != remoteTag {
+			delete(r.adoptedAliases, ib.Tag)
+			if id, has := r.remoteIDByTag[alias]; has && id == remoteID {
+				delete(r.remoteIDByTag, alias)
+			}
+		}
 	}
 	if remoteID > 0 {
 		setCached := func(tag string) {

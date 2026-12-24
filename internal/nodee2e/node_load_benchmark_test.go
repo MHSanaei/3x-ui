@@ -585,6 +585,73 @@ func seedScaleInboundSettings(p *panel, id int, settings string) {
 	}
 }
 
+func readCgroupMemoryStats(pid int) string {
+	if pid <= 0 {
+		return "none"
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return "n/a"
+	}
+	cg := ""
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if parts := strings.SplitN(strings.TrimSpace(line), ":", 3); len(parts) == 3 && parts[2] != "" {
+			cg = parts[2]
+			break
+		}
+	}
+	if cg == "" {
+		return "n/a"
+	}
+	dir := filepath.Join("/sys/fs/cgroup", cg)
+	readVal := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return "n/a"
+		}
+		return strings.TrimSpace(string(b))
+	}
+	oom := "0"
+	oomKill := "0"
+	for line := range strings.SplitSeq(readVal("memory.events"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			switch fields[0] {
+			case "oom":
+				oom = fields[1]
+			case "oom_kill":
+				oomKill = fields[1]
+			}
+		}
+	}
+	return fmt.Sprintf("max=%s peak=%s swap_max=%s cpu_max=%q oom=%s oom_kill=%s",
+		readVal("memory.max"), readVal("memory.peak"), readVal("memory.swap.max"), readVal("cpu.max"), oom, oomKill)
+}
+
+func parseScaleCountsEnv(t *testing.T) []int {
+	t.Helper()
+	raw := strings.TrimSpace(os.Getenv("XUI_STAGED_SCALE_COUNTS"))
+	if raw == "" {
+		return []int{7349, 10000, 20000, 54000}
+	}
+	var counts []int
+	for part := range strings.SplitSeq(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil || v <= 0 {
+			t.Fatalf("invalid XUI_STAGED_SCALE_COUNTS entry %q", part)
+		}
+		counts = append(counts, v)
+	}
+	if len(counts) == 0 {
+		t.Fatal("XUI_STAGED_SCALE_COUNTS produced no counts")
+	}
+	return counts
+}
+
 func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
 		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run full 7.3k/10k/20k/54k real master/node staged scale suite")
@@ -593,11 +660,15 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 		t.Fatal("XUI_NODE_E2E_XRAY_BINARY must be set so real Xray authentication and PID stability are enforced")
 	}
 	bin := panelBinary(t)
-	counts := []int{7349, 10000, 20000, 54000}
+	counts := parseScaleCountsEnv(t)
+	nodePrefix := strings.Fields(os.Getenv("XUI_STAGED_NODE_RUN_PREFIX"))
+	masterPrefix := strings.Fields(os.Getenv("XUI_STAGED_MASTER_RUN_PREFIX"))
 	for _, n := range counts {
 		t.Run(fmt.Sprintf("members=%d", n), func(t *testing.T) {
 			master := newPanel(t, bin, fmt.Sprintf("scale-m-%d", n))
 			node := newPanel(t, bin, fmt.Sprintf("scale-n-%d", n))
+			master.runPrefix = masterPrefix
+			node.runPrefix = nodePrefix
 			enableFixtureStagedInbound(master)
 			enableFixtureStagedInbound(node)
 			master.requestTimeout = 120 * time.Second
@@ -856,14 +927,255 @@ func TestNodeE2E_StagedInboundScaleBenchmark(t *testing.T) {
 			}
 
 			xrayPID := findChildXrayPID(node)
-			t.Logf("scale members=%d raw_proto_bytes=%d add_elapsed=%s upd_elapsed=%s recovery_elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d xray_peak_rss_kib=%d master_cpu_s=%.2f node_cpu_s=%.2f xray_cpu_s=%.2f node_db_kib=%d xray_pid=%d->%d ordAdd=%d ordUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d stageAbort=%d droppedCommit=%d",
+			t.Logf("scale members=%d raw_proto_bytes=%d add_elapsed=%s upd_elapsed=%s recovery_elapsed=%s master_peak_rss_kib=%d node_peak_rss_kib=%d xray_peak_rss_kib=%d master_cpu_s=%.2f node_cpu_s=%.2f xray_cpu_s=%.2f node_db_kib=%d xray_pid=%d->%d ordAdd=%d ordUpd=%d stageBegin=%d stageChunk=%d stageCommit=%d stageAbort=%d droppedCommit=%d master_cg=[%s] node_cg=[%s]",
 				n, rawProtoBytes, addElapsed, updElapsed, recoveryElapsed,
 				readProcessPeakRSSKB(master), readProcessPeakRSSKB(node), readPIDPeakRSSKB(xrayPID),
 				readPIDCPUTimeSec(master.cmd.Process.Pid), readPIDCPUTimeSec(node.cmd.Process.Pid), readPIDCPUTimeSec(xrayPID),
 				fileSizeBytes(filepath.Join(node.dir, "db", "x-ui.db"))/1024,
 				xrayPIDAfterAdd, xrayPIDAfterUpdate,
 				wire.ordinaryAdd.Load(), wire.ordinaryUpdate.Load(),
-				wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.stageAbort.Load(), wire.droppedCommitReply.Load())
+				wire.stageBegin.Load(), wire.stageChunk.Load(), wire.stageCommit.Load(), wire.stageAbort.Load(), wire.droppedCommitReply.Load(),
+				readCgroupMemoryStats(master.cmd.Process.Pid), readCgroupMemoryStats(node.cmd.Process.Pid))
 		})
 	}
+}
+
+func TestNodeE2E_StagedInboundSlowLinkCancelAndSupersession(t *testing.T) {
+	if os.Getenv("XUI_STAGED_SCALE_BENCH") != "1" {
+		t.Skip("set XUI_STAGED_SCALE_BENCH=1 to run bounded slow-link, cancel, and supersession qualification")
+	}
+	if os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
+		t.Fatal("XUI_NODE_E2E_XRAY_BINARY must be set")
+	}
+	bin := panelBinary(t)
+	master := newPanel(t, bin, "slow-m")
+	node := newPanel(t, bin, "slow-n")
+	enableFixtureStagedInbound(master)
+	enableFixtureStagedInbound(node)
+	master.requestTimeout = 120 * time.Second
+	node.requestTimeout = 120 * time.Second
+	target := newPayloadTarget(t)
+	node.allowFixturePayload(target.Listener.Addr().(*net.TCPAddr).Port)
+	token := node.mintToken("slow-link", "node-sync")
+	node.start()
+	master.start()
+
+	u, err := url.Parse(node.url())
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseProxy := httputil.NewSingleHostReverseProxy(u)
+	var (
+		chunkDelayMs atomic.Int64
+		pauseOnChunk atomic.Int64
+		chunkPaused  chan struct{}
+		chunkRelease chan struct{}
+		pauseMu      sync.Mutex
+		beginCalls   atomic.Int64
+		chunkCalls   atomic.Int64
+		commitCalls  atomic.Int64
+		abortCalls   atomic.Int64
+		pingCalls    atomic.Int64
+		chunkSeen    atomic.Int64
+	)
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/panel/api/inbounds/stage/begin":
+			beginCalls.Add(1)
+		case "/panel/api/inbounds/stage/chunk":
+			n := chunkCalls.Add(1)
+			if targetIdx := pauseOnChunk.Load(); targetIdx > 0 && chunkSeen.Add(1) == targetIdx {
+				pauseMu.Lock()
+				paused, release := chunkPaused, chunkRelease
+				pauseMu.Unlock()
+				if paused != nil {
+					close(paused)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+			if d := chunkDelayMs.Load(); d > 0 {
+				timer := time.NewTimer(time.Duration(d) * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					return
+				}
+			}
+			_ = n
+		case "/panel/api/inbounds/stage/commit":
+			commitCalls.Add(1)
+		case "/panel/api/inbounds/stage/abort":
+			abortCalls.Add(1)
+		default:
+			if strings.Contains(r.URL.Path, "status") || strings.Contains(r.URL.Path, "ping") || strings.Contains(r.URL.Path, "list") || strings.Contains(r.URL.Path, "snapshot") {
+				pingCalls.Add(1)
+			}
+		}
+		baseProxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxySrv.Close)
+	proxyAddr := proxySrv.Listener.Addr().(*net.TCPAddr)
+
+	// Seed 54k inbound on master before enabling node so ADD runs over the real 8 MiB ceiling.
+	nodeAddObj := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+		"name": "slow-peer", "scheme": "http", "address": "127.0.0.1", "port": proxyAddr.Port,
+		"basePath": "/", "apiToken": token, "enable": false, "allowPrivateAddress": true,
+	})
+	var createdNode struct {
+		Id int `json:"id"`
+	}
+	if err := json.Unmarshal(nodeAddObj, &createdNode); err != nil || createdNode.Id <= 0 {
+		t.Fatalf("decode node: %v", err)
+	}
+	port := freePort(t)
+	clients := buildStagedVLESSClients(54000, "slow-init")
+	seedObj := master.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload("slow-v1", port, &createdNode.Id, clients[:1]))
+	var seedIb inboundView
+	if err := json.Unmarshal(seedObj, &seedIb); err != nil || seedIb.Id <= 0 {
+		t.Fatalf("decode inbound: %v", err)
+	}
+	seedScaleInboundSettings(master, seedIb.Id, marshalScaleSettings(t, clients))
+	db, closeDB := master.openDB(false)
+	if err := db.Exec("UPDATE nodes SET enable = true, config_dirty = true, config_dirty_at = ? WHERE id = ?", time.Now().UnixMilli(), createdNode.Id).Error; err != nil {
+		closeDB()
+		t.Fatal(err)
+	}
+	closeDB()
+
+	// Phase 1: Bounded slow-link ADD (250 ms/chunk extra wire latency across 13.91 MiB).
+	chunkDelayMs.Store(250)
+	slowAddStart := time.Now()
+	eventually(t, 150*time.Second, "bounded slow-link 54k ADD converges", func() (bool, string) {
+		if isMasterNodeDirty(master, createdNode.Id) {
+			return false, fmt.Sprintf("dirty=true begin=%d chunk=%d commit=%d abort=%d", beginCalls.Load(), chunkCalls.Load(), commitCalls.Load(), abortCalls.Load())
+		}
+		ib, ok := node.inboundOnPort(port)
+		return ok && len(ib.emails()) == 54000, fmt.Sprintf("found=%t", ok)
+	})
+	slowAddElapsed := time.Since(slowAddStart).Round(time.Millisecond)
+	xrayPID := findChildXrayPID(node)
+	if xrayPID <= 0 {
+		t.Fatal("xray child PID missing after slow-link ADD")
+	}
+	probeVLESSPayload(t, port, clients[1]["id"].(string), target)
+
+	// Phase 2: Over-budget slow link (8 s/chunk -> exceeds 25s RPC window), verify bounded timeout + abort + presence liveness, then clean recovery.
+	clientsV2 := append([]map[string]any{}, clients...)
+	v2Row := make(map[string]any, len(clients[10]))
+	for k, v := range clients[10] {
+		v2Row[k] = v
+	}
+	v2Row["comment"] = "over-budget-slow"
+	clientsV2[10] = v2Row
+
+	abortsBeforeSlowFail := abortCalls.Load()
+	pingsBeforeSlowFail := pingCalls.Load()
+	chunkDelayMs.Store(8000)
+	seedScaleInboundSettings(master, seedIb.Id, marshalScaleSettings(t, clientsV2))
+	markMasterNodeDirty(t, master, createdNode.Id)
+	eventually(t, 60*time.Second, "over-budget slow link times out cleanly and calls abort without starving presence", func() (bool, string) {
+		raw := master.call(http.MethodGet, "/panel/api/nodes/list", nil)
+		online := strings.Contains(string(raw), `"status":"online"`)
+		return abortCalls.Load() > abortsBeforeSlowFail && online && pingCalls.Load() > pingsBeforeSlowFail,
+			fmt.Sprintf("aborts=%d->%d online=%t pings=%d->%d", abortsBeforeSlowFail, abortCalls.Load(), online, pingsBeforeSlowFail, pingCalls.Load())
+	})
+	// Restore link speed and verify convergence to v2 without residual spool or core restart.
+	chunkDelayMs.Store(200)
+	slowRecoverStart := time.Now()
+	eventually(t, 120*time.Second, "recovered slow link converges v2", func() (bool, string) {
+		return !isMasterNodeDirty(master, createdNode.Id), fmt.Sprintf("dirty=true begin=%d chunk=%d commit=%d abort=%d", beginCalls.Load(), chunkCalls.Load(), commitCalls.Load(), abortCalls.Load())
+	})
+	slowRecoverElapsed := time.Since(slowRecoverStart).Round(time.Millisecond)
+	if pidNow := findChildXrayPID(node); pidNow != xrayPID {
+		t.Fatalf("slow-link recovery restarted xray: %d -> %d", xrayPID, pidNow)
+	}
+
+	// Phase 3: Mid-upload supersession (pause chunk 2, disable node to trigger recheck abort, re-enable with newer v3 revision).
+	clientsV3 := append([]map[string]any{}, clientsV2...)
+	v3Row := make(map[string]any, len(clients[20]))
+	for k, v := range clients[20] {
+		v3Row[k] = v
+	}
+	v3Row["comment"] = "superseded-v3"
+	clientsV3[20] = v3Row
+
+	pauseMu.Lock()
+	chunkPaused = make(chan struct{})
+	chunkRelease = make(chan struct{})
+	pauseMu.Unlock()
+	chunkSeen.Store(0)
+	chunkDelayMs.Store(0)
+	pauseOnChunk.Store(2)
+
+	abortsBeforeCancel := abortCalls.Load()
+	seedScaleInboundSettings(master, seedIb.Id, marshalScaleSettings(t, clientsV3))
+	markMasterNodeDirty(t, master, createdNode.Id)
+	select {
+	case <-chunkPaused:
+	case <-time.After(60 * time.Second):
+		t.Fatal("timed out waiting for staged upload to reach chunk 2")
+	}
+	// Disable node on master while chunk 2 is paused, then release so checkTransferEpoch aborts cleanly.
+	db, closeDB = master.openDB(false)
+	if err := db.Exec("UPDATE nodes SET enable = false WHERE id = ?", createdNode.Id).Error; err != nil {
+		closeDB()
+		t.Fatal(err)
+	}
+	closeDB()
+	pauseOnChunk.Store(0)
+	close(chunkRelease)
+	eventually(t, 30*time.Second, "disabled node aborts in-flight staged upload", func() (bool, string) {
+		return abortCalls.Load() > abortsBeforeCancel, fmt.Sprintf("aborts=%d->%d", abortsBeforeCancel, abortCalls.Load())
+	})
+
+	// Re-enable node with final v4 revision and confirm clean convergence + zero residual spool + stable PID.
+	clientsV4 := append([]map[string]any{}, clientsV3...)
+	v4Row := make(map[string]any, len(clients[30]))
+	for k, v := range clients[30] {
+		v4Row[k] = v
+	}
+	v4Row["comment"] = "final-v4"
+	clientsV4[30] = v4Row
+	seedScaleInboundSettings(master, seedIb.Id, marshalScaleSettings(t, clientsV4))
+	db, closeDB = master.openDB(false)
+	if err := db.Exec("UPDATE nodes SET enable = true, config_dirty = true, config_dirty_at = ? WHERE id = ?", time.Now().UnixMilli(), createdNode.Id).Error; err != nil {
+		closeDB()
+		t.Fatal(err)
+	}
+	closeDB()
+	supersedeStart := time.Now()
+	eventually(t, 120*time.Second, "re-enabled node converges superseded v4 cleanly", func() (bool, string) {
+		return !isMasterNodeDirty(master, createdNode.Id), fmt.Sprintf("dirty=true begin=%d chunk=%d commit=%d abort=%d", beginCalls.Load(), chunkCalls.Load(), commitCalls.Load(), abortCalls.Load())
+	})
+	supersedeElapsed := time.Since(supersedeStart).Round(time.Millisecond)
+	nodeIbFinal, ok := node.inboundOnPort(port)
+	if !ok {
+		t.Fatal("final inbound missing on node")
+	}
+	finalClients := decodeStagedInboundClients(t, "final-v4", nodeIbFinal)
+	if finalClients[clients[30]["email"].(string)]["comment"] != "final-v4" {
+		t.Fatalf("final v4 comment = %v, want final-v4", finalClients[clients[30]["email"].(string)]["comment"])
+	}
+	if pidNow := findChildXrayPID(node); pidNow != xrayPID {
+		t.Fatalf("supersession recovery restarted xray: %d -> %d", xrayPID, pidNow)
+	}
+	probeVLESSPayload(t, port, clients[1]["id"].(string), target)
+	spoolEntries, err := os.ReadDir(filepath.Join(node.dir, "db", ".x-ui-inbound-stage"))
+	if err != nil {
+		t.Fatalf("read spool: %v", err)
+	}
+	for _, entry := range spoolEntries {
+		if entry.Name() != ".lock" || entry.IsDir() {
+			t.Fatalf("unexpected residual spool entry: %s", entry.Name())
+		}
+	}
+	t.Logf("slow_cancel_supersede slow_add=%s slow_recover=%s supersede_v4=%s begin=%d chunk=%d commit=%d abort=%d pings=%d xray_pid=%d master_peak_rss_kib=%d node_peak_rss_kib=%d xray_peak_rss_kib=%d",
+		slowAddElapsed, slowRecoverElapsed, supersedeElapsed,
+		beginCalls.Load(), chunkCalls.Load(), commitCalls.Load(), abortCalls.Load(), pingCalls.Load(), xrayPID,
+		readProcessPeakRSSKB(master), readProcessPeakRSSKB(node), readPIDPeakRSSKB(xrayPID))
 }

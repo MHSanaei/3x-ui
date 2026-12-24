@@ -397,6 +397,7 @@ func (*stallingUpdateRuntime) UpdateInbound(ctx context.Context, _, _ *model.Inb
 // The sync job waits on these pushes before it serves any other node, so a hanging node
 // gets one push budget in all, not one per inbound it chose to report.
 func TestTrafficRemotePlansWaitOneBudgetPerNode(t *testing.T) {
+	shortenTimeout(t, &nodeClientPushTimeout, time.Second)
 	setupBulkDB(t)
 	mgr := useTestRuntimeManager(t)
 	node := &model.Node{Name: "hanging", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "online"}
@@ -411,7 +412,7 @@ func TestTrafficRemotePlansWaitOneBudgetPerNode(t *testing.T) {
 	}
 	start := time.Now()
 	(&InboundService{}).applyTrafficRemotePlans(plans, reserveTrafficRemoteTurns(plans))
-	if took := time.Since(start); took > nodeClientPushTimeout+2*time.Second {
+	if took := time.Since(start); took > nodeClientPushTimeout*3/2 {
 		t.Fatalf("pushing %d inbounds to one hanging node took %v", len(plans), took)
 	}
 }

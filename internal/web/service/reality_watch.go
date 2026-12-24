@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ var (
 	errRealityWatchTargetFails = errors.New("reality watch: target fails the check")
 	errRealityWatchNoSpare     = errors.New("reality watch: no spare target works")
 	errRealityWatchChanged     = errors.New("reality watch: the target changed during the check")
+	errRealityWatchConfig      = errors.New("reality watch: the stored spare targets cannot be read")
 	errRealityWatchOnNode      = errors.New("reality watch: this server cannot test a node inbound's target")
 
 	realityWatchProbe = func(s *ServerService, target, sni string, xver int) *RealityScanResult {
@@ -135,22 +137,27 @@ func normalizeRealityTarget(raw string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
-func (s *RealityWatchService) loadConfig() map[int]RealityWatchEntry {
+// loadConfig fails rather than return an empty config: a caller that stores it back would
+// wipe every inbound's spares.
+func (s *RealityWatchService) loadConfig() (map[int]RealityWatchEntry, error) {
 	out := map[int]RealityWatchEntry{}
 	raw, err := s.settingService.getString(realityWatchSetting)
-	if err != nil || raw == "" {
-		return out
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errRealityWatchConfig, err)
+	}
+	if raw == "" {
+		return out, nil
 	}
 	var byKey map[string]RealityWatchEntry
-	if json.Unmarshal([]byte(raw), &byKey) != nil {
-		return out
+	if err := json.Unmarshal([]byte(raw), &byKey); err != nil {
+		return nil, fmt.Errorf("%w: %w", errRealityWatchConfig, err)
 	}
 	for k, v := range byKey {
 		if id, err := strconv.Atoi(k); err == nil {
 			out[id] = v
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *RealityWatchService) storeConfig(cfg map[int]RealityWatchEntry) error {
@@ -166,31 +173,39 @@ func (s *RealityWatchService) storeConfig(cfg map[int]RealityWatchEntry) error {
 }
 
 // SaveConfig sets an inbound's spares and auto switch; the current target is never a spare.
-func (s *RealityWatchService) SaveConfig(inboundId int, entry RealityWatchEntry) error {
+// It answers with what it stored: a failed re-read would report a finished save as failed.
+func (s *RealityWatchService) SaveConfig(inboundId int, entry RealityWatchEntry) (RealityWatchStatus, error) {
+	realityWatchMu.Lock()
+	defer realityWatchMu.Unlock()
 	ib, err := s.inboundService.GetInbound(inboundId)
 	if err != nil {
-		return err
+		return RealityWatchStatus{}, err
 	}
 	rs, ok := realityOf(ib)
 	if !ok {
-		return errRealityWatchNotReality
+		return RealityWatchStatus{}, errRealityWatchNotReality
 	}
 	current, _ := normalizeRealityTarget(rs.Target)
 	spares := []string{}
 	for _, raw := range entry.Spares {
 		target, err := normalizeRealityTarget(raw)
 		if err != nil {
-			return err
+			return RealityWatchStatus{}, err
 		}
 		if target != current && !containsString(spares, target) && len(spares) < realityWatchMaxSpares {
 			spares = append(spares, target)
 		}
 	}
-	realityWatchMu.Lock()
-	defer realityWatchMu.Unlock()
-	cfg := s.loadConfig()
-	cfg[inboundId] = RealityWatchEntry{Auto: entry.Auto, Spares: spares}
-	return s.storeConfig(cfg)
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return RealityWatchStatus{}, err
+	}
+	stored := RealityWatchEntry{Auto: entry.Auto, Spares: spares}
+	cfg[inboundId] = stored
+	if err := s.storeConfig(cfg); err != nil {
+		return RealityWatchStatus{}, err
+	}
+	return realityWatchStatusLocked(inboundId, stored, rs), nil
 }
 
 func containsString(list []string, v string) bool {
@@ -202,27 +217,36 @@ func containsString(list []string, v string) bool {
 	return false
 }
 
-func (s *RealityWatchService) Status(inboundId int) RealityWatchStatus {
+func (s *RealityWatchService) Status(inboundId int) (RealityWatchStatus, error) {
 	realityWatchMu.Lock()
 	defer realityWatchMu.Unlock()
-	return s.statusLocked(inboundId, s.loadConfig()[inboundId])
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return RealityWatchStatus{}, err
+	}
+	return s.statusLocked(inboundId, cfg[inboundId]), nil
 }
 
 func (s *RealityWatchService) statusLocked(inboundId int, entry RealityWatchEntry) RealityWatchStatus {
+	var rs realitySettingsView
+	if ib, err := s.inboundService.GetInbound(inboundId); err == nil {
+		if view, ok := realityOf(ib); ok {
+			rs = view
+		}
+	}
+	return realityWatchStatusLocked(inboundId, entry, rs)
+}
+
+func realityWatchStatusLocked(inboundId int, entry RealityWatchEntry, rs realitySettingsView) RealityWatchStatus {
 	st := RealityWatchStatus{
 		InboundId: inboundId, Auto: entry.Auto, Spares: entry.Spares,
-		ServerNames: []string{}, Events: []RealityWatchEvent{},
+		Target: rs.Target, ServerNames: rs.ServerNames, Events: []RealityWatchEvent{},
 	}
 	if st.Spares == nil {
 		st.Spares = []string{}
 	}
-	if ib, err := s.inboundService.GetInbound(inboundId); err == nil {
-		if rs, ok := realityOf(ib); ok {
-			st.Target = rs.Target
-			if rs.ServerNames != nil {
-				st.ServerNames = rs.ServerNames
-			}
-		}
+	if st.ServerNames == nil {
+		st.ServerNames = []string{}
 	}
 	if state := realityWatchStates[inboundId]; state != nil {
 		st.Ok, st.Fails, st.Reason, st.LatencyMs = state.ok, state.fails, state.reason, state.latencyMs
@@ -235,14 +259,18 @@ func (s *RealityWatchService) statusLocked(inboundId int, entry RealityWatchEntr
 }
 
 // List is the status of every watched inbound.
-func (s *RealityWatchService) List() []RealityWatchStatus {
+func (s *RealityWatchService) List() ([]RealityWatchStatus, error) {
 	realityWatchMu.Lock()
 	defer realityWatchMu.Unlock()
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return nil, err
+	}
 	out := []RealityWatchStatus{}
-	for id, entry := range s.loadConfig() {
+	for id, entry := range cfg {
 		out = append(out, s.statusLocked(id, entry))
 	}
-	return out
+	return out, nil
 }
 
 // Tick checks every watched inbound's target once (the cron job calls it). A cycle still running
@@ -253,8 +281,12 @@ func (s *RealityWatchService) Tick(ctx context.Context) {
 	}
 	defer realityWatchTickMu.Unlock()
 	realityWatchMu.Lock()
-	cfg := s.loadConfig()
+	cfg, err := s.loadConfig()
 	realityWatchMu.Unlock()
+	if err != nil {
+		logger.Warningf("%v, skipping this check", err)
+		return
+	}
 	for id := range cfg {
 		s.checkInbound(ctx, id)
 	}
@@ -279,7 +311,13 @@ func (s *RealityWatchService) checkInbound(ctx context.Context, id int) {
 	alive := realityTargetAlive(ctx, rs, res)
 
 	realityWatchMu.Lock()
-	entry := s.loadConfig()[id]
+	cfg, err := s.loadConfig()
+	if err != nil {
+		realityWatchMu.Unlock()
+		logger.Warningf("%v, not counting the check of inbound %d", err, id)
+		return
+	}
+	entry := cfg[id]
 	state := realityWatchStates[id]
 	if state == nil {
 		state = &realityWatchState{}
@@ -304,6 +342,8 @@ func (s *RealityWatchService) checkInbound(ctx context.Context, id int) {
 	case err == nil:
 	case errors.Is(err, errRealityWatchChanged):
 		logger.Infof("reality watch: inbound %d changed during the check, not switching it", id)
+	case errors.Is(err, errRealityWatchConfig):
+		logger.Warningf("%v, not switching inbound %d", err, id)
 	default:
 		realityWatchMu.Lock()
 		defer realityWatchMu.Unlock()
@@ -369,27 +409,27 @@ func firstString(list []string) string {
 
 // SwitchTo moves an inbound to target now (the admin's button), after the same checks. A node
 // inbound is refused: both checks run here and say nothing about the node's network.
-func (s *RealityWatchService) SwitchTo(ctx context.Context, inboundId int, target string) (*RealityWatchEvent, error) {
+func (s *RealityWatchService) SwitchTo(ctx context.Context, inboundId int, target string) (RealityWatchStatus, error) {
 	target, err := normalizeRealityTarget(target)
 	if err != nil {
-		return nil, err
+		return RealityWatchStatus{}, err
 	}
 	ib, err := s.inboundService.GetInbound(inboundId)
 	if err != nil {
-		return nil, err
+		return RealityWatchStatus{}, err
 	}
 	if ib.NodeID != nil {
-		return nil, errRealityWatchOnNode
+		return RealityWatchStatus{}, errRealityWatchOnNode
 	}
 	rs, ok := realityOf(ib)
 	if !ok {
-		return nil, errRealityWatchNotReality
+		return RealityWatchStatus{}, errRealityWatchNotReality
 	}
-	ev, err := s.switchInbound(ctx, inboundId, rs, []string{target}, "")
+	st, err := s.switchInbound(ctx, inboundId, rs, []string{target}, "")
 	if errors.Is(err, errRealityWatchNoSpare) {
-		return nil, errRealityWatchTargetFails
+		return RealityWatchStatus{}, errRealityWatchTargetFails
 	}
-	return ev, err
+	return st, err
 }
 
 // TestTarget runs the server check and the real REALITY connection on one target.
@@ -412,7 +452,7 @@ func (s *RealityWatchService) TestTarget(ctx context.Context, target string) (*R
 // REALITY connection becomes the target, with its host as the only SNI.
 func (s *RealityWatchService) switchInbound(ctx context.Context, inboundId int, rs realitySettingsView,
 	candidates []string, reason string,
-) (*RealityWatchEvent, error) {
+) (RealityWatchStatus, error) {
 	for _, cand := range candidates {
 		if cand == rs.Target {
 			continue
@@ -430,27 +470,31 @@ func (s *RealityWatchService) switchInbound(ctx context.Context, inboundId int, 
 		}
 		return s.commitSwitch(inboundId, rs.Target, cand, host, reason)
 	}
-	return nil, errRealityWatchNoSpare
+	return RealityWatchStatus{}, errRealityWatchNoSpare
 }
 
 // commitSwitch saves a fresh copy of the inbound, since the checks took long enough for an admin
 // to save an edit. A target changed meanwhile means the admin already chose; nothing is switched.
-func (s *RealityWatchService) commitSwitch(inboundId int, from, to, sni, reason string) (*RealityWatchEvent, error) {
+func (s *RealityWatchService) commitSwitch(inboundId int, from, to, sni, reason string) (RealityWatchStatus, error) {
 	realityWatchMu.Lock()
 	defer realityWatchMu.Unlock()
 	ib, err := s.inboundService.GetInbound(inboundId)
 	if err != nil {
-		return nil, err
+		return RealityWatchStatus{}, err
 	}
 	rs, ok := realityOf(ib)
 	if !ok {
-		return nil, errRealityWatchNotReality
+		return RealityWatchStatus{}, errRealityWatchNotReality
 	}
 	if rs.Target != from {
-		return nil, errRealityWatchChanged
+		return RealityWatchStatus{}, errRealityWatchChanged
+	}
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return RealityWatchStatus{}, err
 	}
 	if err := s.applyTarget(ib, to, sni); err != nil {
-		return nil, err
+		return RealityWatchStatus{}, err
 	}
 	// The inbound has moved, so a host failure must not lose the spares and history below.
 	if err := s.hostService.MoveInboundSni(inboundId, rs.ServerNames, sni); err != nil {
@@ -458,7 +502,6 @@ func (s *RealityWatchService) commitSwitch(inboundId int, from, to, sni, reason 
 	}
 	InvalidateSubData()
 
-	cfg := s.loadConfig()
 	entry := cfg[inboundId]
 	spares := []string{}
 	for _, sp := range entry.Spares {
@@ -472,13 +515,12 @@ func (s *RealityWatchService) commitSwitch(inboundId int, from, to, sni, reason 
 	entry.Spares = spares
 	cfg[inboundId] = entry
 	if err := s.storeConfig(cfg); err != nil {
-		return nil, err
+		return RealityWatchStatus{}, err
 	}
-	ev := RealityWatchEvent{At: time.Now().Unix(), From: from, To: to, Reason: reason}
-	s.recordLocked(inboundId, ev)
+	s.recordLocked(inboundId, RealityWatchEvent{At: time.Now().Unix(), From: from, To: to, Reason: reason})
 	realityWatchStates[inboundId].fails = 0
 	logger.Warningf("reality watch: inbound %d switched from %s to %s", inboundId, from, to)
-	return &ev, nil
+	return realityWatchStatusLocked(inboundId, entry, realitySettingsView{Target: to, ServerNames: []string{sni}}), nil
 }
 
 func (s *RealityWatchService) recordLocked(inboundId int, ev RealityWatchEvent) {

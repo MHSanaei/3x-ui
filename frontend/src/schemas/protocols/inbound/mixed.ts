@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { OptionalUserLevelSchema } from './user-level';
+
 export const MixedAuthSchema = z.enum(['password', 'noauth']);
 export type MixedAuth = z.infer<typeof MixedAuthSchema>;
 
@@ -16,6 +18,11 @@ export const MixedInboundSettingsSchema = z.object({
   auth: MixedAuthSchema.default('password'),
   accounts: z.array(MixedAccountSchema).optional(),
   udp: z.boolean().default(false),
-  ip: z.string().default('127.0.0.1'),
+  // Must be a local IP address: the core binds it for UDP and crashes on a blank one.
+  ip: z
+    .string()
+    .transform((v) => v.trim() || undefined)
+    .optional(),
+  userLevel: OptionalUserLevelSchema,
 });
 export type MixedInboundSettings = z.infer<typeof MixedInboundSettingsSchema>;

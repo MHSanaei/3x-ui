@@ -386,7 +386,8 @@ func TestRemoteStagedRuntimePendingAndAlreadyAppliedConvergence(t *testing.T) {
 	fs.mu.Unlock()
 
 	clock = clock.Add(time.Minute)
-	pushed, err = r.reconcileInboundAt(ctx, ib, true, func() time.Time { return clock })
+	targetCtx := WithInboundReconcileTarget(ctx, RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.VLESS})
+	pushed, err = r.reconcileInboundAt(targetCtx, ib, true, func() time.Time { return clock })
 	if err != nil || !pushed {
 		t.Fatalf("already-applied convergence failed: pushed=%t err=%v", pushed, err)
 	}
@@ -961,7 +962,11 @@ func TestRemoteStageOptOutStillRetriesOrdinaryConfig(t *testing.T) {
 			}
 			at := time.Now()
 			now := func() time.Time { return at }
-			if pushed, err := r.reconcileInboundAt(ctx, ib, exists, now); pushed || !errors.Is(err, ErrInboundStageDisabled) {
+			reqCtx := ctx
+			if exists {
+				reqCtx = WithInboundReconcileTarget(ctx, RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.VLESS})
+			}
+			if pushed, err := r.reconcileInboundAt(reqCtx, ib, exists, now); pushed || !errors.Is(err, ErrInboundStageDisabled) {
 				t.Fatalf("first attempt: pushed=%v err=%v", pushed, err)
 			}
 			if len(r.pushedFP) != 0 {
@@ -975,7 +980,7 @@ func TestRemoteStageOptOutStillRetriesOrdinaryConfig(t *testing.T) {
 			}
 
 			at = at.Add(17 * time.Second)
-			if pushed, err := r.reconcileInboundAt(ctx, ib, exists, now); !pushed || err != nil {
+			if pushed, err := r.reconcileInboundAt(reqCtx, ib, exists, now); !pushed || err != nil {
 				t.Fatalf("ordinary retry after limit increase: pushed=%v err=%v", pushed, err)
 			}
 			if fs.beginCalls != 0 || fs.ordinaryCalls != 1 || len(r.inboundRetries) != 0 {
@@ -1032,5 +1037,186 @@ func TestRemoteStageStaleCapabilityHonorsReceiverOptOut(t *testing.T) {
 	}
 	if fs.commitCalls != 1 {
 		t.Fatal("enabled transfer did not commit")
+	}
+}
+
+func TestRemoteScheduledUpdateRequiresProvenActualVLESS(t *testing.T) {
+	const limit = 12 << 10
+	largeSettings := `{"clients":[],"note":"` + strings.Repeat("p", limit+4096) + `"}`
+
+	newServer := func(t *testing.T, catalog []*nodepb.RemoteInboundOption, stageEnabled bool) (*Remote, *fakeStageServer, *atomic.Value) {
+		t.Helper()
+		var lastBeginTag atomic.Value
+		lastBeginTag.Store("")
+		fs := &fakeStageServer{
+			caps:        wirecodec.NodeCaps + "," + wirecodec.CapInboundConfigStage,
+			configLimit: limit,
+		}
+		baseHandler := fs.handler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/panel/api/inbounds/catalog" {
+				w.Header().Set(wirecodec.CapsHeader, fs.caps)
+				w.Header().Set(wirecodec.ConfigLimitHeader, strconv.Itoa(fs.configLimit))
+				writeFakeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_InboundCatalog{InboundCatalog: &nodepb.RemoteInboundOptionList{Items: catalog}},
+				})
+				return
+			}
+			if r.URL.Path == "/panel/api/inbounds/stage/begin" {
+				raw, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				var req nodepb.InboundStageBeginRequest
+				if proto.Unmarshal(raw, &req) == nil {
+					lastBeginTag.Store(req.TargetTag)
+				}
+			}
+			baseHandler(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil, func() bool { return stageEnabled })
+		if _, err := r.do(t.Context(), http.MethodGet, "ping", nil); err != nil {
+			t.Fatal(err)
+		}
+		return r, fs, &lastBeginTag
+	}
+
+	ineligibleCases := []struct {
+		name      string
+		target    *RemoteInboundOption
+		stale413  bool
+		stageFlag bool
+	}{
+		{
+			name:      "actual-non-vless-preflight",
+			target:    &RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.VMESS},
+			stageFlag: true,
+		},
+		{
+			name:      "actual-non-vless-413-fallback",
+			target:    &RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.VMESS},
+			stale413:  true,
+			stageFlag: true,
+		},
+		{
+			name:      "actual-non-vless-stage-disabled-not-wrapped",
+			target:    &RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.Trojan},
+			stageFlag: false,
+		},
+		{
+			name:      "missing-or-ambiguous-target-preflight",
+			target:    nil,
+			stageFlag: true,
+		},
+		{
+			name:      "missing-or-ambiguous-target-413-fallback",
+			target:    nil,
+			stale413:  true,
+			stageFlag: true,
+		},
+		{
+			name:      "unknown-blank-protocol-target",
+			target:    &RemoteInboundOption{Id: 7, Tag: "edge", Protocol: ""},
+			stageFlag: true,
+		},
+		{
+			name:      "mismatched-target-id",
+			target:    &RemoteInboundOption{Id: 99, Tag: "edge", Protocol: model.VLESS},
+			stageFlag: true,
+		},
+	}
+
+	for _, tc := range ineligibleCases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, fs, _ := newServer(t, []*nodepb.RemoteInboundOption{{Id: 7, Tag: "edge", Protocol: "vmess", Port: 443}}, tc.stageFlag)
+			// Seed a prior ordinary push so we can prove rejected reconcile never overwrites pushedFP.
+			prev := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VMESS, Port: 443, Enable: true, Settings: `{"clients":[]}`}
+			if err := r.UpdateInbound(t.Context(), prev, prev); err != nil {
+				t.Fatalf("seed ordinary update: %v", err)
+			}
+			prevFP := r.pushedFP["edge"].fingerprint
+			if tc.stale413 {
+				r.mu.Lock()
+				r.configLimit = limit * 4
+				r.mu.Unlock()
+			}
+			ctx := t.Context()
+			if tc.target != nil {
+				ctx = WithInboundReconcileTarget(ctx, *tc.target)
+			}
+			over := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true, Settings: largeSettings}
+			pushed, err := r.ReconcileInbound(ctx, over, true)
+			var tooLarge *InboundConfigTooLargeError
+			if pushed || !errors.As(err, &tooLarge) {
+				t.Fatalf("pushed=%t err=%v, want InboundConfigTooLargeError", pushed, err)
+			}
+			if errors.Is(err, ErrInboundStageDisabled) {
+				t.Fatalf("ineligible transition wrapped as ErrInboundStageDisabled: %v", err)
+			}
+			if fs.beginCalls != 0 {
+				t.Fatalf("ineligible reconcile called /stage/begin %d times", fs.beginCalls)
+			}
+			if r.pushedFP["edge"].fingerprint != prevFP {
+				t.Fatal("rejected reconcile mutated pushedFP")
+			}
+		})
+	}
+
+	t.Run("small-cross-protocol-stays-ordinary", func(t *testing.T) {
+		r, fs, _ := newServer(t, []*nodepb.RemoteInboundOption{{Id: 7, Tag: "edge", Protocol: "vmess", Port: 443}}, true)
+		ctx := WithInboundReconcileTarget(t.Context(), RemoteInboundOption{Id: 7, Tag: "edge", Protocol: model.VMESS})
+		small := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true, Settings: `{"clients":[]}`}
+		pushed, err := r.ReconcileInbound(ctx, small, true)
+		if !pushed || err != nil {
+			t.Fatalf("small cross-protocol reconcile: pushed=%t err=%v", pushed, err)
+		}
+		if fs.ordinaryCalls != 1 || fs.beginCalls != 0 {
+			t.Fatalf("small cross-protocol path: ordinary=%d begin=%d", fs.ordinaryCalls, fs.beginCalls)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		remoteTag string
+		alias     bool
+		stale413  bool
+	}{
+		{name: "proven-vless-same-tag-413-fallback", remoteTag: "edge", stale413: true},
+		{name: "proven-vless-alias-preflight-and-clears-alias", remoteTag: "node-side-edge", alias: true},
+		{name: "proven-vless-alias-413-fallback", remoteTag: "node-side-edge", alias: true, stale413: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, fs, lastBeginTag := newServer(t, []*nodepb.RemoteInboundOption{{Id: 7, Tag: tc.remoteTag, Protocol: "vless", Port: 443}}, true)
+			over := &model.Inbound{Id: 1, Tag: "edge", Protocol: model.VLESS, Port: 443, Enable: true, Settings: largeSettings}
+			target := RemoteInboundOption{Id: 7, Tag: tc.remoteTag, Protocol: model.VLESS, Port: 443}
+			if tc.alias {
+				over.NodeDeliveredFp = "prior-delivered-fp"
+				r.AdoptInboundAlias(over, target)
+			}
+			if tc.stale413 {
+				r.mu.Lock()
+				r.configLimit = limit * 4
+				r.mu.Unlock()
+			}
+			ctx := WithInboundReconcileTarget(t.Context(), target)
+			pushed, err := r.ReconcileInbound(ctx, over, true)
+			if !pushed || err != nil {
+				t.Fatalf("proven VLESS reconcile: pushed=%t err=%v", pushed, err)
+			}
+			if fs.beginCalls != 1 || fs.commitCalls != 1 {
+				t.Fatalf("proven VLESS did not stage: begin=%d commit=%d", fs.beginCalls, fs.commitCalls)
+			}
+			if gotTag, _ := lastBeginTag.Load().(string); gotTag != tc.remoteTag {
+				t.Fatalf("stage begin TargetTag = %q, want %q", gotTag, tc.remoteTag)
+			}
+			if tc.alias {
+				r.mu.RLock()
+				_, stillAliased := r.adoptedAliases[over.Tag]
+				r.mu.RUnlock()
+				if stillAliased {
+					t.Fatal("stale adopted alias survived staged commit tag convergence")
+				}
+			}
+		})
 	}
 }

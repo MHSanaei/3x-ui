@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2976,4 +2981,497 @@ func TestStageSpoolOwnershipLocksAndConcurrentLifecycle(t *testing.T) {
 			t.Fatalf("simultaneous root contenders winners = %d, want exactly 1", winners.Load())
 		}
 	})
+}
+
+func TestReconcileNodeStagedProtocolProof(t *testing.T) {
+	const configLimit = 12 << 10
+	largeSettings := `{"clients":[],"decryption":"none","note":"` + strings.Repeat("q", configLimit+4096) + `"}`
+
+	writeProto := func(w http.ResponseWriter, status int, env *nodepb.Envelope) {
+		raw, err := proto.Marshal(env)
+		if err != nil {
+			t.Fatalf("marshal proto envelope: %v", err)
+		}
+		w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps+","+wirecodec.CapInboundConfigStage)
+		w.Header().Set(wirecodec.ConfigLimitHeader, strconv.Itoa(configLimit))
+		w.WriteHeader(status)
+		_, _ = w.Write(raw)
+	}
+
+	type fakeNodeState struct {
+		mu             sync.Mutex
+		catalog        []*nodepb.RemoteInboundOption
+		beginCalls     int
+		chunkCalls     int
+		commitCalls    int
+		ordinaryUpdate int
+		lastBeginTag   string
+		lastBeginID    int64
+		payloadHash    string
+		payloadTotal   int64
+		appliedTag     string
+	}
+
+	startFakeNode := func(t *testing.T, catalog []*nodepb.RemoteInboundOption, appliedTag string) (*httptest.Server, *fakeNodeState) {
+		t.Helper()
+		st := &fakeNodeState{catalog: catalog, appliedTag: appliedTag}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.Header.Get("Content-Encoding") == wirecodec.EncodingZstd {
+				raw, err = wirecodec.Decompress(raw, wirecodec.MaxDecodedConfigBytes)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			switch {
+			case r.URL.Path == "/panel/api/inbounds/catalog":
+				st.mu.Lock()
+				items := st.catalog
+				st.mu.Unlock()
+				writeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_InboundCatalog{InboundCatalog: &nodepb.RemoteInboundOptionList{Items: items}},
+				})
+			case strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/update/"):
+				if len(raw) > configLimit {
+					writeProto(w, http.StatusRequestEntityTooLarge, &nodepb.Envelope{
+						Success: false,
+						Code:    wirecodec.ConfigTooLargeCode,
+						Msg:     "config envelope exceeds the size limit",
+						Obj:     &nodepb.Envelope_ConfigTooLarge{ConfigTooLarge: &nodepb.ConfigTooLargeRejection{LimitBytes: configLimit}},
+					})
+					return
+				}
+				st.mu.Lock()
+				st.ordinaryUpdate++
+				tag := st.appliedTag
+				st.mu.Unlock()
+				writeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_Inbound{Inbound: &nodepb.Inbound{Id: 7, Tag: tag}},
+				})
+			case r.URL.Path == "/panel/api/inbounds/stage/begin":
+				var req nodepb.InboundStageBeginRequest
+				_ = proto.Unmarshal(raw, &req)
+				st.mu.Lock()
+				st.beginCalls++
+				st.lastBeginTag = req.TargetTag
+				st.lastBeginID = req.TargetId
+				st.payloadHash = req.PayloadSha256
+				st.payloadTotal = req.TotalBytes
+				st.mu.Unlock()
+				writeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj: &nodepb.Envelope_InboundStageBegin{InboundStageBegin: &nodepb.InboundStageBeginResponse{
+						Handle:              strings.Repeat("b", 32),
+						MaxTotalBytes:       wirecodec.StageMaxTotalBytes,
+						MaxChunkBytes:       wirecodec.StageMaxChunkBytes,
+						MaxChunks:           wirecodec.StageMaxChunks,
+						MaxMemberships:      wirecodec.StageMaxMemberships,
+						TtlSeconds:          wirecodec.StageTTLSeconds,
+						ReceiverIncarnation: strings.Repeat("1", 32) + ":1",
+						BaselineDigest:      strings.Repeat("2", 64),
+					}},
+				})
+			case r.URL.Path == "/panel/api/inbounds/stage/chunk":
+				var req nodepb.InboundStageChunkRequest
+				_ = proto.Unmarshal(raw, &req)
+				st.mu.Lock()
+				st.chunkCalls++
+				st.mu.Unlock()
+				writeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj: &nodepb.Envelope_InboundStageChunk{InboundStageChunk: &nodepb.InboundStageChunkResponse{
+						Handle:         req.Handle,
+						AcceptedIndex:  req.Index,
+						NextChunkIndex: req.Index + 1,
+						ReceivedBytes:  req.Offset + int64(len(req.Data)),
+					}},
+				})
+			case r.URL.Path == "/panel/api/inbounds/stage/commit":
+				var req nodepb.InboundStageCommitRequest
+				_ = proto.Unmarshal(raw, &req)
+				st.mu.Lock()
+				st.commitCalls++
+				tag := st.appliedTag
+				targetID := st.lastBeginID
+				st.mu.Unlock()
+				writeProto(w, http.StatusOK, &nodepb.Envelope{
+					Success: true,
+					Obj: &nodepb.Envelope_InboundStageCommit{InboundStageCommit: &nodepb.InboundStageCommitResponse{
+						InboundId:      targetID,
+						Tag:            tag,
+						PayloadSha256:  req.PayloadSha256,
+						Committed:      true,
+						RuntimeOutcome: nodepb.InboundStageRuntimeOutcome_INBOUND_STAGE_RUNTIME_APPLIED,
+					}},
+				})
+			default:
+				writeProto(w, http.StatusOK, &nodepb.Envelope{Success: true})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, st
+	}
+
+	seedNodeAndInbound := func(t *testing.T, srv *httptest.Server, tag string, protoVal model.Protocol, settings string, deliveredFP, originGUID string) (*model.Node, *model.Inbound) {
+		t.Helper()
+		setupConflictDB(t)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		node := &model.Node{
+			Name: "proto-proof-node", Guid: "node-guid-proof", Scheme: "http",
+			Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "tok",
+			Enable: true, AllowPrivateAddress: true, Status: "online",
+			InboundSyncMode: "selected", InboundTags: []string{tag}, InboundsAdoptedAt: 1,
+		}
+		if err := database.GetDB().Create(node).Error; err != nil {
+			t.Fatal(err)
+		}
+		ib := &model.Inbound{
+			UserId: 1, NodeID: &node.Id, Tag: tag, Remark: "desired", Enable: true,
+			Listen: "127.0.0.1", Port: 24443, Protocol: protoVal,
+			Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`,
+			Sniffing: `{"enabled":false}`, NodeDeliveredFp: deliveredFP, OriginNodeGuid: originGUID,
+		}
+		if err := database.GetDB().Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if deliveredFP != "" {
+			if err := setInboundDeliveredFingerprintTx(database.GetDB(), ib.Id, node.Id, deliveredFP); err != nil {
+				t.Fatal(err)
+			}
+			ib.NodeDeliveredFp = deliveredFP
+		}
+		return node, ib
+	}
+
+	ineligible := []struct {
+		name         string
+		buildCatalog func(nodeID int) []*nodepb.RemoteInboundOption
+	}{
+		{
+			name: "non-vless-remote-catalog",
+			buildCatalog: func(int) []*nodepb.RemoteInboundOption {
+				return []*nodepb.RemoteInboundOption{{Id: 7, Tag: "edge", Protocol: "vmess", Port: 24443, Listen: "127.0.0.1"}}
+			},
+		},
+		{
+			name: "blank-unknown-remote-protocol",
+			buildCatalog: func(int) []*nodepb.RemoteInboundOption {
+				return []*nodepb.RemoteInboundOption{{Id: 7, Tag: "edge", Protocol: "", Port: 24443, Listen: "127.0.0.1"}}
+			},
+		},
+		{
+			name: "ambiguous-prefixed-and-bare-remote-tags",
+			buildCatalog: func(nodeID int) []*nodepb.RemoteInboundOption {
+				return []*nodepb.RemoteInboundOption{
+					{Id: 7, Tag: "edge", Protocol: "vless", Port: 24443, Listen: "127.0.0.1"},
+					{Id: 8, Tag: fmt.Sprintf("n%d-edge", nodeID), Protocol: "vmess", Port: 24444, Listen: "127.0.0.1"},
+				}
+			},
+		},
+	}
+
+	for _, tc := range ineligible {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, st := startFakeNode(t, nil, "edge")
+			node, ib := seedNodeAndInbound(t, srv, "edge", model.VLESS, largeSettings, "prior-delivered-fp", "")
+			st.mu.Lock()
+			st.catalog = tc.buildCatalog(node.Id)
+			st.mu.Unlock()
+			rt := webruntime.NewRemote(node, nil, func() bool { return true })
+
+			err := (&InboundService{}).ReconcileNode(t.Context(), rt, node)
+			var tooLarge *webruntime.InboundConfigTooLargeError
+			if !errors.As(err, &tooLarge) {
+				t.Fatalf("ReconcileNode err = %v, want InboundConfigTooLargeError", err)
+			}
+			if errors.Is(err, webruntime.ErrInboundStageDisabled) {
+				t.Fatalf("ineligible reconcile wrapped as ErrInboundStageDisabled: %v", err)
+			}
+			if st.beginCalls != 0 || st.commitCalls != 0 || st.ordinaryUpdate != 0 {
+				t.Fatalf("unexpected RPC counts: begin=%d commit=%d ordinary=%d", st.beginCalls, st.commitCalls, st.ordinaryUpdate)
+			}
+			var reloaded model.Inbound
+			if err := database.GetDB().First(&reloaded, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.NodeDeliveredFp != "prior-delivered-fp" {
+				t.Fatalf("NodeDeliveredFp mutated to %q, want prior-delivered-fp", reloaded.NodeDeliveredFp)
+			}
+		})
+	}
+
+	t.Run("small-cross-protocol-stays-ordinary", func(t *testing.T) {
+		srv, st := startFakeNode(t, []*nodepb.RemoteInboundOption{{Id: 7, Tag: "edge", Protocol: "vmess", Port: 24443, Listen: "127.0.0.1"}}, "edge")
+		node, ib := seedNodeAndInbound(t, srv, "edge", model.VLESS, `{"clients":[],"decryption":"none"}`, "prior-delivered-fp", "")
+		rt := webruntime.NewRemote(node, nil, func() bool { return true })
+
+		if err := (&InboundService{}).ReconcileNode(t.Context(), rt, node); err != nil {
+			t.Fatalf("small cross-protocol ReconcileNode: %v", err)
+		}
+		if st.ordinaryUpdate != 1 || st.beginCalls != 0 {
+			t.Fatalf("small cross-protocol counts: ordinary=%d begin=%d", st.ordinaryUpdate, st.beginCalls)
+		}
+		var reloaded model.Inbound
+		if err := database.GetDB().First(&reloaded, ib.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.NodeDeliveredFp == "prior-delivered-fp" || reloaded.NodeDeliveredFp == "" {
+			t.Fatalf("NodeDeliveredFp did not advance on ordinary update: %q", reloaded.NodeDeliveredFp)
+		}
+	})
+
+	t.Run("proven-vless-alias-stages-and-persists-delivered-fp", func(t *testing.T) {
+		srv, st := startFakeNode(t, []*nodepb.RemoteInboundOption{{Id: 7, Tag: "node-side-alias", Protocol: "vless", Port: 24443, Listen: "127.0.0.1"}}, "edge")
+		node, ib := seedNodeAndInbound(t, srv, "edge", model.VLESS, largeSettings, "prior-delivered-fp", "node-guid-proof")
+		rt := webruntime.NewRemote(node, nil, func() bool { return true })
+
+		if err := (&InboundService{}).ReconcileNode(t.Context(), rt, node); err != nil {
+			t.Fatalf("proven VLESS alias ReconcileNode: %v", err)
+		}
+		if st.beginCalls != 1 || st.commitCalls != 1 || st.ordinaryUpdate != 0 {
+			t.Fatalf("alias stage counts: begin=%d commit=%d ordinary=%d", st.beginCalls, st.commitCalls, st.ordinaryUpdate)
+		}
+		if st.lastBeginID != 7 || st.lastBeginTag != "node-side-alias" {
+			t.Fatalf("alias stage target = (%d, %q), want (7, node-side-alias)", st.lastBeginID, st.lastBeginTag)
+		}
+		var reloaded model.Inbound
+		if err := database.GetDB().First(&reloaded, ib.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.NodeDeliveredFp == "prior-delivered-fp" || reloaded.NodeDeliveredFp == "" {
+			t.Fatalf("NodeDeliveredFp did not advance after staged alias commit: %q", reloaded.NodeDeliveredFp)
+		}
+	})
+}
+
+func TestStageUpdateInteractingWithFirstUseTrafficAndAccounting(t *testing.T) {
+	t.Run("first-use activation during staged upload rejects stale commit without overwriting winner", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		caller := f.caller()
+		port := f.nextPort()
+		clientsRaw, err := json.Marshal(map[string]any{
+			"clients": []map[string]any{{
+				"id":         "0b6d5c2e-7c1a-4f4e-9d3b-000000000001",
+				"email":      "firstuse@stage.test",
+				"enable":     true,
+				"flow":       "xtls-rprx-vision",
+				"expiryTime": int64(-3_600_000),
+			}},
+			"decryption": "none",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed := f.addInbound(&model.Inbound{
+			UserId: 1, Tag: "stage-firstuse", Remark: "v1", Enable: true, Port: port, Protocol: model.VLESS,
+			Listen: "127.0.0.1", Settings: string(clientsRaw), StreamSettings: `{"network":"tcp","security":"none"}`,
+			Sniffing: `{"enabled":false}`,
+		})
+		updated := &model.Inbound{
+			Id: seed.Id, UserId: 1, Tag: seed.Tag, Remark: "v2-stale-master", Enable: true, Port: port, Protocol: model.VLESS,
+			Listen: "127.0.0.1", Settings: string(clientsRaw), StreamSettings: `{"network":"tcp","security":"none"}`,
+			Sniffing: `{"enabled":false}`,
+		}
+		handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+
+		// Trigger first-use activation (#7804) on the node while staged upload is in flight.
+		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			return (&InboundService{}).addClientTraffic(tx, []*xray.ClientTraffic{{
+				Email: "firstuse@stage.test", Up: 512, Down: 1024, Enable: true,
+			}})
+		}); err != nil {
+			t.Fatalf("addClientTraffic first-use: %v", err)
+		}
+		var activated xray.ClientTraffic
+		if err := database.GetDB().Where("email = ?", "firstuse@stage.test").First(&activated).Error; err != nil {
+			t.Fatal(err)
+		}
+		if activated.ExpiryTime <= 0 {
+			t.Fatalf("first-use did not activate positive deadline: %d", activated.ExpiryTime)
+		}
+
+		// Stale staged commit must reject without overwriting the winning positive deadline or traffic.
+		if _, err := f.mgr.Commit(t.Context(), caller, &nodepb.InboundStageCommitRequest{
+			Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw)),
+		}, f.apply); !errors.Is(err, ErrInboundStageStale) {
+			t.Fatalf("Commit after first-use activation = %v, want ErrInboundStageStale", err)
+		}
+		var afterTraffic xray.ClientTraffic
+		if err := database.GetDB().Where("email = ?", "firstuse@stage.test").First(&afterTraffic).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterTraffic.ExpiryTime != activated.ExpiryTime || afterTraffic.Up != 512 || afterTraffic.Down != 1024 {
+			t.Fatalf("winning deadline or traffic overwritten: got=%+v wantExpiry=%d", afterTraffic, activated.ExpiryTime)
+		}
+		var afterIb model.Inbound
+		if err := database.GetDB().First(&afterIb, seed.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterIb.Remark != "v1" || !strings.Contains(afterIb.Settings, strconv.FormatInt(activated.ExpiryTime, 10)) {
+			t.Fatalf("inbound state corrupted after stale rejection: remark=%q settings=%s", afterIb.Remark, afterIb.Settings)
+		}
+		if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+			t.Fatalf("stale commit leaked stage state: active=%d reserved=%d", active, reserved)
+		}
+	})
+
+	t.Run("pure accounting traffic during staged upload preserves accumulated usage", func(t *testing.T) {
+		f := newStageServiceFixture(t)
+		caller := f.caller()
+		port := f.nextPort()
+		seed := f.addInbound(stageTestInbound(t, "stage-acct", port, "v1", 2))
+		email := "stage-acct-c1@stage.test"
+		updated := stageTestInbound(t, seed.Tag, port, "v2", 2)
+		updated.Id = seed.Id
+		handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+
+		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			return (&InboundService{}).addClientTraffic(tx, []*xray.ClientTraffic{{
+				Email: email, Up: 4096, Down: 8192, Enable: true,
+			}})
+		}); err != nil {
+			t.Fatalf("addClientTraffic accounting: %v", err)
+		}
+
+		resp, err := f.mgr.Commit(t.Context(), caller, &nodepb.InboundStageCommitRequest{
+			Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw)),
+		}, f.apply)
+		if err != nil || !resp.Committed {
+			t.Fatalf("Commit with concurrent accounting = (%+v, %v)", resp, err)
+		}
+		var afterTraffic xray.ClientTraffic
+		if err := database.GetDB().Where("email = ?", email).First(&afterTraffic).Error; err != nil {
+			t.Fatal(err)
+		}
+		if afterTraffic.Up != 4096 || afterTraffic.Down != 8192 {
+			t.Fatalf("accumulated traffic lost on staged commit: up=%d down=%d", afterTraffic.Up, afterTraffic.Down)
+		}
+	})
+}
+
+func TestPauseDatabaseWorkAbortsActiveStageAndPreventsLatePublication(t *testing.T) {
+	f := newStageServiceFixture(t)
+	prevMgr := defaultInboundStageManager
+	defaultInboundStageManager = f.mgr
+	t.Cleanup(func() { defaultInboundStageManager = prevMgr })
+
+	caller := f.caller()
+	port := f.nextPort()
+	seed := f.addInbound(stageTestInbound(t, "stage-restore", port, "before", 1))
+	updated := stageTestInbound(t, seed.Tag, port, "after-restore", 1)
+	updated.Id = seed.Id
+
+	// 1. Active mid-upload stage is aborted immediately by pauseDatabaseWork with spool cleanup.
+	handle, manifest := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	spoolFile := filepath.Join(f.mgr.SpoolDir(), "stage-"+handle+".bin")
+	if _, err := os.Stat(spoolFile); err != nil {
+		t.Fatalf("expected active spool file: %v", err)
+	}
+	drainCtx, cancelDrain := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelDrain()
+	if err := pauseDatabaseWork(drainCtx); err != nil {
+		t.Fatalf("pauseDatabaseWork: %v", err)
+	}
+	t.Cleanup(resumeDatabaseWork)
+
+	if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+		t.Fatalf("pauseDatabaseWork left active stage: active=%d reserved=%d", active, reserved)
+	}
+	if _, err := os.Stat(spoolFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pauseDatabaseWork left spool file behind: %v", err)
+	}
+	if _, err := f.mgr.Commit(t.Context(), caller, &nodepb.InboundStageCommitRequest{
+		Handle: handle, PayloadSha256: manifest.sum, TotalBytes: int64(len(manifest.raw)),
+	}, f.apply); !errors.Is(err, ErrInboundStageBusy) {
+		t.Fatalf("Commit during paused DB work = %v, want ErrInboundStageBusy", err)
+	}
+	resumeDatabaseWork()
+
+	// 2. Admitted write in flight: pauseDatabaseWork waits for drain; canceled write leaves no late receipt or mutation.
+	handle2, manifest2 := f.beginStage(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	commitErr := make(chan error, 1)
+	go func() {
+		_, err := f.mgr.Commit(t.Context(), caller, &nodepb.InboundStageCommitRequest{
+			Handle: handle2, PayloadSha256: manifest2.sum, TotalBytes: int64(len(manifest2.raw)),
+		}, func(ctx context.Context, _ nodepb.InboundStageOperation, _ *model.Inbound, precond func(tx *gorm.DB) error) (*model.Inbound, InboundApplyOutcome, error) {
+			end, ok := BeginDatabaseWork()
+			if !ok {
+				return nil, InboundApplyOutcome{}, ErrDatabaseRestoring
+			}
+			defer end()
+			if err := database.GetDB().Transaction(precond); err != nil {
+				return nil, InboundApplyOutcome{}, err
+			}
+			close(entered)
+			<-release
+			return nil, InboundApplyOutcome{}, context.Canceled
+		})
+		commitErr <- err
+	}()
+	<-entered
+
+	drained := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		drained <- pauseDatabaseWork(ctx)
+	}()
+	waitForMaintenanceTest(t, func() bool { return databaseRestoring() })
+	select {
+	case err := <-drained:
+		t.Fatalf("pauseDatabaseWork returned before admitted write exited: %v", err)
+	default:
+	}
+	close(release)
+	if err := <-drained; err != nil {
+		t.Fatalf("pauseDatabaseWork after admitted write exit: %v", err)
+	}
+	if err := <-commitErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled admitted write err = %v, want context.Canceled", err)
+	}
+	if active, reserved := f.mgr.ActiveCount(); active != 0 || reserved != 0 {
+		t.Fatalf("leaked reservation after canceled admitted write: active=%d reserved=%d", active, reserved)
+	}
+	var persisted model.Inbound
+	if err := database.GetDB().First(&persisted, seed.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Remark != "before" {
+		t.Fatalf("late publication mutated inbound remark to %q", persisted.Remark)
+	}
+	resumeDatabaseWork()
+
+	// 3. Orphan spool file left before restart is swept cleanly when a fresh manager opens the spool root.
+	orphanPath := filepath.Join(f.mgr.SpoolDir(), "stage-"+strings.Repeat("f", 32)+".bin")
+	if err := os.WriteFile(orphanPath, []byte("orphan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.Close()
+	restarted := NewInboundStageManager(f.mgr.SpoolDir(), f.mgr.Limits())
+	t.Cleanup(restarted.Close)
+	req, _ := f.beginStageRequest(t, caller, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, seed.Id, seed.Tag, updated, nil)
+	b, err := restarted.Begin(t.Context(), caller, req)
+	if err != nil {
+		t.Fatalf("restarted Begin: %v", err)
+	}
+	if _, err := os.Stat(orphanPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphan spool file survived restart sweep: %v", err)
+	}
+	_ = restarted.Abort(caller, b.Handle)
 }

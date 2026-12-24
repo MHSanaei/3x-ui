@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  formatTokens,
-  mergeSelection,
-  parseTokens,
-  selectionFromValue,
-  tokenFor,
-} from '@/lib/xray/geoTokens';
+import { mergeSelection, parseTokens, selectionFromValue, tokenFor } from '@/lib/xray/geoTokens';
 
 const siteKnown = new Set([
   'geosite:google',
@@ -30,11 +24,6 @@ describe('parseTokens / formatTokens', () => {
 
   it.each(cases)('%s', (_name, value, expected) => {
     expect(parseTokens(value)).toEqual(expected);
-  });
-
-  it('joins with a comma and a space', () => {
-    expect(formatTokens(['geosite:google', 'google.com'])).toBe('geosite:google, google.com');
-    expect(formatTokens([])).toBe('');
   });
 });
 

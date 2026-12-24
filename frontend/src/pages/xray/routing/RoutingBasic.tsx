@@ -4,6 +4,12 @@ import { Alert, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
+import {
+  effectiveDefaultOutbound,
+  resolveOutboundAvailability,
+  type ExternalOutbounds,
+} from '@/lib/xray/outbound-availability';
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import {
   BITTORRENT_PROTOCOLS,
@@ -14,20 +20,19 @@ import {
   directSettings,
   ipv4Settings,
 } from '../basics/constants';
-import {
-  getDefaultOutboundTag,
-  ruleGetter,
-  ruleSetter,
-  setDefaultOutboundTag,
-  syncOutbound,
-} from '../basics/helpers';
+import { ruleGetter, ruleSetter, setDefaultOutboundTag, syncOutbound } from '../basics/helpers';
 
 interface RoutingBasicProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
+  externalOutbounds?: ExternalOutbounds;
 }
 
-export default function RoutingBasic({ templateSettings, setTemplateSettings }: RoutingBasicProps) {
+export default function RoutingBasic({
+  templateSettings,
+  setTemplateSettings,
+  externalOutbounds,
+}: RoutingBasicProps) {
   const { t } = useTranslation();
 
   const mutate = useCallback(
@@ -50,14 +55,28 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
   const ipv4Domains = ruleGetter(templateSettings, 'IPv4', 'domain');
 
   const torrentActive = BITTORRENT_PROTOCOLS.every((p) => blockedProtocols.includes(p));
-  const defaultOutboundTag = getDefaultOutboundTag(templateSettings);
+  const lost = useMemo(
+    () => resolveOutboundAvailability(templateSettings, externalOutbounds).outbounds,
+    [templateSettings, externalOutbounds],
+  );
+  const defaultOutbound = useMemo(
+    () => effectiveDefaultOutbound(templateSettings, externalOutbounds),
+    [templateSettings, externalOutbounds],
+  );
   const defaultOutboundOptions = useMemo(() => {
     const tags = new Set<string>(['direct', 'blocked']);
     for (const o of templateSettings?.outbounds ?? []) {
       if (o?.tag) tags.add(o.tag);
     }
-    return [...tags].map((value) => ({ label: value, value }));
-  }, [templateSettings?.outbounds]);
+    const options = outboundTagOptions([...tags], new Set(lost.keys()), t('disabled'));
+    if (!defaultOutbound || defaultOutbound.tag) return options;
+    const label = t('pages.xray.untaggedOutbound', { protocol: defaultOutbound.protocol });
+    return [{ value: '', label, disabled: true }, ...options];
+  }, [templateSettings, defaultOutbound, lost, t]);
+
+  // The core skips every rule of a lost outbound, so its lists must not read as active.
+  const lostNote = (tag: string) =>
+    lost.has(tag) ? t('pages.xray.rules.targetUnavailable', { tag }) : undefined;
 
   return (
     <>
@@ -70,11 +89,16 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.defaultOutbound')}
-        description={t('pages.xray.defaultOutboundDesc')}
+        description={t(
+          defaultOutbound?.subscribed
+            ? 'pages.xray.defaultOutboundSubscribed'
+            : 'pages.xray.defaultOutboundDesc',
+        )}
         paddings="small"
         control={
           <Select
-            value={defaultOutboundTag}
+            value={defaultOutbound?.tag}
+            disabled={defaultOutbound?.subscribed}
             style={{ width: '100%' }}
             options={defaultOutboundOptions}
             onChange={(tag) => mutate((tt) => setDefaultOutboundTag(tt, tag))}
@@ -84,10 +108,12 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.Torrent')}
+        description={lostNote('blocked')}
         paddings="small"
         control={
           <Switch
-            checked={torrentActive}
+            checked={torrentActive && !lost.has('blocked')}
+            disabled={lost.has('blocked')}
             onChange={(checked) =>
               mutate((tt) => {
                 const next = checked
@@ -102,12 +128,14 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.blockips')}
+        description={lostNote('blocked')}
         paddings="small"
         control={
           <Select
             mode="tags"
             tagRender={selectTagRender}
             value={blockedIPs}
+            disabled={lost.has('blocked')}
             style={{ width: '100%' }}
             options={IPS_OPTIONS}
             onChange={(v) => mutate((tt) => ruleSetter(tt, 'blocked', 'ip', v))}
@@ -117,12 +145,14 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.blockdomains')}
+        description={lostNote('blocked')}
         paddings="small"
         control={
           <Select
             mode="tags"
             tagRender={selectTagRender}
             value={blockedDomains}
+            disabled={lost.has('blocked')}
             style={{ width: '100%' }}
             options={BLOCK_DOMAINS_OPTIONS}
             onChange={(v) => mutate((tt) => ruleSetter(tt, 'blocked', 'domain', v))}
@@ -139,18 +169,20 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.directips')}
+        description={lostNote('direct')}
         paddings="small"
         control={
           <Select
             mode="tags"
             tagRender={selectTagRender}
             value={directIPs}
+            disabled={lost.has('direct')}
             style={{ width: '100%' }}
             options={IPS_OPTIONS}
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'direct', 'ip', v);
-                syncOutbound(tt, 'direct', directSettings);
+                syncOutbound(tt, 'direct', directSettings, externalOutbounds);
               })
             }
           />
@@ -159,18 +191,20 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.directdomains')}
+        description={lostNote('direct')}
         paddings="small"
         control={
           <Select
             mode="tags"
             tagRender={selectTagRender}
             value={directDomains}
+            disabled={lost.has('direct')}
             style={{ width: '100%' }}
             options={DOMAINS_OPTIONS}
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'direct', 'domain', v);
-                syncOutbound(tt, 'direct', directSettings);
+                syncOutbound(tt, 'direct', directSettings, externalOutbounds);
               })
             }
           />
@@ -179,19 +213,20 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.ipv4Routing')}
-        description={t('pages.xray.ipv4RoutingDesc')}
+        description={lostNote('IPv4') ?? t('pages.xray.ipv4RoutingDesc')}
         paddings="small"
         control={
           <Select
             mode="tags"
             tagRender={selectTagRender}
             value={ipv4Domains}
+            disabled={lost.has('IPv4')}
             style={{ width: '100%' }}
             options={SERVICES_OPTIONS}
             onChange={(v) =>
               mutate((tt) => {
                 ruleSetter(tt, 'IPv4', 'domain', v);
-                syncOutbound(tt, 'IPv4', ipv4Settings);
+                syncOutbound(tt, 'IPv4', ipv4Settings, externalOutbounds);
               })
             }
           />

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -33,6 +34,26 @@ type stageProxyCounters struct {
 	stripStageCap      atomic.Bool
 	dropNextCommitResp atomic.Bool
 	overrideLimit      atomic.Int64
+	mu                 sync.Mutex
+	ordinaryUpdateByID map[int]int
+}
+
+func (c *stageProxyCounters) recordOrdinaryUpdate(path string) {
+	c.ordinaryUpdate.Add(1)
+	if id, err := strconv.Atoi(strings.TrimPrefix(path, "/panel/api/inbounds/update/")); err == nil && id > 0 {
+		c.mu.Lock()
+		if c.ordinaryUpdateByID == nil {
+			c.ordinaryUpdateByID = make(map[int]int)
+		}
+		c.ordinaryUpdateByID[id]++
+		c.mu.Unlock()
+	}
+}
+
+func (c *stageProxyCounters) ordinaryUpdateCount(id int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ordinaryUpdateByID[id]
 }
 
 func startStagedProxy(t *testing.T, targetURL string, initialLimit int64) (*httptest.Server, *stageProxyCounters) {
@@ -91,7 +112,7 @@ func startStagedProxy(t *testing.T, targetURL string, initialLimit int64) (*http
 		case r.URL.Path == "/panel/api/inbounds/add":
 			c.ordinaryAdd.Add(1)
 		case strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/update/"):
-			c.ordinaryUpdate.Add(1)
+			c.recordOrdinaryUpdate(r.URL.Path)
 		}
 		proxy.ServeHTTP(w, r)
 	}))
@@ -495,4 +516,220 @@ func TestNodeE2E_StagedInboundAddUpdateReconcileAndParity(t *testing.T) {
 	assertStagedOpaqueSettings(t, "downgraded rejection", afterDowngrade)
 	assertStagedClientParity(t, "downgraded rejection", afterDowngrade, wantUpdateClients)
 	assertStagedNodeTraffic(t, node, "staged-000001@example.test", 7777, 8888)
+
+	// 4. Imported oversized VLESS (#7764) -> alias rename on node -> master restart ->
+	//    oversized pending edit with lost Commit reply -> staged UPDATE original remote ID -> clean sync.
+	wire.stripStageCap.Store(false)
+	masterDB, closeMasterDB := master.openDB(false)
+	if err := masterDB.Exec("UPDATE nodes SET inbound_sync_mode = 'all' WHERE id = ?", createdNode.Id).Error; err != nil {
+		closeMasterDB()
+		t.Fatal(err)
+	}
+	closeMasterDB()
+
+	aliasPort := freePort(t)
+	aliasClients := buildStagedVLESSClients(300, "alias-initial")
+	for i, c := range aliasClients {
+		c["id"] = fmt.Sprintf("00000000-0000-4000-a000-%012d", i+1)
+		c["email"] = fmt.Sprintf("alias-staged-%06d@example.test", i+1)
+		c["subId"] = fmt.Sprintf("sub-alias-%06d", i+1)
+	}
+	node.call(http.MethodPost, "/panel/api/inbounds/add", buildStagedInboundPayload("alias-imported-v1", aliasPort, nil, aliasClients))
+	var originalNodeAlias inboundView
+	eventually(t, settleTimeout, "node created alias VLESS inbound", func() (bool, string) {
+		ib, ok := node.inboundOnPort(aliasPort)
+		if ok {
+			originalNodeAlias = ib
+		}
+		return ok && len(ib.emails()) == 300, fmt.Sprintf("found=%t emails=%d", ok, len(ib.emails()))
+	})
+
+	// Seed nonzero traffic on the node and wait for master to import the inbound cleanly with a durable baseline.
+	nodeDB, closeNodeDB = node.openDB(false)
+	if err := nodeDB.Exec("UPDATE client_traffics SET up = 3333, down = 4444 WHERE email = ?", aliasClients[0]["email"]).Error; err != nil {
+		closeNodeDB()
+		t.Fatal(err)
+	}
+	closeNodeDB()
+
+	// Restore stage-v2 on master so master clears configDirty from step 3 and imports the node inbound cleanly.
+	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", createdIb.Id), buildStagedInboundPayload("staged-v2", port, &createdNode.Id, addClients))
+	var importedMasterAlias inboundView
+	var initialDeliveredFP string
+	eventually(t, settleTimeout, "master imports oversized node inbound with durable delivered baseline and clean dirty state", func() (bool, string) {
+		ib, ok := master.inboundOnPort(aliasPort)
+		if !ok || len(ib.emails()) != 300 {
+			return false, fmt.Sprintf("imported=%t emails=%d", ok, len(ib.emails()))
+		}
+		var state struct {
+			ConfigDirty bool `json:"configDirty"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodGet, fmt.Sprintf("/panel/api/nodes/get/%d", createdNode.Id), nil), &state); err != nil {
+			return false, err.Error()
+		}
+		db, closeDB := master.openDB(true)
+		defer closeDB()
+		var fp string
+		_ = db.Raw("SELECT node_delivered_fp FROM inbounds WHERE id = ?", ib.Id).Row().Scan(&fp)
+		if state.ConfigDirty || fp == "" {
+			return false, fmt.Sprintf("dirty=%t fp=%q", state.ConfigDirty, fp)
+		}
+		importedMasterAlias = ib
+		initialDeliveredFP = fp
+		return true, ""
+	})
+
+	// Rename the inbound tag on the node directly, then restart master so all volatile alias caches are wiped.
+	const nodeAliasTag = "node-side-staged-alias"
+	var nodeAliasRow map[string]any
+	if err := json.Unmarshal(node.call(http.MethodGet, fmt.Sprintf("/panel/api/inbounds/get/%d", originalNodeAlias.Id), nil), &nodeAliasRow); err != nil {
+		t.Fatal(err)
+	}
+	nodeAliasRow["tag"] = nodeAliasTag
+	node.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", originalNodeAlias.Id), nodeAliasRow)
+	if renamed, ok := node.inboundOnPort(aliasPort); !ok || renamed.Tag != nodeAliasTag {
+		t.Fatalf("node alias rename failed: ok=%t tag=%q", ok, renamed.Tag)
+	}
+
+	master.stop()
+	master.start()
+	eventually(t, settleTimeout, "restarted master reconnects to node", func() (bool, string) {
+		raw := master.call(http.MethodGet, "/panel/api/nodes/list", nil)
+		return strings.Contains(string(raw), `"status":"online"`), string(raw)
+	})
+
+	// Edit the imported oversized inbound on restarted master and drop the first staged Commit reply to prove lost-reply recovery.
+	var masterAliasRow map[string]any
+	if err := json.Unmarshal(master.call(http.MethodGet, fmt.Sprintf("/panel/api/inbounds/get/%d", importedMasterAlias.Id), nil), &masterAliasRow); err != nil {
+		t.Fatal(err)
+	}
+	masterAliasRow["remark"] = "alias-staged-after-restart"
+	aliasCommitsBefore := wire.stageCommit.Load()
+	aliasOrdUpdBefore := wire.ordinaryUpdateCount(originalNodeAlias.Id)
+	wire.dropNextCommitResp.Store(true)
+	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", importedMasterAlias.Id), masterAliasRow)
+
+	eventually(t, settleTimeout, "restarted master stages aliased UPDATE to original remote ID and recovers lost commit reply", func() (bool, string) {
+		if wire.droppedCommitReply.Load() == 0 {
+			return false, "lost commit reply not yet triggered"
+		}
+		ib, ok := node.inboundOnPort(aliasPort)
+		if !ok || ib.Remark != "alias-staged-after-restart" || len(ib.emails()) != 300 {
+			return false, fmt.Sprintf("found=%t remark=%q emails=%d commits=%d", ok, ib.Remark, len(ib.emails()), wire.stageCommit.Load())
+		}
+		var state struct {
+			ConfigDirty bool `json:"configDirty"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodGet, fmt.Sprintf("/panel/api/nodes/get/%d", createdNode.Id), nil), &state); err != nil {
+			return false, err.Error()
+		}
+		return !state.ConfigDirty, fmt.Sprintf("dirty=%t", state.ConfigDirty)
+	})
+	if wire.stageCommit.Load() <= aliasCommitsBefore || wire.ordinaryUpdateCount(originalNodeAlias.Id) != aliasOrdUpdBefore {
+		t.Fatalf("alias oversized edit did not stage cleanly: commits=%d->%d aliasOrdUpd=%d->%d",
+			aliasCommitsBefore, wire.stageCommit.Load(), aliasOrdUpdBefore, wire.ordinaryUpdateCount(originalNodeAlias.Id))
+	}
+
+	// Follow up with a client addition + second staged UPDATE to prove cleared alias state converges cleanly.
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client": map[string]any{
+			"id":      "00000000-0000-4000-8000-000000009999",
+			"email":   "alias-staged-000301@example.test",
+			"enable":  true,
+			"flow":    "xtls-rprx-vision",
+			"comment": "alias-after-restart",
+		},
+		"inboundIds": []int{importedMasterAlias.Id},
+	})
+	if err := json.Unmarshal(master.call(http.MethodGet, fmt.Sprintf("/panel/api/inbounds/get/%d", importedMasterAlias.Id), nil), &masterAliasRow); err != nil {
+		t.Fatal(err)
+	}
+	masterAliasRow["remark"] = "alias-staged-after-restart-v2"
+	commitsBeforeSecondAlias := wire.stageCommit.Load()
+	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/update/%d", importedMasterAlias.Id), masterAliasRow)
+
+	eventually(t, settleTimeout, "second staged UPDATE after alias convergence delivers 301 clients cleanly", func() (bool, string) {
+		ib, ok := node.inboundOnPort(aliasPort)
+		if !ok || ib.Remark != "alias-staged-after-restart-v2" || len(ib.emails()) != 301 || wire.stageCommit.Load() <= commitsBeforeSecondAlias {
+			return false, fmt.Sprintf("found=%t remark=%q emails=%d commits=%d", ok, ib.Remark, len(ib.emails()), wire.stageCommit.Load())
+		}
+		var state struct {
+			ConfigDirty bool `json:"configDirty"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodGet, fmt.Sprintf("/panel/api/nodes/get/%d", createdNode.Id), nil), &state); err != nil {
+			return false, err.Error()
+		}
+		return !state.ConfigDirty, fmt.Sprintf("dirty=%t", state.ConfigDirty)
+	})
+	if wire.ordinaryUpdateCount(originalNodeAlias.Id) != aliasOrdUpdBefore {
+		t.Fatalf("second alias staged UPDATE hit ordinary update: %d -> %d", aliasOrdUpdBefore, wire.ordinaryUpdateCount(originalNodeAlias.Id))
+	}
+
+	// Verify original remote ID was updated in place (zero duplicate inbound), parity, traffic, and updated durable baseline.
+	nodeAliasAfter, ok := node.inboundOnPort(aliasPort)
+	if !ok {
+		t.Fatal("aliased inbound disappeared from node after staged UPDATE")
+	}
+	if nodeAliasAfter.Id != originalNodeAlias.Id {
+		t.Fatalf("aliased staged UPDATE replaced remote inbound ID %d with %d", originalNodeAlias.Id, nodeAliasAfter.Id)
+	}
+	var nodeAllInbounds []inboundView
+	if err := json.Unmarshal(node.call(http.MethodGet, "/panel/api/inbounds/list", nil), &nodeAllInbounds); err != nil {
+		t.Fatal(err)
+	}
+	aliasPortCount := 0
+	for _, ib := range nodeAllInbounds {
+		if ib.Port == aliasPort {
+			aliasPortCount++
+		}
+	}
+	if aliasPortCount != 1 {
+		t.Fatalf("node has %d inbounds on alias port %d, want 1", aliasPortCount, aliasPort)
+	}
+	masterAliasAfter, ok := master.inboundOnPort(aliasPort)
+	if !ok {
+		t.Fatal("aliased inbound missing on master")
+	}
+	masterAliasClients := decodeStagedInboundClients(t, "master after alias staged UPDATE", masterAliasAfter)
+	aliasAdded := masterAliasClients["alias-staged-000301@example.test"]
+	if aliasAdded == nil {
+		t.Fatal("master missing added 301st alias client")
+	}
+	aliasWantClients := append(append([]map[string]any{}, aliasClients...), aliasAdded)
+	assertStagedOpaqueSettings(t, "aliased staged UPDATE", nodeAliasAfter)
+	assertStagedClientParity(t, "aliased staged UPDATE", nodeAliasAfter, aliasWantClients)
+	assertStagedNodeTraffic(t, node, aliasClients[0]["email"].(string), 3333, 4444)
+
+	masterDB, closeMasterDB = master.openDB(true)
+	var afterDeliveredFP string
+	_ = masterDB.Raw("SELECT node_delivered_fp FROM inbounds WHERE id = ?", importedMasterAlias.Id).Row().Scan(&afterDeliveredFP)
+	closeMasterDB()
+	if afterDeliveredFP == "" || afterDeliveredFP == initialDeliveredFP {
+		t.Fatalf("durable node_delivered_fp did not advance after aliased staged UPDATE: %q -> %q", initialDeliveredFP, afterDeliveredFP)
+	}
+
+	// Prove a subsequent clean sync imports a new node inbound without reverting the staged alias update.
+	markerPort := freePort(t)
+	node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("alias-sync-marker", markerPort, nil, vlessClient("marker@example.test")))
+	eventually(t, settleTimeout, "clean sync imports marker after aliased staged UPDATE", func() (bool, string) {
+		_, found := master.inboundOnPort(markerPort)
+		return found, "marker inbound not imported"
+	})
+	for _, p := range []*panel{master, node} {
+		ib, ok := p.inboundOnPort(aliasPort)
+		if !ok || ib.Remark != "alias-staged-after-restart-v2" || len(ib.emails()) != 301 {
+			t.Fatalf("subsequent clean sync altered aliased inbound on %s: ok=%t remark=%q emails=%d", p.name, ok, ib.Remark, len(ib.emails()))
+		}
+	}
+
+	// Verify zero residual staged spool files on the node.
+	spoolEntries, err := os.ReadDir(filepath.Join(node.dir, "db", ".x-ui-inbound-stage"))
+	if err != nil {
+		t.Fatalf("read node stage spool: %v", err)
+	}
+	for _, entry := range spoolEntries {
+		if entry.Name() != ".lock" || entry.IsDir() {
+			t.Fatalf("unexpected residual stage spool entry: %s", entry.Name())
+		}
+	}
 }

@@ -27,7 +27,7 @@ func (t *Tgbot) headerExpiry(expiryTime int64) string {
 	case expiryTime == 0:
 		return t.I18nBot("tgbot.unlimited")
 	case expiryTime < 0:
-		return fmt.Sprintf("%d %s", expiryTime/-86400000, t.I18nBot("tgbot.days"))
+		return fmt.Sprintf("%s %s", common.FirstUseDays(expiryTime), t.I18nBot("tgbot.days"))
 	default:
 		return time.UnixMilli(expiryTime).Format("2006-01-02")
 	}

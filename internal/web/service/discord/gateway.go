@@ -98,7 +98,7 @@ type GatewayClient struct {
 	inboundService InboundProvider
 	xrayService    XrayRestartProvider
 	gatewayURL     string
-	egressProxyURL func() string
+	egressProxyURL func() (string, error)
 
 	mu      sync.Mutex
 	writeMu sync.Mutex // gorilla panics on concurrent writes; the ticker and op 1 replies both write
@@ -223,7 +223,11 @@ func (g *GatewayClient) connectAndListen(ctx context.Context) error {
 	cleanToken = strings.TrimSpace(cleanToken)
 
 	dialer := *websocket.DefaultDialer
-	if raw := g.egressProxyURL(); raw != "" {
+	raw, err := g.egressProxyURL()
+	if err != nil {
+		return err
+	}
+	if raw != "" {
 		proxyURL, err := url.Parse(raw)
 		if err != nil {
 			return fmt.Errorf("parse panel egress proxy: %w", err)
@@ -612,7 +616,7 @@ func (g *GatewayClient) sendUsage(ctx context.Context, email string) {
 				// Start After First Use stores the duration negated, so such a client is
 				// not unlimited: it starts counting down on its first connection.
 				case client.ExpiryTime < 0:
-					expireStr = fmt.Sprintf("%d %s", client.ExpiryTime/-86400000, tr("tgbot.days"))
+					expireStr = fmt.Sprintf("%s %s", common.FirstUseDays(client.ExpiryTime), tr("tgbot.days"))
 				}
 
 				totalLimitStr := tr("unlimited")

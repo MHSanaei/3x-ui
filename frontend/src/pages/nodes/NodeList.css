@@ -103,8 +103,19 @@
 .node-status-info {
   color: var(--ant-color-text-tertiary);
 }
-.node-status-tooltip h3 {
-  margin: 0 0 4px;
+.node-status-sync {
+  color: var(--ant-color-warning-text);
+}
+.node-status-tooltip {
+  overflow-wrap: anywhere;
+}
+.node-status-configuration {
+  margin-block-start: 8px;
+}
+.node-status-tooltip h3,
+.node-status-tooltip h4 {
+  margin: 0;
+  margin-block-end: 4px;
   color: inherit;
   font-size: inherit;
   font-weight: 600;
@@ -141,18 +152,6 @@
   flex-wrap: wrap;
   gap: 4px;
   max-width: 190px;
-}
-/* Wrapped and stacked: translated labels or two tags at once would widen the table. */
-.node-config-status {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  max-width: 160px;
-}
-.node-config-status .ant-tag {
-  margin: 0;
-  white-space: normal;
 }
 @container (width < 720px) {
   .nodes-table .ant-table-content > table {
@@ -201,8 +200,7 @@
   .nodes-table .ant-table-row > .node-name-cell {
     grid-row: 1;
   }
-  .node-name,
-  .node-config-status {
+  .node-name {
     max-width: none;
   }
   .node-status-button,

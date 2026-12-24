@@ -8,8 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 )
 
 var ErrDatabaseRestoring = errors.New("database restore in progress")
@@ -159,18 +161,38 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 	}
 	lock, cancelLock := context.WithTimeout(context.Background(), database.MaintenanceWait)
 	defer cancelLock()
-	lease, release, err := database.AcquireRestoreMaintenance(lock)
+	var hostLock *os.File
+	if database.IsPostgres() {
+		var err error
+		hostLock, err = pgmaintenance.AcquirePanelHostGuard(lock, config.GetDBDSN())
+		if err != nil {
+			resumeDatabaseWork()
+			return nil, nil, errors.Join(ErrDatabaseRestoring, err)
+		}
+	}
+	lease, releaseLease, err := database.AcquireRestoreMaintenance(lock)
 	if err != nil {
+		if hostLock != nil {
+			_ = hostLock.Close()
+		}
 		resumeDatabaseWork()
 		return nil, nil, err
 	}
 	started := time.Now()
-	return lease, sync.OnceValue(func() error {
-		err := release()
-		logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), err == nil)
-		if err == nil {
-			resumeDatabaseWork()
-		}
-		return err
-	}), nil
+	var once sync.Once
+	var releaseErr error
+	release := func() error {
+		once.Do(func() {
+			releaseErr = releaseLease()
+			if hostLock != nil {
+				_ = hostLock.Close()
+			}
+			logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), releaseErr == nil)
+			if releaseErr == nil {
+				resumeDatabaseWork()
+			}
+		})
+		return releaseErr
+	}
+	return lease, release, nil
 }

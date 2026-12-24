@@ -678,7 +678,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/:id/mixedLinks',
         summary: 'List the proxy links of an owned Mixed inbound.',
         description:
-          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. The response holds the passwords and is sent with Cache-Control: no-store.',
+          'Returns SOCKS5, SOCKS5h, HTTP, Telegram and host:port:username:password copies. Each endpoint is an address the inbound’s share links advertise: its enabled Hosts, or its own resolved address when it has none. Hosts that are all excluded from raw links leave no endpoint. Links carry one entry per usable account, numbered by its position in settings.accounts, or a single anonymous entry with account 0 for noauth. Credentials are percent-encoded on their own; plain is empty when the host or a credential contains a colon. Behind TLS only http is set, as an https:// link, and an endpoint behind REALITY has no links. The response holds the passwords and is sent with Cache-Control: no-store.',
         params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
         responseSchema: 'MixedProxyLinks',
       },
@@ -1118,7 +1118,17 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/server/getPanelUpdateInfo',
-        summary: 'Check whether a newer 3x-ui release is available on GitHub.',
+        summary:
+          'Check whether a newer 3x-ui release is available on GitHub. Optional query parameter channel ("stable" or "dev") requests release metadata for that specific track without changing this panel’s own setting.',
+        params: [
+          {
+            name: 'channel',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional channel selector: "stable" or "dev". Omit to use this panel’s configured channel.',
+          },
+        ],
       },
       {
         method: 'GET',
@@ -3028,8 +3038,8 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/nodes/updatePanel',
         summary:
-          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Set "dev": true to move the nodes to the rolling per-commit dev channel instead of the latest stable release. Returns a per-node result list.',
-        body: '{\n  "ids": [1, 2, 3],\n  "dev": false\n}',
+          'Trigger the official panel self-updater on each given node (downloads the latest release and restarts). Only enabled, online nodes are updated; offline/disabled ones are reported as skipped. Prefer "channel": "preserve" (keep each node’s live installed track, stable or dev), "stable" (explicit stable override for this run), or "dev" (explicit dev-latest override for this run); "channel" cannot be combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build on the target. For legacy callers that omit "channel", omitting "dev" or passing "dev": false/null preserves omission (each node follows its own saved setting), while "dev": true requests the dev channel. Returns a per-node result list.',
+        body: '{\n  "ids": [1, 2, 3],\n  "channel": "preserve"\n}',
         response:
           '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "de-1", "ok": true },\n    { "id": 2, "name": "fr-1", "ok": false, "error": "node is offline" }\n  ]\n}',
       },

@@ -445,12 +445,6 @@ describe('OutboundFormModal', () => {
     expect(messageText).not.toContain('SUPER_SECRET');
   });
 
-  it('renders add mode without crashing', () => {
-    renderModal(null);
-    expect(document.querySelector('.ant-modal')).toBeTruthy();
-    expect(fieldLabels().length).toBeGreaterThan(0);
-  });
-
   it('field structure differs per protocol (not a vacuous snapshot loop)', async () => {
     renderModal(null);
     const protocols = listSelectOptions('protocol');

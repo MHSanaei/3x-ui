@@ -148,6 +148,44 @@ describe('normalizeXhttpForWire stream-one', () => {
     expect(out).not.toHaveProperty('scMinPostsIntervalMs');
   });
 
+  it('drops h2Params once its only value is cleared in the form', () => {
+    const out = normalizeXhttpForWire(
+      { path: '/app', mode: 'stream-one', h2Params: { MaxReadFrameSize: null } },
+      'inbound',
+    );
+
+    expect(out).not.toHaveProperty('h2Params');
+  });
+
+  it('keeps the other h2Params when the frame size is cleared', () => {
+    const out = normalizeXhttpForWire(
+      {
+        path: '/app',
+        mode: 'stream-one',
+        h2Params: { MaxReadFrameSize: null, MaxConcurrentStreams: 512 },
+      },
+      'inbound',
+    );
+
+    expect(out.h2Params).toEqual({ MaxConcurrentStreams: 512 });
+  });
+
+  // The core refuses header and cookie placement in every other mode, an absent one included.
+  it.each(['inbound', 'outbound'] as const)(
+    'keeps header and cookie data placement for packet-up only on the %s side',
+    (side) => {
+      const placement = (mode: string | undefined, uplinkDataPlacement: string) =>
+        normalizeXhttpForWire({ path: '/', mode, uplinkDataPlacement }, side).uplinkDataPlacement;
+      expect(placement('packet-up', 'header')).toBe('header');
+      expect(placement('packet-up', 'cookie')).toBe('cookie');
+      expect(placement('auto', 'body')).toBe('body');
+      for (const mode of [undefined, '', 'auto', 'stream-up', 'stream-one']) {
+        expect(placement(mode, 'header')).toBeUndefined();
+        expect(placement(mode, 'cookie')).toBeUndefined();
+      }
+    },
+  );
+
   it('keeps xmux on outbound stream-one', () => {
     const out = normalizeXhttpForWire(
       {

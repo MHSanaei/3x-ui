@@ -266,6 +266,8 @@ Tests live next to the code (`foo.go` ↔ `foo_test.go`); frontend specs and gol
 
 Frontend: `cd frontend && npm run test` (vitest), or `npm run test -- --coverage`.
 
+Shell regression tests that exercise installer scripts require `bash`, `jq`, `tar`, `sha256sum`, and `awk`; they skip explicitly when a required tool is missing.
+
 ### Property and fuzz tests
 
 Input-heavy or pure logic (link builders, parsers, decoders) is also covered by **property tests** (`pgregory.net/rapid`) and **native fuzz targets** (`go test -fuzz`). A fuzz target's **seed corpus** (its inline `f.Add` cases plus any `testdata/fuzz` entries) runs as ordinary subtests under a plain `go test` — no `-fuzz` flag needed — so CI's normal test job exercises the seeds; the time-boxed *fuzzing* exploration (`-fuzz=...`) runs separately as the `fuzz-smoke` job.

@@ -29,7 +29,7 @@ func seedPickerInbounds(t *testing.T, protocols ...model.Protocol) {
 // attachPickerRows builds the attach picker for a draft and flattens it.
 func attachPickerRows(t *testing.T, tb *Tgbot, draft *clientDraft) []telego.InlineKeyboardButton {
 	t.Helper()
-	picker, err := tb.getInboundsAttachPicker(draft)
+	picker, err := tb.getInboundsAttachPickerWithSnapshot(draft, tb.resolveDraftFlow(draft.receiverInboundIDs))
 	if err != nil {
 		t.Fatalf("getInboundsAttachPicker: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestDraftCanBeFilledBeforeAnyInboundIsAttached(t *testing.T) {
 	tb, _ := newScreenTgbot(t, false)
 	draft := &clientDraft{email: "draft-only"}
 
-	rows := tb.getCommonClientButtons(draft)
+	rows := tb.getCommonClientButtonsWithSnapshot(draft, tb.resolveDraftFlow(draft.receiverInboundIDs))
 	markup, _ := json.Marshal(rows)
 	for _, want := range []string{
 		"add_client_ch_default_email", "add_client_ch_default_comment",
@@ -132,7 +132,7 @@ func TestDraftCanBeFilledBeforeAnyInboundIsAttached(t *testing.T) {
 		}
 	}
 
-	if _, err := tb.SubmitAddClient(draft); err == nil {
+	if _, err := tb.submitAddClient(draft, tb.resolveDraftFlow(draft.receiverInboundIDs)); err == nil {
 		t.Error("submitting with no inbound attached created a client anyway")
 	}
 }

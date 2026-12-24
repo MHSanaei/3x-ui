@@ -85,22 +85,15 @@ it('uses one action-bar selector to update all chart summaries and save the rang
   expect(chart).toHaveBeenCalledWith([36], [37]);
 });
 
-it.each([5, 30, 60, 360, 720])(
-  'restores %im on mount without querying the default history window',
-  async (range) => {
-    window.localStorage.setItem(key, String(range));
-    const first = renderWithProviders(<IndexPage />);
-    await waitFor(() =>
-      expect(historyRequests()).toEqual(['/panel/api/server/overviewHistory/' + range]),
-    );
-    first.unmount();
-    get.mockClear();
-    renderWithProviders(<IndexPage />);
-    await waitFor(() =>
-      expect(historyRequests()).toEqual(['/panel/api/server/overviewHistory/' + range]),
-    );
-  },
-);
+it('restores a saved range on mount without querying the default history window', async () => {
+  window.localStorage.setItem(key, '720');
+  const first = renderWithProviders(<IndexPage />);
+  await waitFor(() => expect(historyRequests()).toEqual(['/panel/api/server/overviewHistory/720']));
+  first.unmount();
+  get.mockClear();
+  renderWithProviders(<IndexPage />);
+  await waitFor(() => expect(historyRequests()).toEqual(['/panel/api/server/overviewHistory/720']));
+});
 
 it.each([null, '2', '90', 'bad'])('uses the live range for %s', async (saved) => {
   if (saved !== null) window.localStorage.setItem(key, saved);

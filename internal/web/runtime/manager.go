@@ -7,12 +7,15 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
+// NodeEgressResolver finds the proxy a pinned node is reached through. An empty URL means a direct
+// connection; an error means the node must not be contacted at all.
 type NodeEgressResolver interface {
-	NodeEgressProxyURL(nodeID int) string
+	NodeEgressProxyURL(nodeID int, outboundTag string) (string, error)
 }
 
 type Manager struct {
@@ -68,13 +71,13 @@ func (m *Manager) SetNodeEgressResolver(r NodeEgressResolver) {
 	m.egressResolver = r
 }
 
-func (m *Manager) NodeEgressProxyURL(nodeID int) string {
+func (m *Manager) NodeEgressProxyURL(nodeID int, outboundTag string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.egressResolver == nil {
-		return ""
+		return "", nil
 	}
-	return m.egressResolver.NodeEgressProxyURL(nodeID)
+	return m.egressResolver.NodeEgressProxyURL(nodeID, outboundTag)
 }
 
 func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
@@ -93,7 +96,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 		m.mu.RUnlock()
 		return rt, nil
 	}
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		m.mu.RUnlock()
 		return rt, nil
 	}
@@ -101,7 +104,7 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rt, ok := m.remotes[*nodeID]; ok {
+	if rt, ok := m.remotes[*nodeID]; ok && rt.dbGeneration == database.ConnectionGeneration() {
 		return rt, nil
 	}
 	n, err := loadNode(*nodeID)
@@ -132,8 +135,10 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if node == nil {
 		return nil, errors.New("node is nil")
 	}
+	node = withOpenToken(node)
 	matches := func(rt *Remote) bool {
-		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+		return rt.dbGeneration == database.ConnectionGeneration() &&
+			sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
 	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
@@ -161,7 +166,7 @@ func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, err
 	if previous := m.remotes[node.Id]; previous != nil {
 		previous.invalidateSnapshotIdentity()
 	}
-	rt := NewRemote(cloneRemoteNode(node), m.egressResolver, m.stagedConfigEnabled)
+	rt := NewRemote(node, m.egressResolver, m.stagedConfigEnabled)
 	m.remotes[node.Id] = rt
 	return rt, nil
 }
@@ -175,6 +180,21 @@ func cloneRemoteNode(n *model.Node) *model.Node {
 		clone.InboundTags = append([]string(nil), n.InboundTags...)
 	}
 	return &clone
+}
+
+// withOpenToken gives the stored and the decrypted row of one node the same identity.
+// A token that cannot be opened stays as it is, for the request to report.
+func withOpenToken(n *model.Node) *model.Node {
+	if n == nil {
+		return nil
+	}
+	token, err := nodetoken.Decrypt(n.Id, n.ApiToken)
+	if err != nil || token == n.ApiToken {
+		return n
+	}
+	opened := cloneRemoteNode(n)
+	opened.ApiToken = token
+	return opened
 }
 
 func sameRemoteIdentity(a, b *model.Node) bool {

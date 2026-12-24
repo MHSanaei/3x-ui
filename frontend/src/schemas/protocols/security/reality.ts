@@ -2,12 +2,14 @@ import { z } from 'zod';
 
 import { UtlsFingerprintSchema } from '@/schemas/protocols/security/tls';
 
+export const RealityFingerprintSchema = UtlsFingerprintSchema.exclude(['unsafe']);
+
 // Reality client-side handshake config (sits under the inbound's
 // realitySettings.settings on the wire — the panel's class names the field
 // `settings` even though it's the "client" half of Reality).
 export const RealityClientSettingsSchema = z.object({
   publicKey: z.string().default(''),
-  fingerprint: UtlsFingerprintSchema.default('chrome'),
+  fingerprint: RealityFingerprintSchema.default('chrome'),
   serverName: z.string().default(''),
   spiderX: z.string().default('/'),
   mldsa65Verify: z.string().default(''),
@@ -25,25 +27,19 @@ export const RealityLimitFallbackSchema = z.object({
 });
 export type RealityLimitFallback = z.infer<typeof RealityLimitFallbackSchema>;
 
-// xray-core accepts both `target` and `dest` as the REALITY destination —
-// they are aliases (infra/conf/transport_internet.go: REALITYConfig has
-// `json:"target"` and `json:"dest"`). The panel writes `target`, but configs
-// produced by older panel builds, external tools, or the panel's own
-// `/panel/api/inbounds` API commonly use `dest`. Map `dest` -> `target` on
-// parse when `target` is absent/empty: otherwise such an inbound loads with
-// an empty (required) Target field even though it runs fine, and re-saving
-// it serializes the blank `target` and drops the working `dest` — silently
-// breaking REALITY on the next xray restart.
-const aliasRealityDest = (value: unknown): unknown => {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const obj = value as Record<string, unknown>;
-    const hasTarget = typeof obj.target === 'string' && obj.target !== '';
-    if (!hasTarget && typeof obj.dest === 'string' && obj.dest !== '') {
-      return { ...obj, target: obj.dest };
-    }
-  }
-  return value;
-};
+// Reads `dest`, a bare port and `maxTimeDiff` as the core does, so a config from another tool keeps
+// its target and clock check; "unsafe" becomes chrome because REALITY cannot run without uTLS.
+export function canonicalRealityValues(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const { dest, maxTimeDiff, ...reality } = value as Record<string, unknown>;
+  if (reality.target === undefined || reality.target === '') reality.target = dest;
+  if (typeof reality.target === 'number') reality.target = String(reality.target);
+  if (reality.target === undefined) delete reality.target;
+  if (maxTimeDiff !== undefined) reality.maxTimediff ??= maxTimeDiff;
+  const client = reality.settings as Record<string, unknown> | undefined;
+  if (client?.fingerprint === 'unsafe') reality.settings = { ...client, fingerprint: 'chrome' };
+  return reality;
+}
 
 // Reality stream payload. `serverNames` and `shortIds` are stored as
 // comma-joined strings in the panel class but ship as string[] on the wire
@@ -51,10 +47,10 @@ const aliasRealityDest = (value: unknown): unknown => {
 // Reality piggybacks on; the panel auto-generates random target+SNI when
 // blank.
 export const RealityStreamSettingsSchema = z.preprocess(
-  aliasRealityDest,
+  canonicalRealityValues,
   z.object({
     show: z.boolean().default(false),
-    xver: z.number().int().min(0).default(0),
+    xver: z.number().int().min(0).max(2).default(0),
     target: z.string().default(''),
     serverNames: z.array(z.string()).default([]),
     privateKey: z.string().default(''),

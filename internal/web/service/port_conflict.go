@@ -139,8 +139,10 @@ func amneziawgKernelModeSettings(raw string) bool {
 	return settings.Server.KernelMode
 }
 
+// streamV6Only folds case as the core's JSON decoding does: the inbound form saves
+// the key as "V6Only".
 func streamV6Only(streamSettings string) bool {
-	if !strings.Contains(streamSettings, "v6only") {
+	if !containsFoldASCII(streamSettings, "v6only") {
 		return false
 	}
 	var stream struct {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen } from '@testing-library/react';
 
-import DnsServerModal from '@/pages/xray/dns/DnsServerModal';
+import DnsServerModal, { type DnsServerValue } from '@/pages/xray/dns/DnsServerModal';
 import { renderWithProviders } from './test-utils';
 
 describe('DnsServerModal', () => {
@@ -24,6 +24,20 @@ describe('DnsServerModal', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     });
     expect(onConfirm).toHaveBeenCalledWith('1.1.1.1');
+  });
+
+  it('offers the port for DoT, whose URL carries none', () => {
+    renderWithProviders(
+      <DnsServerModal
+        open
+        server="tls://dns.example.com"
+        isEdit
+        onClose={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect(screen.getByLabelText('Port')).toBeTruthy();
   });
 
   it('retains the plain port across edits and saves only the URL port for DoH', async () => {
@@ -85,5 +99,57 @@ describe('DnsServerModal', () => {
     });
 
     expect(onConfirm.mock.calls[0][0]).toMatchObject({ address: '1.1.1.1', id: 'cf' });
+  });
+
+  async function saveUnchanged(server: DnsServerValue): Promise<unknown> {
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <DnsServerModal open server={server} isEdit onClose={() => {}} onConfirm={onConfirm} />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    return onConfirm.mock.calls[0][0];
+  }
+
+  // The core falls back to the global DNS setting only when the server has no key of its own.
+  it('leaves the cache settings to the global ones unless the server sets them', async () => {
+    const saved = await saveUnchanged({ address: '1.1.1.1', domains: ['a.com'], timeoutMs: 4000 });
+    expect(saved).toMatchObject({ address: '1.1.1.1', domains: ['a.com'] });
+    for (const key of ['disableCache', 'serveStale', 'serveExpiredTTL']) {
+      expect(saved).not.toHaveProperty(key);
+    }
+  });
+
+  it('keeps a cache setting the server switched off for itself', async () => {
+    const server = {
+      address: '1.1.1.1',
+      disableCache: false,
+      serveStale: false,
+      serveExpiredTTL: 0,
+      timeoutMs: 4000,
+    };
+    expect(await saveUnchanged(server)).toMatchObject(server);
+  });
+
+  it('writes a cache setting picked for one server', async () => {
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <DnsServerModal open server="1.1.1.1" isEdit onClose={() => {}} onConfirm={onConfirm} />,
+    );
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Serve Stale' }));
+    fireEvent.click(
+      await screen.findByText('Disabled', { selector: '.ant-select-item-option-content' }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
+    expect(onConfirm.mock.calls[0][0]).toMatchObject({ address: '1.1.1.1', serveStale: false });
+    expect(onConfirm.mock.calls[0][0]).not.toHaveProperty('disableCache');
+  });
+
+  it('keeps an option the form has no field for', async () => {
+    const saved = await saveUnchanged({ address: '1.1.1.1', timeoutMs: 4000, futureOption: 'x' });
+    expect(saved).toMatchObject({ address: '1.1.1.1', futureOption: 'x' });
   });
 });
