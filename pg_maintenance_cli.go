@@ -21,6 +21,7 @@ import (
 )
 
 type pgMaintSetupOutput struct {
+	Target               string   `json:"target"`
 	PGMajor              int      `json:"pg_major"`
 	DataDir              string   `json:"data_dir"`
 	SystemIdentifier     string   `json:"system_identifier"`
@@ -39,21 +40,110 @@ type pgMaintSetupOutput struct {
 	ScheduleDueNow       bool     `json:"schedule_due_now"`
 }
 
+func panelMaintenanceEnvPath() string {
+	paths := config.GetEnvFilePaths()
+	if len(paths) != 0 {
+		return paths[0]
+	}
+	return pgmaintenance.DefaultPanelEnvPath
+}
+
+func effectivePanelDatabase(ctx context.Context, envPath string) (string, string, error) {
+	dbType, dsn, err := pgmaintenance.ReadPanelDBEnv(envPath)
+	if err != nil || dbType != "postgres" {
+		return dbType, dsn, err
+	}
+	pid, err := panelServicePID(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if pid == 0 {
+		return dbType, dsn, nil
+	}
+	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return "", "", errors.New("cannot verify the running x-ui service environment")
+	}
+	if got, err := panelServicePID(ctx); err != nil || got != pid {
+		return "", "", errors.New("x-ui service changed during preflight; retry setup")
+	}
+	if err := matchPanelDatabaseEnv(env, dbType, dsn); err != nil {
+		return "", "", err
+	}
+	return dbType, dsn, nil
+}
+
+func panelServicePID(ctx context.Context) (int, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=MainPID", "--value", "x-ui.service").Output()
+	if err != nil {
+		return 0, errors.New("cannot verify x-ui.service via systemd")
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid < 0 {
+		return 0, errors.New("invalid systemd main PID for x-ui.service")
+	}
+	return pid, nil
+}
+
+func matchPanelDatabaseEnv(env []byte, dbType, dsn string) error {
+	typeCount, dsnCount := 0, 0
+	for entry := range bytes.SplitSeq(env, []byte{0}) {
+		key, value, _ := bytes.Cut(entry, []byte("="))
+		switch string(key) {
+		case "XUI_DB_TYPE":
+			if string(value) == dbType {
+				typeCount++
+			} else {
+				typeCount += 2
+			}
+		case "XUI_DB_DSN":
+			if string(value) == dsn {
+				dsnCount++
+			} else {
+				dsnCount += 2
+			}
+		}
+	}
+	if typeCount != 1 || dsnCount != 1 {
+		return errors.New("running x-ui database configuration differs from the installed environment or cannot be proven; align the service configuration before setup")
+	}
+	return nil
+}
+
 func enablePostgresAutoMaintenanceSetting() error {
 	if !database.IsPostgres() {
-		return errors.New("automatic PostgreSQL maintenance can only be enabled when the panel uses PostgreSQL")
+		return errors.New("automatic PostgreSQL maintenance requires PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := pgmaintenance.VerifyEnrolledForPanel(ctx, config.GetDBDSN()); err != nil {
+	return activatePostgresMaintenance(ctx, config.GetDBDSN(), "", nil)
+}
+
+func activatePostgresMaintenance(ctx context.Context, dsn, expectedTarget string, expectedEnabled *bool) error {
+	return pgmaintenance.WithVerifiedEnrollment(ctx, dsn, expectedTarget, func() error {
+		return (&service.SettingService{}).EnableVerifiedPostgresAutoMaintenance(ctx, expectedEnabled)
+	})
+}
+
+func enableVerifiedPostgresMaintenance(ctx context.Context, dsn, expectedTarget string, expectedEnabled *bool) error {
+	if err := os.Setenv("XUI_DB_TYPE", "postgres"); err != nil {
 		return err
 	}
-	settingService := service.SettingService{}
-	if err := settingService.SetPostgresAutoMaintenanceEnabled(true); err != nil {
-		return fmt.Errorf("enable PostgreSQL automatic maintenance setting: %w", err)
+	if err := os.Setenv("XUI_DB_DSN", dsn); err != nil {
+		return err
 	}
-	fmt.Println("PostgreSQL automatic maintenance enabled (schedule preserved).")
-	return nil
+	if err := database.OpenInitializedDB(config.GetDBPath()); err != nil {
+		return err
+	}
+	defer database.CloseDB()
+	return pgmaintenance.WithVerifiedEnrollment(ctx, dsn, expectedTarget, func() error {
+		for _, check := range []string{"is-enabled", "is-active"} {
+			if err := exec.CommandContext(ctx, "systemctl", check, "--quiet", "3x-ui-pg-maintenance.timer").Run(); err != nil {
+				return errors.New("PostgreSQL maintenance timer must be enabled and active")
+			}
+		}
+		return (&service.SettingService{}).EnableVerifiedPostgresAutoMaintenance(ctx, expectedEnabled)
+	})
 }
 
 func runPostgresMaintenanceSetup(args []string) {
@@ -66,22 +156,26 @@ func runPostgresMaintenanceSetup(args []string) {
 	var explicitDataDir string
 	var pgRepackPath string
 	var envPath string
-	var format string
-	fs.StringVar(&phase, "phase", "preflight", "Setup phase: preflight or provision")
+	var format, dsnFile, expectedTarget string
+	var expectedEnabled bool
+	fs.BoolVar(&expectedEnabled, "expected-enabled", false, "Maintenance switch at setup preflight")
+	fs.StringVar(&dsnFile, "dsn-file", "", "Private setup file for the validated panel DSN")
+	fs.StringVar(&expectedTarget, "expected-target", "", "Verified preflight target")
+	fs.StringVar(&phase, "phase", "preflight", "Setup phase: config, preflight, provision, or enable")
 	fs.StringVar(&explicitDataDir, "data-dir", "", "Optional expected PostgreSQL data directory")
 	fs.StringVar(&pgRepackPath, "pg-repack", "", "Verified pg_repack executable path for provision phase")
-	fs.StringVar(&envPath, "env-file", pgmaintenance.DefaultPanelEnvPath, "Panel environment file path")
+	fs.StringVar(&envPath, "env-file", panelMaintenanceEnvPath(), "Panel environment file path")
 	fs.StringVar(&format, "format", "json", "Output format: json or kv")
 	_ = fs.Parse(args)
 
-	if phase != "preflight" && phase != "provision" {
+	if phase != "preflight" && phase != "provision" && phase != "enable" && phase != "config" {
 		fmt.Fprintf(os.Stderr, "error: unsupported phase %q\n", phase)
 		os.Exit(1)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	dbType, dsn, err := pgmaintenance.ReadPanelDBEnv(envPath)
+	dbType, dsn, err := effectivePanelDatabase(ctx, envPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %s\n", pgmaintenance.SanitizeError(err))
 		os.Exit(1)
@@ -89,6 +183,41 @@ func runPostgresMaintenanceSetup(args []string) {
 	if dbType != "postgres" {
 		fmt.Fprintf(os.Stderr, "error: panel_not_postgres: panel is configured for %s; automatic PostgreSQL maintenance applies only to local PostgreSQL backends\n", dbType)
 		os.Exit(1)
+	}
+
+	if phase == "config" || (phase == "preflight" && dsnFile != "") {
+		f, err := os.OpenFile(dsnFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error: could not create private setup file")
+			os.Exit(1)
+		}
+		_, writeErr := f.WriteString(dsn)
+		if errors.Join(writeErr, f.Close()) != nil {
+			fmt.Fprintln(os.Stderr, "error: could not save private setup configuration")
+			os.Exit(1)
+		}
+	}
+
+	if phase == "config" {
+		return
+	}
+	if dsnFile != "" && phase != "preflight" {
+		saved, err := os.ReadFile(dsnFile)
+		if err != nil || string(saved) != dsn {
+			fmt.Fprintln(os.Stderr, "error: panel database configuration changed since preflight")
+			os.Exit(1)
+		}
+	}
+	if phase == "enable" {
+		var expected *bool
+		if flagPassed(fs, "expected-enabled") {
+			expected = &expectedEnabled
+		}
+		if err := enableVerifiedPostgresMaintenance(ctx, dsn, expectedTarget, expected); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s\n", pgmaintenance.SanitizeError(err))
+			os.Exit(1)
+		}
+		return
 	}
 
 	toolVersion := ""
@@ -112,7 +241,7 @@ func runPostgresMaintenanceSetup(args []string) {
 	}
 	defer session.Close()
 
-	if phase == "provision" {
+	{
 		// Hold an already-provisioned host lock only; let official enrollment create new lock inodes.
 		lockCtx, cancelLock := context.WithTimeout(ctx, 5*time.Second)
 		hostLock, err := pgmaintenance.AcquireExistingHostLockForSetup(lockCtx, session.Config)
@@ -137,6 +266,7 @@ func runPostgresMaintenanceSetup(args []string) {
 	adminArgs := []string{
 		"-u", "postgres", "--", exe, "pg-maint-admin",
 		"--mode", mode,
+		"--check-coordination",
 		"--port", strconv.Itoa(session.Config.Port),
 		"--database", session.Config.Database,
 		"--role", session.Config.User,
@@ -145,6 +275,9 @@ func runPostgresMaintenanceSetup(args []string) {
 		"--panel-rel-oid", strconv.FormatUint(uint64(session.RelationOID), 10),
 		"--panel-major", strconv.Itoa(session.ServerMajor),
 		"--panel-app-name", session.AppName,
+	}
+	if expectedTarget != "" {
+		adminArgs = append(adminArgs, "--expected-target", expectedTarget)
 	}
 	if session.Config.IsUnixSocket() {
 		adminArgs = append(adminArgs, "--is-unix-socket", "--socket-host", session.Config.Host)
@@ -192,7 +325,9 @@ func runPostgresMaintenanceSetup(args []string) {
 	if session.HasSettings {
 		dueNow = pgmaintenance.EvaluateSchedule(time.Now(), session.Settings, existingState).Due
 	}
+
 	out := pgMaintSetupOutput{
+		Target:               pgmaintenance.SetupTargetKey(adminRes.SystemIdentifier, session.DatabaseOID, session.RelationOID),
 		PGMajor:              adminRes.ServerMajor,
 		DataDir:              adminRes.DataDir,
 		SystemIdentifier:     adminRes.SystemIdentifier,
@@ -223,6 +358,7 @@ func runPostgresMaintenanceSetup(args []string) {
 }
 
 func writeSetupKV(out pgMaintSetupOutput) {
+	fmt.Printf("target=%s\n", out.Target)
 	fmt.Printf("pg_major=%d\n", out.PGMajor)
 	fmt.Printf("data_dir=%s\n", out.DataDir)
 	fmt.Printf("system_identifier=%s\n", out.SystemIdentifier)
@@ -249,6 +385,7 @@ func runPostgresMaintenanceAdmin(args []string) {
 	var req pgmaintenance.AdminRequest
 	var panelPID int
 	var dbOID, relOID uint64
+	fs.BoolVar(&req.CheckCoordination, "check-coordination", false, "Reject concurrent database operations before reporting preflight success")
 	fs.StringVar(&mode, "mode", "inspect", "Admin mode: inspect or provision")
 	fs.IntVar(&req.Port, "port", 0, "PostgreSQL port")
 	fs.StringVar(&req.Database, "database", "", "PostgreSQL database")
@@ -262,6 +399,7 @@ func runPostgresMaintenanceAdmin(args []string) {
 	fs.StringVar(&req.SocketHost, "socket-host", "", "Panel Unix socket directory")
 	fs.StringVar(&req.ExplicitDataDir, "data-dir", "", "Optional expected data directory")
 	fs.StringVar(&req.ToolVersion, "tool-version", "", "Verified pg_repack client version")
+	fs.StringVar(&req.ExpectedTarget, "expected-target", "", "Verified preflight target")
 	_ = fs.Parse(args)
 	req.PanelPID = int32(panelPID)
 	req.PanelDBOID = uint32(dbOID)

@@ -73,6 +73,9 @@ describe('GeneralTab', () => {
     await renderGeneralTab(updateSetting, setting);
 
     expect(screen.getByText('Not configured').textContent).toBe('Not configured');
-    expect(screen.getByText(/sudo x-ui.*PostgreSQL Management.*Setup & Enable Automatic Maintenance/i).textContent).toContain('sudo x-ui');
+    expect(
+      screen.getByText(/sudo x-ui.*PostgreSQL Management.*Setup & Enable Automatic Maintenance/i)
+        .textContent,
+    ).toContain('sudo x-ui');
   });
 });

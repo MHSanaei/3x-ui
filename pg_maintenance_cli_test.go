@@ -22,6 +22,24 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
+func TestSetupRejectsChangedPanelDatabaseEnvironment(t *testing.T) {
+	const configured = "postgres://panel:test@127.0.0.1:55432/xui"
+	valid := "XUI_DB_TYPE=postgres\x00XUI_DB_DSN=" + configured + "\x00API_TOKEN=unused\x00"
+	if err := matchPanelDatabaseEnv([]byte(valid), "postgres", configured); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		strings.Replace(valid, "55432", "55433", 1),
+		strings.Replace(valid, "TYPE=postgres", "TYPE=sqlite", 1),
+		"XUI_DB_TYPE=postgres\x00",
+		valid + "XUI_DB_DSN=" + configured + "\x00",
+	} {
+		if err := matchPanelDatabaseEnv([]byte(input), "postgres", configured); err == nil || strings.Contains(err.Error(), configured) {
+			t.Fatal("unsafe running configuration was accepted or exposed")
+		}
+	}
+}
+
 func TestCLISettingEnablePostgresAutoMaintenanceRejectsSQLite(t *testing.T) {
 	t.Setenv("XUI_DB_TYPE", "sqlite")
 	t.Setenv("XUI_DB_DSN", "")
@@ -149,6 +167,28 @@ func TestCLISettingEnablePostgresAutoMaintenance(t *testing.T) {
 	}
 	if _, _, err := pgmaintenance.Enroll(ctx, cfg); err != nil {
 		t.Fatalf("Enroll: %v", err)
+	}
+	if err := enablePostgresAutoMaintenanceSetting(); err == nil || !strings.Contains(err.Error(), "fresh healthy observation") {
+		t.Fatalf("enable without a runner observation = %v", err)
+	}
+	if _, err := pgmaintenance.NewRunner().Run(ctx); err != nil {
+		t.Fatalf("disabled runner observation: %v", err)
+	}
+	expectedEnabled := true
+	if err := activatePostgresMaintenance(ctx, panelDSN, "", &expectedEnabled); err == nil || !strings.Contains(err.Error(), "setting changed during setup") {
+		t.Fatalf("activation with stale switch = %v", err)
+	}
+	if err := database.MarkPostgresRestorePending(database.GetDB()); err != nil {
+		t.Fatal(err)
+	}
+	if err := enablePostgresAutoMaintenanceSetting(); err == nil || !strings.Contains(err.Error(), "restore") {
+		t.Fatalf("activation during pending restore = %v", err)
+	}
+	if pending, err := database.PostgresRestorePending(database.GetDB()); err != nil || !pending {
+		t.Fatalf("activation altered the pending restore marker: pending=%v, err=%v", pending, err)
+	}
+	if err := database.GetDB().Exec("DELETE FROM xui_maintenance.restore_pending").Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := enablePostgresAutoMaintenanceSetting(); err != nil {
 		t.Fatalf("enablePostgresAutoMaintenanceSetting after enroll: %v", err)

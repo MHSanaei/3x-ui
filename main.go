@@ -780,6 +780,11 @@ func main() {
 		if rest := settingCmd.Args(); len(rest) > 0 {
 			fmt.Printf("warning: ignored %q and any flags after it; put flags before positional arguments\n", strings.Join(rest, " "))
 		}
+		if enablePgMaint {
+			runPostgresMaintenanceSetup([]string{"--phase=enable"})
+			return
+		}
+
 		err = withCLIWorkingDatabase(func() error {
 			if reset {
 				if err := resetSetting(); err != nil {
@@ -809,11 +814,7 @@ func main() {
 			if enabletgbot {
 				updateTgbotEnableSts(enabletgbot)
 			}
-			if enablePgMaint {
-				if err := enablePostgresAutoMaintenanceSetting(); err != nil {
-					return err
-				}
-			}
+
 			return nil
 		})
 		if err != nil {

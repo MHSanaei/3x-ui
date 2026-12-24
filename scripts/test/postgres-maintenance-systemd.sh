@@ -6,6 +6,19 @@ set -euo pipefail
 [[ -d /run/systemd/system ]] || { echo "systemd is required" >&2; exit 1; }
 [[ -x /usr/local/x-ui/x-ui ]] || { echo "stage the panel binary at /usr/local/x-ui/x-ui first" >&2; exit 1; }
 command -v runuser >/dev/null
+expected_major=${1:?pass the disposable PostgreSQL major}
+fixture_port=${2:?pass the disposable PostgreSQL port}
+fixture_socket=/var/run/postgresql
+case "$expected_major" in 16|17|18) ;; *) exit 1 ;; esac
+[[ "$fixture_port" =~ ^[0-9]+$ ]] || exit 1
+
+pg_psql() {
+  runuser -u postgres -- "/usr/lib/postgresql/$expected_major/bin/psql" -X -h "$fixture_socket" -p "$fixture_port" "$@"
+}
+
+pg_createdb() {
+  runuser -u postgres -- "/usr/lib/postgresql/$expected_major/bin/createdb" -h "$fixture_socket" -p "$fixture_port" "$@"
+}
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -19,9 +32,11 @@ AUTO_DB=${PREFIX}_auto_db
 PASSWORD=MaintenancePass123
 PANEL_ENV=/etc/default/x-ui
 PANEL_ENV_BACKUP=""
-data_dir=$(runuser -u postgres -- psql -qAt -d postgres -c 'SHOW data_directory')
-pg_major=$(runuser -u postgres -- psql -qAt -d postgres -c "SELECT current_setting('server_version_num')::int / 10000")
-case "$pg_major" in 16|17|18) ;; *) echo "unsupported PostgreSQL major: $pg_major" >&2; exit 1 ;; esac
+data_dir=$(pg_psql -qAt -d postgres -c 'SHOW data_directory')
+pg_major=$(pg_psql -qAt -d postgres -c "SELECT current_setting('server_version_num')::int / 10000")
+[[ "$pg_major" == "$expected_major" ]] || { echo "fixture connected to unexpected PostgreSQL major: $pg_major" >&2; exit 1; }
+[[ "$(pg_psql -qAt -d postgres -c "SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_repack'")" == 1 ]] ||
+  { echo "matching pg_repack extension is unavailable on the fixture cluster" >&2; exit 1; }
 
 if [[ -f "$PANEL_ENV" ]]; then
   PANEL_ENV_BACKUP=$(mktemp)
@@ -32,10 +47,10 @@ cleanup() {
   bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --uninstall >/dev/null 2>&1 || true
   rm -rf "$STATE_DIR"
   for db_name in "$DB" "$AUTO_DB"; do
-    runuser -u postgres -- psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$db_name\" WITH (FORCE)" >/dev/null 2>&1 || true
+    pg_psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$db_name\" WITH (FORCE)" >/dev/null 2>&1 || true
   done
   for role_name in "$ROLE" "$AUTO_ROLE" "$SUPER_ROLE"; do
-    runuser -u postgres -- psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$role_name\"" >/dev/null 2>&1 || true
+    pg_psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$role_name\"" >/dev/null 2>&1 || true
   done
   if [[ -n "$PANEL_ENV_BACKUP" ]]; then
     cp -a "$PANEL_ENV_BACKUP" "$PANEL_ENV"
@@ -52,7 +67,7 @@ trap cleanup EXIT
 
 seed_bloated_tables() {
   local target_db="$1" owner_role="$2" schedule="$3"
-  runuser -u postgres -- psql -qAt -d "$target_db" -v ON_ERROR_STOP=1 <<SQL
+  pg_psql -qAt -d "$target_db" -v ON_ERROR_STOP=1 <<SQL
 CREATE TABLE public.settings (id bigserial PRIMARY KEY, key text NOT NULL, value text NOT NULL);
 CREATE TABLE public.clients (
   id bigserial PRIMARY KEY,
@@ -100,11 +115,11 @@ wait_for_compaction() {
 # === Phase 1: Preserve existing manual low-level enrollment contract ===
 id xui-pg-maintenance >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin xui-pg-maintenance
 setfacl -m u:xui-pg-maintenance:--x "$data_dir"
-runuser -u postgres -- psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$DB\" WITH (FORCE)" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$ROLE\"" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "CREATE ROLE \"$ROLE\" LOGIN PASSWORD '$PASSWORD' NOSUPERUSER"
-runuser -u postgres -- createdb -O "$ROLE" "$DB"
-runuser -u postgres -- psql -qAt -d "$DB" -v ON_ERROR_STOP=1 <<SQL
+pg_psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$DB\" WITH (FORCE)" >/dev/null
+pg_psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$ROLE\"" >/dev/null
+pg_psql -qAt -d postgres -c "CREATE ROLE \"$ROLE\" LOGIN PASSWORD '$PASSWORD' NOSUPERUSER"
+pg_createdb -O "$ROLE" "$DB"
+pg_psql -qAt -d "$DB" -v ON_ERROR_STOP=1 <<SQL
 CREATE EXTENSION pgstattuple;
 CREATE EXTENSION pg_repack;
 CREATE FUNCTION pg_catalog.xui_maintenance_data_directory() RETURNS text
@@ -130,9 +145,9 @@ seed_bloated_tables "$DB" "$ROLE" "03:00"
 
 cat >"$PANEL_ENV" <<EOF
 XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://$ROLE:$PASSWORD@127.0.0.1:5432/$DB?sslmode=disable
+XUI_DB_DSN=postgres://$ROLE:$PASSWORD@127.0.0.1:$fixture_port/$DB?sslmode=disable
 EOF
-size_before=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
+size_before=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_before" -ge 67108864 ]] || { echo "phase 1 fixture not bloated: $size_before" >&2; exit 1; }
 
 (
@@ -153,7 +168,7 @@ systemctl is-enabled 3x-ui-pg-maintenance.timer >/dev/null
 systemctl is-active 3x-ui-pg-maintenance.timer >/dev/null
 
 systemctl start 3x-ui-pg-maintenance.service
-size_disabled=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
+size_disabled=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_disabled" == "$size_before" ]] || { echo "disabled run changed relation size" >&2; exit 1; }
 grep -q '"outcome": "ready"' "$STATE_DIR/state.json" || { echo "disabled run overwrote enrollment state" >&2; exit 1; }
 grep -Eq '"last_observed_utc": "[1-9][0-9]{3}-' "$STATE_DIR/state.json" || { echo "disabled timer observation missing" >&2; exit 1; }
@@ -163,13 +178,13 @@ if [[ "$(date +%H%M)" -ge 2355 ]]; then
   while (( $(date +%s) < sleep_until )); do sleep 2; done
 fi
 schedule=$(date +%H:%M)
-runuser -u postgres -- psql -qAt -d "$DB" -v ON_ERROR_STOP=1 -c \
+pg_psql -qAt -d "$DB" -v ON_ERROR_STOP=1 -c \
   "UPDATE public.settings SET value = 'true' WHERE key = 'postgresAutoMaintenanceEnabled'" \
   -c "UPDATE public.settings SET value = '$schedule' WHERE key = 'postgresAutoMaintenanceTime'"
 wait_for_compaction
 [[ "$(stat -c '%U' "$STATE_DIR/state.json")" == xui-pg-maintenance ]] || { echo "state not owned by runner" >&2; exit 1; }
 [[ ! -e "$STATE_DIR/compaction.operation" ]] || { echo "compaction marker left behind" >&2; exit 1; }
-size_after=$(runuser -u postgres -- psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
+size_after=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$size_after" -lt "$size_before" ]] || { echo "phase 1 did not compact clients: before=$size_before after=$size_after" >&2; exit 1; }
 journalctl -u 3x-ui-pg-maintenance.service --no-pager -n 20 | grep -q 'postgres maintenance: outcome=completed_verified' || {
   echo "journal missing verified outcome" >&2; exit 1;
@@ -184,15 +199,15 @@ install -d -o root -g root -m 0700 /etc/3x-ui
 setfacl -x u:xui-pg-maintenance /etc/3x-ui >/dev/null 2>&1 || true
 
 # 2a. Legacy superuser role must be rejected before provisioning without modifying DB or settings.
-runuser -u postgres -- psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$AUTO_DB\" WITH (FORCE)" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$SUPER_ROLE\"" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$AUTO_ROLE\"" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "CREATE ROLE \"$SUPER_ROLE\" LOGIN SUPERUSER PASSWORD '$PASSWORD'"
-runuser -u postgres -- createdb -O "$SUPER_ROLE" "$AUTO_DB"
+pg_psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$AUTO_DB\" WITH (FORCE)" >/dev/null
+pg_psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$SUPER_ROLE\"" >/dev/null
+pg_psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$AUTO_ROLE\"" >/dev/null
+pg_psql -qAt -d postgres -c "CREATE ROLE \"$SUPER_ROLE\" LOGIN SUPERUSER PASSWORD '$PASSWORD'"
+pg_createdb -O "$SUPER_ROLE" "$AUTO_DB"
 seed_bloated_tables "$AUTO_DB" "$SUPER_ROLE" "04:30"
 cat >"$PANEL_ENV" <<EOF
 XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://$SUPER_ROLE:$PASSWORD@127.0.0.1:5432/$AUTO_DB?sslmode=disable
+XUI_DB_DSN=postgres://$SUPER_ROLE:$PASSWORD@127.0.0.1:$fixture_port/$AUTO_DB?sslmode=disable
 EOF
 if super_err=$(bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --provision --enable-timer --enable-setting 2>&1); then
   echo "superuser role was unexpectedly accepted" >&2
@@ -204,7 +219,7 @@ if grep -q "$PASSWORD" <<<"$super_err"; then
   exit 1
 fi
 [[ ! -e "$STATE_DIR/enrollment.json" ]] || { echo "failed superuser setup wrote enrollment.json" >&2; exit 1; }
-ext_count=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT count(*) FROM pg_extension WHERE extname IN ('pg_repack','pgstattuple')")
+ext_count=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT count(*) FROM pg_extension WHERE extname IN ('pg_repack','pgstattuple')")
 [[ "$ext_count" == "0" ]] || { echo "failed superuser setup installed extensions: $ext_count" >&2; exit 1; }
 
 # 2b. Clean restricted owner without extensions, grants, or traversal ACLs (including restrictive 0700 /etc/3x-ui).
@@ -212,17 +227,17 @@ if [[ "${XUI_TEST_REMOVE_REPACK_BEFORE_PROVISION:-0}" == "1" ]]; then
   DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "postgresql-${pg_major}-repack" >/dev/null
   [[ ! -x "/usr/lib/postgresql/${pg_major}/bin/pg_repack" ]] || { echo "failed to remove pg_repack before provision test" >&2; exit 1; }
 fi
-runuser -u postgres -- psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$AUTO_DB\" WITH (FORCE)" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$SUPER_ROLE\"" >/dev/null
-runuser -u postgres -- psql -qAt -d postgres -c "CREATE ROLE \"$AUTO_ROLE\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$PASSWORD'"
-runuser -u postgres -- createdb -O "$AUTO_ROLE" "$AUTO_DB"
+pg_psql -qAt -d postgres -c "DROP DATABASE IF EXISTS \"$AUTO_DB\" WITH (FORCE)" >/dev/null
+pg_psql -qAt -d postgres -c "DROP ROLE IF EXISTS \"$SUPER_ROLE\"" >/dev/null
+pg_psql -qAt -d postgres -c "CREATE ROLE \"$AUTO_ROLE\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$PASSWORD'"
+pg_createdb -O "$AUTO_ROLE" "$AUTO_DB"
 custom_sched=$(date -d '+3 hours' +%H:%M)
 seed_bloated_tables "$AUTO_DB" "$AUTO_ROLE" "$custom_sched"
 cat >"$PANEL_ENV" <<EOF
 XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://$AUTO_ROLE:$PASSWORD@127.0.0.1:5432/$AUTO_DB?sslmode=disable
+XUI_DB_DSN=postgres://$AUTO_ROLE:$PASSWORD@127.0.0.1:$fixture_port/$AUTO_DB?sslmode=disable
 EOF
-auto_size_before=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
+auto_size_before=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$auto_size_before" -ge 67108864 ]] || { echo "phase 2 fixture not bloated: $auto_size_before" >&2; exit 1; }
 
 setup_out=$(bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --provision --enable-timer --enable-setting)
@@ -230,12 +245,12 @@ if grep -q "$PASSWORD" <<<"$setup_out"; then
   echo "setup output leaked DSN password" >&2
   exit 1
 fi
-auto_size_after_setup=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
+auto_size_after_setup=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$auto_size_after_setup" == "$auto_size_before" ]] || { echo "one-step setup forced compaction unexpectedly" >&2; exit 1; }
 
-enabled_val=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceEnabled'")
-sched_val=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
-remark_val=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'remarkModel'")
+enabled_val=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceEnabled'")
+sched_val=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
+remark_val=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'remarkModel'")
 [[ "$enabled_val" == "true" ]] || { echo "setting not enabled: $enabled_val" >&2; exit 1; }
 [[ "$sched_val" == "$custom_sched" ]] || { echo "custom schedule altered: got=$sched_val want=$custom_sched" >&2; exit 1; }
 [[ "$remark_val" == "-keep-systemd-setting" ]] || { echo "unrelated setting altered: $remark_val" >&2; exit 1; }
@@ -246,7 +261,7 @@ grep -qx 'runner_observed_fresh=true' <<<"$status_kv" || { printf 'expected fres
 
 # 2c. Repeat one-step setup is idempotent and preserves schedule and fresh readiness.
 bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --provision --enable-timer --enable-setting >/dev/null
-sched_val_repeat=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
+sched_val_repeat=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
 [[ "$sched_val_repeat" == "$custom_sched" ]] || { echo "repeat setup altered schedule: $sched_val_repeat" >&2; exit 1; }
 
 # 2d. Trigger scheduled compaction on the next minute via the active systemd timer.
@@ -255,10 +270,10 @@ if [[ "$(date +%H%M)" -ge 2355 ]]; then
   while (( $(date +%s) < sleep_until )); do sleep 2; done
 fi
 now_sched=$(date +%H:%M)
-runuser -u postgres -- psql -qAt -d "$AUTO_DB" -v ON_ERROR_STOP=1 -c \
+pg_psql -qAt -d "$AUTO_DB" -v ON_ERROR_STOP=1 -c \
   "UPDATE public.settings SET value = '$now_sched' WHERE key = 'postgresAutoMaintenanceTime'"
 wait_for_compaction
-auto_size_after=$(runuser -u postgres -- psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
+auto_size_after=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
 [[ "$auto_size_after" -lt "$auto_size_before" ]] || { echo "phase 2 did not compact clients: before=$auto_size_before after=$auto_size_after" >&2; exit 1; }
 
 echo "systemd PostgreSQL maintenance test passed on PG $pg_major: phase1=($size_before->$size_after) phase2=($auto_size_before->$auto_size_after)"

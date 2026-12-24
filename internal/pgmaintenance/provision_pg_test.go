@@ -16,6 +16,31 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
 
+func TestEnrollmentObservationPrerequisites(t *testing.T) {
+	now := time.Now().UTC()
+	e := Enrollment{SystemIdentifier: "1234", DatabaseOID: 42, EnrolledUTC: now.Add(-time.Minute)}
+	for _, tc := range []struct {
+		name     string
+		observed time.Time
+		outcome  string
+		want     bool
+	}{
+		{"new", time.Time{}, OutcomeReady, false},
+		{"old enrollment", now.Add(-2 * time.Minute), OutcomeCompletedVerified, false},
+		{"future", now.Add(time.Second), OutcomeReady, false},
+		{"failed", now, OutcomePreflightFailed, false},
+		{"skipped", now, OutcomeCleanSkip, false},
+		{"ready", now, OutcomeReady, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := State{EnrolledTarget: TargetKey(e), Outcome: tc.outcome, LastObservedUTC: tc.observed}
+			if got := healthyEnrollmentObservation(e, state, now); got != tc.want {
+				t.Fatalf("observation accepted = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadPanelDBEnvAndFunctionDefValidation(t *testing.T) {
 	t.Run("missing env file defaults to sqlite", func(t *testing.T) {
 		dbType, dsn, err := ReadPanelDBEnv(filepath.Join(t.TempDir(), "missing"))
@@ -416,6 +441,10 @@ func TestProvisionAndEnrollCoordinateWithActiveOperations(t *testing.T) {
 	_ = backupCoord2.Close()
 	if err == nil || !errors.Is(err, database.ErrBackupCompactionBusy) {
 		t.Fatalf("first-time Enroll during active backup = %v, want ErrBackupCompactionBusy", err)
+	}
+
+	if _, err := os.Lstat(hostLockPath(cfg.Host, cfg.Port, cfg.Database)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected first-time enrollment left a host lock: %v", err)
 	}
 
 	// 3. Pending restore blocks preflight and enrollment.

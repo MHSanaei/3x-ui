@@ -6,7 +6,6 @@ STATE_DIR=${XUI_PG_MAINTENANCE_STATE_DIR:-/etc/3x-ui/postgres-maintenance}
 RUNNER_BIN=/usr/local/libexec/3x-ui-pg-maintenance
 PANEL_BIN=/usr/local/x-ui/x-ui
 UNIT_DIR=/etc/systemd/system
-PANEL_ENV=/etc/default/x-ui
 RUNNER_USER=xui-pg-maintenance
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 UNIT_SRC="$SCRIPT_DIR/../deploy/postgres-maintenance"
@@ -17,8 +16,10 @@ SHOW_STATUS=false
 UNINSTALL=false
 APT_UPDATED=false
 TMP_ENV=""
+SETUP_DIR=""
 PREV_TIMER_ACTIVE=false
 TIMER_STOPPED_BY_US=false
+PUBLISHING_BUNDLE=false
 
 usage() {
   cat <<'EOF'
@@ -53,10 +54,17 @@ log() { printf '%s\n' "$*"; }
 
 cleanup_on_exit() {
   local rc=$?
+  if [[ "$SHOW_STATUS" != true && "$UNINSTALL" != true && -n "${staged_runner:-}" ]]; then
+    rm -f -- "$staged_runner"
+  fi
   if [[ -n "$TMP_ENV" ]]; then
     rm -f "$TMP_ENV"
   fi
-  if [[ $rc -ne 0 && "$TIMER_STOPPED_BY_US" == true && "$PREV_TIMER_ACTIVE" == true && -f "$STATE_DIR/enrollment.json" ]]; then
+  if [[ -n "$SETUP_DIR" ]]; then
+    rm -f -- "$SETUP_DIR/panel.dsn"
+    rmdir -- "$SETUP_DIR"
+  fi
+  if [[ $rc -ne 0 && "$TIMER_STOPPED_BY_US" == true && "$PREV_TIMER_ACTIVE" == true && "$PUBLISHING_BUNDLE" == false && -f "$STATE_DIR/enrollment.json" ]]; then
     systemctl start 3x-ui-pg-maintenance.timer >/dev/null 2>&1 || true
   fi
 }
@@ -108,7 +116,9 @@ check_host_platform() {
 clear_inherited_pg_env() {
   local key
   while IFS='=' read -r key _; do
-    [[ "$key" == PG* ]] && unset "$key"
+    if [[ "$key" == PG* ]]; then
+      unset "$key" || return 1
+    fi
   done < <(env)
 }
 
@@ -144,23 +154,11 @@ assert_no_active_or_unresolved_maintenance() {
   fi
 }
 
-read_panel_env_value() {
-  local want_key="$1" val="" line stripped
-  if [[ ! -r "$PANEL_ENV" ]]; then
-    return 0
-  fi
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    stripped="${line#"${line%%[![:space:]]*}"}"
-    stripped="${stripped#export }"
-    stripped="${stripped#"${stripped%%[![:space:]]*}"}"
-    case "$stripped" in
-      "${want_key}="*)
-        val=${stripped#"${want_key}="}
-        ;;
-    esac
-  done <"$PANEL_ENV"
-  val=${val%\"}; val=${val#\"}; val=${val%\'}; val=${val#\'}
-  printf '%s' "$val"
+systemd_env_value() {
+  local value="$2"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '%s="%s"\n' "$1" "$value"
 }
 
 ensure_apt_updated() {
@@ -175,14 +173,14 @@ ensure_apt_updated() {
 safe_apt_install_no_upgrade() {
   local pkg="$1" sim_out
   ensure_apt_updated
-  if ! sim_out=$(DEBIAN_FRONTEND=noninteractive apt-get install -s --no-upgrade --no-install-recommends "$pkg" 2>&1); then
+  if ! sim_out=$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -s --no-remove --no-upgrade --no-install-recommends "$pkg" 2>&1); then
     die "cannot safely install $pkg without upgrades or side effects: $sim_out"
   fi
-  if grep -Eq '^Remv ' <<<"$sim_out"; then
-    die "refusing to install $pkg because apt would remove existing packages"
+  if grep -Eq '^(Remv |Inst [^ ]+ \[)' <<<"$sim_out"; then
+    die "refusing to install $pkg because apt would upgrade or remove existing packages"
   fi
   log "Installing $pkg from configured apt sources..."
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-upgrade --no-install-recommends "$pkg" ||
+  LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-remove --no-upgrade --no-install-recommends "$pkg" ||
     die "failed to install $pkg"
 }
 
@@ -233,18 +231,13 @@ ensure_pgstattuple_package() {
   if [[ -f "$ctrl" ]]; then
     return 0
   fi
-  local pkg
-  for pkg in "postgresql-contrib-${major}" "postgresql-contrib"; do
-    ensure_apt_updated
-    local candidate
-    candidate=$(LC_ALL=C apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
-    if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
-      safe_apt_install_no_upgrade "$pkg"
-      if [[ -f "$ctrl" ]]; then
-        return 0
-      fi
-    fi
-  done
+  local pkg="postgresql-contrib-${major}" candidate
+  ensure_apt_updated
+  candidate=$(LC_ALL=C apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+  if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
+    safe_apt_install_no_upgrade "$pkg"
+    [[ ! -f "$ctrl" ]] || return 0
+  fi
   die "pgstattuple extension control file ($ctrl) is unavailable for PostgreSQL $major; install the matching contrib package from configured apt sources"
 }
 
@@ -265,7 +258,20 @@ ensure_traverse_acl_for_path() {
       if ! command -v setfacl >/dev/null 2>&1; then
         safe_apt_install_no_upgrade acl
       fi
-      setfacl -m "u:${RUNNER_USER}:--x" "$current" ||
+      local access_acl group_bits
+      access_acl=$(getfacl -cp -- "$current") || die "cannot inspect traversal ACL on $current"
+      if grep -q "^user:${RUNNER_USER}:" <<<"$access_acl"; then
+        die "existing runner ACL on $current does not permit traversal; adjust it explicitly"
+      fi
+      if grep -q '^mask::' <<<"$access_acl"; then
+        grep -Eq '^mask::..x' <<<"$access_acl" ||
+          die "ACL mask on $current blocks traversal; changing it could broaden other permissions"
+        setfacl -n -m "u:${RUNNER_USER}:--x" "$current"
+      else
+        group_bits=$(awk -F: '$1 == "group" && $2 == "" {print $3; exit}' <<<"$access_acl")
+        [[ "$group_bits" =~ ^[r-][w-][x-]$ ]] || die "cannot read group permissions on $current"
+        setfacl -n -m "u:${RUNNER_USER}:--x,m::${group_bits:0:2}x" "$current"
+      fi ||
         die "failed to apply minimal traversal ACL (--x) on $current for $RUNNER_USER"
       runuser -u "$RUNNER_USER" -- test -x "$current" 2>/dev/null ||
         die "$RUNNER_USER still cannot traverse $current after applying ACL"
@@ -284,6 +290,11 @@ if [[ "$SHOW_STATUS" == true ]]; then
 fi
 
 [[ $EUID -eq 0 ]] || die "run as root"
+[[ "$STATE_DIR" == /etc/3x-ui/postgres-maintenance ]] || die "systemd setup requires the default state directory"
+
+command -v flock >/dev/null || die "flock is required"
+exec 9>/run/3x-ui-pg-maintenance-setup.lock
+flock -w 5 9 || die "another maintenance setup is in progress"
 
 if [[ "$UNINSTALL" == true ]]; then
   [[ $(uname -s) == Linux ]] || die "only Linux Debian/Ubuntu systemd hosts are supported"
@@ -325,8 +336,12 @@ command -v runuser >/dev/null || die "runuser is required"
 assert_no_active_or_unresolved_maintenance
 clear_inherited_pg_env
 
-panel_dsn=$(read_panel_env_value XUI_DB_DSN)
-maintain_dsn=${XUI_PG_MAINTENANCE_DSN:-$panel_dsn}
+SETUP_DIR=$(mktemp -d /run/3x-ui-pg-maintenance.XXXXXX)
+dsn_file="$SETUP_DIR/panel.dsn"
+panel_dsn=""
+maintain_dsn=""
+target=""
+expected_enabled=false
 data_dir=${XUI_PG_MAINTENANCE_DATA_DIR:-}
 pg_repack_path=""
 pg_major=""
@@ -334,10 +349,8 @@ system_id=""
 declare -a acl_paths=()
 
 if [[ "$PROVISION" == true ]]; then
-  if [[ -n "${XUI_PG_MAINTENANCE_DSN:-}" && "$maintain_dsn" != "$panel_dsn" ]]; then
-    die "automated --provision operates only on the panel's configured DSN in $PANEL_ENV"
-  fi
-  preflight_args=(pg-maint-setup --phase=preflight --format=kv)
+  [[ -z "${XUI_PG_MAINTENANCE_DSN:-}" ]] || die "unset XUI_PG_MAINTENANCE_DSN for automated provisioning"
+  preflight_args=(pg-maint-setup --phase=preflight --format=kv --dsn-file="$dsn_file")
   if [[ -n "$data_dir" ]]; then
     preflight_args+=(--data-dir "$data_dir")
   fi
@@ -349,6 +362,8 @@ if [[ "$PROVISION" == true ]]; then
   pgstattuple_available=false
   while IFS='=' read -r key val; do
     case "$key" in
+      target) target="$val" ;;
+      setting_enabled) expected_enabled="$val" ;;
       pg_major) pg_major="$val" ;;
       data_dir) data_dir="$val" ;;
       system_identifier) system_id="$val" ;;
@@ -360,6 +375,10 @@ if [[ "$PROVISION" == true ]]; then
   case "$pg_major" in 16|17|18) ;; *) die "unsupported PostgreSQL major version: $pg_major" ;; esac
   [[ "$data_dir" == /* && -d "$data_dir" ]] || die "verified PostgreSQL data directory is invalid"
   [[ "$system_id" =~ ^[0-9]+$ ]] || die "verified PostgreSQL system identifier is invalid"
+
+  [[ "$target" =~ ^[0-9]+:[0-9]+:[0-9]+$ ]] || die "missing verified PostgreSQL target"
+  panel_dsn=$(<"$dsn_file")
+  maintain_dsn=$panel_dsn
 
   ensure_pg_repack_package "$pg_major"
   if [[ "$pgstattuple_installed" != true && "$pgstattuple_available" != true ]]; then
@@ -376,10 +395,17 @@ if [[ "$PROVISION" == true ]]; then
   done
 
   log "Provisioning extensions, data-directory helper, and restricted owner-mode grants..."
-  if ! "$PANEL_BIN" pg-maint-setup --phase=provision --format=kv --pg-repack="$pg_repack_path" --data-dir="$data_dir" >/dev/null; then
+  if ! "$PANEL_BIN" pg-maint-setup --phase=provision --format=kv --dsn-file="$dsn_file" --expected-target="$target" --pg-repack="$pg_repack_path" --data-dir="$data_dir" >/dev/null; then
     die "database provisioning failed"
   fi
 else
+  "$PANEL_BIN" pg-maint-setup --phase=config --dsn-file="$dsn_file"
+  panel_dsn=$(<"$dsn_file")
+  maintain_dsn=${XUI_PG_MAINTENANCE_DSN:-$panel_dsn}
+  status_kv=$("$PANEL_BIN" pg-maint-status --format=kv)
+  if grep -qx 'setting_enabled=true' <<<"$status_kv"; then
+    expected_enabled=true
+  fi
   command -v pg_repack >/dev/null || die "pg_repack is not installed; provision it as the database administrator first (or pass --provision)"
   id "$RUNNER_USER" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$RUNNER_USER"
   install -d -o root -g "$RUNNER_USER" -m 2770 "$STATE_DIR"
@@ -426,34 +452,38 @@ fi
 assert_no_active_or_unresolved_maintenance
 
 install -d -o root -g root -m 0755 "$(dirname "$RUNNER_BIN")"
-install -m 0755 -o root -g root "$PANEL_BIN" "${RUNNER_BIN}.new"
-mv -f "${RUNNER_BIN}.new" "$RUNNER_BIN"
+staged_runner=$(mktemp "${RUNNER_BIN}.XXXXXX")
+install -m 0755 -o root -g root "$PANEL_BIN" "$staged_runner"
 
+TMP_ENV=$(mktemp "$STATE_DIR/.runner.env.XXXXXX")
+umask 077
+{
+  systemd_env_value XUI_PG_MAINTENANCE_DSN "$maintain_dsn"
+  systemd_env_value XUI_PG_MAINTENANCE_PGREPACK "$pg_repack_path"
+  systemd_env_value XUI_PG_MAINTENANCE_DATA_DIR "$data_dir"
+} >"$TMP_ENV"
+chown root:"$RUNNER_USER" "$TMP_ENV"
+chmod 0640 "$TMP_ENV"
 (
   export XUI_PG_MAINTENANCE_DSN="$maintain_dsn"
   export XUI_PG_MAINTENANCE_PGREPACK="$pg_repack_path"
   export XUI_PG_MAINTENANCE_DATA_DIR="$data_dir"
   export XUI_PG_MAINTENANCE_PANEL_DSN="$panel_dsn"
   export XUI_PG_MAINTENANCE_SYSTEM_IDENTIFIER="$system_id"
+  export XUI_PG_MAINTENANCE_EXPECTED_TARGET="$target"
   export XUI_PG_MAINTENANCE_STATE_DIR="$STATE_DIR"
-  runuser -u "$RUNNER_USER" --preserve-environment -- "$RUNNER_BIN" pg-maint-enroll
+  runuser -u "$RUNNER_USER" --preserve-environment -- "$staged_runner" pg-maint-enroll
 )
 
-TMP_ENV=$(mktemp "$STATE_DIR/.runner.env.XXXXXX")
-umask 077
-{
-  printf 'XUI_PG_MAINTENANCE_DSN=%s\n' "$maintain_dsn"
-  printf 'XUI_PG_MAINTENANCE_PGREPACK=%s\n' "$pg_repack_path"
-  printf 'XUI_PG_MAINTENANCE_DATA_DIR=%s\n' "$data_dir"
-} >"$TMP_ENV"
-chown root:"$RUNNER_USER" "$TMP_ENV"
-chmod 0640 "$TMP_ENV"
+PUBLISHING_BUNDLE=true
+mv -f "$staged_runner" "$RUNNER_BIN"
 mv -f "$TMP_ENV" "$STATE_DIR/runner.env"
 TMP_ENV=""
 
 install -m 0644 -o root -g root "$UNIT_SRC/3x-ui-pg-maintenance.service" "$UNIT_DIR/3x-ui-pg-maintenance.service"
 install -m 0644 -o root -g root "$UNIT_SRC/3x-ui-pg-maintenance.timer" "$UNIT_DIR/3x-ui-pg-maintenance.timer"
 systemctl daemon-reload
+PUBLISHING_BUNDLE=false
 
 if [[ "$ENABLE_TIMER" == true ]]; then
   systemctl enable --now 3x-ui-pg-maintenance.timer
@@ -475,45 +505,25 @@ if [[ "$ENABLE_SETTING" == true ]]; then
   systemctl is-enabled --quiet 3x-ui-pg-maintenance.timer || die "3x-ui-pg-maintenance.timer is not enabled"
   systemctl is-active --quiet 3x-ui-pg-maintenance.timer || die "3x-ui-pg-maintenance.timer is not active"
 
-  status_kv=$("$PANEL_BIN" pg-maint-status --format=kv)
-  st_enabled=false
-  st_due_now=false
-  st_fresh=false
-  st_matches=false
-  st_recovery=false
-  while IFS='=' read -r key val; do
-    case "$key" in
-      setting_enabled) st_enabled="$val" ;;
-      schedule_due_now) st_due_now="$val" ;;
-      runner_observed_fresh) st_fresh="$val" ;;
-      enrolled_matches_panel) st_matches="$val" ;;
-      recovery_required) st_recovery="$val" ;;
-    esac
-  done <<<"$status_kv"
-  [[ "$st_matches" == true && "$st_recovery" != true ]] ||
-    die "enrollment verification failed before enabling panel setting"
-
-  # Run one real sandboxed runner tick when guaranteed non-compacting so Ready is backed by a fresh observation.
-  if [[ "$st_enabled" != true || "$st_due_now" != true ]]; then
-    log "Verifying sandboxed maintenance runner execution..."
-    systemctl start 3x-ui-pg-maintenance.service ||
-      die "verification run of 3x-ui-pg-maintenance.service failed; inspect journalctl -u 3x-ui-pg-maintenance.service"
+  log "Waiting for a healthy observation from the systemd timer..."
+  deadline=$((SECONDS + 80))
+  while true; do
     status_kv=$("$PANEL_BIN" pg-maint-status --format=kv)
-    st_fresh=false
-    st_recovery=false
-    while IFS='=' read -r key val; do
-      case "$key" in
-        runner_observed_fresh) st_fresh="$val" ;;
-        recovery_required) st_recovery="$val" ;;
-      esac
-    done <<<"$status_kv"
-    [[ "$st_fresh" == true && "$st_recovery" != true ]] ||
-      die "runner verification did not record a fresh healthy observation for the enrolled target"
-  fi
+    if grep -qx 'recovery_required=true' <<<"$status_kv"; then
+      die "runner requires recovery; inspect the journal before enabling maintenance"
+    fi
+    if grep -qx 'enrolled_matches_panel=true' <<<"$status_kv" &&
+       grep -qx 'runner_observed_fresh=true' <<<"$status_kv"; then
+      break
+    fi
+    ((SECONDS < deadline)) || die "timer has not recorded a healthy observation for this enrollment"
+    sleep 2
+  done
 
   log "Enabling automatic PostgreSQL maintenance setting (preserving schedule)..."
-  "$PANEL_BIN" setting -enablePostgresAutoMaintenance ||
-    die "failed to enable postgresAutoMaintenanceEnabled via panel CLI"
+  "$PANEL_BIN" pg-maint-setup --phase=enable --dsn-file="$dsn_file" \
+    --expected-target="$target" --expected-enabled="$expected_enabled" ||
+    die "failed to enable postgresAutoMaintenanceEnabled"
 
   log ""
   "$PANEL_BIN" pg-maint-status

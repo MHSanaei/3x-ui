@@ -24,23 +24,6 @@ if bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --status --enable-t
   fail "--status --enable-timer should fail"
 fi
 
-# 3. read_panel_env_value never evaluates shell substitutions in /etc/default/x-ui.
-pwn_marker="$WORK/pwned"
-env_fixture="$WORK/panel.env"
-cat >"$env_fixture" <<EOF
-XUI_DB_TYPE=postgres
-export XUI_DB_DSN="postgres://xui:secret\$(touch $pwn_marker)@127.0.0.1:5432/xui?sslmode=disable"
-EOF
-parsed_dsn=$(
-  PANEL_ENV="$env_fixture" bash -c '
-    eval "$(awk "/^read_panel_env_value\(\) \{/,/^\}/" "'"$REPO_ROOT"'/scripts/install-postgres-maintenance.sh")"
-    read_panel_env_value XUI_DB_DSN
-  '
-)
-[[ ! -e "$pwn_marker" ]] || fail "read_panel_env_value evaluated shell metacharacters"
-# shellcheck disable=SC2016
-[[ "$parsed_dsn" == *'$(touch '* ]] || fail "read_panel_env_value mangled literal DSN: $parsed_dsn"
-
 # 4. x-ui.sh postgresql_menu exposes option 11 and delegates cleanly after confirmation.
 grep -Fq '11.' "$REPO_ROOT/x-ui.sh" || fail "x-ui.sh missing option 11"
 grep -Fq 'Setup & Enable' "$REPO_ROOT/x-ui.sh" || fail "x-ui.sh missing Setup & Enable Automatic Maintenance label"
@@ -125,5 +108,25 @@ if bash -c '
 ' >/dev/null 2>&1; then
   fail "assert_no_active_or_unresolved_maintenance did not refuse recovery_required state"
 fi
+
+# The installer's standalone call must survive errexit even when the last key is unrelated.
+env_func="$WORK/pg_env_func.sh"
+awk '/^clear_inherited_pg_env\(\) \{/,/^\}/' "$REPO_ROOT/scripts/install-postgres-maintenance.sh" >"$env_func"
+bash -c '
+  set -euo pipefail
+  source "$1"
+  env() {
+    if [[ ${PGPORT+x} ]]; then
+      printf "%s\n" "PGPORT=5433" "PGOPTIONS=-c work_mem=4MB"
+    fi
+    printf "%s\n" "KEEP_ME=unchanged"
+  }
+  export KEEP_ME=unchanged
+  unset PGPORT PGOPTIONS
+  clear_inherited_pg_env
+  export PGPORT=5433 PGOPTIONS="-c work_mem=4MB"
+  clear_inherited_pg_env
+  [[ $KEEP_ME == unchanged && ! ${PGPORT+x} && ! ${PGOPTIONS+x} ]]
+' _ "$env_func"
 
 echo "postgres-maintenance-menu-test passed"

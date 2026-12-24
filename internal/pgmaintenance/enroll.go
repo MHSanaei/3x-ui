@@ -135,14 +135,16 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 		DataDir:            cfg.DataDir,
 		EnrolledUTC:        time.Now().UTC(),
 	}
-	if err := provisionHostLock(enrollment); err != nil {
-		return Enrollment{}, State{}, err
+	lockPath := hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database)
+	_, lockErr := os.Lstat(lockPath)
+	newLock := errors.Is(lockErr, os.ErrNotExist)
+	if !newLock {
+		hostLock, err := acquireHostLock(ctx, lockPath, true)
+		if err != nil {
+			return Enrollment{}, State{}, err
+		}
+		defer hostLock.Close()
 	}
-	hostLock, err := acquireHostLock(ctx, hostLockPath(enrollment.Host, enrollment.Port, enrollment.Database), true)
-	if err != nil {
-		return Enrollment{}, State{}, err
-	}
-	defer hostLock.Close()
 	// Coordinate with pre-existing backups, restores, or migrations started before enrollment.
 	coordCtx, cancelCoord := context.WithTimeout(ctx, time.Duration(RepackLockWaitSeconds)*time.Second)
 	coord, err := database.AcquirePostgresCoordination(coordCtx, cfg.DSN, true)
@@ -154,10 +156,23 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	if err := CheckNoActiveMarkers(); err != nil {
 		return Enrollment{}, State{}, err
 	}
+	current, reason, err := readTargetIdentity(ctx, conn, cfg)
+	if err != nil || reason != "" || !current.MatchesEnrollment(enrollment) {
+		return Enrollment{}, State{}, errors.New("PostgreSQL target changed while waiting for enrollment locks")
+	}
+	if expected := os.Getenv("XUI_PG_MAINTENANCE_EXPECTED_TARGET"); expected != "" &&
+		expected != SetupTargetKey(current.SystemIdentifier, current.DatabaseOID, current.RelationOID) {
+		return Enrollment{}, State{}, errors.New("PostgreSQL enrollment target changed since setup preflight")
+	}
+	if pending, err := postgresRestorePending(ctx, conn); err != nil || pending {
+		return Enrollment{}, State{}, errors.New("PostgreSQL restore is pending or could not be verified")
+	}
+
 	targetKey := TargetKey(enrollment)
 	state := newState()
 	state.EnrolledTarget = targetKey
-	if existing, readErr := ReadState(StatePath()); readErr == nil {
+	existing, readErr := ReadState(StatePath())
+	if readErr == nil {
 		if existing.RecoveryRequired || existing.Outcome == OutcomeRecoveryRequired || existing.Outcome == OutcomeRunning {
 			return Enrollment{}, State{}, ErrRecoveryRequired
 		}
@@ -187,16 +202,29 @@ func Enroll(ctx context.Context, cfg *RunnerConfig) (Enrollment, State, error) {
 	if err := coord.Check(ctx); err != nil {
 		return Enrollment{}, State{}, fmt.Errorf("coordinate PostgreSQL maintenance: %w", err)
 	}
-	existed := false
-	if _, err := os.Lstat(EnrollmentPath()); err == nil {
-		existed = true
+	// A first enrollment has no host lock to acquire. Publish its inode only after admission.
+	if newLock {
+		if _, err := os.Lstat(lockPath); !errors.Is(err, os.ErrNotExist) {
+			return Enrollment{}, State{}, errors.New("PostgreSQL enrollment changed while waiting for coordination; retry setup")
+		}
+		if err := provisionHostLock(enrollment); err != nil {
+			return Enrollment{}, State{}, err
+		}
 	}
 	if err := WriteState(StatePath(), state); err != nil {
+		if newLock {
+			_ = os.Remove(lockPath)
+		}
 		return Enrollment{}, State{}, err
 	}
 	if err := WriteEnrollment(EnrollmentPath(), enrollment); err != nil {
-		if !existed {
-			_ = os.Remove(EnrollmentPath())
+		if newLock {
+			if _, statErr := os.Lstat(EnrollmentPath()); errors.Is(statErr, os.ErrNotExist) {
+				_ = os.Remove(lockPath)
+			}
+		}
+		if readErr == nil {
+			err = errors.Join(err, WriteState(StatePath(), existing))
 		}
 		return Enrollment{}, State{}, err
 	}

@@ -94,8 +94,8 @@ func ReadPanelDBEnv(path string) (dbType, dsn string, err error) {
 		}
 		return "", "", &SetupError{Reason: "panel_env_unreadable", Guidance: "cannot inspect " + path, Cause: err}
 	}
-	if !info.Mode().IsRegular() {
-		return "", "", &SetupError{Reason: "panel_env_invalid", Guidance: path + " must be a regular file"}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o22 != 0 {
+		return "", "", &SetupError{Reason: "panel_env_invalid", Guidance: path + " must be a regular file writable only by its owner"}
 	}
 	values, err := godotenv.Read(path)
 	if err != nil {
@@ -426,18 +426,20 @@ func (s *PreflightSession) inspect(ctx context.Context) error {
 // AdminRequest carries only non-secret identifiers from the root preflight
 // process to the local postgres OS-user helper.
 type AdminRequest struct {
-	Port            int
-	Database        string
-	PanelRole       string
-	PanelPID        int32
-	PanelDBOID      uint32
-	PanelRelOID     uint32
-	PanelMajor      int
-	PanelAppName    string
-	IsUnixSocket    bool
-	SocketHost      string
-	ExplicitDataDir string
-	ToolVersion     string
+	ExpectedTarget    string
+	CheckCoordination bool
+	Port              int
+	Database          string
+	PanelRole         string
+	PanelPID          int32
+	PanelDBOID        uint32
+	PanelRelOID       uint32
+	PanelMajor        int
+	PanelAppName      string
+	IsUnixSocket      bool
+	SocketHost        string
+	ExplicitDataDir   string
+	ToolVersion       string
 }
 
 type AdminInspectResult struct {
@@ -643,12 +645,21 @@ func openVerifiedAdminConn(ctx context.Context, req AdminRequest) (*sql.DB, *sql
 // InspectLocalClusterAsAdmin runs read-only verification as the local postgres
 // administrator without altering packages, extensions, or permissions.
 func InspectLocalClusterAsAdmin(ctx context.Context, req AdminRequest) (AdminInspectResult, error) {
-	db, conn, socketDir, _, err := openVerifiedAdminConn(ctx, req)
+	db, conn, socketDir, adminDSN, err := openVerifiedAdminConn(ctx, req)
 	if err != nil {
 		return AdminInspectResult{}, err
 	}
 	defer db.Close()
 	defer conn.Close()
+	if req.CheckCoordination {
+		lockCtx, cancel := context.WithTimeout(ctx, database.MaintenanceWait)
+		defer cancel()
+		coord, err := database.AcquirePostgresCoordination(lockCtx, adminDSN, true)
+		if err != nil {
+			return AdminInspectResult{}, &SetupError{Reason: "database_operation_active", Guidance: "cannot verify setup while PostgreSQL maintenance, backup or restore is active", Cause: err}
+		}
+		defer coord.Close()
+	}
 	return inspectAdminClusterConn(ctx, conn, socketDir, req)
 }
 
@@ -894,6 +905,7 @@ func verifyRepackExtensionFunctionsOwned(ctx context.Context, conn *sql.Conn) er
 		err := conn.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM pg_catalog.pg_depend d
 			JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid AND e.extname = 'pg_repack'
+            JOIN pg_catalog.pg_proc p ON p.oid = d.objid AND p.proowner = e.extowner
 			WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
 			  AND d.objid = pg_catalog.to_regprocedure($1)
 			  AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
@@ -909,6 +921,18 @@ func verifyRepackExtensionFunctionsOwned(ctx context.Context, conn *sql.Conn) er
 			}
 		}
 	}
+	var views int
+	err := conn.QueryRowContext(ctx, `SELECT count(*)
+   FROM pg_catalog.pg_extension e
+   JOIN pg_catalog.pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e'
+   JOIN pg_catalog.pg_class c ON c.oid = d.objid AND c.relowner = e.extowner
+   WHERE e.extname = 'pg_repack' AND d.refclassid = 'pg_catalog.pg_extension'::regclass
+     AND d.classid = 'pg_catalog.pg_class'::regclass AND c.relkind = 'v'
+     AND c.relnamespace = 'repack'::regnamespace AND c.relname IN ('tables','primary_keys')`).Scan(&views)
+	if err != nil || views != 2 {
+		return &SetupError{Reason: "unexpected_repack_views", Guidance: "could not verify ownership and extension membership of the repack views", Cause: err}
+	}
+
 	return nil
 }
 
@@ -1156,6 +1180,10 @@ func ProvisionDatabaseAsAdmin(ctx context.Context, req AdminRequest) (AdminInspe
 	if err != nil {
 		return res, err
 	}
+	if expected := req.ExpectedTarget; expected != "" && expected != SetupTargetKey(res.SystemIdentifier, req.PanelDBOID, req.PanelRelOID) {
+		return res, errors.New("PostgreSQL target changed since setup preflight")
+	}
+
 	if !res.PgstattupleInstalled && !res.PgstattupleAvailable {
 		return res, &SetupError{
 			Reason:   "pgstattuple_package_missing",
@@ -1230,7 +1258,7 @@ func applyRestrictedOwnerGrantsTx(ctx context.Context, tx *sql.Tx, panelRole, pg
 	}
 	statements = append(statements,
 		"GRANT EXECUTE ON FUNCTION "+quotedStatSchema+".pgstattuple_approx(regclass) TO "+quotedRole,
-		"REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA repack FROM PUBLIC",
+		"REVOKE EXECUTE ON FUNCTION "+strings.Join(OwnerModeRepackFunctions, ", ")+" FROM PUBLIC",
 		"GRANT USAGE, CREATE ON SCHEMA repack TO "+quotedRole,
 		"GRANT SELECT ON repack.tables, repack.primary_keys TO "+quotedRole,
 		"GRANT EXECUTE ON FUNCTION "+strings.Join(OwnerModeRepackFunctions, ", ")+" TO "+quotedRole,

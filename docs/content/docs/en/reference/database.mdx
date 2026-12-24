@@ -182,9 +182,9 @@ compaction or unresolved recovery markers. It then:
 3. Applies minimal `--x` traversal ACLs to verified paths (including
    `/etc/3x-ui` if needed) without exposing credentials or database files.
 4. Enrolls the runner via `pg-maint-enroll`, enables
-   `3x-ui-pg-maintenance.timer`, verifies a fresh runner observation for the
+   `3x-ui-pg-maintenance.timer`, waits for a fresh runner observation for the
    enrolled target and enables only `postgresAutoMaintenanceEnabled` through
-   `x-ui setting -enablePostgresAutoMaintenance` (preserving any existing
+   the guarded activation command (preserving any existing
    schedule, defaulting to `03:00` server-local, without restarting the panel or
    forcing compaction).
 
