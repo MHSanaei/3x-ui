@@ -38,14 +38,20 @@ update_x-ui() { echo "update started"; }
 	).Replace(driver)
 
 	for _, tc := range []struct {
-		name, release, unit, inDocker, want string
-		wantExit                            int
+		name, release, unit, marker, inDocker, want string
+		wantExit                                    int
 	}{
-		{"official image", "alpine", "", "true", "docker compose pull", 2},
-		{"alpine host without a unit", "alpine", "", "", "ERROR: x-ui service unit not installed.", 2},
-		{"systemd host without a unit", "ubuntu", "", "", "ERROR: x-ui service unit not installed.", 2},
-		{"alpine install", "alpine", "init.d/x-ui", "", "packages installed\nupdate started\n", 0},
-		{"systemd install", "ubuntu", "systemd/x-ui.service", "", "packages installed\nupdate started\n", 0},
+		{"official image", "alpine", "", "", "true", "docker compose pull", 2},
+		{"official image with stale alpine unit", "alpine", "init.d/x-ui", ".dockerenv", "true", "docker compose pull", 2},
+		{"official image with stale systemd unit", "ubuntu", "systemd/x-ui.service", ".dockerenv", "true", "docker compose pull", 2},
+		{"dockerenv marker without a unit", "alpine", "", ".dockerenv", "", "docker compose pull", 2},
+		{"containerenv marker without a unit", "ubuntu", "", ".containerenv", "", "docker compose pull", 2},
+		{"init-bearing container with dockerenv and systemd unit", "ubuntu", "systemd/x-ui.service", ".dockerenv", "", "packages installed\nupdate started\n", 0},
+		{"init-bearing container with containerenv and alpine unit", "alpine", "init.d/x-ui", ".containerenv", "", "packages installed\nupdate started\n", 0},
+		{"alpine host without a unit", "alpine", "", "", "", "ERROR: x-ui service unit not installed.", 2},
+		{"systemd host without a unit", "ubuntu", "", "", "", "ERROR: x-ui service unit not installed.", 2},
+		{"alpine install", "alpine", "init.d/x-ui", "", "", "packages installed\nupdate started\n", 0},
+		{"systemd install", "ubuntu", "systemd/x-ui.service", "", "", "packages installed\nupdate started\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -55,6 +61,11 @@ update_x-ui() { echo "update started"; }
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.marker != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.marker), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

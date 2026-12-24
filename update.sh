@@ -318,13 +318,17 @@ require_writable_update_paths() {
     done
 }
 
-# Runs before any package or file changes. The Docker image never has a unit, so
-# an update there could only install packages and then fail.
+# Runs before any package or file changes, and again before stopping/replacing
+# live files. Explicit Docker images are always refused even with a stale unit;
+# init-bearing containers with a real unit remain supported unless XUI_IN_DOCKER=true.
 require_service_unit() {
+    if [[ "${XUI_IN_DOCKER:-}" == "true" ]]; then
+        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository."
+    fi
     local unit="${xui_service}/x-ui.service"
     [[ $release == "alpine" ]] && unit="/etc/init.d/x-ui"
     [[ -f "${unit}" ]] && return 0
-    if [[ "${XUI_IN_DOCKER:-}" == "true" || -f /.dockerenv || -f /run/.containerenv ]]; then
+    if [[ -f /.dockerenv || -f /run/.containerenv ]]; then
         _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository."
     fi
     _fail "ERROR: x-ui service unit not installed."
@@ -656,6 +660,7 @@ update_x-ui() {
     fi
 
     if [[ -e "${xui_folder}/" ]]; then
+        require_service_unit
         echo -e "${green}Stopping x-ui...${plain}"
         # Keep the stopped, disabled unit in place so an update can be retried
         # if migration fails before the replacement unit is installed.

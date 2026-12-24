@@ -39,6 +39,7 @@ type PanelUpdateInfo struct {
 	CurrentCommit   string `json:"currentCommit,omitempty"`
 	LatestCommit    string `json:"latestCommit,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
+	DockerImage     bool   `json:"dockerImage"`
 }
 
 const (
@@ -68,6 +69,16 @@ type PanelUpdateStatus struct {
 	ExitCode   int    `json:"exitCode" example:"0"`
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
+
+// isDockerImage reports whether the panel explicitly runs from the official Docker image.
+func isDockerImage() bool {
+	return os.Getenv("XUI_IN_DOCKER") == "true"
+}
+
+var (
+	githubReleaseBaseURL   = "https://api.github.com/repos/MHSanaei/3x-ui/releases"
+	downloadPanelUpdaterFn = downloadPanelUpdater
+)
 
 // errDockerImageUpdate refuses an in-place update of files the image owns; masters show it for a Docker node.
 var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository")
@@ -148,6 +159,7 @@ func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
 		CurrentVersion:  current,
 		LatestVersion:   latest,
 		UpdateAvailable: isNewerVersion(latest, current),
+		DockerImage:     isDockerImage(),
 	}, nil
 }
 
@@ -180,6 +192,7 @@ func getDevUpdateInfo() (*PanelUpdateInfo, error) {
 		LatestCommit:    shortCommit(latestCommit),
 		LatestVersion:   "dev+" + shortCommit(latestCommit),
 		UpdateAvailable: !commitsEqual(currentCommit, latestCommit),
+		DockerImage:     isDockerImage(),
 	}, nil
 }
 
@@ -219,7 +232,7 @@ func (s *PanelService) GetUpdateStatus() *PanelUpdateStatus {
 }
 
 func (s *PanelService) startUpdate(useDev bool) (int64, error) {
-	if os.Getenv("XUI_IN_DOCKER") == "true" {
+	if isDockerImage() {
 		return 0, errDockerImageUpdate
 	}
 	runID := time.Now().UnixNano()
@@ -246,7 +259,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	scriptPath, err := downloadPanelUpdater()
+	scriptPath, err := downloadPanelUpdaterFn()
 	if err != nil {
 		return 0, err
 	}
@@ -467,9 +480,9 @@ func fetchLatestPanelVersion() (string, error) {
 // fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
 // latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
 func fetchPanelRelease(tag string) (*service.Release, error) {
-	url := "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest"
+	url := githubReleaseBaseURL + "/latest"
 	if tag != "" {
-		url = "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/" + tag
+		url = githubReleaseBaseURL + "/tags/" + tag
 	}
 	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
 	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)

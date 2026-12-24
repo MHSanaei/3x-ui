@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Choose carefully, as older versions may not be compatible with current configurations.",
       "updatePanel": "Update Panel",
       "panelUpdateDesc": "This will update 3X-UI itself to the latest release and restart the panel service.",
+      "panelUpdateDockerNotice": "This panel runs from a Docker image and cannot update itself in place. Pull your configured image and tag and recreate the container on the host, or update your source checkout and rebuild for build-based Compose.",
       "currentPanelVersion": "Current panel version",
       "latestPanelVersion": "Latest panel version",
       "panelUpToDate": "Panel is up to date",

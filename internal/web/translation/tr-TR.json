@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Dikkatli seçin, eski sürümler mevcut yapılandırmalarla uyumlu olmayabilir.",
       "updatePanel": "Paneli Güncelle",
       "panelUpdateDesc": "Bu işlem 3X-UI'yi en son sürüme güncelleyecek ve panel servisini yeniden başlatacaktır.",
+      "panelUpdateDockerNotice": "Bu panel bir Docker imajından çalışıyor ve yerinde kendini güncelleyemez. Ana makinede yapılandırılan imaj ve etiketi çekip konteyneri yeniden oluşturun ya da derleme tabanlı Compose için kaynak kodu güncelleyip yeniden derleyin.",
       "currentPanelVersion": "Mevcut panel sürümü",
       "latestPanelVersion": "Panelin en son sürümü",
       "panelUpToDate": "Panel güncel",

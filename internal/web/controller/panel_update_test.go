@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,12 @@ import (
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
-
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/protobuf/proto"
 )
 
 // newPanelUpdateTestEngine registers only updatePanel/getUpdateStatus directly
@@ -157,14 +160,123 @@ func TestUpdatePanel_RefusalIsNotReportedAsStarted(t *testing.T) {
 	t.Setenv("XUI_IN_DOCKER", "true")
 	newHostTestDB(t)
 	gin.SetMode(gin.TestMode)
+
+	statusPath := config.GetUpdateStatusFilePath()
+	sentinel := `{"runId":"77","state":"success","exitCode":0,"finishedAt":1700000000}`
+	if err := os.WriteFile(statusPath, []byte(sentinel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
 		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+		if c.GetHeader("X-Test-Api-Authed") == "1" {
+			c.Set("api_authed", true)
+		}
 	})
 	engine.POST("/panel/api/server/updatePanel", (&ServerController{}).updatePanel)
 
-	env := doPanelUpdateReq(t, engine, http.MethodPost, "/panel/api/server/updatePanel")
-	if env.Success || !strings.HasPrefix(env.Msg, "pages.index.panelUpdateFailedTitle (this panel runs from a Docker image") {
-		t.Fatalf("success = %v, msg = %q; want a failure headed by panelUpdateFailedTitle", env.Success, env.Msg)
+	wantPrefix := "pages.index.panelUpdateFailedTitle (this panel runs from a Docker image"
+	assertMsg := func(t *testing.T, msg string) {
+		t.Helper()
+		if !strings.HasPrefix(msg, wantPrefix) {
+			t.Fatalf("msg = %q, want prefix %q", msg, wantPrefix)
+		}
+		if !strings.Contains(msg, "docker compose pull") || !strings.Contains(msg, "--build") {
+			t.Fatalf("msg = %q, want image-pull and source-build guidance", msg)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		form url.Values
+	}{
+		{name: "json_default"},
+		{name: "json_stable", form: url.Values{"dev": {"false"}}},
+		{name: "json_dev", form: url.Values{"dev": {"true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body *strings.Reader
+			if tc.form != nil {
+				body = strings.NewReader(tc.form.Encode())
+			} else {
+				body = strings.NewReader("")
+			}
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/server/updatePanel", body)
+			if tc.form != nil {
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d, body=%s", w.Code, w.Body.String())
+			}
+			var env hostEnvelope
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode envelope: %v body=%s", err, w.Body.String())
+			}
+			if env.Success {
+				t.Fatalf("success = true, want false: msg=%q", env.Msg)
+			}
+			assertMsg(t, env.Msg)
+			if len(env.Obj) != 0 && string(env.Obj) != "null" {
+				t.Fatalf("refused update must not return obj/runId: got %s", env.Obj)
+			}
+		})
+	}
+
+	f, tr := false, true
+	for _, tc := range []struct {
+		name  string
+		pbReq *nodepb.UpdatePanelRequest
+	}{
+		{name: "protobuf_accept_only"},
+		{name: "protobuf_default", pbReq: &nodepb.UpdatePanelRequest{}},
+		{name: "protobuf_stable", pbReq: &nodepb.UpdatePanelRequest{Dev: &f}},
+		{name: "protobuf_dev", pbReq: &nodepb.UpdatePanelRequest{Dev: &tr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire []byte
+			if tc.pbReq != nil {
+				var err error
+				wire, err = proto.Marshal(tc.pbReq)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/server/updatePanel", bytes.NewReader(wire))
+			req.Header.Set("X-Test-Api-Authed", "1")
+			req.Header.Set("Accept", wirecodec.MediaTypeProtobuf)
+			if tc.pbReq != nil {
+				req.Header.Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d, body=%s", w.Code, w.Body.String())
+			}
+			if ct := w.Header().Get("Content-Type"); !wirecodec.IsProtobufMediaType(ct) {
+				t.Fatalf("Content-Type = %q, want protobuf", ct)
+			}
+			var pbEnv nodepb.Envelope
+			if err := proto.Unmarshal(w.Body.Bytes(), &pbEnv); err != nil {
+				t.Fatalf("unmarshal protobuf envelope: %v", err)
+			}
+			if pbEnv.GetSuccess() {
+				t.Fatalf("protobuf success = true, want false: msg=%q", pbEnv.GetMsg())
+			}
+			assertMsg(t, pbEnv.GetMsg())
+			if pbEnv.GetObj() != nil || pbEnv.GetUpdatePanel() != nil {
+				t.Fatalf("refused protobuf update must not carry payload/runId: %+v", pbEnv.GetObj())
+			}
+		})
+	}
+
+	gotStatus, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotStatus) != sentinel {
+		t.Fatalf("status file mutated on refusal: got %s, want %s", gotStatus, sentinel)
 	}
 }
