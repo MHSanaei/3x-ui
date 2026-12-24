@@ -3042,7 +3042,7 @@ run_librespeed() {
 
                 # Extract only the binary; install root-owned so the service user can't modify it
                 tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli
-                install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" # very low privilage permissions
+                command install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" # very low privilage permissions
                 rm -f /usr/bin/librespeed-cli   
             ) || { echo -e "${red}Install failed.${nc}"; return 1; } 
             launch=1
@@ -4072,7 +4072,7 @@ pg_install_local() {
         opensuse-tumbleweed | opensuse-leap)
             zypper -q install -y postgresql-server postgresql-contrib >&2 || return 1
             if [[ ! -f /var/lib/pgsql/data/PG_VERSION ]]; then
-                install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
+                command install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
                 su - postgres -c "initdb -D /var/lib/pgsql/data" >&2 || return 1
             fi
             ;;
@@ -4268,7 +4268,7 @@ pg_upgrade_client() {
 pg_write_env() {
     local dsn="$1" envfile
     envfile="$(xui_env_file_path)"
-    install -d -m 755 "$(dirname "$envfile")"
+    command install -d -m 755 "$(dirname "$envfile")"
     touch "$envfile"
     sed -i '/^XUI_DB_TYPE=/d; /^XUI_DB_DSN=/d' "$envfile"
     {

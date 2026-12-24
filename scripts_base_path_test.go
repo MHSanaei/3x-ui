@@ -19,10 +19,11 @@ func scriptFunction(t *testing.T, script, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, body, ok := strings.Cut("\n"+string(source), "\n"+name+"() {\n")
+	_, body, ok := strings.Cut("\n"+string(source), "\n"+name+"() {")
 	if !ok {
 		t.Fatalf("%s: missing function %s", script, name)
 	}
+	body = strings.TrimLeft(body, " \t")
 	body, _, ok = strings.Cut(body, "\n}\n")
 	if !ok {
 		t.Fatalf("%s: missing closing brace for %s", script, name)
