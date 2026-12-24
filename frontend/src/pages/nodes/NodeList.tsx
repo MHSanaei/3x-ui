@@ -48,14 +48,18 @@ import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { isPanelUpdateAvailable } from '@/lib/panel-version';
+import {
+  isNodePanelUpdateAvailable,
+  supportsExplicitUpdateChannel,
+  type ChannelLatestVersions,
+} from '@/lib/panel-version';
 import './NodeList.css';
 
 interface NodeListProps {
   nodes: NodeRecord[];
   nodesUpdatedAt?: number;
   loading?: boolean;
-  latestVersion?: string;
+  latestVersions?: ChannelLatestVersions;
   selectedIds: number[];
   onSelectionChange: (ids: number[]) => void;
   onAdd: () => void;
@@ -74,7 +78,7 @@ interface NodeListProps {
 const noRestarts: ReadonlySet<number> = new Set();
 
 function isUpdateEligible(n: NodeRecord): boolean {
-  return !!n.enable && n.status === 'online';
+  return !!n.enable && n.status === 'online' && supportsExplicitUpdateChannel(n.panelVersion);
 }
 
 // A node also serves clients on inbounds this panel does not sync; when it reports
@@ -639,7 +643,7 @@ export default function NodeList({
   nodes,
   nodesUpdatedAt,
   loading = false,
-  latestVersion = '',
+  latestVersions,
   selectedIds,
   onSelectionChange,
   onAdd,
@@ -761,7 +765,13 @@ export default function NodeList({
                   onClick={() => onProbe(managed)}
                 />
                 <RowAction
-                  label={t('pages.nodes.updatePanel')}
+                  label={
+                    managed.enable &&
+                    managed.status === 'online' &&
+                    !supportsExplicitUpdateChannel(managed.panelVersion)
+                      ? t('pages.nodes.updateUnsupportedVersion')
+                      : t('pages.nodes.updatePanel')
+                  }
                   icon={<CloudDownloadOutlined aria-hidden />}
                   disabled={!isUpdateEligible(managed)}
                   onClick={() => onUpdateNode(managed)}
@@ -963,7 +973,7 @@ export default function NodeList({
               <bdi>{row.node.panelVersion || '—'}</bdi>
               {managed &&
                 isUpdateEligible(managed) &&
-                isPanelUpdateAvailable(latestVersion, managed.panelVersion || '') && (
+                isNodePanelUpdateAvailable(latestVersions, managed.panelVersion) && (
                   <RowAction
                     label={t('pages.nodes.updateAvailable')}
                     icon={<CloudDownloadOutlined aria-hidden />}
@@ -1011,7 +1021,7 @@ export default function NodeList({
   }, [
     formatUptime,
     i18n.language,
-    latestVersion,
+    latestVersions,
     nameByGuid,
     onDelete,
     onEdit,

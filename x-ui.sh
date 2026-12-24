@@ -772,7 +772,7 @@ before_show_menu() {
     show_menu
 }
 
-install() {
+install_panel() {
     bash <(curl -Ls https://raw.githubusercontent.com/MHSanaei/3x-ui/main/install.sh)
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
@@ -2980,7 +2980,7 @@ run_speedtest() {
     speedtest
 }
 
-run_librespeed() { 
+run_librespeed() {
     local nc=$'\033[0m'
     local ls_user="librespeed" # username
     local ls_bin="/usr/local/bin/librespeed-cli" # path to binary file
@@ -3026,31 +3026,35 @@ run_librespeed() {
 
                 local tmp release_json version asset url sums_url expected actual
                 local curl_opts=(--proto '=https' --tlsv1.2 -fsSL)
-                tmp=$(mktemp -d)
+                tmp=$(mktemp -d) || exit 1
                 trap 'rm -rf "$tmp"' EXIT
 
-                release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") # official github api
-                version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json")
+                release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") || exit 1 # official github api
+                version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json") || exit 1
+                if [[ -z "$version" || "$version" == "null" ]]; then
+                    echo -e "${red}Invalid LibreSpeed release metadata${nc}"
+                    exit 1
+                fi
                 asset="librespeed-cli_${version}_linux_${arch}.tar.gz"
 
-                url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json")
+                url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json") || exit 1
                 [ -n "$url" ] || { echo -e "${red}No release asset named $asset${nc}"; exit 1; }
 
                 echo -e "${yellow}Downloading $asset...${nc}"
-                curl "${curl_opts[@]}" -o "$tmp/$asset" "$url"
+                curl "${curl_opts[@]}" -o "$tmp/$asset" "$url" || exit 1
 
                 # checking hashsum, but it'll stil empty for else function 
-                sums_url=$(jq -r '[.assets[] | select(.name | test("checksum|sha256";"i"))][0].browser_download_url // empty' <<<"$release_json")
+                sums_url=$(jq -r '[.assets[] | select(.name | test("checksum|sha256";"i"))][0].browser_download_url // empty' <<<"$release_json") || exit 1
                 if [ -n "$sums_url" ]; then
-                    curl "${curl_opts[@]}" -o "$tmp/checksums" "$sums_url"
-                    expected=$(awk -v f="$asset" '$2==f || $2=="*" f {print $1}' "$tmp/checksums")
+                    curl "${curl_opts[@]}" -o "$tmp/checksums" "$sums_url" || exit 1
+                    expected=$(awk -v f="$asset" '$2==f || $2=="*" f {print $1}' "$tmp/checksums") || exit 1
                 else
-                    expected=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest // empty' <<<"$release_json")
+                    expected=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest // empty' <<<"$release_json") || exit 1
                     expected=${expected#sha256:}
                 fi
                 [ -n "$expected" ] || { echo -e "${red}No checksum available, aborting.${nc}"; exit 1; }
 
-                actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+                actual=$(sha256sum "$tmp/$asset" | awk '{print $1}') || exit 1
                 if [ "$actual" != "$expected" ]; then
                     echo -e "${red}Checksum mismatch!\n expected: $expected\n actual:   $actual${nc}" #something is wrong with hashsum
                     exit 1
@@ -3058,9 +3062,9 @@ run_librespeed() {
                 echo -e "${green}Checksum OK.${nc}" # all good with hashsum
 
                 # Extract only the binary; install root-owned so the service user can't modify it
-                tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli
-                install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" # very low privilage permissions
-                rm -f /usr/bin/librespeed-cli   
+                tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli || exit 1
+                command install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" || exit 1 # very low privilage permissions
+                rm -f /usr/bin/librespeed-cli || exit 1
             ) || { echo -e "${red}Install failed.${nc}"; return 1; } 
             launch=1
             ;;
@@ -4089,7 +4093,7 @@ pg_install_local() {
         opensuse-tumbleweed | opensuse-leap)
             zypper -q install -y postgresql-server postgresql-contrib >&2 || return 1
             if [[ ! -f /var/lib/pgsql/data/PG_VERSION ]]; then
-                install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
+                command install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
                 su - postgres -c "initdb -D /var/lib/pgsql/data" >&2 || return 1
             fi
             ;;
@@ -4285,7 +4289,7 @@ pg_upgrade_client() {
 pg_write_env() {
     local dsn="$1" envfile
     envfile="$(xui_env_file_path)"
-    install -d -m 755 "$(dirname "$envfile")"
+    command install -d -m 755 "$(dirname "$envfile")"
     touch "$envfile"
     sed -i '/^XUI_DB_TYPE=/d; /^XUI_DB_DSN=/d' "$envfile"
     {
@@ -4666,7 +4670,7 @@ show_menu() {
             exit 0
             ;;
         1)
-            check_uninstall && install
+            check_uninstall && install_panel
             ;;
         2)
             check_install && update
@@ -4803,7 +4807,7 @@ if [[ $# -gt 0 ]]; then
             check_install 0 && legacy_version 0
             ;;
         "install")
-            check_uninstall 0 && install 0
+            check_uninstall 0 && install_panel 0
             ;;
         "uninstall")
             check_install 0 && uninstall 0
