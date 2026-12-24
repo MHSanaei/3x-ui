@@ -56,6 +56,8 @@ type bakedRoutingState struct {
 
 // NewSubJsonService creates a new JSON subscription service with the given configuration.
 func NewSubJsonService(mux string, rules string, finalMask string, routingRules string, subService *SubService) *SubJsonService {
+	// A blank profile is none: counted as one, it would switch off the simple rules and the strategy.
+	routingRules = strings.TrimSpace(routingRules)
 	var configJson map[string]any
 	var defaultOutbounds []json_util.RawMessage
 	_ = json.Unmarshal([]byte(defaultJson), &configJson)
