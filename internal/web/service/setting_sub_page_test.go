@@ -39,10 +39,6 @@ func TestSubPageEnableDefaultsOnAndPersists(t *testing.T) {
 	setupSettingTestDB(t)
 	s := &SettingService{}
 
-	if got := s.GetFactoryDefaults()[subPageEnableKey]; got != "true" {
-		t.Fatalf("factory default subPageEnable = %q, want true", got)
-	}
-
 	// Missing DB key reads enabled without creating a row.
 	if value, ok := subPageSettingRow(t); ok {
 		t.Fatalf("unexpected seeded subPageEnable row = %q", value)

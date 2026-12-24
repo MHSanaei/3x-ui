@@ -59,6 +59,27 @@ A required session cutoff from a committed disable, delete or depletion stops th
 Changes to the installed binary, inbound and outbound TLS file metadata, or GeoIP, GeoSite and referenced external geodata files can make a previously rejected configuration eligible for retry. After repairing an input outside these checks, use the panel's manual Xray restart to run the config test again.
 A config test checks whether the core can load the candidate. The startup check catches early process exits. Runtime API and listener readiness and persistent recovery across panel restarts are tracked in [#7443](https://github.com/MHSanaei/3x-ui/issues/7443).
 
+## Xray cannot verify its local API connection on Linux
+
+Broad source NAT or masquerading rules can rewrite the source address or port
+of the panel's loopback connection to Xray. The panel requires proof that the
+connection reached the expected Xray process before sending any API request.
+For IPv4 loopback source NAT, it can use a read-only kernel conntrack lookup
+when the kernel and the service's existing permissions allow it. This check
+supports the panel and Xray sharing a network namespace and API traffic using
+the default conntrack zone. A zone-zero lookup cannot establish which zone a
+dial used when firewall policies permit overlapping tuples across zones.
+Use the loopback exemption below for API flows subject to custom zone policies.
+
+If the startup error reports unavailable socket ownership evidence or unverified
+API endpoint ownership, inspect the local API listener and the host's NAT rules.
+If a broad masquerade rule rewrites loopback, review it with your firewall
+administrator. Keep local API traffic out of that rule by narrowing it to its
+intended egress interface or adding a loopback exemption before the rewrite.
+Apply the correction in your firewall manager so it survives reboot. Then
+restart Xray from the panel. The panel leaves host firewall rules and service
+privileges under administrator control.
+
 ## A client can't connect
 
 - Decode the client's link with the

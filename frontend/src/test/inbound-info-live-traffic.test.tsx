@@ -289,6 +289,28 @@ it.each([false, true])(
   },
 );
 
+it('shows a start-after-first-use period shorter than a day the way the client list does', async () => {
+  const client = { email: 'trial@example.test', enable: true, expiryTime: -3_600_000 };
+  const inbound = {
+    id: 7,
+    protocol: 'socks',
+    remark: 'Trial',
+    port: 7000,
+    settings: { clients: [client] },
+    streamSettings: { network: 'tcp', security: 'none' },
+  };
+  vi.mocked(HttpUtil.get)
+    .mockClear()
+    .mockImplementation(async () => new Msg(true, '', { inbound, totalPeers: 0, peerOffset: 0 }));
+  renderSlimInbounds([inbound]);
+  const user = userEvent.setup();
+  const row = await screen.findByRole('row', { name: /Trial/ });
+  await user.click(within(row).getByRole('button', { name: /^more$/i }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Inbound Information' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Inbound Information' }));
+  expect(await dialog.findByText('0.04d')).toBeTruthy();
+});
+
 it('reports a failed inbound during bulk subscription export and can retry the whole export', async () => {
   const first = { id: 1, protocol: 'vless', remark: 'First', port: 443 };
   const second = { ...first, id: 2, remark: 'Second', port: 8444 };

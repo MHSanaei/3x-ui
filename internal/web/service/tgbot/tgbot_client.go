@@ -28,7 +28,7 @@ func (t *Tgbot) buildClientDraftMessage(draft *clientDraft, snap draftFlowSnapsh
 	case draft.expiryTime == 0:
 		expiry = t.I18nBot("tgbot.unlimited")
 	case draft.expiryTime < 0:
-		expiry = fmt.Sprintf("%d %s", draft.expiryTime/-86400000, t.I18nBot("tgbot.days"))
+		expiry = fmt.Sprintf("%s %s", common.FirstUseDays(draft.expiryTime), t.I18nBot("tgbot.days"))
 	default:
 		diff := draft.expiryTime - now
 		if diff > 172800000 {
@@ -407,7 +407,7 @@ func (t *Tgbot) clientInfoMsg(
 	} else if traffic.ExpiryTime < 0 {
 		// A negative expiry counts days from first use, not a date; the disabled
 		// branch below would otherwise render it as a 1969 timestamp.
-		expiryTime = fmt.Sprintf("%d %s", traffic.ExpiryTime/-86400000, t.I18nBot("tgbot.days"))
+		expiryTime = fmt.Sprintf("%s %s", common.FirstUseDays(traffic.ExpiryTime), t.I18nBot("tgbot.days"))
 		flag = true
 	} else if diff > 172800 || !traffic.Enable {
 		expiryTime = time.Unix((traffic.ExpiryTime / 1000), 0).Format("2006-01-02 15:04:05")

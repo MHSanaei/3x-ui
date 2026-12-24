@@ -12,8 +12,6 @@ import {
   validateSessionIDTable,
 } from '@/lib/xray/xhttp-session-id';
 import {
-  H2_FRAME_SIZE_MAX,
-  H2_FRAME_SIZE_MIN,
   H2MaxFrameSizeSchema,
   XHttpChunkSizeSchema,
   isPacketUpOnlyPlacement,
@@ -98,13 +96,8 @@ export default function XhttpForm({ onXmuxToggle }: XhttpFormProps) {
         tooltip={t('pages.xray.outboundForm.h2MaxFrameSizeHelp')}
         rules={{ validate: rhfZodValidate(H2MaxFrameSizeSchema) }}
       >
-        <InputNumber
-          min={H2_FRAME_SIZE_MIN}
-          max={H2_FRAME_SIZE_MAX}
-          precision={0}
-          placeholder="16384 (default)"
-          style={{ width: '50%' }}
-        />
+        {/* No min, max or precision: they rewrite a stored value on blur, and the rule must refuse it. */}
+        <InputNumber placeholder="16384 (default)" style={{ width: '50%' }} />
       </FormField>
       <FormField
         label={t('pages.inbounds.form.paddingBytes')}

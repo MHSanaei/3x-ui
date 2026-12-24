@@ -46,18 +46,25 @@ addresses. An address removed from the retained set may count again if observed
 later, and counts after per-subscription or global saturation can be lower bounds.
 IPv6 addresses are grouped by `/64`; CGNAT, roaming, VPNs and
 proxies can still produce false positives, and distinct addresses are not proof
-of sharing. Panel restart, settings reload and eviction can remove history.
+of sharing. A panel restart, a changed limit or window, and eviction remove history.
 Counts of additional clients beyond the observation cap are approximate row
 counts.
 
-Each alert is published through the event bus only after a small process-wide
-admission burst/rate limit; throttled alerts stay pending and retry after the
-per-subscription cooldown. The cooldown starts at admission. Busy event queues
-can drop leak notices. Enable `sub.leak.detected` separately in each notification
-channel you use. External providers receive a short opaque
-keyed fingerprint, up to five cleaned and truncated client emails, up to five
-IPv4 addresses or IPv6 `/64` prefixes, and aggregate counts. The key is local to
-the detector and rotates when it is recreated on reload or restart.
+Fetches are only recorded as they arrive. Once a minute the panel reports the
+subscriptions that went over the limit in **one** alert, in the order they crossed
+it. An alert names up to ten of them, fewer when their client lists are long, so
+that it fits a single message; the rest are named by the following checks, none is
+left out. A subscription is reported once per episode. It is reported again only
+after it dropped back to the limit and the window (at least an hour) has passed, so
+a link that stays shared does not alert repeatedly.
+
+The alert needs both the switch and a notification channel that selected
+`sub.leak.detected`; while either is missing nothing is recorded, and fetches from
+that time are never reported later. The limit and the window apply within a minute
+of saving them; changing either starts a fresh window. External providers receive,
+per subscription, a short opaque keyed label, up to five cleaned and truncated
+client emails, up to five IPv4 addresses or IPv6 `/64` prefixes, and the count. The
+key is local to the detector and changes when it is recreated.
 Send test alerts only to destinations you trust with that data.
 
 Before downgrading to an older release, remove only `sub.leak.detected` from the

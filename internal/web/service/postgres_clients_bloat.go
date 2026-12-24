@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,7 +16,6 @@ import (
 )
 
 const (
-	postgresClientsBloatTable          = "public.clients"
 	postgresClientsBloatMinRelation    = int64(128 << 20)
 	postgresClientsBloatMinFreePercent = 70.0
 	postgresClientsBloatMinFreeBytes   = int64(64 << 20)
@@ -33,6 +33,10 @@ const (
 
 // PostgresClientsBloatResult holds read-only bloat diagnostics without client data.
 type PostgresClientsBloatResult struct {
+	// Table is the qualified table that was inspected, empty until it is found.
+	Table string
+	// Cause is the database error behind an outcome whose reason only names the step.
+	Cause              string
 	Outcome            string
 	Reason             string
 	Duration           time.Duration
@@ -56,7 +60,7 @@ type PostgresClientsBloatResult struct {
 func (r PostgresClientsBloatResult) Diagnostic() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "postgres clients bloat check: table=%s outcome=%s reason=%s duration_ms=%d",
-		postgresClientsBloatTable, r.Outcome, r.Reason, r.Duration.Milliseconds())
+		cmp.Or(r.Table, "clients"), r.Outcome, r.Reason, r.Duration.Milliseconds())
 	if r.RelationBytes > 0 {
 		fmt.Fprintf(&b, " relation_bytes=%d heap_bytes=%d indexes_bytes=%d n_live_tup=%d n_dead_tup=%d n_tup_upd=%d n_tup_del=%d n_tup_hot_upd=%d stats_reset=%t",
 			r.RelationBytes, r.HeapBytes, r.IndexesBytes,
@@ -66,6 +70,9 @@ func (r PostgresClientsBloatResult) Diagnostic() string {
 	if r.ApproxVerified {
 		fmt.Fprintf(&b, " approx_table_bytes=%d approx_free_bytes=%d approx_free_percent=%.2f approx_tuple_percent=%.2f",
 			r.ApproxTableBytes, r.ApproxFreeBytes, r.ApproxFreePercent, r.ApproxTuplePercent)
+	}
+	if r.Cause != "" {
+		fmt.Fprintf(&b, " error=%q", r.Cause)
 	}
 	switch r.Outcome {
 	case PostgresClientsBloatDetected:
@@ -128,7 +135,7 @@ func newPostgresClientsBloatDetector() *postgresClientsBloatDetector {
 	}
 }
 
-// CheckPostgresClientsBloat inspects public.clients bloat on PostgreSQL in read-only mode.
+// CheckPostgresClientsBloat inspects the bloat of the panel's clients table on PostgreSQL in read-only mode.
 func CheckPostgresClientsBloat(ctx context.Context) PostgresClientsBloatResult {
 	return newPostgresClientsBloatDetector().run(ctx)
 }
@@ -193,7 +200,15 @@ func (d *postgresClientsBloatDetector) run(parent context.Context) PostgresClien
 		return d.finishSQLFailure(ctx, generation, finish, err, "timeout_config_failed")
 	}
 
-	stats, found, err := inspectPostgresClientsBloatStats(ctx, tx)
+	schema, found, err := pgmaintenance.ClientsSchema(ctx, tx)
+	if err != nil {
+		return d.finishSQLFailure(ctx, generation, finish, err, "table_inspection_failed")
+	}
+	if !found {
+		return finish(PostgresClientsBloatSkipped, "table_missing")
+	}
+	result.Table = schema + ".clients"
+	stats, found, err := inspectPostgresClientsBloatStats(ctx, tx, schema)
 	if err != nil {
 		return d.finishSQLFailure(ctx, generation, finish, err, "table_inspection_failed")
 	}
@@ -219,7 +234,7 @@ func (d *postgresClientsBloatDetector) run(parent context.Context) PostgresClien
 		return finish(PostgresClientsBloatHealthy, "below_relation_size_threshold")
 	}
 
-	approx, unverifiedReason, err := inspectPostgresClientsApprox(ctx, tx)
+	approx, unverifiedReason, err := inspectPostgresClientsApprox(ctx, tx, schema)
 	if err != nil {
 		return d.finishSQLFailure(ctx, generation, finish, err, "pgstattuple_approx_failed")
 	}
@@ -272,9 +287,14 @@ func (d *postgresClientsBloatDetector) finishSQLFailure(
 		if pgmaintenance.IsPostgresSQLState(err, "42501") {
 			return finish(PostgresClientsBloatUnverified, "pgstattuple_permission_denied")
 		}
-		return finish(PostgresClientsBloatUnverified, fallbackReason)
+		return withCause(finish(PostgresClientsBloatUnverified, fallbackReason), err)
 	}
-	return finish(PostgresClientsBloatFailed, fallbackReason)
+	return withCause(finish(PostgresClientsBloatFailed, fallbackReason), err)
+}
+
+func withCause(result PostgresClientsBloatResult, err error) PostgresClientsBloatResult {
+	result.Cause = err.Error()
+	return result
 }
 
 func (d *postgresClientsBloatDetector) interruptedReason(ctx context.Context, generation uint64) string {
@@ -305,8 +325,8 @@ func applyPostgresReadOnlyTimeouts(ctx context.Context, tx *sql.Tx, lockTimeout,
 	return pgmaintenance.ApplyReadOnlyTimeouts(ctx, tx, lockTimeout, stmtTimeout)
 }
 
-func inspectPostgresClientsBloatStats(ctx context.Context, tx *sql.Tx) (postgresClientsBloatStats, bool, error) {
-	stats, found, err := pgmaintenance.InspectBloatStats(ctx, tx)
+func inspectPostgresClientsBloatStats(ctx context.Context, tx *sql.Tx, schema string) (postgresClientsBloatStats, bool, error) {
+	stats, found, err := pgmaintenance.InspectBloatStatsIn(ctx, tx, schema)
 	if err != nil || !found {
 		return postgresClientsBloatStats{}, found, err
 	}
@@ -324,8 +344,8 @@ func inspectPostgresClientsBloatStats(ctx context.Context, tx *sql.Tx) (postgres
 	}, true, nil
 }
 
-func inspectPostgresClientsApprox(ctx context.Context, tx *sql.Tx) (postgresClientsBloatApprox, string, error) {
-	approx, reason, err := pgmaintenance.InspectBloatApprox(ctx, tx)
+func inspectPostgresClientsApprox(ctx context.Context, tx *sql.Tx, schema string) (postgresClientsBloatApprox, string, error) {
+	approx, reason, err := pgmaintenance.InspectBloatApproxIn(ctx, tx, schema)
 	if err != nil || reason != "" {
 		return postgresClientsBloatApprox{}, reason, err
 	}

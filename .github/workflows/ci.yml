@@ -364,6 +364,10 @@ jobs:
             TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
             TestNodeFirstUseReachesLinkedInboundsPostgres
             TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestAdjustTrafficsScopedBystanderIsolationPostgres
+            TestAdjustTrafficsConcurrentActivationKeepsWinningDeadlinePostgres
+            TestAdjustTrafficsMovePhaseAndStalePositivePostgres
+            TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
             TestNodeCutOffReachesLinkedInboundsPostgres
             TestClientCutOffByNodeUsageComesBackPostgres
@@ -486,6 +490,8 @@ jobs:
             TestPostgresClientsBloatMissingExtensionAndPermissionDenied
             TestPostgresClientsBloatThresholdsAndReadOnlyNoMutation
             TestPostgresClientsBloatMaintenanceAdmissionAndCancellation
+            TestPostgresClientsBloatFollowsThePanelSearchPath
+            TestPostgresClientsBloatFailureNamesItsCause
             TestPostgresClientsBloatSQLiteNoOp
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
