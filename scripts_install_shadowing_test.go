@@ -12,6 +12,15 @@ import (
 	"time"
 )
 
+const installerTestSystemPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+func installerTestPATH(pathDir string) string {
+	if pathDir == "" {
+		return installerTestSystemPATH
+	}
+	return pathDir + ":" + installerTestSystemPATH
+}
+
 func writeInstallerTestExecutable(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -45,7 +54,7 @@ func isolatedInstallerEnv(t *testing.T, pathDir, tmpDir string, extra ...string)
 			env = append(env, key+"="+value)
 		}
 	}
-	addDefault("PATH", pathDir+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	addDefault("PATH", installerTestPATH(pathDir))
 	addDefault("TMPDIR", tmpDir)
 	addDefault("HOME", tmpDir)
 	addDefault("LC_ALL", "C")

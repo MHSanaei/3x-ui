@@ -9,14 +9,42 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 const (
-	libreSpeedFixtureVersion = "1.2.3"
-	libreSpeedFixtureAsset   = "librespeed-cli_1.2.3_linux_amd64.tar.gz"
+	libreSpeedFixtureVersion    = "1.2.3"
+	libreSpeedFixtureAsset      = "librespeed-cli_1.2.3_linux_amd64.tar.gz"
+	libreSpeedFixtureBaseURL    = "https://downloads.invalid/1.2.3/"
+	libreSpeedFixtureArchiveURL = libreSpeedFixtureBaseURL + libreSpeedFixtureAsset
+	libreSpeedFixtureChecksums  = libreSpeedFixtureBaseURL + "checksums.txt"
+	libreSpeedMetadataURL       = "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest"
 )
+
+func requireLibreSpeedHostTools(t *testing.T, commandDir string) {
+	t.Helper()
+	searchPath := installerTestPATH(commandDir)
+	for _, tool := range []string{"jq", "tar", "sha256sum", "awk", "mktemp", "rm", "cp", "chmod", "cat", "sh"} {
+		if !executableInTestPath(tool, searchPath) {
+			t.Skipf("LibreSpeed shell tests require %s in the isolated PATH %q", tool, searchPath)
+		}
+	}
+}
+
+func executableInTestPath(name, path string) bool {
+	for _, dir := range strings.Split(path, ":") {
+		if dir == "" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 type libreSpeedHarness struct {
 	dir        string
@@ -59,32 +87,36 @@ func newLibreSpeedHarness(t *testing.T) *libreSpeedHarness {
 	return h
 }
 
-func (h *libreSpeedHarness) writeFixture(t *testing.T, archive []byte, includeChecksum, mismatch bool) {
+func (h *libreSpeedHarness) writeRelease(t *testing.T, release map[string]any, archive []byte) {
 	t.Helper()
-	const archiveURL = "https://downloads.invalid/1.2.3/" + libreSpeedFixtureAsset
-	assets := []map[string]string{{
-		"name":                 libreSpeedFixtureAsset,
-		"browser_download_url": archiveURL,
-	}}
-	if includeChecksum {
-		assets = append(assets, map[string]string{
-			"name":                 "checksums.txt",
-			"browser_download_url": "https://downloads.invalid/1.2.3/checksums.txt",
-		})
-	}
-	release, err := json.Marshal(map[string]any{
-		"tag_name": "v" + libreSpeedFixtureVersion,
-		"assets":   assets,
-	})
+	data, err := json.Marshal(release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(h.fixtureDir, "release.json"), release, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(h.fixtureDir, "release.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(h.fixtureDir, "archive.tar.gz"), archive, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (h *libreSpeedHarness) writeFixture(t *testing.T, archive []byte, includeChecksum, mismatch bool) {
+	t.Helper()
+	assets := []map[string]string{{
+		"name":                 libreSpeedFixtureAsset,
+		"browser_download_url": libreSpeedFixtureArchiveURL,
+	}}
+	if includeChecksum {
+		assets = append(assets, map[string]string{
+			"name":                 "checksums.txt",
+			"browser_download_url": libreSpeedFixtureChecksums,
+		})
+	}
+	h.writeRelease(t, map[string]any{
+		"tag_name": "v" + libreSpeedFixtureVersion,
+		"assets":   assets,
+	}, archive)
 	if includeChecksum {
 		sum := sha256.Sum256(archive)
 		digest := fmt.Sprintf("%x", sum)
@@ -95,6 +127,32 @@ func (h *libreSpeedHarness) writeFixture(t *testing.T, archive []byte, includeCh
 			t.Fatal(err)
 		}
 	}
+}
+
+func (h *libreSpeedHarness) writeDigestFixture(t *testing.T, archive []byte) {
+	t.Helper()
+	sum := sha256.Sum256(archive)
+	h.writeRelease(t, map[string]any{
+		"tag_name": "v" + libreSpeedFixtureVersion,
+		"assets": []map[string]string{{
+			"name":                 libreSpeedFixtureAsset,
+			"browser_download_url": libreSpeedFixtureArchiveURL,
+			"digest":               fmt.Sprintf("sha256:%x", sum),
+		}},
+	}, archive)
+}
+
+func (h *libreSpeedHarness) writeEmptyTagFixture(t *testing.T, archive []byte) {
+	t.Helper()
+	sum := sha256.Sum256(archive)
+	h.writeRelease(t, map[string]any{
+		"tag_name": "",
+		"assets": []map[string]string{{
+			"name":                 "librespeed-cli__linux_amd64.tar.gz",
+			"browser_download_url": libreSpeedFixtureArchiveURL,
+			"digest":               fmt.Sprintf("sha256:%x", sum),
+		}},
+	}, archive)
 }
 
 func (h *libreSpeedHarness) env(t *testing.T, extra ...string) []string {
@@ -248,66 +306,109 @@ func countInstallerLogLines(log string) int {
 	return len(strings.Split(strings.TrimSuffix(log, "\n"), "\n"))
 }
 
+func libreSpeedCurlStages(t *testing.T, log string) []string {
+	t.Helper()
+	if log == "" {
+		return nil
+	}
+	var stages []string
+	for _, line := range strings.Split(strings.TrimSuffix(log, "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			t.Fatalf("empty curl log line")
+		}
+		switch fields[len(fields)-1] {
+		case libreSpeedMetadataURL:
+			stages = append(stages, "metadata")
+		case libreSpeedFixtureArchiveURL:
+			stages = append(stages, "archive")
+		case libreSpeedFixtureChecksums:
+			stages = append(stages, "checksum")
+		default:
+			t.Fatalf("unexpected curl invocation: %q", line)
+		}
+	}
+	return stages
+}
+
 func TestLibreSpeedSuccessfulInstallUsesExternalUtility(t *testing.T) {
 	bash := requireBash(t)
-	h := newLibreSpeedHarness(t)
+	requireLibreSpeedHostTools(t, "")
 	content := []byte("#!/bin/sh\necho librespeed-fixture\n")
-	h.writeFixture(t, tarGzFixture(t, "librespeed-cli", content, 0o755), true, false)
+	archive := tarGzFixture(t, "librespeed-cli", content, 0o755)
 
-	out, exit := h.run(t, bash)
-	if exit != 0 {
-		t.Fatalf("run_librespeed exit = %d, want 0:\n%s", exit, out)
-	}
-	if !strings.Contains(out, "Checksum OK.") {
-		t.Errorf("output missing checksum confirmation:\n%s", out)
-	}
-	calls := readInstallerLog(t, h.callLog)
-	if got := countInstallerLogLines(calls); got != 1 {
-		t.Fatalf("external install invocations = %d, want 1:\n%s", got, calls)
-	}
-	call := strings.TrimSuffix(calls, "\n")
-	if !strings.HasPrefix(call, "install -o root -g root -m 0755 ") || !strings.HasSuffix(call, " "+h.lsBin) {
-		t.Errorf("external install arguments = %q", call)
-	}
-	if got := readInstallerLog(t, h.panelLog); got != "" {
-		t.Errorf("panel installer invoked: %q", got)
-	}
-	installed, err := os.ReadFile(h.lsBin)
-	if err != nil {
-		t.Fatalf("installed binary missing: %v", err)
-	}
-	if !bytes.Equal(installed, content) {
-		t.Errorf("installed binary = %q, want %q", installed, content)
-	}
-	info, err := os.Stat(h.lsBin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o755 {
-		t.Errorf("installed binary mode = %o, want 0755", got)
-	}
-	if _, err := os.Stat(h.legacy); !os.IsNotExist(err) {
-		t.Errorf("legacy binary still present after successful install: %v", err)
-	}
-	wantLaunch := "-u librespeed -- env -i HOME=/nonexistent PATH=/usr/bin:/bin " + h.lsBin + "\n"
-	if got := readInstallerLog(t, h.launchLog); got != wantLaunch {
-		t.Errorf("LibreSpeed launch = %q, want %q", got, wantLaunch)
-	}
-	curlCalls := readInstallerLog(t, h.curlLog)
-	if got := countInstallerLogLines(curlCalls); got != 3 {
-		t.Errorf("curl calls = %d, want 3:\n%s", got, curlCalls)
-	}
-	entries, err := os.ReadDir(h.tmpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("temporary directory not cleaned up: %v", entries)
+	for _, tc := range []struct {
+		name           string
+		digestOnly     bool
+		wantCurlStages []string
+	}{
+		{name: "checksum asset", wantCurlStages: []string{"metadata", "archive", "checksum"}},
+		{name: "release asset digest", digestOnly: true, wantCurlStages: []string{"metadata", "archive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLibreSpeedHarness(t)
+			if tc.digestOnly {
+				h.writeDigestFixture(t, archive)
+			} else {
+				h.writeFixture(t, archive, true, false)
+			}
+
+			out, exit := h.run(t, bash)
+			if exit != 0 {
+				t.Fatalf("run_librespeed exit = %d, want 0:\n%s", exit, out)
+			}
+			if !strings.Contains(out, "Checksum OK.") {
+				t.Errorf("output missing checksum confirmation:\n%s", out)
+			}
+			calls := readInstallerLog(t, h.callLog)
+			if got := countInstallerLogLines(calls); got != 1 {
+				t.Fatalf("external install invocations = %d, want 1:\n%s", got, calls)
+			}
+			call := strings.TrimSuffix(calls, "\n")
+			if !strings.HasPrefix(call, "install -o root -g root -m 0755 ") || !strings.HasSuffix(call, " "+h.lsBin) {
+				t.Errorf("external install arguments = %q", call)
+			}
+			if got := readInstallerLog(t, h.panelLog); got != "" {
+				t.Errorf("panel installer invoked: %q", got)
+			}
+			installed, err := os.ReadFile(h.lsBin)
+			if err != nil {
+				t.Fatalf("installed binary missing: %v", err)
+			}
+			if !bytes.Equal(installed, content) {
+				t.Errorf("installed binary = %q, want %q", installed, content)
+			}
+			info, err := os.Stat(h.lsBin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o755 {
+				t.Errorf("installed binary mode = %o, want 0755", got)
+			}
+			if _, err := os.Stat(h.legacy); !os.IsNotExist(err) {
+				t.Errorf("legacy binary still present after successful install: %v", err)
+			}
+			wantLaunch := "-u librespeed -- env -i HOME=/nonexistent PATH=/usr/bin:/bin " + h.lsBin + "\n"
+			if got := readInstallerLog(t, h.launchLog); got != wantLaunch {
+				t.Errorf("LibreSpeed launch = %q, want %q", got, wantLaunch)
+			}
+			if got := libreSpeedCurlStages(t, readInstallerLog(t, h.curlLog)); !slices.Equal(got, tc.wantCurlStages) {
+				t.Errorf("curl stages = %v, want %v", got, tc.wantCurlStages)
+			}
+			entries, err := os.ReadDir(h.tmpDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("temporary directory not cleaned up: %v", entries)
+			}
+		})
 	}
 }
 
 func TestLibreSpeedInstallFailuresAreReportedSafely(t *testing.T) {
 	bash := requireBash(t)
+	requireLibreSpeedHostTools(t, "")
 	validArchive := tarGzFixture(t, "librespeed-cli", []byte("#!/bin/sh\necho librespeed-fixture\n"), 0o755)
 	corruptArchive := []byte("not a gzip archive")
 
@@ -317,6 +418,7 @@ func TestLibreSpeedInstallFailuresAreReportedSafely(t *testing.T) {
 		includeChecksum   bool
 		mismatchChecksum  bool
 		malformedMetadata bool
+		emptyTagMetadata  bool
 		failMetadata      bool
 		failArchive       bool
 		failChecksum      bool
@@ -325,56 +427,76 @@ func TestLibreSpeedInstallFailuresAreReportedSafely(t *testing.T) {
 		wantInstallCalls  int
 		wantOutput        string
 		forbidOutput      []string
+		wantCurlStages    []string
 	}{
 		{
 			name: "release metadata retrieval failure", archive: validArchive, includeChecksum: true,
 			failMetadata: true, wantOutput: "Install failed.",
-			forbidOutput: []string{"Checksum OK", "Starting LibreSpeed"},
+			forbidOutput:   []string{"Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata"},
 		},
 		{
 			name: "malformed release metadata", archive: validArchive, includeChecksum: true,
 			malformedMetadata: true, wantOutput: "Install failed.",
-			forbidOutput: []string{"Checksum OK", "Starting LibreSpeed"},
+			forbidOutput:   []string{"No release asset named", "Invalid LibreSpeed release metadata", "Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata"},
+		},
+		{
+			name: "empty release tag metadata", archive: validArchive, emptyTagMetadata: true,
+			wantOutput:     "Invalid LibreSpeed release metadata",
+			forbidOutput:   []string{"No release asset named", "Downloading", "Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata"},
 		},
 		{
 			name: "archive download failure", archive: validArchive, includeChecksum: true,
 			failArchive: true, wantOutput: "Install failed.",
-			forbidOutput: []string{"Checksum OK", "Checksum mismatch", "Starting LibreSpeed"},
+			forbidOutput:   []string{"Checksum OK", "Checksum mismatch", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive"},
 		},
 		{
 			name: "checksum file download failure", archive: validArchive, includeChecksum: true,
 			failChecksum: true, wantOutput: "Install failed.",
-			forbidOutput: []string{"Checksum OK", "Starting LibreSpeed"},
+			forbidOutput:   []string{"Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive", "checksum"},
 		},
 		{
 			name: "missing checksum", archive: validArchive, includeChecksum: false,
-			wantOutput:   "No checksum available",
-			forbidOutput: []string{"Checksum OK", "Starting LibreSpeed"},
+			wantOutput:     "No checksum available",
+			forbidOutput:   []string{"Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive"},
 		},
 		{
 			name: "mismatched checksum", archive: validArchive, includeChecksum: true, mismatchChecksum: true,
-			wantOutput:   "Checksum mismatch",
-			forbidOutput: []string{"Checksum OK", "Starting LibreSpeed"},
+			wantOutput:     "Checksum mismatch",
+			forbidOutput:   []string{"Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive", "checksum"},
 		},
 		{
 			name: "archive extraction failure", archive: corruptArchive, includeChecksum: true,
-			wantOutput:   "Install failed.",
-			forbidOutput: []string{"Starting LibreSpeed"},
+			wantOutput:     "Install failed.",
+			forbidOutput:   []string{"Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive", "checksum"},
 		},
 		{
 			name: "external install utility failure", archive: validArchive, includeChecksum: true,
 			failInstall: true, wantInstallCalls: 1, wantOutput: "Install failed.",
-			forbidOutput: []string{"Starting LibreSpeed"},
+			forbidOutput:   []string{"Starting LibreSpeed"},
+			wantCurlStages: []string{"metadata", "archive", "checksum"},
 		},
 		{
 			name: "temporary directory creation failure", archive: validArchive, includeChecksum: true,
 			failMktemp: true, wantOutput: "Install failed.",
-			forbidOutput: []string{"Downloading", "Checksum OK", "Starting LibreSpeed"},
+			forbidOutput:   []string{"Downloading", "Checksum OK", "Starting LibreSpeed"},
+			wantCurlStages: nil,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newLibreSpeedHarness(t)
-			h.writeFixture(t, tc.archive, tc.includeChecksum, tc.mismatchChecksum)
+			if tc.emptyTagMetadata {
+				h.writeEmptyTagFixture(t, tc.archive)
+			} else {
+				h.writeFixture(t, tc.archive, tc.includeChecksum, tc.mismatchChecksum)
+			}
 			if tc.malformedMetadata {
 				if err := os.WriteFile(filepath.Join(h.fixtureDir, "release.json"), []byte("{"), 0o600); err != nil {
 					t.Fatal(err)
@@ -412,10 +534,8 @@ func TestLibreSpeedInstallFailuresAreReportedSafely(t *testing.T) {
 			if got := countInstallerLogLines(readInstallerLog(t, h.callLog)); got != tc.wantInstallCalls {
 				t.Errorf("external install invocations = %d, want %d", got, tc.wantInstallCalls)
 			}
-			if tc.failMktemp {
-				if got := readInstallerLog(t, h.curlLog); got != "" {
-					t.Errorf("network operations ran before temporary directory creation failed: %q", got)
-				}
+			if got := libreSpeedCurlStages(t, readInstallerLog(t, h.curlLog)); !slices.Equal(got, tc.wantCurlStages) {
+				t.Errorf("curl stages = %v, want %v", got, tc.wantCurlStages)
 			}
 			if got := readInstallerLog(t, h.panelLog); got != "" {
 				t.Errorf("panel installer invoked: %q", got)
