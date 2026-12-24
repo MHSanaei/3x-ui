@@ -300,18 +300,29 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		statusFileEnv,
 		egressEnv,
 	)
-	setDetachedProcess(cmd)
-	if err := cmd.Start(); err != nil {
+	if _, err := startDetachedUpdate(cmd, runID); err != nil {
 		_ = os.Remove(scriptPath)
 		return 0, fmt.Errorf("failed to start panel update job: %w", err)
 	}
-	if err := cmd.Process.Release(); err != nil {
-		logger.Warning("failed to release panel update process:", err)
-	}
-	logger.Infof("started panel update job with pid %d", cmd.Process.Pid)
-	recordUpdatePID(cmd.Process.Pid)
 	launched = true
 	return runID, nil
+}
+
+// startDetachedUpdate starts cmd detached, records its PID, and reaps it via
+// Wait so an exited updater cannot linger as a zombie looking alive to kill(0).
+func startDetachedUpdate(cmd *exec.Cmd, runID int64) (int, error) {
+	setDetachedProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	pid := cmd.Process.Pid
+	logger.Infof("started panel update job with pid %d", pid)
+	recordUpdatePID(pid)
+	go func() {
+		_ = cmd.Wait()
+		clearUpdatePID(runID, pid)
+	}()
+	return pid, nil
 }
 
 // updateProxyEnvVars forwards ambient proxy env vars to systemd-run's child,
@@ -365,6 +376,14 @@ func acquireUpdateSlot(runID int64) bool {
 func recordUpdatePID(pid int) {
 	updateMu.Lock()
 	updatePID = pid
+	updateMu.Unlock()
+}
+
+func clearUpdatePID(runID int64, pid int) {
+	updateMu.Lock()
+	if updateRunID == runID && updatePID == pid {
+		updatePID = 0
+	}
 	updateMu.Unlock()
 }
 
