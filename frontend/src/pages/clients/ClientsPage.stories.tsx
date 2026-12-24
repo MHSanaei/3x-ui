@@ -10,8 +10,9 @@ import { ThemeProvider } from '@/hooks/useTheme';
 import { FullbleedHost, MOBILE_VIEWPORTS } from '@/test/storybook-mobile';
 import { SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
-import ruRU from '../../../../internal/web/translation/ru-RU.json';
+import esES from '../../../../internal/web/translation/es-ES.json';
 import ClientsPage from './ClientsPage';
+import { CLIENT_COLUMN_SIZING } from './useColumnWidths';
 
 const api = '/panel/api/clients';
 const prefix = 'https://sub.example.test/plain/';
@@ -414,20 +415,20 @@ export const DesktopLayoutFitCollapsed1536: Story = {
   },
 };
 
-// Russian carries the longest Enabled, Online and Duration labels of the panel's languages;
-// the lang cookie makes the relative expiry ("через 25 дней") Russian too, as in the panel.
-export const DesktopLayoutFitCollapsed1536Russian: Story = {
+// Spanish has the longest relative expiry of the panel's languages ("dentro de 25 días");
+// the lang cookie makes that label Spanish too, as in the panel.
+export const DesktopLayoutFitCollapsed1536Spanish: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1536} />,
   beforeEach: async () => {
     const cleanupApi = mockWorstCaseClientsApi(false);
     const originalLng = i18next.language;
     const originalCookie = document.cookie.match(/(?:^|; )lang=([^;]*)/)?.[1];
-    if (!i18next.hasResourceBundle('ru-RU', 'translation')) {
-      i18next.addResourceBundle('ru-RU', 'translation', ruRU, true, true);
+    if (!i18next.hasResourceBundle('es-ES', 'translation')) {
+      i18next.addResourceBundle('es-ES', 'translation', esES, true, true);
     }
-    document.cookie = 'lang=ru-RU; path=/';
-    await i18next.changeLanguage('ru-RU');
+    document.cookie = 'lang=es-ES; path=/';
+    await i18next.changeLanguage('es-ES');
     return async () => {
       await i18next.changeLanguage(originalLng);
       document.cookie = originalCookie
@@ -439,8 +440,16 @@ export const DesktopLayoutFitCollapsed1536Russian: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
-    await expect(canvas.getByText(/^через \d+ дн/)).toBeVisible();
+    await expect(canvas.getByText(/^dentro de \d+ días/)).toBeVisible();
     await assertTableFitsWithoutOverflow(canvasElement);
+    // The table can no longer widen for a label, so a label that does not fit is cut off instead.
+    for (const tag of canvasElement.querySelectorAll<HTMLElement>(
+      '.ant-table .client-inline-tag',
+    )) {
+      expect(tag.scrollWidth, `"${tag.textContent}" is cut off`).toBeLessThanOrEqual(
+        tag.clientWidth + 1,
+      );
+    }
   },
 };
 
@@ -466,6 +475,26 @@ export const DesktopLayoutFitRTL: Story = {
   },
 };
 
+// rc-table stretches a table to its container, and with every column sized the browser shares
+// the spare width among all of them: a stored Client width resized every other column.
+export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => {
+    const restore = mockWorstCaseClientsApi(true);
+    localStorage.setItem('clientsColumnWidths', JSON.stringify({ email: 300 }));
+    return restore;
+  },
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByText(WORST_CASE_CLIENTS[0]!.email);
+    for (const [key, { defaultWidth }] of Object.entries(CLIENT_COLUMN_SIZING)) {
+      const th = canvasElement.querySelector<HTMLElement>(`thead th[data-col-key="${key}"]`);
+      const width = th!.getBoundingClientRect().width;
+      expect(Math.abs(width - defaultWidth), `${key} is ${width}px wide`).toBeLessThanOrEqual(1);
+    }
+  },
+};
+
 export const DesktopColumnResizeAndReflow: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} />,
@@ -477,8 +506,6 @@ export const DesktopColumnResizeAndReflow: Story = {
     const inboundsTh = canvasElement.querySelector<HTMLElement>(
       'thead th[data-col-key="inboundIds"]',
     );
-    const emailTh = canvasElement.querySelector<HTMLElement>('thead th[data-col-key="email"]');
-    expect(inboundsTh && emailTh).toBeTruthy();
     const initialInbounds = inboundsTh!.getBoundingClientRect().width;
     const handle = inboundsTh!.querySelector<HTMLElement>('.col-resize-handle')!;
     const handleRect = handle.getBoundingClientRect();
