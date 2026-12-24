@@ -199,9 +199,6 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 					content += kv("IP", html.EscapeString(addresses))
 				}
 			}
-			if data.More > 0 {
-				content += "<p>" + i18n("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)) + "</p>"
-			}
 			body = wrap(title, content)
 		}
 

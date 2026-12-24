@@ -346,7 +346,7 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 		if !ok || len(data.Subscriptions) == 0 {
 			return Embed{}, false
 		}
-		fields := make([]EmbedField, 0, len(data.Subscriptions)+1)
+		fields := make([]EmbedField, 0, len(data.Subscriptions))
 		for _, sub := range data.Subscriptions {
 			detail := "🔖 " + eventbus.CleanSubLeakLabel(sub.Label)
 			if clients := sub.Clients(); clients != "" {
@@ -359,9 +359,6 @@ func (s *Subscriber) FormatEmbed(e eventbus.Event) (Embed, bool) {
 				"Count=="+sub.DistinctIPsLabel(),
 				"Limit=="+strconv.Itoa(data.LimitIPs),
 				"Hours=="+strconv.Itoa(data.WindowHours)), detail, false))
-		}
-		if data.More > 0 {
-			fields = append(fields, cleanField("…", tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)), false))
 		}
 		return Embed{
 			Title:     tr("pages.settings.eventSubLeakDetected"),

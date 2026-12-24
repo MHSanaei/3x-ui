@@ -22,6 +22,10 @@ func newTestDetector(limit int, window time.Duration) (*Detector, *clock) {
 	return d, c
 }
 
+func drainAll(d *Detector) []Report {
+	return d.Drain(func(Report) bool { return true })
+}
+
 func observeAll(d *Detector, key Key, ips ...string) {
 	for _, ip := range ips {
 		d.Observe(key, ip, nil)
@@ -33,11 +37,11 @@ func TestReportsACrossingOnceUntilTheSubscriptionRecovers(t *testing.T) {
 	key := testKey("shared")
 
 	observeAll(d, key, "203.0.113.1", "203.0.113.2")
-	if got := d.Drain(); len(got) != 0 {
+	if got := drainAll(d); len(got) != 0 {
 		t.Fatalf("at the limit: %d reports, want none", len(got))
 	}
 	observeAll(d, key, "203.0.113.3")
-	first := d.Drain()
+	first := drainAll(d)
 	if len(first) != 1 || first[0].DistinctIPs != 3 || first[0].LowerBound {
 		t.Fatalf("crossing = %+v, want one report of exactly 3 addresses", first)
 	}
@@ -46,7 +50,7 @@ func TestReportsACrossingOnceUntilTheSubscriptionRecovers(t *testing.T) {
 	for round := range 24 {
 		c.at = c.at.Add(61 * time.Minute)
 		observeAll(d, key, fmt.Sprintf("198.51.100.%d", round+1))
-		if got := d.Drain(); len(got) != 0 {
+		if got := drainAll(d); len(got) != 0 {
 			t.Fatalf("round %d: reported again while it never dropped to the limit: %+v", round, got)
 		}
 	}
@@ -54,11 +58,11 @@ func TestReportsACrossingOnceUntilTheSubscriptionRecovers(t *testing.T) {
 	// Everything expires, so it is back under the limit, and then it crosses again.
 	c.at = c.at.Add(25 * time.Hour)
 	observeAll(d, key, "192.0.2.1")
-	if got := d.Drain(); len(got) != 0 {
+	if got := drainAll(d); len(got) != 0 {
 		t.Fatalf("back under the limit: %+v, want none", got)
 	}
 	observeAll(d, key, "192.0.2.2", "192.0.2.3")
-	if got := d.Drain(); len(got) != 1 {
+	if got := drainAll(d); len(got) != 1 {
 		t.Fatalf("second episode: %d reports, want 1", len(got))
 	}
 }
@@ -67,7 +71,7 @@ func TestASecondEpisodeWaitsOutTheRepeatTime(t *testing.T) {
 	d, c := newTestDetector(2, time.Hour)
 	key := testKey("flapping")
 	observeAll(d, key, "203.0.113.1", "203.0.113.2", "203.0.113.3")
-	if got := d.Drain(); len(got) != 1 {
+	if got := drainAll(d); len(got) != 1 {
 		t.Fatalf("first episode: %d reports, want 1", len(got))
 	}
 
@@ -78,12 +82,12 @@ func TestASecondEpisodeWaitsOutTheRepeatTime(t *testing.T) {
 	observeAll(d, key, "203.0.113.3")
 	c.at = c.at.Add(time.Minute)
 	observeAll(d, key, "198.51.100.1", "198.51.100.2")
-	if got := d.Drain(); len(got) != 1 {
+	if got := drainAll(d); len(got) != 1 {
 		t.Fatalf("it recovered and crossed again after the repeat time: %d reports, want 1", len(got))
 	}
 
 	observeAll(d, key, "198.51.100.9")
-	if got := d.Drain(); len(got) != 0 {
+	if got := drainAll(d); len(got) != 0 {
 		t.Fatalf("no recovery since the last report: %+v, want none", got)
 	}
 }
@@ -94,12 +98,12 @@ func TestCountsAnAddressOnceAndIPv6ByItsPrefix(t *testing.T) {
 	observeAll(d, key, "203.0.113.1", "203.0.113.1", "::ffff:203.0.113.1")
 	c.at = c.at.Add(time.Minute)
 	observeAll(d, key, "2001:db8:1:2::10", "2001:db8:1:2:ffff::20", "not-an-address", "", "unknown")
-	if got := d.Drain(); len(got) != 0 {
+	if got := drainAll(d); len(got) != 0 {
 		t.Fatalf("one IPv4 address and one IPv6 /64 are two addresses: %+v", got)
 	}
 	c.at = c.at.Add(time.Minute)
 	observeAll(d, key, "2001:db8:1:3::10")
-	got := d.Drain()
+	got := drainAll(d)
 	if len(got) != 1 || got[0].DistinctIPs != 3 {
 		t.Fatalf("a second /64 = %+v, want one report of 3 addresses", got)
 	}
@@ -108,7 +112,7 @@ func TestCountsAnAddressOnceAndIPv6ByItsPrefix(t *testing.T) {
 	}
 }
 
-func TestDrainListsTheWorstFirstAndNamesClientsOnlyWhenReporting(t *testing.T) {
+func TestDrainNamesClientsOnlyOfWhatCrossedAndTakesAsManyAsAsked(t *testing.T) {
 	d, _ := newTestDetector(2, time.Hour)
 	asked := 0
 	labels := func(email string) func() Labels {
@@ -120,39 +124,39 @@ func TestDrainListsTheWorstFirstAndNamesClientsOnlyWhenReporting(t *testing.T) {
 	for i := range 2 {
 		d.Observe(testKey("quiet"), fmt.Sprintf("203.0.113.%d", i+1), labels("quiet@x"))
 	}
-	for i := range 3 {
-		d.Observe(testKey("three"), fmt.Sprintf("198.51.100.%d", i+1), labels("three@x"))
+	for _, sub := range []string{"first", "second", "third"} {
+		for i := range 3 {
+			d.Observe(testKey(sub), fmt.Sprintf("198.51.100.%d", i+1), labels(sub+"@x"))
+		}
 	}
-	wide, _ := newTestDetector(4, time.Hour)
-	for i := range 6 {
-		wide.Observe(testKey("six"), fmt.Sprintf("192.0.2.%d", i+1), labels("six@x"))
-	}
-	if asked != 2 {
+	if asked != 3 {
 		t.Fatalf("client names were asked for %d times, want once per subscription that crossed", asked)
 	}
 
-	got := d.Drain()
-	if len(got) != 1 || got[0].Labels.Emails[0] != "three@x" || got[0].Labels.More != 1 {
-		t.Fatalf("reports = %+v, want the subscription that crossed with its clients", got)
+	// The caller takes two; the third waits for the next call instead of being dropped.
+	taken := 0
+	got := d.Drain(func(Report) bool { taken++; return taken <= 2 })
+	if len(got) != 2 || got[0].Labels.Emails[0] != "first@x" || got[1].Labels.Emails[0] != "second@x" || got[0].Labels.More != 1 {
+		t.Fatalf("first drain = %+v, want the first two in the order they crossed", got)
 	}
+	if rest := drainAll(d); len(rest) != 1 || rest[0].Labels.Emails[0] != "third@x" {
+		t.Fatalf("second drain = %+v, want the one that was left waiting", rest)
+	}
+	if again := drainAll(d); len(again) != 0 {
+		t.Fatalf("reported twice: %+v", again)
+	}
+
 	// Past limit+1 the detector retains no more addresses, so the count is a lower bound.
-	sixth := wide.Drain()
+	wide, _ := newTestDetector(4, time.Hour)
+	for i := range 6 {
+		wide.Observe(testKey("six"), fmt.Sprintf("192.0.2.%d", i+1), nil)
+	}
+	sixth := drainAll(wide)
 	if len(sixth) != 1 || sixth[0].DistinctIPs != 5 || !sixth[0].LowerBound {
 		t.Fatalf("six addresses over a limit of four = %+v, want 5 marked as a lower bound", sixth)
 	}
-	if got[0].Label == sixth[0].Label || len(got[0].Label) != 16 {
-		t.Fatalf("labels %q and %q, want a distinct 16-digit label per detector", got[0].Label, sixth[0].Label)
-	}
-
-	for i := range 4 {
-		d.Observe(testKey("b"), fmt.Sprintf("192.0.2.%d", i+1), nil)
-	}
-	for i := range 3 {
-		d.Observe(testKey("a"), fmt.Sprintf("192.0.2.%d", i+1), nil)
-	}
-	order := d.Drain()
-	if len(order) != 2 || order[0].DistinctIPs != 3 || order[1].DistinctIPs != 3 {
-		t.Fatalf("order = %+v, want two reports capped at limit+1 addresses", order)
+	if got[0].Label == got[1].Label || len(got[0].Label) != 16 {
+		t.Fatalf("labels %q and %q, want a distinct 16-digit label per subscription", got[0].Label, got[1].Label)
 	}
 }
 
@@ -168,7 +172,7 @@ func TestKeepsItsMemoryWithinTheBudget(t *testing.T) {
 	}
 	// The address budget is spent: a third address for sub-0 is not tracked, so it cannot cross.
 	observeAll(d, testKey("sub-0"), "203.0.113.3")
-	if got := d.Drain(); len(got) != 0 || d.totalIPs != 6 {
+	if got := drainAll(d); len(got) != 0 || d.totalIPs != 6 {
 		t.Fatalf("past the budget: %+v with %d addresses retained, want no report and 6", got, d.totalIPs)
 	}
 
@@ -211,14 +215,14 @@ func TestTheActiveDetectorFollowsItsRule(t *testing.T) {
 	Disable()
 	feed()
 	first := Use(2, time.Hour)
-	if got := first.Drain(); len(got) != 0 {
+	if got := drainAll(first); len(got) != 0 {
 		t.Fatalf("fetches seen while the alert was off were reported: %+v", got)
 	}
 	feed()
 	if same := Use(2, time.Hour); same != first {
 		t.Fatal("an unchanged rule started a new detector and lost the window")
 	}
-	if got := first.Drain(); len(got) != 1 {
+	if got := drainAll(first); len(got) != 1 {
 		t.Fatalf("with the alert on: %d reports, want 1", len(got))
 	}
 	if changed := Use(3, time.Hour); changed == first || changed.Limit() != 3 {
@@ -234,7 +238,7 @@ func TestObserveAndDrainShareTheDetector(t *testing.T) {
 	go func() {
 		defer close(done)
 		for range 200 {
-			reported += len(d.Drain())
+			reported += len(drainAll(d))
 		}
 	}()
 	var feeders sync.WaitGroup
@@ -248,7 +252,7 @@ func TestObserveAndDrainShareTheDetector(t *testing.T) {
 	}
 	feeders.Wait()
 	<-done
-	if reported += len(d.Drain()); reported != 5 {
+	if reported += len(drainAll(d)); reported != 5 {
 		t.Fatalf("five subscriptions crossed the limit once each, %d reports", reported)
 	}
 }

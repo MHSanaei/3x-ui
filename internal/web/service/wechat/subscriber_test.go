@@ -202,7 +202,6 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 		Data: &eventbus.SubLeakData{
 			LimitIPs:    3,
 			WindowHours: 12,
-			More:        2,
 			Subscriptions: []eventbus.SubLeak{
 				{
 					Label:                 "sub-fp",
@@ -227,7 +226,6 @@ func TestSubscriber_SubLeakDetected(t *testing.T) {
 		"(+1 approx)",
 		"🔖 other-fp 👤 carol",
 		"🌐 198.51.100.1",
-		"…and 2 more",
 	} {
 		if !strings.Contains(texts[0], want) {
 			t.Errorf("wechat alert lacks %q:\n%s", want, texts[0])

@@ -13,24 +13,31 @@ type SubLeakAlertRule struct {
 }
 
 // GetSubLeakAlertRule returns the rule and whether anything wants it: it is off without the
-// switch, or without an enabled notifier that selected the event.
-func (s *SettingService) GetSubLeakAlertRule() (SubLeakAlertRule, bool) {
-	if on, err := s.GetSubLeakAlertEnable(); err != nil || !on {
-		return SubLeakAlertRule{}, false
+// switch, or without an enabled notifier that selected the event. An error means neither.
+func (s *SettingService) GetSubLeakAlertRule() (SubLeakAlertRule, bool, error) {
+	on, err := s.GetSubLeakAlertEnable()
+	if err != nil {
+		return SubLeakAlertRule{}, false, err
 	}
-	if !s.notifierListens(eventbus.EventSubLeakDetected) {
-		return SubLeakAlertRule{}, false
+	if !on || !s.notifierListens(eventbus.EventSubLeakDetected) {
+		return SubLeakAlertRule{}, false, nil
 	}
 	maxIPs, err := s.GetSubLeakAlertMaxIPs()
-	if err != nil || maxIPs < subleak.MinLimit {
-		maxIPs = subleak.DefaultLimit
+	if err != nil {
+		return SubLeakAlertRule{}, false, err
 	}
 	hours, err := s.GetSubLeakAlertWindowHours()
-	if err != nil || hours < subleak.MinWindowHours {
+	if err != nil {
+		return SubLeakAlertRule{}, false, err
+	}
+	if maxIPs < subleak.MinLimit {
+		maxIPs = subleak.DefaultLimit
+	}
+	if hours < subleak.MinWindowHours {
 		hours = int(subleak.DefaultWindow.Hours())
 	}
 	return SubLeakAlertRule{
 		MaxIPs:      min(maxIPs, subleak.MaxLimit),
 		WindowHours: min(hours, subleak.MaxWindowHours),
-	}, true
+	}, true, nil
 }

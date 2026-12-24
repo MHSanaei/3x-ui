@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
@@ -80,7 +82,7 @@ func (h *subLeakHarness) check() *eventbus.SubLeakData {
 	}
 }
 
-func TestSubLeakAlertNamesEverySubscriptionOfACheckInOneEvent(t *testing.T) {
+func TestSubLeakAlertNamesEverySubscriptionOnceTenPerCheck(t *testing.T) {
 	h := newSubLeakHarness(t)
 	h.rule(true, true, 2)
 	if alert := h.check(); alert != nil {
@@ -95,18 +97,56 @@ func TestSubLeakAlertNamesEverySubscriptionOfACheckInOneEvent(t *testing.T) {
 	if alert == nil {
 		t.Fatal("twelve subscriptions crossed the limit and no alert was published")
 	}
-	if len(alert.Subscriptions) != 10 || alert.More != 2 || alert.LimitIPs != 2 || alert.WindowHours != 1 {
-		t.Fatalf("alert lists %d subscriptions, +%d more, limit %d within %dh; want 10, +2, 2, 1",
-			len(alert.Subscriptions), alert.More, alert.LimitIPs, alert.WindowHours)
+	if len(alert.Subscriptions) != 10 || alert.LimitIPs != 2 || alert.WindowHours != 1 {
+		t.Fatalf("alert lists %d subscriptions, limit %d within %dh; want 10, 2, 1",
+			len(alert.Subscriptions), alert.LimitIPs, alert.WindowHours)
 	}
 	first := alert.Subscriptions[0]
-	if first.DistinctIPs != 3 || len(first.Emails) != 1 || len(first.SampleIPs) != 3 || len(first.Label) != 16 {
-		t.Fatalf("first entry = %+v, want 3 addresses, its client and an opaque label", first)
+	if first.DistinctIPs != 3 || len(first.SampleIPs) != 3 || len(first.Label) != 16 || len(first.Emails) != 1 || first.Emails[0] != "sub-00@x" {
+		t.Fatalf("first entry = %+v, want the first to cross: 3 addresses, its client, an opaque label", first)
 	}
 
+	// The two that did not fit are named by the next check, not counted and forgotten.
 	h.fetch("sub-00", 3)
+	rest := h.check()
+	if rest == nil || len(rest.Subscriptions) != 2 || rest.Subscriptions[0].Emails[0] != "sub-10@x" || rest.Subscriptions[1].Emails[0] != "sub-11@x" {
+		t.Fatalf("second check = %+v, want the two subscriptions the first one left out", rest)
+	}
 	if again := h.check(); again != nil {
-		t.Fatalf("the same subscriptions were reported again: %+v", again)
+		t.Fatalf("a subscription was reported twice: %+v", again)
+	}
+}
+
+// One alert has to fit a single Telegram message, which is refused past 4096 characters.
+func TestSubLeakAlertStopsListingBeforeAMessageGetsTooLong(t *testing.T) {
+	h := newSubLeakHarness(t)
+	h.rule(true, true, 2)
+	h.job.Run()
+	long := strings.Repeat("x", 120) + "@example.test"
+	for i := range 6 {
+		for address := range 3 {
+			subleak.Observe(sha256.Sum256([]byte{byte(i)}), fmt.Sprintf("203.0.113.%d", address+1), func() subleak.Labels {
+				return subleak.Labels{Emails: []string{"a" + long, "b" + long, "c" + long, "d" + long, "e" + long}}
+			})
+		}
+	}
+	listed := 0
+	for range 6 {
+		alert := h.check()
+		if alert == nil {
+			break
+		}
+		runes := 0
+		for _, sub := range alert.Subscriptions {
+			runes += utf8.RuneCountInString(sub.Clients()) + utf8.RuneCountInString(sub.Addresses())
+		}
+		if len(alert.Subscriptions) == 0 || runes > subLeakAlertRunes {
+			t.Fatalf("an alert carries %d subscriptions and %d runes of client text, want at least one and at most %d", len(alert.Subscriptions), runes, subLeakAlertRunes)
+		}
+		listed += len(alert.Subscriptions)
+	}
+	if listed != 6 {
+		t.Fatalf("%d of 6 subscriptions were named across the checks", listed)
 	}
 }
 

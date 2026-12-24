@@ -189,9 +189,6 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 				fields = append(fields, "🌐 "+plain(addresses))
 			}
 		}
-		if data.More > 0 {
-			fields = append(fields, tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
-		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")
 		if data := eventData[eventbus.LoginEventData](event.Data); data != nil {

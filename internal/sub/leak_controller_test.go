@@ -44,6 +44,8 @@ func leakRequest(t *testing.T, router *gin.Engine, method, path, hwid, accept, u
 	return rec
 }
 
+func everyReport(subleak.Report) bool { return true }
+
 func leakOptions(detector *subleak.Detector) []SUBControllerOption {
 	return []SUBControllerOption{
 		WithSUBEncryption(false),
@@ -113,7 +115,7 @@ func TestSubLeakRouteObservationGate(t *testing.T) {
 					t.Fatalf("%s %s status = %d, want %d; body=%s", tc.method, tc.path(subID), rec.Code, tc.wantCode, rec.Body.String())
 				}
 			}
-			if reports := len(detector.Drain()); reports != tc.wantEvents {
+			if reports := len(detector.Drain(everyReport)); reports != tc.wantEvents {
 				t.Fatalf("leak events = %d, want %d", reports, tc.wantEvents)
 			}
 		})
@@ -132,7 +134,7 @@ func TestSubLeakHTMLCustomThemeAndFailedRender(t *testing.T) {
 			t.Fatal(err)
 		}
 		triggerLeakRequests(t, router, http.MethodGet, "/sub/"+subID, "", "text/html", "")
-		if reports := len(detector.Drain()); reports != 1 {
+		if reports := len(detector.Drain(everyReport)); reports != 1 {
 			t.Fatalf("custom theme leak events = %d, want 1", reports)
 		}
 	})
@@ -152,7 +154,7 @@ func TestSubLeakHTMLCustomThemeAndFailedRender(t *testing.T) {
 				t.Fatalf("failed render status = %d, want 500", rec.Code)
 			}
 		}
-		if reports := len(detector.Drain()); reports != 0 {
+		if reports := len(detector.Drain(everyReport)); reports != 0 {
 			t.Fatalf("failed render events = %d, want 0", reports)
 		}
 	})
@@ -176,7 +178,7 @@ func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 				t.Fatalf("rate limited fetch = %d %v", rec.Code, rec.Header())
 			}
 		}
-		if reports := len(detector.Drain()); reports != 0 {
+		if reports := len(detector.Drain(everyReport)); reports != 0 {
 			t.Fatalf("rate limited events = %d, want 0", reports)
 		}
 	})
@@ -192,7 +194,7 @@ func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 				t.Fatalf("disabled page status = %d, want 404", rec.Code)
 			}
 		}
-		if reports := len(detector.Drain()); reports != 0 {
+		if reports := len(detector.Drain(everyReport)); reports != 0 {
 			t.Fatalf("disabled page events = %d, want 0", reports)
 		}
 	})
@@ -206,7 +208,7 @@ func TestSubLeakRateLimitDisabledPageAndInvalidIP(t *testing.T) {
 				t.Fatalf("invalid address fetch status = %d, want 200", rec.Code)
 			}
 		}
-		if reports := len(detector.Drain()); reports != 0 {
+		if reports := len(detector.Drain(everyReport)); reports != 0 {
 			t.Fatalf("invalid address events = %d, want 0", reports)
 		}
 	})
@@ -218,7 +220,7 @@ func TestSubLeakFeedCarriesClientsButNotTheSubscriptionID(t *testing.T) {
 	router, subID := initHwidSubRouter(t, 0, leakOptions(detector)...)
 	triggerLeakRequests(t, router, http.MethodGet, "/sub/"+subID, "", "", "")
 
-	reports := detector.Drain()
+	reports := detector.Drain(everyReport)
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d, want 1", len(reports))
 	}

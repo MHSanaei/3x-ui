@@ -85,11 +85,10 @@ type ClientTrafficUsage struct {
 	Bytes int64
 }
 
-// SubLeakData reports the subscriptions one check found fetched from more than LimitIPs
-// distinct addresses within WindowHours; More counts those it does not list.
+// SubLeakData reports subscriptions one check found fetched from more than LimitIPs distinct
+// addresses within WindowHours. What does not fit one alert follows in the next.
 type SubLeakData struct {
 	Subscriptions []SubLeak
-	More          int
 	LimitIPs      int
 	WindowHours   int
 }

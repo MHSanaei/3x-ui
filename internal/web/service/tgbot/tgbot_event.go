@@ -176,7 +176,7 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 		if !ok || len(data.Subscriptions) == 0 {
 			return ""
 		}
-		lines := make([]string, 0, 3*len(data.Subscriptions)+1)
+		lines := make([]string, 0, 3*len(data.Subscriptions))
 		for _, sub := range data.Subscriptions {
 			lines = append(lines, "⚠️ "+t.I18nBot("tgbot.messages.subLeakDetected",
 				"Count=="+sub.DistinctIPsLabel(),
@@ -190,9 +190,6 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 			if addresses := sub.Addresses(); addresses != "" {
 				lines = append(lines, "🌐 "+html.EscapeString(oneLine(addresses)))
 			}
-		}
-		if data.More > 0 {
-			lines = append(lines, t.I18nBot("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
 		}
 		return header + strings.Join(lines, "\n")
 

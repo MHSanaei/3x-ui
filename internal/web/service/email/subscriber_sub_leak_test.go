@@ -27,7 +27,6 @@ func TestFormatMessageListsEverySubscriptionOfASharingAlert(t *testing.T) {
 		Data: &eventbus.SubLeakData{
 			LimitIPs:    5,
 			WindowHours: 24,
-			More:        3,
 			Subscriptions: []eventbus.SubLeak{
 				{
 					Label:                 "0123456789abcdef",
@@ -54,7 +53,6 @@ func TestFormatMessageListsEverySubscriptionOfASharingAlert(t *testing.T) {
 		"(+2 approx)",
 		"198.51.100.1",
 		"carol",
-		"…and 3 more",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("email missing %q\nbody: %s", want, body)

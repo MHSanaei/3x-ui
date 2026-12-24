@@ -249,37 +249,38 @@ func (d *Detector) recordLocked(key Key, ip netip.Addr) (*bucket, []string) {
 	return b, warnings
 }
 
-// Drain returns the subscriptions that went over the limit since the last call, the one with
-// the most addresses first, and marks them reported.
-func (d *Detector) Drain() []Report {
+// Drain returns the subscriptions that went over the limit, in the order they crossed it, and
+// marks them reported. It stops at the first one take declines: that one and the rest wait.
+func (d *Detector) Drain(take func(Report) bool) []Report {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
-	crossed := d.crossed
-	d.crossed = nil
 	var reports []Report
-	for _, key := range crossed {
+	for len(d.crossed) > 0 {
+		key := d.crossed[0]
 		b := d.buckets[key]
-		if b == nil || !b.queued {
-			continue
+		if b != nil && b.queued && len(b.ips) > d.limit {
+			report := Report{
+				Label:       d.label(key),
+				Labels:      b.labels,
+				DistinctIPs: len(b.ips),
+				LowerBound:  b.truncated,
+				SampleIPs:   recentAddresses(b.ips, sampleIPCap),
+			}
+			if !take(report) {
+				break
+			}
+			b.reportedAt, b.recovered, b.labels = now, false, Labels{}
+			reports = append(reports, report)
 		}
-		b.queued = false
-		if len(b.ips) <= d.limit {
-			continue
+		if b != nil {
+			b.queued = false
 		}
-		b.reportedAt, b.recovered = now, false
-		reports = append(reports, Report{
-			Label:       d.label(key),
-			Labels:      b.labels,
-			DistinctIPs: len(b.ips),
-			LowerBound:  b.truncated,
-			SampleIPs:   recentAddresses(b.ips, sampleIPCap),
-		})
-		b.labels = Labels{}
+		d.crossed = d.crossed[1:]
 	}
-	slices.SortFunc(reports, func(a, b Report) int {
-		return cmp.Or(cmp.Compare(b.DistinctIPs, a.DistinctIPs), cmp.Compare(a.Label, b.Label))
-	})
+	if len(d.crossed) == 0 {
+		d.crossed = nil
+	}
 	return reports
 }
 

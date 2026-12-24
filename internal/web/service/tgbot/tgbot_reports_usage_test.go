@@ -425,7 +425,6 @@ func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
 		Data: &eventbus.SubLeakData{
 			LimitIPs:    5,
 			WindowHours: 24,
-			More:        2,
 			Subscriptions: []eventbus.SubLeak{
 				{
 					Label:                 "0123456789abcdef",
@@ -443,7 +442,7 @@ func TestFormatEventMessage_SubLeakDetected(t *testing.T) {
 	for _, want := range []string{
 		"⚠️ Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours\n🔖 <code>0123456789abcdef</code> 👤 a&lt;b&gt;, evil person, zzz",
 		"(+1 approx)\n🌐 198.51.100.1, 198.51.100.2\n",
-		"⚠️ Suspected subscription sharing: 7 distinct addresses (limit 5) within 24 hours\n🔖 <code>fedcba9876543210</code> 👤 carol\n🌐 203.0.113.9\n…and 2 more",
+		"⚠️ Suspected subscription sharing: 7 distinct addresses (limit 5) within 24 hours\n🔖 <code>fedcba9876543210</code> 👤 carol\n🌐 203.0.113.9",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("message missing %q:\n%s", want, got)
