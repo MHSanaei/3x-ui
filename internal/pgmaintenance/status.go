@@ -245,6 +245,9 @@ func WithVerifiedEnrollment(ctx context.Context, dsn, expectedTarget string, act
 	if err != nil || current != e {
 		return errors.New("PostgreSQL maintenance enrollment changed before activation")
 	}
+	if SetupPublicationIncomplete() {
+		return errors.New("PostgreSQL maintenance setup publication is incomplete; re-run host setup or uninstall before enabling")
+	}
 	if err := checkStateAndMarkersForSetup(); err != nil {
 		return err
 	}
@@ -280,6 +283,9 @@ func WithVerifiedEnrollment(ctx context.Context, dsn, expectedTarget string, act
 	}
 	if err := coord.Check(ctx); err != nil {
 		return err
+	}
+	if SetupPublicationIncomplete() {
+		return errors.New("PostgreSQL maintenance setup publication is incomplete; re-run host setup or uninstall before enabling")
 	}
 	return activate()
 }

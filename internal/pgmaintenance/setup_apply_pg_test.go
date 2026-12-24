@@ -472,6 +472,19 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 
 	// 6b. If DisableAndStopTimer itself fails during fail-closed handling, report truthfully and never claim disabled.
 	t.Run("incomplete_rollback_reports_disable_failure_truthfully", func(t *testing.T) {
+		if _, cleanErr := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV1, ServiceSrc: svcV1, TimerSrc: timerV1, RunnerUID: -1, RunnerGID: -1},
+			Timer:           &fakeTimerController{},
+			StageEnrollment: makeStageEnroll("v1"),
+		}); cleanErr != nil {
+			t.Fatalf("reset v1: %v", cleanErr)
+		}
+		if err := WriteState(StatePath(), seededState); err != nil {
+			t.Fatal(err)
+		}
 		disableFailTimer := &fakeTimerController{enabled: false, active: true, failDisable: errors.New("systemctl disable failed")}
 		_, err := ApplySetup(ctx, ApplySetupRequest{
 			PanelDSN:        panelDSN,
@@ -503,6 +516,121 @@ func TestApplySetupContinuousCoordinationAndRollback(t *testing.T) {
 			for _, m := range matches {
 				_ = os.Remove(m)
 			}
+		}
+	})
+
+	// 6c. Marker unlink succeeded but directory sync failed: re-establish guard durably before rollback,
+	// or if re-establishment also fails, fail closed truthfully without claiming the guard exists.
+	t.Run("marker_unlink_sync_failure_reestablishes_or_reports_truthfully", func(t *testing.T) {
+		// Reset cleanly to v1 first.
+		_, cleanErr := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV1, ServiceSrc: svcV1, TimerSrc: timerV1, RunnerUID: -1, RunnerGID: -1},
+			Timer:           &fakeTimerController{},
+			StageEnrollment: makeStageEnroll("v1"),
+		})
+		if cleanErr != nil {
+			t.Fatalf("reset v1: %v", cleanErr)
+		}
+		if err := WriteState(StatePath(), seededState); err != nil {
+			t.Fatal(err)
+		}
+
+		syncFailErr := errors.New("injected stateDir sync EIO")
+		// Case A: StateDir sync fails persistently after marker unlink -> re-establish fails -> fail closed truthfully.
+		persistentTimer := &fakeTimerController{enabled: true, active: true}
+		seenFinalLease := false
+		_, err := ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+			Timer:           persistentTimer,
+			StageEnrollment: makeStageEnroll("v2"),
+			beforePublishStep: func(step string) error {
+				if step == "final_lease_check" {
+					seenFinalLease = true
+				}
+				return nil
+			},
+			syncDirFn: func(dir string) error {
+				if seenFinalLease && dir == stateDir {
+					return syncFailErr
+				}
+				return syncDir(dir)
+			},
+		})
+		if !errors.As(err, &se) || se.Reason != "bundle_publication_failed_closed" {
+			t.Fatalf("persistent marker sync failure err = %v, want bundle_publication_failed_closed", err)
+		}
+		if !errors.Is(err, syncFailErr) || !strings.Contains(se.Guidance, "could not be durably preserved") {
+			t.Fatalf("guidance must truthfully report missing guard and sync error: guidance=%q err=%v", se.Guidance, err)
+		}
+		if persistentTimer.enabled || persistentTimer.active {
+			t.Fatalf("timer not disabled on guard re-establish failure: %+v", persistentTimer)
+		}
+		// Clean up retained backups from Case A before Case B.
+		for _, pat := range []string{
+			filepath.Join(filepath.Dir(runnerBin), ".3x-ui-pg-maintenance.bak.*"),
+			filepath.Join(stateDir, ".*.bak.*"),
+			filepath.Join(unitDir, ".*.bak.*"),
+		} {
+			if matches, _ := filepath.Glob(pat); len(matches) > 0 {
+				for _, m := range matches {
+					_ = os.Remove(m)
+				}
+			}
+		}
+
+		// Case B: StateDir sync fails once right after marker unlink, then succeeds when re-establishing guard.
+		_, cleanErr = ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV1, ServiceSrc: svcV1, TimerSrc: timerV1, RunnerUID: -1, RunnerGID: -1},
+			Timer:           &fakeTimerController{},
+			StageEnrollment: makeStageEnroll("v1"),
+		})
+		if cleanErr != nil {
+			t.Fatalf("reset v1 for case B: %v", cleanErr)
+		}
+		if err := WriteState(StatePath(), seededState); err != nil {
+			t.Fatal(err)
+		}
+		oneShotTimer := &fakeTimerController{enabled: true, active: true}
+		seenFinalLease = false
+		failedOnce := false
+		_, err = ApplySetup(ctx, ApplySetupRequest{
+			PanelDSN:        panelDSN,
+			MaintainDSN:     panelDSN,
+			Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+			Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+			Timer:           oneShotTimer,
+			StageEnrollment: makeStageEnroll("v2"),
+			beforePublishStep: func(step string) error {
+				if step == "final_lease_check" {
+					seenFinalLease = true
+				}
+				return nil
+			},
+			syncDirFn: func(dir string) error {
+				if seenFinalLease && !failedOnce && dir == stateDir {
+					failedOnce = true
+					return syncFailErr
+				}
+				return syncDir(dir)
+			},
+		})
+		if !errors.As(err, &se) || se.Reason != "bundle_publication_rolled_back" {
+			t.Fatalf("one-shot marker sync failure err = %v, want bundle_publication_rolled_back", err)
+		}
+		if !oneShotTimer.enabled || !oneShotTimer.active || SetupPublicationIncomplete() {
+			t.Fatalf("clean rollback after guard re-establish did not restore coherent state: timer=%+v guard=%t", oneShotTimer, SetupPublicationIncomplete())
+		}
+		if runnerBytes, err := os.ReadFile(runnerBin); err != nil || !strings.Contains(string(runnerBytes), "runner-v1") {
+			t.Fatalf("rollback did not restore v1 runner: %q, %v", string(runnerBytes), err)
 		}
 	})
 
@@ -875,8 +1003,48 @@ func TestApplySetupAbruptKillFailClosed(t *testing.T) {
 	if lockInfoAfter, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoAfter) {
 		t.Fatalf("abrupt kill altered host lock inode: %v", err)
 	}
+	origBakPath := runnerBaks[0]
 
-	// Explicit retry succeeds cleanly, clears publication guard, commits v2, and keeps lock inode & cooldown history.
+	// A FAILED retry over the inherited incomplete installation must NEVER clear publication.in_progress
+	// or restore a timer even when that retry's own rollback succeeds cleanly.
+	var se *SetupError
+	_, retryFailErr := ApplySetup(ctx, ApplySetupRequest{
+		PanelDSN:        panelDSN,
+		MaintainDSN:     panelDSN,
+		Plan:            ApplySetupPlan{DataDir: dataDir, PGRepackPath: fakeRepack, SystemID: sysID},
+		Paths:           BundlePaths{StateDir: stateDir, RunnerBin: runnerBin, UnitDir: unitDir, PanelBin: panelV2, ServiceSrc: svcV2, TimerSrc: timerV2, RunnerUID: -1, RunnerGID: -1},
+		Timer:           timerCtrl,
+		StageEnrollment: stageEnroll,
+		beforePublishStep: func(step string) error {
+			if step == "publish_enrollment" {
+				return errors.New("injected second retry failure")
+			}
+			return nil
+		},
+	})
+	if !errors.As(retryFailErr, &se) || se.Reason != "bundle_publication_failed_closed" {
+		t.Fatalf("failed retry over inherited guard err = %v, want bundle_publication_failed_closed", retryFailErr)
+	}
+	if !SetupPublicationIncomplete() {
+		t.Fatal("failed retry cleared inherited publication.in_progress guard")
+	}
+	if afterFailRetryTimer := timerCtrl.read(); afterFailRetryTimer.Enabled || afterFailRetryTimer.Active {
+		t.Fatalf("failed retry re-enabled or restarted timer over incomplete bundle: %+v", afterFailRetryTimer)
+	}
+	if st, runErr := NewRunner().Run(ctx); runErr == nil || st.Reason != "setup_publication_incomplete" {
+		t.Fatalf("runner ran after failed retry over inherited guard: state=%+v err=%v", st, runErr)
+	}
+	if err := WithVerifiedEnrollment(ctx, panelDSN, "", func() error { return nil }); err == nil || !strings.Contains(err.Error(), "publication is incomplete") {
+		t.Fatalf("activation accepted bundle after failed retry over inherited guard: %v", err)
+	}
+	if bakBytes, err := os.ReadFile(origBakPath); err != nil || !strings.Contains(string(bakBytes), "runner-v1") {
+		t.Fatalf("failed retry removed or altered original SIGKILL recovery backup %s: %v", origBakPath, err)
+	}
+	if lockInfoMid, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoMid) {
+		t.Fatalf("failed retry altered host lock inode: %v", err)
+	}
+
+	// Explicit successful retry clears publication guard, commits v2, and keeps lock inode & cooldown history.
 	resRetry, err := ApplySetup(ctx, ApplySetupRequest{
 		PanelDSN:        panelDSN,
 		MaintainDSN:     panelDSN,
@@ -896,5 +1064,143 @@ func TestApplySetupAbruptKillFailClosed(t *testing.T) {
 	}
 	if lockInfoFinal, err := os.Lstat(lockPath); err != nil || !os.SameFile(lockInfoBefore, lockInfoFinal) {
 		t.Fatalf("retry changed host lock inode: %v", err)
+	}
+}
+
+func TestSetupPublicationIncompleteFailsClosedOnStatError(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "regular-file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(StateDirEnv, notADir)
+	if !SetupPublicationIncomplete() {
+		t.Fatal("SetupPublicationIncomplete returned false on non-ENOENT Lstat error")
+	}
+}
+
+func TestPostLockPublicationGuardRecheck(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux host")
+	}
+	adminConn, _, panelDSN, panelRole, _, dataDir := setupDisposableProvisionDB(t, "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE", true)
+	stateDir := t.TempDir()
+	t.Setenv(StateDirEnv, stateDir)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Grant pg_control_system so resolvePanelTarget verifies the target cleanly.
+	quotedPanel := `"` + strings.ReplaceAll(panelRole, `"`, `""`) + `"`
+	if _, err := adminConn.Exec(ctx, "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "+quotedPanel); err != nil {
+		t.Fatal(err)
+	}
+
+	var sysID string
+	if err := adminConn.QueryRow(ctx, `SELECT system_identifier::text FROM pg_catalog.pg_control_system()`).Scan(&sysID); err != nil {
+		t.Fatal(err)
+	}
+	session, err := OpenPreflightSession(ctx, panelDSN)
+	if err != nil {
+		t.Fatalf("OpenPreflightSession: %v", err)
+	}
+	e := Enrollment{
+		Version:            EnrollmentVersion,
+		Database:           session.Config.Database,
+		Host:               session.Config.Host,
+		Port:               session.Config.Port,
+		SystemIdentifier:   sysID,
+		DatabaseOID:        session.DatabaseOID,
+		RelationOID:        session.RelationOID,
+		PgRepackVersion:    "1.5.3",
+		PgstattupleVersion: "1.5",
+		DataDir:            dataDir,
+		EnrolledUTC:        time.Now().UTC().Add(-time.Minute),
+	}
+	session.Close()
+	if err := WriteEnrollment(EnrollmentPath(), e); err != nil {
+		t.Fatal(err)
+	}
+	initialState := newState()
+	initialState.EnrolledTarget = TargetKey(e)
+	initialState.LastObservedUTC = time.Now().UTC()
+	if err := WriteState(StatePath(), initialState); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := hostLockPath(e.Host, e.Port, e.Database)
+
+	// 1. WithVerifiedEnrollment passes early pre-lock check, blocks on hostLock, then sees publication.in_progress after lock release.
+	heldLock, err := acquireHostLock(ctx, lockPath, true)
+	if err != nil {
+		t.Fatalf("acquire exclusive hostLock: %v", err)
+	}
+	activated := false
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- WithVerifiedEnrollment(ctx, panelDSN, "", func() error {
+			activated = true
+			return nil
+		})
+	}()
+	// Give the goroutine time to pass the pre-lock check and block inside acquireHostLock.
+	time.Sleep(150 * time.Millisecond)
+	if err := writeDurablePublicationMarker(SetupPublicationMarkerPath(), stateDir, syncDir); err != nil {
+		_ = heldLock.Close()
+		t.Fatal(err)
+	}
+	_ = heldLock.Close()
+
+	if err := <-errCh; err == nil || !strings.Contains(err.Error(), "publication is incomplete") {
+		t.Fatalf("WithVerifiedEnrollment after post-lock guard = %v, want publication incomplete refusal", err)
+	}
+	if activated {
+		t.Fatal("WithVerifiedEnrollment invoked activate() despite post-lock publication guard")
+	}
+
+	// 2. Runner.Run substantive path passes pre-lock check, blocks on hostLock, then refuses after lock release without mutating state.
+	if err := os.Remove(SetupPublicationMarkerPath()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := adminConn.Exec(ctx, `UPDATE public.settings SET value = 'true' WHERE key = 'postgresAutoMaintenanceEnabled'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminConn.Exec(ctx, `UPDATE public.settings SET value = $1 WHERE key = 'postgresAutoMaintenanceTime'`, now.Format("15:04")); err != nil {
+		t.Fatal(err)
+	}
+	fakeRepack := filepath.Join(t.TempDir(), "pg_repack")
+	if err := os.WriteFile(fakeRepack, []byte("#!/bin/sh\necho 'pg_repack 1.5.3'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(DSNEnv, panelDSN)
+	t.Setenv(DataDirEnv, dataDir)
+	t.Setenv(PGRepackEnv, fakeRepack)
+
+	heldLock2, err := acquireHostLock(ctx, lockPath, true)
+	if err != nil {
+		t.Fatalf("acquire exclusive hostLock2: %v", err)
+	}
+	type runRes struct {
+		st  State
+		err error
+	}
+	runCh := make(chan runRes, 1)
+	go func() {
+		st, err := (&Runner{Now: func() time.Time { return now }, LoadConfig: LoadRunnerConfig}).Run(ctx)
+		runCh <- runRes{st: st, err: err}
+	}()
+	time.Sleep(150 * time.Millisecond)
+	if err := writeDurablePublicationMarker(SetupPublicationMarkerPath(), stateDir, syncDir); err != nil {
+		_ = heldLock2.Close()
+		t.Fatal(err)
+	}
+	_ = heldLock2.Close()
+
+	res := <-runCh
+	if res.err == nil || res.st.Reason != "setup_publication_incomplete" {
+		t.Fatalf("Runner.Run after post-lock guard = %+v, err=%v; want setup_publication_incomplete", res.st, res.err)
+	}
+	persisted, err := ReadState(StatePath())
+	if err != nil || persisted.LastAttemptLocalDate != "" || !persisted.UpdatedUTC.Equal(initialState.UpdatedUTC) {
+		t.Fatalf("Runner.Run mutated state despite post-lock guard: got=%+v want=%+v err=%v", persisted, initialState, err)
 	}
 }

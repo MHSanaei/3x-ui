@@ -227,6 +227,10 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 			return state, nil
 		}
 		defer lock.Close()
+		if SetupPublicationIncomplete() {
+			return State{Version: StateVersion, Outcome: OutcomePreflightFailed, Reason: "setup_publication_incomplete"},
+				errors.New("PostgreSQL maintenance setup publication was interrupted; re-run host setup or uninstall first")
+		}
 		if current, err := ReadState(statePath); err == nil && current.UpdatedUTC.Equal(state.UpdatedUTC) && CheckNoActiveMarkers() == nil {
 			if sandboxReason != "" || sandboxErr != nil {
 				if sandboxReason == "" {
@@ -271,6 +275,11 @@ func (r *Runner) Run(ctx context.Context) (State, error) {
 		return state, err
 	}
 	defer hostLock.Close()
+	if SetupPublicationIncomplete() {
+		cancelLock()
+		return State{Version: StateVersion, Outcome: OutcomePreflightFailed, Reason: "setup_publication_incomplete"},
+			errors.New("PostgreSQL maintenance setup publication was interrupted; re-run host setup or uninstall first")
+	}
 	currentState, err := ReadState(statePath)
 	if err != nil || currentState != state {
 		cancelLock()
@@ -447,6 +456,9 @@ func recordIdlePreflightFailure(ctx context.Context, statePath string, enrollmen
 		return state
 	}
 	defer lock.Close()
+	if SetupPublicationIncomplete() {
+		return state
+	}
 	current, err := ReadState(statePath)
 	if err != nil || !current.UpdatedUTC.Equal(state.UpdatedUTC) || current.RecoveryRequired || CheckNoActiveMarkers() != nil {
 		return state

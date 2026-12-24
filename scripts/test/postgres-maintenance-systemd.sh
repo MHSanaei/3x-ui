@@ -76,7 +76,7 @@ CREATE TABLE public.clients (
   uuid text NOT NULL,
   comment text NOT NULL,
   enable boolean NOT NULL DEFAULT true
-);
+) WITH (autovacuum_enabled = false, toast.autovacuum_enabled = false);
 ALTER TABLE public.settings OWNER TO "$owner_role";
 ALTER TABLE public.clients OWNER TO "$owner_role";
 ALTER SEQUENCE public.clients_id_seq OWNER TO "$owner_role";
@@ -94,6 +94,32 @@ FROM generate_series(1, 52000) AS i;
 DELETE FROM public.clients WHERE id <= (SELECT max(id) * 95 / 100 FROM public.clients);
 VACUUM (ANALYZE) public.clients;
 SQL
+}
+
+snapshot_clients_metrics() {
+  local target_db="$1"
+  pg_psql -qAt -d "$target_db" -c "SELECT
+    pg_total_relation_size('public.clients'),
+    pg_relation_size('public.clients'),
+    pg_indexes_size('public.clients'),
+    pg_relation_filenode('public.clients'::regclass),
+    COALESCE(pg_relation_filenode(c.reltoastrelid), 0),
+    COALESCE((SELECT string_agg(i.indexrelid::regclass::text || '=' || pg_relation_filenode(i.indexrelid), ',' ORDER BY i.indexrelid::regclass::text)
+              FROM pg_index i WHERE i.indrelid = c.oid), '')
+  FROM pg_class c WHERE c.oid = 'public.clients'::regclass"
+}
+
+dump_safe_maintenance_diagnostics() {
+  local label="$1" before_m="$2" after_m="$3" sched="$4"
+  echo "DIAG [$label] local_time=$(date '+%Y-%m-%d %H:%M:%S %Z') schedule=$sched" >&2
+  echo "DIAG [$label] before(total|heap|idx|filenode|toast_node|idx_nodes)=$before_m" >&2
+  echo "DIAG [$label] after(total|heap|idx|filenode|toast_node|idx_nodes)=$after_m" >&2
+  echo "DIAG [$label] compaction_marker_present=$([[ -e "$STATE_DIR/compaction.operation" ]] && echo true || echo false)" >&2
+  if [[ -f "$STATE_DIR/state.json" ]]; then
+    echo "DIAG [$label] state.json:" >&2
+    grep -E '"(outcome|reason|last_attempt_utc|last_attempt_local_date|last_success_utc|last_observed_utc|recovery_required)"' "$STATE_DIR/state.json" >&2 || true
+  fi
+  journalctl -u 3x-ui-pg-maintenance.service --no-pager -n 30 >&2 || true
 }
 
 wait_for_compaction() {
@@ -147,7 +173,8 @@ cat >"$PANEL_ENV" <<EOF
 XUI_DB_TYPE=postgres
 XUI_DB_DSN=postgres://$ROLE:$PASSWORD@127.0.0.1:$fixture_port/$DB?sslmode=disable
 EOF
-size_before=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
+phase1_before=$(snapshot_clients_metrics "$DB")
+IFS='|' read -r size_before heap_before _ filenode_before toast_before idx_nodes_before <<<"$phase1_before"
 [[ "$size_before" -ge 67108864 ]] || { echo "phase 1 fixture not bloated: $size_before" >&2; exit 1; }
 
 (
@@ -168,10 +195,20 @@ systemctl is-enabled 3x-ui-pg-maintenance.timer >/dev/null
 systemctl is-active 3x-ui-pg-maintenance.timer >/dev/null
 
 systemctl start 3x-ui-pg-maintenance.service
-size_disabled=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
-[[ "$size_disabled" == "$size_before" ]] || { echo "disabled run changed relation size" >&2; exit 1; }
+phase1_disabled=$(snapshot_clients_metrics "$DB")
+IFS='|' read -r size_disabled heap_disabled _ filenode_disabled toast_disabled idx_nodes_disabled <<<"$phase1_disabled"
+if [[ "$filenode_disabled" != "$filenode_before" || "$toast_disabled" != "$toast_before" || "$idx_nodes_disabled" != "$idx_nodes_before" || "$heap_disabled" != "$heap_before" || "$size_disabled" != "$size_before" ]]; then
+  dump_safe_maintenance_diagnostics "phase1-disabled" "$phase1_before" "$phase1_disabled" "03:00"
+  echo "disabled run changed relation filenode or size" >&2
+  exit 1
+fi
 grep -q '"outcome": "ready"' "$STATE_DIR/state.json" || { echo "disabled run overwrote enrollment state" >&2; exit 1; }
 grep -Eq '"last_observed_utc": "[1-9][0-9]{3}-' "$STATE_DIR/state.json" || { echo "disabled timer observation missing" >&2; exit 1; }
+if grep -Eq '"last_attempt_(utc|local_date)"|"last_success_utc"' "$STATE_DIR/state.json"; then
+  dump_safe_maintenance_diagnostics "phase1-disabled-attempt" "$phase1_before" "$phase1_disabled" "03:00"
+  echo "disabled run recorded an attempt or success unexpectedly" >&2
+  exit 1
+fi
 
 if [[ "$(date +%H%M)" -ge 2355 ]]; then
   sleep_until=$(( $(date -d 'tomorrow 00:00:05' +%s) ))
@@ -184,8 +221,13 @@ pg_psql -qAt -d "$DB" -v ON_ERROR_STOP=1 -c \
 wait_for_compaction
 [[ "$(stat -c '%U' "$STATE_DIR/state.json")" == xui-pg-maintenance ]] || { echo "state not owned by runner" >&2; exit 1; }
 [[ ! -e "$STATE_DIR/compaction.operation" ]] || { echo "compaction marker left behind" >&2; exit 1; }
-size_after=$(pg_psql -qAt -d "$DB" -c "SELECT pg_total_relation_size('public.clients')")
-[[ "$size_after" -lt "$size_before" ]] || { echo "phase 1 did not compact clients: before=$size_before after=$size_after" >&2; exit 1; }
+phase1_after=$(snapshot_clients_metrics "$DB")
+IFS='|' read -r size_after _ _ filenode_after _ _ <<<"$phase1_after"
+if [[ "$filenode_after" == "$filenode_before" || "$size_after" -ge "$size_before" ]]; then
+  dump_safe_maintenance_diagnostics "phase1-compaction" "$phase1_before" "$phase1_after" "$schedule"
+  echo "phase 1 did not rewrite/compact clients: before=$size_before after=$size_after filenode=$filenode_before->$filenode_after" >&2
+  exit 1
+fi
 journalctl -u 3x-ui-pg-maintenance.service --no-pager -n 20 | grep -q 'postgres maintenance: outcome=completed_verified' || {
   echo "journal missing verified outcome" >&2; exit 1;
 }
@@ -237,7 +279,8 @@ cat >"$PANEL_ENV" <<EOF
 XUI_DB_TYPE=postgres
 XUI_DB_DSN=postgres://$AUTO_ROLE:$PASSWORD@127.0.0.1:$fixture_port/$AUTO_DB?sslmode=disable
 EOF
-auto_size_before=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
+auto_before=$(snapshot_clients_metrics "$AUTO_DB")
+IFS='|' read -r auto_size_before auto_heap_before _ auto_filenode_before auto_toast_before auto_idx_nodes_before <<<"$auto_before"
 [[ "$auto_size_before" -ge 67108864 ]] || { echo "phase 2 fixture not bloated: $auto_size_before" >&2; exit 1; }
 
 setup_out=$(bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --provision --enable-timer --enable-setting)
@@ -245,8 +288,18 @@ if grep -q "$PASSWORD" <<<"$setup_out"; then
   echo "setup output leaked DSN password" >&2
   exit 1
 fi
-auto_size_after_setup=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
-[[ "$auto_size_after_setup" == "$auto_size_before" ]] || { echo "one-step setup forced compaction unexpectedly" >&2; exit 1; }
+auto_after_setup=$(snapshot_clients_metrics "$AUTO_DB")
+IFS='|' read -r auto_size_after_setup auto_heap_after_setup _ auto_filenode_after_setup auto_toast_after_setup auto_idx_nodes_after_setup <<<"$auto_after_setup"
+if [[ "$auto_filenode_after_setup" != "$auto_filenode_before" || "$auto_toast_after_setup" != "$auto_toast_before" || "$auto_idx_nodes_after_setup" != "$auto_idx_nodes_before" || "$auto_heap_after_setup" != "$auto_heap_before" || "$auto_size_after_setup" != "$auto_size_before" ]]; then
+  dump_safe_maintenance_diagnostics "phase2-after-setup" "$auto_before" "$auto_after_setup" "$custom_sched"
+  echo "one-step setup altered clients filenode or size unexpectedly" >&2
+  exit 1
+fi
+if grep -Eq '"last_attempt_(utc|local_date)"|"last_success_utc"' "$STATE_DIR/state.json" || [[ -e "$STATE_DIR/compaction.operation" ]]; then
+  dump_safe_maintenance_diagnostics "phase2-attempt-check" "$auto_before" "$auto_after_setup" "$custom_sched"
+  echo "one-step setup recorded an unexpected compaction attempt or marker" >&2
+  exit 1
+fi
 
 enabled_val=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceEnabled'")
 sched_val=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
@@ -259,12 +312,19 @@ status_kv=$(/usr/local/x-ui/x-ui pg-maint-status --format=kv)
 grep -qx 'panel_status=ready' <<<"$status_kv" || { printf 'expected panel_status=ready, got:\n%s\n' "$status_kv" >&2; exit 1; }
 grep -qx 'runner_observed_fresh=true' <<<"$status_kv" || { printf 'expected fresh runner observation, got:\n%s\n' "$status_kv" >&2; exit 1; }
 
-# 2c. Repeat one-step setup is idempotent and preserves schedule and fresh readiness.
+# 2c. Repeat one-step setup is idempotent and preserves schedule, filenode, and fresh readiness.
 bash "$REPO_ROOT/scripts/install-postgres-maintenance.sh" --provision --enable-timer --enable-setting >/dev/null
 sched_val_repeat=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT value FROM public.settings WHERE key = 'postgresAutoMaintenanceTime'")
 [[ "$sched_val_repeat" == "$custom_sched" ]] || { echo "repeat setup altered schedule: $sched_val_repeat" >&2; exit 1; }
+auto_pre_compact=$(snapshot_clients_metrics "$AUTO_DB")
+IFS='|' read -r pre_compact_size _ _ pre_compact_filenode _ _ <<<"$auto_pre_compact"
+if [[ "$pre_compact_filenode" != "$auto_filenode_before" ]]; then
+  dump_safe_maintenance_diagnostics "phase2-repeat-setup" "$auto_before" "$auto_pre_compact" "$custom_sched"
+  echo "repeat setup rewrote public.clients unexpectedly" >&2
+  exit 1
+fi
 
-# 2d. Trigger scheduled compaction on the next minute via the active systemd timer.
+# 2d. Positive control: trigger scheduled compaction on the next minute via the active systemd timer.
 if [[ "$(date +%H%M)" -ge 2355 ]]; then
   sleep_until=$(( $(date -d 'tomorrow 00:00:05' +%s) ))
   while (( $(date +%s) < sleep_until )); do sleep 2; done
@@ -273,7 +333,12 @@ now_sched=$(date +%H:%M)
 pg_psql -qAt -d "$AUTO_DB" -v ON_ERROR_STOP=1 -c \
   "UPDATE public.settings SET value = '$now_sched' WHERE key = 'postgresAutoMaintenanceTime'"
 wait_for_compaction
-auto_size_after=$(pg_psql -qAt -d "$AUTO_DB" -c "SELECT pg_total_relation_size('public.clients')")
-[[ "$auto_size_after" -lt "$auto_size_before" ]] || { echo "phase 2 did not compact clients: before=$auto_size_before after=$auto_size_after" >&2; exit 1; }
+auto_after_compact=$(snapshot_clients_metrics "$AUTO_DB")
+IFS='|' read -r auto_size_after _ _ auto_filenode_after _ _ <<<"$auto_after_compact"
+if [[ "$auto_filenode_after" == "$pre_compact_filenode" || "$auto_size_after" -ge "$pre_compact_size" ]]; then
+  dump_safe_maintenance_diagnostics "phase2-compaction" "$auto_pre_compact" "$auto_after_compact" "$now_sched"
+  echo "phase 2 did not rewrite/compact clients: before=$pre_compact_size after=$auto_size_after filenode=$pre_compact_filenode->$auto_filenode_after" >&2
+  exit 1
+fi
 
 echo "systemd PostgreSQL maintenance test passed on PG $pg_major: phase1=($size_before->$size_after) phase2=($auto_size_before->$auto_size_after)"

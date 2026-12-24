@@ -130,6 +130,7 @@ type ApplySetupRequest struct {
 	StageEnrollment    func(ctx context.Context, coordOwner database.PostgresCoordinationOwner, stagedRunnerPath string, plan ApplySetupPlan) (Enrollment, State, error)
 	beforePublishStep  func(step string) error
 	beforeRollbackStep func(step string) error
+	syncDirFn          func(dir string) error
 }
 
 // ApplySetupResult summarizes the committed bundle and prior timer state.
@@ -173,12 +174,21 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	}
 	publishStarted := false
 	timerDisabledForPublish := false
+	inheritedPubGuard := false
 	defer func() {
 		if publishStarted || retErr == nil {
 			return
 		}
 		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if inheritedPubGuard {
+			if wasEnabled || wasActive {
+				if err := req.Timer.DisableAndStopTimer(bgCtx); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("keep timer disabled for incomplete publication: %w", err))
+				}
+			}
+			return
+		}
 		if timerDisabledForPublish && wasEnabled {
 			if err := req.Timer.EnableTimer(bgCtx); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("restore prior enabled timer: %w", err))
@@ -242,6 +252,18 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 
 	if err := revalidateSessionUnderLease(ctx, session, coord, req.ExpectedTarget); err != nil {
 		return ApplySetupResult{}, err
+	}
+	pubMarkerPath := filepath.Join(req.Paths.StateDir, SetupPublicationMarker)
+	if _, markerStatErr := os.Lstat(pubMarkerPath); markerStatErr == nil {
+		inheritedPubGuard = true
+	} else if !errors.Is(markerStatErr, os.ErrNotExist) {
+		inheritedPubGuard = true
+		return ApplySetupResult{}, fmt.Errorf("inspect publication guard: %w", markerStatErr)
+	}
+
+	syncDirOp := req.syncDirFn
+	if syncDirOp == nil {
+		syncDirOp = syncDir
 	}
 
 	plan := req.Plan
@@ -434,6 +456,13 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 			liveFiles[i].existed = true
 		}
 	}
+	// Make backup directory entries durable before modifying any live path.
+	for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
+		if err := syncDirOp(dir); err != nil {
+			cleanupBackups()
+			return ApplySetupResult{}, fmt.Errorf("sync backup directory %s: %w", dir, err)
+		}
+	}
 
 	// Publish a brand-new host lock inode only after full admission and backup preparation.
 	createdLock := false
@@ -453,7 +482,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 
 	// Durably disable the prior timer and write the root-owned publication guard before any live rename,
 	// so SIGKILL or reboot mid-publication cannot auto-start or manually execute an unknown bundle.
-	if wasEnabled {
+	if wasEnabled || inheritedPubGuard {
 		if err := req.Timer.DisableAndStopTimer(ctx); err != nil {
 			cleanupBackups()
 			if createdLock && !hadPriorEnrollment {
@@ -463,8 +492,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 		}
 		timerDisabledForPublish = true
 	}
-	pubMarkerPath := filepath.Join(req.Paths.StateDir, SetupPublicationMarker)
-	if err := writeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+	if err := writeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir, syncDirOp); err != nil {
 		cleanupBackups()
 		if createdLock && !hadPriorEnrollment {
 			_ = os.Remove(lockPath)
@@ -475,6 +503,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	publishStarted = true
 	publishedCount := 0
 	touchedUnits := false
+	guardPresent := true
 	var pubErr error
 
 	for i := range liveFiles {
@@ -521,7 +550,7 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	}
 	if pubErr == nil {
 		for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
-			if err := syncDir(dir); err != nil {
+			if err := syncDirOp(dir); err != nil {
 				pubErr = fmt.Errorf("sync %s: %w", dir, err)
 				break
 			}
@@ -540,15 +569,26 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 		}
 	}
 
+	var guardReestablishErr error
 	if pubErr == nil {
-		if err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+		unlinked, err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir, syncDirOp)
+		if err != nil {
 			pubErr = fmt.Errorf("clear publication guard: %w", err)
+			if unlinked {
+				guardPresent = false
+				// Re-establish the guard durably before any rollback rename touches live paths.
+				if reErr := writeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir, syncDirOp); reErr != nil {
+					guardReestablishErr = fmt.Errorf("re-establish publication guard: %w", reErr)
+				} else {
+					guardPresent = true
+				}
+			}
 		}
 	}
 
 	if pubErr == nil {
 		cleanupBackups()
-		if timerDisabledForPublish && wasEnabled {
+		if timerDisabledForPublish && wasEnabled && !inheritedPubGuard {
 			restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 15*time.Second)
 			var timerErr error
 			if err := req.Timer.EnableTimer(restoreCtx); err != nil {
@@ -585,36 +625,46 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 	defer cancelRB()
 	var rbErr error
 	var retainedBackups []string
-	for i := publishedCount - 1; i >= 0; i-- {
-		spec := liveFiles[i]
-		if req.beforeRollbackStep != nil {
-			if err := req.beforeRollbackStep(spec.step); err != nil {
-				rbErr = errors.Join(rbErr, fmt.Errorf("rollback %s: %w", spec.step, err))
-				if spec.backupPath != "" {
+	if guardReestablishErr != nil {
+		// Refuse live rollback renames when the guard could not be re-established durably.
+		rbErr = guardReestablishErr
+		for i := publishedCount - 1; i >= 0; i-- {
+			if liveFiles[i].backupPath != "" {
+				retainedBackups = append(retainedBackups, liveFiles[i].backupPath)
+			}
+		}
+	} else {
+		for i := publishedCount - 1; i >= 0; i-- {
+			spec := liveFiles[i]
+			if req.beforeRollbackStep != nil {
+				if err := req.beforeRollbackStep(spec.step); err != nil {
+					rbErr = errors.Join(rbErr, fmt.Errorf("rollback %s: %w", spec.step, err))
+					if spec.backupPath != "" {
+						retainedBackups = append(retainedBackups, spec.backupPath)
+					}
+					continue
+				}
+			}
+			if spec.existed {
+				if err := os.Rename(spec.backupPath, spec.livePath); err != nil {
+					rbErr = errors.Join(rbErr, fmt.Errorf("restore %s: %w", filepath.Base(spec.livePath), err))
 					retainedBackups = append(retainedBackups, spec.backupPath)
 				}
-				continue
+			} else {
+				if err := os.Remove(spec.livePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					rbErr = errors.Join(rbErr, fmt.Errorf("remove %s: %w", filepath.Base(spec.livePath), err))
+				}
 			}
 		}
-		if spec.existed {
-			if err := os.Rename(spec.backupPath, spec.livePath); err != nil {
-				rbErr = errors.Join(rbErr, fmt.Errorf("restore %s: %w", filepath.Base(spec.livePath), err))
-				retainedBackups = append(retainedBackups, spec.backupPath)
-			}
-		} else {
-			if err := os.Remove(spec.livePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				rbErr = errors.Join(rbErr, fmt.Errorf("remove %s: %w", filepath.Base(spec.livePath), err))
+		if touchedUnits {
+			if err := req.Timer.DaemonReload(rbCtx); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("rollback daemon-reload: %w", err))
 			}
 		}
-	}
-	if touchedUnits {
-		if err := req.Timer.DaemonReload(rbCtx); err != nil {
-			rbErr = errors.Join(rbErr, fmt.Errorf("rollback daemon-reload: %w", err))
-		}
-	}
-	for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
-		if err := syncDir(dir); err != nil {
-			rbErr = errors.Join(rbErr, fmt.Errorf("rollback sync %s: %w", dir, err))
+		for _, dir := range []string{filepath.Dir(req.Paths.RunnerBin), req.Paths.StateDir, req.Paths.UnitDir} {
+			if err := syncDirOp(dir); err != nil {
+				rbErr = errors.Join(rbErr, fmt.Errorf("rollback sync %s: %w", dir, err))
+			}
 		}
 	}
 
@@ -624,13 +674,23 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 		}
 	}
 
-	if rbErr == nil {
-		if err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir); err != nil {
+	// Never remove an inherited guard or re-enable a timer over an already-incomplete bundle.
+	if rbErr == nil && !inheritedPubGuard {
+		unlinked, err := removeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir, syncDirOp)
+		if err != nil {
 			rbErr = errors.Join(rbErr, fmt.Errorf("clear publication guard after rollback: %w", err))
+			if unlinked {
+				guardPresent = false
+				if reErr := writeDurablePublicationMarker(pubMarkerPath, req.Paths.StateDir, syncDirOp); reErr != nil {
+					rbErr = errors.Join(rbErr, fmt.Errorf("re-establish publication guard: %w", reErr))
+				} else {
+					guardPresent = true
+				}
+			}
 		}
 	}
 
-	if rbErr == nil && hadPriorEnrollment {
+	if rbErr == nil && !inheritedPubGuard && hadPriorEnrollment {
 		if timerDisabledForPublish && wasEnabled {
 			if err := req.Timer.EnableTimer(rbCtx); err != nil {
 				rbErr = errors.Join(rbErr, fmt.Errorf("restore prior enabled timer: %w", err))
@@ -643,23 +703,29 @@ func ApplySetup(ctx context.Context, req ApplySetupRequest) (res ApplySetupResul
 		}
 	}
 
-	if rbErr != nil {
-		// Fail closed across reboot when rollback or timer restoration is incomplete.
+	if rbErr != nil || inheritedPubGuard {
+		// Fail closed across reboot when rollback is incomplete or an inherited guard remains active.
 		disableErr := req.Timer.DisableAndStopTimer(rbCtx)
 		timerDetail := "verified 3x-ui-pg-maintenance.timer is stopped and disabled to fail closed across reboot"
 		if disableErr != nil {
 			timerDetail = "failed to verify that 3x-ui-pg-maintenance.timer is stopped and disabled; run 'systemctl disable --now 3x-ui-pg-maintenance.timer' immediately"
 		}
+		guardDetail := "Publication guard (" + pubMarkerPath + "), state, cooldown, and recovery evidence were preserved."
+		if !guardPresent {
+			guardDetail = "WARNING: publication guard (" + pubMarkerPath + ") could not be durably preserved on disk; do not enable or start the runner until setup completes cleanly."
+		}
 		backupDetail := ""
 		if len(retainedBackups) > 0 {
 			backupDetail = " Retained backup file(s): " + strings.Join(retainedBackups, ", ") + "."
 		}
+		prefix := "setup publication failed and rollback was incomplete; "
+		if rbErr == nil && inheritedPubGuard {
+			prefix = "retry publication failed over an already-incomplete installation; keeping inherited publication guard active and "
+		}
 		return ApplySetupResult{}, &SetupError{
-			Reason: "bundle_publication_failed_closed",
-			Guidance: "setup publication failed and rollback was incomplete; " + timerDetail + ". " +
-				"Publication guard (" + pubMarkerPath + "), state, cooldown, and recovery evidence were preserved." +
-				backupDetail + " Re-run setup or run --uninstall explicitly to repair",
-			Cause: errors.Join(pubErr, rbErr, disableErr),
+			Reason:   "bundle_publication_failed_closed",
+			Guidance: prefix + timerDetail + ". " + guardDetail + backupDetail + " Re-run setup or run --uninstall explicitly to repair",
+			Cause:    errors.Join(pubErr, rbErr, disableErr),
 		}
 	}
 
@@ -837,7 +903,7 @@ func backupExistingFile(livePath, prefix string) (string, bool, error) {
 	return bakPath, true, nil
 }
 
-func writeDurablePublicationMarker(markerPath, stateDir string) error {
+func writeDurablePublicationMarker(markerPath, stateDir string, syncFn func(string) error) error {
 	if err := checkRegularTarget(markerPath); err != nil {
 		return err
 	}
@@ -849,14 +915,17 @@ func writeDurablePublicationMarker(markerPath, stateDir string) error {
 		_ = os.Remove(staged)
 		return err
 	}
-	return syncDir(stateDir)
+	return syncFn(stateDir)
 }
 
-func removeDurablePublicationMarker(markerPath, stateDir string) error {
-	if err := os.Remove(markerPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+func removeDurablePublicationMarker(markerPath, stateDir string, syncFn func(string) error) (unlinked bool, err error) {
+	if err := os.Remove(markerPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		return false, syncFn(stateDir)
 	}
-	return syncDir(stateDir)
+	return true, syncFn(stateDir)
 }
 
 func syncDir(dir string) error {

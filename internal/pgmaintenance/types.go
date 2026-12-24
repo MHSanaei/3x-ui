@@ -209,10 +209,10 @@ func SetupPublicationMarkerPath() string {
 }
 
 // SetupPublicationIncomplete reports whether a previous root setup publication
-// was interrupted or failed closed without completing rollback.
+// was interrupted, failed closed, or cannot be verified absent.
 func SetupPublicationIncomplete() bool {
 	_, err := os.Lstat(SetupPublicationMarkerPath())
-	return err == nil
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func TargetKey(e Enrollment) string {
