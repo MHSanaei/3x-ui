@@ -1592,6 +1592,13 @@ export const NodePendingDeletesPageSchema = z.object({
 });
 export type NodePendingDeletesPage = z.infer<typeof NodePendingDeletesPageSchema>;
 
+export const NodePendingDeletesRequestSchema = z.object({
+  afterEmail: z.string().optional(),
+  includeSummary: z.boolean().nullable().optional(),
+  limit: z.number().int().nullable().optional(),
+});
+export type NodePendingDeletesRequest = z.infer<typeof NodePendingDeletesRequestSchema>;
+
 export const NodePendingDeletesSummarySchema = z.object({
   countsByReason: z.lazy(() => NodePendingDeleteReasonCountsSchema),
   nextRetryAfterAt: z.number().int().nullable().optional(),

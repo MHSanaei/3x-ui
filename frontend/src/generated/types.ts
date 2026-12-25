@@ -1466,6 +1466,12 @@ export interface NodePendingDeletesPage {
   summary?: NodePendingDeletesSummary | null;
 }
 
+export interface NodePendingDeletesRequest {
+  afterEmail?: string;
+  includeSummary?: boolean | null;
+  limit?: number | null;
+}
+
 export interface NodePendingDeletesSummary {
   countsByReason: NodePendingDeleteReasonCounts;
   nextRetryAfterAt?: number | null;

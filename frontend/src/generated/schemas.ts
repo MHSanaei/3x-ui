@@ -6357,6 +6357,25 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodePendingDeletesRequest": {
+    "properties": {
+      "afterEmail": {
+        "example": "alice@example.test",
+        "type": "string"
+      },
+      "includeSummary": {
+        "example": true,
+        "nullable": true,
+        "type": "boolean"
+      },
+      "limit": {
+        "example": 50,
+        "nullable": true,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
   "NodePendingDeletesSummary": {
     "properties": {
       "countsByReason": {

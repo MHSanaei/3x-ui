@@ -123,14 +123,15 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
 
     const load = async () => {
       try {
-        const params: Record<string, string | number | boolean> = {
+        const body: { afterEmail?: string; limit: number; includeSummary: boolean } = {
           limit: PAGE_LIMIT,
           includeSummary: request.includeSummary,
         };
         if (request.afterEmail !== '') {
-          params.afterEmail = request.afterEmail;
+          body.afterEmail = request.afterEmail;
         }
-        const msg = await HttpUtil.get(`/panel/api/nodes/pendingDeletes/${nodeId}`, params, {
+        const msg = await HttpUtil.post(`/panel/api/nodes/pendingDeletes/${nodeId}`, body, {
+          headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           silent: true,
         });

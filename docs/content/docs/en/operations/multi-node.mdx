@@ -199,11 +199,16 @@ On production systems, verify recovery with read-only observations:
 When a permanent client deletion cannot be confirmed immediately on a node, the
 master retains the queued generation in `node_pending_client_deletes` and probes
 it on the scheduled retry cadence (every 30s for ordinary retries; every 5m for
-quarantined entries). Use **Nodes → More → Pending Deletes** (or
-`GET /panel/api/nodes/pendingDeletes/:id` with an admin session or admin API
-token) to inspect the read-only summary counts by reason, oldest known queue
-time, earliest nominal retry eligibility, and paged client emails for any
-directly enrolled node (including offline or disabled nodes).
+quarantined entries). Use **Nodes → More → Pending Deletes** (or read-only
+`POST /panel/api/nodes/pendingDeletes/:id` with a JSON body
+`{"afterEmail", "limit", "includeSummary"}` using an admin session with normal
+CSRF protection or an admin API token) to inspect the read-only summary counts
+by reason, oldest known queue time, earliest nominal retry eligibility, and
+paged client emails for any directly enrolled node (including offline or
+disabled nodes). Using a JSON POST keeps client identifiers out of URLs and
+HTTP access/debug query logs and allows stored cursors of any length within the
+existing 10 MiB global request body cap; deployment-controlled reverse proxies
+must not capture request bodies in access logs for this endpoint.
 
 The queue classifies persisted reasons into fixed categories:
 

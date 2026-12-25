@@ -701,9 +701,9 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 			} `json:"countsByReason"`
 		} `json:"summary"`
 	}
-	fetchDiag := func(nodeID int, query string) diagPage {
+	fetchDiag := func(nodeID int, body map[string]any) diagPage {
 		t.Helper()
-		raw := master.call(http.MethodGet, "/panel/api/nodes/pendingDeletes/"+strconv.Itoa(nodeID)+query, nil)
+		raw := master.call(http.MethodPost, "/panel/api/nodes/pendingDeletes/"+strconv.Itoa(nodeID), body)
 		if strings.Contains(string(raw), `"remoteVersion"`) || strings.Contains(string(raw), `"identity"`) {
 			t.Fatalf("pendingDeletes leaked sensitive field: %s", raw)
 		}
@@ -715,16 +715,22 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 	}
 
 	// All 3 tickets must appear on peer A diagnostics even with zero master client rows, while peer B settles clean.
+	var page1 diagPage
 	eventually(t, 2*settleTimeout, "diagnostics exposes all 3 quarantined tickets on peer A and 0 on peer B", func() (bool, string) {
-		pA := fetchDiag(nodeAID, "?limit=2")
-		pB := fetchDiag(nodeBID, "")
+		pA := fetchDiag(nodeAID, map[string]any{"limit": 2})
+		pB := fetchDiag(nodeBID, map[string]any{})
 		if pA.Summary == nil || pB.Summary == nil {
 			return false, "missing summary"
 		}
+		page1 = pA
 		return pA.Summary.TotalPending == 3 && pA.Summary.CountsByReason.ReceiverIdentityMismatch == 3 &&
-				len(pA.Items) == 2 && pA.HasMore && pB.Summary.TotalPending == 0,
+				len(pA.Items) == 2 && pA.HasMore && pA.NextCursor != "" && pB.Summary.TotalPending == 0,
 			fmt.Sprintf("pA=%+v pB=%+v", pA.Summary, pB.Summary)
 	})
+	page2 := fetchDiag(nodeAID, map[string]any{"afterEmail": page1.NextCursor, "limit": 2, "includeSummary": false})
+	if len(page2.Items) != 1 || page2.HasMore || page2.Summary != nil {
+		t.Fatalf("diagnostics page 2 = %+v, want 1 item, hasMore=false, summary=nil", page2)
+	}
 
 	// Case 1: provably original deleted in peer A's own panel -> next verified probe clears exact ticket.
 	peerA.call(http.MethodPost, "/panel/api/clients/del/"+origEmail, nil)
@@ -749,7 +755,7 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 
 	// Verify origEmail and attachEmail clear from diagnostics while unresolved keepEmail remains protected.
 	eventually(t, 2*settleTimeout, "verified deletion and desired attach clear their tickets while unresolved replacement stays quarantined", func() (bool, string) {
-		pA := fetchDiag(nodeAID, "")
+		pA := fetchDiag(nodeAID, map[string]any{})
 		if pA.Summary == nil {
 			return false, "missing summary"
 		}

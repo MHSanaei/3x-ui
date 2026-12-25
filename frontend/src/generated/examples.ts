@@ -1738,6 +1738,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "nodeId": 2,
     "summary": null
   },
+  "NodePendingDeletesRequest": {
+    "afterEmail": "alice@example.test",
+    "includeSummary": true,
+    "limit": 50
+  },
   "NodePendingDeletesSummary": {
     "countsByReason": {
       "boundPeerRequired": 0,

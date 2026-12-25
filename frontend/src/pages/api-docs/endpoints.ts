@@ -2982,37 +2982,36 @@ export const sections: readonly Section[] = [
         ],
       },
       {
-        method: 'GET',
+        method: 'POST',
         path: '/panel/api/nodes/pendingDeletes/:id',
         summary:
           'Read-only, keyset-paginated diagnostics for pending and quarantined client deletions on one directly enrolled node.',
         description:
-          'Admin session or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations.',
-        params: [
-          { name: 'id', in: 'path', type: 'integer', desc: 'Directly enrolled node ID.' },
-          {
-            name: 'afterEmail',
-            in: 'query',
-            type: 'string',
-            optional: true,
-            desc: 'Exclusive exact-email keyset cursor returned by the previous page (nextCursor).',
+          'Read-only POST using a JSON body so sensitive client email cursors stay out of URLs and HTTP request logs, and stored cursors of any length round-trip within the existing 10 MiB global request body limit. Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations. Deployment-controlled reverse proxies must not log request bodies for this route.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Directly enrolled node ID.' }],
+        requestSchema: {
+          type: 'object',
+          properties: {
+            afterEmail: {
+              type: 'string',
+              description:
+                'Exclusive exact-email keyset cursor returned by the previous page (nextCursor).',
+            },
+            limit: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 100,
+              default: 50,
+              description: 'Maximum rows per page (1-100, default 50).',
+            },
+            includeSummary: {
+              type: 'boolean',
+              description:
+                'Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages).',
+            },
           },
-          {
-            name: 'limit',
-            in: 'query',
-            type: 'integer',
-            optional: true,
-            defaultValue: 50,
-            desc: 'Maximum rows per page (1–100, default 50).',
-          },
-          {
-            name: 'includeSummary',
-            in: 'query',
-            type: 'boolean',
-            optional: true,
-            desc: 'Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages).',
-          },
-        ],
+        },
+        body: JSON.stringify({ limit: 50, includeSummary: true }, null, 2),
         responseSchema: 'NodePendingDeletesPage',
       },
     ],

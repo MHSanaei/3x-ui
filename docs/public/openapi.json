@@ -6383,6 +6383,25 @@
         ],
         "type": "object"
       },
+      "NodePendingDeletesRequest": {
+        "properties": {
+          "afterEmail": {
+            "example": "alice@example.test",
+            "type": "string"
+          },
+          "includeSummary": {
+            "example": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "limit": {
+            "example": 50,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "NodePendingDeletesSummary": {
         "properties": {
           "countsByReason": {
@@ -19873,13 +19892,13 @@
       }
     },
     "/panel/api/nodes/pendingDeletes/{id}": {
-      "get": {
+      "post": {
         "tags": [
           "Nodes"
         ],
         "summary": "Read-only, keyset-paginated diagnostics for pending and quarantined client deletions on one directly enrolled node.",
-        "operationId": "get_panel_api_nodes_pendingDeletes_id",
-        "description": "Admin session or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations.",
+        "operationId": "post_panel_api_nodes_pendingDeletes_id",
+        "description": "Read-only POST using a JSON body so sensitive client email cursors stay out of URLs and HTTP request logs, and stored cursors of any length round-trip within the existing 10 MiB global request body limit. Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations. Deployment-controlled reverse proxies must not log request bodies for this route.",
         "parameters": [
           {
             "name": "id",
@@ -19889,36 +19908,39 @@
             "schema": {
               "type": "integer"
             }
-          },
-          {
-            "name": "afterEmail",
-            "in": "query",
-            "required": false,
-            "description": "Exclusive exact-email keyset cursor returned by the previous page (nextCursor).",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "description": "Maximum rows per page (1–100, default 50).",
-            "schema": {
-              "type": "integer",
-              "default": 50
-            }
-          },
-          {
-            "name": "includeSummary",
-            "in": "query",
-            "required": false,
-            "description": "Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages).",
-            "schema": {
-              "type": "boolean"
-            }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "afterEmail": {
+                    "type": "string",
+                    "description": "Exclusive exact-email keyset cursor returned by the previous page (nextCursor)."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum rows per page (1-100, default 50)."
+                  },
+                  "includeSummary": {
+                    "type": "boolean",
+                    "description": "Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages)."
+                  }
+                }
+              },
+              "example": {
+                "limit": 50,
+                "includeSummary": true
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful response",

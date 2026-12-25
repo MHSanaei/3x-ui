@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -52,6 +56,8 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 
 	seedBatch := make([]model.NodePendingClientDelete, 0, 482)
 	wantNodeA := make([]string, 0, 211)
+	longASCIICursor := "a-049-" + strings.Repeat("a", 560) + "@example.test"
+	longUTF8Cursor := "a-099-" + strings.Repeat("ت", 280) + "@example.test"
 	for i := range 211 {
 		email := fmt.Sprintf("a-%03d@example.test", i)
 		state := "receiver_identity_mismatch"
@@ -75,6 +81,10 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		case 3:
 			email = "écase-a@example.test"
 			state = "unexpected_custom_state_secret"
+		case 49:
+			email = longASCIICursor
+		case 99:
+			email = longUTF8Cursor
 		}
 		wantNodeA = append(wantNodeA, email)
 		seedBatch = append(seedBatch, model.NodePendingClientDelete{
@@ -113,16 +123,28 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		t.Fatalf("seed 482 pending deletes: %v", err)
 	}
 
-	// Track SQL statements to prove zero writes and bounded query counts (no N+1, no clients/inbounds scan).
-	var selects, writes int
+	// Track both Query and Row callbacks (trackAddOrphanReads pattern) to prove exact SELECT counts,
+	// explicit projection/limit/table scope, and zero writes across every query path.
+	var selectSQLs []string
+	var writes int
 	const cbName = "test:pending_deletes_readonly"
+	unquote := strings.NewReplacer("\"", "", "`", "")
 	countSelect := func(tx *gorm.DB) {
-		sqlText := strings.ToUpper(strings.TrimSpace(tx.Statement.SQL.String()))
-		if strings.HasPrefix(sqlText, "SELECT ") {
-			selects++
-			if strings.Contains(sqlText, "FROM CLIENTS") || strings.Contains(sqlText, "FROM \"CLIENTS\"") ||
-				strings.Contains(sqlText, "FROM INBOUNDS") || strings.Contains(sqlText, "FROM \"INBOUNDS\"") {
-				t.Errorf("unexpected table scan in pending-delete diagnostics: %s", tx.Statement.SQL.String())
+		rawSQL := strings.TrimSpace(tx.Statement.SQL.String())
+		upper := strings.ToUpper(unquote.Replace(rawSQL))
+		if !strings.HasPrefix(upper, "SELECT ") {
+			return
+		}
+		selectSQLs = append(selectSQLs, upper)
+		if strings.Contains(upper, "SELECT *") {
+			t.Errorf("pending-delete diagnostics used SELECT *: %s", rawSQL)
+		}
+		if !strings.Contains(upper, "FROM NODES") && !strings.Contains(upper, "FROM NODE_PENDING_CLIENT_DELETES") {
+			t.Errorf("unexpected table in pending-delete diagnostics: %s", rawSQL)
+		}
+		for _, forbiddenTable := range []string{"FROM CLIENTS", "FROM INBOUNDS", "FROM CLIENT_INBOUNDS", "FROM SETTINGS"} {
+			if strings.Contains(upper, forbiddenTable) {
+				t.Errorf("unexpected table scan in pending-delete diagnostics: %s", rawSQL)
 			}
 		}
 	}
@@ -131,6 +153,9 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		t.Errorf("read-only diagnostics executed write SQL: %s", tx.Statement.SQL.String())
 	}
 	if err := db.Callback().Query().After("gorm:query").Register(cbName, countSelect); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Row().After("gorm:row").Register(cbName, countSelect); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Callback().Create().After("gorm:create").Register(cbName, countWrite); err != nil {
@@ -143,7 +168,12 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = db.Callback().Query().Remove(cbName)
+		if err := db.Callback().Query().Remove(cbName); err != nil {
+			t.Error(err)
+		}
+		if err := db.Callback().Row().Remove(cbName); err != nil {
+			t.Error(err)
+		}
 		_ = db.Callback().Create().Remove(cbName)
 		_ = db.Callback().Update().Remove(cbName)
 		_ = db.Callback().Delete().Remove(cbName)
@@ -156,7 +186,7 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 	pages := 0
 	var summaryA *NodePendingDeletesSummary
 	for {
-		selects = 0
+		selectSQLs = nil
 		includeSummary := pages == 0
 		page, err := svc.GetNodePendingDeletes(t.Context(), nodeA.Id, NodePendingDeletesParams{
 			AfterEmail:     cursor,
@@ -165,11 +195,19 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
-		if includeSummary && selects > 3 {
-			t.Fatalf("page 1 executed %d SELECTs, want <= 3", selects)
+		wantSelects := 2
+		if includeSummary {
+			wantSelects = 3
 		}
-		if !includeSummary && selects > 2 {
-			t.Fatalf("page %d executed %d SELECTs, want <= 2", pages+1, selects)
+		if len(selectSQLs) != wantSelects {
+			t.Fatalf("page %d executed %d SELECTs, want exactly %d: %v", pages+1, len(selectSQLs), wantSelects, selectSQLs)
+		}
+		pageSQL := selectSQLs[1]
+		if !strings.Contains(pageSQL, "FROM NODE_PENDING_CLIENT_DELETES") ||
+			!strings.Contains(pageSQL, "LIMIT") ||
+			!strings.Contains(pageSQL, "ORDER BY EMAIL ASC") ||
+			!strings.Contains(pageSQL, "EMAIL, RECOVERY_STATE, QUEUED_AT, LAST_ATTEMPT_AT, REMOTE_RECORD") {
+			t.Fatalf("page %d SQL missing expected projection/order/limit: %s", pages+1, pageSQL)
 		}
 		if includeSummary {
 			summaryA = page.Summary
@@ -278,7 +316,44 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 		t.Fatalf("page B2 after cursor row deletion = (len:%d err:%v)", len(pageB2.Items), err)
 	}
 
-	// Verify validation bounds.
+	// Verify >512-byte ASCII and multibyte UTF-8 boundary cursors round-trip cleanly without duplicates or skips.
+	for _, tc := range []struct {
+		name      string
+		prevEmail string
+		longEmail string
+		nextEmail string
+	}{
+		{"ascii_gt_512", "a-048@example.test", longASCIICursor, "a-050@example.test"},
+		{"utf8_gt_512", "a-098@example.test", longUTF8Cursor, "a-100@example.test"},
+	} {
+		if len(tc.longEmail) <= 512 {
+			t.Fatalf("%s test email length = %d, want > 512", tc.name, len(tc.longEmail))
+		}
+		selectSQLs = nil
+		p1, err := svc.GetNodePendingDeletes(t.Context(), nodeA.Id, NodePendingDeletesParams{
+			AfterEmail: tc.prevEmail,
+			Limit:      1,
+		})
+		if err != nil || len(p1.Items) != 1 || p1.Items[0].Email != tc.longEmail || !p1.HasMore || p1.NextCursor != tc.longEmail {
+			t.Fatalf("%s boundary page 1 = (items:%+v hasMore:%t cursorLen:%d err:%v)", tc.name, p1.Items, p1.HasMore, len(p1.NextCursor), err)
+		}
+		if len(selectSQLs) != 2 {
+			t.Fatalf("%s page 1 SELECT count = %d, want 2", tc.name, len(selectSQLs))
+		}
+		selectSQLs = nil
+		p2, err := svc.GetNodePendingDeletes(t.Context(), nodeA.Id, NodePendingDeletesParams{
+			AfterEmail: p1.NextCursor,
+			Limit:      1,
+		})
+		if err != nil || len(p2.Items) != 1 || p2.Items[0].Email != tc.nextEmail {
+			t.Fatalf("%s boundary page 2 after %d-byte cursor = (items:%+v err:%v)", tc.name, len(p1.NextCursor), p2.Items, err)
+		}
+		if len(selectSQLs) != 2 {
+			t.Fatalf("%s page 2 SELECT count = %d, want 2", tc.name, len(selectSQLs))
+		}
+	}
+
+	// Verify validation bounds (no arbitrary 512-byte cursor cap; NUL and out-of-range limits rejected).
 	if _, err := svc.GetNodePendingDeletes(t.Context(), 0, NodePendingDeletesParams{}); !errors.Is(err, ErrInvalidNodeID) {
 		t.Fatalf("nodeID=0 err = %v, want ErrInvalidNodeID", err)
 	}
@@ -288,7 +363,6 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 	for _, bad := range []NodePendingDeletesParams{
 		{Limit: -1},
 		{Limit: nodePendingDeleteMaxLimit + 1},
-		{AfterEmail: strings.Repeat("x", nodePendingDeleteMaxCursorLen+1)},
 		{AfterEmail: "bad\x00cursor"},
 	} {
 		if _, err := svc.GetNodePendingDeletes(t.Context(), nodeA.Id, bad); !errors.Is(err, ErrInvalidPendingDeletesQuery) {
@@ -319,6 +393,72 @@ func TestGetNodePendingDeletesDiagnostics(t *testing.T) {
 	}
 	if writes != 0 {
 		t.Fatalf("read-only diagnostics performed %d writes", writes)
+	}
+}
+
+func TestGetNodePendingDeletesDoesNotLogCursorInDebugSQL(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &NodeService{}
+
+	node := model.Node{
+		Name: "debug-sql-canary", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/",
+		ApiToken: "secret-node-token", Enable: true, Status: "online", AllowPrivateAddress: true,
+	}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodePendingClientDelete{
+		NodeId:        node.Id,
+		Email:         "z-after-canary@example.test",
+		Generation:    "gen-canary",
+		Identity:      strings.Repeat("a", 64),
+		QueuedAt:      1700000000000,
+		RecoveryState: "receiver_identity_mismatch",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	origLogger := db.Logger
+	db.Logger = gormlogger.New(
+		log.New(&logBuf, "", 0),
+		gormlogger.Config{
+			SlowThreshold:             time.Second,
+			LogLevel:                  gormlogger.Info,
+			IgnoreRecordNotFoundError: true,
+			ParameterizedQueries:      true,
+			Colorful:                  false,
+		},
+	)
+	t.Cleanup(func() { db.Logger = origLogger })
+
+	const canary = "canary-sql-7848-secret@example.test"
+	page, err := svc.GetNodePendingDeletes(t.Context(), node.Id, NodePendingDeletesParams{
+		AfterEmail:     canary,
+		Limit:          10,
+		IncludeSummary: true,
+	})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Email != "z-after-canary@example.test" {
+		t.Fatalf("canary diagnostics read = (page:%+v err:%v)", page, err)
+	}
+
+	// Also exercise an error path (canceled context) while Debug SQL logging is active.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.GetNodePendingDeletes(canceledCtx, node.Id, NodePendingDeletesParams{
+		AfterEmail: canary,
+		Limit:      10,
+	}); err == nil {
+		t.Fatal("expected canceled context error")
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(strings.ToUpper(logged), "NODE_PENDING_CLIENT_DELETES") {
+		t.Fatalf("expected Debug SQL logger to record parameterized query, got: %q", logged)
+	}
+	if strings.Contains(logged, canary) || strings.Contains(logged, "canary-sql-7848-secret") {
+		t.Fatalf("Debug SQL log leaked cursor canary %q:\n%s", canary, logged)
 	}
 }
 

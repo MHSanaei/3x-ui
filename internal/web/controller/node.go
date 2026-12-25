@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -51,7 +52,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/restartXray/:id", a.restartXray)
 	g.POST("/restartPanel/:id", a.restartPanel)
 	g.GET("/history/:id/:metric/:bucket", a.history)
-	g.GET("/pendingDeletes/:id", a.pendingDeletes)
+	g.POST("/pendingDeletes/:id", a.pendingDeletes)
 	g.GET("/routing", a.sharedRouting)
 	g.POST("/routing", a.saveSharedRouting)
 	g.POST("/mtls/ca", a.mtlsCa)
@@ -465,24 +466,39 @@ func (a *NodeController) pendingDeletes(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidNodeID)
 		return
 	}
+	var req service.NodePendingDeletesRequest
+	if c.Request.Body != nil {
+		dec := json.NewDecoder(c.Request.Body)
+		if decErr := dec.Decode(&req); decErr != nil {
+			if !errors.Is(decErr, io.EOF) {
+				var maxErr *http.MaxBytesError
+				if errors.As(decErr, &maxErr) {
+					c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"success": false, "msg": "request body too large"})
+					return
+				}
+				jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
+				return
+			}
+		} else {
+			var extra any
+			if trailErr := dec.Decode(&extra); trailErr != io.EOF {
+				jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
+				return
+			}
+		}
+	}
 	params := service.NodePendingDeletesParams{
-		AfterEmail: c.Query("afterEmail"),
+		AfterEmail: req.AfterEmail,
 	}
-	if rawLimit, ok := c.GetQuery("limit"); ok {
-		limit, convErr := strconv.Atoi(rawLimit)
-		if convErr != nil || limit <= 0 {
+	if req.Limit != nil {
+		if *req.Limit <= 0 {
 			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
 			return
 		}
-		params.Limit = limit
+		params.Limit = *req.Limit
 	}
-	if rawSummary, ok := c.GetQuery("includeSummary"); ok {
-		includeSummary, parseErr := strconv.ParseBool(rawSummary)
-		if parseErr != nil {
-			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
-			return
-		}
-		params.IncludeSummary = includeSummary
+	if req.IncludeSummary != nil {
+		params.IncludeSummary = *req.IncludeSummary
 	} else {
 		params.IncludeSummary = params.AfterEmail == ""
 	}

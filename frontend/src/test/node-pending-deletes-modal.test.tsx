@@ -87,7 +87,8 @@ describe('NodePendingDeletesModal', () => {
   });
 
   it('fetches only on explicit open from NodeList (even for offline/disabled/clean nodes) and never for transitive nodes', async () => {
-    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', samplePage(7)));
+    const getSpy = vi.spyOn(HttpUtil, 'get');
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', samplePage(7)));
 
     const nodes: NodeRecord[] = [
       {
@@ -128,7 +129,8 @@ describe('NodePendingDeletesModal', () => {
       </ConfigProvider>,
     );
 
-    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(getSpy).not.toHaveBeenCalled();
 
     // Only one More button (directly enrolled node, never transitive child).
     const moreButtons = screen.getAllByRole('button', { name: /^more$/i });
@@ -141,12 +143,16 @@ describe('NodePendingDeletesModal', () => {
 
     const dialog = await screen.findByRole('dialog');
     await waitFor(() =>
-      expect(get).toHaveBeenCalledWith(
+      expect(post).toHaveBeenCalledWith(
         '/panel/api/nodes/pendingDeletes/7',
         { limit: 50, includeSummary: true },
-        expect.objectContaining({ silent: true }),
+        expect.objectContaining({
+          headers: { 'Content-Type': 'application/json' },
+          silent: true,
+        }),
       ),
     );
+    expect(getSpy).not.toHaveBeenCalled();
     expect(dialog).toHaveTextContent('edge-offline');
     // Literal text rendering (no HTML interpretation) and no destructive action buttons.
     expect(dialog).toHaveTextContent('<script>alert(1)</script>@example.test');
@@ -171,13 +177,13 @@ describe('NodePendingDeletesModal', () => {
 
     try {
       let resolveNodeA!: (msg: Msg<unknown>) => void;
-      const get = vi.spyOn(HttpUtil, 'get').mockImplementation((url, params) => {
+      const post = vi.spyOn(HttpUtil, 'post').mockImplementation((url, body) => {
         if (url === '/panel/api/nodes/pendingDeletes/1') {
           return new Promise((resolve) => {
             resolveNodeA = resolve;
           });
         }
-        const p = params as { afterEmail?: string };
+        const p = body as { afterEmail?: string };
         if (p?.afterEmail === 'first@example.test') {
           return Promise.resolve(
             new Msg(
@@ -229,10 +235,13 @@ describe('NodePendingDeletesModal', () => {
         </ConfigProvider>,
       );
       await waitFor(() =>
-        expect(get).toHaveBeenCalledWith(
+        expect(post).toHaveBeenCalledWith(
           '/panel/api/nodes/pendingDeletes/1',
           { limit: 50, includeSummary: true },
-          expect.anything(),
+          expect.objectContaining({
+            headers: { 'Content-Type': 'application/json' },
+            silent: true,
+          }),
         ),
       );
 
@@ -273,13 +282,16 @@ describe('NodePendingDeletesModal', () => {
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.test'));
       expect(successToast).toHaveBeenCalledWith('Client email copied');
 
-      // Next page passes exact afterEmail cursor with includeSummary=false.
+      // Next page passes exact afterEmail cursor in JSON body with includeSummary=false.
       fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
       await waitFor(() =>
-        expect(get).toHaveBeenCalledWith(
+        expect(post).toHaveBeenCalledWith(
           '/panel/api/nodes/pendingDeletes/2',
           { limit: 50, includeSummary: false, afterEmail: 'first@example.test' },
-          expect.anything(),
+          expect.objectContaining({
+            headers: { 'Content-Type': 'application/json' },
+            silent: true,
+          }),
         ),
       );
       await waitFor(() => expect(dialog).toHaveTextContent('second@example.test'));
@@ -316,7 +328,7 @@ describe('NodePendingDeletesModal', () => {
       success: successToast,
       warning: warningToast,
     } as unknown as ReturnType<typeof messageBus.getMessage>);
-    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', samplePage(11)));
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', samplePage(11)));
 
     try {
       renderWithProviders(
@@ -373,15 +385,15 @@ describe('NodePendingDeletesModal', () => {
 
     let failNextOnce = true;
     let failPrevOnce = true;
-    const get = vi.spyOn(HttpUtil, 'get').mockImplementation((_url, params) => {
-      const after = (params as { afterEmail?: string })?.afterEmail ?? '';
+    const post = vi.spyOn(HttpUtil, 'post').mockImplementation((_url, body) => {
+      const after = (body as { afterEmail?: string })?.afterEmail ?? '';
       if (after === '') return Promise.resolve(mkPage('p1@example.test', true));
       if (after === 'p1@example.test') {
         if (failNextOnce) {
           failNextOnce = false;
           return Promise.resolve(new Msg(false, 'temporary error', null));
         }
-        if (failPrevOnce && get.mock.calls.length > 4) {
+        if (failPrevOnce && post.mock.calls.length > 4) {
           failPrevOnce = false;
           return Promise.resolve(new Msg(false, 'prev failed', null));
         }
@@ -435,7 +447,7 @@ describe('NodePendingDeletesModal', () => {
 
   it('never shows "No pending client deletes" while loading, after a failed first load, or on an emptied later page', async () => {
     let resolveFirst!: (msg: Msg<unknown>) => void;
-    vi.spyOn(HttpUtil, 'get')
+    vi.spyOn(HttpUtil, 'post')
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -504,9 +516,93 @@ describe('NodePendingDeletesModal', () => {
     expect(within(dialog).getByRole('button', { name: /previous/i })).toBeEnabled();
   });
 
+  it('serializes JSON POST with Content-Type, CSRF header, clean URL, and >512-byte cursor through real fetch', async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'csrf-token';
+    meta.content = 'csrf-token-7848';
+    document.head.appendChild(meta);
+
+    const longCursor = `long-${'x'.repeat(540)}-ت@example.test`;
+    const fetchCalls: Array<{ url: string; method: string; headers: Headers; body: string }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === 'string' ? init.body : '';
+      fetchCalls.push({ url, method: init?.method ?? 'GET', headers, body });
+
+      const payload = body ? (JSON.parse(body) as { afterEmail?: string }) : {};
+      const pageObj =
+        payload.afterEmail === longCursor
+          ? samplePage(15, {
+              items: [
+                {
+                  email: 'after-long@example.test',
+                  reason: 'ordinary',
+                  bindingStage: 'bound',
+                  queuedAt: 1_700_000_000_000,
+                  lastAttemptAt: null,
+                  nextRetryAfterAt: null,
+                },
+              ],
+              nextCursor: 'after-long@example.test',
+              hasMore: false,
+              summary: null,
+            })
+          : samplePage(15, {
+              items: [
+                {
+                  email: longCursor,
+                  reason: 'receiver_identity_mismatch',
+                  bindingStage: 'unbound',
+                  queuedAt: 1_700_000_000_000,
+                  lastAttemptAt: null,
+                  nextRetryAfterAt: null,
+                },
+              ],
+              nextCursor: longCursor,
+              hasMore: true,
+            });
+      return new Response(JSON.stringify({ success: true, msg: '', obj: pageObj }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      renderWithProviders(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <NodePendingDeletesModal node={{ id: 15, name: 'json-post-node' }} onClose={noop} />
+        </ConfigProvider>,
+      );
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(dialog).toHaveTextContent(longCursor));
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+      await waitFor(() => expect(dialog).toHaveTextContent('after-long@example.test'));
+
+      expect(fetchCalls).toHaveLength(2);
+      for (const call of fetchCalls) {
+        expect(call.method).toBe('POST');
+        expect(call.url).toBe('/panel/api/nodes/pendingDeletes/15');
+        expect(call.url).not.toContain('?');
+        expect(call.url).not.toContain('long-');
+        expect(call.headers.get('content-type')).toBe('application/json');
+        expect(call.headers.get('x-csrf-token')).toBeTruthy();
+      }
+      expect(JSON.parse(fetchCalls[0].body)).toEqual({ limit: 50, includeSummary: true });
+      expect(JSON.parse(fetchCalls[1].body)).toEqual({
+        limit: 50,
+        includeSummary: false,
+        afterEmail: longCursor,
+      });
+    } finally {
+      meta.remove();
+    }
+  });
+
   it('renders empty state, sanitized error state, and RTL Persian i18n cleanly', async () => {
-    const getSpy = vi
-      .spyOn(HttpUtil, 'get')
+    const postSpy = vi
+      .spyOn(HttpUtil, 'post')
       .mockResolvedValueOnce(
         new Msg(
           true,
@@ -555,7 +651,7 @@ describe('NodePendingDeletesModal', () => {
     });
     await waitFor(() => expect(dialog).toHaveTextContent('حذف‌های در انتظار کلاینت'));
     expect(within(dialog).getByRole('button', { name: 'بستن' })).toBeInTheDocument();
-    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(postSpy).toHaveBeenCalledTimes(2);
 
     // Mount in RTL direction and verify AntD RTL classes plus preserved sanitized error message.
     unmount();

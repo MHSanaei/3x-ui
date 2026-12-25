@@ -187,6 +187,7 @@ func run(root, outDir string) error {
 				"NodeOverview",
 				"NodeMasterView",
 				"NodeFleetCounts",
+				"NodePendingDeletesRequest",
 				"NodePendingDeleteReasonCounts",
 				"NodePendingDeletesSummary",
 				"NodePendingDeleteItem",

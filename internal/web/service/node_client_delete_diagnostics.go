@@ -15,7 +15,6 @@ import (
 const (
 	nodePendingDeleteDefaultLimit = 50
 	nodePendingDeleteMaxLimit     = 100
-	nodePendingDeleteMaxCursorLen = 512
 )
 
 const (
@@ -37,6 +36,12 @@ var (
 	ErrNodeNotFound               = errors.New("node not found")
 	ErrInvalidPendingDeletesQuery = errors.New("invalid pagination parameters")
 )
+
+type NodePendingDeletesRequest struct {
+	AfterEmail     string `json:"afterEmail,omitempty" example:"alice@example.test"`
+	Limit          *int   `json:"limit,omitempty" example:"50"`
+	IncludeSummary *bool  `json:"includeSummary,omitempty" example:"true"`
+}
 
 type NodePendingDeletesParams struct {
 	AfterEmail     string
@@ -136,7 +141,7 @@ func (s *NodeService) GetNodePendingDeletes(ctx context.Context, nodeID int, p N
 	if p.Limit < 0 || p.Limit > nodePendingDeleteMaxLimit {
 		return nil, ErrInvalidPendingDeletesQuery
 	}
-	if len(p.AfterEmail) > nodePendingDeleteMaxCursorLen || strings.ContainsRune(p.AfterEmail, 0) {
+	if strings.ContainsRune(p.AfterEmail, 0) {
 		return nil, ErrInvalidPendingDeletesQuery
 	}
 	limit := p.Limit
@@ -151,14 +156,16 @@ func (s *NodeService) GetNodePendingDeletes(ctx context.Context, nodeID int, p N
 
 	db := database.GetDB().WithContext(ctx)
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
-		var exists int
-		if err := tx.Model(&model.Node{}).Select("1").Where("id = ?", nodeID).Limit(1).Scan(&exists).Error; err != nil {
+		var exists []int
+		if err := tx.Model(&model.Node{}).Select("1").Where("id = ?", nodeID).Limit(1).Find(&exists).Error; err != nil {
 			return err
 		}
-		if exists == 0 {
+		if len(exists) == 0 {
 			return ErrNodeNotFound
 		}
 
+		// Use projected Model + Find so GORM executes the Query callback path and honors
+		// ParameterizedQueries instead of Scan's Recorder SQL variable expansion.
 		var rows []nodePendingDeleteRow
 		q := tx.Model(&model.NodePendingClientDelete{}).
 			Select("email, recovery_state, queued_at, last_attempt_at, remote_record").
@@ -166,7 +173,7 @@ func (s *NodeService) GetNodePendingDeletes(ctx context.Context, nodeID int, p N
 		if p.AfterEmail != "" {
 			q = q.Where("email > ?", p.AfterEmail)
 		}
-		if err := q.Order("email ASC").Limit(limit + 1).Scan(&rows).Error; err != nil {
+		if err := q.Order("email ASC").Limit(limit + 1).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) > limit {
@@ -234,7 +241,7 @@ func queryNodePendingDeletesSummary(tx *gorm.DB, nodeID int) (*NodePendingDelete
 			nodeClientDeleteRetryDelay.Nanoseconds(),
 			nodeClientDeleteProbeDelay.Nanoseconds(),
 		).
-		Scan(&agg).Error
+		Find(&agg).Error
 	if err != nil {
 		return nil, err
 	}
