@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "請謹慎選擇，因為較舊版本可能與當前配置不相容",
       "updatePanel": "更新面板",
       "panelUpdateDesc": "這將把 3X-UI 更新到最新版本並重新啟動面板服務。",
+      "panelUpdateDockerNotice": "此面板執行於 Docker 映像檔中，無法原地自行更新。請在主機上拉取已設定的映像檔與標籤並重新建立容器，若使用基於建置的 Compose，請更新原始碼並重新建置。",
       "currentPanelVersion": "目前面板版本",
       "latestPanelVersion": "最新面板版本",
       "panelUpToDate": "面板已是最新",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "有可用更新",
       "updateConfirmTitle": "將 {count} 個節點更新到最新版本？",
       "updateConfirmContent": "每個所選節點會下載最新版本並重新啟動。僅更新已啟用且在線的節點。",
+      "updateChannelKeep": "保持各節點目前通道",
+      "updateChannelStable": "切換至穩定通道",
+      "updateStableChannelWarning": "將 dev 節點切換至穩定通道可能導致降級，請先備份。此選擇僅套用於本次更新，不會變更節點已儲存的通道設定。",
+      "updateUnsupportedVersion": "依通道託管更新需要面板 v3.4.1+ 或 dev+<commit> 建置；請直接在節點上更新。",
       "updateDevChannel": "更新到開發通道（最新提交）",
       "testConnection": "測試連線",
       "connectionOk": "連線正常 ({ms} ms)",
@@ -1566,6 +1571,8 @@
       "subJsonUserAgentRegexDesc": "用於與用戶端 User-Agent 進行比對，以便在標準訂閱 URL 上自動選擇 Xray JSON 格式的 Go RE2 正規表示式。預設留空，因此在為要服務的用戶端設定規則之前，自動辨識會保持關閉。其他用戶端繼續取得原始/Base64 回應。變更後請重新啟動面板。",
       "subJsonRoutingRules": "JSON 訂閱路由設定檔",
       "subJsonRoutingRulesDesc": "路由 JSON、happ:// 或 incy:// 深層連結，或 https:// URL。設定後，將取代 JSON 訂閱的 DNS 與路由規則（為忽略回應標頭的用戶端直接內嵌至設定，例如使用用戶端負載平衡器的 Happ 與 INCY）。若 Happ 路由標頭設定為空，同一設定檔會自動作為 Routing 標頭傳送（內嵌 JSON 與 URL 轉換為 happ:// 深層連結），讓用戶端下載相符的 geo 檔案。",
+      "subJsonDomainStrategy": "配置路由域策略",
+      "subJsonDomainStrategyDesc": "未設定路由設定檔的 JSON 訂閱之路由策略。已設定的設定檔優先；清除它後，面板重新啟動時將恢復已儲存的選擇。AsIs 不會為路由解析網域。IPOnDemand 可在所評估的 IP 規則需要時解析網域，因而增加 DNS 開銷。IPIfNonMatch 會在需要時以 DNS 重試未比對的網域；僅適用於獨立設定，而負載平衡器設定使用 AsIs。明確的 catch-all 規則可能會阻止第二輪處理。變更後請重新啟動面板。",
       "subJsonDns": "DNS 伺服器",
       "subJsonDnsDesc": "替換寫入每個 JSON 訂閱設定的 dns 區塊：可以是完整的 dns 物件，也可以只是 servers 陣列。這些設定中路由設定檔的 DNS 也會被替換；但套用 Routing 標頭的用戶端仍使用設定檔中的解析器。留空則使用內建解析器。",
       "subClashAutoDetect": "自動識別 Clash/Mihomo 用戶端",
@@ -2177,7 +2184,32 @@
       "wechatReportTime": "報告時間",
       "wechatReportTimeDesc": "使用 Cron 運算式或 @daily 等預設。",
       "wechatEvents": "事件警報",
-      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。"
+      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。",
+      "postgresMaintenance": {
+        "title": "PostgreSQL 維護",
+        "descriptionText": "開關設定期望狀態，狀態徽章顯示已驗證的主機就緒狀態。僅當 public.clients 超過所有膨脹閾值且主機安全檢查通過時，才依伺服器本地時區執行。",
+        "setupHint": "要配置並登錄此主機，請執行 sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance。",
+        "time": "維護時間",
+        "timeDesc": "依伺服器本地時間每日 HH:mm 執行，包含 5 分鐘寬限期。變更無需重新啟動面板即可生效。",
+        "status": {
+          "disabled": "已停用",
+          "ready": "就緒",
+          "not_configured": "未設定",
+          "unsupported": "不支援",
+          "running": "執行中",
+          "skipped": "已略過",
+          "last_run_successful": "上次執行成功",
+          "recovery_required": "需要復原"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "請輸入 24 小時制的 HH:mm 格式維護時間。",
+      "subLeakAlertEnable": "疑似共用訂閱",
+      "subLeakAlertEnableDesc": "提醒不保證送達。外部通知服務會收到用戶端電郵及 IP 位址或 IPv6 /64 前綴的樣本。使用多個位址可能是正常行為。",
+      "subLeakAlertMaxIPs": "不同位址數上限",
+      "subLeakAlertMaxIPsDesc": "達到容量上限時，計數可能僅為下限。",
+      "subLeakAlertWindowHours": "偵測時段（小時）",
+      "subLeakAlertWindowHoursDesc": "紀錄僅存在記憶體，重新載入、重啟或淘汰項目時會遺失。IPv6 依 /64 分組。",
+      "eventSubLeakDetected": "疑似共用訂閱"
     },
     "xray": {
       "openvpnImport": {
@@ -2312,7 +2344,8 @@
         "dest": "目的地址",
         "inbound": "入站",
         "balancer": "負載均衡",
-        "useComma": "逗號分隔的項目"
+        "useComma": "逗號分隔的項目",
+        "targetUnavailable": "{tag} 已停用或無法使用，此規則被略過。"
       },
       "routing": {
         "dragToReorder": "拖曳以重新排序"
@@ -2478,7 +2511,19 @@
         "server": "伺服器",
         "city": "城市",
         "allCities": "所有城市",
-        "moveToTop": "移到頂部"
+        "moveToTop": "移到頂部",
+        "disableTitle": "停用 {tag}？",
+        "disableHeader": "在重新啟用之前：",
+        "disableRule": "規則 {label} 將被略過",
+        "disableMasterRules": "被略過的主面板規則：{n}",
+        "disableBalancer": "負載平衡器 {tag} 停用（沒有剩餘目標）",
+        "disableChained": "出站 {tag} 停用（它透過此出站連線）",
+        "disableDefault": "預設出站變為 {tag}",
+        "disableDefaultUntagged": "預設出站將變為一個無標籤的 {protocol} 出站",
+        "disableFallThrough": "被略過規則的流量會交給下一條符合的規則，或交給預設出站。",
+        "lastEnabled": "至少要保留一個啟用的出站。",
+        "unavailable": "無法使用",
+        "unavailableVia": "它透過 {tag} 連線，而該出站已停用或無法使用。"
       },
       "outboundSub": {
         "manage": "訂閱",
@@ -2802,7 +2847,9 @@
         "poolSize": "池大小"
       },
       "defaultOutbound": "預設出站",
-      "defaultOutboundDesc": "未符合任何路由規則的流量走此出站（清單中的第一個出站）。"
+      "defaultOutboundDesc": "未符合任何路由規則的流量走此出站（清單中的第一個出站）。",
+      "defaultOutboundSubscribed": "預設出站來自訂閱，因為該訂閱的出站是清單中第一個啟用的出站。可在出站頁面變更。",
+      "untaggedOutbound": "無標籤 · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 預設 TG 使用者：{{ .ClientTGID }}\n\n傳送使用者的數字 id 以綁定到此用戶端，或傳送 - / none 以清除。",
       "cancel": "❌ 程序已取消！\n\n您可以隨時使用 /start 重新開始。 🔄",
       "error_add_client": "⚠️ 錯誤:\n\n {{ .error }}",
+      "flow_label": "🔀 流控: {{ .Flow }}",
+      "flow_none": "無",
+      "flow_scope_note": "流控僅適用於相容的 VLESS 入站；其他已附加入站使用「無」。",
+      "flow_attach_hint": "附加相容的 VLESS 入站以選擇流控。",
+      "flow_not_applicable": "流控不適用：沒有已附加的入站支援它。",
+      "flow_check_failed": "⚠️ 無法檢查所有已附加入站的流控相容性。",
+      "flow_cleared": "已清除流控：不再有相容的 VLESS 入站附加。",
+      "flow_not_supported": "所選流控不受任何已附加入站支援。",
+      "flow_saved_mismatch": "⚠️ 用戶端 {{ .ClientEmail }} 已儲存，但無法套用要求的流控 {{ .Requested }}（實際：{{ .Actual }}）。",
+      "flow_verify_failed": "⚠️ 用戶端 {{ .ClientEmail }} 已儲存，但流控驗證失敗：{{ .Error }}",
       "incorrect_input": "您的輸入無效。\n短語應連續輸入，不能有空格。\n正確示例: aaaaaa\n錯誤示例: aaa aaa 🚫",
       "broadcastAskText": "📤 群發：請把要發給客戶的訊息傳給我 — 文字、照片、影片、檔案或整個相簿都可以。",
       "broadcastAlreadyRunning": "❗ 已有群發正在進行，請等待其完成。",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. 從 Google Play 安裝 <b>v2rayNG</b> 或 <b>Hiddify</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中點擊 <b>+</b> → <b>Import from clipboard</b>。\n4. 更新訂閱，選擇伺服器並連線。",
       "guideWindows": "🪟 <b>Windows</b>\n1. 安裝 <b>Hiddify</b> 或 <b>v2rayN</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
       "guideMacos": "💻 <b>macOS</b>\n1. 安裝 <b>Hiddify</b> 或 <b>V2Box</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. 安裝 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. 安裝 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本機器人中開啟訂閱連結頁面，複製您的訂閱網址。\n3. 在應用程式中新增訂閱並貼上網址。\n4. 更新訂閱，選擇伺服器並連線。",
+      "subLeakDetected": "疑似共用訂閱：{{ .Hours }} 小時內有 {{ .Count }} 個不同位址（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ 關閉鍵盤",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ 成功！",
       "errorOperation": "❗ 操作錯誤。",
       "getInboundsFailed": "❌ 獲取入站資訊失敗。",
+      "inboundUnavailable": "❌ 此入站已不可用。",
+      "inboundCannotHostClients": "❌ 此入站不能包含用戶端。",
       "getClientsFailed": "❌ 獲取客戶失敗。",
       "canceled": "❌ {{ .Email }}：操作已取消。",
       "clientRefreshSuccess": "✅ {{ .Email }}：客戶端重新整理成功。",

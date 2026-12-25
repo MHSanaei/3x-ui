@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-json"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -118,8 +120,13 @@ type SubService struct {
 	fetchObservation *subscriptionFetchObservation
 	// linkFilter narrows the configs a sub page lists (nil lists all);
 	// omittedOwners keeps the emails of the configs that page leaves out.
-	linkFilter    *subLinkFilter
-	omittedOwners []string
+	linkFilter     *subLinkFilter
+	omittedOwners  []string
+	advertisedHost string
+	// ctx is non-nil only on request-local copies that carry a cancellable deadline.
+	ctx context.Context
+	// strictDownload rejects partial output when the shared render budget is exhausted.
+	strictDownload bool
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -148,8 +155,48 @@ func (s *SubService) enableSettingsCache() (release func()) {
 // fields such as address and nodesByID must live on a per-request copy.
 func (s *SubService) ForRequest(host string) *SubService {
 	req := *s
-	req.PrepareForRequest(host)
+	_ = req.prepareForRequest(host)
 	return &req
+}
+
+// ForRequestContext is ForRequest with a cancellable DB context and optional strict download budget.
+func (s *SubService) ForRequestContext(ctx context.Context, host string, strictDownload bool) (*SubService, error) {
+	req := *s
+	req.ctx = ctx
+	req.strictDownload = strictDownload
+	if err := req.prepareForRequest(host); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
+func (s *SubService) db() *gorm.DB {
+	db := database.GetDB()
+	if db == nil || s.ctx == nil {
+		return db
+	}
+	return db.WithContext(s.ctx)
+}
+
+func (s *SubService) contextErr() error {
+	if s.ctx == nil {
+		return nil
+	}
+	return s.ctx.Err()
+}
+
+func (s *SubService) strictBudgetError() error {
+	if s.strictDownload && s.rendered.spent() {
+		return ErrSubscriptionPayloadTooLarge
+	}
+	return nil
+}
+
+func (s *SubService) requestErr() error {
+	if err := s.contextErr(); err != nil {
+		return err
+	}
+	return s.strictBudgetError()
 }
 
 // ForWireguardDevice selects one device without changing the shared service.
@@ -160,12 +207,46 @@ func (s *SubService) ForWireguardDevice(id string) *SubService {
 	return &req
 }
 
+// withAdvertisedHost pins the fallback host to an explicit public origin without mutating s.
+func (s *SubService) withAdvertisedHost(host string) *SubService {
+	if host == "" {
+		return s
+	}
+	req := *s
+	req.advertisedHost = host
+	return &req
+}
+
 // PrepareForRequest sets per-request state (host + nodes map) on this
 // SubService instance. HTTP handlers should call ForRequest instead so the
 // controller's shared base service is never mutated by concurrent requests.
 func (s *SubService) PrepareForRequest(host string) {
-	settings := s.settingService.GetSubscriptionRenderSettings()
+	_ = s.prepareForRequest(host)
+}
+
+func (s *SubService) prepareForRequest(host string) error {
+	if err := s.contextErr(); err != nil {
+		return err
+	}
+	var settings service.SubscriptionRenderSettings
+	var err error
+	if s.ctx != nil {
+		if s.strictDownload {
+			settings, err = s.settingService.GetSubscriptionRenderSettingsForDownload(s.ctx)
+		} else {
+			settings, err = s.settingService.GetSubscriptionRenderSettingsWithContext(s.ctx)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		settings = s.settingService.GetSubscriptionRenderSettings()
+	}
 	s.configuredPublicHost = settings.PublicHost
+	if s.advertisedHost != "" && isRoutableHost(s.advertisedHost) {
+		s.configuredPublicHost = s.advertisedHost
+		host = s.advertisedHost
+	}
 	if !isRoutableHost(host) {
 		if s.configuredPublicHost != "" {
 			host = s.configuredPublicHost
@@ -194,10 +275,13 @@ func (s *SubService) PrepareForRequest(host string) {
 	s.omittedOwners = nil
 	s.wireguardDeviceSelected = false
 	s.hostsFirst = settings.HostSortMode == "hosts-first"
-	s.loadNodes()
+	if err := s.loadNodes(); err != nil {
+		return err
+	}
 	s.loadRemarkSettings(settings)
 	s.subCalendarExpireInclusive = settings.CalendarExpireInclusive
 	s.calendarExpireLocation = settings.CalendarExpireLocation
+	return s.contextErr()
 }
 
 // primeLinkClients caches clients (first occurrence per email, matching the
@@ -269,10 +353,19 @@ func (s *SubService) clientsForLinkExport(inbound *model.Inbound) ([]model.Clien
 	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
 		return s.inboundService.GetClients(inbound)
 	}
-	if database.GetDB() != nil {
-		clients, err := s.inboundService.ListClientsForInbound(inbound.Id)
+	if s.db() != nil {
+		var clients []model.Client
+		var err error
+		if s.ctx != nil {
+			clients, err = s.inboundService.ListClientsForInboundWithContext(s.ctx, inbound.Id)
+		} else {
+			clients, err = s.inboundService.ListClientsForInbound(inbound.Id)
+		}
 		if err == nil && len(clients) > 0 {
 			return clients, nil
+		}
+		if s.contextErr() != nil {
+			return nil, s.contextErr()
 		}
 	}
 	return s.inboundService.GetClients(inbound)
@@ -430,7 +523,13 @@ func (s *SubService) matchingClients(inbound *model.Inbound, subId string) []mod
 			s.fetchObservation.add(identity)
 		}
 	}
-	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
+	var clients []model.Client
+	var err error
+	if s.ctx != nil {
+		clients, err = s.inboundService.GetClientsBySubIdWithContext(s.ctx, inbound.Id, subId, observe)
+	} else {
+		clients, err = s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
+	}
 	if err != nil {
 		logger.Error("SubService - GetClientsBySubId: Unable to get clients from inbound")
 		return nil
@@ -640,8 +739,14 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	if err != nil {
 		return nil, nil, 0, traffic, err
 	}
+	if err := s.requestErr(); err != nil {
+		return nil, nil, 0, traffic, err
+	}
 	externalLinks, err := s.getClientExternalLinksBySubId(subId)
 	if err != nil {
+		return nil, nil, 0, traffic, err
+	}
+	if err := s.requestErr(); err != nil {
 		return nil, nil, 0, traffic, err
 	}
 
@@ -651,7 +756,13 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 
 	seenEmails := make(map[string]struct{})
 	for _, inbound := range inbounds {
+		if err := s.requestErr(); err != nil {
+			return nil, nil, 0, traffic, err
+		}
 		clients := s.matchingWireguardDeviceClients(inbound, subId)
+		if err := s.requestErr(); err != nil {
+			return nil, nil, 0, traffic, err
+		}
 		if len(clients) == 0 {
 			continue
 		}
@@ -666,14 +777,23 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			continue
 		}
 		s.projectThroughFallbackMaster(inbound)
+		if err := s.requestErr(); err != nil {
+			return nil, nil, 0, traffic, err
+		}
 		// Host overrides apply AFTER fallback projection so a host's
 		// address/TLS wins over the projected master stream.
 		var hostEps []map[string]any
 		var hostsClosed bool
 		if !s.hostsFirst {
 			hostEps, hostsClosed = s.hostEndpoints(inbound, "raw")
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 		}
 		for _, client := range clients {
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 			if client.Enable {
 				hasEnabledClient = true
 			}
@@ -684,6 +804,9 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			var link string
 			if s.hostsFirst {
 				variants, closed := s.selectHostVariants(inbound, client, "raw")
+				if err := s.requestErr(); err != nil {
+					return nil, nil, 0, traffic, err
+				}
 				if closed {
 					seenEmails[client.Email] = struct{}{}
 					continue
@@ -708,8 +831,14 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			} else {
 				link = s.GetLink(inbound, client.Email)
 			}
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 			if !s.hostsFirst && s.keepLink(link) {
 				result = append(result, link)
+			}
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
 			}
 			emails = append(emails, client.Email)
 			seenEmails[client.Email] = struct{}{}
@@ -717,15 +846,24 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	}
 	if s.hostsFirst {
 		for _, render := range orderedSubValues(ordered) {
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 			if s.rendered.spent() {
 				break
 			}
 			if link := render(); s.keepLink(link) {
 				result = append(result, link)
 			}
+			if err := s.requestErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 		}
 	}
 	if err := s.validateWireguardDevice(); err != nil {
+		return nil, nil, 0, traffic, err
+	}
+	if err := s.requestErr(); err != nil {
 		return nil, nil, 0, traffic, err
 	}
 	for _, ext := range externalLinks {
@@ -742,12 +880,21 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			}
 			continue
 		}
-		for _, el := range expandEntry(ext) {
+		for _, el := range expandEntryContext(s.ctx, ext) {
+			if err := s.contextErr(); err != nil {
+				return nil, nil, 0, traffic, err
+			}
 			if link := applyRemarkToLink(el.Link, el.Name); link != "" {
+				if s.strictDownload && !s.keepLink(link) {
+					return nil, nil, 0, traffic, ErrSubscriptionPayloadTooLarge
+				}
 				result = append(result, link)
 				emails = append(emails, ext.Email)
 				seenEmails[ext.Email] = struct{}{}
 			}
+		}
+		if err := s.requestErr(); err != nil {
+			return nil, nil, 0, traffic, err
 		}
 	}
 
@@ -757,6 +904,9 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	}
 	slices.Sort(uniqueEmails)
 	traffic, lastOnline := s.AggregateTrafficByEmails(uniqueEmails)
+	if err := s.requestErr(); err != nil {
+		return nil, nil, 0, traffic, err
+	}
 	traffic.Enable = hasEnabledClient
 
 	if mode, remark := s.resolveInfoNodeRemark(subId, uniqueEmails, traffic, len(result) > 0); mode != infoNodeNone {
@@ -827,7 +977,7 @@ func (s *SubService) AggregateTrafficByEmails(emails []string) (xray.ClientTraff
 	if len(emails) == 0 {
 		return agg, 0
 	}
-	db := database.GetDB()
+	db := s.db()
 	var rows []xray.ClientTraffic
 	if err := db.
 		Model(&xray.ClientTraffic{}).
@@ -924,7 +1074,7 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 }
 
 func (s *SubService) loadInboundsBySubId(subId string) ([]*model.Inbound, error) {
-	db := database.GetDB()
+	db := s.db()
 	cached := s.settingsCache != nil && s.subscriptionBody
 	query := db.Model(model.Inbound{}).Where(`id in (
 		SELECT DISTINCT inbounds.id
@@ -940,10 +1090,16 @@ func (s *SubService) loadInboundsBySubId(subId string) ([]*model.Inbound, error)
 	}
 	var inbounds []*model.Inbound
 	if err := query.Find(&inbounds).Error; err != nil {
+		if ctxErr := s.contextErr(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	if cached {
 		for _, inbound := range inbounds {
+			if err := s.contextErr(); err != nil {
+				return nil, err
+			}
 			settings, err := s.subscriptionSettings(inbound)
 			if err != nil {
 				return nil, err
@@ -951,22 +1107,46 @@ func (s *SubService) loadInboundsBySubId(subId string) ([]*model.Inbound, error)
 			inbound.Settings = settings
 		}
 	}
-	s.indexStatsBySubId(subId)
+	if err := s.indexStatsBySubId(subId); err != nil {
+		return nil, err
+	}
 	return inbounds, nil
+}
+
+func loadInboundSettingsRow(db *gorm.DB, inboundId int) (string, error) {
+	var settings string
+	err := db.Model(&model.Inbound{}).Select("settings").Where("id = ?", inboundId).Row().Scan(&settings)
+	return settings, err
 }
 
 // WireGuard/AmneziaWG need their peers, and TUIC link generation reads embedded clients.
 // Other protocols can share cached settings without the clients array.
 func (s *SubService) subscriptionSettings(inbound *model.Inbound) (string, error) {
-	load := func() (string, error) {
-		var settings string
-		err := database.GetDB().Model(&model.Inbound{}).Select("settings").Where("id = ?", inbound.Id).Row().Scan(&settings)
-		return settings, err
+	uncached := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG || inbound.Protocol == model.TUIC
+	if s.ctx == nil {
+		load := func() (string, error) { return loadInboundSettingsRow(database.GetDB(), inbound.Id) }
+		if uncached {
+			return load()
+		}
+		return s.settingsCache.settingsFor(inbound.Id, load)
 	}
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG || inbound.Protocol == model.TUIC {
-		return load()
+	loadCtx := func(ctx context.Context) (string, error) {
+		settings, err := loadInboundSettingsRow(database.GetDB().WithContext(ctx), inbound.Id)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", ctxErr
+			}
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return settings, nil
 	}
-	return s.settingsCache.settingsFor(inbound.Id, load)
+	if uncached {
+		return loadCtx(s.ctx)
+	}
+	return s.settingsCache.settingsForContext(s.ctx, inbound.Id, loadCtx)
 }
 
 // indexStatsBySubId loads the traffic rows for just this subscriber's clients
@@ -974,28 +1154,32 @@ func (s *SubService) subscriptionSettings(inbound *model.Inbound) (string, error
 // its inbounds. It replaces preloading every matched inbound's ClientStats,
 // which read the entire client_traffics table on every subscription fetch of
 // a large inbound; statsForClient's per-email DB fallback covers any miss.
-func (s *SubService) indexStatsBySubId(subId string) {
+func (s *SubService) indexStatsBySubId(subId string) error {
 	if s.statsByEmail == nil {
 		s.statsByEmail = map[string]xray.ClientTraffic{}
 	}
-	db := database.GetDB()
+	db := s.db()
 	var emails []string
 	if err := db.Model(&model.ClientRecord{}).Where("sub_id = ?", subId).Pluck("email", &emails).Error; err != nil {
 		logger.Error("SubService - indexStatsBySubId: load emails:", err)
-		return
+		return s.contextErr()
 	}
 	const chunk = 400
 	for lo := 0; lo < len(emails); lo += chunk {
+		if err := s.contextErr(); err != nil {
+			return err
+		}
 		hi := min(lo+chunk, len(emails))
 		var rows []xray.ClientTraffic
 		if err := db.Where("email IN ?", emails[lo:hi]).Find(&rows).Error; err != nil {
 			logger.Error("SubService - indexStatsBySubId: load traffics:", err)
-			return
+			return s.contextErr()
 		}
 		for _, st := range rows {
 			s.statsByEmail[st.Email] = st
 		}
 	}
+	return nil
 }
 
 // projectThroughFallbackMaster mutates the inbound in place so its
@@ -1022,7 +1206,7 @@ func (s *SubService) projectThroughFallbackMaster(inbound *model.Inbound) bool {
 	if !listenIsInternalOnly(inbound.Listen) {
 		return false
 	}
-	db := database.GetDB()
+	db := s.db()
 	var master *model.Inbound
 
 	var rule model.InboundFallback
@@ -1957,19 +2141,23 @@ func splitHysteriaPacketSize(value string) (string, string) {
 // the per-inbound resolveInboundAddress lookups are pure map reads.
 // We filter to address != ” so a half-configured node row doesn't
 // accidentally produce a useless host like "https://:2053".
-func (s *SubService) loadNodes() {
-	db := database.GetDB()
+func (s *SubService) loadNodes() error {
+	db := s.db()
 	var nodes []*model.Node
 	if err := db.Model(&model.Node{}).Where("address != ''").Find(&nodes).Error; err != nil {
+		if ctxErr := s.contextErr(); ctxErr != nil {
+			return ctxErr
+		}
 		logger.Warning("subscription: load nodes failed:", err)
 		s.nodesByID = nil
-		return
+		return nil
 	}
 	m := make(map[int]*model.Node, len(nodes))
 	for _, n := range nodes {
 		m[n.Id] = n
 	}
 	s.nodesByID = m
+	return nil
 }
 
 // resolveInboundAddress picks the host an external client should connect to,
@@ -2822,7 +3010,7 @@ func (s *SubService) findClientStats(inbound *model.Inbound, email string) (xray
 // usage is intact (#5567). Matching by email recovers it, the same way the
 // sub-info header's AggregateTrafficByEmails already does.
 func (s *SubService) statsByEmailFromDB(email string) (xray.ClientTraffic, bool) {
-	db := database.GetDB()
+	db := s.db()
 	if db == nil {
 		return xray.ClientTraffic{}, false
 	}
@@ -3779,7 +3967,7 @@ func (s *SubService) socketFront(key socketFrontKey) *model.Inbound {
 		}
 		// Parsed here, not with SQL JSON functions, so the lookup works on PostgreSQL too and one
 		// inbound with unreadable settings cannot hide every front.
-		if err := database.GetDB().Model(model.Inbound{}).
+		if err := s.db().Model(model.Inbound{}).
 			Select("node_id, listen, port, stream_settings, settings").
 			Where("settings LIKE ?", "%fallbacks%").
 			Order("id ASC").Scan(&fronts).Error; err != nil {

@@ -64,8 +64,10 @@ _openapi:
       title: List Xray binary versions available for install on this host.
       url: '#list-xray-binary-versions-available-for-install-on-this-host'
     - depth: 2
-      title: Check whether a newer 3x-ui release is available on GitHub.
-      url: '#check-whether-a-newer-3x-ui-release-is-available-on-github'
+      title: Check whether a newer 3x-ui release is available on GitHub. Optional
+        query parameter channel ("stable" or "dev") requests release metadata
+        for that specific track without changing this panel’s own setting.
+      url: '#check-whether-a-newer-3x-ui-release-is-available-on-github-optional-query-parameter-channel-stable-or-dev-requests-release-metadata-for-that-specific-track-without-changing-this-panels-own-setting'
     - depth: 2
       title: Report the outcome of the most recently launched panel self-update (see
         POST updatePanel). Compare the returned runId against the one
@@ -240,8 +242,10 @@ _openapi:
         id: time-series-of-observatory-probe-results-for-one-outbound-tag-same-t-v-shape-as-the-other-history-endpoints
       - content: List Xray binary versions available for install on this host.
         id: list-xray-binary-versions-available-for-install-on-this-host
-      - content: Check whether a newer 3x-ui release is available on GitHub.
-        id: check-whether-a-newer-3x-ui-release-is-available-on-github
+      - content: Check whether a newer 3x-ui release is available on GitHub. Optional
+          query parameter channel ("stable" or "dev") requests release metadata
+          for that specific track without changing this panel’s own setting.
+        id: check-whether-a-newer-3x-ui-release-is-available-on-github-optional-query-parameter-channel-stable-or-dev-requests-release-metadata-for-that-specific-track-without-changing-this-panels-own-setting
       - content: Report the outcome of the most recently launched panel self-update (see
           POST updatePanel). Compare the returned runId against the one
           updatePanel returned to tell this run apart from a stale result.

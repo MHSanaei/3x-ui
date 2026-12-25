@@ -3,10 +3,10 @@ module github.com/mhsanaei/3x-ui/v3
 go 1.27.5
 
 require (
-	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261116
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261221
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
-	github.com/gin-contrib/gzip v1.2.10
-	github.com/gin-contrib/sessions v1.1.5
+	github.com/gin-contrib/gzip v1.2.11
+	github.com/gin-contrib/sessions v1.1.6
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-playground/validator/v10 v10.30.6
@@ -28,7 +28,7 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
-	github.com/valyala/fasthttp v1.83.0
+	github.com/valyala/fasthttp v1.84.0
 	github.com/vishvananda/netlink v1.3.1
 	github.com/xlzd/gotp v0.1.0
 	github.com/xtls/xray-core v1.260327.1-0.20261222153708-cb0b20ee851d

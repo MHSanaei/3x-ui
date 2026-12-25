@@ -70,6 +70,10 @@ func GetIPLimitBannedPrevLogPath() string {
 
 func getLogPath(key string) (string, error) {
 	config, err := os.ReadFile(GetConfigPath())
+	if errors.Is(err, os.ErrNotExist) {
+		// The file is written at the first launch: until then Xray logs nowhere.
+		return "", nil
+	}
 	if err != nil {
 		logger.Warningf("Failed to read configuration file: %s", err)
 		return "", err
@@ -1250,16 +1254,53 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	return nil
 }
 
-// refreshVersion updates the version string by running the Xray binary with -version.
-func (p *process) refreshVersion() {
-	version := "Unknown"
+// probeBinaryVersion runs the core at binaryPath with -version; "" means it gave no answer.
+func probeBinaryVersion(binaryPath string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), xrayVersionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, GetBinaryPath(), "-version")
-	if data, err := cmd.Output(); err == nil {
-		if datas := bytes.Split(data, []byte(" ")); len(datas) > 1 {
-			version = string(datas[1])
-		}
+	data, err := exec.CommandContext(ctx, binaryPath, "-version").Output()
+	if err != nil {
+		return ""
+	}
+	if fields := bytes.Split(data, []byte(" ")); len(fields) > 1 {
+		return string(fields[1])
+	}
+	return ""
+}
+
+var lastBinaryVersion struct {
+	sync.Mutex
+	path    string
+	file    os.FileInfo
+	version string
+}
+
+// BinaryVersion returns the version the core at binaryPath reports, "" when it gives none.
+// The last answer is reused until that file is replaced or rewritten, so a caller may ask often.
+func BinaryVersion(binaryPath string) string {
+	file, err := os.Stat(binaryPath)
+	if err != nil {
+		return ""
+	}
+	last := &lastBinaryVersion
+	last.Lock()
+	defer last.Unlock()
+	if last.path == binaryPath && os.SameFile(last.file, file) &&
+		last.file.Size() == file.Size() && last.file.ModTime().Equal(file.ModTime()) {
+		return last.version
+	}
+	version := probeBinaryVersion(binaryPath)
+	if version != "" {
+		last.path, last.file, last.version = binaryPath, file, version
+	}
+	return version
+}
+
+// refreshVersion updates the version string by running the Xray binary with -version.
+func (p *process) refreshVersion() {
+	version := probeBinaryVersion(GetBinaryPath())
+	if version == "" {
+		version = "Unknown"
 	}
 	p.mu.Lock()
 	p.version = version

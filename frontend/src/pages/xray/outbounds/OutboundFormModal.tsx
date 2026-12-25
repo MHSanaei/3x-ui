@@ -89,6 +89,7 @@ interface OutboundFormModalProps {
   outbound: Record<string, unknown> | null;
   existingTags: string[];
   dialerProxyTags?: string[];
+  disabledTags?: ReadonlySet<string>;
   onClose: () => void;
   onConfirm: (outbound: Record<string, unknown>) => void;
 }
@@ -98,6 +99,7 @@ export default function OutboundFormModal({
   outbound: outboundProp,
   existingTags,
   dialerProxyTags,
+  disabledTags,
   onClose,
   onConfirm,
   openvpnEnabled,
@@ -746,6 +748,7 @@ export default function OutboundFormModal({
                         protocol !== 'openvpn' && (
                           <SockoptForm
                             outboundTags={dialerProxyTags ?? existingTags}
+                            disabledTags={disabledTags}
                             warnMissingDialerProxy
                             showDomainStrategy={protocol !== 'freedom'}
                           />

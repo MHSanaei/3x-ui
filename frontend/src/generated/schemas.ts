@@ -183,6 +183,14 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -496,6 +504,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -525,6 +536,20 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "subKeyFile": {
         "type": "string"
+      },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
       },
       "subListen": {
         "type": "string"
@@ -843,6 +868,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",
@@ -853,6 +879,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -1117,6 +1145,18 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceStatus": {
+        "example": "disabled",
+        "type": "string"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -1430,6 +1470,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonDns": {
         "type": "string"
       },
+      "subJsonDomainStrategy": {
+        "type": "string"
+      },
       "subJsonEnable": {
         "type": "boolean"
       },
@@ -1459,6 +1502,20 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "subKeyFile": {
         "type": "string"
+      },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
       },
       "subListen": {
         "type": "string"
@@ -1689,6 +1746,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
+      "postgresAutoMaintenanceStatus",
       "publicIpRefreshMinutes",
       "publicIpv4Override",
       "publicIpv6Detect",
@@ -1787,6 +1845,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonAlwaysArray",
       "subJsonAutoDetect",
       "subJsonDns",
+      "subJsonDomainStrategy",
       "subJsonEnable",
       "subJsonFinalMask",
       "subJsonMux",
@@ -1797,6 +1856,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -5015,6 +5076,26 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundSummaryFallbackDefaults": {
+    "description": "InboundSummaryFallbackDefaults provides the match fields used when selecting a child.",
+    "properties": {
+      "alpn": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "alpn",
+      "name",
+      "path"
+    ],
+    "type": "object"
+  },
   "InboundSummaryRow": {
     "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
     "properties": {
@@ -5034,6 +5115,20 @@ export const SCHEMAS: Record<string, unknown> = {
       "expiryTime": {
         "format": "int64",
         "type": "integer"
+      },
+      "fallbackDefaults": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/InboundSummaryFallbackDefaults"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
       },
       "fallbackParent": {
         "anyOf": [
@@ -5055,6 +5150,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "lastTrafficResetTime": {
         "format": "int64",
+        "type": "integer"
+      },
+      "legacyFallbackMasterId": {
         "type": "integer"
       },
       "listen": {
@@ -8074,6 +8172,19 @@ export const SCHEMAS: Record<string, unknown> = {
       "name",
       "privateKey",
       "publicKey"
+    ],
+    "type": "object"
+  },
+  "subscriptionPayload": {
+    "description": "subscriptionPayload carries the rendered body back to the browser.",
+    "properties": {
+      "content": {
+        "example": "c3Vic2NyaXB0aW9u",
+        "type": "string"
+      }
+    },
+    "required": [
+      "content"
     ],
     "type": "object"
   }

@@ -11,6 +11,7 @@ export type ProcessState = string;
 export type Protocol = string;
 export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
+export type subscriptionFormat = string;
 
 export interface AllSetting {
   clientTrafficAlertMB: number;
@@ -63,6 +64,8 @@ export interface AllSetting {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -162,6 +165,7 @@ export interface AllSetting {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -172,6 +176,9 @@ export interface AllSetting {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
@@ -284,6 +291,9 @@ export interface AllSettingView {
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
+  postgresAutoMaintenanceEnabled?: boolean | null;
+  postgresAutoMaintenanceStatus: string;
+  postgresAutoMaintenanceTime?: string | null;
   publicIpRefreshMinutes: number;
   publicIpv4Override: string;
   publicIpv6Detect: boolean;
@@ -383,6 +393,7 @@ export interface AllSettingView {
   subJsonAlwaysArray: boolean;
   subJsonAutoDetect: boolean;
   subJsonDns: string;
+  subJsonDomainStrategy: string;
   subJsonEnable: boolean;
   subJsonFinalMask: string;
   subJsonMux: string;
@@ -393,6 +404,9 @@ export interface AllSettingView {
   subJsonURI: string;
   subJsonUserAgentRegex: string;
   subKeyFile: string;
+  subLeakAlertEnable?: boolean | null;
+  subLeakAlertMaxIPs: number;
+  subLeakAlertWindowHours: number;
   subListen: string;
   subPageEnable?: boolean | null;
   subPath: string;
@@ -1163,15 +1177,23 @@ export interface InboundSummaryFallback {
   path: string;
 }
 
+export interface InboundSummaryFallbackDefaults {
+  alpn: string;
+  name: string;
+  path: string;
+}
+
 export interface InboundSummaryRow {
   counts: InboundSummaryCounts;
   down: number;
   enable: boolean;
   excludeFromSub: boolean;
   expiryTime: number;
+  fallbackDefaults?: InboundSummaryFallbackDefaults | null;
   fallbackParent?: InboundSummaryFallback | null;
   id: number;
   lastTrafficResetTime: number;
+  legacyFallbackMasterId?: number;
   listen: string;
   network: string;
   nextRefreshAt?: number;
@@ -1837,5 +1859,9 @@ export interface WireguardDevice {
   preSharedKey?: string;
   privateKey: string;
   publicKey: string;
+}
+
+export interface subscriptionPayload {
+  content: string;
 }
 

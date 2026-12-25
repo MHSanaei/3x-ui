@@ -198,6 +198,7 @@ interface InboundFormModalProps {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  isCurrentView?: () => boolean;
   mode: 'add' | 'edit';
   dbInbound: DBInbound | null;
   dbInbounds: DBInbound[];
@@ -256,6 +257,7 @@ export default function InboundFormModal({
   open,
   onClose,
   onSaved,
+  isCurrentView,
   mode,
   dbInbound,
   dbInbounds,
@@ -341,6 +343,7 @@ export default function InboundFormModal({
   const autoTagRef = useRef(true);
   const lastWrittenTagRef = useRef('');
   const realityWatchDraft = useRef<RealityWatchEntry | null>(null);
+  const editedInboundId = useRef<number | null>(null);
   const currentTagInput = (): InboundTagInput => ({
     port: typeof wPort === 'number' ? wPort : 0,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
@@ -482,7 +485,9 @@ export default function InboundFormModal({
     methods.reset(initial);
     setFormSession((n) => n + 1);
     realityWatchDraft.current = null;
+    editedInboundId.current = mode === 'edit' && dbInbound ? dbInbound.id : null;
     savedInboundId.current = null;
+    setScanning(false);
     setScanResult(null);
     setActiveTab('basic');
     const initialTag = (initial.tag ?? '') as string;
@@ -607,6 +612,7 @@ export default function InboundFormModal({
   }, [mode, methods]);
 
   const saveValues = async () => {
+    if (isCurrentView?.() === false) return;
     // settings.fallbacks has no bound field; shouldUnregister=false keeps it from
     // the reset object. An edit sends no clients: the server keeps the stored ones.
     const values = methods.getValues() as InboundFormValues;
@@ -658,6 +664,7 @@ export default function InboundFormModal({
         existingId && clearFallbacks
           ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
           : await HttpUtil.post(url, payload);
+      if (isCurrentView?.() === false) return;
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
@@ -670,6 +677,7 @@ export default function InboundFormModal({
         }
         const watch = realityWatchDraft.current;
         if (
+          isCurrentView?.() !== false &&
           mode === 'add' &&
           masterId &&
           parsed.data.streamSettings?.security === 'reality' &&
@@ -925,7 +933,7 @@ export default function InboundFormModal({
         />
       )}
 
-      {protocol === Protocols.TUIC && <TuicFields />}
+      {protocol === Protocols.TUIC && <TuicFields key={formSession} />}
 
       {protocol === Protocols.MASQUE && <MasqueSettingsFields />}
 
@@ -1184,6 +1192,9 @@ export default function InboundFormModal({
             realityWatchDraft.current = entry;
           }}
           onWatchSwitched={(target, serverNames) => {
+            // A switch takes long enough to open another inbound before its reply arrives. The same
+            // one opened again still needs the reply: its form holds the old target.
+            if (dbInbound?.id !== editedInboundId.current) return;
             methods.setValue('streamSettings.realitySettings.target', target);
             methods.setValue('streamSettings.realitySettings.serverNames', serverNames);
             setScanResult(null);

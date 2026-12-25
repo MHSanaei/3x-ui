@@ -1,4 +1,5 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,9 +7,11 @@ import InboundList from '@/pages/inbounds/list/InboundList';
 import { readInboundSort, writeInboundSort } from '@/pages/inbounds/list/sortState';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { DBInboundRecord, InboundListProps } from '@/pages/inbounds/list/types';
+import { ThemeProvider } from '@/hooks/useTheme';
+import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import { HttpUtil, Msg } from '@/utils';
 
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient } from './test-utils';
 
 const STORAGE_KEY = 'inboundsSortState';
 const noop = () => {};
@@ -64,11 +67,18 @@ function makeProps(overrides: Partial<InboundListProps> = {}): InboundListProps 
 }
 
 function renderList(overrides: Partial<InboundListProps> = {}) {
-  return renderWithProviders(
-    <MemoryRouter>
-      <InboundList {...makeProps(overrides)} />
-    </MemoryRouter>,
-  );
+  const queryClient = makeTestQueryClient();
+  return render(<InboundList {...makeProps(overrides)} />, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <AntdRootConfig>
+          <ThemeProvider>
+            <MemoryRouter>{children}</MemoryRouter>
+          </ThemeProvider>
+        </AntdRootConfig>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 function bodyPorts() {
@@ -226,11 +236,9 @@ describe('InboundList sort persistence', () => {
 
     // Once the node column becomes available, the saved descending node sort takes effect.
     rerender(
-      <MemoryRouter>
-        <InboundList
-          {...makeProps({ dbInbounds: nodeRows, hasActiveNode: true, nodesById: nodes })}
-        />
-      </MemoryRouter>,
+      <InboundList
+        {...makeProps({ dbInbounds: nodeRows, hasActiveNode: true, nodesById: nodes })}
+      />,
     );
     expect(bodyIds()).toEqual(
       ['30', '10', '20'].sort((a, b) => {
@@ -248,11 +256,9 @@ describe('InboundList sort persistence', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     expect(screen.queryByTestId('inbound-reset-sort')).toBeNull();
     hidden.rerender(
-      <MemoryRouter>
-        <InboundList
-          {...makeProps({ dbInbounds: nodeRows, hasActiveNode: true, nodesById: nodes })}
-        />
-      </MemoryRouter>,
+      <InboundList
+        {...makeProps({ dbInbounds: nodeRows, hasActiveNode: true, nodesById: nodes })}
+      />,
     );
     expect(bodyIds()).toEqual(['30', '10', '20']);
   });

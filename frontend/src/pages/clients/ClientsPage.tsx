@@ -1,5 +1,5 @@
 import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { FocusEvent, ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import {
@@ -56,6 +56,7 @@ import {
 import { activateOnKey } from '@/utils/a11y';
 
 import { useTheme } from '@/hooks/useTheme';
+import { delayedDaysLabel, delayedStartText } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -94,7 +95,11 @@ import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import ResizableHeaderCell from './ResizableHeaderCell';
-import { CLIENT_COLUMN_SIZING, useClientColumnWidths } from './useColumnWidths';
+import {
+  CLIENT_COLUMN_MIN_WIDTH,
+  CLIENT_COLUMN_SIZING,
+  useClientColumnWidths,
+} from './useColumnWidths';
 import type { ClientColumnKey } from './useColumnWidths';
 import { emptyFilters, activeFilterCount } from './filters';
 import { useClientSelection } from './useClientSelection';
@@ -678,8 +683,7 @@ export default function ClientsPage() {
     (row: ClientRecord) => {
       if (!row.expiryTime) return '∞';
       if (row.expiryTime < 0) {
-        const days = Math.round(row.expiryTime / -86400000);
-        return `${t('pages.clients.delayedStart')}: ${days}d`;
+        return delayedStartText(t('pages.clients.delayedStart'), row.expiryTime);
       }
       return IntlUtil.formatDate(row.expiryTime, datepicker);
     },
@@ -688,10 +692,7 @@ export default function ClientsPage() {
 
   function expiryRelative(row: ClientRecord) {
     if (!row.expiryTime) return '';
-    if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
-      return `${days}d`;
-    }
+    if (row.expiryTime < 0) return delayedDaysLabel(row.expiryTime);
     return IntlUtil.formatRelativeTime(row.expiryTime);
   }
 
@@ -1169,6 +1170,27 @@ export default function ClientsPage() {
     return classes.join(' ');
   }, [isDark, isUltra]);
 
+  const keepMobileFocusVisible = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      if (!isMobile) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)) return;
+      if (!target.matches(':focus-visible') || target.closest('.filter-bar.mobile')) return;
+      const filterRect = event.currentTarget
+        .querySelector<HTMLElement>('.filter-bar.mobile')
+        ?.getBoundingClientRect();
+      const boundary =
+        filterRect && filterRect.top <= 61 && filterRect.bottom > 60
+          ? Math.max(60, filterRect.bottom)
+          : 60;
+      const top = target.getBoundingClientRect().top;
+      if (top < boundary) {
+        window.scrollBy({ top: top - boundary - 4, behavior: 'instant' });
+      }
+    },
+    [isMobile],
+  );
+
   const onTableChange = useCallback<NonNullable<TableProps<ClientRecord>['onChange']>>((pag) => {
     if (pag?.current) setCurrentPage(pag.current);
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
@@ -1198,15 +1220,8 @@ export default function ClientsPage() {
     [],
   );
 
-  const {
-    hasCustomWidths,
-    widthFor,
-    previewColumnWidth,
-    commitColumnWidth,
-    discardColumnPreview,
-    resetColumnWidth,
-    resetAllWidths,
-  } = useClientColumnWidths();
+  const { hasCustomWidths, widthFor, commitColumnWidth, resetColumnWidth, resetAllWidths } =
+    useClientColumnWidths();
 
   const headerCellFor = useCallback(
     (key: ClientColumnKey, columnLabel: string) => () =>
@@ -1214,12 +1229,10 @@ export default function ClientsPage() {
         columnKey: key,
         resizeLabel: t('pages.clients.resizeColumn', { column: columnLabel }),
         minWidth: CLIENT_COLUMN_SIZING[key].minWidth,
-        onResize: (width: number) => previewColumnWidth(key, width),
         onResizeEnd: (width: number) => commitColumnWidth(key, width),
-        onResizeCancel: discardColumnPreview,
         onResetWidth: () => resetColumnWidth(key),
       }) as React.HTMLAttributes<HTMLElement>,
-    [t, previewColumnWidth, commitColumnWidth, discardColumnPreview, resetColumnWidth],
+    [t, commitColumnWidth, resetColumnWidth],
   );
 
   const tableComponents = useMemo(() => ({ header: { cell: ResizableHeaderCell } }), []);
@@ -1267,8 +1280,6 @@ export default function ClientsPage() {
       {
         title: clientLabel,
         key: 'email',
-        width: widthFor('email'),
-        onHeaderCell: headerCellFor('email', clientLabel),
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email-line">
@@ -1476,7 +1487,7 @@ export default function ClientsPage() {
       if (typeof col.width === 'number') {
         totalWidth += col.width;
       } else if (col.key === 'email') {
-        totalWidth += CLIENT_COLUMN_SIZING.email.minWidth;
+        totalWidth += CLIENT_COLUMN_MIN_WIDTH;
       }
     }
     return totalWidth;
@@ -1575,7 +1586,11 @@ export default function ClientsPage() {
         <AppSidebar />
 
         <Layout className="content-shell">
-          <Layout.Content id="content-layout" className="content-area">
+          <Layout.Content
+            id="content-layout"
+            className="content-area"
+            onFocusCapture={keepMobileFocusVisible}
+          >
             <Spin
               aria-live="off"
               spinning={!fetched || !hostsFetched}

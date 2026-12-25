@@ -99,6 +99,11 @@ export const AllSettingFieldsSchema = z
     restartXrayOnClientDisable: z.boolean().optional(),
     restartXrayOnClientDepleted: z.boolean().optional(),
     nodeTrafficFetchTimeout: z.number().int().min(1).max(30).optional(),
+    postgresAutoMaintenanceEnabled: z.boolean().optional(),
+    postgresAutoMaintenanceTime: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'pages.settings.postgresMaintenanceInvalidTime')
+      .optional(),
     mcpEnable: z.boolean().optional(),
     subCertFile: z.string().optional(),
     subKeyFile: z.string().optional(),
@@ -106,6 +111,9 @@ export const AllSettingFieldsSchema = z
     subUpdates: z.number().int().min(0).max(525600).optional(),
     subRateLimitEnable: z.boolean().optional(),
     subRateLimit: z.number().int().min(1).max(1000).optional(),
+    subLeakAlertEnable: z.boolean().optional(),
+    subLeakAlertMaxIPs: z.number().int().min(2).max(100).optional(),
+    subLeakAlertWindowHours: z.number().int().min(1).max(168).optional(),
     subEncrypt: z.boolean().optional(),
     subURI: z.string().optional(),
     subJsonURI: z.string().optional(),
@@ -115,6 +123,7 @@ export const AllSettingFieldsSchema = z
     subClashRemoteDNS: z.boolean().optional(),
     subJsonMux: z.string().optional(),
     subJsonRules: z.string().optional(),
+    subJsonDomainStrategy: z.string().optional(),
     subJsonRoutingRules: z.string().optional(),
     subJsonDns: z.string().optional(),
     subJsonFinalMask: z.string().optional(),
@@ -248,6 +257,18 @@ export type AllSettingInput = z.infer<typeof AllSettingSchema>;
 export const AllSettingResponseSchema = AllSettingFieldsSchema.extend({
   subJsonUserAgentRegex: z.string().optional(),
   subClashUserAgentRegex: z.string().optional(),
+  postgresAutoMaintenanceStatus: z
+    .enum([
+      'disabled',
+      'ready',
+      'not_configured',
+      'unsupported',
+      'running',
+      'skipped',
+      'last_run_successful',
+      'recovery_required',
+    ])
+    .optional(),
 });
 
 export const FactoryDefaultsSchema = z.record(z.string(), z.string());

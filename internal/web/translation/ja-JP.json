@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "慎重に選択してください。古いバージョンは現在の設定と互換性がない可能性があります。",
       "updatePanel": "パネルを更新",
       "panelUpdateDesc": "これにより3X-UIが最新リリースに更新され、パネルサービスが再起動されます。",
+      "panelUpdateDockerNotice": "このパネルは Docker イメージで動作しているため、その場で自己更新できません。ホスト側で設定済みのイメージとタグを pull してコンテナを再作成するか、ビルド型 Compose の場合はソースコードを更新して再ビルドしてください。",
       "currentPanelVersion": "現在のパネルバージョン",
       "latestPanelVersion": "最新のパネルバージョン",
       "panelUpToDate": "パネルは最新です",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "更新あり",
       "updateConfirmTitle": "{count} 個のノードを最新バージョンに更新しますか？",
       "updateConfirmContent": "選択した各ノードは最新リリースをダウンロードして再起動します。有効かつオンラインのノードのみが更新されます。",
+      "updateChannelKeep": "各ノードの現在のチャンネルを維持",
+      "updateChannelStable": "安定版チャンネルに切り替え",
+      "updateStableChannelWarning": "dev ノードを安定版へ切り替えるとダウングレードになる場合があります。事前にバックアップしてください。今回の更新のみに適用され、ノードの保存済みチャンネル設定は変更されません。",
+      "updateUnsupportedVersion": "チャンネル指定の管理更新にはパネル v3.4.1+ または dev+<commit> ビルドが必要です。ノード上で直接更新してください。",
       "updateDevChannel": "開発チャンネルに更新（最新コミット）",
       "testConnection": "接続テスト",
       "connectionOk": "接続OK ({ms} ms)",
@@ -1566,6 +1571,8 @@
       "subJsonUserAgentRegexDesc": "標準サブスクリプション URL で Xray JSON 形式を自動選択するため、クライアントの User-Agent と照合する Go RE2 正規表現です。既定では空欄のため、対象とするクライアント向けのパターンを設定するまで自動判別は無効のままです。その他のクライアントには従来の raw/Base64 応答を返します。変更後にパネルを再起動してください。",
       "subJsonRoutingRules": "JSON サブスクリプションのルーティングプロファイル",
       "subJsonRoutingRulesDesc": "ルーティング JSON、happ:// または incy:// のディープリンク、もしくは https:// URL。設定すると JSON サブスクリプションの DNS とルーティングルールを置き換えます（ヘッダーを無視するクライアント、例えばクライアントサイドバランサーを使う Happ や INCY 向けに設定へ組み込まれます）。Happ のルーティングヘッダー設定が空の場合、同じプロファイルが自動的に Routing ヘッダーとして送信され（JSON と URL は happ:// ディープリンクに変換）、クライアントは対応する geo ファイルを取得します。",
+      "subJsonDomainStrategy": "ルーティングドメイン戦略設定",
+      "subJsonDomainStrategyDesc": "ルーティングプロファイルが設定されていない JSON サブスクリプション用のルーティング戦略です。設定されたプロファイルが優先され、それをクリアするとパネル再起動後に保存済みの選択が復元されます。AsIs はルーティングのためにドメインを解決しません。IPOnDemand は評価される IP ルールが必要とする場合にドメインを解決し、DNS コストが増加します。IPIfNonMatch は一致しないドメインを必要時に DNS で再試行します。スタンドアロン構成にのみ適用され、バランサー構成では AsIs が使用されます。明示的なキャッチオールルールは 2 回目の処理を防ぐことがあります。変更後はパネルを再起動してください。",
       "subJsonDns": "DNSサーバー",
       "subJsonDnsDesc": "JSONサブスクリプションの各設定に埋め込まれる dns ブロックを置き換えます。完全な dns オブジェクトか servers 配列のみを指定できます。設定内のルーティングプロファイルのDNSも置き換えますが、Routing ヘッダーを適用するクライアントはプロファイルのリゾルバーを使います。空欄の場合は組み込みのリゾルバーを使用します。",
       "subClashAutoDetect": "Clash/Mihomo クライアントを自動検出",
@@ -2177,7 +2184,32 @@
       "wechatReportTime": "レポートのスケジュール",
       "wechatReportTimeDesc": "Cron 式または @daily などのプリセットを使用します。",
       "wechatEvents": "イベントアラート",
-      "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。"
+      "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。",
+      "postgresMaintenance": {
+        "title": "PostgreSQL メンテナンス",
+        "descriptionText": "スイッチは希望する状態を設定し、バッジは検証済みのホスト準備状況を示します。public.clients がすべての bloat しきい値を超え、ホストの安全チェックに合格した場合にのみ、サーバーのローカルタイムゾーンで実行されます。",
+        "setupHint": "このホストをプロビジョニングして登録するには、sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance を実行してください。",
+        "time": "メンテナンス時刻",
+        "timeDesc": "サーバーローカル時刻の毎日 HH:mm ウィンドウ、猶予は 5 分です。変更はパネルを再起動せずに反映されます。",
+        "status": {
+          "disabled": "無効",
+          "ready": "準備完了",
+          "not_configured": "未設定",
+          "unsupported": "非対応",
+          "running": "実行中",
+          "skipped": "スキップ",
+          "last_run_successful": "前回の実行は成功",
+          "recovery_required": "復旧が必要"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "メンテナンス時刻を 24 時間制の HH:mm 形式で入力してください。",
+      "subLeakAlertEnable": "サブスクリプション共有の疑い",
+      "subLeakAlertEnableDesc": "通知の配信は保証されません。外部通知サービスには、クライアントのメールアドレスと IP アドレスまたは IPv6 /64 プレフィックスのサンプルが送信されます。複数のアドレスは正当な利用でも発生します。",
+      "subLeakAlertMaxIPs": "異なるアドレスの上限",
+      "subLeakAlertMaxIPsDesc": "容量に達した場合、件数は下限値になることがあります。",
+      "subLeakAlertWindowHours": "検知期間（時間）",
+      "subLeakAlertWindowHoursDesc": "履歴はメモリ内にあり、再読み込み、再起動、または追い出し時に失われます。IPv6 は /64 単位で集計します。",
+      "eventSubLeakDetected": "サブスクリプション共有の疑い"
     },
     "xray": {
       "openvpnImport": {
@@ -2312,7 +2344,8 @@
         "dest": "宛先アドレス",
         "inbound": "インバウンド",
         "balancer": "負荷分散",
-        "useComma": "カンマ区切りの項目"
+        "useComma": "カンマ区切りの項目",
+        "targetUnavailable": "{tag} が無効または利用不可の間はスキップされます。"
       },
       "routing": {
         "dragToReorder": "ドラッグして並べ替え"
@@ -2478,7 +2511,19 @@
         "server": "サーバー",
         "city": "都市",
         "allCities": "すべての都市",
-        "moveToTop": "先頭に移動"
+        "moveToTop": "先頭に移動",
+        "disableTitle": "{tag} を無効にしますか？",
+        "disableHeader": "再度有効にするまで：",
+        "disableRule": "ルール {label} はスキップされます",
+        "disableMasterRules": "スキップされるマスターパネルのルール: {n}",
+        "disableBalancer": "バランサー {tag} は使用できません（対象が残っていません）",
+        "disableChained": "アウトバウンド {tag} は使用できません（このアウトバウンド経由で接続しています）",
+        "disableDefault": "デフォルトのアウトバウンドは {tag} になります",
+        "disableDefaultUntagged": "デフォルトのアウトバウンドがタグなしの {protocol} アウトバウンドになります",
+        "disableFallThrough": "スキップされたルールのトラフィックは、次に一致するルールまたはデフォルトのアウトバウンドに渡されます。",
+        "lastEnabled": "少なくとも 1 つのアウトバウンドを有効にしておく必要があります。",
+        "unavailable": "利用不可",
+        "unavailableVia": "無効または利用不可の {tag} 経由で接続しています。"
       },
       "outboundSub": {
         "manage": "サブスクリプション",
@@ -2802,7 +2847,9 @@
         "poolSize": "プールサイズ"
       },
       "defaultOutbound": "デフォルトアウトバウンド",
-      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。"
+      "defaultOutboundDesc": "ルーティング規則に一致しないトラフィックはこのアウトバウンドを使います（一覧の先頭）。",
+      "defaultOutboundSubscribed": "サブスクリプションのアウトバウンドが一覧で最初の有効なものであるため、それがデフォルトになっています。アウトバウンドページで変更できます。",
+      "untaggedOutbound": "タグなし · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 既定のTGユーザー: {{ .ClientTGID }}\n\nこのクライアントに紐付けるユーザーの数値idを送信してください。解除するには - / none を送信します。",
       "cancel": "❌ プロセスがキャンセルされました！\n\nいつでも /start で再開できます。 🔄",
       "error_add_client": "⚠️ エラー:\n\n {{ .error }}",
+      "flow_label": "🔀 フロー: {{ .Flow }}",
+      "flow_none": "なし",
+      "flow_scope_note": "フローは互換性のある VLESS インバウンドにのみ適用されます。その他の接続済みインバウンドは「なし」を使用します。",
+      "flow_attach_hint": "フローを選ぶには互換性のある VLESS インバウンドを接続してください。",
+      "flow_not_applicable": "フローは適用できません: 接続済みインバウンドで対応するものがありません。",
+      "flow_check_failed": "⚠️ 接続済みの全インバウンドのフロー互換性を確認できませんでした。",
+      "flow_cleared": "フローをクリアしました: 互換性のある VLESS インバウンドが接続されていません。",
+      "flow_not_supported": "選択したフローはどの接続済みインバウンドでもサポートされていません。",
+      "flow_saved_mismatch": "⚠️ クライアント {{ .ClientEmail }} は保存されましたが、要求したフロー {{ .Requested }} を適用できませんでした（実際: {{ .Actual }}）。",
+      "flow_verify_failed": "⚠️ クライアント {{ .ClientEmail }} は保存されましたが、フローの確認に失敗しました: {{ .Error }}",
       "incorrect_input": "入力が無効です。\nフレーズはスペースなしで続けて入力してください。\n正しい例: aaaaaa\n間違った例: aaa aaa 🚫",
       "broadcastAskText": "📤 一括送信：クライアントに配信するメッセージを送ってください — テキスト、写真、動画、ファイル、アルバム全体も OK。",
       "broadcastAlreadyRunning": "❗ 一括送信はすでに実行中です。完了までお待ちください。",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Google Play から <b>v2rayNG</b> または <b>Hiddify</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで <b>+</b> → <b>Import from clipboard</b> をタップします。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideWindows": "🪟 <b>Windows</b>\n1. <b>Hiddify</b> または <b>v2rayN</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
       "guideMacos": "💻 <b>macOS</b>\n1. <b>Hiddify</b> または <b>V2Box</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) または <b>Nekoray</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. <b>Hiddify</b> (AppImage) または <b>Nekoray</b> をインストールします。\n2. このボットの購読リンクのページを開き、購読 URL をコピーします。\n3. アプリで購読を追加し、URL を貼り付けます。\n4. 購読を更新し、サーバーを選んで接続します。",
+      "subLeakDetected": "サブスクリプション共有の疑い：{{ .Hours }} 時間以内に {{ .Count }} 個の異なるアドレス（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ キーボードを閉じる",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ 成功！",
       "errorOperation": "❗ 操作エラー。",
       "getInboundsFailed": "❌ インバウンド情報の取得に失敗しました。",
+      "inboundUnavailable": "❌ このインバウンドは利用できなくなりました。",
+      "inboundCannotHostClients": "❌ このインバウンドにはクライアントを追加できません。",
       "getClientsFailed": "❌ クライアントの取得に失敗しました。",
       "canceled": "❌ {{ .Email }}：操作がキャンセルされました。",
       "clientRefreshSuccess": "✅ {{ .Email }}：クライアントが正常に更新されました。",

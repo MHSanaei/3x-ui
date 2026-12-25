@@ -63,7 +63,7 @@ function initialFormValues(node: NodeRecord | null): NodeFormValues {
     ...(node as unknown as Partial<NodeFormValues>),
     id: node.id,
     scheme: node.scheme === 'http' ? 'http' : 'https',
-    tlsVerifyMode: node.scheme === 'http' ? 'skip' : (node.tlsVerifyMode ?? 'verify'),
+    tlsVerifyMode: node.scheme === 'http' ? 'skip' : node.tlsVerifyMode || 'verify',
     inboundSyncMode: node.inboundSyncMode === 'selected' ? 'selected' : 'all',
     inboundTags: node.inboundTags ?? [],
     apiToken: '',

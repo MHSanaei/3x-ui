@@ -23,11 +23,11 @@ function LOGI() {
 is_port_in_use() {
     local port="$1"
     if command -v ss > /dev/null 2>&1; then
-        ss -ltn 2> /dev/null | awk -v p=":${port}$" '$4 ~ p {exit 0} END {exit 1}'
+        ss -ltn 2> /dev/null | awk -v p=":${port}$" '$4 ~ p {found = 1} END {exit !found}'
         return
     fi
     if command -v netstat > /dev/null 2>&1; then
-        netstat -lnt 2> /dev/null | awk -v p=":${port} " '$4 ~ p {exit 0} END {exit 1}'
+        netstat -lnt 2> /dev/null | awk -v p=":${port}$" '$4 ~ p {found = 1} END {exit !found}'
         return
     fi
     if command -v lsof > /dev/null 2>&1; then
@@ -772,7 +772,7 @@ before_show_menu() {
     show_menu
 }
 
-install() {
+install_panel() {
     bash <(curl -Ls https://raw.githubusercontent.com/MHSanaei/3x-ui/main/install.sh)
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
@@ -783,7 +783,22 @@ install() {
     fi
 }
 
+# The image owns the panel files, so update.sh and install.sh must not replace them.
+refuse_update_in_docker_image() {
+    [[ "${XUI_IN_DOCKER:-}" == "true" ]] || return 1
+    LOGE "This panel runs from a Docker image and cannot be updated in place."
+    LOGI "Update the image and recreate the container on the host:"
+    LOGI "  docker compose pull && docker compose up -d"
+    LOGI "or, if you build the image from the repository:"
+    LOGI "  git pull && docker compose up -d --build"
+    if [[ $# == 0 ]]; then
+        before_show_menu
+    fi
+    return 0
+}
+
 update() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This function will update all x-ui components to the latest version, and the data will not be lost. Do you want to continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -800,6 +815,7 @@ update() {
 }
 
 update_dev() {
+    refuse_update_in_docker_image "$@" && return 1
     confirm "This will update x-ui to the latest DEV commit (the rolling 'dev-latest' build, not a stable release). Your data is preserved. Continue?" "y"
     if [[ $? != 0 ]]; then
         LOGE "Cancelled"
@@ -887,6 +903,7 @@ update_menu() {
 }
 
 legacy_version() {
+    refuse_update_in_docker_image "$@" && return 1
     echo -n "Enter the panel version (like 2.4.0):"
     read -r tag_version
 
@@ -937,6 +954,14 @@ uninstall() {
         rc-update del x-ui
         rm /etc/init.d/x-ui -f
     else
+        if [[ -e /etc/systemd/system/3x-ui-pg-maintenance.timer || -e /etc/systemd/system/3x-ui-pg-maintenance.service ]]; then
+            if [[ -f /usr/local/x-ui/scripts/install-postgres-maintenance.sh ]]; then
+                bash /usr/local/x-ui/scripts/install-postgres-maintenance.sh --uninstall || return 1
+            else
+                echo "Remove PostgreSQL maintenance with its host installer before uninstalling x-ui." >&2
+                return 1
+            fi
+        fi
         systemctl stop x-ui
         systemctl disable x-ui
         rm ${xui_service}/x-ui.service -f
@@ -2479,10 +2504,6 @@ ssl_cert_issue_for_ip() {
         LOGE "Invalid port provided. Falling back to 80."
         WebPort=80
     fi
-    LOGI "Using port ${WebPort} to issue certificate for IP: ${server_ip}"
-    if [[ "${WebPort}" -ne 80 ]]; then
-        LOGI "Reminder: Let's Encrypt still reaches port 80; forward external port 80 to ${WebPort} for validation."
-    fi
 
     while true; do
         if is_port_in_use "${WebPort}"; then
@@ -2506,6 +2527,11 @@ ssl_cert_issue_for_ip() {
             break
         fi
     done
+
+    LOGI "Using port ${WebPort} to issue certificate for IP: ${server_ip}"
+    if [[ "${WebPort}" -ne 80 ]]; then
+        LOGI "Reminder: Let's Encrypt still reaches port 80; forward external port 80 to ${WebPort} for validation."
+    fi
 
     # Reload command - restarts panel after renewal
     local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"
@@ -2955,7 +2981,7 @@ run_speedtest() {
     speedtest
 }
 
-run_librespeed() { 
+run_librespeed() {
     local nc=$'\033[0m'
     local ls_user="librespeed" # username
     local ls_bin="/usr/local/bin/librespeed-cli" # path to binary file
@@ -3001,31 +3027,35 @@ run_librespeed() {
 
                 local tmp release_json version asset url sums_url expected actual
                 local curl_opts=(--proto '=https' --tlsv1.2 -fsSL)
-                tmp=$(mktemp -d)
+                tmp=$(mktemp -d) || exit 1
                 trap 'rm -rf "$tmp"' EXIT
 
-                release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") # official github api
-                version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json")
+                release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") || exit 1 # official github api
+                version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json") || exit 1
+                if [[ -z "$version" || "$version" == "null" ]]; then
+                    echo -e "${red}Invalid LibreSpeed release metadata${nc}"
+                    exit 1
+                fi
                 asset="librespeed-cli_${version}_linux_${arch}.tar.gz"
 
-                url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json")
+                url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json") || exit 1
                 [ -n "$url" ] || { echo -e "${red}No release asset named $asset${nc}"; exit 1; }
 
                 echo -e "${yellow}Downloading $asset...${nc}"
-                curl "${curl_opts[@]}" -o "$tmp/$asset" "$url"
+                curl "${curl_opts[@]}" -o "$tmp/$asset" "$url" || exit 1
 
                 # checking hashsum, but it'll stil empty for else function 
-                sums_url=$(jq -r '[.assets[] | select(.name | test("checksum|sha256";"i"))][0].browser_download_url // empty' <<<"$release_json")
+                sums_url=$(jq -r '[.assets[] | select(.name | test("checksum|sha256";"i"))][0].browser_download_url // empty' <<<"$release_json") || exit 1
                 if [ -n "$sums_url" ]; then
-                    curl "${curl_opts[@]}" -o "$tmp/checksums" "$sums_url"
-                    expected=$(awk -v f="$asset" '$2==f || $2=="*" f {print $1}' "$tmp/checksums")
+                    curl "${curl_opts[@]}" -o "$tmp/checksums" "$sums_url" || exit 1
+                    expected=$(awk -v f="$asset" '$2==f || $2=="*" f {print $1}' "$tmp/checksums") || exit 1
                 else
-                    expected=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest // empty' <<<"$release_json")
+                    expected=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest // empty' <<<"$release_json") || exit 1
                     expected=${expected#sha256:}
                 fi
                 [ -n "$expected" ] || { echo -e "${red}No checksum available, aborting.${nc}"; exit 1; }
 
-                actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+                actual=$(sha256sum "$tmp/$asset" | awk '{print $1}') || exit 1
                 if [ "$actual" != "$expected" ]; then
                     echo -e "${red}Checksum mismatch!\n expected: $expected\n actual:   $actual${nc}" #something is wrong with hashsum
                     exit 1
@@ -3033,9 +3063,9 @@ run_librespeed() {
                 echo -e "${green}Checksum OK.${nc}" # all good with hashsum
 
                 # Extract only the binary; install root-owned so the service user can't modify it
-                tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli
-                install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" # very low privilage permissions
-                rm -f /usr/bin/librespeed-cli   
+                tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli || exit 1
+                command install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" || exit 1 # very low privilage permissions
+                rm -f /usr/bin/librespeed-cli || exit 1
             ) || { echo -e "${red}Install failed.${nc}"; return 1; } 
             launch=1
             ;;
@@ -4064,7 +4094,7 @@ pg_install_local() {
         opensuse-tumbleweed | opensuse-leap)
             zypper -q install -y postgresql-server postgresql-contrib >&2 || return 1
             if [[ ! -f /var/lib/pgsql/data/PG_VERSION ]]; then
-                install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
+                command install -d -o postgres -g postgres -m 700 /var/lib/pgsql/data >&2 || return 1
                 su - postgres -c "initdb -D /var/lib/pgsql/data" >&2 || return 1
             fi
             ;;
@@ -4260,7 +4290,7 @@ pg_upgrade_client() {
 pg_write_env() {
     local dsn="$1" envfile
     envfile="$(xui_env_file_path)"
-    install -d -m 755 "$(dirname "$envfile")"
+    command install -d -m 755 "$(dirname "$envfile")"
     touch "$envfile"
     sed -i '/^XUI_DB_TYPE=/d; /^XUI_DB_DSN=/d' "$envfile"
     {
@@ -4356,6 +4386,52 @@ migrate_to_postgres() {
     fi
 }
 
+pg_setup_auto_maintenance() {
+    if [[ $EUID -ne 0 ]]; then
+        LOGE "Run this option as root (sudo x-ui)."
+        return 1
+    fi
+    if [[ ! -x "${xui_folder}/x-ui" ]]; then
+        LOGE "x-ui is not installed at ${xui_folder}/x-ui."
+        return 1
+    fi
+    local setup_script="${xui_folder}/scripts/install-postgres-maintenance.sh"
+    if [[ ! -f "$setup_script" ]]; then
+        local self_dir
+        self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+        if [[ -f "${self_dir}/scripts/install-postgres-maintenance.sh" ]]; then
+            setup_script="${self_dir}/scripts/install-postgres-maintenance.sh"
+        else
+            LOGE "Maintenance setup script not found at ${setup_script}. Update x-ui first."
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo -e "${green}=== PostgreSQL Automatic Maintenance Setup ===${plain}"
+    bash "$setup_script" --status || true
+    echo ""
+    echo -e "${yellow}This prepares local PostgreSQL 16-18 (Debian/Ubuntu with systemd) for optional${plain}"
+    echo -e "${yellow}automatic public.clients compaction:${plain}"
+    echo "  - Verifies the active local PostgreSQL target and restricted owner role"
+    echo "  - Installs matching pg_repack (>=1.5.3) and pgstattuple from configured apt sources if missing"
+    echo "  - Applies restricted owner-mode grants, data-directory helper, and minimal --x traversal ACLs"
+    echo "  - Enrolls the unprivileged xui-pg-maintenance runner, enables the 1-minute systemd timer,"
+    echo "    verifies runner readiness, and enables automatic maintenance (preserving schedule, default 03:00)"
+    echo -e "${yellow}No compaction is forced during setup; scheduled compaction runs only when thresholds are met.${plain}"
+    echo ""
+    confirm "Continue with PostgreSQL automatic maintenance setup?" "n" || return 0
+
+    if bash "$setup_script" --provision --enable-timer --enable-setting; then
+        echo ""
+        LOGI "PostgreSQL automatic maintenance is configured and enabled."
+        return 0
+    fi
+    echo ""
+    LOGE "PostgreSQL automatic maintenance setup did not complete. Review the error above; no unsafe changes were forced."
+    return 1
+}
+
 postgresql_menu() {
     echo -e "${green}\t1.${plain} ${green}Install${plain} PostgreSQL (server + client + xui db)"
     echo -e "${green}\t2.${plain} Migrate SQLite ${green}->${plain} PostgreSQL"
@@ -4367,6 +4443,7 @@ postgresql_menu() {
     echo -e "${green}\t8.${plain} View PostgreSQL Log"
     echo -e "${green}\t9.${plain} Convert SQLite ${green}.db <-> .dump${plain}"
     echo -e "${green}\t10.${plain} Install/Upgrade client tools (pg_dump/pg_restore)"
+    echo -e "${green}\t11.${plain} ${green}Setup & Enable${plain} Automatic Maintenance"
     echo -e "${green}\t0.${plain} Back to Main Menu"
     read -rp "Choose an option: " choice
     case "$choice" in
@@ -4412,6 +4489,10 @@ postgresql_menu() {
         10)
             read -rp "Required PostgreSQL major version (empty = any): " pg_client_ver
             pg_upgrade_client "$pg_client_ver"
+            postgresql_menu
+            ;;
+        11)
+            pg_setup_auto_maintenance
             postgresql_menu
             ;;
         *)
@@ -4590,7 +4671,7 @@ show_menu() {
             exit 0
             ;;
         1)
-            check_uninstall && install
+            check_uninstall && install_panel
             ;;
         2)
             check_install && update
@@ -4727,7 +4808,7 @@ if [[ $# -gt 0 ]]; then
             check_install 0 && legacy_version 0
             ;;
         "install")
-            check_uninstall 0 && install 0
+            check_uninstall 0 && install_panel 0
             ;;
         "uninstall")
             check_install 0 && uninstall 0

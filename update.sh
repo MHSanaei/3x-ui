@@ -318,6 +318,22 @@ require_writable_update_paths() {
     done
 }
 
+# Runs before any package or file changes, and again before stopping/replacing
+# live files. Explicit Docker images are always refused even with a stale unit;
+# init-bearing containers with a real unit remain supported unless XUI_IN_DOCKER=true.
+require_service_unit() {
+    if [[ "${XUI_IN_DOCKER:-}" == "true" ]]; then
+        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository."
+    fi
+    local unit="${xui_service}/x-ui.service"
+    [[ $release == "alpine" ]] && unit="/etc/init.d/x-ui"
+    [[ -f "${unit}" ]] && return 0
+    if [[ -f /.dockerenv || -f /run/.containerenv ]]; then
+        _fail "ERROR: This panel runs from a container image and cannot be updated in place. Update the image and recreate the container on the host with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository."
+    fi
+    _fail "ERROR: x-ui service unit not installed."
+}
+
 # Major version of the local systemd, 0 when it cannot be determined. The
 # SystemCallFilter=@system-service group only exists from systemd 239 on (other
 # @-named groups exist since 231); on older versions an unknown group is not
@@ -644,23 +660,16 @@ update_x-ui() {
     fi
 
     if [[ -e "${xui_folder}/" ]]; then
+        require_service_unit
         echo -e "${green}Stopping x-ui...${plain}"
         # Keep the stopped, disabled unit in place so an update can be retried
         # if migration fails before the replacement unit is installed.
         if [[ $release == "alpine" ]]; then
-            if [ -f "/etc/init.d/x-ui" ]; then
-                rc-service x-ui stop > /dev/null 2>&1
-                rc-update del x-ui > /dev/null 2>&1
-            else
-                _fail "ERROR: x-ui service unit not installed."
-            fi
+            rc-service x-ui stop > /dev/null 2>&1
+            rc-update del x-ui > /dev/null 2>&1
         else
-            if [ -f "${xui_service}/x-ui.service" ]; then
-                systemctl stop x-ui > /dev/null 2>&1
-                systemctl disable x-ui > /dev/null 2>&1
-            else
-                _fail "ERROR: x-ui systemd unit not installed."
-            fi
+            systemctl stop x-ui > /dev/null 2>&1
+            systemctl disable x-ui > /dev/null 2>&1
         fi
         # Kill any leftover mtg (MTProto) sidecars. x-ui runs them outside its own
         # lifecycle, so on Linux a stale one can survive the stop and keep holding
@@ -736,6 +745,16 @@ update_x-ui() {
 
     echo -e "${green}Changing owner...${plain}"
     chown -R root:root ${xui_folder} > /dev/null 2>&1
+
+    if [[ -f /usr/local/libexec/3x-ui-pg-maintenance ]]; then
+        echo -e "${green}Refreshing PostgreSQL maintenance runner...${plain}"
+        if install -m 0755 -o root -g root "${xui_folder}/x-ui" /usr/local/libexec/3x-ui-pg-maintenance.new; then
+            mv -f /usr/local/libexec/3x-ui-pg-maintenance.new /usr/local/libexec/3x-ui-pg-maintenance
+        else
+            rm -f /usr/local/libexec/3x-ui-pg-maintenance.new
+            _fail "ERROR: Failed to refresh PostgreSQL maintenance runner"
+        fi
+    fi
 
     if [ -f "${xui_folder}/bin/config.json" ]; then
         echo -e "${green}Changing on config file permissions...${plain}"
@@ -854,6 +873,7 @@ update_x-ui() {
 
 echo -e "${green}Running...${plain}"
 prepare_update_environment
+require_service_unit
 require_writable_update_paths
 install_base
 update_x-ui $1

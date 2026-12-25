@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Escolha com cuidado, pois versões mais antigas podem não ser compatíveis com as configurações atuais.",
       "updatePanel": "Atualizar painel",
       "panelUpdateDesc": "Isso atualizará o 3X-UI para a versão mais recente e reiniciará o serviço do painel.",
+      "panelUpdateDockerNotice": "Este painel é executado a partir de uma imagem Docker e não pode se atualizar no local. Faça pull da imagem e tag configuradas e recrie o contêiner no host, ou atualize o código-fonte e reconstrua para Compose baseado em build.",
       "currentPanelVersion": "Versão atual do painel",
       "latestPanelVersion": "Última versão do painel",
       "panelUpToDate": "O painel está atualizado",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "Atualização disponível",
       "updateConfirmTitle": "Atualizar {count} nó(s) para a versão mais recente?",
       "updateConfirmContent": "Cada nó selecionado baixa a versão mais recente e reinicia nela. Apenas nós ativos e online são atualizados.",
+      "updateChannelKeep": "Manter o canal atual de cada nó",
+      "updateChannelStable": "Alternar para o canal estável",
+      "updateStableChannelWarning": "Alternar um nó dev para o canal estável pode fazer downgrade do painel; faça backup primeiro. Aplica-se apenas a esta atualização e não altera a configuração salva do nó.",
+      "updateUnsupportedVersion": "Atualizações gerenciadas por canal exigem o painel v3.4.1+ ou uma build dev+<commit>; atualize diretamente no nó.",
       "updateDevChannel": "Atualizar para o canal de desenvolvimento (último commit)",
       "testConnection": "Testar conexão",
       "connectionOk": "Conexão OK ({ms} ms)",
@@ -1566,6 +1571,8 @@
       "subJsonUserAgentRegexDesc": "Expressão regular Go RE2 comparada com o User-Agent do cliente para selecionar automaticamente o formato Xray JSON na URL de assinatura padrão. Vazia por padrão, então a detecção automática permanece desativada até você definir um padrão para os clientes que deseja atender. Os outros clientes mantêm a resposta bruta/Base64. Reinicie o painel após alterá-la.",
       "subJsonRoutingRules": "Perfil de roteamento da assinatura JSON",
       "subJsonRoutingRulesDesc": "JSON de roteamento, deeplink happ:// ou incy://, ou URL https://. Quando definido, substitui o DNS e as regras de roteamento da assinatura JSON (embutidos na configuração para clientes que ignoram cabeçalhos, ex.: Happ e INCY com balanceadores no lado do cliente). Se a configuração de cabeçalho do Happ estiver vazia, o mesmo perfil é enviado automaticamente como cabeçalho Routing (JSON e URLs como deeplink happ://) para que os clientes baixem os arquivos geo correspondentes.",
+      "subJsonDomainStrategy": "Estratégia Geral de Roteamento",
+      "subJsonDomainStrategyDesc": "Estratégia de roteamento para assinaturas JSON sem um perfil de roteamento configurado. O perfil configurado tem prioridade; limpá-lo restaura a seleção salva após reiniciar o painel. AsIs não resolve domínios para roteamento. IPOnDemand pode resolver domínios quando as regras de IP avaliadas exigirem, adicionando custo de DNS. IPIfNonMatch tenta novamente com DNS os domínios sem correspondência quando necessário; aplica-se apenas a configurações independentes, enquanto configurações de balanceador usam AsIs. Regras explícitas de captura total podem impedir a segunda passagem. Reinicie o painel após as alterações.",
       "subJsonDns": "Servidores DNS",
       "subJsonDnsDesc": "Substitui o bloco dns de todas as configurações da assinatura JSON: um objeto dns completo ou apenas o array servers. Também substitui o DNS do perfil de roteamento nessas configurações; clientes que aplicam o cabeçalho Routing mantêm os resolvedores do perfil. Vazio mantém o resolvedor integrado.",
       "subClashAutoDetect": "Detectar clientes Clash/Mihomo automaticamente",
@@ -2177,7 +2184,32 @@
       "wechatReportTime": "Agendamento do relatório",
       "wechatReportTimeDesc": "Use uma expressão cron ou uma opção como @daily.",
       "wechatEvents": "Alertas de eventos",
-      "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta."
+      "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta.",
+      "postgresMaintenance": {
+        "title": "Manutenção do PostgreSQL",
+        "descriptionText": "A chave define o estado desejado; o selo mostra a prontidão verificada do host. É executado somente quando public.clients excede todos os limites de bloat e as verificações de segurança do host são aprovadas, usando o fuso horário local do servidor.",
+        "setupHint": "Para provisionar e registrar este host, execute sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Horário de manutenção",
+        "timeDesc": "Janela diária no horário local do servidor HH:mm com 5 minutos de tolerância. As alterações são aplicadas sem reiniciar o painel.",
+        "status": {
+          "disabled": "Desativado",
+          "ready": "Pronto",
+          "not_configured": "Não configurado",
+          "unsupported": "Sem suporte",
+          "running": "Em execução",
+          "skipped": "Ignorado",
+          "last_run_successful": "Última execução bem-sucedida",
+          "recovery_required": "Recuperação necessária"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Informe o horário de manutenção como HH:mm no formato de 24 horas.",
+      "subLeakAlertEnable": "Possível compartilhamento da assinatura",
+      "subLeakAlertEnableDesc": "O envio de alertas não é garantido. Provedores externos recebem amostras de e-mails e IPs de clientes ou prefixos IPv6 /64. Vários endereços podem ser legítimos.",
+      "subLeakAlertMaxIPs": "Máximo de endereços distintos",
+      "subLeakAlertMaxIPsDesc": "A contagem pode ser um limite inferior quando a capacidade é atingida.",
+      "subLeakAlertWindowHours": "Janela de detecção (horas)",
+      "subLeakAlertWindowHoursDesc": "O histórico em memória é perdido ao recarregar, reiniciar ou remover entradas. O IPv6 é agrupado por /64.",
+      "eventSubLeakDetected": "Possível compartilhamento da assinatura"
     },
     "xray": {
       "openvpnImport": {
@@ -2312,7 +2344,8 @@
         "dest": "Destino",
         "inbound": "Entrada",
         "balancer": "Balanceador",
-        "useComma": "Itens separados por vírgula"
+        "useComma": "Itens separados por vírgula",
+        "targetUnavailable": "Ignorada enquanto {tag} estiver desativado ou indisponível."
       },
       "routing": {
         "dragToReorder": "Arraste para reordenar"
@@ -2478,7 +2511,19 @@
         "server": "Servidor",
         "city": "Cidade",
         "allCities": "Todas as Cidades",
-        "moveToTop": "Mover para o topo"
+        "moveToTop": "Mover para o topo",
+        "disableTitle": "Desativar {tag}?",
+        "disableHeader": "Até você ativá-la novamente:",
+        "disableRule": "A regra {label} é ignorada",
+        "disableMasterRules": "Regras de um painel mestre ignoradas: {n}",
+        "disableBalancer": "O balanceador {tag} fica fora de uso (sem destinos restantes)",
+        "disableChained": "A saída {tag} fica fora de uso (ela se conecta por esta)",
+        "disableDefault": "A saída padrão passa a ser {tag}",
+        "disableDefaultUntagged": "A saída padrão passa a ser uma saída {protocol} sem tag",
+        "disableFallThrough": "O tráfego de uma regra ignorada segue para a próxima regra correspondente ou para a saída padrão.",
+        "lastEnabled": "Pelo menos uma saída deve permanecer ativada.",
+        "unavailable": "Indisponível",
+        "unavailableVia": "Conecta-se por {tag}, que está desativada ou indisponível."
       },
       "outboundSub": {
         "manage": "Assinaturas",
@@ -2802,7 +2847,9 @@
         "poolSize": "Tamanho do Pool"
       },
       "defaultOutbound": "Saída padrão",
-      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista)."
+      "defaultOutboundDesc": "Tráfego sem regra de roteamento usa esta saída (a primeira da lista).",
+      "defaultOutboundSubscribed": "A saída padrão vem de uma assinatura, porque a saída dela é a primeira ativa da lista. Você pode mudar isso na página de saídas.",
+      "untaggedOutbound": "Sem tag · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 Usuário TG padrão: {{ .ClientTGID }}\n\nEnvie o id numérico do usuário para vincular a este cliente, ou envie - / none para limpar.",
       "cancel": "❌ Processo Cancelado! \n\nVocê pode iniciar novamente a qualquer momento com /start. 🔄",
       "error_add_client": "⚠️ Erro:\n\n {{ .error }}",
+      "flow_label": "🔀 Fluxo: {{ .Flow }}",
+      "flow_none": "Nenhum",
+      "flow_scope_note": "O fluxo se aplica apenas a inbounds VLESS compatíveis; outros inbounds anexados usam Nenhum.",
+      "flow_attach_hint": "Anexe um inbound VLESS compatível para escolher o fluxo.",
+      "flow_not_applicable": "O fluxo não é aplicável: nenhum inbound anexado o suporta.",
+      "flow_check_failed": "⚠️ Não foi possível verificar a compatibilidade do fluxo para todos os inbounds anexados.",
+      "flow_cleared": "Fluxo limpo: nenhum inbound VLESS compatível permanece anexado.",
+      "flow_not_supported": "O fluxo selecionado não é suportado por nenhum inbound anexado.",
+      "flow_saved_mismatch": "⚠️ O cliente {{ .ClientEmail }} foi salvo, mas o fluxo solicitado {{ .Requested }} não pôde ser aplicado (atual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ O cliente {{ .ClientEmail }} foi salvo, mas a verificação do fluxo falhou: {{ .Error }}",
       "incorrect_input": "Sua entrada não é válida.\nAs frases devem ser contínuas, sem espaços.\nExemplo correto: aaaaaa\nExemplo incorreto: aaa aaa 🚫",
       "broadcastAskText": "📤 Transmissão: envie-me a mensagem para entregar aos seus clientes — texto, foto, vídeo, arquivo ou um álbum inteiro.",
       "broadcastAlreadyRunning": "❗ Já existe uma transmissão em andamento, aguarde a conclusão.",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Instale <b>v2rayNG</b> ou <b>Hiddify</b> pelo Google Play.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, toque em <b>+</b> → <b>Import from clipboard</b>.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Instale <b>Hiddify</b> ou <b>v2rayN</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
       "guideMacos": "💻 <b>macOS</b>\n1. Instale <b>Hiddify</b> ou <b>V2Box</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Instale <b>Hiddify</b> (AppImage) ou <b>Nekoray</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Instale <b>Hiddify</b> (AppImage) ou <b>Nekoray</b>.\n2. Abra a página de links de assinatura neste bot e copie sua URL.\n3. No app, adicione uma assinatura e cole a URL.\n4. Atualize a assinatura, escolha um servidor e conecte.",
+      "subLeakDetected": "Possível compartilhamento: {{ .Count }} endereços distintos (limite {{ .Limit }}) em {{ .Hours }} horas"
     },
     "buttons": {
       "closeKeyboard": "❌ Fechar teclado",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ Operação bem-sucedida!",
       "errorOperation": "❗ Erro na operação.",
       "getInboundsFailed": "❌ Falha ao obter inbounds.",
+      "inboundUnavailable": "❌ Este inbound não está mais disponível.",
+      "inboundCannotHostClients": "❌ Este inbound não pode ter clientes.",
       "getClientsFailed": "❌ Falha ao obter clientes.",
       "canceled": "❌ {{ .Email }}: Operação cancelada.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Cliente atualizado com sucesso.",

@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "请谨慎选择，因为较旧版本可能与当前配置不兼容",
       "updatePanel": "更新面板",
       "panelUpdateDesc": "这将把 3X-UI 更新到最新版本并重启面板服务。",
+      "panelUpdateDockerNotice": "此面板运行于 Docker 镜像中，无法原地自行更新。请在宿主机上拉取已配置的镜像和标签并重新创建容器，若使用基于构建的 Compose，请更新源码并重新构建。",
       "currentPanelVersion": "当前面板版本",
       "latestPanelVersion": "最新面板版本",
       "panelUpToDate": "面板已是最新",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "有可用更新",
       "updateConfirmTitle": "将 {count} 个节点更新到最新版本？",
       "updateConfirmContent": "每个所选节点会下载最新版本并重启。仅更新已启用且在线的节点。",
+      "updateChannelKeep": "保持各节点当前通道",
+      "updateChannelStable": "切换到稳定通道",
+      "updateStableChannelWarning": "将 dev 节点切换到稳定通道可能会导致降级，请先备份。此选择仅对本次更新生效，不会修改节点保存的通道设置。",
+      "updateUnsupportedVersion": "按通道托管更新需要面板 v3.4.1+ 或 dev+<commit> 构建；请直接在节点上更新。",
       "updateDevChannel": "更新到开发通道（最新提交）",
       "testConnection": "测试连接",
       "connectionOk": "连接正常 ({ms} ms)",
@@ -1566,6 +1571,8 @@
       "subJsonUserAgentRegexDesc": "用于与客户端 User-Agent 进行匹配，从而在标准订阅 URL 上自动选择 Xray JSON 格式的 Go RE2 正则表达式。默认留空，因此在为需要服务的客户端设置规则之前，自动识别保持关闭。其他客户端继续获得原始/Base64 响应。更改后请重启面板。",
       "subJsonRoutingRules": "JSON 订阅路由配置",
       "subJsonRoutingRulesDesc": "路由 JSON、happ:// 或 incy:// 深度链接，或 https:// URL。设置后，将替换 JSON 订阅的 DNS 和路由规则（为忽略响应头的客户端直接嵌入配置，例如使用客户端侧负载均衡的 Happ 和 INCY）。若 Happ 路由响应头设置为空，同一配置会自动作为 Routing 响应头发送（内联 JSON 和 URL 转换为 happ:// 深度链接），以便客户端下载匹配的 geo 文件。",
+      "subJsonDomainStrategy": "配置路由域策略",
+      "subJsonDomainStrategyDesc": "未配置路由配置文件的 JSON 订阅的路由策略。已配置的配置文件优先；清除它后，面板重启后将恢复已保存的选择。AsIs 不会为路由解析域名。IPOnDemand 可在所评估的 IP 规则需要时解析域名，从而增加 DNS 开销。IPIfNonMatch 会在需要时用 DNS 重试未匹配的域名；仅适用于独立配置，而负载均衡器配置使用 AsIs。显式的 catch-all 规则可能会阻止第二轮处理。更改后请重启面板。",
       "subJsonDns": "DNS 服务器",
       "subJsonDnsDesc": "替换写入每个 JSON 订阅配置的 dns 块：可以是完整的 dns 对象，也可以只是 servers 数组。这些配置中路由配置文件的 DNS 也会被替换；但应用 Routing 头的客户端仍使用配置文件中的解析器。留空则使用内置解析器。",
       "subClashAutoDetect": "自动识别 Clash/Mihomo 客户端",
@@ -2177,7 +2184,32 @@
       "wechatReportTime": "报告时间",
       "wechatReportTimeDesc": "使用 Cron 表达式或 @daily 等预设。",
       "wechatEvents": "事件告警",
-      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。"
+      "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。",
+      "postgresMaintenance": {
+        "title": "PostgreSQL 维护",
+        "descriptionText": "开关设置期望状态，状态徽标显示经验证的主机就绪状态。仅当 public.clients 超过所有膨胀阈值且主机安全检查通过时，才按服务器本地时区运行。",
+        "setupHint": "要配置并登记此主机，请运行 sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance。",
+        "time": "维护时间",
+        "timeDesc": "按服务器本地时间每日 HH:mm 执行，包含 5 分钟宽限期。更改无需重启面板即可生效。",
+        "status": {
+          "disabled": "已禁用",
+          "ready": "就绪",
+          "not_configured": "未配置",
+          "unsupported": "不支持",
+          "running": "运行中",
+          "skipped": "已跳过",
+          "last_run_successful": "上次运行成功",
+          "recovery_required": "需要恢复"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "请输入 24 小时制的 HH:mm 格式维护时间。",
+      "subLeakAlertEnable": "疑似共享订阅",
+      "subLeakAlertEnableDesc": "提醒不保证送达。外部通知服务会收到客户端邮箱及 IP 地址或 IPv6 /64 前缀的样本。使用多个地址可能是正常行为。",
+      "subLeakAlertMaxIPs": "不同地址数上限",
+      "subLeakAlertMaxIPsDesc": "达到容量上限时，计数可能仅为下限。",
+      "subLeakAlertWindowHours": "检测窗口（小时）",
+      "subLeakAlertWindowHoursDesc": "历史记录仅存于内存，重新加载、重启或淘汰条目时会丢失。IPv6 按 /64 分组。",
+      "eventSubLeakDetected": "疑似共享订阅"
     },
     "xray": {
       "openvpnImport": {
@@ -2312,7 +2344,8 @@
         "dest": "目的地址",
         "inbound": "入站",
         "balancer": "负载均衡",
-        "useComma": "逗号分隔的项目"
+        "useComma": "逗号分隔的项目",
+        "targetUnavailable": "{tag} 已禁用或不可用，此规则被跳过。"
       },
       "routing": {
         "dragToReorder": "拖动以重新排序"
@@ -2478,7 +2511,19 @@
         "server": "服务器",
         "city": "城市",
         "allCities": "所有城市",
-        "moveToTop": "移到顶部"
+        "moveToTop": "移到顶部",
+        "disableTitle": "禁用 {tag}？",
+        "disableHeader": "在重新启用之前：",
+        "disableRule": "规则 {label} 将被跳过",
+        "disableMasterRules": "被跳过的主面板规则：{n}",
+        "disableBalancer": "负载均衡器 {tag} 停用（没有剩余目标）",
+        "disableChained": "出站 {tag} 停用（它通过此出站连接）",
+        "disableDefault": "默认出站变为 {tag}",
+        "disableDefaultUntagged": "默认出站将变为一个无标签的 {protocol} 出站",
+        "disableFallThrough": "被跳过规则的流量会交给下一条匹配的规则，或交给默认出站。",
+        "lastEnabled": "至少要保留一个启用的出站。",
+        "unavailable": "不可用",
+        "unavailableVia": "它通过 {tag} 连接，而该出站已禁用或不可用。"
       },
       "outboundSub": {
         "manage": "订阅",
@@ -2802,7 +2847,9 @@
         "poolSize": "池大小"
       },
       "defaultOutbound": "默认出站",
-      "defaultOutboundDesc": "未匹配任何路由规则的流量走此出站（列表中的第一个出站）。"
+      "defaultOutboundDesc": "未匹配任何路由规则的流量走此出站（列表中的第一个出站）。",
+      "defaultOutboundSubscribed": "默认出站来自订阅，因为该订阅的出站是列表中第一个启用的出站。可在出站页面更改。",
+      "untaggedOutbound": "无标签 · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 默认 TG 用户：{{ .ClientTGID }}\n\n发送用户的数字 id 以绑定到此客户端，或发送 - / none 以清除。",
       "cancel": "❌ 进程已取消！\n\n您可以随时使用 /start 重新开始。 🔄",
       "error_add_client": "⚠️ 错误:\n\n {{ .error }}",
+      "flow_label": "🔀 流控: {{ .Flow }}",
+      "flow_none": "无",
+      "flow_scope_note": "流控仅适用于兼容的 VLESS 入站；其他已附加入站使用“无”。",
+      "flow_attach_hint": "附加兼容的 VLESS 入站以选择流控。",
+      "flow_not_applicable": "流控不适用：没有已附加的入站支持它。",
+      "flow_check_failed": "⚠️ 无法检查所有已附加入站的流控兼容性。",
+      "flow_cleared": "已清除流控：不再有兼容的 VLESS 入站附加。",
+      "flow_not_supported": "所选流控不受任何已附加入站支持。",
+      "flow_saved_mismatch": "⚠️ 客户端 {{ .ClientEmail }} 已保存，但无法应用请求的流控 {{ .Requested }}（实际：{{ .Actual }}）。",
+      "flow_verify_failed": "⚠️ 客户端 {{ .ClientEmail }} 已保存，但流控验证失败：{{ .Error }}",
       "incorrect_input": "您的输入无效。\n短语应连续输入，不能有空格。\n正确示例: aaaaaa\n错误示例: aaa aaa 🚫",
       "broadcastAskText": "📤 群发：请把要发给客户的消息发给我 — 文本、照片、视频、文件或整个相册都可以。",
       "broadcastAlreadyRunning": "❗ 已有群发正在进行，请等待其完成。",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>安卓</b>\n1. 从 Google Play 安装 <b>v2rayNG</b> 或 <b>Hiddify</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中点击 <b>+</b> → <b>Import from clipboard</b>。\n4. 更新订阅，选择服务器并连接。",
       "guideWindows": "🪟 <b>Windows</b>\n1. 安装 <b>Hiddify</b> 或 <b>v2rayN</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
       "guideMacos": "💻 <b>macOS</b>\n1. 安装 <b>Hiddify</b> 或 <b>V2Box</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
-      "guideLinux": "🐧 <b>Linux</b>\n1. 安装 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。"
+      "guideLinux": "🐧 <b>Linux</b>\n1. 安装 <b>Hiddify</b>（AppImage）或 <b>Nekoray</b>。\n2. 在本机器人中打开订阅链接页面，复制您的订阅地址。\n3. 在应用中添加订阅并粘贴地址。\n4. 更新订阅，选择服务器并连接。",
+      "subLeakDetected": "疑似共享订阅：{{ .Hours }} 小时内有 {{ .Count }} 个不同地址（上限 {{ .Limit }}）"
     },
     "buttons": {
       "closeKeyboard": "❌ 关闭键盘",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ 成功！",
       "errorOperation": "❗ 操作错误。",
       "getInboundsFailed": "❌ 获取入站信息失败。",
+      "inboundUnavailable": "❌ 此入站已不可用。",
+      "inboundCannotHostClients": "❌ 此入站不能包含客户端。",
       "getClientsFailed": "❌ 获取客户失败。",
       "canceled": "❌ {{ .Email }}：操作已取消。",
       "clientRefreshSuccess": "✅ {{ .Email }}：客户端刷新成功。",

@@ -1,4 +1,6 @@
 import { useId, useMemo, useState } from 'react';
+import { outboundTagOptions } from '@/lib/xray/outbound-tag-options';
+import type { OutboundAvailability } from '@/lib/xray/outbound-availability';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag } from 'antd';
@@ -24,6 +26,7 @@ interface BalancerFormModalProps {
   open: boolean;
   balancer: BalancerFormValue | null;
   outboundTags: string[];
+  availability?: OutboundAvailability;
   balancerTags: string[];
   balancers: BalancerObject[];
   templateSettings: XraySettingsValue | null;
@@ -61,6 +64,7 @@ export default function BalancerFormModal({
   open,
   balancer,
   outboundTags,
+  availability,
   balancerTags,
   balancers,
   templateSettings,
@@ -142,14 +146,12 @@ export default function BalancerFormModal({
   const fallbackOptions = useMemo(() => {
     const options: Array<{ value: string; label: ReactNode; disabled?: boolean; title?: string }> =
       [{ value: '', label: `(${t('none')})` }];
-    for (const tg of outboundTags) {
-      options.push({ value: tg, label: tg });
-    }
+    options.push(...outboundTagOptions(outboundTags, availability?.outbounds, t('disabled')));
     for (const tg of availableBalancerTags) {
       const cycle = cycleInfo[tg];
       options.push({
         value: tg,
-        disabled: !!cycle,
+        disabled: !!cycle || availability?.balancers.has(tg),
         title: cycle
           ? t('pages.xray.balancer.cycleTooltip', { path: cycle.join(' → '), start: currentTag })
           : undefined,
@@ -164,7 +166,7 @@ export default function BalancerFormModal({
       });
     }
     return options;
-  }, [outboundTags, availableBalancerTags, cycleInfo, currentTag, t]);
+  }, [outboundTags, availability, availableBalancerTags, cycleInfo, currentTag, t]);
 
   const isFallbackBalancer = useMemo(
     () => balancerTags.includes(fallbackTag),
@@ -256,7 +258,9 @@ export default function BalancerFormModal({
               mode="tags"
               tagRender={selectTagRender}
               tokenSeparators={[',']}
-              options={outboundTags.map((tg) => ({ value: tg, label: tg }))}
+              options={outboundTags
+                .filter((tg) => !availability?.outbounds.has(tg))
+                .map((tg) => ({ value: tg, label: tg }))}
             />
           </FormField>
           <FormField

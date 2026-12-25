@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
 import SubscriptionBalancersTab from '@/pages/settings/SubscriptionBalancersTab';
 import type { SubBalancer } from '@/schemas/subBalancer';
@@ -108,7 +108,9 @@ describe('SubscriptionBalancersTab enable toggle', () => {
     fireEvent.click(modalPrimaryButton());
 
     await waitFor(() => expect(HttpUtil.post).toHaveBeenCalledTimes(1));
-    expect(document.querySelector('.ant-modal')).toBeTruthy();
+    await act(async () => {});
+    // jsdom never finishes the close motion, so a closing modal is the one carrying its leave class.
+    expect(screen.getByRole('dialog').classList.contains('ant-zoom-leave')).toBe(false);
   });
 
   // A stored invalid override stays visible in the edit form so it can be fixed.

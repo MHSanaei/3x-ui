@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Choose carefully, as older versions may not be compatible with current configurations.",
       "updatePanel": "Update Panel",
       "panelUpdateDesc": "This will update 3X-UI itself to the latest release and restart the panel service.",
+      "panelUpdateDockerNotice": "This panel runs from a Docker image and cannot update itself in place. Pull your configured image and tag and recreate the container on the host, or update your source checkout and rebuild for build-based Compose.",
       "currentPanelVersion": "Current panel version",
       "latestPanelVersion": "Latest panel version",
       "panelUpToDate": "Panel is up to date",
@@ -1482,6 +1483,10 @@
       "updateAvailable": "Update available",
       "updateConfirmTitle": "Update {count} node(s) to the latest version?",
       "updateConfirmContent": "Each selected node downloads the latest release and restarts onto it. Only enabled, online nodes are updated.",
+      "updateChannelKeep": "Keep each node's current channel",
+      "updateChannelStable": "Switch to Stable channel",
+      "updateStableChannelWarning": "Switching a dev node to Stable may downgrade the panel; back up first. Applies to this update only and does not change the node's saved channel setting.",
+      "updateUnsupportedVersion": "Managed channel updates require panel v3.4.1+ or a dev+<commit> build; update directly on the node.",
       "updateDevChannel": "Update to Dev channel (latest commit)",
       "testConnection": "Test Connection",
       "connectionOk": "Connection OK ({ms} ms)",
@@ -1700,6 +1705,8 @@
       "subJsonUserAgentRegexDesc": "Go RE2 regular expression matched against the client's User-Agent to auto-select the Xray JSON format on the standard subscription URL. Empty by default, so auto-detection stays off until you set a pattern for the clients you want to serve. Other clients keep the raw/base64 response. Restart the panel after changes.",
       "subJsonRoutingRules": "JSON subscription routing profile",
       "subJsonRoutingRulesDesc": "Routing JSON, happ:// or incy:// deeplink, or https:// URL. When set, it replaces the JSON subscription's DNS and routing rules (baked into the config for clients that ignore headers, e.g. Happ and INCY with client-side balancers). If the Happ routing header setting is empty, the same profile is automatically sent as the Routing header (inline JSON and URLs as a happ:// deeplink) so clients fetch the matching geo files.",
+      "subJsonDomainStrategy": "Overall Routing Strategy",
+      "subJsonDomainStrategyDesc": "Routing strategy for JSON subscriptions without a configured routing profile. A configured profile takes precedence; clearing it restores the saved selection after a panel restart. AsIs does not resolve domains for routing. IPOnDemand may resolve domains when evaluated IP rules require it, adding DNS cost. IPIfNonMatch retries unmatched domains with DNS when needed; it applies only to standalone configs, while balancer configs use AsIs. Explicit catch-all rules can prevent the second pass. Restart the panel after changes.",
       "subJsonDns": "DNS servers",
       "subJsonDnsDesc": "Overrides the dns block baked into every JSON subscription config: a full dns object or a servers array. It also replaces the routing profile's DNS in those configs; clients that apply the Routing header keep the profile's resolvers instead. Empty keeps the built-in resolver.",
       "subClashAutoDetect": "Auto-detect Clash/Mihomo clients",
@@ -2307,7 +2314,32 @@
       "wechatReportTime": "Report schedule",
       "wechatReportTimeDesc": "Use a cron expression or a preset such as @daily.",
       "wechatEvents": "Event alerts",
-      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
+      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
+      "postgresMaintenance": {
+        "title": "PostgreSQL Maintenance",
+        "descriptionText": "The switch sets the desired state; the badge shows verified host readiness. Runs only when public.clients exceeds all bloat thresholds and host safety checks pass, using the server's local timezone.",
+        "setupHint": "To provision and enroll this host, run sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Maintenance time",
+        "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
+        "status": {
+          "disabled": "Disabled",
+          "ready": "Ready",
+          "not_configured": "Not configured",
+          "unsupported": "Unsupported",
+          "running": "Running",
+          "skipped": "Skipped",
+          "last_run_successful": "Last run successful",
+          "recovery_required": "Recovery required"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Enter the maintenance time as HH:mm in 24-hour format.",
+      "subLeakAlertEnable": "Suspected subscription sharing",
+      "subLeakAlertEnableDesc": "Alerts are best effort. External notification providers receive sampled client emails and IP addresses or IPv6 /64 prefixes. Distinct addresses can be legitimate.",
+      "subLeakAlertMaxIPs": "Max distinct addresses",
+      "subLeakAlertMaxIPsDesc": "Counts may be lower bounds when the detector reaches capacity.",
+      "subLeakAlertWindowHours": "Detection window (hours)",
+      "subLeakAlertWindowHoursDesc": "History is in memory and is lost on reload, restart or eviction. IPv6 is grouped by /64.",
+      "eventSubLeakDetected": "Suspected subscription sharing"
     },
     "xray": {
       "openvpnImport": {
@@ -2442,7 +2474,8 @@
         "dest": "Destination",
         "inbound": "Inbound",
         "balancer": "Balancer",
-        "useComma": "Comma-separated list"
+        "useComma": "Comma-separated list",
+        "targetUnavailable": "Skipped while {tag} is disabled or unavailable."
       },
       "routing": {
         "dragToReorder": "Drag to reorder"
@@ -2608,7 +2641,19 @@
         "server": "Server",
         "city": "City",
         "allCities": "All Cities",
-        "moveToTop": "Move to top"
+        "moveToTop": "Move to top",
+        "disableTitle": "Disable {tag}?",
+        "disableHeader": "Until you enable it again:",
+        "disableRule": "Rule {label} is skipped",
+        "disableMasterRules": "Rules from a master panel skipped: {n}",
+        "disableBalancer": "Balancer {tag} is out of use (no targets left)",
+        "disableChained": "Outbound {tag} is out of use (it connects through this one)",
+        "disableDefault": "The default outbound becomes {tag}",
+        "disableDefaultUntagged": "The default outbound becomes an untagged {protocol} outbound",
+        "disableFallThrough": "Traffic of a skipped rule continues to the next matching rule, or to the default outbound.",
+        "lastEnabled": "At least one outbound must stay enabled.",
+        "unavailable": "Unavailable",
+        "unavailableVia": "It connects through {tag}, which is disabled or unavailable."
       },
       "outboundSub": {
         "manage": "Subscriptions",
@@ -2932,7 +2977,9 @@
         "poolSize": "Pool Size"
       },
       "defaultOutbound": "Default Outbound",
-      "defaultOutboundDesc": "Traffic that does not match any routing rule uses this outbound (Xray uses the first outbound in the list)."
+      "defaultOutboundDesc": "Traffic that does not match any routing rule uses this outbound (Xray uses the first outbound in the list).",
+      "defaultOutboundSubscribed": "The default comes from a subscription, because its outbound is the first active one in the list. You can change this on the Outbounds page.",
+      "untaggedOutbound": "Untagged · {protocol}"
     },
     "sponsors": {
       "title": "Sponsors",
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 Default TG user: {{ .ClientTGID }}\n\nSend the numeric user id to attach to this client, or send - / none to clear.",
       "cancel": "❌ Process Canceled! \n\nYou can /start again anytime. 🔄",
       "error_add_client": "⚠️ Error:\n\n {{ .error }}",
+      "flow_label": "🔀 Flow: {{ .Flow }}",
+      "flow_none": "None",
+      "flow_scope_note": "Flow applies only to compatible VLESS inbounds; other attached inbounds use None.",
+      "flow_attach_hint": "Attach a compatible VLESS inbound to choose Flow.",
+      "flow_not_applicable": "Flow is not applicable: no attached inbound supports it.",
+      "flow_check_failed": "⚠️ Could not check Flow compatibility for all attached inbounds.",
+      "flow_cleared": "Flow cleared: no compatible VLESS inbound remains attached.",
+      "flow_not_supported": "The selected Flow is not supported by any attached inbound.",
+      "flow_saved_mismatch": "⚠️ Client {{ .ClientEmail }} was saved, but the requested Flow {{ .Requested }} could not be applied (actual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Client {{ .ClientEmail }} was saved, but Flow verification failed: {{ .Error }}",
       "incorrect_input": "Your input is not valid.\nThe phrases should be continuous without spaces.\nCorrect example: aaaaaa\nIncorrect example: aaa aaa 🚫",
       "broadcastAskText": "📤 Broadcast: send me the message to deliver to your clients — text, photo, video, file or a whole album.",
       "broadcastAlreadyRunning": "❗ A broadcast is already running, please wait for it to finish.",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Install <b>v2rayNG</b> or <b>Hiddify</b> from Google Play.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, tap <b>+</b> → <b>Import from clipboard</b>.\n4. Refresh the subscription, pick a server and connect.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Install <b>Hiddify</b> or <b>v2rayN</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
       "guideMacos": "💻 <b>macOS</b>\n1. Install <b>Hiddify</b> or <b>V2Box</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Install <b>Hiddify</b> (AppImage) or <b>Nekoray</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Install <b>Hiddify</b> (AppImage) or <b>Nekoray</b>.\n2. Open the Subscription links page in this bot and copy your subscription URL.\n3. In the app, add a subscription and paste the URL.\n4. Update the subscription, pick a server and connect.",
+      "subLeakDetected": "Suspected subscription sharing: {{ .Count }} distinct addresses (limit {{ .Limit }}) within {{ .Hours }} hours"
     },
     "buttons": {
       "closeKeyboard": "❌ Close Keyboard",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ Operation successful!",
       "errorOperation": "❗ Error in operation.",
       "getInboundsFailed": "❌ Failed to get inbounds.",
+      "inboundUnavailable": "❌ This inbound is no longer available.",
+      "inboundCannotHostClients": "❌ This inbound cannot have clients.",
       "getClientsFailed": "❌ Failed to get clients.",
       "canceled": "❌ {{ .Email }}: Operation canceled.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Client refreshed successfully.",

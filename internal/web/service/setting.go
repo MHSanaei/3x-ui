@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
@@ -47,6 +49,7 @@ const (
 	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
 	maxRegexLength                    = 2048
 	subPageEnableKey                  = "subPageEnable"
+	subJsonDomainStrategyKey          = "subJsonDomainStrategy"
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -205,6 +208,9 @@ var defaultValueMap = map[string]string{
 	"subUpdates":                  "12",
 	"subRateLimitEnable":          "false",
 	"subRateLimit":                "60",
+	"subLeakAlertEnable":          "false",
+	"subLeakAlertMaxIPs":          "5",
+	"subLeakAlertWindowHours":     "24",
 	"subEncrypt":                  "true",
 	"subURI":                      "",
 	"subJsonPath":                 "/json/",
@@ -218,6 +224,7 @@ var defaultValueMap = map[string]string{
 	"subClashRemoteDNS":           "false",
 	"subJsonMux":                  "",
 	"subJsonRules":                "",
+	subJsonDomainStrategyKey:      "AsIs",
 	"subJsonRoutingRules":         "",
 	"subJsonDns":                  "",
 	"subJsonFinalMask":            "",
@@ -234,6 +241,9 @@ var defaultValueMap = map[string]string{
 	externalTrafficInformIntervalKey: "5",
 
 	"restartXrayOnClientDisable": "true",
+
+	pgmaintenance.EnabledSettingKey: "false",
+	pgmaintenance.TimeSettingKey:    pgmaintenance.DefaultTime,
 
 	restartOnDepletedKey:    "",
 	nodeFetchTimeoutKey:     "4",
@@ -364,6 +374,11 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 				}
 				fieldV.Set(reflect.ValueOf(&flag))
 			}
+		case *string:
+			if value != "" {
+				text := value
+				fieldV.Set(reflect.ValueOf(&text))
+			}
 		default:
 			return common.NewErrorf("unknown field %v type %v", key, t)
 		}
@@ -400,6 +415,13 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	if allSetting.SubPageEnable == nil {
 		allSetting.SubPageEnable = new(true)
 	}
+	if allSetting.PostgresAutoMaintenanceEnabled == nil {
+		allSetting.PostgresAutoMaintenanceEnabled = new(false)
+	}
+	if allSetting.PostgresAutoMaintenanceTime == nil {
+		defaultTime := pgmaintenance.DefaultTime
+		allSetting.PostgresAutoMaintenanceTime = &defaultTime
+	}
 	return allSetting, nil
 }
 
@@ -409,6 +431,10 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 		return nil, err
 	}
 	view := &entity.AllSettingView{AllSetting: *allSetting}
+	view.PostgresAutoMaintenanceStatus = pgmaintenance.PanelStatus(
+		allSetting.PostgresAutoMaintenanceEnabled != nil && *allSetting.PostgresAutoMaintenanceEnabled,
+		database.IsPostgres(), config.GetDBDSN(),
+	)
 	view.HasTgBotToken = secretConfigured(allSetting.TgBotToken)
 	view.HasTwoFactorToken = secretConfigured(allSetting.TwoFactorToken)
 	view.HasLdapPassword = secretConfigured(allSetting.LdapPassword)
@@ -485,6 +511,53 @@ func (s *SettingService) saveSetting(key string, value string) error {
 	return saveSettingOn(database.GetDB(), key, value)
 }
 
+// DisablePostgresAutoMaintenanceOn forces the activation switch off after a restore or migration.
+func DisablePostgresAutoMaintenanceOn(db *gorm.DB) error {
+	return saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false")
+}
+
+// SetPostgresAutoMaintenanceEnabled updates only the maintenance enable switch,
+// preserving the configured schedule and all unrelated settings.
+func (s *SettingService) SetPostgresAutoMaintenanceEnabled(enabled bool) error {
+	return s.saveSetting(pgmaintenance.EnabledSettingKey, strconv.FormatBool(enabled))
+}
+
+// EnableVerifiedPostgresAutoMaintenance checks the switch before changing the single setting.
+func (s *SettingService) EnableVerifiedPostgresAutoMaintenance(ctx context.Context, expected *bool) error {
+	db := database.GetDB().WithContext(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("LOCK TABLE public.settings IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		const key = pgmaintenance.EnabledSettingKey
+		var rows []model.Setting
+		if err := tx.Table("public.settings").Where("key = ?", key).Limit(2).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) > 1 {
+			return errors.New("duplicate PostgreSQL maintenance settings")
+		}
+		enabled := len(rows) == 1 && rows[0].Value == "true"
+		if expected != nil && enabled != *expected {
+			return errors.New("PostgreSQL maintenance setting changed during setup")
+		}
+		if enabled {
+			return nil
+		}
+		if len(rows) == 0 {
+			return tx.Table("public.settings").Create(&model.Setting{Key: key, Value: "true"}).Error
+		}
+		return tx.Table("public.settings").Where("id = ?", rows[0].Id).UpdateColumn("value", "true").Error
+	})
+	if err == nil {
+		InvalidateSettingKey(pgmaintenance.EnabledSettingKey)
+	}
+	return err
+}
+
 func saveSettingOn(db *gorm.DB, key string, value string) error {
 	var setting model.Setting
 	err := db.Where("key = ?", key).First(&setting).Error
@@ -530,13 +603,52 @@ func getStringSetting(db *gorm.DB, key string) (string, error) {
 		return "", err
 	}
 	if !found {
-		value, ok := defaultValueMap[key]
-		if !ok {
-			return "", common.NewErrorf("key <%v> not in defaultValueMap", key)
-		}
-		return value, nil
+		return defaultStringSetting(key)
 	}
 	return val, nil
+}
+
+func defaultStringSetting(key string) (string, error) {
+	value, ok := defaultValueMap[key]
+	if !ok {
+		return "", common.NewErrorf("key <%v> not in defaultValueMap", key)
+	}
+	return value, nil
+}
+
+// getStringWithContext reads one setting on a request-local DB handle so a canceled
+// request cannot stay blocked on connection acquisition or a slow settings query.
+func (s *SettingService) getStringWithContext(ctx context.Context, key string) (string, error) {
+	if ctx == nil {
+		return s.getString(key)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	db := database.GetDB()
+	if db == nil {
+		return "", gorm.ErrInvalidDB
+	}
+	var row model.Setting
+	err := db.WithContext(ctx).Where("key = ?", key).First(&row).Error
+	if err == nil {
+		return row.Value, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if database.IsNotFound(err) {
+		return defaultStringSetting(key)
+	}
+	return "", err
+}
+
+func (s *SettingService) getBoolWithContext(ctx context.Context, key string) (bool, error) {
+	value, err := s.getStringWithContext(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return strconv.ParseBool(effectiveSettingValue(key, value))
 }
 
 func (s *SettingService) setString(key string, value string) error {
@@ -658,51 +770,53 @@ func (s *SettingService) SetPanelOutbound(tag string) error {
 	return s.setString("panelOutbound", tag)
 }
 
-// PanelEgressProxyURL resolves the loopback SOCKS bridge that the generated
-// config exposes when a panel outbound is configured (see injectPanelEgress).
-// It returns "" — meaning a direct connection — when the feature is off or
-// the bridge is not present in the running core yet.
-func (s *SettingService) PanelEgressProxyURL() string {
+// PanelEgressProxyURL resolves the panel's loopback SOCKS bridge (see injectPanelEgress). "" means a
+// direct connection: no pin, or no bridge yet. A pin to a disabled outbound is an error instead.
+func (s *SettingService) PanelEgressProxyURL() (string, error) {
 	tag, err := s.GetPanelOutbound()
-	if err != nil || tag == "" {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("cannot tell whether the panel is pinned to an outbound: %w", err)
 	}
-	proc := XrayProcess()
-	if proc == nil || !proc.IsRunning() {
-		logger.Warning("panel outbound [", tag, "] is set but Xray is not running, using a direct connection")
-		return ""
+	if tag == "" {
+		return "", nil
 	}
-	cfg := proc.GetConfig()
-	if cfg == nil {
-		return ""
-	}
-	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag == PanelEgressInboundTag {
-			return fmt.Sprintf("socks5://127.0.0.1:%d", cfg.InboundConfigs[i].Port)
-		}
-	}
-	logger.Warning("panel outbound [", tag, "] is set but the egress bridge is not in the running config, using a direct connection")
-	return ""
+	return egressBridgeURL("panel outbound", PanelEgressInboundTag, tag)
 }
 
-func (s *SettingService) NodeEgressProxyURL(nodeID int) string {
-	tag := NodeEgressInboundTag(nodeID)
+// NodeEgressProxyURL is PanelEgressProxyURL for the outbound a node is pinned to.
+func (s *SettingService) NodeEgressProxyURL(nodeID int, outboundTag string) (string, error) {
+	return egressBridgeURL("node outbound", NodeEgressInboundTag(nodeID), outboundTag)
+}
+
+func egressBridgeURL(kind, bridge, tag string) (string, error) {
+	if err := refuseLostEgress(tag); err != nil {
+		return "", err
+	}
 	proc := XrayProcess()
 	if proc == nil || !proc.IsRunning() {
-		logger.Warning("node outbound [", tag, "] is set but Xray is not running, using a direct connection")
-		return ""
+		logger.Warning(kind, " [", tag, "] is set but Xray is not running, using a direct connection")
+		return "", nil
 	}
 	cfg := proc.GetConfig()
 	if cfg == nil {
-		return ""
+		return "", nil
 	}
 	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag == tag {
-			return fmt.Sprintf("socks5://127.0.0.1:%d", cfg.InboundConfigs[i].Port)
+		if cfg.InboundConfigs[i].Tag == bridge {
+			return fmt.Sprintf("socks5://127.0.0.1:%d", cfg.InboundConfigs[i].Port), nil
 		}
 	}
-	logger.Warning("node outbound [", tag, "] is set but the egress bridge is not in the running config, using a direct connection")
-	return ""
+	logger.Warning(kind, " [", tag, "] is set but the egress bridge is not in the running config, using a direct connection")
+	return "", nil
+}
+
+type refusedTransport struct{ err error }
+
+func (r refusedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, r.err
 }
 
 // NewProxiedHTTPClient returns an HTTP client that routes the panel's own
@@ -710,7 +824,11 @@ func (s *SettingService) NodeEgressProxyURL(nodeID int) string {
 // SOCKS bridge in the running Xray). When the feature is off or the bridge
 // is unavailable it falls back to a direct client.
 func (s *SettingService) NewProxiedHTTPClient(timeout time.Duration) *http.Client {
-	proxyUrl := s.PanelEgressProxyURL()
+	proxyUrl, err := s.PanelEgressProxyURL()
+	if err != nil {
+		// The pinned outbound is disabled: fail every request rather than dial directly.
+		return &http.Client{Timeout: timeout, Transport: refusedTransport{err}}
+	}
 	client, err := netproxy.NewHTTPClient(proxyUrl, timeout)
 	if err != nil {
 		logger.Warningf("Invalid panel egress proxy %q, using direct connection: %v", proxyUrl, err)
@@ -912,6 +1030,10 @@ func (s *SettingService) GetTrustedProxyCIDRs() (string, error) {
 	return s.getString("trustedProxyCIDRs")
 }
 
+func (s *SettingService) GetTrustedProxyCIDRsWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "trustedProxyCIDRs")
+}
+
 func (s *SettingService) GetRealityScanCandidates() (string, error) {
 	return s.getString("realityScanCandidates")
 }
@@ -1093,6 +1215,10 @@ func loadSettingTimeLocation(l string) *time.Location {
 
 func (s *SettingService) GetSubEnable() (bool, error) {
 	return s.getBool("subEnable")
+}
+
+func (s *SettingService) GetSubEnableWithContext(ctx context.Context) (bool, error) {
+	return s.getBoolWithContext(ctx, "subEnable")
 }
 
 func (s *SettingService) GetHappLinkEnable() (bool, error) {
@@ -1445,8 +1571,31 @@ func (s *SettingService) GetSubRateLimit() (int, error) {
 	return s.getInt("subRateLimit")
 }
 
+func (s *SettingService) GetSubLeakAlertEnable() (bool, error) {
+	return s.getBool("subLeakAlertEnable")
+}
+
+func (s *SettingService) GetSubLeakAlertMaxIPs() (int, error) {
+	return s.getInt("subLeakAlertMaxIPs")
+}
+
+func (s *SettingService) GetSubLeakAlertWindowHours() (int, error) {
+	return s.getInt("subLeakAlertWindowHours")
+}
+
 func (s *SettingService) GetExternalSubUserAgent() (string, error) {
 	value, err := s.getString("externalSubUserAgent")
+	if err != nil {
+		return DefaultExternalSubUserAgent, err
+	}
+	if value = strings.TrimSpace(value); value == "" {
+		return DefaultExternalSubUserAgent, nil
+	}
+	return value, nil
+}
+
+func (s *SettingService) GetExternalSubUserAgentWithContext(ctx context.Context) (string, error) {
+	value, err := s.getStringWithContext(ctx, "externalSubUserAgent")
 	if err != nil {
 		return DefaultExternalSubUserAgent, err
 	}
@@ -1468,8 +1617,16 @@ func (s *SettingService) GetSubURI() (string, error) {
 	return s.getString("subURI")
 }
 
+func (s *SettingService) GetSubURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subURI")
+}
+
 func (s *SettingService) GetSubJsonURI() (string, error) {
 	return s.getString("subJsonURI")
+}
+
+func (s *SettingService) GetSubJsonURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subJsonURI")
 }
 
 func (s *SettingService) GetSubClashEnable() (bool, error) {
@@ -1486,6 +1643,10 @@ func (s *SettingService) GetSubClashPath() (string, error) {
 
 func (s *SettingService) GetSubClashURI() (string, error) {
 	return s.getString("subClashURI")
+}
+
+func (s *SettingService) GetSubClashURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subClashURI")
 }
 
 func (s *SettingService) GetSubClashEnableRouting() (bool, error) {
@@ -1506,6 +1667,10 @@ func (s *SettingService) GetSubJsonMux() (string, error) {
 
 func (s *SettingService) GetSubJsonRules() (string, error) {
 	return s.getString("subJsonRules")
+}
+
+func (s *SettingService) GetSubJsonDomainStrategy() (string, error) {
+	return s.getString(subJsonDomainStrategyKey)
 }
 
 func (s *SettingService) GetSubJsonRoutingRules() (string, error) {
@@ -1917,6 +2082,11 @@ type SecretClears struct {
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
+	if allSetting.PostgresAutoMaintenanceTime != nil {
+		if err := pgmaintenance.ValidateTime(*allSetting.PostgresAutoMaintenanceTime); err != nil {
+			return err
+		}
+	}
 	if seconds := allSetting.TrafficInformInterval; seconds != 0 && !validExternalTrafficInformInterval(seconds) {
 		return errors.New("external traffic inform interval must be between 5 and 3600 seconds")
 	}
@@ -2022,11 +2192,21 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
+				(key == "subLeakAlertEnable" && allSetting.SubLeakAlertEnable == nil) ||
+				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
+				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
+				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == restartOnDepletedKey || key == subPageEnableKey {
+			if key == pgmaintenance.EnabledSettingKey || key == pgmaintenance.TimeSettingKey {
+				if fieldV.IsNil() {
+					continue
+				}
+				fieldV = fieldV.Elem()
+			}
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

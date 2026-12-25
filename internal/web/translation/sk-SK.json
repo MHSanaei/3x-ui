@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Verziu vyberajte opatrne. Staršie verzie nemusia podporovať aktuálnu konfiguráciu.",
       "updatePanel": "Aktualizovať panel",
       "panelUpdateDesc": "Aktualizuje sa samotný 3X-UI na najnovšie vydanie a reštartuje sa služba panelu.",
+      "panelUpdateDockerNotice": "Tento panel beží z Docker obrazu a nemôže sa aktualizovať priamo na mieste. Na hostiteľovi stiahnite nakonfigurovaný obraz so značkou a znova vytvorte kontajner, alebo pri Compose založenom na zostavení aktualizujte zdrojový kód a obraz znova zostavte.",
       "currentPanelVersion": "Aktuálna verzia panelu",
       "latestPanelVersion": "Najnovšia verzia panelu",
       "panelUpToDate": "Panel je aktuálny",
@@ -1482,6 +1483,10 @@
       "updateAvailable": "Je dostupná aktualizácia",
       "updateConfirmTitle": "Aktualizovať vybrané servery ({count}) na najnovšiu verziu?",
       "updateConfirmContent": "Každý vybraný server stiahne najnovšie vydanie a reštartuje sa s ním. Aktualizujú sa iba zapnuté a dostupné servery.",
+      "updateChannelKeep": "Zachovať aktuálny kanál každého uzla",
+      "updateChannelStable": "Prepnúť na stabilný kanál",
+      "updateStableChannelWarning": "Prepnutie dev uzla na stabilný kanál môže znížiť verziu panela; najprv vytvorte zálohu. Platí len pre túto aktualizáciu a nemení uložené nastavenie kanála na uzle.",
+      "updateUnsupportedVersion": "Spravované aktualizácie podľa kanála vyžadujú panel v3.4.1+ alebo zostavenie dev+<commit>; aktualizujte priamo na uzle.",
       "updateDevChannel": "Prejsť na vývojové vydanie (najnovší commit)",
       "testConnection": "Otestovať pripojenie",
       "connectionOk": "Pripojenie je v poriadku ({ms} ms)",
@@ -1700,6 +1705,8 @@
       "subJsonUserAgentRegexDesc": "Regulárny výraz Go RE2 porovnávaný s hlavičkou User-Agent klienta na výber formátu Xray JSON pri štandardnej URL odberu. Predvolene je prázdny, takže rozpoznávanie začne až po zadaní vzoru požadovaných klientov. Ostatní dostanú odpoveď raw/base64. Po zmene reštartujte panel.",
       "subJsonRoutingRules": "Profil smerovania pre odber JSON",
       "subJsonRoutingRulesDesc": "JSON smerovania, odkaz happ:// alebo incy://, prípadne URL https://. Nahradí DNS a pravidlá smerovania v konfiguráciách odberu JSON, aj pre klientov ignorujúcich hlavičky, napr. Happ a INCY s vlastným vyvažovaním. Ak je nastavenie hlavičky smerovania Happ prázdne, rovnaký profil sa pošle aj v hlavičke Routing (JSON a URL ako odkaz happ://), aby klienti získali príslušné geodáta.",
+      "subJsonDomainStrategy": "Celkový spôsob smerovania",
+      "subJsonDomainStrategyDesc": "Stratégia smerovania pre JSON odbery bez nakonfigurovaného profilu smerovania. Nakonfigurovaný profil má prednosť; jeho vymazaním sa po reštarte panela obnoví uložený výber. AsIs nerozlišuje domény pre smerovanie. IPOnDemand môže rozlišovať domény, keď to vyžadujú vyhodnocované IP pravidlá, čo pridáva náklady na DNS. IPIfNonMatch v prípade potreby znova skúsi domény bez zhody pomocou DNS; vzťahuje sa iba na samostatné konfigurácie, zatiaľ čo konfigurácie vyrovnávacieho prvku používajú AsIs. Explicitné pravidlá catch-all môžu zabrániť druhému prechodu. Po zmenách reštartujte panel.",
       "subJsonDns": "DNS servery",
       "subJsonDnsDesc": "Nahradí blok dns v každej konfigurácii odberu JSON: zadajte celý objekt dns alebo pole servers. V týchto konfiguráciách nahradí aj DNS profilu smerovania. Klienti používajúci hlavičku Routing si ponechajú DNS z profilu. Prázdne pole zachová vstavaný DNS resolver.",
       "subClashAutoDetect": "Automaticky rozpoznať klientov Clash/Mihomo",
@@ -2307,7 +2314,32 @@
       "wechatReportTime": "Plán prehľadov",
       "wechatReportTimeDesc": "Použite výraz cron alebo predvoľbu ako @daily.",
       "wechatEvents": "Upozornenia na udalosti",
-      "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení."
+      "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení.",
+      "postgresMaintenance": {
+        "title": "Údržba PostgreSQL",
+        "descriptionText": "Prepínač nastavuje požadovaný stav; odznak zobrazuje overenú pripravenosť hostiteľa. Spustí sa iba vtedy, keď public.clients prekročí všetky prahové hodnoty nadmerného rastu a bezpečnostné kontroly hostiteľa prejdú, s použitím miestneho časového pásma servera.",
+        "setupHint": "Ak chcete tohto hostiteľa pripraviť a zaregistrovať, spustite sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Čas údržby",
+        "timeDesc": "Denné okno v miestnom čase servera HH:mm s 5-minútovou toleranciou. Zmeny sa použijú bez reštartu panela.",
+        "status": {
+          "disabled": "Vypnuté",
+          "ready": "Pripravené",
+          "not_configured": "Nenastavené",
+          "unsupported": "Nepodporované",
+          "running": "Prebieha",
+          "skipped": "Preskočené",
+          "last_run_successful": "Posledné spustenie úspešné",
+          "recovery_required": "Vyžaduje sa obnova"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Zadajte čas údržby ako HH:mm v 24-hodinovom formáte.",
+      "subLeakAlertEnable": "Podozrenie na zdieľanie odberu",
+      "subLeakAlertEnableDesc": "Doručenie upozornení nie je zaručené. Externí poskytovatelia dostanú vzorky e-mailov a IP adries klientov alebo prefixov IPv6 /64. Viacero adries môže byť bežné.",
+      "subLeakAlertMaxIPs": "Maximum rôznych adries",
+      "subLeakAlertMaxIPsDesc": "Po dosiahnutí kapacity môže počet predstavovať dolnú hranicu.",
+      "subLeakAlertWindowHours": "Okno zisťovania (hodiny)",
+      "subLeakAlertWindowHoursDesc": "História v pamäti sa stráca pri opätovnom načítaní, reštarte alebo vyradení záznamov. IPv6 sa zoskupuje podľa /64.",
+      "eventSubLeakDetected": "Podozrenie na zdieľanie odberu"
     },
     "xray": {
       "openvpnImport": {
@@ -2442,7 +2474,8 @@
         "dest": "Cieľ",
         "inbound": "Vstup",
         "balancer": "Vyvažovanie",
-        "useComma": "Zoznam oddelený čiarkou"
+        "useComma": "Zoznam oddelený čiarkou",
+        "targetUnavailable": "Preskočené, kým je {tag} zakázané alebo nedostupné."
       },
       "routing": {
         "dragToReorder": "Potiahnutím zmeníte poradie"
@@ -2608,7 +2641,19 @@
         "server": "Server",
         "city": "Mesto",
         "allCities": "Všetky mestá",
-        "moveToTop": "Presunúť na začiatok"
+        "moveToTop": "Presunúť na začiatok",
+        "disableTitle": "Zakázať {tag}?",
+        "disableHeader": "Kým ho znova nepovolíte:",
+        "disableRule": "Pravidlo {label} sa preskočí",
+        "disableMasterRules": "Preskočené pravidlá z hlavného panela: {n}",
+        "disableBalancer": "Vyvažovač {tag} je mimo prevádzky (nezostali žiadne ciele)",
+        "disableChained": "Odchádzajúce {tag} je mimo prevádzky (pripája sa cez toto)",
+        "disableDefault": "Predvoleným odchádzajúcim sa stane {tag}",
+        "disableDefaultUntagged": "Predvoleným odchádzajúcim sa stane {protocol} bez značky",
+        "disableFallThrough": "Prenos preskočeného pravidla pokračuje na ďalšie zodpovedajúce pravidlo alebo na predvolené odchádzajúce.",
+        "lastEnabled": "Aspoň jedno odchádzajúce pripojenie musí zostať povolené.",
+        "unavailable": "Nedostupné",
+        "unavailableVia": "Pripája sa cez {tag}, ktoré je zakázané alebo nedostupné."
       },
       "outboundSub": {
         "manage": "Odbery konfigurácií",
@@ -2932,7 +2977,9 @@
         "poolSize": "Veľkosť fondu"
       },
       "defaultOutbound": "Predvolený výstup",
-      "defaultOutboundDesc": "Prevádzka bez zhody s pravidlom smerovania použije tento výstup. Xray používa prvý výstup v zozname."
+      "defaultOutboundDesc": "Prevádzka bez zhody s pravidlom smerovania použije tento výstup. Xray používa prvý výstup v zozname.",
+      "defaultOutboundSubscribed": "Predvolený výstup pochádza z odberu, pretože jeho výstup je prvý aktívny v zozname. Môžete to zmeniť na stránke výstupov.",
+      "untaggedOutbound": "Bez značky · {protocol}"
     },
     "sponsors": {
       "title": "Sponzori",
@@ -3031,6 +3078,16 @@
       "tgid_prompt": "🆔 Predvolený používateľ TG: {{ .ClientTGID }}\n\nPošlite číselné ID používateľa, ktoré sa má priradiť k tomuto klientovi, alebo pošlite - / none na zrušenie.",
       "cancel": "❌ Akcia bola zrušená! \n\nKedykoľvek môžete začať znova príkazom /start. 🔄",
       "error_add_client": "⚠️ Chyba:\n\n {{ .error }}",
+      "flow_label": "🔀 Tok: {{ .Flow }}",
+      "flow_none": "Žiadny",
+      "flow_scope_note": "Tok sa vzťahuje iba na kompatibilné inboundy VLESS; ostatné pripojené inboundy používajú Žiadny.",
+      "flow_attach_hint": "Pre výber toku pripojte kompatibilný inbound VLESS.",
+      "flow_not_applicable": "Tok nie je použiteľný: žiadny pripojený inbound ho nepodporuje.",
+      "flow_check_failed": "⚠️ Nepodarilo sa skontrolovať kompatibilitu toku pre všetky pripojené inboundy.",
+      "flow_cleared": "Tok vymazaný: nezostal pripojený žiadny kompatibilný inbound VLESS.",
+      "flow_not_supported": "Vybraný tok nie je podporovaný žiadnym pripojeným inboundom.",
+      "flow_saved_mismatch": "⚠️ Klient {{ .ClientEmail }} bol uložený, ale požadovaný tok {{ .Requested }} sa nepodarilo použiť (skutočný: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Klient {{ .ClientEmail }} bol uložený, ale overenie toku zlyhalo: {{ .Error }}",
       "incorrect_input": "Zadaná hodnota nie je platná.\nText musí byť súvislý, bez medzier.\nSprávne: aaaaaa\nNesprávne: aaa aaa 🚫",
       "broadcastAskText": "📤 Hromadná správa: pošlite obsah pre klientov — text, fotografiu, video, súbor alebo celý album.",
       "broadcastAlreadyRunning": "❗ Hromadné odosielanie už prebieha. Počkajte na jeho dokončenie.",
@@ -3080,7 +3137,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Z Google Play si nainštalujte <b>v2rayNG</b> alebo <b>Hiddify</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii ťuknite na <b>+</b> → <b>Import from clipboard</b>.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Nainštalujte si <b>Hiddify</b> alebo <b>v2rayN</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
       "guideMacos": "💻 <b>macOS</b>\n1. Nainštalujte si <b>Hiddify</b> alebo <b>V2Box</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Nainštalujte si <b>Hiddify</b> (AppImage) alebo <b>Nekoray</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Nainštalujte si <b>Hiddify</b> (AppImage) alebo <b>Nekoray</b>.\n2. Otvorte v tomto bote stránku s odkazmi na predplatné a skopírujte URL svojho predplatného.\n3. V aplikácii pridajte predplatné a vložte URL.\n4. Aktualizujte predplatné, vyberte server a pripojte sa.",
+      "subLeakDetected": "Podozrenie na zdieľanie odberu: {{ .Count }} rôznych adries (limit {{ .Limit }}) za {{ .Hours }} hod."
     },
     "buttons": {
       "closeKeyboard": "❌ Zavrieť klávesnicu",
@@ -3156,6 +3214,8 @@
       "successfulOperation": "✅ Akcia bola úspešná!",
       "errorOperation": "❗ Pri vykonávaní nastala chyba.",
       "getInboundsFailed": "❌ Nepodarilo sa načítať vstupy.",
+      "inboundUnavailable": "❌ Tento inbound už nie je dostupný.",
+      "inboundCannotHostClients": "❌ Tento inbound nemôže mať klientov.",
       "getClientsFailed": "❌ Nepodarilo sa načítať klientov.",
       "canceled": "❌ {{ .Email }}: Akcia bola zrušená.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Údaje klienta boli obnovené.",

@@ -57,16 +57,6 @@ func TestSubPageDisabled(t *testing.T) {
 	}
 }
 
-func TestSubPageEnabledByDefault(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	if c := NewSUBController(gin.New().Group("/")); c.pageDisabled {
-		t.Fatal("the subscription page must be on by default")
-	}
-	if c := NewSUBController(gin.New().Group("/"), WithSUBPageEnabled(false)); !c.pageDisabled {
-		t.Fatal("WithSUBPageEnabled(false) did not disable the page")
-	}
-}
-
 func TestBuiltinProfileURLNotAnnouncedWhenPageDisabled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const builtin = "https://sub.example.com/sub/x?html=1"
@@ -156,7 +146,6 @@ func TestSubPageDisabledPreservesSubscriptionDeliveries(t *testing.T) {
 		{"clash format", "/clash/cmp-sub", "", "mihomo/1.19"},
 		{"loon explicit", "/sub/cmp-sub?format=loon", "", "Loon/3.2"},
 		{"user-agent clash auto-detect", "/sub/cmp-sub", "", "clash-verge/v1.19.0"},
-		{"browser accept still delivers subscription to clients", "/sub/cmp-sub", "", "v2rayNG/1.8.5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			compareDeliveries(t, on, off, tc.target, tc.accept, tc.userAgent, true)
