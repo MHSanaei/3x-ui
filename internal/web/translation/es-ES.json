@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "Inyectar automáticamente el enrutamiento y las cabeceras de Happ cuando el User-Agent del cliente indica Happ.",
       "subHappProviderId": "ID del proveedor (Provider ID)",
       "subHappProviderIdDesc": "Identificador único del proveedor para la gestión de clientes de Happ, la vinculación de la configuración remota y la migración.",
+      "subHappCustomHeaders": "Cabeceras personalizadas",
+      "subHappCustomHeadersDesc": "Una cabecera \"nombre: valor\" por línea, enviada solo a los clientes Happ. La mayoría de estos parámetros solo funcionan con un ID del proveedor (Provider ID). Las cabeceras que el panel ya gestiona no se pueden definir aquí.",
       "subHappNewUrl": "Nueva URL de suscripción",
       "subHappNewUrlDesc": "URL de destino para la migración automática de clientes. Si se establece, los clientes de Happ migrarán a este enlace de suscripción.",
       "subHappFallbackUrl": "URL de suscripción de respaldo",

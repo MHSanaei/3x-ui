@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "當用戶端 User-Agent 顯示為 Happ 時，自動注入 Happ 路由與標頭。",
       "subHappProviderId": "提供者 ID",
       "subHappProviderIdDesc": "用於 Happ 用戶端管理、遠端設定綁定與遷移的唯一提供者識別碼。",
+      "subHappCustomHeaders": "自訂標頭",
+      "subHappCustomHeadersDesc": "每行一個「名稱: 值」，僅傳送給 Happ 用戶端。其中大多數參數僅在設定提供者 ID 後才會生效。面板已管理的標頭無法在此設定。",
       "subHappNewUrl": "新訂閱 URL",
       "subHappNewUrlDesc": "用戶端自動遷移的目標 URL。設定後，Happ 用戶端將遷移至此訂閱連結。",
       "subHappFallbackUrl": "備用訂閱 URL",

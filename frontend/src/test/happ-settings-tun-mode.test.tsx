@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 
 import HappSettingsContent from '@/pages/settings/HappSettingsContent';
 import { AllSetting } from '@/models/setting';
@@ -114,5 +114,29 @@ describe('Happ TUN Mode select', () => {
     fireEvent.click(switchBtn);
 
     expect(updateSetting).toHaveBeenCalledWith({ subHappAutoDetect: true });
+  });
+});
+
+describe('Happ custom headers field (#7626)', () => {
+  it('shows the stored lines and passes the typed ones on unchanged', () => {
+    const updateSetting = vi.fn();
+    const allSetting = new AllSetting({ subHappCustomHeaders: 'subscriptions-collapse: 0' });
+
+    renderWithProviders(
+      <HappSettingsContent
+        allSetting={allSetting}
+        updateSetting={updateSetting}
+        isMobile={false}
+        remoteSourceBadge={() => null}
+      />,
+    );
+
+    openTab('Migration');
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Custom Headers' });
+    expect(field.value).toBe('subscriptions-collapse: 0');
+
+    const typed = 'subscriptions-collapse: 0\nping-result: icon';
+    fireEvent.change(field, { target: { value: typed } });
+    expect(updateSetting).toHaveBeenCalledWith({ subHappCustomHeaders: typed });
   });
 });

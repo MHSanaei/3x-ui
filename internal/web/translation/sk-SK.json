@@ -2078,6 +2078,8 @@
       "subHappAutoDetectDesc": "Automaticky pridať smerovanie a hlavičky Happ, ak hlavička User-Agent označuje Happ.",
       "subHappProviderId": "ID poskytovateľa",
       "subHappProviderIdDesc": "Jedinečný identifikátor poskytovateľa pre správu klientov Happ, priradenie vzdialenej konfigurácie a migráciu.",
+      "subHappCustomHeaders": "Vlastné hlavičky",
+      "subHappCustomHeadersDesc": "Jedna hlavička „názov: hodnota“ na riadok, odosiela sa iba klientom Happ. Väčšina týchto parametrov funguje iba s ID poskytovateľa. Hlavičky, ktoré už spravuje panel, tu nemožno nastaviť.",
       "subHappNewUrl": "Nová URL odberu",
       "subHappNewUrlDesc": "Cieľová URL na automatickú migráciu klientov. Po nastavení klienti Happ prejdú na tento odkaz na odber.",
       "subHappFallbackUrl": "Záložná URL odberu",

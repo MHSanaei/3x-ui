@@ -330,6 +330,12 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappColorProfile": {
         "type": "string"
       },
+      "subHappCustomHeaders": {
+        "description": "Custom Happ headers, one \"name: value\" per line; omit the key to keep the stored value (#7626).",
+        "example": "subscriptions-collapse: 0",
+        "nullable": true,
+        "type": "string"
+      },
       "subHappExcludeApns": {
         "type": "boolean"
       },
@@ -1294,6 +1300,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "subHappColorProfile": {
+        "type": "string"
+      },
+      "subHappCustomHeaders": {
+        "description": "Custom Happ headers, one \"name: value\" per line; omit the key to keep the stored value (#7626).",
+        "example": "subscriptions-collapse: 0",
+        "nullable": true,
         "type": "string"
       },
       "subHappExcludeApns": {

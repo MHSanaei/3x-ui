@@ -2078,6 +2078,8 @@
       "subHappAutoDetectDesc": "Automatically inject Happ routing and headers when client User-Agent indicates Happ.",
       "subHappProviderId": "Provider ID",
       "subHappProviderIdDesc": "Unique provider identifier for Happ client management, remote configuration binding, and migration.",
+      "subHappCustomHeaders": "Custom Headers",
+      "subHappCustomHeadersDesc": "One \"name: value\" per line, sent only to Happ clients. Most of these parameters work only with a Provider ID. Headers the panel already manages cannot be set here.",
       "subHappNewUrl": "New Subscription URL",
       "subHappNewUrlDesc": "Target URL for automatic client migration. When set, Happ clients will migrate to this subscription link.",
       "subHappFallbackUrl": "Fallback Subscription URL",

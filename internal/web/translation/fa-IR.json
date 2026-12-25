@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "تزریق خودکار هدرها و روتینگ Happ هنگامی که User-Agent کلاینت مربوط به برنامه Happ باشد.",
       "subHappProviderId": "شناسه ارائه‌دهنده (Provider ID)",
       "subHappProviderIdDesc": "شناسه یکتا جهت مدیریت کلاینت Happ، اتصال به کانفیگ ریموت و مهاجرت کاربران.",
+      "subHappCustomHeaders": "هدرهای سفارشی",
+      "subHappCustomHeadersDesc": "در هر خط یک هدر به شکل \"name: value\" که فقط برای کلاینت‌های Happ ارسال می‌شود. بیشتر این پارامترها فقط با شناسه ارائه‌دهنده (Provider ID) کار می‌کنند. هدرهایی که پنل از قبل مدیریت می‌کند اینجا قابل تنظیم نیستند.",
       "subHappNewUrl": "لینک اشتراک جدید (مهاجرت)",
       "subHappNewUrlDesc": "آدرس اشتراک جدید جهت انتقال خودکار؛ برنامه Happ پس از دریافت، آدرس اشتراک را به این لینک تغییر می‌دهد.",
       "subHappFallbackUrl": "لینک اشتراک پشتیبان (Fallback)",

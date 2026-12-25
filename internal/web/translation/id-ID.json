@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "Otomatis menyisipkan routing dan header Happ saat User-Agent klien menunjukkan Happ.",
       "subHappProviderId": "ID Penyedia (Provider ID)",
       "subHappProviderIdDesc": "Pengenal unik penyedia untuk manajemen klien Happ, pengikatan konfigurasi jarak jauh, dan migrasi.",
+      "subHappCustomHeaders": "Header Kustom",
+      "subHappCustomHeadersDesc": "Satu \"nama: nilai\" per baris, hanya dikirim ke klien Happ. Sebagian besar parameter ini hanya berfungsi dengan ID Penyedia (Provider ID). Header yang sudah dikelola panel tidak dapat diatur di sini.",
       "subHappNewUrl": "URL Langganan Baru",
       "subHappNewUrlDesc": "URL tujuan untuk migrasi klien otomatis. Jika diisi, klien Happ akan bermigrasi ke tautan langganan ini.",
       "subHappFallbackUrl": "URL Langganan Cadangan",

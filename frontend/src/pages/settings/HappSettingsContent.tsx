@@ -534,6 +534,19 @@ export default function HappSettingsContent({
 
                 <SettingListItem
                   paddings="small"
+                  title={t('pages.settings.subHappCustomHeaders')}
+                  description={t('pages.settings.subHappCustomHeadersDesc')}
+                >
+                  <Input.TextArea
+                    value={allSetting.subHappCustomHeaders}
+                    rows={4}
+                    placeholder="subscriptions-collapse: 0"
+                    onChange={(e) => updateSetting({ subHappCustomHeaders: e.target.value })}
+                  />
+                </SettingListItem>
+
+                <SettingListItem
+                  paddings="small"
                   title={t('pages.settings.subHappNewUrl')}
                   description={t('pages.settings.subHappNewUrlDesc')}
                 >

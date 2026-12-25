@@ -711,3 +711,81 @@ func TestUpdateSettingSubPageEnableBackwardCompatibility(t *testing.T) {
 		assertSubPageRouter(t, true, subID)
 	})
 }
+
+// #7626: API clients written before subHappCustomHeaders existed must not erase it.
+func TestUpdateSettingKeepsOmittedHappCustomHeaders(t *testing.T) {
+	const stored = "subscriptions-collapse: 0"
+	for _, tc := range []struct {
+		name   string
+		submit func(payload map[string]any)
+		want   string
+	}{
+		{"omitted", func(p map[string]any) { delete(p, "subHappCustomHeaders") }, stored},
+		{"cleared", func(p map[string]any) { p["subHappCustomHeaders"] = "" }, ""},
+		{"replaced", func(p map[string]any) { p["subHappCustomHeaders"] = "ping-result: icon" }, "ping-result: icon"},
+	} {
+		for _, transport := range []string{"json", "form"} {
+			t.Run(tc.name+"/"+transport, func(t *testing.T) {
+				t.Setenv("XUI_DB_FOLDER", t.TempDir())
+				dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+				if err := database.GetDB().Create(&model.Setting{Key: "subHappCustomHeaders", Value: stored}).Error; err != nil {
+					t.Fatal(err)
+				}
+				service.InvalidateSettingsCache()
+				s := &service.SettingService{}
+				payload := fullSettingsPayload(t, s)
+				if got := payload["subHappCustomHeaders"]; got != stored {
+					t.Fatalf("settings view returns %#v, want %q", got, stored)
+				}
+				tc.submit(payload)
+				resp := postSettingPayload(t, newSettingsTestRouter(), transport, payload)
+				if !strings.Contains(resp.Body.String(), `"success":true`) {
+					t.Fatalf("update failed: %s", resp.Body.String())
+				}
+				if got, err := s.GetSubHappCustomHeaders(); err != nil || got != tc.want {
+					t.Fatalf("stored headers = %q, %v; want %q", got, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// #7626: a release that reserves another name must not turn a stored line into a block on every save.
+func TestUpdateSettingIgnoresUnchangedInvalidHappCustomHeaders(t *testing.T) {
+	const stored = "ping-result: icon\nTun-Mode: gvisor"
+	for _, tc := range []struct {
+		name      string
+		submitted string
+		wantOK    bool
+	}{
+		{"unchanged", stored, true},
+		{"edited but still invalid", stored + "\nmux-enable: 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XUI_DB_FOLDER", t.TempDir())
+			dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+			if err := database.GetDB().Create(&model.Setting{Key: "subHappCustomHeaders", Value: stored}).Error; err != nil {
+				t.Fatal(err)
+			}
+			service.InvalidateSettingsCache()
+			s := &service.SettingService{}
+			payload := fullSettingsPayload(t, s)
+			payload["subHappCustomHeaders"] = tc.submitted
+			payload["subTitle"] = "Unrelated edit"
+			resp := postSettingPayload(t, newSettingsTestRouter(), "json", payload)
+			if ok := strings.Contains(resp.Body.String(), `"success":true`); ok != tc.wantOK {
+				t.Fatalf("save succeeded = %t, want %t; body=%s", ok, tc.wantOK, resp.Body.String())
+			}
+			wantTitle := ""
+			if tc.wantOK {
+				wantTitle = "Unrelated edit"
+			}
+			if got, err := s.GetSubTitle(); err != nil || got != wantTitle {
+				t.Errorf("subTitle = %q, %v; want %q", got, err, wantTitle)
+			}
+			if got, err := s.GetSubHappCustomHeaders(); err != nil || got != stored {
+				t.Errorf("stored headers = %q, %v; want %q", got, err, stored)
+			}
+		})
+	}
+}
