@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/util/happheader"
 )
 
 var happUserAgentRegex = regexp.MustCompile(`(?i)\bhapp\b`)
@@ -35,6 +37,7 @@ type HappConfig struct {
 	PerAppMode          string
 	PerAppList          string
 	LocalProxyAuth      string
+	CustomHeaders       []happheader.Header
 }
 
 // IsHappClient checks if the client user-agent identifies as Happ.
@@ -147,5 +150,8 @@ func ApplyHappHeaders(c *gin.Context, cfg HappConfig, isHapp bool) {
 		if list := strings.TrimSpace(cfg.PerAppList); list != "" {
 			c.Writer.Header().Set("Per-App-Proxy-List", list)
 		}
+	}
+	for _, header := range cfg.CustomHeaders {
+		c.Writer.Header().Set(header.Name, header.Value)
 	}
 }

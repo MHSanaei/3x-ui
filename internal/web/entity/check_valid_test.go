@@ -281,3 +281,19 @@ func TestCheckValidSubJsonDomainStrategy(t *testing.T) {
 		t.Errorf("CheckValid with subJsonDomainStrategy=UseIP: got %v, want a domain strategy error", err)
 	}
 }
+
+// #7626: a bad custom header line must block the save and name its line.
+func TestCheckValidHappCustomHeaders(t *testing.T) {
+	for _, v := range []string{"", "subscriptions-collapse: 0\nnew-domain: new.example.com"} {
+		s := &AllSetting{WebPort: 2053, SubPort: 2096, SubHappCustomHeaders: &v}
+		if err := s.CheckValid(); err != nil {
+			t.Errorf("CheckValid with subHappCustomHeaders=%q: unexpected error %v", v, err)
+		}
+	}
+
+	s := &AllSetting{WebPort: 2053, SubPort: 2096, SubHappCustomHeaders: new("subscriptions-collapse: 0\nnew-domain")}
+	want := `Happ custom headers: line 2: expected "name: value"`
+	if err := s.CheckValid(); err == nil || err.Error() != want {
+		t.Errorf("CheckValid error = %v, want %q", err, want)
+	}
+}

@@ -213,6 +213,39 @@ Subscriptions return standard headers that compatible apps read:
 - **`Profile-Title`**, **`Support-Url`**, **`Profile-Web-Page-Url`**,
   **`Announce`** — optional branding shown by some clients.
 
+### Custom Happ headers
+
+Happ reads many app settings from the subscription response. For parameters that
+have no field of their own in the panel, use **Subscription → Happ → Migration &
+App Management → Custom Headers** (`subHappCustomHeaders`, empty by default), one
+`name: value` per line:
+
+```text
+subscriptions-collapse: 0
+dns-from-json-enable: 1
+check-url-via-proxy: https://example.com/generate_204
+```
+
+- The headers are sent only while **Happ Header Auto-Detection** (`subHappAutoDetect`)
+  is on and the client's `User-Agent` is Happ. Raw, JSON and Clash responses all
+  carry them; INCY and other apps never receive them.
+- Most of these parameters need a **Provider ID**. The names and values are in the
+  [Happ documentation](https://www.happ.su/main/dev-docs/app-management). The panel
+  does not check whether Happ knows a parameter, so watch for typos.
+- Saving fails with the line number when a line is malformed or a name repeats.
+  Comments are not supported, and the field holds up to 64 headers and 4096 bytes.
+- A reverse proxy limits all response headers together. nginx buffers only 4 or 8 KB
+  by default and answers 502 above that, so raise `proxy_buffer_size` before using
+  many or long headers.
+- Headers the panel already sends, such as `Routing` or `Tun-Mode`, and HTTP
+  service headers, such as `Content-Type`, are rejected.
+- `socks-auth-user`, `socks-auth-password`, `http-auth-user` and `http-auth-password`
+  have no effect with the modes the panel form offers: Happ uses them only in
+  `manual` mode.
+
+Restart the panel after saving to apply the change. Deleting a line only stops
+sending the header. To switch an option off in the app, send it with `0` first.
+
 ### Profile page links and upgrades
 
 In **Subscription → Profile → Profile page**, choose `subProfileMode` for all

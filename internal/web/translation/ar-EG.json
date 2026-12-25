@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "حقن توجيه Happ والترويسات تلقائيًا عندما يشير User-Agent الخاص بالعميل إلى Happ.",
       "subHappProviderId": "معرّف المزوّد (Provider ID)",
       "subHappProviderIdDesc": "معرّف فريد للمزوّد يُستخدم لإدارة عملاء Happ وربط الإعدادات عن بُعد والترحيل.",
+      "subHappCustomHeaders": "ترويسات مخصّصة",
+      "subHappCustomHeadersDesc": "ترويسة واحدة بصيغة \"name: value\" في كل سطر، وتُرسل إلى عملاء Happ فقط. معظم هذه المعلمات لا تعمل إلا مع معرّف المزوّد (Provider ID). لا يمكن هنا تعيين الترويسات التي تديرها اللوحة بالفعل.",
       "subHappNewUrl": "رابط الاشتراك الجديد",
       "subHappNewUrlDesc": "عنوان URL الهدف للترحيل التلقائي للعملاء. عند تعيينه، ينتقل عملاء Happ إلى رابط الاشتراك هذا.",
       "subHappFallbackUrl": "رابط الاشتراك الاحتياطي",

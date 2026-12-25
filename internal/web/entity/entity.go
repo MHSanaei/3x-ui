@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/happheader"
 )
 
 type Msg struct {
@@ -209,6 +210,9 @@ type AllSetting struct {
 	SubHappPerAppMode          string `json:"subHappPerAppMode" form:"subHappPerAppMode"`
 	SubHappPerAppList          string `json:"subHappPerAppList" form:"subHappPerAppList"`
 	SubHappLocalProxyAuth      string `json:"subHappLocalProxyAuth" form:"subHappLocalProxyAuth"`
+
+	// Custom Happ headers, one "name: value" per line; omit the key to keep the stored value (#7626).
+	SubHappCustomHeaders *string `json:"subHappCustomHeaders,omitempty" form:"subHappCustomHeaders" example:"subscriptions-collapse: 0"`
 
 	// When true, the Incy app-management headers are sent to subscribers whose
 	// User-Agent identifies the Incy app. When false, none of them are sent.
@@ -480,6 +484,12 @@ func (s *AllSetting) CheckValid() error {
 	// entry silently leaves the address unprotected until a trusted network gets banned.
 	if err := CheckNetipAddrOrPrefixList(s.IpLimitAllowlist, "IP limit allowlist entry is not valid:"); err != nil {
 		return err
+	}
+
+	if s.SubHappCustomHeaders != nil {
+		if _, err := happheader.Parse(*s.SubHappCustomHeaders); err != nil {
+			return common.NewErrorf("Happ custom headers: %v", err)
+		}
 	}
 
 	_, err := time.LoadLocation(s.TimeLocation)

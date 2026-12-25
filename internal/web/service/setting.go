@@ -49,6 +49,7 @@ const (
 	DefaultTrustedProxyCIDRs          = "127.0.0.1/32,::1/128"
 	maxRegexLength                    = 2048
 	subPageEnableKey                  = "subPageEnable"
+	subHappCustomHeadersKey           = "subHappCustomHeaders"
 	subJsonDomainStrategyKey          = "subJsonDomainStrategy"
 )
 
@@ -168,6 +169,7 @@ var defaultValueMap = map[string]string{
 	"subHappPerAppMode":           "off",
 	"subHappPerAppList":           "",
 	"subHappLocalProxyAuth":       "auto",
+	subHappCustomHeadersKey:       "",
 	"subIncyEnableRouting":        "false",
 	"subIncyRoutingRules":         "",
 	"subIncyAppAutoDetect":        "false",
@@ -414,6 +416,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	}
 	if allSetting.SubPageEnable == nil {
 		allSetting.SubPageEnable = new(true)
+	}
+	if allSetting.SubHappCustomHeaders == nil {
+		allSetting.SubHappCustomHeaders = new("")
 	}
 	if allSetting.PostgresAutoMaintenanceEnabled == nil {
 		allSetting.PostgresAutoMaintenanceEnabled = new(false)
@@ -1403,6 +1408,10 @@ func (s *SettingService) GetSubHappLocalProxyAuth() (string, error) {
 	return s.getString("subHappLocalProxyAuth")
 }
 
+func (s *SettingService) GetSubHappCustomHeaders() (string, error) {
+	return s.getString(subHappCustomHeadersKey)
+}
+
 func (s *SettingService) GetSubIncyEnableRouting() (bool, error) {
 	return s.getBool("subIncyEnableRouting")
 }
@@ -2140,6 +2149,17 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err := validateFinalMaskJSONSalamander(allSetting.SubJsonFinalMask); err != nil {
 		return err
 	}
+	// Unchanged headers need no write, and a name reserved by a later release must
+	// not block every unrelated save (#7626).
+	if submitted := allSetting.SubHappCustomHeaders; submitted != nil {
+		stored, err := s.GetSubHappCustomHeaders()
+		if err != nil {
+			return err
+		}
+		if *submitted == stored {
+			allSetting.SubHappCustomHeaders = nil
+		}
+	}
 	if err := allSetting.CheckValid(); err != nil {
 		return err
 	}
@@ -2192,6 +2212,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
 				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == subPageEnableKey && allSetting.SubPageEnable == nil) ||
+				(key == subHappCustomHeadersKey && allSetting.SubHappCustomHeaders == nil) ||
 				(key == "subLeakAlertEnable" && allSetting.SubLeakAlertEnable == nil) ||
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
 				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
@@ -2206,7 +2227,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				}
 				fieldV = fieldV.Elem()
 			}
-			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == subHappCustomHeadersKey || key == "subLeakAlertEnable" {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "Tự động chèn định tuyến và header Happ khi User-Agent của ứng dụng khách cho thấy đó là Happ.",
       "subHappProviderId": "ID nhà cung cấp (Provider ID)",
       "subHappProviderIdDesc": "Mã định danh duy nhất của nhà cung cấp, dùng để quản lý ứng dụng khách Happ, liên kết cấu hình từ xa và di chuyển.",
+      "subHappCustomHeaders": "Header tùy chỉnh",
+      "subHappCustomHeadersDesc": "Mỗi dòng một header dạng \"tên: giá trị\", chỉ gửi đến ứng dụng khách Happ. Hầu hết các tham số này chỉ hoạt động khi có ID nhà cung cấp (Provider ID). Không thể đặt tại đây các header mà bảng điều khiển đã quản lý.",
       "subHappNewUrl": "URL đăng ký mới",
       "subHappNewUrlDesc": "URL đích để tự động di chuyển ứng dụng khách. Khi được đặt, ứng dụng Happ sẽ chuyển sang liên kết đăng ký này.",
       "subHappFallbackUrl": "URL đăng ký dự phòng",

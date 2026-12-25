@@ -1948,6 +1948,8 @@
       "subHappAutoDetectDesc": "クライアントの User-Agent が Happ を示す場合、Happ のルーティングとヘッダーを自動的に挿入します。",
       "subHappProviderId": "プロバイダー ID",
       "subHappProviderIdDesc": "Happ クライアントの管理、リモート設定の紐付け、移行に使用する一意のプロバイダー識別子。",
+      "subHappCustomHeaders": "カスタムヘッダー",
+      "subHappCustomHeadersDesc": "1 行に 1 つ「名前: 値」の形式で入力します。Happ クライアントにのみ送信されます。これらのパラメーターの多くは、プロバイダー ID がある場合にのみ機能します。パネルがすでに管理しているヘッダーはここでは設定できません。",
       "subHappNewUrl": "新しいサブスクリプション URL",
       "subHappNewUrlDesc": "クライアントの自動移行先 URL。設定すると、Happ クライアントはこのサブスクリプションリンクへ移行します。",
       "subHappFallbackUrl": "フォールバック用サブスクリプション URL",
