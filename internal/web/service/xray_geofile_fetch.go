@@ -137,7 +137,9 @@ func fetchedOnDemand(name string) bool {
 // missingGeofiles lists the databases cfg names that the panel has yet to download.
 func missingGeofiles(cfg *xray.Config) []string {
 	named := map[string]struct{}{}
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string) { named[name] = struct{}{} })
+	add := func(name string) { named[name] = struct{}{} }
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
+	visitScheduledGeofiles(cfg, add)
 	var missing []string
 	for name := range named {
 		if fetchedOnDemand(name) {
