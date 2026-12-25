@@ -267,6 +267,12 @@ var (
 	OnCrash func(err error)
 	// ErrXrayNotRunning reports an operation that requires a running core when xray is stopped.
 	ErrXrayNotRunning = errors.New("xray is not running")
+	// ErrExecutableNotRegular reports a candidate binary path that is not a regular file.
+	ErrExecutableNotRegular = errors.New("xray executable is not a regular file")
+	// ErrExecutableChanged reports a binary whose stat identity changed while being probed.
+	ErrExecutableChanged = errors.New("xray executable changed during probe")
+	// ErrUnrecognizedVersionOutput reports -version output that does not name an Xray version.
+	ErrUnrecognizedVersionOutput = errors.New("unrecognized xray -version output")
 )
 
 // Keep the initial roster plus a bounded number of dynamically served emails.
@@ -1198,16 +1204,27 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
-	return checkConfig(binaryPath, cfg, true)
+	return checkConfig(context.Background(), binaryPath, cfg, true)
+}
+
+// CheckConfigContext runs CheckConfig bounded by both ctx and xrayCheckTimeout.
+func CheckConfigContext(ctx context.Context, binaryPath string, cfg *Config) error {
+	return checkConfig(ctx, binaryPath, cfg, true)
 }
 
 // PreflightConfig runs the installed core's config test without retaining
 // process diagnostics, which can include configuration or credential details.
 func PreflightConfig(cfg *Config) error {
-	return checkConfig(GetBinaryPath(), cfg, false)
+	return checkConfig(context.Background(), GetBinaryPath(), cfg, false)
 }
 
-func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
+func checkConfig(parent context.Context, binaryPath string, cfg *Config, diagnostics bool) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
@@ -1216,17 +1233,33 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	ctx, cancel := context.WithTimeout(parent, xrayCheckTimeout)
 	defer cancel()
+	formatCheckErr := func(err error, out []byte) error {
+		trimmed := bytes.TrimSpace(out)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !diagnostics || len(trimmed) == 0 {
+				return ctxErr
+			}
+			return fmt.Errorf("%w: %s", ctxErr, trimmed)
+		}
+		if !diagnostics {
+			return err
+		}
+		return fmt.Errorf("%w: %s", err, trimmed)
+	}
 	if cfg.OpenVPN != nil {
 		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
 		cmd.Stdin = bytes.NewReader(data)
 		if !diagnostics {
-			return cmd.Run()
+			if err := cmd.Run(); err != nil {
+				return formatCheckErr(err, nil)
+			}
+			return nil
 		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
+			return formatCheckErr(err, cfg.OpenVPN.SanitizeOutput(out))
 		}
 		return nil
 	}
@@ -1245,62 +1278,116 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	}
 	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
 	if !diagnostics {
-		return cmd.Run()
+		if err := cmd.Run(); err != nil {
+			return formatCheckErr(err, nil)
+		}
+		return nil
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+		return formatCheckErr(err, out)
 	}
 	return nil
 }
 
-// probeBinaryVersion runs the core at binaryPath with -version; "" means it gave no answer.
-func probeBinaryVersion(binaryPath string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), xrayVersionTimeout)
+// ExecutableSnapshot records stat metadata for one regular candidate executable.
+type ExecutableSnapshot struct {
+	Path string
+	info os.FileInfo
+}
+
+// SameExecutableFileInfo reports whether two stat results describe the same unchanged file.
+func SameExecutableFileInfo(a, b os.FileInfo) bool {
+	return a != nil && b != nil &&
+		os.SameFile(a, b) &&
+		a.Mode() == b.Mode() &&
+		a.Size() == b.Size() &&
+		a.ModTime().Equal(b.ModTime())
+}
+
+// ResolveExecutablePath locates a regular executable, trying a .exe suffix on Windows.
+func ResolveExecutablePath(binaryPath string) (string, os.FileInfo, error) {
+	if binaryPath == "" {
+		return "", nil, os.ErrNotExist
+	}
+	info, err := os.Stat(binaryPath)
+	if err != nil && os.IsNotExist(err) && runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(binaryPath), ".exe") {
+		alt := binaryPath + ".exe"
+		if altInfo, altErr := os.Stat(alt); altErr == nil {
+			binaryPath, info, err = alt, altInfo, nil
+		}
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, ErrExecutableNotRegular
+	}
+	return binaryPath, info, nil
+}
+
+// SnapshotExecutable captures stat metadata for binaryPath as a regular file.
+func SnapshotExecutable(binaryPath string) (ExecutableSnapshot, error) {
+	resolved, info, err := ResolveExecutablePath(binaryPath)
+	if err != nil {
+		return ExecutableSnapshot{}, err
+	}
+	return ExecutableSnapshot{Path: resolved, info: info}, nil
+}
+
+// MatchesCurrent reports whether the snapshotted path still points to the same regular file.
+func (s ExecutableSnapshot) MatchesCurrent() bool {
+	if s.Path == "" || s.info == nil {
+		return false
+	}
+	resolved, cur, err := ResolveExecutablePath(s.Path)
+	return err == nil && resolved == s.Path && SameExecutableFileInfo(s.info, cur)
+}
+
+func parseVersionOutput(data []byte) (string, error) {
+	firstLine, _, _ := bytes.Cut(bytes.TrimSpace(data), []byte("\n"))
+	fields := bytes.Fields(firstLine)
+	if len(fields) < 2 || !bytes.EqualFold(fields[0], []byte("Xray")) {
+		return "", ErrUnrecognizedVersionOutput
+	}
+	return string(fields[1]), nil
+}
+
+// ProbeVersion runs binaryPath -version under xrayVersionTimeout and verifies that the
+// executable's stat identity did not change across the probe.
+func ProbeVersion(ctx context.Context, binaryPath string) (string, ExecutableSnapshot, error) {
+	resolved, before, err := ResolveExecutablePath(binaryPath)
+	if err != nil {
+		return "", ExecutableSnapshot{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, xrayVersionTimeout)
 	defer cancel()
-	data, err := exec.CommandContext(ctx, binaryPath, "-version").Output()
+	data, err := exec.CommandContext(probeCtx, resolved, "-version").Output()
 	if err != nil {
-		return ""
+		if probeCtx.Err() != nil {
+			return "", ExecutableSnapshot{}, probeCtx.Err()
+		}
+		return "", ExecutableSnapshot{}, err
 	}
-	if fields := bytes.Split(data, []byte(" ")); len(fields) > 1 {
-		return string(fields[1])
-	}
-	return ""
-}
-
-var lastBinaryVersion struct {
-	sync.Mutex
-	path    string
-	file    os.FileInfo
-	version string
-}
-
-// BinaryVersion returns the version the core at binaryPath reports, "" when it gives none.
-// The last answer is reused until that file is replaced or rewritten, so a caller may ask often.
-func BinaryVersion(binaryPath string) string {
-	file, err := os.Stat(binaryPath)
+	version, err := parseVersionOutput(data)
 	if err != nil {
-		return ""
+		return "", ExecutableSnapshot{}, err
 	}
-	last := &lastBinaryVersion
-	last.Lock()
-	defer last.Unlock()
-	if last.path == binaryPath && os.SameFile(last.file, file) &&
-		last.file.Size() == file.Size() && last.file.ModTime().Equal(file.ModTime()) {
-		return last.version
+	resolvedAfter, after, err := ResolveExecutablePath(binaryPath)
+	if err != nil || resolvedAfter != resolved || !SameExecutableFileInfo(before, after) {
+		return "", ExecutableSnapshot{}, ErrExecutableChanged
 	}
-	version := probeBinaryVersion(binaryPath)
-	if version != "" {
-		last.path, last.file, last.version = binaryPath, file, version
-	}
-	return version
+	return version, ExecutableSnapshot{Path: resolved, info: after}, nil
 }
 
 // refreshVersion updates the version string by running the Xray binary with -version.
 func (p *process) refreshVersion() {
-	version := probeBinaryVersion(GetBinaryPath())
-	if version == "" {
-		version = "Unknown"
+	version := "Unknown"
+	if probed, _, err := ProbeVersion(context.Background(), GetBinaryPath()); err == nil && probed != "" {
+		version = probed
 	}
 	p.mu.Lock()
 	p.version = version
