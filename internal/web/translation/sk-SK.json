@@ -1829,6 +1829,8 @@
       "restartXrayOnClientDisable": "Reštartovať Xray po vypnutí klienta",
       "restartXrayOnClientDisableDesc": "Keď klient stratí prístup pre skončenú platnosť alebo vyčerpaný limit, prípadne ho správca vypne či odstráni, reštartovať Xray a ukončiť jeho existujúce spojenia.",
       "restartXrayOnClientDepleted": "Reštartovať Xray pri vyčerpaní kvóty alebo vypršaní klienta",
+      "nodeStagedInboundEnable": "Synchronizácia veľkých inboundov",
+      "nodeStagedInboundEnableDesc": "Povolí postupnú synchronizáciu VLESS inboundov nad bežný limit požiadavky. Zapnite na hlavnom paneli aj prijímajúcom uzle len pri dostatku RAM a CPU. Predvolene vypnuté; bežná synchronizácia sa nemení.",
       "nodeTrafficFetchTimeout": "Časový limit načítania prevádzky uzla (sekundy)",
       "fragment": "Fragmentácia",
       "fragmentDesc": "Zapnúť delenie paketu TLS hello.",

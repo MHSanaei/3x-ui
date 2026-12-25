@@ -54,6 +54,27 @@ type InboundService struct {
 	WriteOrigin ClientWriteOrigin
 	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
 	ArmRestart func()
+	// StagePrecondition verifies a staged commit's baseline inside the serialized write transaction.
+	StagePrecondition func(tx *gorm.DB) error
+	// StageOutcome, when non-nil, receives the committed revision proof and runtime convergence evidence.
+	StageOutcome *InboundApplyOutcome
+}
+
+// InboundApplyOutcome proves one committed node inbound revision and its runtime convergence.
+// Commit fields are captured inside the serialized transaction; runtime fields describe the apply after it.
+type InboundApplyOutcome struct {
+	InboundID      int
+	Tag            string
+	Protocol       model.Protocol
+	Enabled        bool
+	DBGeneration   uint64
+	CommittedState [32]byte
+	HasCommitProof bool
+	RuntimeApplied bool
+	NeedRestart    bool
+	ApplyFailed    bool
+	XrayApplyFence uint64
+	HasXrayFence   bool
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
@@ -1709,6 +1730,8 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	var applyOutcome InboundApplyOutcome
+	defer s.publishApplyOutcome(&applyOutcome)
 	inbound.Id = 0
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
@@ -1883,12 +1906,19 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	needRestart := false
+	applyFailed := false
+	runtimeUnverified := false
 	var postCommitApply func()
 	baseInboundID := inbound.Id
 	baseSettings := inbound.Settings
 	baseClients := slices.Clone(clients)
 	baseStats := slices.Clone(inbound.ClientStats)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
+		if s.StagePrecondition != nil {
+			if pErr := s.StagePrecondition(tx); pErr != nil {
+				return pErr
+			}
+		}
 		inbound.Id = baseInboundID
 		inbound.Settings = baseSettings
 		txClients := slices.Clone(baseClients)
@@ -1991,13 +2021,8 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		for _, client := range txClients {
-			if statEmails[client.Email] {
-				continue
-			}
-			if err := s.AddClientStat(tx, inbound.Id, &client); err != nil {
-				return err
-			}
+		if err := s.addInitialClientStats(tx, inbound.Id, txClients, statEmails); err != nil {
+			return err
 		}
 		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, txClients); err != nil {
 			return err
@@ -2022,11 +2047,14 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				if perr != nil {
 					return perr
 				}
-				if push {
+				if !push {
+					applyFailed = true
+				} else {
 					// Snapshot only DB metadata inside tx; build runtime JSON post-commit (#7652).
 					snap, sErr := s.loadRuntimeInboundSnapshot(tx, inbound, clientEmails, true)
 					if sErr != nil {
 						logger.Debug("Unable to prepare runtime inbound config:", sErr)
+						applyFailed = true
 						if inbound.Protocol != model.MTProto && inbound.Protocol != model.TUIC {
 							needRestart = true
 						}
@@ -2036,6 +2064,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 							payload, bErr := buildRuntimeInboundFromSnapshot(&committedInbound, snap)
 							if bErr != nil {
 								logger.Debug("Unable to prepare runtime inbound config:", bErr)
+								applyFailed = true
 								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
 									needRestart = true
 								}
@@ -2043,8 +2072,14 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 							}
 							if err1 := rt.AddInbound(context.Background(), payload); err1 == nil {
 								logger.Debug("New inbound added on", rt.Name(), ":", committedInbound.Tag)
+								if s.StageOutcome != nil && !proveLiveXrayInbound(rt, payload.GenXrayInboundConfig()).matched {
+									runtimeUnverified = true
+								}
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
+								if !isLocalXrayStoppedErr(err1) {
+									applyFailed = true
+								}
 								if committedInbound.Protocol != model.MTProto && committedInbound.Protocol != model.TUIC {
 									needRestart = true
 								}
@@ -2057,11 +2092,22 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		if markDirty && inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
+		if s.StageOutcome != nil {
+			nextOutcome, ok, oErr := captureInboundApplyProofStrict(tx, inbound)
+			if oErr != nil {
+				return oErr
+			}
+			if ok {
+				applyOutcome = nextOutcome
+			}
+		}
 		return nil
 	}, nil)
 	if err != nil {
 		return inbound, false, err
 	}
+	applyOutcome.XrayApplyFence = xrayApplySeq.Load()
+	applyOutcome.HasXrayFence = true
 	if postCommitApply != nil {
 		postCommitApply()
 	}
@@ -2071,6 +2117,18 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	// in the generated config, so force a regen to wire it in.
 	if mtprotoRoutesThroughXray(inbound) {
 		needRestart = true
+	}
+	if needRestart && s.ArmRestart != nil {
+		s.ArmRestart()
+	}
+	applyOutcome.NeedRestart = needRestart
+	applyOutcome.ApplyFailed = applyFailed
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed && !runtimeUnverified
+	if s.StageOutcome != nil && applyOutcome.RuntimeApplied && !inbound.Enable {
+		if rt, push, _, rErr := s.nodePushPlan(&model.Inbound{}); !liveInboundAbsent(rt, rErr == nil && push, inbound.Tag) {
+			applyOutcome.RuntimeApplied = false
+			applyOutcome.NeedRestart = true
+		}
 	}
 
 	return inbound, needRestart, err
@@ -2573,6 +2631,8 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 
 func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	var applyOutcome InboundApplyOutcome
+	defer s.publishApplyOutcome(&applyOutcome)
 	var pushSum [32]byte
 	if s.FromNodeSync {
 		raw, _ := json.Marshal([2]any{strings.TrimSpace(s.MasterGuid), inbound})
@@ -2733,10 +2793,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		}
 	}
 
-	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed bool
+	var needRestart, fallbackChanged, mtprotoRoutingChanged, applyFailed, runtimeUnverified, xrayConfigChanged bool
 	var runningBefore model.Inbound
 	var storedClientsSnapshot, newClientsSnapshot []model.Client
-	var committedState [32]byte
 	var postCommitApply func()
 	var publishedReceipt, matchedReceipt *inboundPushReceipt
 
@@ -2753,13 +2812,20 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
 			return inboundmove.ErrIdentityMismatch
 		}
+		if s.StagePrecondition != nil {
+			if pErr := s.StagePrecondition(tx); pErr != nil {
+				return pErr
+			}
+		}
 		if !s.FromNodeSync && stored.Enable != oldInbound.Enable {
 			return common.NewError("Inbound enable state changed during the edit. Reload the inbound and try again.")
 		}
 		running := *stored
 		oldInbound = stored
 		if raw, ok := nodePushReceipt.Load(stored.Id); s.FromNodeSync && ok {
-			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum && rec.committedState != ([32]byte{}) && rec.committedState == inboundPushStateSum(tx, stored.Id) {
+			if rec, ok := raw.(*inboundPushReceipt); ok && rec.pushSum == pushSum &&
+				rec.committedState != ([32]byte{}) &&
+				rec.committedState == inboundPushStateSum(tx, stored.Id) {
 				matchedReceipt = rec
 				return nil
 			}
@@ -3020,7 +3086,39 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 					if runtimeInbound != nil && runningSnap != nil {
 						runningInbound, _ = buildRuntimeInboundFromSnapshot(&runningCopy, runningSnap)
 					}
-					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
+					if s.StageOutcome != nil && runtimeInbound != nil {
+						// Staged VLESS: base hot-apply decisions on effective runtime diff and live proof.
+						nextCfg := runtimeInbound.GenXrayInboundConfig()
+						effectiveEmpty := !xrayConfigChanged
+						var oldCfg *xray.InboundConfig
+						var diff *xray.HotDiff
+						var diffOK bool
+						if !effectiveEmpty && runningInbound != nil {
+							oldCfg = runningInbound.GenXrayInboundConfig()
+							diff, diffOK = xray.InboundUserOps(oldCfg, nextCfg)
+							if diffOK && diff.Empty() {
+								effectiveEmpty = true
+							}
+						}
+						if effectiveEmpty {
+							if proveLiveXrayInbound(rt, nextCfg).matched {
+								return
+							}
+							if xrayLifecycleUnsettled() {
+								runtimeUnverified = true
+								return
+							}
+						} else if diffOK && !diff.Empty() && stageVLESSHotFlowAllowed(runtimeInbound, nextCfg) {
+							if proof := proveLiveXrayInbound(rt, oldCfg); proof.matched {
+								if applyInboundUserOpsDiff(rt, runtimeInbound, diff) {
+									if !commitStagedInboundSnapshot(proof, nextCfg) {
+										runtimeUnverified = true
+									}
+									return
+								}
+							}
+						}
+					} else if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
 						return
 					}
 					add := func() error { return rt.AddInbound(context.Background(), runtimeInbound) }
@@ -3044,10 +3142,16 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 						}
 					}
 					if runtimeInbound == nil {
+						if s.StageOutcome != nil && !needRestart && !applyFailed && !liveInboundAbsent(rt, true, tag) {
+							runtimeUnverified = true
+						}
 						return
 					}
 					if err2 := add(); err2 == nil {
 						logger.Debug("Updated inbound added on", rt.Name(), ":", committedInbound.Tag)
+						if s.StageOutcome != nil && !proveLiveXrayInbound(rt, runtimeInbound.GenXrayInboundConfig()).matched {
+							runtimeUnverified = true
+						}
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
 						needRestart = true
@@ -3100,18 +3204,28 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 			storedClientsSnapshot = storedClients
 			newClientsSnapshot = newClients
 		}
-		if s.FromNodeSync && !mtprotoRoutesThroughXray(oldInbound) {
-			committedState = inboundPushStateSum(tx, oldInbound.Id)
+		if s.StageOutcome != nil {
+			nextOutcome, ok, oErr := captureInboundApplyProofStrict(tx, oldInbound)
+			if oErr != nil {
+				return oErr
+			}
+			if ok {
+				applyOutcome = nextOutcome
+			}
+		} else if s.FromNodeSync && !mtprotoRoutesThroughXray(oldInbound) {
+			if nextOutcome, ok := captureInboundApplyProofBestEffort(tx, oldInbound); ok {
+				applyOutcome = nextOutcome
+			}
 		}
 		return nil
 	}, func() {
 		if matchedReceipt != nil {
 			return
 		}
-		if committedState != ([32]byte{}) {
+		if applyOutcome.HasCommitProof {
 			publishedReceipt = &inboundPushReceipt{
 				pushSum:        pushSum,
-				committedState: committedState,
+				committedState: applyOutcome.CommittedState,
 				done:           make(chan struct{}),
 			}
 			nodePushReceipt.Store(oldInbound.Id, publishedReceipt)
@@ -3121,7 +3235,9 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	})
 	if txErr != nil {
 		if publishedReceipt != nil {
-			publishedReceipt.failed.Store(true)
+			applyOutcome.ApplyFailed = true
+			outcomeCopy := applyOutcome
+			publishedReceipt.outcome.Store(&outcomeCopy)
 			nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
 			close(publishedReceipt.done)
 		}
@@ -3133,17 +3249,30 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 		case <-ctx.Done():
 			return inbound, false, ctx.Err()
 		}
-		if matchedReceipt.failed.Load() {
+		storedOutcome := matchedReceipt.outcome.Load()
+		if storedOutcome == nil {
 			return inbound, false, wirecodec.InboundApplyFailed
 		}
+		recOutcome := *storedOutcome
+		if recOutcome.ApplyFailed {
+			applyOutcome = recOutcome
+			return inbound, false, wirecodec.InboundApplyFailed
+		}
+		if s.StageOutcome == nil {
+			recOutcome = resolveInboundApplyOutcome(recOutcome)
+		}
+		applyOutcome = recOutcome
 		return oldInbound, false, nil
 	}
+	applyOutcome.XrayApplyFence = xrayApplySeq.Load()
+	applyOutcome.HasXrayFence = true
 
 	receiptOK := false
 	if publishedReceipt != nil {
 		defer func() {
+			outcomeCopy := applyOutcome
+			publishedReceipt.outcome.Store(&outcomeCopy)
 			if !receiptOK {
-				publishedReceipt.failed.Store(true)
 				nodePushReceipt.CompareAndDelete(oldInbound.Id, publishedReceipt)
 			}
 			close(publishedReceipt.done)
@@ -3152,7 +3281,7 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	InvalidateInboundSettingsCache(oldInbound.Id)
 	var revokesAccess bool
 	if inbound.NodeID == nil {
-		xrayConfigChanged := fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
+		xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
 		if xrayConfigChanged {
 			revokesAccess = inboundUpdateRevokesAccess(&runningBefore, oldInbound, storedClientsSnapshot, newClientsSnapshot)
 			xrayState.noteConfigChange()
@@ -3178,7 +3307,10 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	if needRestart && s.ArmRestart != nil {
 		s.ArmRestart()
 	}
-	receiptOK = !applyFailed
+	receiptOK = !applyFailed && !runtimeUnverified
+	applyOutcome.NeedRestart = needRestart
+	applyOutcome.ApplyFailed = applyFailed
+	applyOutcome.RuntimeApplied = applyOutcome.HasCommitProof && !needRestart && !applyFailed && !runtimeUnverified
 	return inbound, needRestart, nil
 }
 
@@ -3186,7 +3318,7 @@ type inboundPushReceipt struct {
 	pushSum        [32]byte
 	committedState [32]byte
 	done           chan struct{}
-	failed         atomic.Bool
+	outcome        atomic.Pointer[InboundApplyOutcome]
 }
 
 func isLocalXrayStoppedErr(err error) bool {
@@ -3211,11 +3343,24 @@ type inboundPushStateRow struct {
 	ResetMax          *int    `gorm:"column:reset_max"`
 }
 
-func inboundPushStateSum(tx *gorm.DB, id int) (sum [32]byte) {
+func inboundPushStateSumStrict(tx *gorm.DB, id int) (sum [32]byte, found bool, err error) {
 	var rows []inboundPushStateRow
-	if tx.Raw(`SELECT ib.snapshot_revision AS inbound_revision, ci.client_id AS client_id, ci.flow_override AS flow_override, c.snapshot_revision AS client_revision, c.replica_owner_guid AS replica_owner_guid, c.replica_provenance AS replica_provenance, ct.id AS traffic_id, ct.inbound_id AS traffic_inbound_id, ct.enable AS enable, ct.expiry_time AS expiry_time, ct.total AS total, ct.reset AS reset, ct.reset_day AS reset_day, ct.reset_weekday AS reset_weekday, ct.reset_max AS reset_max FROM inbounds ib LEFT JOIN client_inbounds ci ON ci.inbound_id = ib.id LEFT JOIN clients c ON c.id = ci.client_id LEFT JOIN client_traffics ct ON c.email <> '' AND ct.email = c.email WHERE ib.id = ? ORDER BY ci.client_id, ct.id`, id).Scan(&rows).Error == nil && len(rows) > 0 {
-		raw, _ := json.Marshal([2]any{database.ConnectionGeneration(), rows})
-		return sha256.Sum256(raw)
+	if err = tx.Raw(`SELECT ib.snapshot_revision AS inbound_revision, ci.client_id AS client_id, ci.flow_override AS flow_override, c.snapshot_revision AS client_revision, c.replica_owner_guid AS replica_owner_guid, c.replica_provenance AS replica_provenance, ct.id AS traffic_id, ct.inbound_id AS traffic_inbound_id, ct.enable AS enable, ct.expiry_time AS expiry_time, ct.total AS total, ct.reset AS reset, ct.reset_day AS reset_day, ct.reset_weekday AS reset_weekday, ct.reset_max AS reset_max FROM inbounds ib LEFT JOIN client_inbounds ci ON ci.inbound_id = ib.id LEFT JOIN clients c ON c.id = ci.client_id LEFT JOIN client_traffics ct ON c.email <> '' AND ct.email = c.email WHERE ib.id = ? ORDER BY ci.client_id, ct.id`, id).Scan(&rows).Error; err != nil {
+		return sum, false, err
+	}
+	if len(rows) == 0 {
+		return sum, false, nil
+	}
+	raw, err := json.Marshal([2]any{database.ConnectionGeneration(), rows})
+	if err != nil {
+		return sum, false, err
+	}
+	return sha256.Sum256(raw), true, nil
+}
+
+func inboundPushStateSum(tx *gorm.DB, id int) (sum [32]byte) {
+	if s, found, err := inboundPushStateSumStrict(tx, id); err == nil && found {
+		return s
 	}
 	return sum
 }
@@ -3336,6 +3481,342 @@ func servedOutsideXray(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.TUIC || protocol == model.AmneziaWG
 }
 
+func (s *InboundService) publishApplyOutcome(outcome *InboundApplyOutcome) {
+	if s.StageOutcome != nil && outcome != nil {
+		*s.StageOutcome = *outcome
+	}
+}
+
+func newInboundApplyOutcome(committed *model.Inbound, state [32]byte) InboundApplyOutcome {
+	return InboundApplyOutcome{
+		InboundID:      committed.Id,
+		Tag:            committed.Tag,
+		Protocol:       committed.Protocol,
+		Enabled:        committed.Enable,
+		DBGeneration:   database.ConnectionGeneration(),
+		CommittedState: state,
+		HasCommitProof: true,
+	}
+}
+
+func captureInboundApplyProofStrict(tx *gorm.DB, committed *model.Inbound) (InboundApplyOutcome, bool, error) {
+	if committed == nil || committed.Id <= 0 {
+		return InboundApplyOutcome{}, false, nil
+	}
+	state, found, err := inboundPushStateSumStrict(tx, committed.Id)
+	if err != nil {
+		return InboundApplyOutcome{}, false, err
+	}
+	if !found || state == ([32]byte{}) {
+		return InboundApplyOutcome{}, false, nil
+	}
+	return newInboundApplyOutcome(committed, state), true, nil
+}
+
+func captureInboundApplyProofBestEffort(tx *gorm.DB, committed *model.Inbound) (InboundApplyOutcome, bool) {
+	if committed == nil || committed.Id <= 0 {
+		return InboundApplyOutcome{}, false
+	}
+	state := inboundPushStateSum(tx, committed.Id)
+	if state == ([32]byte{}) {
+		return InboundApplyOutcome{}, false
+	}
+	return newInboundApplyOutcome(committed, state), true
+}
+
+// resolveInboundApplyOutcome promotes a pending revision only when a lifecycle
+// that started after its commit completed; the post-commit fence prevents stale builds.
+func resolveInboundApplyOutcome(outcome InboundApplyOutcome) InboundApplyOutcome {
+	if outcome.RuntimeApplied || outcome.ApplyFailed || !outcome.HasCommitProof || !outcome.HasXrayFence {
+		return outcome
+	}
+	if !wirecodec.IsStagedInboundProtocol(string(outcome.Protocol)) {
+		return outcome
+	}
+	if outcome.DBGeneration != database.ConnectionGeneration() || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
+		return outcome
+	}
+	outcome.RuntimeApplied = true
+	outcome.NeedRestart = false
+	return outcome
+}
+
+func xrayLifecycleUnsettled() bool {
+	return isManuallyStopped.Load() || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() ||
+		xrayState.hotStateUnconfirmed() || xrayState.heldBackReason() != "" ||
+		xrayState.isOwnershipUnverified() || xrayState.hasUnreapedStop() ||
+		xrayState.launchingProcess() != nil || xrayState.pendingRecovery() != nil
+}
+
+func xrayLifecycleCoveredAfter(anchor uint64) bool {
+	if xrayLifecycleUnsettled() {
+		return false
+	}
+	if !(&XrayService{}).IsXrayRunning() {
+		return false
+	}
+	return xrayLastCompletedSeq.Load() > anchor
+}
+
+type liveInboundVerifier interface {
+	LiveInboundMatches(expected *xray.InboundConfig) bool
+}
+
+type liveInboundAbsenceVerifier interface {
+	LiveInboundAbsent(tag string) bool
+}
+
+func liveInboundAbsent(rt runtime.Runtime, hasRuntime bool, tag string) bool {
+	if xrayLifecycleUnsettled() {
+		return false
+	}
+	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() && !proc.Retired() && proc.HasInboundTag(tag) {
+		return false
+	}
+	if !hasRuntime || rt == nil {
+		return true
+	}
+	if local, ok := rt.(*runtime.Local); ok {
+		return credentialEpochIdle(local.ClientCredentialEpoch())
+	}
+	if verifier, ok := rt.(liveInboundAbsenceVerifier); ok {
+		return verifier.LiveInboundAbsent(tag)
+	}
+	return false
+}
+
+// stageVLESSHotFlowAllowed gates staged user-only hot ops on unambiguous root settings.flow.
+func stageVLESSHotFlowAllowed(runtimeInbound *model.Inbound, nextCfg *xray.InboundConfig) bool {
+	if runtimeInbound == nil || nextCfg == nil {
+		return false
+	}
+	rootFlow, ok := xray.VLESSSettingsFlow(nextCfg.Settings)
+	if !ok {
+		return false
+	}
+	if rootFlow == "" {
+		return true
+	}
+	if runtimeInbound.DisableFlow || rootFlow != "xtls-rprx-vision" {
+		return false
+	}
+	var settings struct {
+		Encryption string `json:"encryption"`
+		Decryption string `json:"decryption"`
+	}
+	if json.Unmarshal(nextCfg.Settings, &settings) != nil {
+		return false
+	}
+	return inboundCanEnableTlsFlowIdx(string(runtimeInbound.Protocol), runtimeInbound.StreamSettings, "", &fastSettingsIndex{
+		hasVlessEnc: vlessEncValueSet(settings.Encryption) || vlessEncValueSet(settings.Decryption),
+	})
+}
+
+// verifyStagedOutcomeLive proves current live runtime state against the committed DB target outside stage locks.
+func verifyStagedOutcomeLive(ctx context.Context, outcome InboundApplyOutcome) InboundApplyOutcome {
+	markPending := func(o InboundApplyOutcome) InboundApplyOutcome {
+		o.RuntimeApplied = false
+		o.NeedRestart = true
+		return o
+	}
+	if ctx.Err() != nil || !outcome.HasCommitProof || outcome.ApplyFailed ||
+		!wirecodec.IsStagedInboundProtocol(string(outcome.Protocol)) ||
+		outcome.DBGeneration != database.ConnectionGeneration() ||
+		xrayLifecycleUnsettled() {
+		return markPending(outcome)
+	}
+	rt, push, _, err := (&InboundService{}).nodePushPlan(&model.Inbound{})
+	_, isLocal := rt.(*runtime.Local)
+	if !outcome.Enabled {
+		if !outcome.RuntimeApplied && (!outcome.HasXrayFence || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence)) {
+			return markPending(outcome)
+		}
+		if !verifyCommittedDisabledInbound(ctx, outcome) {
+			return markPending(outcome)
+		}
+		if !liveInboundAbsent(rt, err == nil && push, outcome.Tag) ||
+			ctx.Err() != nil || database.ConnectionGeneration() != outcome.DBGeneration {
+			return markPending(outcome)
+		}
+		outcome.RuntimeApplied = true
+		outcome.NeedRestart = false
+		return outcome
+	}
+	if err != nil || !push || rt == nil {
+		return markPending(outcome)
+	}
+	if !outcome.RuntimeApplied && (!outcome.HasXrayFence || !xrayLifecycleCoveredAfter(outcome.XrayApplyFence)) {
+		return markPending(outcome)
+	}
+	expectedCfg, ok := loadCommittedRuntimeInboundConfig(ctx, outcome)
+	if !ok || ctx.Err() != nil {
+		return markPending(outcome)
+	}
+	matched := (isLocal || outcome.RuntimeApplied) && proveLiveXrayInbound(rt, expectedCfg).matched
+	if !matched && !isLocal && outcome.HasXrayFence && xrayLifecycleCoveredAfter(outcome.XrayApplyFence) {
+		proc := currentXrayProcess()
+		matched = proc != nil && proc.IsRunning() && !proc.Retired() && proc.LiveInboundMatches(expectedCfg)
+	}
+	if !matched || ctx.Err() != nil || database.ConnectionGeneration() != outcome.DBGeneration || xrayLifecycleUnsettled() {
+		return markPending(outcome)
+	}
+	outcome.RuntimeApplied = true
+	outcome.NeedRestart = false
+	return outcome
+}
+
+func verifyCommittedDisabledInbound(ctx context.Context, outcome InboundApplyOutcome) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return false
+	}
+	defer end()
+	if database.ConnectionGeneration() != outcome.DBGeneration {
+		return false
+	}
+	var stored model.Inbound
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != outcome.DBGeneration {
+			return ErrInboundStageStale
+		}
+		if err := tx.Select("id", "node_id", "tag", "protocol", "enable").Where("id = ?", outcome.InboundID).Take(&stored).Error; err != nil {
+			return err
+		}
+		if stored.NodeID != nil || stored.Tag != outcome.Tag || stored.Protocol != outcome.Protocol || stored.Enable {
+			return ErrInboundStageStale
+		}
+		sum, found, err := inboundPushStateSumStrict(tx, stored.Id)
+		if err != nil {
+			return err
+		}
+		if !found || sum != outcome.CommittedState {
+			return ErrInboundStageStale
+		}
+		return nil
+	})
+	return err == nil
+}
+
+func loadCommittedRuntimeInboundConfig(ctx context.Context, outcome InboundApplyOutcome) (*xray.InboundConfig, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return nil, false
+	}
+	defer end()
+	if database.ConnectionGeneration() != outcome.DBGeneration {
+		return nil, false
+	}
+	var stored model.Inbound
+	var snap *runtimeInboundSnapshot
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != outcome.DBGeneration {
+			return ErrInboundStageStale
+		}
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", outcome.InboundID).Take(&stored).Error; err != nil {
+			return err
+		}
+		if stored.NodeID != nil || stored.Tag != outcome.Tag || stored.Protocol != outcome.Protocol || stored.Enable != outcome.Enabled {
+			return ErrInboundStageStale
+		}
+		sum, found, err := inboundPushStateSumStrict(tx, stored.Id)
+		if err != nil {
+			return err
+		}
+		if !found || sum != outcome.CommittedState {
+			return ErrInboundStageStale
+		}
+		clients, err := (&InboundService{}).GetClients(&stored)
+		if err != nil {
+			return err
+		}
+		snap, err = (&InboundService{}).loadRuntimeInboundSnapshot(tx, &stored, clientEmailsFromClients(clients), true)
+		return err
+	})
+	if err != nil || snap == nil || ctx.Err() != nil {
+		return nil, false
+	}
+	runtimeInbound, err := buildRuntimeInboundFromSnapshot(&stored, snap)
+	if err != nil || runtimeInbound == nil {
+		return nil, false
+	}
+	return runtimeInbound.GenXrayInboundConfig(), true
+}
+
+type liveInboundProof struct {
+	matched   bool
+	isLocal   bool
+	local     *runtime.Local
+	process   *xray.Process
+	cfgBefore *xray.Config
+}
+
+func credentialEpochIdle(epoch [5]uint64) bool {
+	for _, e := range epoch {
+		if e%2 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func proveLiveXrayInbound(rt runtime.Runtime, expected *xray.InboundConfig) liveInboundProof {
+	if expected == nil || xrayLifecycleUnsettled() {
+		return liveInboundProof{}
+	}
+	if local, ok := rt.(*runtime.Local); ok {
+		process := currentXrayProcess()
+		if process == nil || !process.IsRunning() || process.Retired() {
+			return liveInboundProof{}
+		}
+		epochBefore := local.ClientCredentialEpoch()
+		if !credentialEpochIdle(epochBefore) {
+			return liveInboundProof{}
+		}
+		cfgBefore := process.GetConfig()
+		if cfgBefore == nil || !process.LiveInboundMatchesConfig(cfgBefore, expected) {
+			return liveInboundProof{}
+		}
+		if process != currentXrayProcess() || process.Retired() || xrayLifecycleUnsettled() ||
+			epochBefore != local.ClientCredentialEpoch() || process.GetConfig() != cfgBefore {
+			return liveInboundProof{}
+		}
+		return liveInboundProof{
+			matched:   true,
+			isLocal:   true,
+			local:     local,
+			process:   process,
+			cfgBefore: cfgBefore,
+		}
+	}
+	if verifier, ok := rt.(liveInboundVerifier); ok && verifier.LiveInboundMatches(expected) {
+		return liveInboundProof{matched: true}
+	}
+	return liveInboundProof{}
+}
+
+func commitStagedInboundSnapshot(proof liveInboundProof, nextCfg *xray.InboundConfig) bool {
+	if !proof.matched {
+		return false
+	}
+	if !proof.isLocal {
+		return true
+	}
+	if xrayLifecycleUnsettled() || proof.process == nil || proof.process != currentXrayProcess() ||
+		!proof.process.IsRunning() || proof.process.Retired() || !credentialEpochIdle(proof.local.ClientCredentialEpoch()) {
+		return false
+	}
+	if !proof.process.UpdateInboundConfigSnapshot(proof.cfgBefore, nextCfg) {
+		return false
+	}
+	return proof.process == currentXrayProcess() && !proof.process.Retired() && !xrayLifecycleUnsettled()
+}
+
 // applyInboundUserOps handles client-only changes in place, or returns false
 // when the handler must be rebuilt.
 func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool {
@@ -3343,6 +3824,10 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 	if !ok {
 		return false
 	}
+	return applyInboundUserOpsDiff(rt, next, diff)
+}
+
+func applyInboundUserOpsDiff(rt runtime.Runtime, next *model.Inbound, diff *xray.HotDiff) bool {
 	if next.Protocol == model.WireGuard {
 		if !diff.Empty() {
 			if len(diff.RemovedUsers) > 0 {
@@ -3361,11 +3846,23 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 			return false
 		}
 	}
+	var addUser func(map[string]any) error
+	if local, ok := rt.(*runtime.Local); ok && next.Protocol == model.VLESS && len(diff.AddedUsers) > 0 {
+		// Resolve inbound VLESS testseed once instead of scanning next.Settings per added user.
+		testseed := xray.InboundTestseed(string(next.Protocol), next.Settings)
+		addUser = func(user map[string]any) error {
+			return local.AddUserWithResolvedTestseed(ctx, next, user, testseed)
+		}
+	} else {
+		addUser = func(user map[string]any) error {
+			return rt.AddUser(ctx, next, user)
+		}
+	}
 	for _, u := range diff.AddedUsers {
-		err := rt.AddUser(ctx, next, u.User)
+		err := addUser(u.User)
 		if xray.IsUserExistsErr(err) {
 			if err = rt.RemoveUser(ctx, next, u.Email); err == nil {
-				err = rt.AddUser(ctx, next, u.User)
+				err = addUser(u.User)
 			}
 		}
 		if err != nil {
@@ -3530,6 +4027,14 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		disabled = snap.disabled
 		trafficIDs = snap.tuicTrafficIDs
 	}
+	var flowAllowed bool
+	if built.Protocol == model.VLESS && !built.DisableFlow {
+		enc, _ := settings["encryption"].(string)
+		dec, _ := settings["decryption"].(string)
+		flowAllowed = inboundCanEnableTlsFlowIdx(string(built.Protocol), built.StreamSettings, "", &fastSettingsIndex{
+			hasVlessEnc: vlessEncValueSet(enc) || vlessEncValueSet(dec),
+		})
+	}
 	finalClients := make([]any, 0, len(clients))
 	for _, client := range clients {
 		c, ok := client.(map[string]any)
@@ -3542,6 +4047,19 @@ func buildRuntimeInboundFromParsed(built *model.Inbound, settings map[string]any
 		}
 		if manualEnable, ok := c["enable"].(bool); ok && !manualEnable {
 			continue
+		}
+		if built.Protocol == model.VLESS || built.Protocol == model.Trojan {
+			// Match GetXrayConfig flow normalization and gating so hot RPCs do not inject ineligible Vision flows.
+			if flow, _ := c["flow"].(string); flow != "" {
+				if flow == "xtls-rprx-vision-udp443" {
+					flow = "xtls-rprx-vision"
+				}
+				if !flowAllowed {
+					delete(c, "flow")
+				} else {
+					c["flow"] = flow
+				}
+			}
 		}
 		if built.Protocol == model.TUIC {
 			delete(c, "traffic_id")

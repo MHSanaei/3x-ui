@@ -124,5 +124,29 @@ rejection report the encoded size and the limit. JSON is compacted only for
 transport, and a rejected push leaves the previous applied config in place.
 If a compact payload still exceeds the limit, review its membership and
 accounting requirements before changing the inbound. Size failures use the
-same revision-scoped retry delay as other configuration rejections. Staged
-transfers remain tracked in #7445.
+same revision-scoped retry delay as other configuration rejections. Large inbound synchronization is **off by default**. Only enable **Settings →
+General → Large inbound synchronization** on both the master and the receiving
+node if their resources can handle the workload. A weak node retains the
+ordinary request ceiling. The master logs an actionable warning on the first
+eligible oversized rejection and at most hourly per affected inbound while
+blocked. A changed revision may retry sooner, and enabling both peers resumes
+reconciliation without waiting for the hourly reminder. Normal-size requests
+are unaffected. A disabled receiver refuses new begin/chunk/commit requests
+before decompression; authenticated abort remains available for cleanup.
+When both peers opt in and negotiate `protobuf-v1` and
+`inbound-config-stage-v1`, `vless` payloads exceeding the single-request
+envelope switch to bounded staged
+transfer (`/panel/api/inbounds/stage/{begin,chunk,commit,abort}`): up to 64 MiB
+total serialized bytes, 2 MiB raw chunks (clamped to the negotiated envelope
+limit), 64 sequential chunks, 65,536 memberships, 1 MiB / 16,384 JSON tokens
+of non-roster metadata across `settings`, `streamSettings`, and `sniffing`,
+128 JSON tokens per client object with canonical `clients` / `id` / `email` /
+`enable` / `flow` fields, 1 active stage per sender, 2 active stages and
+128 MiB installation-private locked spool beside the database (`.x-ui-inbound-stage`,
+excluded from built-in DB backups/exports and swept only under exclusive OS
+file-lock ownership), serialized commit/replay verification, and a 2-minute
+TTL. Other protocols, cross-protocol transitions, and older or downgraded
+peers keep the ordinary single-request path and explicit 413 `CONFIG_TOO_LARGE`
+rejection with the previous applied config intact; committed-but-runtime-pending
+updates stay pending until live runtime convergence is verified without
+re-uploading chunks. Tracked in #7457.

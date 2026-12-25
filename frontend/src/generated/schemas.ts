@@ -166,6 +166,11 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeStagedInboundEnable": {
+        "example": false,
+        "nullable": true,
+        "type": "boolean"
+      },
       "nodeTrafficFetchTimeout": {
         "example": 4,
         "type": "integer"
@@ -1127,6 +1132,11 @@ export const SCHEMAS: Record<string, unknown> = {
         "maximum": 100,
         "minimum": 1,
         "type": "integer"
+      },
+      "nodeStagedInboundEnable": {
+        "example": false,
+        "nullable": true,
+        "type": "boolean"
       },
       "nodeTrafficFetchTimeout": {
         "example": 4,

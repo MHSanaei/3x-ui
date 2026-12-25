@@ -1695,6 +1695,8 @@
       "restartXrayOnClientDisable": "Nyalakan Ulang Xray Setelah Klien Dinonaktifkan",
       "restartXrayOnClientDisableDesc": "Saat klien berhenti dilayani — dinonaktifkan otomatis karena kedaluwarsa atau batas trafik, atau dinonaktifkan maupun dihapus secara manual — mulai ulang Xray agar koneksi aktifnya berakhir.",
       "restartXrayOnClientDepleted": "Mulai ulang Xray saat kuota klien habis atau kedaluwarsa",
+      "nodeStagedInboundEnable": "Sinkronisasi inbound besar",
+      "nodeStagedInboundEnableDesc": "Izinkan sinkronisasi bertahap inbound VLESS yang melebihi batas permintaan normal. Aktifkan pada master dan node penerima hanya jika RAM dan CPU mencukupi. Nonaktif secara default; sinkronisasi normal tidak berubah.",
       "nodeTrafficFetchTimeout": "Batas waktu pengambilan lalu lintas node (detik)",
       "fragment": "Fragmentasi",
       "fragmentDesc": "Aktifkan fragmentasi untuk paket hello TLS",

@@ -43,6 +43,7 @@ export interface Endpoint {
   errorResponse?: string;
   errorStatus?: number;
   requestSchema?: Record<string, unknown>;
+  requestContentType?: string;
   bodyRequiredOneOf?: string[];
   responseSchema?: string;
   responseSchemaNullable?: boolean;
@@ -65,6 +66,47 @@ export interface Section {
   subHeader?: SubscriptionHeader[];
   endpoints: Endpoint[];
 }
+
+const protobufMessageSchema = (message: string) => ({
+  type: 'string',
+  format: 'binary',
+  description: `Binary \`wirecodec.nodepb.v1.${message}\` Protobuf message.`,
+});
+
+const stagedProtobufTransportDescription =
+  'Request bodies use `application/x-protobuf`; callers send `Accept: application/x-protobuf` and receive a Protobuf `wirecodec.nodepb.v1.Envelope` (`application/x-protobuf`) for both success and error responses. An optional zstd request envelope is accepted via `Content-Encoding: zstd` and `X-Config-Sha256`.';
+
+const stagedProtobufResponses = (successDescription: string) => ({
+  '200': {
+    description: successDescription,
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+  '400': {
+    description:
+      'Invalid Protobuf request, integrity failure, or zstd envelope decode/hash failure. Envelope has success=false and code STAGE_INVALID_REQUEST, STAGE_INTEGRITY_FAILED, CONFIG_DECODE_FAILED, or CONFIG_HASH_MISMATCH.',
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+  '403': {
+    description:
+      'Forbidden: missing master-push authorization, disallowed token scope, or stage handle owned by another credential. Envelope has success=false.',
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+  '409': {
+    description:
+      'Stage handle or target baseline is stale, or staged synchronization is disabled on the receiver. Envelope has success=false and code STAGE_STALE or STAGE_DISABLED.',
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+  '413': {
+    description:
+      'Manifest, chunk, or decoded payload exceeds negotiated bounds. Envelope has success=false and code STAGE_TOO_LARGE or CONFIG_TOO_LARGE.',
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+  '429': {
+    description:
+      'Receiver staging capacity is busy. Envelope has success=false and code STAGE_BUSY.',
+    content: { 'application/x-protobuf': { schema: protobufMessageSchema('Envelope') } },
+  },
+});
 
 const clientNodeApplyResponse = {
   responseSchema: 'ClientNodeApplyResponse',
@@ -711,6 +753,95 @@ export const sections: readonly Section[] = [
           'Toggle only the enable flag without serialising the whole settings JSON. Recommended for UI switches on large inbounds.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
         body: '{\n  "enable": false\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/begin',
+        summary: 'Begin a bounded staged inbound config push (internal master-to-node Protobuf).',
+        description:
+          'Internal master-to-node endpoint, off by default; enable Large inbound synchronization in Settings > General on both panels. Negotiated via X-3x-Node-Caps: inbound-config-stage-v1 and protobuf-v1 (qualified for vless inbounds; other protocols and cross-protocol transitions are rejected with STAGE_INVALID_REQUEST). Captures the target baseline, reserves bounded temporary spool space (max 64 MiB total, 2 MiB chunks, 64 chunks, 65,536 memberships, 2 min TTL), and returns an opaque handle bound to the authenticated API credential. ' +
+          stagedProtobufTransportDescription,
+        requestSchema: protobufMessageSchema('InboundStageBeginRequest'),
+        requestContentType: 'application/x-protobuf',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+        ],
+        responses: stagedProtobufResponses(
+          'Opaque stage handle and negotiated limits in the Envelope obj (InboundStageBeginResponse); an already-applied manifest returns already_applied=true, and replaying the same manifest returns the existing handle.',
+        ),
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/chunk',
+        summary: 'Upload one verified sequential chunk for an active staged inbound push.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Validates handle ownership, sequential index/offset, and per-chunk SHA-256 within the existing 8 MiB request envelope ceiling before writing to a private temporary spool file. ' +
+          stagedProtobufTransportDescription,
+        requestSchema: protobufMessageSchema('InboundStageChunkRequest'),
+        requestContentType: 'application/x-protobuf',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+        ],
+        responses: stagedProtobufResponses(
+          'Accepted chunk progress in the Envelope obj (InboundStageChunkResponse); replaying an identical chunk is idempotent.',
+        ),
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/commit',
+        summary:
+          'Verify full staged payload and atomically commit once via existing inbound add/update.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Verifies exact total bytes, full SHA-256 digest, bounded membership count, vless protocol eligibility, and target baseline inside the serialized write transaction, returning a small typed commitment and runtime outcome without echoing settings or credentials. ' +
+          stagedProtobufTransportDescription,
+        requestSchema: protobufMessageSchema('InboundStageCommitRequest'),
+        requestContentType: 'application/x-protobuf',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+        ],
+        responses: stagedProtobufResponses(
+          'Committed inbound identity and runtime outcome in the Envelope obj (InboundStageCommitResponse); a replayed commit returns the verified receipt.',
+        ),
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/stage/abort',
+        summary: 'Abort an active staged inbound push and release its temporary spool reservation.',
+        description:
+          'Internal master-to-node Protobuf endpoint. Idempotently removes an active handle owned by the authenticated caller and deletes its private spool file. ' +
+          stagedProtobufTransportDescription,
+        requestSchema: protobufMessageSchema('InboundStageAbortRequest'),
+        requestContentType: 'application/x-protobuf',
+        params: [
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+        ],
+        responses: stagedProtobufResponses(
+          'Stage release acknowledgement; Envelope has success=true and no obj.',
+        ),
       },
       {
         method: 'POST',

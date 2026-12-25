@@ -768,8 +768,13 @@ func (s *InboundService) AddClientStat(tx *gorm.DB, inboundId int, client *model
 	if err := validateClientRenewal(*client); err != nil {
 		return err
 	}
-	clientTraffic := xray.ClientTraffic{
-		InboundId:    inboundId,
+	clientTraffic := newClientTrafficStat(inboundId, client)
+	return clientStatUpsert(tx).Create(&clientTraffic).Error
+}
+
+func newClientTrafficStat(inboundID int, client *model.Client) xray.ClientTraffic {
+	return xray.ClientTraffic{
+		InboundId:    inboundID,
 		Email:        client.Email,
 		Total:        client.TotalGB,
 		ExpiryTime:   client.ExpiryTime,
@@ -779,10 +784,46 @@ func (s *InboundService) AddClientStat(tx *gorm.DB, inboundId int, client *model
 		ResetWeekday: client.ResetWeekday,
 		ResetMax:     client.ResetMax,
 	}
+}
+
+func clientStatUpsert(tx *gorm.DB) *gorm.DB {
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "email"}},
 		DoUpdates: clause.AssignmentColumns([]string{"inbound_id", "total", "expiry_time", "enable", "reset", "reset_day", "reset_weekday", "reset_max"}),
-	}).Create(&clientTraffic).Error
+	})
+}
+
+// addInitialClientStats batches large staged rosters after the inbound's renewal validation.
+func (s *InboundService) addInitialClientStats(tx *gorm.DB, inboundID int, clients []model.Client, imported map[string]bool) error {
+	const batchSize = 200
+	if s.StageOutcome != nil && len(clients) > batchSize {
+		stats := make([]xray.ClientTraffic, 0, len(clients))
+		seen := make(map[string]struct{}, len(clients))
+		for i := range clients {
+			email := clients[i].Email
+			if imported[email] {
+				continue
+			}
+			if _, duplicate := seen[email]; duplicate {
+				// PostgreSQL cannot upsert the same row twice in one statement.
+				stats = nil
+				break
+			}
+			seen[email] = struct{}{}
+			stats = append(stats, newClientTrafficStat(inboundID, &clients[i]))
+		}
+		if len(stats) > 0 {
+			return clientStatUpsert(tx).CreateInBatches(stats, batchSize).Error
+		}
+	}
+	for i := range clients {
+		if !imported[clients[i].Email] {
+			if err := s.AddClientStat(tx, inboundID, &clients[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *InboundService) UpdateClientStat(tx *gorm.DB, email string, client *model.Client) error {

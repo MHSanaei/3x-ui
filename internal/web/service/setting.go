@@ -245,9 +245,10 @@ var defaultValueMap = map[string]string{
 	pgmaintenance.EnabledSettingKey: "false",
 	pgmaintenance.TimeSettingKey:    pgmaintenance.DefaultTime,
 
-	restartOnDepletedKey:    "",
-	nodeFetchTimeoutKey:     "4",
-	sharedRoutingSettingKey: "[]",
+	restartOnDepletedKey:       "",
+	nodeFetchTimeoutKey:        "4",
+	nodeStagedInboundEnableKey: "false",
+	sharedRoutingSettingKey:    "[]",
 
 	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
 	"panelOutbound":       "",
@@ -411,6 +412,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
 	if allSetting.RestartOnClientDepleted == nil {
 		allSetting.RestartOnClientDepleted = new(allSetting.RestartXrayOnClientDisable)
+	}
+	if allSetting.NodeStagedInboundEnable == nil {
+		allSetting.NodeStagedInboundEnable = new(false)
 	}
 	if allSetting.SubPageEnable == nil {
 		allSetting.SubPageEnable = new(true)
@@ -2196,7 +2200,8 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
 				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
 				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
-				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
+				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) ||
+				(key == nodeStagedInboundEnableKey && allSetting.NodeStagedInboundEnable == nil) {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
@@ -2206,7 +2211,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				}
 				fieldV = fieldV.Elem()
 			}
-			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" || key == nodeStagedInboundEnableKey {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

@@ -31,8 +31,8 @@ const (
 // registerInboundMovePeerRoutes authorizes only enrolled node credentials for mutations.
 func (a *APIController) registerInboundMovePeerRoutes(parent *gin.RouterGroup) {
 	peer := parent.Group(runtime.InboundMovePeerPath, a.checkAPIAuth, checkInboundMovePeerAuth)
-	standardEnvelope := middleware.ConfigEnvelopeMiddleware()
-	largeEnvelope := middleware.ConfigEnvelopeMiddlewareWithLimit(MaxMovePeerBodyBytes)
+	standardEnvelope := middleware.ConfigEnvelopeMiddleware(a.nodeCaps)
+	largeEnvelope := middleware.ConfigEnvelopeMiddlewareWithLimit(MaxMovePeerBodyBytes, a.nodeCaps)
 	peer.GET("/identity", standardEnvelope, a.inboundMovePeerIdentity)
 	peer.POST("/reserve", standardEnvelope, a.reserveInboundMovePeer)
 	peer.POST("/status", standardEnvelope, a.readInboundMovePeerStatus)

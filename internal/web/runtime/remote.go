@@ -175,9 +175,11 @@ type Remote struct {
 	inboundRetries         map[string]inboundReconcileRetry
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
-	// supportsZstd and supportsProtobuf follow the latest validated capability response.
+	// supportsZstd, supportsProtobuf, and supportsStagedConfig follow the latest validated capability response.
 	supportsZstd              bool
 	supportsProtobuf          bool
+	supportsStagedConfig      bool
+	stageGate                 chan struct{}
 	snapshotGate              chan struct{}
 	snapshotEpochs            snapshotEpochs
 	snapshotSeenEpochs        snapshotEpochs
@@ -206,7 +208,8 @@ type Remote struct {
 	client     *http.Client
 	clientErr  error
 
-	egressResolver NodeEgressResolver
+	egressResolver      NodeEgressResolver
+	stagedConfigEnabled func() bool
 }
 
 type RemoteInboundOption struct {
@@ -218,20 +221,25 @@ type RemoteInboundOption struct {
 	Port     int            `json:"port" example:"443"`
 }
 
-func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
+func NewRemote(n *model.Node, r NodeEgressResolver, stageEnabled ...func() bool) *Remote {
 	generation := database.ConnectionGeneration()
-	return &Remote{
+	remote := &Remote{
 		node:                      cloneRemoteNode(withOpenToken(n)),
 		dbGeneration:              generation,
 		maxResponseBytes:          maxRemoteResponseBytes,
 		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
 		inboundRetryGeneration:    generation,
 		snapshotGate:              make(chan struct{}, 1),
+		stageGate:                 make(chan struct{}, wirecodec.StageMaxActivePerSender),
 		remoteIDByTag:             make(map[string]int),
 		adoptedAliases:            make(map[string]string),
 		pushedFP:                  make(map[string]pushedInboundState),
 		egressResolver:            r,
 	}
+	if len(stageEnabled) > 0 {
+		remote.stagedConfigEnabled = stageEnabled[0]
+	}
+	return remote
 }
 
 // MatchesDeliveryEnrollment checks the immutable peer selected for dispatch.
@@ -299,6 +307,7 @@ func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	r.nodeCaps = caps
 	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
 	r.supportsProtobuf = slices.Contains(caps, wirecodec.CapProtobuf)
+	r.supportsStagedConfig = slices.Contains(caps, wirecodec.CapInboundConfigStage)
 	r.configLimit = configLimit
 }
 
@@ -507,6 +516,11 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 	switch b := body.(type) {
 	case nil:
 	case proto.Message:
+		if inboundPush {
+			if size, limit := proto.Size(b), r.inboundConfigLimit(); size > limit {
+				return nil, &InboundConfigTooLargeError{EncodedBytes: size, LimitBytes: limit, Origin: inboundConfigLimitPreflight}
+			}
+		}
 		buf, perr := proto.Marshal(b)
 		if perr != nil {
 			return nil, fmt.Errorf("marshal protobuf body: %w", perr)
@@ -686,13 +700,27 @@ func (r *Remote) doScopedRequestWithLimit(ctx context.Context, method, path stri
 			}
 			if resp.StatusCode == http.StatusRequestEntityTooLarge && encodedConfigBytes > 0 {
 				if rejection := parseInboundConfigRejection(snippet, respContentType, resp.Header.Get(wirecodec.ConfigLimitHeader), encodedConfigBytes); rejection != nil {
+					capsHdr := resp.Header.Get(wirecodec.CapsHeader)
 					r.mu.Lock()
 					r.configLimit = rejection.LimitBytes
+					if capsHdr != "" && identityEpoch == r.snapshotEpochs.identity {
+						r.supportsStagedConfig = slices.Contains(strings.Split(capsHdr, ","), wirecodec.CapInboundConfigStage)
+					}
 					r.mu.Unlock()
 					return nil, rejection
 				}
 			}
-			return nil, inboundConfigHTTPError(method, path, resp.StatusCode, respContentType, snippet)
+			httpErr := inboundConfigHTTPError(method, path, resp.StatusCode, respContentType, snippet)
+			var stageErr *remoteHTTPError
+			if strings.HasPrefix(path, "panel/api/inbounds/stage/") && errors.As(httpErr, &stageErr) && stageErr.apiCode == wirecodec.StageDisabledCode {
+				r.mu.Lock()
+				if identityEpoch == r.snapshotEpochs.identity {
+					r.supportsStagedConfig = false
+				}
+				r.mu.Unlock()
+				return nil, fmt.Errorf("%w: %w", httpErr, ErrInboundStageDisabled)
+			}
+			return nil, httpErr
 		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
 		if wirecodec.IsProtobufMediaType(respContentType) {
@@ -926,14 +954,32 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 	if err := r.checkInboundCapabilities(ctx, ib); err != nil {
 		return err
 	}
+	canStage := wirecodec.IsStagedInboundProtocol(string(ib.Protocol))
+	if canStage && r.localStagedConfigEnabled() && !r.hasLearnedCaps() && len(wireInbound(ib, r.node.Id).Encode()) > r.inboundConfigLimit() {
+		_, _ = r.nodeSupports(ctx, wirecodec.CapInboundConfigStage)
+	}
 	var payload any
+	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(ib, r.node.Id)
+		pbReq = InboundConfigPushToProto(ib, r.node.Id)
+		if canStage && r.nodeSupportsStagedConfig() && proto.Size(pbReq) > r.inboundConfigLimit() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
+		}
+		payload = pbReq
 	} else {
 		payload = wireInbound(ib, r.node.Id)
 	}
 	env, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/add", payload, inboundPushTimeout(ctx))
 	if err != nil {
+		var tooLarge *InboundConfigTooLargeError
+		if canStage && pbReq != nil && errors.As(err, &tooLarge) {
+			if r.nodeSupportsStagedConfig() {
+				return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_ADD, 0, "", ib, pbReq)
+			}
+			if tooLarge.EncodedBytes <= wirecodec.StageMaxTotalBytes {
+				return fmt.Errorf("%w: %w", tooLarge, ErrInboundStageDisabled)
+			}
+		}
 		return err
 	}
 	if env.pb != nil {
@@ -980,13 +1026,35 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	if err := r.checkInboundCapabilities(ctx, newIb); err != nil {
 		return err
 	}
+	canStage := oldIb != nil &&
+		wirecodec.IsStagedInboundProtocol(string(oldIb.Protocol)) &&
+		wirecodec.IsStagedInboundProtocol(string(newIb.Protocol))
+	if isScheduledReconcile(ctx) {
+		target, ok := inboundReconcileTarget(ctx)
+		canStage = canStage && ok && target.Id > 0 && target.Id == id &&
+			strings.TrimSpace(target.Tag) != "" && wirecodec.IsStagedInboundProtocol(string(target.Protocol))
+	}
 	var payload any
+	var pbReq *nodepb.InboundConfigPushRequest
 	if r.nodeSupportsProtobuf() {
-		payload = InboundConfigPushToProto(newIb, r.node.Id)
+		pbReq = InboundConfigPushToProto(newIb, r.node.Id)
+		if canStage && r.nodeSupportsStagedConfig() && proto.Size(pbReq) > r.inboundConfigLimit() {
+			return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
+		}
+		payload = pbReq
 	} else {
 		payload = wireInbound(newIb, r.node.Id)
 	}
 	if _, err := r.doWithTimeout(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload, inboundPushTimeout(ctx)); err != nil {
+		var tooLarge *InboundConfigTooLargeError
+		if canStage && pbReq != nil && errors.As(err, &tooLarge) {
+			if r.nodeSupportsStagedConfig() {
+				return r.pushInboundStaged(ctx, nodepb.InboundStageOperation_INBOUND_STAGE_OP_UPDATE, id, oldIb.Tag, newIb, pbReq)
+			}
+			if tooLarge.EncodedBytes <= wirecodec.StageMaxTotalBytes {
+				return fmt.Errorf("%w: %w", tooLarge, ErrInboundStageDisabled)
+			}
+		}
 		return err
 	}
 	if oldIb.Tag != newIb.Tag {

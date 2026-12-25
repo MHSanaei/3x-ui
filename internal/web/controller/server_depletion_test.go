@@ -164,6 +164,7 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 		t.Fatal(err)
 	}
 
+	t.Cleanup(service.IsolateXrayLifecycleForTest())
 	xraySvc := &service.XrayService{}
 	if err := xraySvc.RestartXray(true); err != nil {
 		t.Fatalf("start fake core: %v", err)
@@ -462,6 +463,7 @@ func TestDropDepletedSessionsEnvelopeCodes(t *testing.T) {
 		if err := (&service.ClientService{}).SyncInbound(nil, ib.Id, []model.Client{client}); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(service.IsolateXrayLifecycleForTest())
 		xraySvc := &service.XrayService{}
 		if err := xraySvc.RestartXray(true); err != nil {
 			t.Fatalf("start fake core: %v", err)

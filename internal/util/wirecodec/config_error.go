@@ -19,6 +19,12 @@ var configErrors = [...]ConfigError{
 	{ConfigTooLargeCode, http.StatusRequestEntityTooLarge, "config envelope exceeds the size limit"},
 	{"CONFIG_DECODE_FAILED", http.StatusBadRequest, "config envelope could not be decompressed"},
 	{"CONFIG_HASH_MISMATCH", http.StatusBadRequest, "config envelope integrity check failed"},
+	{StageTooLargeCode, http.StatusRequestEntityTooLarge, "staged inbound config exceeds negotiated bounds"},
+	{StageBusyCode, http.StatusTooManyRequests, "receiver staging capacity is busy"},
+	{StageDisabledCode, http.StatusConflict, "large inbound synchronization is disabled on the receiving panel"},
+	{StageStaleCode, http.StatusConflict, "staged inbound handle or target baseline is stale"},
+	{StageIntegrityFailedCode, http.StatusBadRequest, "staged inbound chunk or payload integrity check failed"},
+	{StageInvalidRequestCode, http.StatusBadRequest, "staged inbound request is invalid"},
 }
 
 // LookupConfigError recognizes only the codes and statuses the transport defines.
