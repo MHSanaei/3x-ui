@@ -9,6 +9,7 @@ import {
   normalizeClients,
   dropLegacyOptionalEmpties,
 } from '@/lib/xray/inbound-form-adapter';
+import { SniffingSchema, type Sniffing } from '@/schemas/primitives/sniffing';
 
 function normalizeAdvancedStream(stream: unknown): unknown {
   if (!stream || typeof stream !== 'object' || !('xhttpSettings' in stream)) return stream;
@@ -17,6 +18,15 @@ function normalizeAdvancedStream(stream: unknown): unknown {
   const flat = flattenXhttpExtra(xhttp as Record<string, unknown>);
   if (flat.xmux) flat.enableXmux = true;
   return { ...stream, xhttpSettings: flat };
+}
+
+// The "All" editor shows disabled sniffing as a bare { enabled: false }. The lists it hides are
+// still the operator's, so only a list removed while it was shown counts as removed.
+function restoreHiddenSniffing(typed: object, held: Sniffing | undefined): object {
+  const bare = 'enabled' in typed && Object.keys(typed).length === 1;
+  if (!bare || !held) return typed;
+  if (!typed.enabled) return { ...held, enabled: false };
+  return held.enabled ? typed : { ...SniffingSchema.parse({}), ...held, enabled: true };
 }
 
 /*
@@ -228,7 +238,7 @@ export function AdvancedAllEditor({
           setValue('settings', parsed.settings);
         }
         if (sniffingEnabled && parsed.sniffing && typeof parsed.sniffing === 'object') {
-          setValue('sniffing', parsed.sniffing);
+          setValue('sniffing', restoreHiddenSniffing(parsed.sniffing, getValues('sniffing')));
         }
         if (streamEnabled && parsed.streamSettings && typeof parsed.streamSettings === 'object') {
           parsed.streamSettings = normalizeAdvancedStream(parsed.streamSettings);
