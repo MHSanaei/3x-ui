@@ -43,6 +43,11 @@ func hasForbiddenClientChar(s string) bool {
 	return false
 }
 
+// SubIDValid reports whether subID can be one subscription URL path segment.
+func SubIDValid(subID string) bool {
+	return subID != "" && subID != "." && subID != ".." && !hasForbiddenClientChar(subID)
+}
+
 func validateClientEmail(email string) error {
 	if email == "." || email == ".." {
 		return common.NewError("client email must not be '.' or '..'")

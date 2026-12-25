@@ -11,6 +11,7 @@ export type ProcessState = string;
 export type Protocol = string;
 export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
+export type subscriptionFormat = string;
 
 export interface AllSetting {
   clientTrafficAlertMB: number;
@@ -1176,15 +1177,23 @@ export interface InboundSummaryFallback {
   path: string;
 }
 
+export interface InboundSummaryFallbackDefaults {
+  alpn: string;
+  name: string;
+  path: string;
+}
+
 export interface InboundSummaryRow {
   counts: InboundSummaryCounts;
   down: number;
   enable: boolean;
   excludeFromSub: boolean;
   expiryTime: number;
+  fallbackDefaults?: InboundSummaryFallbackDefaults | null;
   fallbackParent?: InboundSummaryFallback | null;
   id: number;
   lastTrafficResetTime: number;
+  legacyFallbackMasterId?: number;
   listen: string;
   network: string;
   nextRefreshAt?: number;
@@ -1850,5 +1859,9 @@ export interface WireguardDevice {
   preSharedKey?: string;
   privateKey: string;
   publicKey: string;
+}
+
+export interface subscriptionPayload {
+  content: string;
 }
 

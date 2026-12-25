@@ -30,12 +30,19 @@ export function scheduleSummaryRefresh(
     timer = undefined;
     if (!canRefresh() || !pending || stopped) return;
     const requestEpoch = epoch;
+    const startedAt = Date.now();
     pending = false;
     running = true;
-    earliest = Date.now() + SUMMARY_MIN_REFRESH_INTERVAL_MS;
+    earliest = startedAt + SUMMARY_MIN_REFRESH_INTERVAL_MS;
     try {
       await refresh();
       if (epoch === requestEpoch) {
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        const cooldown = Math.min(
+          maxRetryMs,
+          Math.max(SUMMARY_MIN_REFRESH_INTERVAL_MS, durationMs * 4),
+        );
+        earliest = Math.max(earliest, startedAt + cooldown);
         retryAt = 0;
         retryMs = SUMMARY_MIN_REFRESH_INTERVAL_MS;
       }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -24,7 +25,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 	if err != nil {
 		return nil, err
 	}
-	inbounds, err := loadSlimInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
+	inbounds, projections, err := loadSummaryInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -40,19 +41,29 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		}
 	}
 	now := db.NowFunc()
-	trafficByInbound, err := indexInboundDisplayTraffic(db, tracked, globalTrafficFreshSince(now))
+	trafficIndex, err := buildInboundDisplayTrafficIndex(db, tracked, globalTrafficFreshSince(now))
 	if err != nil {
 		return nil, err
 	}
 	s.annotateFallbackParents(db, inbounds)
+	legacyMasters := inboundSummaryLegacyMasters(inbounds, projections)
 
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
-	for _, ib := range inbounds {
+	for i, ib := range inbounds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		row := inboundSummaryMetadata(ib)
+		proj := projections[i]
+		row := inboundSummaryMetadata(ib, proj)
+		if row.FallbackParent == nil && strings.HasPrefix(ib.Listen, "@") {
+			for _, masterID := range legacyMasters[summaryFallbackSocket{inboundSummaryNode(ib), ib.Listen}] {
+				if masterID != ib.Id {
+					row.LegacyFallbackMasterID = masterID
+					break
+				}
+			}
+		}
 		row.ObservedAt = now.UnixMilli()
 		effectiveGUID := row.OriginNodeGUID
 		if effectiveGUID == "" {
@@ -78,7 +89,11 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 					onlineSets[effectiveGUID] = online
 				}
 			}
-			counts, onlineCount, next := inboundsummary.ObserveIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+			var members []inboundsummary.FoldedMembership
+			if proj != nil {
+				members = proj.members
+			}
+			counts, onlineCount, next := inboundsummary.ObserveFolded(ib.Enable, members, trafficIndex.lookupFor(ib.Id), online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
 			row.Counts, row.OnlineAttribution, row.NextRefreshAt = counts, attribution, next
 			if includeOnline {
 				row.Online = new(onlineCount)
@@ -147,21 +162,23 @@ func inboundSummaryTracksClients(protocol model.Protocol) bool {
 	}
 }
 
-func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
+func decodeInboundSummarySettings(settings string) ([]inboundsummary.Membership, json.RawMessage) {
 	rawSettings := []byte(settings)
 	var typed struct {
-		Clients []inboundsummary.Membership `json:"clients"`
+		Clients   []inboundsummary.Membership `json:"clients"`
+		Fallbacks json.RawMessage             `json:"fallbacks"`
 	}
 	// A zero entry can be null or a real object that still contributes to the total.
 	if err := json.Unmarshal(rawSettings, &typed); err == nil && !slices.Contains(typed.Clients, inboundsummary.Membership{}) {
-		return typed.Clients
+		return typed.Clients, typed.Fallbacks
 	}
 	// Decode ambiguous entries individually and preserve legacy enable values.
 	var projection struct {
-		Clients []json.RawMessage `json:"clients"`
+		Clients   []json.RawMessage `json:"clients"`
+		Fallbacks json.RawMessage   `json:"fallbacks"`
 	}
 	if err := json.Unmarshal(rawSettings, &projection); err != nil {
-		return nil
+		return nil, nil
 	}
 	members := make([]inboundsummary.Membership, 0, len(projection.Clients))
 	for _, raw := range projection.Clients {
@@ -169,7 +186,7 @@ func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
 			members = append(members, member)
 		}
 	}
-	return members
+	return members, projection.Fallbacks
 }
 
 func decodeSummaryMembership(raw json.RawMessage) (inboundsummary.Membership, bool) {
@@ -215,7 +232,7 @@ func inboundSummaryOnline(ib *model.Inbound, observed bool, tags []string, hasEm
 	}
 }
 
-func inboundSummaryMetadata(ib *model.Inbound) inboundsummary.Row {
+func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) inboundsummary.Row {
 	row := inboundsummary.Row{
 		ID: ib.Id, Remark: ib.Remark, Enable: ib.Enable, Port: ib.Port, Protocol: string(ib.Protocol),
 		Tag: ib.Tag, Listen: ib.Listen, SubSortIndex: ib.SubSortIndex,
@@ -227,27 +244,16 @@ func inboundSummaryMetadata(ib *model.Inbound) inboundsummary.Row {
 	if parent := ib.FallbackParent; parent != nil {
 		row.FallbackParent = &inboundsummary.InboundSummaryFallback{MasterID: parent.MasterId, Path: parent.Path}
 	}
-	var stream struct {
-		Network  string `json:"network"`
-		Security string `json:"security"`
-	}
+	var stream summaryStreamSettings
 	_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
 	row.Network, row.Security = stream.Network, stream.Security
-	switch ib.Protocol {
-	case model.Shadowsocks, model.Tunnel, model.Mixed:
-		var settings struct {
-			Network        string `json:"network"`
-			AllowedNetwork string `json:"allowedNetwork"`
-			UDP            bool   `json:"udp"`
-		}
-		_ = json.Unmarshal([]byte(ib.Settings), &settings)
+	row.FallbackDefaults = stream.fallbackDefaults()
+	if proj != nil {
 		switch ib.Protocol {
-		case model.Shadowsocks:
-			row.Network = settings.Network
-		case model.Tunnel:
-			row.Network = settings.AllowedNetwork
+		case model.Shadowsocks, model.Tunnel:
+			row.Network = proj.network
 		case model.Mixed:
-			row.UDPSupported = settings.UDP
+			row.UDPSupported = proj.udpSupported
 		}
 	}
 	return row

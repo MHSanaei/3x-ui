@@ -190,9 +190,9 @@ async function fetchDefaultSettings(): Promise<DefaultsPayload> {
   return DefaultsPayloadSchema.parse(msg.obj);
 }
 
-export function useInbounds(summaryMode = false) {
+export function useInbounds(summaryMode = false, onSummaryReset?: () => void) {
   const queryClient = useQueryClient();
-  const summaryQuery = useInboundSummary(summaryMode);
+  const summaryQuery = useInboundSummary(summaryMode, onSummaryReset);
 
   const slimQuery = useQuery({
     queryKey: keys.inbounds.slim(),
@@ -710,7 +710,7 @@ export function useInbounds(summaryMode = false) {
 
   const applyClientStatsEvent = useCallback(
     (payload: unknown) => {
-      if (summaryMode || !payload || typeof payload !== 'object') return;
+      if (!payload || typeof payload !== 'object') return;
       const p = payload as {
         inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
         clients?: {
@@ -743,7 +743,7 @@ export function useInbounds(summaryMode = false) {
           enable?: boolean;
         }
       >();
-      if (Array.isArray(p.clients)) {
+      if (!summaryMode && Array.isArray(p.clients)) {
         for (const row of p.clients) {
           if (row && row.email) byEmail.set(row.email, row);
         }
@@ -789,7 +789,7 @@ export function useInbounds(summaryMode = false) {
           ((typeof upd.up === 'number' && upd.up !== ib.up) ||
             (typeof upd.down === 'number' && upd.down !== ib.down) ||
             (typeof upd.total === 'number' && upd.total !== ib.total) ||
-            (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
+            (!summaryMode && typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
         if (!inboundMoved && !statsTouched) return ib;
         touched = true;
         const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
@@ -797,7 +797,7 @@ export function useInbounds(summaryMode = false) {
           if (typeof upd.up === 'number') row.up = upd.up;
           if (typeof upd.down === 'number') row.down = upd.down;
           if (typeof upd.total === 'number') row.total = upd.total;
-          if (typeof upd.enable === 'boolean') row.enable = upd.enable;
+          if (!summaryMode && typeof upd.enable === 'boolean') row.enable = upd.enable;
         }
         if (statsTouched && nextStats) row.clientStats = nextStats;
         if (!statsTouched && ib.enable === row.enable) {

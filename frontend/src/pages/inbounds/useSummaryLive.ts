@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { focusManager, onlineManager, useQueryClient } from '@tanstack/react-query';
 
-import { INBOUND_MUTATION_EVENT, PANEL_SESSION_END_EVENT } from '@/api/inboundInvalidation';
+import { PANEL_SESSION_END_EVENT } from '@/api/inboundInvalidation';
 import { keys } from '@/api/queryKeys';
 import { getSharedWebSocketClient } from '@/api/websocket';
 import { scheduleSummaryRefresh, SUMMARY_REFRESH_INTERVAL_MS } from './summaryInvalidation';
@@ -11,6 +11,7 @@ export function useSummaryLive(
   enabled: boolean,
   rows: InboundSummaryRow[] | undefined,
   updatedAt: number,
+  onReset?: () => void,
 ) {
   const queryClient = useQueryClient();
   const schedule = useRef<ReturnType<typeof scheduleSummaryRefresh> | null>(null);
@@ -50,6 +51,7 @@ export function useSummaryLive(
     // Query.reset() destroys the old retryer synchronously and clears its data.
     // A request that ignores its AbortSignal can no longer publish to this cache.
     const resetReadModel = () => {
+      onReset?.();
       refresh.reset();
       cache.find(summary)?.reset();
       for (const query of cache.findAll(badges)) query.reset();
@@ -61,6 +63,7 @@ export function useSummaryLive(
     const disconnected = () => {
       if (!hadConnection) return;
       hadConnection = false;
+      // A restored database can reuse inbound IDs after a disconnected session.
       resetReadModel();
       requestRefresh();
     };
@@ -107,7 +110,6 @@ export function useSummaryLive(
       if (online) requestRefresh();
     });
     const poll = setInterval(requestRefresh, SUMMARY_REFRESH_INTERVAL_MS);
-    window.addEventListener(INBOUND_MUTATION_EVENT, requestRefresh);
     window.addEventListener(PANEL_SESSION_END_EVENT, endSession);
     window.addEventListener('pagehide', pageHide);
     window.addEventListener('pageshow', pageShow);
@@ -118,7 +120,6 @@ export function useSummaryLive(
       unsubscribeFocus();
       unsubscribeOnline();
       clearInterval(poll);
-      window.removeEventListener(INBOUND_MUTATION_EVENT, requestRefresh);
       window.removeEventListener(PANEL_SESSION_END_EVENT, endSession);
       window.removeEventListener('pagehide', pageHide);
       window.removeEventListener('pageshow', pageShow);
@@ -126,7 +127,7 @@ export function useSummaryLive(
       refresh.stop();
       void queryClient.cancelQueries(summary);
     };
-  }, [enabled, queryClient, requestRefresh]);
+  }, [enabled, onReset, queryClient, requestRefresh]);
 
   useEffect(() => {
     if (!enabled || !rows?.length) return;
