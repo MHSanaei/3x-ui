@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -404,5 +405,71 @@ func TestInstallXrayCancelsContextOnClientDisconnect(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("handler context was not canceled after client disconnect")
+	}
+}
+
+func TestInstallXrayWriteTimeoutHeadroomAndPreSwapDeadlineReply(t *testing.T) {
+	xuilogger.InitLogger(logging.ERROR)
+	gin.SetMode(gin.TestMode)
+
+	// Route write timeout must exceed the 12m pre-swap budget for swap and reply headroom.
+	if installXrayWriteTimeout <= 12*time.Minute {
+		t.Fatalf("installXrayWriteTimeout = %v, want > 12m pre-swap budget", installXrayWriteTimeout)
+	}
+
+	const serverTimeout = 80 * time.Millisecond
+	prevWrite := installXrayWriteTimeout
+	installXrayWriteTimeout = 600 * time.Millisecond
+	t.Cleanup(func() { installXrayWriteTimeout = prevWrite })
+
+	for _, encoding := range []string{"identity", "gzip"} {
+		t.Run(encoding, func(t *testing.T) {
+			orig := updateXrayForInstall
+			updateXrayForInstall = func(_ *service.ServerService, ctx context.Context, _ string) error {
+				prepCtx, cancel := context.WithTimeout(ctx, 2*serverTimeout)
+				defer cancel()
+				<-prepCtx.Done()
+				return fmt.Errorf("xray v26.10.21 installation was canceled before swap: %w", prepCtx.Err())
+			}
+			t.Cleanup(func() { updateXrayForInstall = orig })
+
+			router := gin.New()
+			router.Use(CaptureInstallXrayWriter("/"))
+			router.Use(gingzip.Gzip(gingzip.DefaultCompression))
+			router.POST("/panel/api/server/installXray/:version", (&ServerController{}).installXray)
+
+			server := httptest.NewUnstartedServer(router)
+			server.Config.WriteTimeout = serverTimeout
+			server.Start()
+			defer server.Close()
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/panel/api/server/installXray/v26.10.21", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept-Encoding", encoding)
+			resp, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatalf("installXray failed to deliver pre-swap deadline error: %v", err)
+			}
+			defer resp.Body.Close()
+
+			var body io.Reader = resp.Body
+			if encoding == "gzip" && resp.Header.Get("Content-Encoding") == "gzip" {
+				gz, err := gzip.NewReader(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gz.Close()
+				body = gz
+			}
+			var env geodataEnvelope
+			if err := json.NewDecoder(body).Decode(&env); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if env.Success || !strings.Contains(env.Msg, context.DeadlineExceeded.Error()) {
+				t.Fatalf("response = %+v, want failure reporting %v", env, context.DeadlineExceeded)
+			}
+		})
 	}
 }

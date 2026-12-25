@@ -1002,9 +1002,19 @@ var (
 )
 
 func (s *ServerService) GetXrayVersions() ([]string, error) {
-	const bufferSize = 8192
+	return s.GetXrayVersionsContext(context.Background())
+}
 
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, xrayReleasesURL, nil)
+func (s *ServerService) GetXrayVersionsContext(ctx context.Context) ([]string, error) {
+	const bufferSize = 8192
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, xrayReleasesURL, nil)
 	if reqErr != nil {
 		return nil, reqErr
 	}
@@ -1110,6 +1120,16 @@ func (s *ServerService) restartXrayService(origin XrayOrigin) error {
 }
 
 func (s *ServerService) downloadXRay(version string) (string, error) {
+	return s.downloadXRayContext(context.Background(), version)
+}
+
+func (s *ServerService) downloadXRayContext(ctx context.Context, version string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	osName := runtime.GOOS
 	arch := runtime.GOARCH
 
@@ -1140,7 +1160,7 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 	fileName := fmt.Sprintf("Xray-%s-%s.zip", osName, arch)
 	url := fmt.Sprintf("%s/%s/%s", xrayDownloadURL, version, fileName)
 	client := s.settingService.NewProxiedHTTPClient(60 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return "", reqErr
 	}
@@ -1180,7 +1200,7 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 	// Verify the archive against the SHA2-256 published in the release's .dgst
 	// sidecar before installing it. TLS protects the transport, not the artifact;
 	// a corrupted or tampered asset must not be installed and run as xray.
-	want, err := s.fetchXrayDigestSHA256(client, url+".dgst")
+	want, err := s.fetchXrayDigestSHA256Context(ctx, client, url+".dgst")
 	if err != nil {
 		return "", err
 	}
@@ -1206,7 +1226,17 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 // fetchXrayDigestSHA256 downloads the .dgst sidecar XTLS publishes next to each
 // release asset and returns the SHA2-256 hex digest it lists.
 func (s *ServerService) fetchXrayDigestSHA256(client *http.Client, dgstURL string) (string, error) {
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, dgstURL, nil)
+	return s.fetchXrayDigestSHA256Context(context.Background(), client, dgstURL)
+}
+
+func (s *ServerService) fetchXrayDigestSHA256Context(ctx context.Context, client *http.Client, dgstURL string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("download xray checksum: %w", err)
+	}
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, dgstURL, nil)
 	if reqErr != nil {
 		return "", fmt.Errorf("download xray checksum: %w", reqErr)
 	}
@@ -1250,10 +1280,14 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
+	// One shared pre-swap budget bounds release lookup, download, staging, geofile
+	// wait, and validation before the transport write deadline expires.
+	prepCtx, cancelPrep := context.WithTimeout(ctx, xrayUpdatePreSwapTimeout)
+	defer cancelPrep()
+	if err := prepCtx.Err(); err != nil {
 		return err
 	}
-	versions, err := s.GetXrayVersions()
+	versions, err := s.GetXrayVersionsContext(prepCtx)
 	if err != nil {
 		return err
 	}
@@ -1263,11 +1297,14 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 
 	// Keep the running core up until the swap. The download may need its panel egress
 	// bridge, and if the candidate fails the config check, clients stay on the old core.
-	zipFileName, err := s.downloadXRay(version)
+	zipFileName, err := s.downloadXRayContext(prepCtx, version)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(zipFileName)
+	if err := prepCtx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled before staging: %w", version, err)
+	}
 
 	zipFile, err := os.Open(zipFileName)
 	if err != nil {
@@ -1333,11 +1370,14 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 		return err
 	}
 	defer os.Remove(staged)
+	if err := prepCtx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled after staging: %w", version, err)
+	}
 
-	if err := s.prepareAndCheckStagedXray(ctx, version, staged, target); err != nil {
+	if err := s.prepareAndCheckStagedXray(prepCtx, version, staged, target); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := prepCtx.Err(); err != nil {
 		return fmt.Errorf("xray %s installation was canceled before swap: %w", version, err)
 	}
 
@@ -1360,7 +1400,10 @@ func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) e
 	return nil
 }
 
-var stagedGeofileDownloadTimeout = 10 * time.Minute
+var (
+	xrayUpdatePreSwapTimeout     = 12 * time.Minute
+	stagedGeofileDownloadTimeout = 10 * time.Minute
+)
 
 type stagedXrayAuthority struct {
 	generation      uint64
@@ -1436,6 +1479,8 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 		return err
 	}
 
+	waitedForGeofiles := false
+	var freshConfigEpoch, freshRevocationGen uint64
 	_, legacyDownloadable, probeSnap, legacy := classifyCandidateUnscheduledGeofiles(ctx, xrayConfig, staged)
 	if legacy && len(legacyDownloadable) > 0 && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent() {
 		required := mergeGeofileNames(missingGeofiles(xrayConfig), legacyDownloadable)
@@ -1458,9 +1503,15 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 			return fmt.Errorf("xray %s was not installed because panel state changed during geo database download; retry the update", version)
 		}
 		authority = afterDownload
+		waitedForGeofiles = true
+		// Capture build state right before rebuilding so post-download CheckConfig guards only this path.
+		freshConfigEpoch, freshRevocationGen = xrayState.currentBuildState()
 		xrayConfig, err = s.xrayService.GetXrayConfig()
 		if err != nil {
 			return fmt.Errorf("xray %s failed to build current config after geo database download and was not installed: %w", version, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("xray %s installation was canceled before validation: %w", version, err)
 		}
 		stillMissing := mergeGeofileNames(missingGeofiles(xrayConfig), downloadableUnscheduledGeofiles(xrayConfig))
 		if len(stillMissing) > 0 {
@@ -1474,7 +1525,7 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 	if !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
 		return fmt.Errorf("xray %s binary state changed before validation and was not installed", version)
 	}
-	checkErr := xray.CheckConfig(staged, xrayConfig)
+	checkErr := xray.CheckConfigContext(ctx, staged, xrayConfig)
 	releasePlan()
 	if checkErr != nil {
 		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
@@ -1484,6 +1535,12 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 	}
 	if !authority.lifecycleUnchanged(captureStagedXrayAuthority()) || !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
 		return fmt.Errorf("xray %s was not installed because panel core state changed during validation; retry the update", version)
+	}
+	if waitedForGeofiles {
+		curEpoch, curRevocationGen := xrayState.currentBuildState()
+		if curEpoch != freshConfigEpoch || curRevocationGen != freshRevocationGen {
+			return fmt.Errorf("xray %s was not installed because panel configuration changed during validation; retry the update", version)
+		}
 	}
 	return nil
 }

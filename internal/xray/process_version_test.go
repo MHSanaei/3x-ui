@@ -240,3 +240,40 @@ func TestProbeVersionContracts(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckConfigContextCancelAndDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is Unix-only")
+	}
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "xray-slow-check")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 10\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("deadline exceeded cleans temp config", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		err := CheckConfigContext(ctx, bin, &Config{})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CheckConfigContext err = %v, want context.DeadlineExceeded", err)
+		}
+		leftovers, err := filepath.Glob(filepath.Join(dir, ".config-check-*.json"))
+		if err != nil || len(leftovers) > 0 {
+			t.Fatalf("leftover temp configs = %v (err %v)", leftovers, err)
+		}
+	})
+
+	t.Run("canceled context aborts check", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			cancel()
+		}()
+		err := CheckConfigContext(ctx, bin, &Config{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("CheckConfigContext err = %v, want context.Canceled", err)
+		}
+	})
+}

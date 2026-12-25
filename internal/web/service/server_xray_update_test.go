@@ -884,6 +884,307 @@ func TestUpdateXrayUnscheduledGeodata(t *testing.T) {
 		}
 		assertNoTempLeftovers(t, binFolder)
 	})
+
+	for _, tc := range []struct {
+		name          string
+		mutate        func(t *testing.T)
+		wantErr       string
+		expectStopped bool
+	}{
+		{
+			name: "post-download config edit during slow check aborts before swap",
+			mutate: func(t *testing.T) {
+				writeTemplateGeodata(t, `{"assets":[{"file":"geoip_IR.dat"},{"file":"geoip_RU.dat"}]}`)
+			},
+			wantErr: "panel configuration changed during validation",
+		},
+		{
+			name: "post-download revocation during slow check aborts before swap",
+			mutate: func(t *testing.T) {
+				xrayState.noteLocalRevocation()
+			},
+			wantErr: "panel configuration changed during validation",
+		},
+		{
+			name: "post-download manual stop during slow check aborts without restarting core",
+			mutate: func(t *testing.T) {
+				if err := (&XrayService{}).StopXray(); err != nil {
+					t.Fatalf("StopXray: %v", err)
+				}
+			},
+			wantErr:       "panel core state changed during validation",
+			expectStopped: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modern := fakeLegacyGeodataCore("26.12.22", false, false)
+			binFolder, binary, running := setupUpdateEnv(t, modern)
+
+			barrierDir := t.TempDir()
+			entered := filepath.Join(barrierDir, "entered")
+			proceed := filepath.Join(barrierDir, "proceed")
+			runCmd := "exec sleep 60"
+			if bin, err := testxray.FakeCoreBinary(); err == nil && bin != "" {
+				runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
+			}
+			slowLegacyCore := fmt.Sprintf("#!/bin/sh\n"+
+				"case \"$*\" in\n"+
+				"-version) echo 'Xray 26.10.21 (fake)' ;;\n"+
+				"'run -test -c '*) touch %q; while [ ! -f %q ]; do sleep 0.01; done; "+
+				"if grep -q 'geoip_IR.dat' \"$4\" && [ ! -f \"$(dirname \"$0\")/geoip_IR.dat\" ]; then exit 23; fi; exit 0 ;;\n"+
+				"'-c '*) %s ;;\n"+
+				"*) exit 99 ;;\n"+
+				"esac\n", entered, proceed, runCmd)
+
+			dlStarted := make(chan struct{})
+			releaseDL := make(chan struct{})
+			closeDL := sync.OnceFunc(func() { close(releaseDL) })
+			t.Cleanup(closeDL)
+			var ruHits atomic.Int32
+
+			const body = "iran ranges"
+			sum := sha256.Sum256([]byte(body))
+			mux := http.NewServeMux()
+			mux.HandleFunc("/ir/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "/ir/releases/download/v1/geoip.dat", http.StatusFound)
+			})
+			mux.HandleFunc("/ir/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-dlStarted:
+				default:
+					close(dlStarted)
+				}
+				<-releaseDL
+				_, _ = w.Write([]byte(body))
+			})
+			mux.HandleFunc("/ir/releases/download/v1/geoip.dat.sha256sum", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, "%s  geoip.dat\n", hex.EncodeToString(sum[:]))
+			})
+			mux.HandleFunc("/ru/", func(w http.ResponseWriter, r *http.Request) {
+				ruHits.Add(1)
+				http.Error(w, "unexpected secondary download", http.StatusInternalServerError)
+			})
+			geoSrv := httptest.NewServer(mux)
+			t.Cleanup(geoSrv.Close)
+			origAllowlist := geofileAllowlist
+			geofileAllowlist = map[string]geofileEntry{
+				"geoip_IR.dat": {geoSrv.URL + "/ir", "geoip.dat", "geoip_IR.dat"},
+				"geoip_RU.dat": {geoSrv.URL + "/ru", "geoip.dat", "geoip_RU.dat"},
+			}
+			t.Cleanup(func() { geofileAllowlist = origAllowlist })
+
+			xrayReleaseServer(t, "v26.10.21", xrayReleaseZip(t, slowLegacyCore))
+			done := make(chan error, 1)
+			go func() { done <- (&ServerService{}).UpdateXray("v26.10.21") }()
+
+			<-dlStarted
+			closeDL()
+			waitForFileBarrier(t, entered, 5*time.Second)
+
+			tc.mutate(t)
+			if err := os.WriteFile(proceed, []byte("go"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := <-done
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("UpdateXray err = %v, want %q", err, tc.wantErr)
+			}
+			if ruHits.Load() != 0 {
+				t.Fatalf("unexpected secondary geofile downloads = %d, want 0", ruHits.Load())
+			}
+			if got, err := os.ReadFile(binary); err != nil || string(got) != modern {
+				t.Fatal("target binary was replaced after post-download validation state change")
+			}
+			if tc.expectStopped {
+				if !isManuallyStopped.Load() || (XrayProcess() != nil && XrayProcess().IsRunning()) {
+					t.Fatal("manually stopped core was unexpectedly restarted")
+				}
+			} else if XrayProcess() != running || !running.IsRunning() {
+				t.Fatal("running modern core PID changed or stopped")
+			}
+			assertNoTempLeftovers(t, binFolder)
+		})
+	}
+}
+
+func TestUpdateXrayPreSwapBudgetAndCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake cores are shell scripts")
+	}
+
+	setupEnv := func(t *testing.T, currentScript string) (string, string, *xray.Process) {
+		t.Helper()
+		dbDir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dbDir)
+		dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+		resetXrayAdmissionGlobals(t)
+		binFolder := t.TempDir()
+		t.Setenv("XUI_BIN_FOLDER", binFolder)
+		t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+		unsetXrayAssetLocation(t)
+		clear(xrayGeofileFetches.failures)
+		t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+		t.Cleanup(xrayGeofileFetches.running.Wait)
+
+		binary := filepath.Join(binFolder, xray.GetBinaryName())
+		if err := os.WriteFile(binary, []byte(currentScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		useFreeXrayAPIPort(t)
+		writeTemplateGeodata(t, "")
+		return binFolder, binary, startFakeCore(t)
+	}
+
+	assertUnchanged := func(t *testing.T, binFolder, binary, wantScript string, running *xray.Process) {
+		t.Helper()
+		if got, err := os.ReadFile(binary); err != nil || string(got) != wantScript {
+			t.Fatal("target binary changed after aborted update")
+		}
+		if XrayProcess() != running || !running.IsRunning() {
+			t.Fatal("running core was disrupted by aborted update")
+		}
+		if leftovers, err := filepath.Glob(filepath.Join(binFolder, ".*")); err != nil || len(leftovers) > 0 {
+			t.Fatalf("temp files left in bin folder: %v (err %v)", leftovers, err)
+		}
+	}
+
+	// Stalled release list, archive download, and checksum sidecar must abort on cancel.
+	for _, stage := range []string{"releases", "archive", "checksum"} {
+		t.Run("cancel during "+stage, func(t *testing.T) {
+			modern := fakeLegacyGeodataCore("26.12.22", false, false)
+			binFolder, binary, running := setupEnv(t, modern)
+			asset := xrayReleaseZip(t, fakeLegacyGeodataCore("26.12.23", false, false))
+			sum := sha256.Sum256(asset)
+
+			entered := make(chan struct{})
+			markEntered := sync.OnceFunc(func() { close(entered) })
+			mux := http.NewServeMux()
+			mux.HandleFunc("/releases", func(w http.ResponseWriter, r *http.Request) {
+				if stage == "releases" {
+					markEntered()
+					<-r.Context().Done()
+					return
+				}
+				fmt.Fprintf(w, `[{"tag_name":"v26.12.23"}]`)
+			})
+			mux.HandleFunc("/download/v26.12.23/", func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, ".zip.dgst"):
+					if stage == "checksum" {
+						markEntered()
+						<-r.Context().Done()
+						return
+					}
+					fmt.Fprintf(w, "SHA2-256= %s\n", hex.EncodeToString(sum[:]))
+				case strings.HasSuffix(r.URL.Path, ".zip"):
+					if stage == "archive" {
+						markEntered()
+						<-r.Context().Done()
+						return
+					}
+					_, _ = w.Write(asset)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			prevRel, prevDL := xrayReleasesURL, xrayDownloadURL
+			xrayReleasesURL, xrayDownloadURL = srv.URL+"/releases", srv.URL+"/download"
+			t.Cleanup(func() { xrayReleasesURL, xrayDownloadURL = prevRel, prevDL })
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- (&ServerService{}).UpdateXrayContext(ctx, "v26.12.23") }()
+
+			<-entered
+			cancel()
+			err := <-done
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("UpdateXrayContext(%s) err = %v, want context.Canceled", stage, err)
+			}
+			assertUnchanged(t, binFolder, binary, modern, running)
+		})
+	}
+
+	t.Run("cancel during staged config check", func(t *testing.T) {
+		modern := fakeLegacyGeodataCore("26.12.22", false, false)
+		binFolder, binary, running := setupEnv(t, modern)
+
+		barrierDir := t.TempDir()
+		entered := filepath.Join(barrierDir, "entered")
+		slowCore := fmt.Sprintf("#!/bin/sh\n"+
+			"case \"$*\" in\n"+
+			"-version) echo 'Xray 26.12.23 (fake)' ;;\n"+
+			"'run -test -c '*) touch %q; exec sleep 10 ;;\n"+
+			"*) exit 99 ;;\n"+
+			"esac\n", entered)
+		xrayReleaseServer(t, "v26.12.23", xrayReleaseZip(t, slowCore))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- (&ServerService{}).UpdateXrayContext(ctx, "v26.12.23") }()
+
+		waitForFileBarrier(t, entered, 5*time.Second)
+		cancel()
+		err := <-done
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("UpdateXrayContext(check) err = %v, want context.Canceled", err)
+		}
+		assertUnchanged(t, binFolder, binary, modern, running)
+	})
+
+	t.Run("cumulative pre-swap budget exhausted across phases", func(t *testing.T) {
+		modern := fakeLegacyGeodataCore("26.12.22", false, false)
+		binFolder, binary, running := setupEnv(t, modern)
+		asset := xrayReleaseZip(t, fakeLegacyGeodataCore("26.12.23", false, false))
+		sum := sha256.Sum256(asset)
+
+		prevBudget := xrayUpdatePreSwapTimeout
+		xrayUpdatePreSwapTimeout = 180 * time.Millisecond
+		t.Cleanup(func() { xrayUpdatePreSwapTimeout = prevBudget })
+
+		delay := func(r *http.Request) bool {
+			select {
+			case <-time.After(90 * time.Millisecond):
+				return true
+			case <-r.Context().Done():
+				return false
+			}
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/releases", func(w http.ResponseWriter, r *http.Request) {
+			if !delay(r) {
+				return
+			}
+			fmt.Fprintf(w, `[{"tag_name":"v26.12.23"}]`)
+		})
+		mux.HandleFunc("/download/v26.12.23/", func(w http.ResponseWriter, r *http.Request) {
+			if !delay(r) {
+				return
+			}
+			switch {
+			case strings.HasSuffix(r.URL.Path, ".zip.dgst"):
+				fmt.Fprintf(w, "SHA2-256= %s\n", hex.EncodeToString(sum[:]))
+			case strings.HasSuffix(r.URL.Path, ".zip"):
+				_, _ = w.Write(asset)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		prevRel, prevDL := xrayReleasesURL, xrayDownloadURL
+		xrayReleasesURL, xrayDownloadURL = srv.URL+"/releases", srv.URL+"/download"
+		t.Cleanup(func() { xrayReleasesURL, xrayDownloadURL = prevRel, prevDL })
+
+		err := (&ServerService{}).UpdateXrayContext(context.Background(), "v26.12.23")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("cumulative budget err = %v, want context.DeadlineExceeded", err)
+		}
+		assertUnchanged(t, binFolder, binary, modern, running)
+	})
 }
 
 func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
@@ -932,9 +1233,9 @@ func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
 		xrayGeofileFetches.running.Wait()
 	})
 
-	t.Run("canceled request context aborts held download", func(t *testing.T) {
+	t.Run("canceled request context aborts held download without canceling live waiter", func(t *testing.T) {
 		staged, target := setupGuardEnv(t, "26.10.21")
-		release := serveGeoipIR(t, fakeUpstream{assets: map[string]string{"geoip.dat": "slow"}, held: true})
+		release := serveGeoipIR(t, fakeUpstream{assets: map[string]string{"geoip.dat": "shared-body"}, held: true})
 		t.Cleanup(release)
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -943,12 +1244,25 @@ func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
 			done <- (&ServerService{}).prepareAndCheckStagedXray(ctx, "v26.10.21", staged, target)
 		}()
 		time.Sleep(25 * time.Millisecond)
+
+		liveDone := make(chan error, 1)
+		go func() {
+			liveDone <- downloadGeofileNamesContext(context.Background(), []string{"geoip_IR.dat"})
+		}()
+		time.Sleep(20 * time.Millisecond)
+
 		cancel()
 		err := <-done
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+			t.Fatalf("canceled caller err = %v, want context.Canceled", err)
 		}
 		release()
+		if liveErr := <-liveDone; liveErr != nil {
+			t.Fatalf("live consumer failed after sibling cancellation: %v", liveErr)
+		}
+		if got, err := os.ReadFile(filepath.Join(filepath.Dir(target), "geoip_IR.dat")); err != nil || string(got) != "shared-body" {
+			t.Fatalf("geoip_IR.dat = %q, %v", got, err)
+		}
 		xrayGeofileFetches.running.Wait()
 	})
 

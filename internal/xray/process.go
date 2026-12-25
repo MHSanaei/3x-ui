@@ -1200,16 +1200,27 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
-	return checkConfig(binaryPath, cfg, true)
+	return checkConfig(context.Background(), binaryPath, cfg, true)
+}
+
+// CheckConfigContext runs CheckConfig bounded by both ctx and xrayCheckTimeout.
+func CheckConfigContext(ctx context.Context, binaryPath string, cfg *Config) error {
+	return checkConfig(ctx, binaryPath, cfg, true)
 }
 
 // PreflightConfig runs the installed core's config test without retaining
 // process diagnostics, which can include configuration or credential details.
 func PreflightConfig(cfg *Config) error {
-	return checkConfig(GetBinaryPath(), cfg, false)
+	return checkConfig(context.Background(), GetBinaryPath(), cfg, false)
 }
 
-func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
+func checkConfig(parent context.Context, binaryPath string, cfg *Config, diagnostics bool) error {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
@@ -1218,17 +1229,33 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	ctx, cancel := context.WithTimeout(parent, xrayCheckTimeout)
 	defer cancel()
+	formatCheckErr := func(err error, out []byte) error {
+		trimmed := bytes.TrimSpace(out)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if !diagnostics || len(trimmed) == 0 {
+				return ctxErr
+			}
+			return fmt.Errorf("%w: %s", ctxErr, trimmed)
+		}
+		if !diagnostics {
+			return err
+		}
+		return fmt.Errorf("%w: %s", err, trimmed)
+	}
 	if cfg.OpenVPN != nil {
 		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
 		cmd.Stdin = bytes.NewReader(data)
 		if !diagnostics {
-			return cmd.Run()
+			if err := cmd.Run(); err != nil {
+				return formatCheckErr(err, nil)
+			}
+			return nil
 		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
+			return formatCheckErr(err, cfg.OpenVPN.SanitizeOutput(out))
 		}
 		return nil
 	}
@@ -1247,11 +1274,14 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	}
 	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
 	if !diagnostics {
-		return cmd.Run()
+		if err := cmd.Run(); err != nil {
+			return formatCheckErr(err, nil)
+		}
+		return nil
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+		return formatCheckErr(err, out)
 	}
 	return nil
 }

@@ -309,9 +309,14 @@ func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
 }
 
 const (
-	installXrayRoute        = "/panel/api/server/installXray/:version"
-	installXrayWriterKey    = "installXrayResponseController"
-	installXrayWriteTimeout = 12 * time.Minute
+	installXrayRoute     = "/panel/api/server/installXray/:version"
+	installXrayWriterKey = "installXrayResponseController"
+)
+
+// Transport write deadline leaves headroom past the 12m pre-swap budget for swap
+// and reply delivery; upstream reverse proxies may enforce a shorter limit.
+var (
+	installXrayWriteTimeout = 15 * time.Minute
 	installXrayReplyTimeout = 30 * time.Second
 )
 
