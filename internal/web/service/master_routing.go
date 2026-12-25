@@ -100,6 +100,9 @@ func (s *MasterRoutingService) AcceptContext(ctx context.Context, masterGuid str
 	if err != nil {
 		return "", err
 	}
+	if err := rejectAdGuardSelectors(router); err != nil {
+		return "", err
+	}
 	if err := xray.ValidateRouting(router); err != nil {
 		return "", err
 	}

@@ -70,10 +70,18 @@ func (s *NodeService) SharedRoutingPolicy() ([]map[string]any, string, error) {
 // SaveSharedRouting stores the rule list and the set of nodes that must hold it. The
 // sync job delivers it and removes it from the nodes that left the set.
 func (s *NodeService) SaveSharedRouting(rules json.RawMessage, nodeIDs []int) (*SharedRouting, error) {
-	if _, err := ActiveSharedRoutingRules(rules); err != nil {
+	active, err := ActiveSharedRoutingRules(rules)
+	if err != nil {
 		return nil, err
 	}
-	// Checked here and not on read: a rule stored before this check must stay loadable to be fixed.
+	// Checked here and not on read: a rule stored before these checks must stay loadable to be fixed.
+	enabled, err := json.Marshal(active)
+	if err != nil {
+		return nil, err
+	}
+	if err := rejectAdGuardSelectors(enabled); err != nil {
+		return nil, err
+	}
 	routing, err := json.Marshal(map[string]any{"rules": rules})
 	if err != nil {
 		return nil, err

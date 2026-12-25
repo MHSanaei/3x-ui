@@ -24,6 +24,7 @@ import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
 import { originalRuleIndex, toMatcherEntries, toRuleRow } from './helpers';
 import type { RuleRow } from './types';
+import type { AdGuardStats } from '@/schemas/xray';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
 import {
@@ -37,6 +38,7 @@ import './RoutingTab.css';
 interface RoutingTabProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
+  adGuardStats?: AdGuardStats;
   inboundTags: string[];
   clientReverseTags: string[];
   externalOutbounds?: ExternalOutbounds;
@@ -51,6 +53,7 @@ export default function RoutingTab({
   clientReverseTags,
   externalOutbounds,
   subscriptionOutboundTags,
+  adGuardStats,
   isMobile,
 }: RoutingTabProps) {
   const { t } = useTranslation();
@@ -315,6 +318,7 @@ export default function RoutingTab({
             ),
             children: (
               <RoutingBasic
+                adGuardStats={adGuardStats}
                 templateSettings={templateSettings}
                 setTemplateSettings={setTemplateSettings}
                 externalOutbounds={externalOutbounds}

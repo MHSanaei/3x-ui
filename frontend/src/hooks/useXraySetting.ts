@@ -118,6 +118,7 @@ export interface UseXraySettingResult {
   externalOutbounds: ExternalOutbounds;
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
+  adGuardStats?: XrayConfigPayload['adGuardStats'];
   openvpnEnabled: boolean;
   openvpnStatuses: XrayConfigPayload['openvpnStatuses'];
   outboundsTraffic: OutboundTrafficRow[];
@@ -213,6 +214,7 @@ export function useXraySetting(): UseXraySettingResult {
     () => config?.subscriptionOutbounds || [],
     [config],
   );
+  const adGuardStats = config?.adGuardStats;
   const subscriptionOutboundTags = useMemo(() => config?.subscriptionOutboundTags || [], [config]);
   const [outboundTestStates, setOutboundTestStates] = useState<Record<string, OutboundTestState>>(
     {},
@@ -508,6 +510,7 @@ export function useXraySetting(): UseXraySettingResult {
       externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      adGuardStats,
       openvpnEnabled: config?.openvpnEnabled ?? false,
       openvpnStatuses: !openvpnStatusActive
         ? config?.openvpnStatuses
@@ -542,6 +545,7 @@ export function useXraySetting(): UseXraySettingResult {
       externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      adGuardStats,
       config,
       configQuery.dataUpdatedAt,
       openvpnStatusActive,

@@ -347,6 +347,7 @@ const (
 	cadenceNodeHeartbeat = "@every 5s"
 	cadenceNodeTraffic   = "@every 5s"
 	cadenceOutboundSub   = "@every 5m"
+	cadenceAdGuardLists  = "@daily"
 	cadenceReapOrphans   = "@every 5m"
 	cadenceRemoteRouting = "@every 5m"
 	cadenceXrayLogPrune  = "@every 10m"
@@ -415,6 +416,14 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	// Outbound subscription auto-refresh (respects per-sub updateInterval)
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
+
+	refreshLists := func(refresh bool) {
+		if err := s.xrayService.RefreshAdGuardLists(s.ctx, refresh); err != nil {
+			logger.Warning("AdGuard blocklist update:", err)
+		}
+	}
+	_, _ = s.cron.AddFunc(cadenceAdGuardLists, func() { refreshLists(true) })
+	common.GoRecover("adguard-warm", gateDatabaseJob(cron.FuncJob(func() { refreshLists(false) })).Run)
 
 	_, _ = s.cron.AddJob(cadenceReapOrphans, job.NewReapSyncOrphansJob())
 

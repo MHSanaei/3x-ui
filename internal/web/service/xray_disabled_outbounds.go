@@ -523,7 +523,7 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 	}
 	reach.owners = tagOwners(cfg, slices.Concat(prepend, appendList))
 	reach.balancers = balancerTargetTags(cfg.RouterConfig)
-	cfg.RouterConfig = stripDisabledRules(normalizeRoutingTargets(cfg.RouterConfig))
+	cfg.RouterConfig = runtimeRouting(normalizeRoutingTargets(cfg.RouterConfig), nil)
 	disabled := dropDisabledOutbounds(cfg)
 	mergeSubscriptionOutbounds(cfg, prepend, appendList)
 	if disabled != nil {

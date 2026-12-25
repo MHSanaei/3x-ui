@@ -307,7 +307,7 @@ describe('basic routing over a disabled outbound', () => {
     expect(torrent).toHaveProperty('disabled', true);
     expect(blockedIps).toHaveProperty('disabled', true);
     expect(directIps).toHaveProperty('disabled', false);
-    expect(notes).toBe(3);
+    expect(notes).toBe(4);
   });
 
   it('shows it as active while the outbound runs', () => {

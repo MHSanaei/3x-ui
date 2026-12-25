@@ -12,10 +12,10 @@ and select between them with routing rules and balancers.
 ## Editing outbounds & routing
 
 Outbounds, routing rules, balancers, DNS, and logging all live in the **Xray
-configuration** (the config template you edit under Xray Settings). There's no
-separate per-rule UI — you edit the JSON, and the panel reloads Xray. The panel
-also offers an **outbound connectivity test** and a **route test** (ask the
-running core which outbound a given destination would use).
+configuration**. Edit individual rules under **Routing → Routing Rules** or edit
+the JSON template under **Xray Settings**. The panel also offers an **outbound
+connectivity test** and a **route test** that shows which outbound the running
+core would use for a destination.
 
 ## Build an outbound
 
@@ -177,6 +177,70 @@ Every rule needs at least one condition and a target, and no two rules may share
 `ruleTag`. The panel refuses to save a rule Xray would reject, and says which one. A
 rule can also have a **webhook**: for each connection it matches, Xray sends the user,
 the addresses and the tags to that URL, so use only a server you trust.
+
+### Import AdGuard Home blocklists
+
+1. Open **Routing → Basic Routing → AdGuard Home blocklists**.
+2. Paste a public HTTPS link to a text filter, such as
+   `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt`.
+   Press **Enter** after each URL. You can add up to eight lists.
+3. Save your changes. Use **Route Tester** with a listed domain to check that
+   Xray selects the `blocked` blackhole outbound.
+
+The panel compiles each list into a geosite file in Xray's asset directory.
+The generated rule runs after the internal API rule and before your own rules.
+On a node, [shared rules from a master](/docs/operations/multi-node#shared-routing-rules)
+run before it, so a shared rule can let a listed host through.
+Keep the `blocked` outbound in your configuration. To stop using a list, remove
+its URL and save again.
+
+The panel reserves `geosite_3xui_adguard_<32hex>.dat` files for these lists.
+You can't select them manually. If a manual rule already references one, the
+panel reports a conflict and leaves the rule intact. Remove or replace the
+reference and save again. The same applies to shared rules: the panel refuses new
+ones that name these files, and keeps a list unchanged while a stored one does.
+
+After a successful import, **Basic Routing** shows counts in URL order.
+**Accepted** counts distinct, enabled blocking and exception rules.
+**Skipped** includes duplicates, disabled rules, `$badfilter` directives,
+and unsupported entries. Comments, headers, and blank lines do not count.
+**Active** counts the blocking patterns Xray receives after exceptions are
+applied. A single pattern can match many hosts.
+
+If exceptions or `$badfilter` cancel all recognized blocking rules, the import
+succeeds with **Active** at zero. The list stops blocking hosts, and the panel
+omits its empty category from routing. A response with no recognizable rules
+(such as an HTML error page) fails to import.
+
+| Filter entry | Effect |
+| --- | --- |
+| `\|\|ads.example^` | Blocks the domain and its subdomains. |
+| `ads.example` or `0.0.0.0 ads.example` | Blocks only that exact host. |
+| `\|\|*.ads.example^` | Blocks subdomains and leaves `ads.example` alone. |
+| `\|ad*.example\|` | Matches hosts that start with `ad` and end in `.example`. |
+| `/^track[0-9]+\.example$/` | Matches numbered hosts such as `track42.example`. |
+| `@@\|\|safe.ads.example^` | Exempts this subtree while keeping its siblings blocked by `\|\|ads.example^`. |
+| `\|\|ads.example^$important` | Overrides ordinary exceptions. An important exception wins a tie. |
+| `\|\|ads.example^$badfilter` | Disables the corresponding rule in this list, regardless of line order. |
+
+Exceptions apply within one list. An exempt host can still match another list
+or one of your routing rules. Xray needs the destination domain to match these
+patterns. The panel skips cosmetic filters, unsupported modifiers, and regular
+expressions that Xray's Go regex engine cannot compile.
+
+For general wildcards and regexes, the panel cancels identical patterns and
+checks exceptions against explicit hostnames. It cannot resolve every overlap
+between two patterns. If a general blocking pattern matches an explicit
+exception, the panel drops that pattern from the list. Use **Route Tester**
+to check affected hosts.
+
+Each list is limited to 16 MiB and 400,000 distinct rules. The panel also
+limits regex complexity and allows up to 2,048 expressions per list, including
+those generated for wildcards and exceptions. The first import must succeed
+before the panel saves the settings. Daily refreshes keep the last successful
+copy and counts on failure. After a database restore, or when a container is
+recreated without its Xray asset directory, missing files are downloaded in the
+background at startup. Those lists block nothing until their downloads succeed.
 
 ### Regional geo databases
 

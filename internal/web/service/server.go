@@ -1465,13 +1465,27 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 		if xrayConfig != nil {
 			panelOpenVPN.Release(xrayConfig.OpenVPN)
 			xrayConfig = nil
+			adGuardAssets.Release(1)
 		}
 	}
 	defer releasePlan()
+	// The staged core reads the AdGuard files the config names, so a plan pins them until its check
+	// ends. A geo database download releases the plan, which lets list saves proceed meanwhile.
+	buildPlan := func() error {
+		if err := adGuardAssets.Acquire(ctx, 1); err != nil {
+			return err
+		}
+		cfg, err := s.xrayService.getXrayConfig(database.GetDB(), false)
+		if err != nil {
+			adGuardAssets.Release(1)
+			return err
+		}
+		xrayConfig = cfg
+		return nil
+	}
 
 	authority := captureStagedXrayAuthority()
-	xrayConfig, err = s.xrayService.GetXrayConfig()
-	if err != nil {
+	if err := buildPlan(); err != nil {
 		return err
 	}
 
@@ -1507,8 +1521,7 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 		waitedForGeofiles = true
 		// Capture build state right before rebuilding so post-download CheckConfig guards only wait paths.
 		freshConfigEpoch, freshRevocationGen = xrayState.currentBuildState()
-		xrayConfig, err = s.xrayService.GetXrayConfig()
-		if err != nil {
+		if err := buildPlan(); err != nil {
 			return fmt.Errorf("xray %s failed to build current config after geo database download and was not installed: %w", version, err)
 		}
 		if err := ctx.Err(); err != nil {
