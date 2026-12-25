@@ -46,6 +46,8 @@ export const AllSettingFieldsSchema = z
     subInfoNodeEnable: z.boolean().optional(),
     subHwidRejectWithConfig: z.boolean().optional(),
     subHwidManualImportOnPage: z.boolean().optional(),
+    subHwidSelfServiceEnable: z.boolean().optional(),
+    subHwidSelfServiceCooldownHours: z.number().int().min(0).max(720).optional(),
     subHostSortMode: SubHostSortModeSchema.optional(),
     inboundListOrder: InboundListOrderSchema.optional(),
     subCalendarExpireInclusive: z.boolean().optional(),

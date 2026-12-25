@@ -325,6 +325,115 @@ func (s *ClientService) HwidSlotStatusForSubID(subID string) (status HwidSlotSta
 	return status, true, nil
 }
 
+// SelfServiceHwidDevice is the minimal per-device summary exposed to a
+// subscriber on their own subscription page when self-service HWID management
+// is enabled. Admin-blocked devices and raw HWID hashes are never included.
+type SelfServiceHwidDevice struct {
+	Id          int    `json:"id"`
+	FirstSeen   int64  `json:"firstSeen"`
+	LastSeen    int64  `json:"lastSeen"`
+	DeviceOS    string `json:"deviceOS"`
+	OsVersion   string `json:"osVersion"`
+	DeviceModel string `json:"deviceModel"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// ListSelfServiceHwidsForSubID returns slot counters and non-blocked registered
+// devices for a subscription with an active HWID limit.
+func (s *ClientService) ListSelfServiceHwidsForSubID(subID string) (status HwidSlotStatus, devices []SelfServiceHwidDevice, found bool, err error) {
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return status, nil, false, nil
+	}
+
+	db := database.GetDB()
+	known, err := subIDHasEnabledClient(db, subID)
+	if err != nil || !known {
+		return status, nil, false, err
+	}
+
+	limit, err := effectiveHwidLimitForSubID(db, subID)
+	if err != nil {
+		return status, nil, false, err
+	}
+	if limit <= 0 {
+		return status, nil, false, nil
+	}
+
+	var rows []model.ClientHwid
+	if err := db.Where("sub_id = ? AND blocked = ?", subID, false).
+		Order("last_seen DESC").
+		Order("id DESC").
+		Find(&rows).Error; err != nil {
+		return status, nil, false, err
+	}
+
+	devices = make([]SelfServiceHwidDevice, 0, len(rows))
+	for _, r := range rows {
+		devices = append(devices, SelfServiceHwidDevice{
+			Id:          r.Id,
+			FirstSeen:   r.FirstSeen,
+			LastSeen:    r.LastSeen,
+			DeviceOS:    r.DeviceOS,
+			OsVersion:   r.OsVersion,
+			DeviceModel: r.DeviceModel,
+			Fingerprint: shortHwidFingerprint(r.HwidHash),
+		})
+	}
+	status.Active = true
+	status.Limit = limit
+	status.Registered = len(devices)
+	status.Remaining = max(limit-status.Registered, 0)
+	status.Full = status.Registered >= limit
+	return status, devices, true, nil
+}
+
+// DeleteSelfServiceHwidForSubID removes one non-blocked device belonging to an
+// enabled subscription with an active HWID limit. Admin-blocked rows are never touched.
+func (s *ClientService) DeleteSelfServiceHwidForSubID(subID string, id int) (found bool, deleted bool, err error) {
+	subID = strings.TrimSpace(subID)
+	if subID == "" || id <= 0 {
+		return false, false, nil
+	}
+	db := database.GetDB()
+	known, err := subIDHasEnabledClient(db, subID)
+	if err != nil || !known {
+		return false, false, err
+	}
+	limit, err := effectiveHwidLimitForSubID(db, subID)
+	if err != nil || limit <= 0 {
+		return false, false, err
+	}
+	res := db.Where("sub_id = ? AND id = ? AND blocked = ?", subID, id, false).Delete(&model.ClientHwid{})
+	if res.Error != nil {
+		return true, false, res.Error
+	}
+	return true, res.RowsAffected > 0, nil
+}
+
+// ClearSelfServiceHwidsForSubID removes all non-blocked devices belonging to an
+// enabled subscription with an active HWID limit. Admin-blocked rows are never touched.
+func (s *ClientService) ClearSelfServiceHwidsForSubID(subID string) (found bool, deleted int64, err error) {
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return false, 0, nil
+	}
+	db := database.GetDB()
+	known, err := subIDHasEnabledClient(db, subID)
+	if err != nil || !known {
+		return false, 0, err
+	}
+	limit, err := effectiveHwidLimitForSubID(db, subID)
+	if err != nil || limit <= 0 {
+		return false, 0, err
+	}
+	res := db.Where("sub_id = ? AND blocked = ?", subID, false).Delete(&model.ClientHwid{})
+	if res.Error != nil {
+		return true, 0, res.Error
+	}
+	return true, res.RowsAffected, nil
+}
+
 func (s *ClientService) ListClientHwids(email string) ([]ClientHwidInfo, error) {
 	rec, err := s.GetRecordByEmail(nil, email)
 	if err != nil {
