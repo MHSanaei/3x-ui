@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,6 +31,48 @@ func (c *signalContext) Done() <-chan struct{} {
 type settingsResult struct {
 	settings string
 	err      error
+}
+
+func TestInboundSettingsCacheLegacyWaiterRetriesCanceledLeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := newInboundSettingsCache(time.Minute)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		entered := make(chan struct{})
+		leader := make(chan error, 1)
+		go func() {
+			_, err := cache.settingsForContext(ctx, 1, func(ctx context.Context) (string, error) {
+				close(entered)
+				<-ctx.Done()
+				return "", ctx.Err()
+			})
+			leader <- err
+		}()
+		<-entered
+
+		loaded := 0
+		waiter := make(chan settingsResult, 1)
+		go func() {
+			settings, err := cache.settingsFor(1, func() (string, error) {
+				loaded++
+				return `{"clients":[{"email":"a@e"}],"decryption":"none"}`, nil
+			})
+			waiter <- settingsResult{settings, err}
+		}()
+		synctest.Wait() // The legacy caller is waiting on the contextual flight.
+		cancel()
+		if err := <-leader; !errors.Is(err, context.Canceled) {
+			t.Fatalf("leader error = %v, want context.Canceled", err)
+		}
+		if got := <-waiter; got.err != nil || got.settings != `{"decryption":"none"}` || loaded != 1 {
+			t.Fatalf("legacy result = %+v with %d replacement loads", got, loaded)
+		}
+
+		dbErr := errors.New("settings read failed")
+		if _, err := cache.settingsFor(2, func() (string, error) { return "", dbErr }); !errors.Is(err, dbErr) {
+			t.Fatalf("legacy DB error = %v, want %v", err, dbErr)
+		}
+	})
 }
 
 func TestInboundSettingsCacheContextLeaderCancelKeepsLiveWaiter(t *testing.T) {
@@ -83,6 +126,15 @@ func TestInboundSettingsCacheContextLeaderCancelKeepsLiveWaiter(t *testing.T) {
 }
 
 func TestInboundSettingsCacheContextWaiterCancelKeepsLeader(t *testing.T) {
+	for _, name := range []string{"contextual leader", "legacy leader"} {
+		t.Run(name, func(t *testing.T) {
+			testInboundSettingsCacheContextWaiterCancelKeepsLeader(t, name == "legacy leader")
+		})
+	}
+}
+
+func testInboundSettingsCacheContextWaiterCancelKeepsLeader(t *testing.T, legacy bool) {
+	t.Helper()
 	cache := newInboundSettingsCache(time.Minute)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -99,7 +151,13 @@ func TestInboundSettingsCacheContextWaiterCancelKeepsLeader(t *testing.T) {
 	}
 	leaderCh := make(chan settingsResult, 1)
 	go func() {
-		settings, err := cache.settingsForContext(t.Context(), 2, load)
+		loadSettings := func() (string, error) { return cache.settingsForContext(t.Context(), 2, load) }
+		if legacy {
+			loadSettings = func() (string, error) {
+				return cache.settingsFor(2, func() (string, error) { return load(t.Context()) })
+			}
+		}
+		settings, err := loadSettings()
 		leaderCh <- settingsResult{settings, err}
 	}()
 	<-entered
@@ -249,6 +307,15 @@ func realRenderWithCachedSubs(t *testing.T, svc *SubService, ctx context.Context
 }
 
 func TestSubServiceContextSettingsCacheLeaderCancelKeepsPublicRender(t *testing.T) {
+	for _, name := range []string{"contextual render", "legacy page render"} {
+		t.Run(name, func(t *testing.T) {
+			testSubServiceSettingsCacheLeaderCancelKeepsPublicRender(t, name == "legacy page render")
+		})
+	}
+}
+
+func testSubServiceSettingsCacheLeaderCancelKeepsPublicRender(t *testing.T, legacy bool) {
+	t.Helper()
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	seedSubInbound(t, "cache-real", "cache", 44301, 0, `{"network":"tcp","security":"none"}`)
 	cached := NewSubService("")
@@ -274,7 +341,14 @@ func TestSubServiceContextSettingsCacheLeaderCancelKeepsPublicRender(t *testing.
 	}
 	publicCh := make(chan settingsResult, 1)
 	go func() {
-		links, err := realRenderWithCachedSubs(t, cached, t.Context(), false)
+		var links []string
+		var err error
+		if legacy {
+			req := cached.ForRequest("sub.example.test")
+			links, _, _, _, err = req.getSubs("cache-real")
+		} else {
+			links, err = realRenderWithCachedSubs(t, cached, t.Context(), false)
+		}
 		settings := ""
 		if len(links) > 0 {
 			settings = links[0]

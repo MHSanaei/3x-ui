@@ -102,9 +102,6 @@ func expandEntry(e externalLinkEntry) []expandedLink {
 func expandEntryContext(ctx context.Context, e externalLinkEntry) []expandedLink {
 	if e.Kind == model.ExternalLinkKindSubscription {
 		res := fetchSubscriptionLinksContext(ctx, e.Value)
-		if res.fetched {
-			recordExternalSubscriptionFetchContext(ctx, e.Value, res.err)
-		}
 		out := make([]expandedLink, 0, len(res.links))
 		for _, l := range res.links {
 			out = append(out, expandedLink{Link: l, Name: prefixedLinkName(linkDisplayName(l), e.NamePrefix, e.Email)})

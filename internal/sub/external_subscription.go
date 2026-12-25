@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -28,6 +27,7 @@ import (
 const (
 	subscriptionCacheTTL      = 5 * time.Minute
 	subscriptionFetchTimeout  = 6 * time.Second
+	subscriptionStatusTimeout = time.Second
 	subscriptionMaxBytes      = 2 << 20 // 2 MiB
 	subscriptionMaxLinks      = 1000
 	subscriptionCacheCapacity = 256
@@ -103,10 +103,9 @@ type subscriptionCacheEntry struct {
 }
 
 type subscriptionFetch struct {
-	done     chan struct{}
-	links    []string
-	err      error
-	reported atomic.Bool
+	done  chan struct{}
+	links []string
+	err   error
 }
 
 var subscriptionCache = struct {
@@ -118,12 +117,9 @@ var subscriptionCache = struct {
 	inflight: make(map[string]*subscriptionFetch),
 }
 
-// subscriptionFetchResult reports whether this caller may record status for the
-// shared network attempt, so cache hits and duplicate waiters stay read-only.
 type subscriptionFetchResult struct {
-	links   []string
-	fetched bool
-	err     error
+	links []string
+	err   error
 }
 
 // fetchSubscriptionLinks returns the share links contained in a remote
@@ -174,6 +170,11 @@ func fetchSubscriptionLinksContext(ctx context.Context, rawURL string) subscript
 			fetchCtx, cancel := context.WithTimeout(context.Background(), subscriptionFetchTimeout)
 			defer cancel()
 			links, err = doFetchSubscriptionLinksContext(fetchCtx, rawURL)
+			// Record the shared attempt before releasing the flight. Its status
+			// belongs to the provider request, even after every caller has left.
+			statusCtx, cancelStatus := context.WithTimeout(context.Background(), subscriptionStatusTimeout)
+			defer cancelStatus()
+			recordExternalSubscriptionFetchContext(statusCtx, rawURL, err)
 			if err != nil {
 				if ok {
 					links = cached.links
@@ -192,11 +193,7 @@ func fetchSubscriptionLinksContext(ctx context.Context, rawURL string) subscript
 		if err := ctx.Err(); err != nil {
 			return subscriptionFetchResult{err: err}
 		}
-		return subscriptionFetchResult{
-			links:   fetch.links,
-			fetched: fetch.reported.CompareAndSwap(false, true),
-			err:     fetch.err,
-		}
+		return subscriptionFetchResult{links: fetch.links, err: fetch.err}
 	case <-ctx.Done():
 		return subscriptionFetchResult{err: ctx.Err()}
 	}
@@ -222,12 +219,8 @@ func trimSubscriptionCacheLocked(keep string) {
 	}
 }
 
-// recordExternalSubscriptionFetch stamps status on every row holding this URL,
-// keyed by value because row ids churn on save and the cache is per URL.
-func recordExternalSubscriptionFetch(rawURL string, fetchErr error) {
-	recordExternalSubscriptionFetchContext(context.Background(), rawURL, fetchErr)
-}
-
+// recordExternalSubscriptionFetchContext stamps status on every row holding this URL.
+// Row IDs churn on save, while the cache and fetch status use the URL as their key.
 func recordExternalSubscriptionFetchContext(ctx context.Context, rawURL string, fetchErr error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -273,8 +266,15 @@ func doFetchSubscriptionLinksContext(ctx context.Context, rawURL string) ([]stri
 	// Some providers gate the link body on a known client User-Agent.
 	req.Header.Set("User-Agent", externalSubUserAgentContext(ctx))
 	// A 3x-ui donor with an HWID limit answers 404 when the header is empty (#6559).
-	if hwid := service.ExternalSubscriptionHwid(); hwid != "" {
+	hwid, err := service.ExternalSubscriptionHwidContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if hwid != "" {
 		req.Header.Set("X-HWID", hwid)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	resp, err := subscriptionHTTPClient.Do(req)
 	if err != nil {

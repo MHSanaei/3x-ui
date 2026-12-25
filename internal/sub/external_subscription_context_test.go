@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -37,11 +40,6 @@ func fakeSubscriptionResponse(status int, body string) *http.Response {
 		Header:     make(http.Header),
 		Request:    &http.Request{},
 	}
-}
-
-type externalFetchOutcome struct {
-	links []string
-	err   error
 }
 
 func checkNoInflight(t *testing.T, rawURL string) {
@@ -77,21 +75,21 @@ func TestExternalFetchCanceledLeaderDoesNotFailLiveWaiter(t *testing.T) {
 	})
 
 	panelCtx, cancelPanel := context.WithCancel(t.Context())
-	panelCh := make(chan externalFetchOutcome, 1)
+	panelCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(panelCtx, rawURL)
-		panelCh <- externalFetchOutcome{links: res.links, err: res.err}
+		panelCh <- res
 	}()
 	<-entered
 
 	joined := make(chan struct{})
-	publicCh := make(chan externalFetchOutcome, 1)
+	publicCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		links := expandEntryContext(&signalContext{Context: t.Context(), signalled: joined}, externalLinkEntry{
 			Kind:  model.ExternalLinkKindSubscription,
 			Value: rawURL,
 		})
-		var result externalFetchOutcome
+		var result subscriptionFetchResult
 		if len(links) > 0 {
 			result.links = []string{links[0].Link}
 		}
@@ -145,19 +143,19 @@ func TestExternalFetchCanceledWaiterDoesNotAffectPublicLeader(t *testing.T) {
 		return fakeSubscriptionResponse(http.StatusOK, "trojan://pw@example.com:443#provider"), nil
 	})
 
-	publicCh := make(chan externalFetchOutcome, 1)
+	publicCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(t.Context(), rawURL)
-		publicCh <- externalFetchOutcome{links: res.links, err: res.err}
+		publicCh <- res
 	}()
 	<-entered
 
 	waiterCtx, cancelWaiter := context.WithCancel(t.Context())
 	joined := make(chan struct{})
-	waiterCh := make(chan externalFetchOutcome, 1)
+	waiterCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(&signalContext{Context: waiterCtx, signalled: joined}, rawURL)
-		waiterCh <- externalFetchOutcome{links: res.links, err: res.err}
+		waiterCh <- res
 	}()
 	<-joined
 	cancelWaiter()
@@ -199,21 +197,21 @@ func TestExternalFetchCoalescesTwoLiveCallers(t *testing.T) {
 		return fakeSubscriptionResponse(http.StatusOK, "vless://uuid@example.com:443#coalesced"), nil
 	})
 
-	firstCh := make(chan externalFetchOutcome, 1)
+	firstCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(t.Context(), rawURL)
-		firstCh <- externalFetchOutcome{links: res.links, err: res.err}
+		firstCh <- res
 	}()
 	<-entered
 	joined := make(chan struct{})
-	secondCh := make(chan externalFetchOutcome, 1)
+	secondCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(&signalContext{Context: t.Context(), signalled: joined}, rawURL)
-		secondCh <- externalFetchOutcome{links: res.links, err: res.err}
+		secondCh <- res
 	}()
 	<-joined
 	releaseOnce.Do(func() { close(release) })
-	for i, ch := range []chan externalFetchOutcome{firstCh, secondCh} {
+	for i, ch := range []chan subscriptionFetchResult{firstCh, secondCh} {
 		select {
 		case got := <-ch:
 			if got.err != nil || len(got.links) != 1 || got.links[0] != "vless://uuid@example.com:443#coalesced" {
@@ -272,27 +270,75 @@ func TestExternalFetchProviderErrorUsesLastGoodAndRecordsError(t *testing.T) {
 }
 
 func TestExternalFetchAllCanceledReleasesInflight(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		testExternalFetchAllCanceledRecordsStatus(t, http.StatusOK)
+	})
+	t.Run("provider error with last good", func(t *testing.T) {
+		testExternalFetchAllCanceledRecordsStatus(t, http.StatusBadGateway)
+	})
+}
+
+func testExternalFetchAllCanceledRecordsStatus(t *testing.T, status int) {
+	t.Helper()
 	resetSubscriptionCache(t)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	const rawURL = "http://provider.example/all-canceled"
+	const link = "vless://uuid@example.com:443#survives"
+	db := database.GetDB()
+	row := model.ClientExternalLink{Kind: model.ExternalLinkKindSubscription, Value: rawURL}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	var writes atomic.Int32
+	if err := db.Callback().Update().After("gorm:update").Register("test:count-provider-status", func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_external_links" {
+			writes.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK {
+		subscriptionCache.Lock()
+		subscriptionCache.m[rawURL] = subscriptionCacheEntry{
+			links: []string{link}, fetchedAt: time.Now().Add(-subscriptionCacheTTL),
+		}
+		subscriptionCache.Unlock()
+	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	var requests atomic.Int32
 	withFakeSubscriptionHTTP(t, func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		close(entered)
 		<-release
-		return fakeSubscriptionResponse(http.StatusOK, "vless://uuid@example.com:443#survives"), nil
+		return fakeSubscriptionResponse(status, link), nil
+	})
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		subscriptionCache.Lock()
+		pending := subscriptionCache.inflight[rawURL]
+		subscriptionCache.Unlock()
+		if pending != nil {
+			<-pending.done
+		}
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
-	canceledCh := make(chan externalFetchOutcome, 1)
+	defer cancel()
+	canceledCh := make(chan subscriptionFetchResult, 1)
 	go func() {
 		res := fetchSubscriptionLinksContext(ctx, rawURL)
-		canceledCh <- externalFetchOutcome{links: res.links, err: res.err}
+		canceledCh <- res
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider request never started")
+	}
+	subscriptionCache.Lock()
+	fetch := subscriptionCache.inflight[rawURL]
+	subscriptionCache.Unlock()
 	cancel()
 	select {
 	case got := <-canceledCh:
@@ -303,12 +349,79 @@ func TestExternalFetchAllCanceledReleasesInflight(t *testing.T) {
 		t.Fatal("canceled caller did not return promptly")
 	}
 	releaseOnce.Do(func() { close(release) })
-	live := fetchSubscriptionLinksContext(t.Context(), rawURL)
-	if live.err != nil || len(live.links) != 1 || live.links[0] != "vless://uuid@example.com:443#survives" {
-		t.Fatalf("fresh live fetch = (%v, %v), want completed provider link", live.links, live.err)
+	select {
+	case <-fetch.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shared fetch never finished")
+	}
+	if len(fetch.links) != 1 || fetch.links[0] != link {
+		t.Fatalf("shared result = %v, want %q", fetch.links, link)
+	}
+	if err := db.First(&row, row.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantError := ""
+	if status != http.StatusOK {
+		wantError = errBadStatus.Error()
+	}
+	if row.LastFetchAt == 0 || row.LastFetchError != wantError || writes.Load() != 1 {
+		t.Fatalf("fetch status = (%d, %q), writes = %d; want one attempt with error %q",
+			row.LastFetchAt, row.LastFetchError, writes.Load(), wantError)
+	}
+	if status == http.StatusOK {
+		live := fetchSubscriptionLinksContext(t.Context(), rawURL)
+		if live.err != nil || len(live.links) != 1 || live.links[0] != link || writes.Load() != 1 {
+			t.Fatalf("fresh cache hit = (%v, %v), writes = %d", live.links, live.err, writes.Load())
+		}
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("provider requests = %d, want 1", got)
 	}
 	checkNoInflight(t, rawURL)
+}
+
+func TestExternalFetchDeadlineBoundsHwidLookup(t *testing.T) {
+	resetSubscriptionCache(t)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	db := database.GetDB()
+	const rawURL = "http://provider.example/hwid"
+	const hwidKey = "externalSubHwid"
+	var queries, requests atomic.Int32
+	if err := db.Callback().Query().Before("gorm:query").Register("test:block-external-hwid", func(tx *gorm.DB) {
+		where, _ := tx.Statement.Clauses["WHERE"].Expression.(clause.Where)
+		for _, predicate := range where.Exprs {
+			expr, ok := predicate.(clause.Expr)
+			if tx.Statement.Table == "settings" && ok && len(expr.Vars) == 1 && expr.Vars[0] == hwidKey && queries.Add(1) == 1 {
+				select {
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				case <-time.After(subscriptionFetchTimeout + time.Second):
+					tx.AddError(errors.New("HWID lookup did not receive a deadline"))
+				}
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withFakeSubscriptionHTTP(t, func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if req.Header.Get("X-HWID") == "" {
+			return nil, errors.New("missing X-HWID")
+		}
+		return fakeSubscriptionResponse(http.StatusOK, "vless://uuid@example.com:443#recovered"), nil
+	})
+
+	got := fetchSubscriptionLinksContext(t.Context(), rawURL)
+	if !errors.Is(got.err, context.DeadlineExceeded) || queries.Load() != 1 || requests.Load() != 0 {
+		t.Fatalf("timed-out fetch = %v, HWID reads = %d, HTTP calls = %d", got.err, queries.Load(), requests.Load())
+	}
+	checkNoInflight(t, rawURL)
+	var identities int64
+	if err := db.Model(&model.Setting{}).Where("key = ?", hwidKey).Count(&identities).Error; err != nil || identities != 0 {
+		t.Fatalf("HWID rows after timeout = %d, err = %v", identities, err)
+	}
+	got = fetchSubscriptionLinksContext(t.Context(), rawURL)
+	if got.err != nil || len(got.links) != 1 || requests.Load() != 1 {
+		t.Fatalf("fresh fetch after HWID timeout = (%v, %v), HTTP calls = %d", got.links, got.err, requests.Load())
+	}
 }
