@@ -254,7 +254,7 @@ export default function SubscriptionFormatsTab({
                     <Select
                       id="sub-json-domain-strategy"
                       value={allSetting.subJsonDomainStrategy || 'AsIs'}
-                      disabled={allSetting.subJsonRoutingRules !== ''}
+                      disabled={allSetting.subJsonRoutingRules.trim() !== ''}
                       style={{ width: '100%' }}
                       onChange={(v) => updateSetting({ subJsonDomainStrategy: v })}
                       options={ROUTING_DOMAIN_STRATEGIES.map((s) => ({ value: s, label: s }))}

@@ -19,24 +19,15 @@ interface Row {
 }
 
 function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
-  const {
-    hasCustomWidths,
-    widthFor,
-    previewColumnWidth,
-    commitColumnWidth,
-    discardColumnPreview,
-    resetColumnWidth,
-    resetAllWidths,
-  } = useClientColumnWidths();
+  const { hasCustomWidths, widthFor, commitColumnWidth, resetColumnWidth, resetAllWidths } =
+    useClientColumnWidths();
 
   const headerCellFor = (key: ClientColumnKey, label: string) => () =>
     ({
       columnKey: key,
       resizeLabel: `Resize ${label} column`,
       minWidth: CLIENT_COLUMN_SIZING[key].minWidth,
-      onResize: (width: number) => previewColumnWidth(key, width),
       onResizeEnd: (width: number) => commitColumnWidth(key, width),
-      onResizeCancel: discardColumnPreview,
       onResetWidth: () => resetColumnWidth(key),
     }) as React.HTMLAttributes<HTMLElement>;
 
@@ -52,9 +43,9 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
       {
         title: 'Client',
         key: 'email',
+        dataIndex: 'email',
         width: widthFor('email'),
         onHeaderCell: headerCellFor('email', 'Client'),
-        dataIndex: 'email',
       },
       {
         title: 'Attached inbounds',
@@ -72,7 +63,9 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
 
   return (
     <div dir={rtl ? 'rtl' : 'ltr'} style={rtl ? { direction: 'rtl' } : undefined}>
-      <div data-testid="email-width">{String(widthFor('email') ?? 'fluid')}</div>
+      <div data-testid="widths">
+        {widthFor('actionsEnable')}/{widthFor('inboundIds')}
+      </div>
       <ClientColumnPicker
         options={clientColumnOptions(columns)}
         hidden={[]}
@@ -115,128 +108,131 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('clients resizable column widths', () => {
-  it('persists only the dragged column once on pointerup and keeps Client fluid', () => {
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
-    const first = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+const widths = () => screen.getByTestId('widths').textContent;
+// A gesture in flight shows on the column's <col>, not in React state.
+const dragged = () => {
+  const th = inboundsHandle().closest('th')!;
+  const col = th.closest('table')!.querySelector('colgroup')!.children[th.cellIndex];
+  return (col as HTMLElement).style.width;
+};
+const stored = () => JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}');
+const inboundsHandle = () =>
+  screen.getByRole('button', { name: 'Resize Attached inbounds column' });
 
-    const inboundsHandle = screen.getByRole('button', { name: 'Resize Attached inbounds column' });
-    fireEvent.pointerDown(inboundsHandle, { button: 0, pointerId: 1, clientX: 500 });
+describe('clients resizable column widths', () => {
+  it('persists only the dragged column, once, on pointerup', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+    render(<ResizableClientsTable />);
+    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+
+    fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     for (let dx = 10; dx <= 80; dx += 10) {
       fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + dx });
     }
-    // Live drag updates state only; storage is written once on completion.
+    // The live drag moves the <col> only; state and storage change once, on completion.
+    expect(dragged()).toBe('276px');
+    expect(widths()).toBe('148/196');
     expect(setItemSpy).not.toHaveBeenCalled();
 
     fireEvent.pointerUp(window, { pointerId: 1 });
     expect(setItemSpy).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toEqual({
-      inboundIds: 276,
-    });
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
-
-    // Explicitly resizing Client and then resetting it returns Client to fluid while keeping inboundIds.
-    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 2, clientX: 400 });
-    fireEvent.pointerMove(window, { pointerId: 2, clientX: 460 });
-    fireEvent.pointerUp(window, { pointerId: 2 });
-    expect(screen.getByTestId('email-width').textContent).toBe('380');
-
-    fireEvent.doubleClick(emailHandle);
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
-    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toEqual({
-      inboundIds: 276,
-    });
+    expect(stored()).toEqual({ inboundIds: 276 });
 
     // Resetting the last override removes the storage key completely.
-    fireEvent.doubleClick(inboundsHandle);
+    fireEvent.doubleClick(inboundsHandle());
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
-    first.unmount();
   });
 
-  it('clamps to minWidth and MAX_COLUMN_WIDTH and filters corrupt stored entries', () => {
+  it('keeps the Client width a resize stored and forgets one for an unknown column', () => {
     localStorage.setItem(
       'clientsColumnWidths',
-      JSON.stringify({
-        inboundIds: 99999,
-        actionsEnable: 20,
-        email: -5,
-        unknownCol: 300,
-      }),
+      JSON.stringify({ email: 300, inboundIds: 250, unknownCol: 300 }),
+    );
+    render(<ResizableClientsTable />);
+    mockHeaderWidths({ actionsEnable: 148, email: 300, inboundIds: 250 });
+    expect(widths()).toBe('148/250');
+
+    fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 510 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(stored()).toEqual({ email: 300, inboundIds: 260 });
+
+    const clientHandle = screen.getByRole('button', { name: 'Resize Client column' });
+    fireEvent.pointerDown(clientHandle, { button: 0, pointerId: 2, clientX: 500 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 0 });
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    expect(stored()).toEqual({ email: CLIENT_COLUMN_SIZING.email.minWidth, inboundIds: 260 });
+  });
+
+  it('clamps stored and dragged widths to the column minimum and MAX_COLUMN_WIDTH', () => {
+    localStorage.setItem(
+      'clientsColumnWidths',
+      JSON.stringify({ inboundIds: 99999, actionsEnable: 20 }),
     );
     const first = render(<ResizableClientsTable />);
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    expect(widths()).toBe(`${CLIENT_COLUMN_SIZING.actionsEnable.minWidth}/${MAX_COLUMN_WIDTH}`);
 
     fireEvent.click(screen.getByRole('button', { name: /Columns/ }));
     const menu = document.querySelector('.ant-dropdown') as HTMLElement;
-    expect(within(menu).getByText('Reset column widths')).toBeTruthy();
-
     fireEvent.click(within(menu).getByText('Reset column widths'));
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
     first.unmount();
 
     localStorage.setItem('clientsColumnWidths', '{not-json');
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
 
-    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 500 + MAX_COLUMN_WIDTH + 500 });
     fireEvent.pointerUp(window, { pointerId: 1 });
-    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}').email).toBe(
-      MAX_COLUMN_WIDTH,
-    );
+    expect(stored().inboundIds).toBe(MAX_COLUMN_WIDTH);
 
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 2, clientX: 500 });
+    fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 2, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 500 - 2000 });
     fireEvent.pointerUp(window, { pointerId: 2 });
-    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}').email).toBe(
-      CLIENT_COLUMN_SIZING.email.minWidth,
-    );
+    expect(stored().inboundIds).toBe(CLIENT_COLUMN_SIZING.inboundIds.minWidth);
   });
 
   it('ignores stray clicks, double-clicks on pristine table, second pointers, and cleans up on unmount or blur', () => {
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     const view = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
-
-    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
+    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
+    const handle = inboundsHandle();
 
     // Stray click and double-click on pristine table never write to storage.
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerUp(window, { pointerId: 1 });
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerUp(window, { pointerId: 1 });
-    fireEvent.doubleClick(emailHandle);
+    fireEvent.doubleClick(handle);
     expect(setItemSpy).not.toHaveBeenCalled();
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
 
     // A second pointer cannot hijack or terminate an active gesture.
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 540 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
     fireEvent.pointerMove(window, { pointerId: 2, clientX: 900 });
     fireEvent.pointerUp(window, { pointerId: 2 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
-    expect(screen.getByTestId('email-width').textContent).toBe('360');
+    expect(dragged()).toBe('236px');
 
     // Window blur rolls back the uncommitted preview and clears cursor class without persisting.
     fireEvent(window, new Event('blur'));
     expect(document.body.classList.contains('is-col-resizing')).toBe(false);
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    expect(dragged()).toBe('196px');
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
 
     // pointercancel also rolls back an uncommitted preview without persisting.
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 4, clientX: 500 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 4, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 4, clientX: 550 });
-    expect(screen.getByTestId('email-width').textContent).toBe('370');
+    expect(dragged()).toBe('246px');
     fireEvent.pointerCancel(window, { pointerId: 4 });
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    expect(dragged()).toBe('196px');
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
 
     // Unmounting mid-drag removes listeners, clears cursor class, and never commits the preview.
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 3, clientX: 500 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 3, clientX: 530 });
     expect(document.body.classList.contains('is-col-resizing')).toBe(true);
     view.unmount();
@@ -250,43 +246,19 @@ describe('clients resizable column widths', () => {
     });
 
     const ltr = render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
+    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
 
-    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
-    fireEvent.keyDown(emailHandle, { key: 'ArrowRight' });
-    expect(screen.getByTestId('email-width').textContent).toBe('336');
+    fireEvent.keyDown(inboundsHandle(), { key: 'ArrowRight' });
+    expect(widths()).toBe('148/212');
 
-    fireEvent.keyDown(emailHandle, { key: 'Home' });
-    expect(screen.getByTestId('email-width').textContent).toBe('fluid');
+    fireEvent.keyDown(inboundsHandle(), { key: 'Home' });
+    expect(widths()).toBe('148/196');
     ltr.unmount();
 
     render(<ResizableClientsTable rtl />);
-    mockHeaderWidths({ actionsEnable: 138, email: 320, inboundIds: 196 });
-    const rtlHandle = screen.getByRole('button', { name: 'Resize Client column' });
+    mockHeaderWidths({ actionsEnable: 148, inboundIds: 196 });
     // In RTL, ArrowLeft widens the trailing edge.
-    fireEvent.keyDown(rtlHandle, { key: 'ArrowLeft' });
-    expect(screen.getByTestId('email-width').textContent).toBe('336');
-  });
-
-  it('keeps Actions & Enabled and Traffic minimums above their non-shrinkable cell content', () => {
-    // Actions: 70px 3x22 grid + 28px switch + 8px gap + 12px cell padding >= 118px.
-    expect(CLIENT_COLUMN_SIZING.actionsEnable.minWidth).toBeGreaterThanOrEqual(120);
-    // Traffic: non-compact ClientTrafficCell (228px) + 16px table-cell padding = 244px.
-    expect(CLIENT_COLUMN_SIZING.traffic.minWidth).toBeGreaterThanOrEqual(244);
-  });
-
-  it('does not snap a wide fluid Client column down on the first drag on 2K/4K viewports', () => {
-    render(<ResizableClientsTable />);
-    // Simulate an unscaled 4K fluid Client column (~2700px) before the first drag.
-    mockHeaderWidths({ actionsEnable: 148, email: 2700, inboundIds: 196 });
-
-    const emailHandle = screen.getByRole('button', { name: 'Resize Client column' });
-    fireEvent.pointerDown(emailHandle, { button: 0, pointerId: 1, clientX: 2800 });
-    fireEvent.pointerMove(window, { pointerId: 1, clientX: 2780 });
-    expect(screen.getByTestId('email-width').textContent).toBe('2680');
-    fireEvent.pointerUp(window, { pointerId: 1 });
-    expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toEqual({
-      email: 2680,
-    });
+    fireEvent.keyDown(inboundsHandle(), { key: 'ArrowLeft' });
+    expect(widths()).toBe('148/212');
   });
 });

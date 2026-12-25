@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -834,5 +836,128 @@ func TestAdGuardStoredMasterRulesKeepTheirCategory(t *testing.T) {
 	}
 	if files, err := os.ReadDir(assetDir()); err != nil || len(files) != 0 {
 		t.Fatalf("removal left files: %v %v", files, err)
+	}
+}
+
+func TestAdGuardCoreUpdatePinsAssetsForTheCheckNotTheDownload(t *testing.T) {
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skip("the staged core stand-in is a shell script paused on a FIFO")
+	}
+	setupSettingTestDB(t)
+	resetXrayAdmissionGlobals(t)
+	needReconcile := isNeedXrayReconcile.Swap(false)
+	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
+	var body atomic.Value
+	body.Store("||one.example^")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	bin := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", bin)
+	t.Setenv("XRAY_LOCATION_ASSET", bin)
+	clear(xrayGeofileFetches.failures)
+	t.Cleanup(xrayGeofileFetches.running.Wait)
+
+	const ranges = "iran ranges"
+	downloading, release := make(chan struct{}), make(chan struct{})
+	started := sync.OnceFunc(func() { close(downloading) })
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ir/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ir/releases/download/v1/geoip.dat", http.StatusFound)
+	})
+	mux.HandleFunc("/ir/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+		started()
+		<-release
+		fmt.Fprint(w, ranges)
+	})
+	mux.HandleFunc("/ir/releases/download/v1/geoip.dat.sha256sum", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%x  geoip.dat\n", sha256.Sum256([]byte(ranges)))
+	})
+	upstream := httptest.NewServer(mux)
+	t.Cleanup(upstream.Close)
+	t.Cleanup(SetGeofileUpstreamForTest("geoip_IR.dat", upstream.URL+"/ir", "geoip.dat"))
+
+	checking, finish := filepath.Join(bin, "checking"), filepath.Join(bin, "finish")
+	if out, err := exec.Command(mkfifo, checking, finish).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v %s", err, out)
+	}
+	staged, target := filepath.Join(bin, ".staged"), filepath.Join(bin, xray.GetBinaryName())
+	script := fmt.Sprintf("#!/bin/sh\necho x > %q\nread _ < %q\n", checking, finish)
+	for _, path := range []string{staged, target} {
+		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"ip":["ext:geoip_IR.dat:ir"],"outboundTag":"direct"}]}}`, source)
+	if err := (&XraySettingService{}).SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- (&ServerService{}).prepareAndCheckStagedXray(t.Context(), "v26.12.22", staged, target)
+	}()
+	select {
+	case <-downloading:
+	case err := <-done:
+		t.Fatalf("update ended before the geo database download: %v", err)
+	}
+	body.Store("||two.example^")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := (&XrayService{}).RefreshAdGuardLists(ctx, true); err != nil {
+		t.Fatalf("a geo database download blocked the list refresh: %v", err)
+	}
+	resume()
+
+	inCheck := make(chan error, 1)
+	go func() {
+		_, err := os.ReadFile(checking)
+		inCheck <- err
+	}()
+	select {
+	case err := <-inCheck:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case err := <-done:
+		t.Fatalf("update ended before the config check: %v", err)
+	}
+	if adGuardAssets.TryAcquire(adGuardExclusive) {
+		adGuardAssets.Release(adGuardExclusive)
+		t.Error("the staged core is checked while its AdGuard files can be replaced")
+	}
+	if err := os.WriteFile(finish, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !adGuardAssets.TryAcquire(adGuardExclusive) {
+		t.Fatal("the update kept the AdGuard files pinned")
+	}
+	adGuardAssets.Release(adGuardExclusive)
+}
+
+func TestAdGuardRuleGoesWithTheDisabledBlockedOutbound(t *testing.T) {
+	setupSettingTestDB(t)
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "||one.example^") })
+	const template = `{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole","enabled":%t}],"routing":{"rules":[]}}`
+	for _, enabled := range []bool{true, false} {
+		if err := (&XraySettingService{}).SaveXraySetting(fmt.Sprintf(template, source, enabled)); err != nil {
+			t.Fatal(err)
+		}
+		token, err := adGuardToken(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := (&XrayService{}).GetXrayConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(cfg.RouterConfig), token); got != enabled {
+			t.Errorf("blocked enabled=%t: list rule present=%t in %s", enabled, got, cfg.RouterConfig)
+		}
 	}
 }

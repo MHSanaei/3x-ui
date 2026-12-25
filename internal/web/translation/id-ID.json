@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Pilih dengan hati-hati, karena versi yang lebih lama mungkin tidak kompatibel dengan konfigurasi saat ini.",
       "updatePanel": "Perbarui Panel",
       "panelUpdateDesc": "Ini akan memperbarui 3X-UI ke rilis terbaru dan me-restart layanan panel.",
+      "panelUpdateDockerNotice": "Panel ini berjalan dari image Docker dan tidak dapat memperbarui dirinya sendiri secara langsung. Tarik image dan tag yang dikonfigurasi lalu buat ulang kontainer di host, atau perbarui kode sumber dan bangun ulang untuk Compose berbasis build.",
       "currentPanelVersion": "Versi panel saat ini",
       "latestPanelVersion": "Versi panel terbaru",
       "panelUpToDate": "Panel sudah terbaru",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "Pembaruan tersedia",
       "updateConfirmTitle": "Perbarui {count} node ke versi terbaru?",
       "updateConfirmContent": "Setiap node terpilih mengunduh rilis terbaru dan memulai ulang. Hanya node aktif dan online yang diperbarui.",
+      "updateChannelKeep": "Pertahankan saluran setiap node saat ini",
+      "updateChannelStable": "Beralih ke saluran Stabil",
+      "updateStableChannelWarning": "Beralih dari node dev ke Stabil dapat menurunkan versi panel; buat cadangan terlebih dahulu. Hanya berlaku untuk pembaruan ini dan tidak mengubah pengaturan saluran tersimpan node.",
+      "updateUnsupportedVersion": "Pembaruan saluran terkelola memerlukan panel v3.4.1+ atau build dev+<commit>; perbarui langsung di node.",
       "updateDevChannel": "Perbarui ke kanal dev (commit terbaru)",
       "testConnection": "Tes Koneksi",
       "connectionOk": "Koneksi OK ({ms} ms)",
@@ -1444,7 +1449,56 @@
       "pinnedCertPlaceholder": "SHA-256 base64 atau hex",
       "fetchPin": "Ambil",
       "pinFetched": "Berhasil mengambil sertifikat node saat ini",
-      "pinFetchFailed": "Tidak dapat mengambil sertifikat"
+      "pinFetchFailed": "Tidak dapat mengambil sertifikat",
+      "pendingDeletes": {
+        "title": "Pending Client Deletes",
+        "menuItem": "Pending Deletes",
+        "refresh": "Refresh",
+        "previous": "Previous",
+        "next": "Next",
+        "close": "Close",
+        "copyEmail": "Copy email",
+        "emailCopied": "Client email copied",
+        "copyFailed": "Could not copy email",
+        "loadError": "Failed to load pending client deletes.",
+        "emptyTitle": "No pending client deletes",
+        "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Tidak ada penghapusan klien tertunda setelah halaman ini",
+        "emptyLaterPageNote": "Halaman sebelumnya mungkin masih memiliki penghapusan tertunda. Gunakan Sebelumnya atau Muat ulang untuk memeriksa lagi.",
+        "totalPending": "Total pending",
+        "quarantined": "Quarantined",
+        "oldestQueued": "Oldest queued",
+        "earliestRetry": "Earliest eligible retry",
+        "earliestRetryHint": "Earliest nominal retry eligibility based on queue timers; not a guaranteed dispatch time (offline peers, move fences, or turn budgets may defer delivery).",
+        "unknownTime": "Unknown",
+        "neverAttempted": "Never attempted",
+        "eligibleNow": "Eligible now",
+        "pageInfo": "Page {page}",
+        "emailColumn": "Client email",
+        "reasonColumn": "Reason",
+        "stageColumn": "Binding stage",
+        "queuedAtColumn": "Queued",
+        "lastAttemptColumn": "Last attempt",
+        "nextRetryColumn": "Earliest eligible retry",
+        "guidanceTitle": "Safe recovery using existing panels",
+        "guidanceAbsent": "Already absent on the node: scheduled bound verification clears the exact ticket once storage and live runtime absence are confirmed.",
+        "guidanceOriginal": "Provably the original client to remove: verify against private backups or provisioning history and current node ownership, then delete it in the node panel so the next scheduled probe verifies and clears the ticket.",
+        "guidanceAttach": "Legitimate client that belongs on this master and node: create or attach it on the master to the desired inbound on this node to supersede only this node's ticket.",
+        "guidanceUnresolved": "Replacement, foreign-owned, unknown origin, or legacy node: keep both the node record and ticket intact, and upgrade legacy/downgraded nodes to a binding-capable version.",
+        "guidanceWarning": "Do not delete and re-enroll the node, run manual SQL edits, or clear config sync state.",
+        "reasons": {
+          "ordinary": "Ordinary retry",
+          "receiverIdentityMismatch": "Receiver identity mismatch",
+          "originalIdentityUnavailable": "Original identity unavailable",
+          "boundPeerRequired": "Bound peer upgrade required",
+          "unknownReason": "Other quarantine state"
+        },
+        "stages": {
+          "unbound": "Unbound",
+          "verificationOnly": "Verification only",
+          "bound": "Bound"
+        }
+      }
     },
     "settings": {
       "defaultTag": "Bawaan",
@@ -2179,7 +2233,32 @@
       "wechatReportTime": "Jadwal laporan",
       "wechatReportTimeDesc": "Gunakan ekspresi cron atau preset seperti @daily.",
       "wechatEvents": "Peringatan peristiwa",
-      "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan."
+      "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan.",
+      "postgresMaintenance": {
+        "title": "Pemeliharaan PostgreSQL",
+        "descriptionText": "Sakelar menetapkan status yang diinginkan; lencana menunjukkan kesiapan host yang terverifikasi. Hanya berjalan saat public.clients melebihi semua ambang bloat dan pemeriksaan keamanan host lolos, menggunakan zona waktu lokal server.",
+        "setupHint": "Untuk menyediakan dan mendaftarkan host ini, jalankan sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Waktu pemeliharaan",
+        "timeDesc": "Jendela harian waktu lokal server HH:mm dengan masa tenggang 5 menit. Perubahan berlaku tanpa memulai ulang panel.",
+        "status": {
+          "disabled": "Dinonaktifkan",
+          "ready": "Siap",
+          "not_configured": "Belum dikonfigurasi",
+          "unsupported": "Tidak didukung",
+          "running": "Berjalan",
+          "skipped": "Dilewati",
+          "last_run_successful": "Eksekusi terakhir berhasil",
+          "recovery_required": "Perlu pemulihan"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Masukkan waktu pemeliharaan sebagai HH:mm dalam format 24 jam.",
+      "subLeakAlertEnable": "Dugaan berbagi langganan",
+      "subLeakAlertEnableDesc": "Pengiriman peringatan tidak dijamin. Penyedia notifikasi eksternal menerima sampel email dan alamat IP klien atau prefiks IPv6 /64. Beberapa alamat bisa sah.",
+      "subLeakAlertMaxIPs": "Maksimum alamat berbeda",
+      "subLeakAlertMaxIPsDesc": "Hitungan dapat berupa batas bawah saat kapasitas tercapai.",
+      "subLeakAlertWindowHours": "Jendela deteksi (jam)",
+      "subLeakAlertWindowHoursDesc": "Riwayat dalam memori hilang saat pemuatan ulang, mulai ulang, atau entri dikeluarkan. IPv6 dikelompokkan per /64.",
+      "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
       "openvpnImport": {
@@ -2317,7 +2396,8 @@
         "dest": "Tujuan",
         "inbound": "Masuk",
         "balancer": "Pengimbang",
-        "useComma": "Item yang dipisahkan koma"
+        "useComma": "Item yang dipisahkan koma",
+        "targetUnavailable": "Dilewati selama {tag} nonaktif atau tidak tersedia."
       },
       "routing": {
         "dragToReorder": "Seret untuk mengurutkan ulang"
@@ -2483,7 +2563,19 @@
         "server": "Server",
         "city": "Kota",
         "allCities": "Semua Kota",
-        "moveToTop": "Pindahkan ke atas"
+        "moveToTop": "Pindahkan ke atas",
+        "disableTitle": "Nonaktifkan {tag}?",
+        "disableHeader": "Sampai Anda mengaktifkannya lagi:",
+        "disableRule": "Aturan {label} dilewati",
+        "disableMasterRules": "Aturan dari panel master yang dilewati: {n}",
+        "disableBalancer": "Penyeimbang {tag} tidak dipakai (tidak ada target tersisa)",
+        "disableChained": "Outbound {tag} tidak dipakai (terhubung melalui outbound ini)",
+        "disableDefault": "Outbound default menjadi {tag}",
+        "disableDefaultUntagged": "Outbound default menjadi outbound {protocol} tanpa tag",
+        "disableFallThrough": "Lalu lintas aturan yang dilewati diteruskan ke aturan cocok berikutnya atau ke outbound default.",
+        "lastEnabled": "Setidaknya satu outbound harus tetap aktif.",
+        "unavailable": "Tidak tersedia",
+        "unavailableVia": "Terhubung melalui {tag}, yang nonaktif atau tidak tersedia."
       },
       "outboundSub": {
         "manage": "Langganan",
@@ -2807,7 +2899,9 @@
         "poolSize": "Ukuran Kolam"
       },
       "defaultOutbound": "Outbound default",
-      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar)."
+      "defaultOutboundDesc": "Lalu lintas tanpa aturan routing memakai outbound ini (yang pertama dalam daftar).",
+      "defaultOutboundSubscribed": "Outbound default berasal dari langganan karena outbound-nya adalah yang aktif pertama dalam daftar. Anda dapat mengubahnya di halaman Outbound.",
+      "untaggedOutbound": "Tanpa tag · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3036,6 +3130,16 @@
       "tgid_prompt": "🆔 Pengguna TG default: {{ .ClientTGID }}\n\nKirim id numerik pengguna untuk melampirkan ke klien ini, atau kirim - / none untuk menghapus.",
       "cancel": "❌ Proses Dibatalkan! \n\nAnda dapat /start lagi kapan saja. 🔄",
       "error_add_client": "⚠️ Error:\n\n {{ .error }}",
+      "flow_label": "🔀 Flow: {{ .Flow }}",
+      "flow_none": "Tidak ada",
+      "flow_scope_note": "Flow hanya berlaku untuk inbound VLESS yang kompatibel; inbound lain yang terpasang memakai Tidak ada.",
+      "flow_attach_hint": "Pasang inbound VLESS yang kompatibel untuk memilih Flow.",
+      "flow_not_applicable": "Flow tidak berlaku: tidak ada inbound terpasang yang mendukungnya.",
+      "flow_check_failed": "⚠️ Tidak dapat memeriksa kompatibilitas Flow untuk semua inbound terpasang.",
+      "flow_cleared": "Flow dihapus: tidak ada lagi inbound VLESS kompatibel yang terpasang.",
+      "flow_not_supported": "Flow yang dipilih tidak didukung oleh inbound terpasang mana pun.",
+      "flow_saved_mismatch": "⚠️ Klien {{ .ClientEmail }} tersimpan, tetapi Flow yang diminta {{ .Requested }} tidak dapat diterapkan (aktual: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Klien {{ .ClientEmail }} tersimpan, tetapi verifikasi Flow gagal: {{ .Error }}",
       "incorrect_input": "Masukan Anda tidak valid.\nFrasa harus berlanjut tanpa spasi.\nContoh benar: aaaaaa\nContoh salah: aaa aaa 🚫",
       "broadcastAskText": "📡 Siaran: kirimkan pesan untuk dikirimkan ke klien Anda — teks, foto, video, file, atau satu album lengkap.",
       "broadcastAlreadyRunning": "❗ Siaran sedang berjalan, tunggu hingga selesai.",
@@ -3085,7 +3189,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Pasang <b>v2rayNG</b> atau <b>Hiddify</b> dari Google Play.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, ketuk <b>+</b> → <b>Import from clipboard</b>.\n4. Segarkan langganan, pilih server, lalu sambungkan.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Pasang <b>Hiddify</b> atau <b>v2rayN</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
       "guideMacos": "💻 <b>macOS</b>\n1. Pasang <b>Hiddify</b> atau <b>V2Box</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Pasang <b>Hiddify</b> (AppImage) atau <b>Nekoray</b>.\n2. Buka halaman tautan langganan di bot ini dan salin URL langganan Anda.\n3. Di aplikasi, tambahkan langganan dan tempel URL-nya.\n4. Perbarui langganan, pilih server, lalu sambungkan.",
+      "subLeakDetected": "Dugaan berbagi langganan: {{ .Count }} alamat berbeda (batas {{ .Limit }}) dalam {{ .Hours }} jam"
     },
     "buttons": {
       "closeKeyboard": "❌ Tutup Papan Ketik",
@@ -3161,6 +3266,8 @@
       "successfulOperation": "✅ Operasi berhasil!",
       "errorOperation": "❗ Kesalahan dalam operasi.",
       "getInboundsFailed": "❌ Gagal mendapatkan inbounds.",
+      "inboundUnavailable": "❌ Inbound ini tidak lagi tersedia.",
+      "inboundCannotHostClients": "❌ Inbound ini tidak dapat memiliki klien.",
       "getClientsFailed": "❌ Gagal mendapatkan klien.",
       "canceled": "❌ {{ .Email }}: Operasi dibatalkan.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Klien diperbarui dengan berhasil.",

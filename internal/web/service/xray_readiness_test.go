@@ -17,12 +17,37 @@ import (
 
 	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+func TestXrayReadinessProbeReasonKeepsCurrentEvidence(t *testing.T) {
+	ownership := xrayReadinessProbeReason("", xray.ErrXrayEndpointOwnership)
+	if !strings.Contains(ownership, "ownership could not be verified") {
+		t.Fatalf("ownership failure = %q", ownership)
+	}
+	for _, err := range []error{
+		context.DeadlineExceeded,
+		status.Error(codes.DeadlineExceeded, "local timeout"),
+		status.Error(codes.Unavailable, "handshake not complete"),
+	} {
+		if got := xrayReadinessProbeReason(ownership, err); got != ownership {
+			t.Errorf("ambiguous transport failure replaced ownership evidence: %q", got)
+		}
+	}
+	rpc := xrayReadinessProbeReason(ownership, status.Error(codes.PermissionDenied, "private RPC detail"))
+	if rpc != "API readiness probe failed (PermissionDenied)" {
+		t.Fatalf("verified RPC failure = %q", rpc)
+	}
+	if got := xrayReadinessProbeReason(rpc, context.DeadlineExceeded); strings.Contains(got, "ownership") {
+		t.Fatalf("stale ownership evidence returned: %q", got)
+	}
+}
 
 type fakeProbeStatsServer struct {
 	statsService.UnimplementedStatsServiceServer

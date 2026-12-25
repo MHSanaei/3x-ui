@@ -16,9 +16,7 @@ export interface ResizableHeaderCellProps extends ThHTMLAttributes<HTMLTableCell
   resizeLabel?: string;
   minWidth?: number;
   maxWidth?: number;
-  onResize?: (width: number) => void;
   onResizeEnd?: (width: number) => void;
-  onResizeCancel?: () => void;
   onResetWidth?: () => void;
 }
 
@@ -32,9 +30,7 @@ export default function ResizableHeaderCell({
   resizeLabel,
   minWidth = 60,
   maxWidth = MAX_COLUMN_WIDTH,
-  onResize,
   onResizeEnd,
-  onResizeCancel,
   onResetWidth,
   className,
   children,
@@ -50,7 +46,7 @@ export default function ResizableHeaderCell({
     };
   }, []);
 
-  if (!onResize) {
+  if (!onResizeEnd) {
     return (
       <th {...restProps} className={className}>
         {children}
@@ -72,6 +68,14 @@ export default function ResizableHeaderCell({
     const pointerId = e.pointerId;
     const startX = e.clientX;
     const startWidth = th.getBoundingClientRect().width;
+    // The gesture moves the column's <col> itself: a width kept in React state would re-render
+    // every row of the table on each pointer move.
+    const table = th.closest('table');
+    const col = table?.querySelector('colgroup')?.children[th.cellIndex] as HTMLElement | undefined;
+    const widthBefore = col?.style.width ?? '';
+    // The table is as wide as its columns, so it grows with the one being dragged; left as it
+    // was, a scrolling table would not make room for the extra width.
+    const tableWidthBefore = table?.style.width ?? '';
     const isRtl = getComputedStyle(th).direction === 'rtl';
     let hasMoved = false;
     let lastWidth = clamp(startWidth);
@@ -101,9 +105,10 @@ export default function ResizableHeaderCell({
         setResizing(false);
         document.body.classList.remove('is-col-resizing');
         if (commit) {
-          onResizeEnd?.(lastWidth);
+          onResizeEnd(lastWidth);
         } else {
-          onResizeCancel?.();
+          if (col) col.style.width = widthBefore;
+          if (table) table.style.width = tableWidthBefore;
         }
       }
     };
@@ -118,7 +123,10 @@ export default function ResizableHeaderCell({
         document.body.classList.add('is-col-resizing');
       }
       lastWidth = clamp(startWidth + delta);
-      onResize(lastWidth);
+      if (col) col.style.width = `${lastWidth}px`;
+      if (table && tableWidthBefore) {
+        table.style.width = `calc(${tableWidthBefore} + ${lastWidth - startWidth}px)`;
+      }
     };
 
     const handleUp = (upEvent: PointerEvent) => {
@@ -153,7 +161,7 @@ export default function ResizableHeaderCell({
       const sign = e.key === 'ArrowRight' ? 1 : -1;
       const delta = isRtl ? -sign * step : sign * step;
       const nextWidth = clamp(th.getBoundingClientRect().width + delta);
-      (onResizeEnd ?? onResize)(nextWidth);
+      onResizeEnd(nextWidth);
       return;
     }
 

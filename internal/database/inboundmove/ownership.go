@@ -119,6 +119,10 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 	if err := tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error; err != nil {
 		return err
 	}
+	// Ownership changed; drop old-node delivery evidence via explicit SQL (field is read-only).
+	if err := tx.Exec("UPDATE inbounds SET node_delivered_fp = '' WHERE id = ?", inbound.Id).Error; err != nil {
+		return err
+	}
 	return database.RecordInboundMoveReplicaChangeTx(tx, job.InboundID, job.SourceNodeID, job.DestinationNodeID)
 }
 

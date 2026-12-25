@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,11 +143,15 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 	// - show them as read-only items in the Outbounds tab
 	// - let users pick them in balancers and routing rules
 	// These are not part of the editable template; they are injected at runtime.
-	if subObs, err := a.OutboundSubscriptionService.AllActiveOutbounds(); err == nil && len(subObs) > 0 {
-		xrayResponse["subscriptionOutbounds"] = subObs
+	if prepend, appendList, err := a.OutboundSubscriptionService.ActiveOutboundsSplit(); err == nil && len(prepend)+len(appendList) > 0 {
+		xrayResponse["subscriptionOutbounds"] = slices.Concat(prepend, appendList)
+		xrayResponse["subscriptionPrependCount"] = len(prepend)
 	}
 	if subTags, err := a.OutboundSubscriptionService.AllActiveOutboundTags(); err == nil && len(subTags) > 0 {
 		xrayResponse["subscriptionOutboundTags"] = subTags
+	}
+	if reverseTags, err := a.InboundService.GetRunningReverseTags(); err == nil {
+		xrayResponse["runningReverseTags"] = reverseTags
 	}
 	result, err := json.Marshal(xrayResponse)
 	if err != nil {

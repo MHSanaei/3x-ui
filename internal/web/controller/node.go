@@ -5,22 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 
 	"github.com/gin-gonic/gin"
 )
 
 type NodeController struct {
-	nodeService service.NodeService
-	xrayService service.XrayService
-	localStatus func() *service.Status
+	nodeService  service.NodeService
+	panelService panel.PanelService
+	xrayService  service.XrayService
+	localStatus  func() *service.Status
 }
 
 func NewNodeController(g *gin.RouterGroup) *NodeController {
@@ -48,6 +52,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/restartXray/:id", a.restartXray)
 	g.POST("/restartPanel/:id", a.restartPanel)
 	g.GET("/history/:id/:metric/:bucket", a.history)
+	g.POST("/pendingDeletes/:id", a.pendingDeletes)
 	g.GET("/routing", a.sharedRouting)
 	g.POST("/routing", a.saveSharedRouting)
 	g.POST("/mtls/ca", a.mtlsCa)
@@ -356,8 +361,9 @@ func (a *NodeController) probe(c *gin.Context) {
 
 func (a *NodeController) updatePanel(c *gin.Context) {
 	var req struct {
-		Ids []int `json:"ids"`
-		Dev bool  `json:"dev"`
+		Ids     []int  `json:"ids"`
+		Dev     *bool  `json:"dev"`
+		Channel string `json:"channel"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -367,7 +373,42 @@ func (a *NodeController) updatePanel(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("no nodes selected"))
 		return
 	}
-	results, err := a.nodeService.UpdatePanels(req.Ids, req.Dev)
+	channel := strings.TrimSpace(req.Channel)
+	if channel != "" && req.Dev != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("channel cannot be combined with dev"))
+		return
+	}
+	var opts service.PanelUpdateOptions
+	switch channel {
+	case "":
+		// Legacy contract: omitted/null/false dev omits the wire field; true requests dev.
+		if req.Dev != nil && *req.Dev {
+			opts = service.PanelUpdateOptions{Mode: service.PanelUpdateExplicitChannel, Dev: true}
+		} else {
+			opts = service.PanelUpdateOptions{Mode: service.PanelUpdateLegacy}
+		}
+	case "preserve":
+		opts = service.PanelUpdateOptions{
+			Mode:          service.PanelUpdatePreserveChannel,
+			ResolveLatest: a.panelService.LatestPublishedVersion,
+		}
+	case "stable":
+		opts = service.PanelUpdateOptions{
+			Mode:                     service.PanelUpdateExplicitChannel,
+			Dev:                      false,
+			ValidateExplicitReceiver: true,
+		}
+	case "dev":
+		opts = service.PanelUpdateOptions{
+			Mode:                     service.PanelUpdateExplicitChannel,
+			Dev:                      true,
+			ValidateExplicitReceiver: true,
+		}
+	default:
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("invalid update channel %q", channel))
+		return
+	}
+	results, err := a.nodeService.UpdatePanelsWithOptions(req.Ids, opts)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.updateStarted"), results, err)
 }
 
@@ -416,6 +457,75 @@ func (a *NodeController) history(c *gin.Context) {
 		return
 	}
 	jsonObj(c, a.nodeService.AggregateNodeMetric(id, metric, bucket, 60), nil)
+}
+
+func (a *NodeController) pendingDeletes(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidNodeID)
+		return
+	}
+	var req service.NodePendingDeletesRequest
+	if c.Request.Body != nil {
+		dec := json.NewDecoder(c.Request.Body)
+		if decErr := dec.Decode(&req); decErr != nil {
+			if !errors.Is(decErr, io.EOF) {
+				var maxErr *http.MaxBytesError
+				if errors.As(decErr, &maxErr) {
+					c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"success": false, "msg": "request body too large"})
+					return
+				}
+				jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
+				return
+			}
+		} else {
+			var extra any
+			if trailErr := dec.Decode(&extra); trailErr != io.EOF {
+				jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
+				return
+			}
+		}
+	}
+	params := service.NodePendingDeletesParams{
+		AfterEmail: req.AfterEmail,
+	}
+	if req.Limit != nil {
+		if *req.Limit <= 0 {
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidPendingDeletesQuery)
+			return
+		}
+		params.Limit = *req.Limit
+	}
+	if req.IncludeSummary != nil {
+		params.IncludeSummary = *req.IncludeSummary
+	} else {
+		params.IncludeSummary = params.AfterEmail == ""
+	}
+
+	page, err := a.nodeService.GetNodePendingDeletes(c.Request.Context(), id, params)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), sanitizePendingDeletesError(err))
+		return
+	}
+	jsonObj(c, page, nil)
+}
+
+func sanitizePendingDeletesError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidNodeID):
+		return service.ErrInvalidNodeID
+	case errors.Is(err, service.ErrNodeNotFound):
+		return service.ErrNodeNotFound
+	case errors.Is(err, service.ErrInvalidPendingDeletesQuery):
+		return service.ErrInvalidPendingDeletesQuery
+	case errors.Is(err, context.Canceled):
+		return errors.New("request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("request timed out")
+	default:
+		return errors.New("failed to load pending node deletes")
+	}
 }
 
 // sharedRouting returns the routing rules this panel keeps on its selected nodes.

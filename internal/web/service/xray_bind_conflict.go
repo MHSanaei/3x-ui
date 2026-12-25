@@ -9,7 +9,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"syscall"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -150,12 +149,12 @@ func probeBind(family, host string, port int, transport transportBits) error {
 // any other is the core's to report.
 func bindErrorRefusal(err error, transparent bool) string {
 	switch {
-	case errors.Is(err, syscall.EADDRINUSE):
+	case errors.Is(err, bindAddrInUse):
 		return "another process holds it"
 	// IP_TRANSPARENT lets a tproxy inbound bind an address the host does not hold.
-	case errors.Is(err, syscall.EADDRNOTAVAIL) && !transparent:
+	case errors.Is(err, bindAddrNotAvail) && !transparent:
 		return "this host has no such address"
-	case errors.Is(err, syscall.EACCES):
+	case errors.Is(err, bindDenied):
 		return "the panel may not bind it"
 	}
 	return ""

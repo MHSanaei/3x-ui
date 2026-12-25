@@ -90,10 +90,16 @@ _openapi:
     - depth: 2
       title: 'Trigger the official panel self-updater on each given node (downloads
         the latest release and restarts). Only enabled, online nodes are
-        updated; offline/disabled ones are reported as skipped. Set "dev": true
-        to move the nodes to the rolling per-commit dev channel instead of the
-        latest stable release. Returns a per-node result list.'
-      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list'
+        updated; offline/disabled ones are reported as skipped. Prefer
+        "channel": "preserve" (keep each node’s live installed track, stable or
+        dev), "stable" (explicit stable override for this run), or "dev"
+        (explicit dev-latest override for this run); "channel" cannot be
+        combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build
+        on the target. For legacy callers that omit "channel", omitting "dev" or
+        passing "dev": false/null preserves omission (each node follows its own
+        saved setting), while "dev": true requests the dev channel. Returns a
+        per-node result list.'
+      url: '#trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-prefer-channel-preserve-keep-each-nodes-live-installed-track-stable-or-dev-stable-explicit-stable-override-for-this-run-or-dev-explicit-dev-latest-override-for-this-run-channel-cannot-be-combined-with-dev-and-requires-panel-v341-or-a-devcommit-build-on-the-target-for-legacy-callers-that-omit-channel-omitting-dev-or-passing-dev-falsenull-preserves-omission-each-node-follows-its-own-saved-setting-while-dev-true-requests-the-dev-channel-returns-a-per-node-result-list'
     - depth: 2
       title: 'Read the shared routing rules this panel keeps on its selected nodes.
         rules is the list as edited, including disabled rules and comments. hash
@@ -114,6 +120,10 @@ _openapi:
       title: Aggregated metric history for a node — same shape as /server/history,
         scoped to one node.
       url: '#aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node'
+    - depth: 2
+      title: Read-only, keyset-paginated diagnostics for pending and quarantined
+        client deletions on one directly enrolled node.
+      url: '#read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node'
   structuredData:
     headings:
       - content: List every configured node with its connection details, health, and
@@ -181,10 +191,16 @@ _openapi:
         id: request-a-restart-of-the-panel-and-subscription-services-on-one-enabled-directly-configured-node-requires-admin-or-node-admin-credentials-on-the-node-mtls-requires-an-explicit-node-admin-bearer-token-success-acknowledges-scheduling-before-the-three-second-restart-delay-a-stale-heartbeat-does-not-prevent-the-request-older-nodes-may-reject-node-admin-access-until-upgraded
       - content: 'Trigger the official panel self-updater on each given node (downloads
           the latest release and restarts). Only enabled, online nodes are
-          updated; offline/disabled ones are reported as skipped. Set "dev":
-          true to move the nodes to the rolling per-commit dev channel instead
-          of the latest stable release. Returns a per-node result list.'
-        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-set-dev-true-to-move-the-nodes-to-the-rolling-per-commit-dev-channel-instead-of-the-latest-stable-release-returns-a-per-node-result-list
+          updated; offline/disabled ones are reported as skipped. Prefer
+          "channel": "preserve" (keep each node’s live installed track, stable
+          or dev), "stable" (explicit stable override for this run), or "dev"
+          (explicit dev-latest override for this run); "channel" cannot be
+          combined with "dev" and requires panel v3.4.1+ or a dev+<commit> build
+          on the target. For legacy callers that omit "channel", omitting "dev"
+          or passing "dev": false/null preserves omission (each node follows its
+          own saved setting), while "dev": true requests the dev channel.
+          Returns a per-node result list.'
+        id: trigger-the-official-panel-self-updater-on-each-given-node-downloads-the-latest-release-and-restarts-only-enabled-online-nodes-are-updated-offlinedisabled-ones-are-reported-as-skipped-prefer-channel-preserve-keep-each-nodes-live-installed-track-stable-or-dev-stable-explicit-stable-override-for-this-run-or-dev-explicit-dev-latest-override-for-this-run-channel-cannot-be-combined-with-dev-and-requires-panel-v341-or-a-devcommit-build-on-the-target-for-legacy-callers-that-omit-channel-omitting-dev-or-passing-dev-falsenull-preserves-omission-each-node-follows-its-own-saved-setting-while-dev-true-requests-the-dev-channel-returns-a-per-node-result-list
       - content: 'Read the shared routing rules this panel keeps on its selected nodes.
           rules is the list as edited, including disabled rules and comments.
           hash names the enabled rules: a node is in sync when its routingHash
@@ -202,7 +218,19 @@ _openapi:
       - content: Aggregated metric history for a node — same shape as /server/history,
           scoped to one node.
         id: aggregated-metric-history-for-a-node--same-shape-as-serverhistory-scoped-to-one-node
-    contents: []
+      - content: Read-only, keyset-paginated diagnostics for pending and quarantined
+          client deletions on one directly enrolled node.
+        id: read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node
+    contents:
+      - content: 'Read-only POST using a JSON body so sensitive client email cursors
+          stay out of URLs and HTTP request logs, and stored cursors of any
+          length round-trip within the existing 10 MiB global request body
+          limit. Admin session (with normal CSRF protection) or admin API token
+          only (Cache-Control: no-store). Reads only the local pending-delete
+          queue without triggering node RPCs, Xray inventory probes, or queue
+          mutations. Deployment-controlled reverse proxies must not log request
+          bodies for this route.'
+        heading: read-only-keyset-paginated-diagnostics-for-pending-and-quarantined-client-deletions-on-one-directly-enrolled-node
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -212,7 +240,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/nodes/list","method":"get"},{"path":"/panel/api/nodes/overview","method":"get"},{"path":"/panel/api/nodes/mtls/ca","method":"post"},{"path":"/panel/api/nodes/mtls/trustCA","method":"post"},{"path":"/panel/api/nodes/mtls/reloadClient","method":"post"},{"path":"/panel/api/nodes/get/{id}","method":"get"},{"path":"/panel/api/nodes/webCert/{id}","method":"get"},{"path":"/panel/api/nodes/add","method":"post"},{"path":"/panel/api/nodes/update/{id}","method":"post"},{"path":"/panel/api/nodes/del/{id}","method":"post"},{"path":"/panel/api/nodes/setEnable/{id}","method":"post"},{"path":"/panel/api/nodes/test","method":"post"},{"path":"/panel/api/nodes/certFingerprint","method":"post"},{"path":"/panel/api/nodes/inbounds","method":"post"},{"path":"/panel/api/nodes/probe/{id}","method":"post"},{"path":"/panel/api/nodes/restartXray/{id}","method":"post"},{"path":"/panel/api/nodes/restartPanel/{id}","method":"post"},{"path":"/panel/api/nodes/updatePanel","method":"post"},{"path":"/panel/api/nodes/routing","method":"get"},{"path":"/panel/api/nodes/routing","method":"post"},{"path":"/panel/api/nodes/history/{id}/{metric}/{bucket}","method":"get"},{"path":"/panel/api/nodes/pendingDeletes/{id}","method":"post"}]} showTitle />
     </>
   );
 }

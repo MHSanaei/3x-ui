@@ -86,6 +86,7 @@ func TestMixedCreateUsesIdentityCommittedDuringPreparation(t *testing.T) {
 	local := mkInbound(t, 41008, model.VLESS, `{"clients":[]}`)
 	prior := mkInbound(t, 41007, model.VLESS, `{"clients":[]}`)
 	winner := groupedRecoveryClient("Canonical@x")
+	winner.CreatedAt = 1700000000000
 	winner.Password, winner.Auth, winner.Secret = "canonical-password", "canonical-auth", "canonical-secret"
 	request := model.Client{Email: "canonical@x", SubID: winner.SubID, Enable: true}
 	svc, inbounds := &ClientService{}, &InboundService{}
@@ -113,9 +114,9 @@ func TestMixedCreateUsesIdentityCommittedDuringPreparation(t *testing.T) {
 	}
 	assertIdentity := func(where string, got *model.ClientRecord) {
 		t.Helper()
-		if got.Email != winner.Email || got.UUID != winner.ID || got.Password != winner.Password ||
+		if got.Email != winner.Email || got.CreatedAt != winner.CreatedAt || got.UUID != winner.ID || got.Password != winner.Password ||
 			got.Auth != winner.Auth || got.Secret != winner.Secret {
-			t.Errorf("%s did not retain the committed canonical identity", where)
+			t.Errorf("%s did not retain the committed canonical identity: got createdAt=%d want=%d", where, got.CreatedAt, winner.CreatedAt)
 		}
 	}
 	record := lookupClientRecord(t, winner.Email)

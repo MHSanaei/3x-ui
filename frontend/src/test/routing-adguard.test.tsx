@@ -57,3 +57,24 @@ it('associates import counts with the saved URL across edits and removal', () =>
   view.rerender(renderLists([added]));
   expect(screen.queryByText(/1,250 accepted/)).toBeNull();
 });
+
+it('does not present the lists as active while the blocked outbound is disabled', () => {
+  const saved = 'https://filters.example/saved';
+  render(
+    <RoutingBasic
+      templateSettings={{
+        ...initial,
+        adGuardLists: [saved],
+        outbounds: [
+          ...initial.outbounds!,
+          { tag: 'blocked', protocol: 'blackhole', enabled: false },
+        ],
+      }}
+      setTemplateSettings={() => {}}
+      adGuardStats={{ [saved]: { accepted: 1250, skipped: 12, active: 1245 } }}
+    />,
+  );
+  const input = screen.getByRole<HTMLInputElement>('combobox', { name: 'AdGuard Home blocklists' });
+  expect(input.disabled).toBe(true);
+  expect(screen.queryByText(/1,245 active/)).toBeNull();
+});

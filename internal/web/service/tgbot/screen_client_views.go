@@ -268,9 +268,13 @@ func (t *Tgbot) renderPickerOnClient(chatID int64, email string, picker [][]tele
 // renderDraftPicker redraws the add-client draft with a value picker's rows
 // appended: the wizard's own card stays visible while a value is chosen.
 func (t *Tgbot) renderDraftPicker(chatID int64, draft *clientDraft, picker [][]telego.InlineKeyboardButton) {
-	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtons(draft)...)
+	t.renderDraftPickerWithSnapshot(chatID, draft, picker, t.resolveDraftFlow(draft.receiverInboundIDs))
+}
+
+func (t *Tgbot) renderDraftPickerWithSnapshot(chatID int64, draft *clientDraft, picker [][]telego.InlineKeyboardButton, snap draftFlowSnapshot) {
+	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtonsWithSnapshot(draft, snap)...)
 	rows = append(rows, picker...)
-	t.renderScreen(chatID, t.newScreen("wizard", t.BuildClientDraftMessage(draft), rows...))
+	t.renderScreen(chatID, t.newScreen("wizard", t.buildClientDraftMessage(draft, snap), rows...))
 }
 
 // adoptScreen marks the message the user is looking at as this chat's screen,
@@ -315,7 +319,8 @@ func (t *Tgbot) sendNoticeNoKeyboard(chatID int64, text string) {
 // wizardPrompt asks for a text value on the draft screen itself: the wizard owns
 // one message, so the question replaces the card; the reply keyboard is untouched.
 func (t *Tgbot) wizardPrompt(chatID int64, draft *clientDraft, prompt string) {
-	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtons(draft)...)
+	snap := t.resolveDraftFlow(draft.receiverInboundIDs)
+	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtonsWithSnapshot(draft, snap)...)
 	rows = append(rows, tu.InlineKeyboardRow(t.btn("tgbot.buttons.use_default", "add_client_default_info")))
 	t.renderScreen(chatID, t.newScreen("wizard", prompt, rows...))
 }
@@ -323,10 +328,11 @@ func (t *Tgbot) wizardPrompt(chatID int64, draft *clientDraft, prompt string) {
 // wizardInvalidInput redraws the draft with a rejection hint: the wizard keeps
 // ONE message, so a retry does not stack a hint under a stale card.
 func (t *Tgbot) wizardInvalidInput(chatID int64, draft *clientDraft) {
-	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtons(draft)...)
+	snap := t.resolveDraftFlow(draft.receiverInboundIDs)
+	rows := append([][]telego.InlineKeyboardButton{}, t.getCommonClientButtonsWithSnapshot(draft, snap)...)
 	rows = append(rows, tu.InlineKeyboardRow(t.btn("tgbot.buttons.use_default", "add_client_default_info")))
 	t.renderScreen(chatID, t.newScreen("wizard",
-		t.BuildClientDraftMessage(draft)+"\n\n"+t.I18nBot("tgbot.messages.incorrect_input"), rows...))
+		t.buildClientDraftMessage(draft, snap)+"\n\n"+t.I18nBot("tgbot.messages.incorrect_input"), rows...))
 }
 
 // screenInviteLink draws the invite link of a client as instructions plus the

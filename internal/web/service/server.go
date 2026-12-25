@@ -41,6 +41,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
@@ -1001,9 +1002,19 @@ var (
 )
 
 func (s *ServerService) GetXrayVersions() ([]string, error) {
-	const bufferSize = 8192
+	return s.GetXrayVersionsContext(context.Background())
+}
 
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, xrayReleasesURL, nil)
+func (s *ServerService) GetXrayVersionsContext(ctx context.Context) ([]string, error) {
+	const bufferSize = 8192
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, xrayReleasesURL, nil)
 	if reqErr != nil {
 		return nil, reqErr
 	}
@@ -1108,7 +1119,13 @@ func (s *ServerService) restartXrayService(origin XrayOrigin) error {
 	return nil
 }
 
-func (s *ServerService) downloadXRay(version string) (string, error) {
+func (s *ServerService) downloadXRayContext(ctx context.Context, version string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	osName := runtime.GOOS
 	arch := runtime.GOARCH
 
@@ -1139,7 +1156,7 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 	fileName := fmt.Sprintf("Xray-%s-%s.zip", osName, arch)
 	url := fmt.Sprintf("%s/%s/%s", xrayDownloadURL, version, fileName)
 	client := s.settingService.NewProxiedHTTPClient(60 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return "", reqErr
 	}
@@ -1179,7 +1196,7 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 	// Verify the archive against the SHA2-256 published in the release's .dgst
 	// sidecar before installing it. TLS protects the transport, not the artifact;
 	// a corrupted or tampered asset must not be installed and run as xray.
-	want, err := s.fetchXrayDigestSHA256(client, url+".dgst")
+	want, err := s.fetchXrayDigestSHA256Context(ctx, client, url+".dgst")
 	if err != nil {
 		return "", err
 	}
@@ -1205,7 +1222,17 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 // fetchXrayDigestSHA256 downloads the .dgst sidecar XTLS publishes next to each
 // release asset and returns the SHA2-256 hex digest it lists.
 func (s *ServerService) fetchXrayDigestSHA256(client *http.Client, dgstURL string) (string, error) {
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, dgstURL, nil)
+	return s.fetchXrayDigestSHA256Context(context.Background(), client, dgstURL)
+}
+
+func (s *ServerService) fetchXrayDigestSHA256Context(ctx context.Context, client *http.Client, dgstURL string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("download xray checksum: %w", err)
+	}
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, dgstURL, nil)
 	if reqErr != nil {
 		return "", fmt.Errorf("download xray checksum: %w", reqErr)
 	}
@@ -1241,22 +1268,22 @@ func parseXrayDigestSHA256(dgst []byte) (string, error) {
 	return "", fmt.Errorf("xray checksum: no SHA2-256 entry in digest")
 }
 
-func (s *ServerService) checkXrayCandidate(staged, version string) error {
-	_ = adGuardAssets.Acquire(context.Background(), 1)
-	defer adGuardAssets.Release(1)
-	cfg, err := s.xrayService.getXrayConfig(database.GetDB(), false)
-	if err != nil {
-		return err
-	}
-	defer panelOpenVPN.Release(cfg.OpenVPN)
-	if err := xray.CheckConfig(staged, cfg); err != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
-	}
-	return nil
+func (s *ServerService) UpdateXray(version string) error {
+	return s.UpdateXrayContext(context.Background(), version)
 }
 
-func (s *ServerService) UpdateXray(version string) error {
-	versions, err := s.GetXrayVersions()
+func (s *ServerService) UpdateXrayContext(ctx context.Context, version string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// One shared pre-swap budget bounds release lookup, download, staging, geofile
+	// wait, and validation before the transport write deadline expires.
+	prepCtx, cancelPrep := context.WithTimeout(ctx, xrayUpdatePreSwapTimeout)
+	defer cancelPrep()
+	if err := prepCtx.Err(); err != nil {
+		return err
+	}
+	versions, err := s.GetXrayVersionsContext(prepCtx)
 	if err != nil {
 		return err
 	}
@@ -1266,11 +1293,14 @@ func (s *ServerService) UpdateXray(version string) error {
 
 	// Keep the running core up until the swap. The download may need its panel egress
 	// bridge, and if the candidate fails the config check, clients stay on the old core.
-	zipFileName, err := s.downloadXRay(version)
+	zipFileName, err := s.downloadXRayContext(prepCtx, version)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(zipFileName)
+	if err := prepCtx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled before staging: %w", version, err)
+	}
 
 	zipFile, err := os.Open(zipFileName)
 	if err != nil {
@@ -1336,9 +1366,15 @@ func (s *ServerService) UpdateXray(version string) error {
 		return err
 	}
 	defer os.Remove(staged)
+	if err := prepCtx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled after staging: %w", version, err)
+	}
 
-	if err := s.checkXrayCandidate(staged, version); err != nil {
+	if err := s.prepareAndCheckStagedXray(prepCtx, version, staged, target); err != nil {
 		return err
+	}
+	if err := prepCtx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled before swap: %w", version, err)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -1357,6 +1393,172 @@ func (s *ServerService) UpdateXray(version string) error {
 		return fmt.Errorf("xray %s is installed, but the restart failed: %w", version, err)
 	}
 
+	return nil
+}
+
+var (
+	xrayUpdatePreSwapTimeout     = 12 * time.Minute
+	stagedGeofileDownloadTimeout = 10 * time.Minute
+)
+
+type stagedXrayAuthority struct {
+	generation      uint64
+	revocationGen   uint64
+	stopSeq         uint64
+	manuallyStopped bool
+}
+
+func captureStagedXrayAuthority() stagedXrayAuthority {
+	return stagedXrayAuthority{
+		generation:      database.ConnectionGeneration(),
+		revocationGen:   xrayState.currentRevocationGen(),
+		stopSeq:         xrayState.currentStopSeq(),
+		manuallyStopped: isManuallyStopped.Load(),
+	}
+}
+
+func (a stagedXrayAuthority) lifecycleUnchanged(cur stagedXrayAuthority) bool {
+	return a.generation == cur.generation &&
+		a.stopSeq == cur.stopSeq &&
+		a.manuallyStopped == cur.manuallyStopped
+}
+
+func snapshotOptionalExecutable(path string) (os.FileInfo, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return info, true, nil
+}
+
+func targetMatchesSnapshot(path string, before os.FileInfo, existed bool) bool {
+	cur, err := os.Stat(path)
+	if !existed {
+		return os.IsNotExist(err)
+	}
+	return err == nil && xray.SameExecutableFileInfo(before, cur)
+}
+
+// prepareAndCheckStagedXray fetches missing routing/scheduled geofiles and any
+// legacy-required unscheduled assets for staged, then validates a fresh config.
+func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, staged, target string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stagedSnap, err := xray.SnapshotExecutable(staged)
+	if err != nil {
+		return fmt.Errorf("xray %s staged binary could not be verified and was not installed: %w", version, err)
+	}
+	targetBefore, targetExisted, err := snapshotOptionalExecutable(target)
+	if err != nil {
+		return fmt.Errorf("xray %s target binary could not be inspected and was not installed: %w", version, err)
+	}
+
+	var xrayConfig *xray.Config
+	releasePlan := func() {
+		if xrayConfig != nil {
+			panelOpenVPN.Release(xrayConfig.OpenVPN)
+			xrayConfig = nil
+			adGuardAssets.Release(1)
+		}
+	}
+	defer releasePlan()
+	// The staged core reads the AdGuard files the config names, so a plan pins them until its check
+	// ends. A geo database download releases the plan, which lets list saves proceed meanwhile.
+	buildPlan := func() error {
+		if err := adGuardAssets.Acquire(ctx, 1); err != nil {
+			return err
+		}
+		cfg, err := s.xrayService.getXrayConfig(database.GetDB(), false)
+		if err != nil {
+			adGuardAssets.Release(1)
+			return err
+		}
+		xrayConfig = cfg
+		return nil
+	}
+
+	authority := captureStagedXrayAuthority()
+	if err := buildPlan(); err != nil {
+		return err
+	}
+
+	waitedForGeofiles := false
+	var freshConfigEpoch, freshRevocationGen uint64
+	baseMissing := missingGeofiles(xrayConfig)
+	_, legacyDownloadable, probeSnap, legacy := classifyCandidateUnscheduledGeofiles(ctx, xrayConfig, staged)
+	legacyConfirmed := legacy && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent()
+	required := baseMissing
+	if legacyConfirmed && len(legacyDownloadable) > 0 {
+		required = mergeGeofileNames(baseMissing, legacyDownloadable)
+	}
+	if len(required) > 0 && stagedSnap.MatchesCurrent() {
+		// Release the initial OpenVPN plan before waiting on network downloads.
+		releasePlan()
+		dlCtx, cancel := context.WithTimeout(ctx, stagedGeofileDownloadTimeout)
+		dlErr := downloadGeofileNamesContext(dlCtx, required)
+		cancel()
+		if dlErr != nil {
+			return fmt.Errorf("xray %s failed preparing required geo databases and was not installed: %w", version, dlErr)
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("xray %s installation was canceled during geo database download: %w", version, err)
+		}
+		if !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+			return fmt.Errorf("xray %s binary state changed before validation and was not installed", version)
+		}
+		afterDownload := captureStagedXrayAuthority()
+		if !authority.lifecycleUnchanged(afterDownload) || afterDownload.revocationGen != authority.revocationGen {
+			return fmt.Errorf("xray %s was not installed because panel state changed during geo database download; retry the update", version)
+		}
+		authority = afterDownload
+		waitedForGeofiles = true
+		// Capture build state right before rebuilding so post-download CheckConfig guards only wait paths.
+		freshConfigEpoch, freshRevocationGen = xrayState.currentBuildState()
+		if err := buildPlan(); err != nil {
+			return fmt.Errorf("xray %s failed to build current config after geo database download and was not installed: %w", version, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("xray %s installation was canceled before validation: %w", version, err)
+		}
+		stillMissing := missingGeofiles(xrayConfig)
+		if legacyConfirmed && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent() {
+			stillMissing = mergeGeofileNames(stillMissing, downloadableUnscheduledGeofiles(xrayConfig))
+		}
+		if len(stillMissing) > 0 {
+			return fmt.Errorf("xray %s requires newly referenced geo database %s and was not installed; retry the core switch", version, strings.Join(stillMissing, ", "))
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled before validation: %w", version, err)
+	}
+	if !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+		return fmt.Errorf("xray %s binary state changed before validation and was not installed", version)
+	}
+	checkErr := xray.CheckConfigContext(ctx, staged, xrayConfig)
+	releasePlan()
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("xray %s installation was canceled before swap: %w", version, err)
+	}
+	if !authority.lifecycleUnchanged(captureStagedXrayAuthority()) || !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+		return fmt.Errorf("xray %s was not installed because panel core state changed during validation; retry the update", version)
+	}
+	if waitedForGeofiles {
+		curEpoch, curRevocationGen := xrayState.currentBuildState()
+		if curEpoch != freshConfigEpoch || curRevocationGen != freshRevocationGen {
+			return fmt.Errorf("xray %s was not installed because panel configuration changed during validation; retry the update", version)
+		}
+	}
 	return nil
 }
 
@@ -1876,7 +2078,10 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 		tmp.Close()
 		defer os.Remove(tmpPath)
 
-		if err := database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath); err != nil {
+		err = s.withPostgresBackupProtection(func(*os.File) error {
+			return database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath)
+		})
+		if err != nil {
 			return nil, "", err
 		}
 		data, err := os.ReadFile(tmpPath)
@@ -2155,6 +2360,9 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 		dbReopened = false
 		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
 	}
+	if err := saveSettingOn(database.GetDB(), pgmaintenance.EnabledSettingKey, "false"); err != nil {
+		return common.NewErrorf("Imported DB but failed to disable automatic maintenance: %v", err)
+	}
 
 	if err := releaseRestore(); err != nil {
 		return err
@@ -2220,21 +2428,31 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 	if err != nil {
 		return nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
-	cmd.Env = env
-	// Stop waiting for the output pipes shortly after pg_dump is killed.
-	cmd.WaitDelay = 10 * time.Second
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+	var out bytes.Buffer
+	err = s.withPostgresBackupProtection(func(hostLock *os.File) error {
+		ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
+			"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
+		cmd.Env = env
+		if hostLock != nil {
+			cmd.ExtraFiles = []*os.File{hostLock}
 		}
-		return nil, common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		// Stop waiting for the output pipes shortly after pg_dump is killed.
+		cmd.WaitDelay = 10 * time.Second
+		var stderr bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return common.NewErrorf("pg_dump did not finish within %s; check that the PostgreSQL server is responding", pgDumpTimeout)
+			}
+			return common.NewErrorf("pg_dump failed: %v: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out.Bytes(), nil
 }
@@ -2328,6 +2546,108 @@ func checkRestrictedRestoreSQL(path string) error {
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
+// writePgRestoreListPreservingHostExtensions bypasses DROP/CREATE only for
+// the two installed, host-owned maintenance extensions.
+func writePgRestoreListPreservingHostExtensions(ctx context.Context, bin, dumpPath, listPath string) error {
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	list, err := cmd.Output()
+	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return fmt.Errorf("read PostgreSQL restore list: %w", contextErr)
+		}
+		return fmt.Errorf("read PostgreSQL restore list: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var installed []restoreExtension
+	if err := database.GetDB().WithContext(ctx).Raw(`SELECT e.extname AS name,
+		pg_catalog.pg_has_role(e.extowner, 'USAGE') AS owned,
+		EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+			JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+			JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+			WHERE d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass AND d.refobjid = e.oid
+			  AND d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.deptype = 'e'
+			  AND ((e.extname = 'pg_repack' AND n.nspname = 'repack' AND p.proname = 'repack_swap'
+			        AND p.proargtypes[0] = 'pg_catalog.oid'::pg_catalog.regtype AND p.pronargs = 1)
+			    OR (e.extname = 'pgstattuple' AND p.proname = 'pgstattuple_approx'
+			        AND p.proargtypes[0] = 'pg_catalog.regclass'::pg_catalog.regtype AND p.pronargs = 1))
+		) AS compatible
+		FROM pg_catalog.pg_extension e`).Scan(&installed).Error; err != nil {
+		return fmt.Errorf("inspect destination extensions: %w", err)
+	}
+	destination := make(map[string]restoreExtension, len(installed))
+	for _, e := range installed {
+		destination[e.Name] = e
+	}
+	filtered, err := filterPgRestoreList(list, destination)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(listPath, filtered, 0o600); err != nil {
+		return fmt.Errorf("write PostgreSQL restore list: %w", err)
+	}
+	return nil
+}
+
+func extensionRestoreEntry(line string) (name string, definition bool) {
+	if strings.HasPrefix(strings.TrimSpace(line), ";") {
+		return "", false
+	}
+	_, entry, ok := strings.Cut(line, ";")
+	if !ok {
+		return "", false
+	}
+	fields := strings.Fields(entry)
+	if len(fields) < 5 {
+		return "", false
+	}
+	entry = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(entry), fields[0]))
+	entry = strings.TrimSpace(strings.TrimPrefix(entry, fields[1]))
+	if name, ok := strings.CutPrefix(entry, "EXTENSION - "); ok {
+		return strings.TrimSpace(name), true
+	}
+	if name, ok := strings.CutPrefix(entry, "COMMENT - EXTENSION "); ok {
+		return strings.TrimSpace(name), false
+	}
+	return "", false
+}
+
+type restoreExtension struct {
+	Name       string
+	Owned      bool
+	Compatible bool
+}
+
+func filterPgRestoreList(list []byte, destination map[string]restoreExtension) ([]byte, error) {
+	var out strings.Builder
+	lines := strings.Split(strings.ReplaceAll(string(list), "\r\n", "\n"), "\n")
+	preserve := make(map[string]bool, 2)
+	for _, line := range lines {
+		name, definition := extensionRestoreEntry(line)
+		if !definition || (name != "pg_repack" && name != "pgstattuple") {
+			continue
+		}
+		extension, installed := destination[name]
+		if !installed {
+			return nil, fmt.Errorf("restore requires PostgreSQL extension %q on the destination", name)
+		}
+		if !extension.Owned {
+			if !extension.Compatible {
+				return nil, fmt.Errorf("restore requires a compatible host-managed PostgreSQL extension %q", name)
+			}
+			preserve[name] = true
+		}
+	}
+	for _, line := range lines {
+		name, _ := extensionRestoreEntry(line)
+		if !preserve[name] {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return []byte(out.String()), nil
+}
+
 const (
 	importKindUnknown = iota
 	importKindPgDump
@@ -2408,6 +2728,11 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 		if migrationErr != nil {
 			return migrationErr
 		}
+		if imported {
+			if err := saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false"); err != nil {
+				return err
+			}
+		}
 		return database.ClearPostgresRestorePending(db)
 	})
 	if migrationErr != nil {
@@ -2473,10 +2798,23 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 	if err := sqlFile.Close(); err != nil {
 		return err
 	}
+	listFile, err := os.CreateTemp("", "x-ui-pg-restore-*.list")
+	if err != nil {
+		return fmt.Errorf("stage PostgreSQL restore list: %w", err)
+	}
+	listPath := listFile.Name()
+	if err := listFile.Close(); err != nil {
+		_ = os.Remove(listPath)
+		return err
+	}
+	defer os.Remove(listPath)
+	if err := writePgRestoreListPreservingHostExtensions(prepare, bin, tempPath, listPath); err != nil {
+		return err
+	}
 	// Render completely before opening a transaction. If archive decoding fails,
 	// no partly emitted SQL can reach the destination.
 	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--use-list="+listPath, "--file", sqlFile.Name(), tempPath)
 	var stderr bytes.Buffer
 	render.Stderr = &stderr
 	if err := render.Run(); err != nil {

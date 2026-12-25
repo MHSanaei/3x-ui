@@ -489,6 +489,41 @@ type inboundOptionRow struct {
 
 const inboundOptionColumns = "inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision"
 
+// resolveInboundOptionRows fills hints for rows and rereads cache misses whole so
+// each row's metadata and hints share one revision.
+func resolveInboundOptionRows(db *gorm.DB, rows []inboundOptionRow, loadFull func([]int) ([]inboundOptionRow, error)) (map[int]inboundOptionRow, map[int]inboundOptionHints, error) {
+	fresh := make(map[int]inboundOptionRow, len(rows))
+	hints := make(map[int]inboundOptionHints, len(rows))
+	var missing []int
+	for _, r := range rows {
+		fresh[r.Id] = r
+		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
+			hints[r.Id] = cached
+		} else {
+			missing = append(missing, r.Id)
+		}
+	}
+	sort.Ints(missing)
+	for _, ids := range chunkInts(missing, sqlInChunk) {
+		full, err := loadFull(ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range full {
+			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
+			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
+			hints[r.Id] = derived
+			r.StreamSettings, r.Settings = "", ""
+			fresh[r.Id] = r
+		}
+	}
+	return fresh, hints, nil
+}
+
+func inboundOptionRowFlowCapable(r inboundOptionRow, h inboundOptionHints) bool {
+	return !r.DisableFlow && h.tlsFlowCapable
+}
+
 // GetInboundOptions reads the settings blobs only for inbounds whose structural
 // revision it has not derived hints for yet; row metadata is read on every call.
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
@@ -506,33 +541,15 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-
-	hints := make(map[int]inboundOptionHints, len(rows))
-	var missing []int
-	for _, r := range rows {
-		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
-			hints[r.Id] = cached
-		} else {
-			missing = append(missing, r.Id)
-		}
-	}
-	// A miss takes the whole row from the later read, so its metadata and hints
-	// share a revision; a row removed between the reads drops out of the list.
-	reread := make(map[int]inboundOptionRow, len(missing))
-	for _, ids := range chunkInts(missing, sqlInChunk) {
+	fresh, hints, err := resolveInboundOptionRows(db, rows, func(ids []int) ([]inboundOptionRow, error) {
 		var full []inboundOptionRow
-		if err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
+		err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
 			Where("inbounds.id IN ?", ids).
-			Scan(&full).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range full {
-			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
-			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
-			hints[r.Id] = derived
-			r.StreamSettings, r.Settings = "", ""
-			reread[r.Id] = r
-		}
+			Scan(&full).Error
+		return full, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]InboundOption, 0, len(rows))
@@ -541,8 +558,8 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		if !ok {
 			continue
 		}
-		if fresh, missed := reread[r.Id]; missed {
-			r = fresh
+		if updated, missed := fresh[r.Id]; missed {
+			r = updated
 		}
 		shareAddrStrategy := r.ShareAddrStrategy
 		if shareAddrStrategy == "node" {
@@ -559,7 +576,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Network:            h.network,
 			Security:           h.security,
 			TlsServerName:      h.tlsServerName,
-			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
+			TlsFlowCapable:     inboundOptionRowFlowCapable(r, h),
 			SsMethod:           h.ssMethod,
 			WgPublicKey:        h.wireguard.PublicKey,
 			WgMtu:              h.wireguard.MTU,
@@ -768,12 +785,22 @@ func (s *InboundService) GetClientsBySubId(inboundId int, subId string, observe 
 	return s.clientService.ListForInboundBySubId(nil, inboundId, subId, observe)
 }
 
+// GetClientsBySubIdWithContext is GetClientsBySubId with a request-local DB read.
+func (s *InboundService) GetClientsBySubIdWithContext(ctx context.Context, inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
+	return s.clientService.ListForInboundBySubId(database.GetDB().WithContext(ctx), inboundId, subId, observe)
+}
+
 // ListClientsForInbound returns every client attached to the inbound from the
 // normalized clients tables — the same source the running Xray config uses —
 // instead of parsing the embedded settings JSON, which can hold a stale UUID
 // after a client identity change (#6436).
 func (s *InboundService) ListClientsForInbound(inboundId int) ([]model.Client, error) {
 	return s.clientService.ListForInbound(nil, inboundId)
+}
+
+// ListClientsForInboundWithContext is ListClientsForInbound with a request-local DB read.
+func (s *InboundService) ListClientsForInboundWithContext(ctx context.Context, inboundId int) ([]model.Client, error) {
+	return s.clientService.ListForInbound(database.GetDB().WithContext(ctx), inboundId)
 }
 
 func (s *InboundService) GetAllEmails() ([]string, error) {
@@ -790,33 +817,156 @@ func (s *InboundService) GetAllEmails() ([]string, error) {
 	return emails, nil
 }
 
-// emailSubIDsForClients returns lower(email)→subId for just the emails being
-// checked. One clients row owns an email's identity, so the answer no longer
-// needs a scan of every inbound's settings JSON (#6252).
-func (s *InboundService) emailSubIDsForClients(clients []model.Client) (map[string]string, error) {
+type existingClientIdentity struct {
+	Email     string
+	SubID     string `gorm:"column:sub_id"`
+	CreatedAt int64  `gorm:"column:created_at"`
+	Ambiguous bool   `gorm:"-"`
+}
+
+func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[string]existingClientIdentity, error) {
 	emails := make([]string, 0, len(clients))
 	for i := range clients {
-		emails = append(emails, clients[i].Email)
-	}
-	result := make(map[string]string, len(emails))
-	db := database.GetDB()
-	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
-		var rows []struct {
-			Email string
-			SubID string `gorm:"column:sub_id"`
+		if clients[i].Email != "" {
+			emails = append(emails, clients[i].Email)
 		}
-		err := db.Model(&model.ClientRecord{}).
-			Select("email, sub_id").
+	}
+	result := make(map[string]existingClientIdentity, len(emails))
+	if len(emails) == 0 {
+		return result, nil
+	}
+	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
+		var rows []existingClientIdentity
+		if err := db.Model(&model.ClientRecord{}).
+			Select("email, sub_id, created_at").
 			Where("LOWER(email) IN ? OR email IN ?", batch, batch).
-			Scan(&rows).Error
-		if err != nil {
+			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			result[strings.ToLower(r.Email)] = r.SubID
+			key := strings.ToLower(r.Email)
+			if prev, exists := result[key]; exists {
+				if prev.Email != r.Email {
+					prev.Ambiguous = true
+					result[key] = prev
+				}
+				continue
+			}
+			result[key] = r
 		}
 	}
 	return result, nil
+}
+
+// emailIdentitiesForClients returns lower(email)→identity for just the checked
+// emails using the clients table instead of scanning every inbound's JSON (#6252).
+func (s *InboundService) emailIdentitiesForClients(clients []model.Client) (map[string]existingClientIdentity, error) {
+	return loadExistingClientIdentities(database.GetDB(), clients)
+}
+
+// normalizeImportedInboundClientsTx revalidates reuse inside tx and returns the
+// exact original→canonical email mappings for validated reused clients.
+func normalizeImportedInboundClientsTx(tx *gorm.DB, clients []model.Client, rawCreatedAt []int64, now int64) (map[string]string, map[string]string, bool, error) {
+	txIdentities, err := loadExistingClientIdentities(tx, clients)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if existEmail := checkEmailsExistAgainstIdentities(clients, txIdentities); existEmail != "" {
+		return nil, nil, false, common.NewError("Duplicate email:", existEmail)
+	}
+	seenLower := make(map[string]string, len(clients))
+	var canonicalByOriginal map[string]string
+	var canonicalByLower map[string]string
+	changed := false
+	for i := range clients {
+		orig := clients[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if prevOrig, dup := seenLower[lower]; dup && prevOrig != orig {
+			return nil, nil, false, common.NewError("Duplicate email:", orig)
+		}
+		seenLower[lower] = orig
+		rec, ok := txIdentities[lower]
+		if !ok {
+			continue
+		}
+		incomingTs := clients[i].CreatedAt
+		if i < len(rawCreatedAt) && rawCreatedAt[i] == 0 {
+			incomingTs = 0
+		}
+		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, incomingTs)
+		if nextCreated == 0 {
+			nextCreated = now
+		}
+		if rec.Email != orig {
+			if canonicalByOriginal == nil {
+				canonicalByOriginal = make(map[string]string)
+				canonicalByLower = make(map[string]string)
+			}
+			canonicalByOriginal[orig] = rec.Email
+			canonicalByLower[lower] = rec.Email
+			clients[i].Email = rec.Email
+			changed = true
+		}
+		if nextCreated != clients[i].CreatedAt {
+			clients[i].CreatedAt = nextCreated
+			changed = true
+		}
+	}
+	return canonicalByOriginal, canonicalByLower, changed, nil
+}
+
+// applyCanonicalImportClientStats maps associated imported stats onto validated
+// canonical emails and rejects ambiguous case collisions before persistence.
+func applyCanonicalImportClientStats(stats []xray.ClientTraffic, canonicalByOriginal, canonicalByLower map[string]string) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	seenLower := make(map[string]string, len(stats))
+	for i := range stats {
+		orig := stats[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if canon, ok := canonicalByOriginal[orig]; ok {
+			stats[i].Email = canon
+		} else if canon, ok := canonicalByLower[lower]; ok && orig != canon {
+			return common.NewError("Duplicate email:", orig)
+		}
+		if prevOrig, dup := seenLower[lower]; dup && (prevOrig != orig || canonicalByLower[lower] != "") {
+			return common.NewError("Duplicate email:", stats[i].Email)
+		}
+		seenLower[lower] = orig
+	}
+	return nil
+}
+
+func replaceInboundSettingsClients(rawSettings string, clients []model.Client) (string, error) {
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(rawSettings), &settings); err != nil || settings == nil {
+		return rawSettings, err
+	}
+	entries, ok := settings["clients"].([]any)
+	if !ok || len(entries) != len(clients) {
+		settings["clients"] = clients
+	} else {
+		for i := range clients {
+			if cm, ok := entries[i].(map[string]any); ok {
+				cm["email"] = clients[i].Email
+				cm["created_at"] = clients[i].CreatedAt
+				entries[i] = cm
+			}
+		}
+		settings["clients"] = entries
+	}
+	bs, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(bs), nil
 }
 
 // normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
@@ -878,6 +1028,9 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 		return err
 	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
+	}
+	if err := xray.CheckXhttpH2Params([]byte(inbound.StreamSettings)); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := xray.CheckStreamBuildCost([]byte(inbound.StreamSettings)); err != nil {
@@ -1661,11 +1814,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
-	existEmail, err := s.clientService.checkEmailsExistForClients(s, clients)
+	existingIdentities, err := s.emailIdentitiesForClients(clients)
 	if err != nil {
 		return inbound, false, err
 	}
-	if existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities); existEmail != "" {
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
 	}
 
@@ -1678,11 +1831,15 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		}
 	}
 
-	// Ensure created_at and updated_at on clients in settings
+	// Ensure created_at and updated_at on clients in settings and normalized delta match.
+	now := time.Now().Unix() * 1000
+	rawCreatedAt := make([]int64, len(clients))
+	for i := range clients {
+		rawCreatedAt[i] = clients[i].CreatedAt
+	}
 	if len(clients) > 0 {
 		var settings map[string]any
 		if err2 := json.Unmarshal([]byte(inbound.Settings), &settings); err2 == nil && settings != nil {
-			now := time.Now().Unix() * 1000
 			updatedClients := make([]model.Client, 0, len(clients))
 			for _, c := range clients {
 				if c.CreatedAt == 0 {
@@ -1694,6 +1851,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			settings["clients"] = updatedClients
 			if bs, err3 := json.MarshalIndent(settings, "", "  "); err3 == nil {
 				inbound.Settings = string(bs)
+				clients = updatedClients
 			} else {
 				logger.Debug("Unable to marshal inbound settings with timestamps:", err3)
 			}
@@ -1726,8 +1884,38 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 
 	needRestart := false
 	var postCommitApply func()
-	clientEmails := clientEmailsFromClients(clients)
+	baseInboundID := inbound.Id
+	baseSettings := inbound.Settings
+	baseClients := slices.Clone(clients)
+	baseStats := slices.Clone(inbound.ClientStats)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
+		inbound.Id = baseInboundID
+		inbound.Settings = baseSettings
+		txClients := slices.Clone(baseClients)
+		txStats := slices.Clone(baseStats)
+		inbound.ClientStats = txStats
+		if !s.FromNodeSync {
+			var canonicalByOriginal, canonicalByLower map[string]string
+			var changed bool
+			if len(txClients) > 0 {
+				var normErr error
+				canonicalByOriginal, canonicalByLower, changed, normErr = normalizeImportedInboundClientsTx(tx, txClients, rawCreatedAt, now)
+				if normErr != nil {
+					return normErr
+				}
+			}
+			if err := applyCanonicalImportClientStats(txStats, canonicalByOriginal, canonicalByLower); err != nil {
+				return err
+			}
+			if changed {
+				updatedSettings, sErr := replaceInboundSettingsClients(baseSettings, txClients)
+				if sErr != nil {
+					return sErr
+				}
+				inbound.Settings = updatedSettings
+			}
+		}
+		clientEmails := clientEmailsFromClients(txClients)
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1803,7 +1991,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		for _, client := range clients {
+		for _, client := range txClients {
 			if statEmails[client.Email] {
 				continue
 			}
@@ -1811,7 +1999,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, txClients); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
@@ -2195,6 +2383,7 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	defer InvalidateSubData()
+	dbGen := database.ConnectionGeneration()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, err
@@ -2211,7 +2400,16 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 
 	db := database.GetDB()
 	changed := false
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	var turn *nodeConfigTurn
+	defer func() {
+		if turn != nil {
+			turn.release()
+		}
+	}()
+	if err := runSerializedTxThen(func(tx *gorm.DB) error {
+		if database.ConnectionGeneration() != dbGen {
+			return ErrDatabaseRestoring
+		}
 		var stored model.Inbound
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
 			return err
@@ -2246,6 +2444,10 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
+	}, func() {
+		if changed && inbound.NodeID != nil {
+			turn = reserveNodeConfigTurn(*inbound.NodeID, id, nodeClientDelta)
+		}
 	}); err != nil {
 		return false, err
 	}
@@ -2256,6 +2458,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		xrayState.noteConfigChange()
 	}
 	inbound.Enable = enable
+	if inbound.NodeID != nil && turn == nil {
+		return false, nil
+	}
 
 	needRestart := false
 	rt, push, _, perr := s.nodePushPlan(inbound)
@@ -2270,8 +2475,35 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	// settings/client history and just flips the enable flag.
 	if inbound.NodeID != nil {
 		if push {
-			if err := rt.UpdateInbound(context.Background(), inbound, inbound); err != nil {
+			ctx, cancel := nodePushContext()
+			defer cancel()
+			if !turn.wait(ctx) || !turn.queue.acquireLive() {
+				return false, nil
+			}
+			defer turn.queue.releaseLive()
+			nodeID := *inbound.NodeID
+			if err := checkNodeDeliveryPeer(ctx, db, rt, nodeID, dbGen); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
+				return false, nil
+			}
+			if err := rt.UpdateInbound(ctx, inbound, inbound); err != nil {
+				if remote, ok := rt.(*runtime.Remote); ok {
+					remote.ForgetPushedInbound(inbound.Tag)
+				}
 				logger.Warning("SetInboundEnable: remote UpdateInbound on", rt.Name(), "failed:", err)
+			} else if rem, ok := rt.(*runtime.Remote); ok {
+				fp := runtime.InboundWireFingerprint(inbound, nodeID)
+				if pErr := persistInboundDeliveredFingerprint(ctx, deliveredFingerprintGuard{
+					inboundID:  inbound.Id,
+					nodeID:     nodeID,
+					generation: dbGen,
+					remote:     rem,
+				}, fp); pErr != nil {
+					rem.ForgetPushedInbound(inbound.Tag)
+					logger.Warningf("SetInboundEnable: persist delivered baseline for node %d inbound %d failed: %v", nodeID, inbound.Id, pErr)
+				}
 			}
 		}
 		return false, nil

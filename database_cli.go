@@ -12,10 +12,22 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/pgmaintenance"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func openPanelDatabase(finish func(*gorm.DB) error) (*database.MaintenanceLease, error) {
+	if config.GetDBKind() == database.DialectPostgres {
+		ctx, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
+		defer cancel()
+		hostLock, err := pgmaintenance.AcquirePanelHostGuard(ctx, config.GetDBDSN())
+		if err != nil {
+			return nil, err
+		}
+		if hostLock != nil {
+			defer hostLock.Close()
+		}
+	}
 	lease, err := database.AcquireStartupMaintenance(context.Background())
 	if err != nil {
 		return nil, err
@@ -24,6 +36,25 @@ func openPanelDatabase(finish func(*gorm.DB) error) (*database.MaintenanceLease,
 		return nil, errors.Join(err, database.CloseDB(), lease.Close())
 	}
 	return lease, nil
+}
+
+var (
+	startupMaintenanceWait  = 35 * time.Minute
+	startupMaintenanceRetry = 5 * time.Second
+)
+
+func openPanelDatabaseForStartup(finish func(*gorm.DB) error) (*database.MaintenanceLease, error) {
+	deadline := time.Now().Add(startupMaintenanceWait)
+	for {
+		lease, err := openPanelDatabase(finish)
+		if err == nil || config.GetDBKind() != database.DialectPostgres ||
+			(!errors.Is(err, database.ErrMaintenanceBusy) && !errors.Is(err, pgmaintenance.ErrMaintenanceActive)) ||
+			!pgmaintenance.ActivePanelCompaction(config.GetDBDSN()) || time.Now().After(deadline) {
+			return lease, err
+		}
+		log.Printf("database startup waiting for PostgreSQL maintenance lease: %v", err)
+		time.Sleep(startupMaintenanceRetry)
+	}
 }
 
 func recoverPendingPostgresRestore(db *gorm.DB) error {
@@ -37,6 +68,9 @@ func recoverPendingPostgresRestore(db *gorm.DB) error {
 	if err := (&service.InboundService{}).MigrateDBOn(db); err != nil {
 		return fmt.Errorf("retry pending PostgreSQL restore migration: %w", err)
 	}
+	if err := service.DisablePostgresAutoMaintenanceOn(db); err != nil {
+		return fmt.Errorf("disable automatic maintenance after pending restore: %w", err)
+	}
 	return database.ClearPostgresRestorePending(db)
 }
 
@@ -49,11 +83,28 @@ func closePanelDatabase(lease *database.MaintenanceLease) {
 // Routine CLI commands can use an already initialized database while a panel is running.
 func withCLIWorkingDatabase(work func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
-	lease, err := database.TryConfiguredMaintenance(ctx, true)
+	var hostLock *os.File
+	var lease *database.MaintenanceLease
+	var err error
+	if config.GetDBKind() == database.DialectPostgres {
+		hostLock, err = pgmaintenance.AcquirePanelHostGuard(ctx, config.GetDBDSN())
+	}
+	if err == nil {
+		lease, err = database.TryConfiguredMaintenance(ctx, true)
+	}
 	cancel()
 	if err == nil {
 		err = lease.InitDB(config.GetDBPath(), recoverPendingPostgresRestore)
-	} else if errors.Is(err, database.ErrMaintenanceBusy) {
+		if hostLock != nil {
+			err = errors.Join(err, hostLock.Close())
+			hostLock = nil
+		}
+	} else if errors.Is(err, database.ErrMaintenanceBusy) ||
+		(errors.Is(err, pgmaintenance.ErrMaintenanceActive) && pgmaintenance.ActivePanelCompaction(config.GetDBDSN())) {
+		if hostLock != nil {
+			_ = hostLock.Close()
+			hostLock = nil
+		}
 		wait, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
 		defer cancel()
 		lease, err = database.AcquireConfiguredMaintenance(wait, false)
@@ -63,6 +114,9 @@ func withCLIWorkingDatabase(work func() error) error {
 		}
 	}
 	if err != nil {
+		if hostLock != nil {
+			err = errors.Join(err, hostLock.Close())
+		}
 		if lease != nil {
 			err = errors.Join(err, database.CloseDB(), lease.Close())
 		}
@@ -118,6 +172,13 @@ func migrateDatabaseFile(src, dsn string) error {
 	return withSQLiteMaintenance(src, true, func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
 		defer cancel()
+		hostLock, err := pgmaintenance.AcquirePanelHostGuard(ctx, dsn)
+		if err != nil {
+			return fmt.Errorf("lock migration host: %w", err)
+		}
+		if hostLock != nil {
+			defer hostLock.Close()
+		}
 		lease, err := database.AcquirePostgresMaintenance(ctx, dsn, true)
 		if err != nil {
 			return fmt.Errorf("lock migration target: %w", err)

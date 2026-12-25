@@ -89,6 +89,7 @@ interface OutboundFormModalProps {
   outbound: Record<string, unknown> | null;
   existingTags: string[];
   dialerProxyTags?: string[];
+  disabledTags?: ReadonlySet<string>;
   onClose: () => void;
   onConfirm: (outbound: Record<string, unknown>) => void;
 }
@@ -98,6 +99,7 @@ export default function OutboundFormModal({
   outbound: outboundProp,
   existingTags,
   dialerProxyTags,
+  disabledTags,
   onClose,
   onConfirm,
   openvpnEnabled,
@@ -746,30 +748,25 @@ export default function OutboundFormModal({
                         protocol !== 'openvpn' && (
                           <SockoptForm
                             outboundTags={dialerProxyTags ?? existingTags}
+                            disabledTags={disabledTags}
                             warnMissingDialerProxy
                             showDomainStrategy={protocol !== 'freedom'}
                           />
                         )}
 
                       {protocol !== 'openvpn' && (
-                        <Controller
-                          control={methods.control}
-                          name="streamSettings.finalmask"
-                          render={({ field }) => (
-                            <FinalMaskField
-                              key={`${protocol}:${network}`}
-                              value={field.value}
-                              onChange={field.onChange}
-                              network={network}
-                              protocol={protocol}
-                              onKcpMtu={(mtu) =>
-                                methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
-                                  shouldDirty: true,
-                                })
-                              }
-                            />
-                          )}
-                        />
+                        <FormField name={['streamSettings', 'finalmask']} noStyle>
+                          <FinalMaskField
+                            key={`${protocol}:${network}`}
+                            network={network}
+                            protocol={protocol}
+                            onKcpMtu={(mtu) =>
+                              methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
+                                shouldDirty: true,
+                              })
+                            }
+                          />
+                        </FormField>
                       )}
 
                       <MultiplexForm protocol={protocol} network={network} flow={flow} />

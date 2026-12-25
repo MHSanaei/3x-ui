@@ -183,6 +183,14 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -529,6 +537,20 @@ export const SCHEMAS: Record<string, unknown> = {
       "subKeyFile": {
         "type": "string"
       },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
+      },
       "subListen": {
         "type": "string"
       },
@@ -857,6 +879,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -1121,6 +1145,18 @@ export const SCHEMAS: Record<string, unknown> = {
       "panelOutbound": {
         "type": "string"
       },
+      "postgresAutoMaintenanceEnabled": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "postgresAutoMaintenanceStatus": {
+        "example": "disabled",
+        "type": "string"
+      },
+      "postgresAutoMaintenanceTime": {
+        "nullable": true,
+        "type": "string"
+      },
       "publicIpRefreshMinutes": {
         "description": "0 stops refreshing the detected public IP after the first success.",
         "maximum": 10080,
@@ -1467,6 +1503,20 @@ export const SCHEMAS: Record<string, unknown> = {
       "subKeyFile": {
         "type": "string"
       },
+      "subLeakAlertEnable": {
+        "nullable": true,
+        "type": "boolean"
+      },
+      "subLeakAlertMaxIPs": {
+        "maximum": 100,
+        "minimum": 2,
+        "type": "integer"
+      },
+      "subLeakAlertWindowHours": {
+        "maximum": 168,
+        "minimum": 1,
+        "type": "integer"
+      },
       "subListen": {
         "type": "string"
       },
@@ -1696,6 +1746,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
+      "postgresAutoMaintenanceStatus",
       "publicIpRefreshMinutes",
       "publicIpv4Override",
       "publicIpv6Detect",
@@ -1805,6 +1856,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "subJsonURI",
       "subJsonUserAgentRegex",
       "subKeyFile",
+      "subLeakAlertMaxIPs",
+      "subLeakAlertWindowHours",
       "subListen",
       "subPath",
       "subPort",
@@ -5023,6 +5076,26 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundSummaryFallbackDefaults": {
+    "description": "InboundSummaryFallbackDefaults provides the match fields used when selecting a child.",
+    "properties": {
+      "alpn": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "alpn",
+      "name",
+      "path"
+    ],
+    "type": "object"
+  },
   "InboundSummaryRow": {
     "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
     "properties": {
@@ -5042,6 +5115,20 @@ export const SCHEMAS: Record<string, unknown> = {
       "expiryTime": {
         "format": "int64",
         "type": "integer"
+      },
+      "fallbackDefaults": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/InboundSummaryFallbackDefaults"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
       },
       "fallbackParent": {
         "anyOf": [
@@ -5063,6 +5150,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "lastTrafficResetTime": {
         "format": "int64",
+        "type": "integer"
+      },
+      "legacyFallbackMasterId": {
         "type": "integer"
       },
       "listen": {
@@ -6144,6 +6234,180 @@ export const SCHEMAS: Record<string, unknown> = {
       "fleet",
       "master",
       "nodes"
+    ],
+    "type": "object"
+  },
+  "NodePendingDeleteItem": {
+    "properties": {
+      "bindingStage": {
+        "example": "unbound",
+        "type": "string"
+      },
+      "email": {
+        "example": "alice@example.test",
+        "type": "string"
+      },
+      "lastAttemptAt": {
+        "example": 1700000060000,
+        "format": "int64",
+        "nullable": true,
+        "type": "integer"
+      },
+      "nextRetryAfterAt": {
+        "example": 1700000360000,
+        "format": "int64",
+        "nullable": true,
+        "type": "integer"
+      },
+      "queuedAt": {
+        "example": 1700000000000,
+        "format": "int64",
+        "nullable": true,
+        "type": "integer"
+      },
+      "reason": {
+        "example": "receiver_identity_mismatch",
+        "type": "string"
+      }
+    },
+    "required": [
+      "bindingStage",
+      "email",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "NodePendingDeleteReasonCounts": {
+    "properties": {
+      "boundPeerRequired": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "ordinary": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "originalIdentityUnavailable": {
+        "example": 1,
+        "format": "int64",
+        "type": "integer"
+      },
+      "other": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "receiverIdentityMismatch": {
+        "example": 2,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "boundPeerRequired",
+      "ordinary",
+      "originalIdentityUnavailable",
+      "other",
+      "receiverIdentityMismatch"
+    ],
+    "type": "object"
+  },
+  "NodePendingDeletesPage": {
+    "properties": {
+      "hasMore": {
+        "example": false,
+        "type": "boolean"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/NodePendingDeleteItem"
+        },
+        "type": "array"
+      },
+      "nextCursor": {
+        "example": "alice@example.test",
+        "type": "string"
+      },
+      "nodeId": {
+        "example": 2,
+        "type": "integer"
+      },
+      "summary": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/NodePendingDeletesSummary"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "required": [
+      "hasMore",
+      "items",
+      "nextCursor",
+      "nodeId"
+    ],
+    "type": "object"
+  },
+  "NodePendingDeletesRequest": {
+    "properties": {
+      "afterEmail": {
+        "example": "alice@example.test",
+        "type": "string"
+      },
+      "includeSummary": {
+        "example": true,
+        "nullable": true,
+        "type": "boolean"
+      },
+      "limit": {
+        "example": 50,
+        "nullable": true,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "NodePendingDeletesSummary": {
+    "properties": {
+      "countsByReason": {
+        "$ref": "#/components/schemas/NodePendingDeleteReasonCounts"
+      },
+      "nextRetryAfterAt": {
+        "example": 1700000300000,
+        "format": "int64",
+        "nullable": true,
+        "type": "integer"
+      },
+      "oldestQueuedAt": {
+        "example": 1700000000000,
+        "format": "int64",
+        "nullable": true,
+        "type": "integer"
+      },
+      "quarantined": {
+        "example": 3,
+        "format": "int64",
+        "type": "integer"
+      },
+      "totalPending": {
+        "example": 3,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "countsByReason",
+      "quarantined",
+      "totalPending"
     ],
     "type": "object"
   },
@@ -8082,6 +8346,19 @@ export const SCHEMAS: Record<string, unknown> = {
       "name",
       "privateKey",
       "publicKey"
+    ],
+    "type": "object"
+  },
+  "subscriptionPayload": {
+    "description": "subscriptionPayload carries the rendered body back to the browser.",
+    "properties": {
+      "content": {
+        "example": "c3Vic2NyaXB0aW9u",
+        "type": "string"
+      }
+    },
+    "required": [
+      "content"
     ],
     "type": "object"
   }

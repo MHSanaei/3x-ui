@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +11,14 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
@@ -282,7 +285,21 @@ func (a *ServerController) getXrayVersion(c *gin.Context) {
 
 // getPanelUpdateInfo retrieves the current and latest panel version.
 func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
-	info, err := a.panelService.GetUpdateInfo()
+	var (
+		info *panel.PanelUpdateInfo
+		err  error
+	)
+	switch channel := strings.TrimSpace(c.Query("channel")); channel {
+	case "":
+		info, err = a.panelService.GetUpdateInfo()
+	case string(version.ChannelStable):
+		info, err = a.panelService.GetUpdateInfoForChannel(version.ChannelStable)
+	case string(version.ChannelDev):
+		info, err = a.panelService.GetUpdateInfoForChannel(version.ChannelDev)
+	default:
+		jsonMsg(c, "invalid data", fmt.Errorf("invalid update channel %q", channel))
+		return
+	}
 	if err != nil {
 		logger.Debug("panel update check failed:", err)
 		c.JSON(http.StatusOK, entity.Msg{Success: false})
@@ -291,10 +308,47 @@ func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
 	jsonObj(c, info, nil)
 }
 
+const (
+	installXrayRoute     = "/panel/api/server/installXray/:version"
+	installXrayWriterKey = "installXrayResponseController"
+)
+
+// Transport write deadline leaves headroom past the 12m pre-swap budget for swap
+// and reply delivery; upstream reverse proxies may enforce a shorter limit.
+var (
+	installXrayWriteTimeout = 15 * time.Minute
+	installXrayReplyTimeout = 30 * time.Second
+)
+
+var updateXrayForInstall = func(s *service.ServerService, ctx context.Context, version string) error {
+	return s.UpdateXrayContext(ctx, version)
+}
+
+// CaptureInstallXrayWriter preserves access to the transport's write deadline.
+// Register it before gzip, whose writer does not expose the underlying writer.
+func CaptureInstallXrayWriter(basePath string) gin.HandlerFunc {
+	route := strings.TrimRight(basePath, "/") + installXrayRoute
+	return func(c *gin.Context) {
+		if c.FullPath() == route {
+			c.Set(installXrayWriterKey, http.NewResponseController(c.Writer))
+		}
+	}
+}
+
 // installXray installs or updates Xray to the specified version.
 func (a *ServerController) installXray(c *gin.Context) {
+	var deadlines *http.ResponseController
+	if response, ok := c.Get(installXrayWriterKey); ok {
+		deadlines, _ = response.(*http.ResponseController)
+	}
+	if deadlines == nil {
+		deadlines = http.NewResponseController(c.Writer)
+	}
+	_ = deadlines.SetWriteDeadline(time.Now().Add(installXrayWriteTimeout))
+
 	version := c.Param("version")
-	err := a.serverService.UpdateXray(version)
+	err := updateXrayForInstall(&a.serverService, c.Request.Context(), version)
+	_ = deadlines.SetWriteDeadline(time.Now().Add(installXrayReplyTimeout))
 	jsonMsg(c, I18nWeb(c, "pages.index.xraySwitchVersionPopover"), err)
 }
 
@@ -330,10 +384,12 @@ func (a *ServerController) updatePanel(c *gin.Context) {
 		}
 	}
 	var obj any
+	msgKey := "pages.index.panelUpdateFailedTitle"
 	if err == nil {
+		msgKey = "pages.index.panelUpdateStartedPopover"
 		obj = gin.H{"runId": strconv.FormatInt(runID, 10)}
 	}
-	writeNodeMsgObj(c, I18nWeb(c, "pages.index.panelUpdateStartedPopover"), obj, err, func() *nodepb.Envelope {
+	writeNodeMsgObj(c, I18nWeb(c, msgKey), obj, err, func() *nodepb.Envelope {
 		if err != nil {
 			return &nodepb.Envelope{}
 		}

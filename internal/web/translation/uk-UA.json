@@ -166,6 +166,7 @@
       "xraySwitchClickDesk": "Вибирайте уважно, оскільки старіші версії можуть бути несумісними з поточними конфігураціями.",
       "updatePanel": "Оновити панель",
       "panelUpdateDesc": "Це оновить 3X-UI до останнього релізу та перезапустить сервіс панелі.",
+      "panelUpdateDockerNotice": "Ця панель запущена з Docker-образу і не може оновлюватися на місці. Завантажте налаштований образ із потрібним тегом і перестворіть контейнер на хості або оновіть вихідний код і перезберіть образ для Compose на основі збірки.",
       "currentPanelVersion": "Поточна версія панелі",
       "latestPanelVersion": "Остання версія панелі",
       "panelUpToDate": "Панель оновлено",
@@ -1352,6 +1353,10 @@
       "updateAvailable": "Доступне оновлення",
       "updateConfirmTitle": "Оновити {count} вузлів до останньої версії?",
       "updateConfirmContent": "Кожен вибраний вузол завантажить останній реліз і перезапуститься. Оновлюються лише увімкнені вузли в мережі.",
+      "updateChannelKeep": "Зберегти поточний канал кожного вузла",
+      "updateChannelStable": "Перемкнутися на стабільний канал",
+      "updateStableChannelWarning": "Перемикання dev-вузла на стабільний канал може знизити версію панелі; спочатку створіть резервну копію. Застосовується лише до цього оновлення й не змінює збережене налаштування каналу вузла.",
+      "updateUnsupportedVersion": "Кероване оновлення з вибором каналу потребує панель v3.4.1+ або збірку dev+<commit>; оновіть безпосередньо на вузлі.",
       "updateDevChannel": "Оновити до каналу розробки (останній коміт)",
       "testConnection": "Перевірити з'єднання",
       "connectionOk": "З'єднання в порядку ({ms} мс)",
@@ -1444,7 +1449,56 @@
       "pinnedCertPlaceholder": "SHA-256 у base64 або hex",
       "fetchPin": "Отримати",
       "pinFetched": "Поточний сертифікат вузла отримано",
-      "pinFetchFailed": "Не вдалося отримати сертифікат"
+      "pinFetchFailed": "Не вдалося отримати сертифікат",
+      "pendingDeletes": {
+        "title": "Pending Client Deletes",
+        "menuItem": "Pending Deletes",
+        "refresh": "Refresh",
+        "previous": "Previous",
+        "next": "Next",
+        "close": "Close",
+        "copyEmail": "Copy email",
+        "emailCopied": "Client email copied",
+        "copyFailed": "Could not copy email",
+        "loadError": "Failed to load pending client deletes.",
+        "emptyTitle": "No pending client deletes",
+        "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Після цієї сторінки немає відкладених видалень клієнтів",
+        "emptyLaterPageNote": "На попередніх сторінках усе ще можуть бути відкладені видалення. Скористайтеся «Назад» або «Оновити» для повторної перевірки.",
+        "totalPending": "Total pending",
+        "quarantined": "Quarantined",
+        "oldestQueued": "Oldest queued",
+        "earliestRetry": "Earliest eligible retry",
+        "earliestRetryHint": "Earliest nominal retry eligibility based on queue timers; not a guaranteed dispatch time (offline peers, move fences, or turn budgets may defer delivery).",
+        "unknownTime": "Unknown",
+        "neverAttempted": "Never attempted",
+        "eligibleNow": "Eligible now",
+        "pageInfo": "Page {page}",
+        "emailColumn": "Client email",
+        "reasonColumn": "Reason",
+        "stageColumn": "Binding stage",
+        "queuedAtColumn": "Queued",
+        "lastAttemptColumn": "Last attempt",
+        "nextRetryColumn": "Earliest eligible retry",
+        "guidanceTitle": "Safe recovery using existing panels",
+        "guidanceAbsent": "Already absent on the node: scheduled bound verification clears the exact ticket once storage and live runtime absence are confirmed.",
+        "guidanceOriginal": "Provably the original client to remove: verify against private backups or provisioning history and current node ownership, then delete it in the node panel so the next scheduled probe verifies and clears the ticket.",
+        "guidanceAttach": "Legitimate client that belongs on this master and node: create or attach it on the master to the desired inbound on this node to supersede only this node's ticket.",
+        "guidanceUnresolved": "Replacement, foreign-owned, unknown origin, or legacy node: keep both the node record and ticket intact, and upgrade legacy/downgraded nodes to a binding-capable version.",
+        "guidanceWarning": "Do not delete and re-enroll the node, run manual SQL edits, or clear config sync state.",
+        "reasons": {
+          "ordinary": "Ordinary retry",
+          "receiverIdentityMismatch": "Receiver identity mismatch",
+          "originalIdentityUnavailable": "Original identity unavailable",
+          "boundPeerRequired": "Bound peer upgrade required",
+          "unknownReason": "Other quarantine state"
+        },
+        "stages": {
+          "unbound": "Unbound",
+          "verificationOnly": "Verification only",
+          "bound": "Bound"
+        }
+      }
     },
     "settings": {
       "defaultTag": "Типово",
@@ -2179,7 +2233,32 @@
       "wechatReportTime": "Розклад звітів",
       "wechatReportTimeDesc": "Використовуйте вираз cron або шаблон, наприклад @daily.",
       "wechatEvents": "Сповіщення про події",
-      "wechatEventsDesc": "Виберіть події для сповіщень і порогові значення."
+      "wechatEventsDesc": "Виберіть події для сповіщень і порогові значення.",
+      "postgresMaintenance": {
+        "title": "Обслуговування PostgreSQL",
+        "descriptionText": "Перемикач задає бажаний стан; значок показує підтверджену готовність хоста. Запускається лише коли public.clients перевищує всі пороги роздування (bloat) і перевірки безпеки хоста успішні, використовуючи локальний часовий пояс сервера.",
+        "setupHint": "Щоб підготувати та зареєструвати цей хост, виконайте sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
+        "time": "Час обслуговування",
+        "timeDesc": "Щоденне вікно в локальному часі сервера HH:mm із запасом 5 хвилин. Зміни застосовуються без перезапуску панелі.",
+        "status": {
+          "disabled": "Вимкнено",
+          "ready": "Готово",
+          "not_configured": "Не налаштовано",
+          "unsupported": "Не підтримується",
+          "running": "Виконується",
+          "skipped": "Пропущено",
+          "last_run_successful": "Останній запуск успішний",
+          "recovery_required": "Потрібне відновлення"
+        }
+      },
+      "postgresMaintenanceInvalidTime": "Введіть час обслуговування у форматі HH:mm (24-годинний формат).",
+      "subLeakAlertEnable": "Можливе спільне використання підписки",
+      "subLeakAlertEnableDesc": "Доставку сповіщень не гарантовано. Зовнішні сервіси отримують зразки електронних адрес та IP клієнтів або префіксів IPv6 /64. Кілька адрес можуть бути нормою.",
+      "subLeakAlertMaxIPs": "Максимум різних адрес",
+      "subLeakAlertMaxIPsDesc": "За вичерпання місткості лічильник може показувати лише нижню межу.",
+      "subLeakAlertWindowHours": "Вікно виявлення (години)",
+      "subLeakAlertWindowHoursDesc": "Історія в пам’яті втрачається після перезавантаження налаштувань, перезапуску або витіснення записів. IPv6 групується за /64.",
+      "eventSubLeakDetected": "Можливе спільне використання підписки"
     },
     "xray": {
       "openvpnImport": {
@@ -2317,7 +2396,8 @@
         "dest": "Пункт призначення",
         "inbound": "Вхідний",
         "balancer": "Балансувальник",
-        "useComma": "Елементи, розділені комами"
+        "useComma": "Елементи, розділені комами",
+        "targetUnavailable": "Пропускається, доки {tag} вимкнено або недоступний."
       },
       "routing": {
         "dragToReorder": "Перетягніть для зміни порядку"
@@ -2483,7 +2563,19 @@
         "server": "Сервер",
         "city": "Місто",
         "allCities": "Усі міста",
-        "moveToTop": "Перемістити вгору"
+        "moveToTop": "Перемістити вгору",
+        "disableTitle": "Вимкнути {tag}?",
+        "disableHeader": "Доки ви не ввімкнете його знову:",
+        "disableRule": "Правило {label} пропускається",
+        "disableMasterRules": "Пропущені правила головної панелі: {n}",
+        "disableBalancer": "Балансувальник {tag} не працює (не лишилося цілей)",
+        "disableChained": "Вихідне підключення {tag} не працює (воно йде через це)",
+        "disableDefault": "Вихідним за замовчуванням стає {tag}",
+        "disableDefaultUntagged": "Вихідним за замовчуванням стане підключення {protocol} без тегу",
+        "disableFallThrough": "Трафік пропущеного правила переходить до наступного відповідного правила або до вихідного за замовчуванням.",
+        "lastEnabled": "Принаймні одне вихідне підключення має лишатися ввімкненим.",
+        "unavailable": "Недоступно",
+        "unavailableVia": "Підключається через {tag}, який вимкнено або недоступний."
       },
       "outboundSub": {
         "manage": "Підписки",
@@ -2807,7 +2899,9 @@
         "poolSize": "Розмір пулу"
       },
       "defaultOutbound": "Вихідний за замовчуванням",
-      "defaultOutboundDesc": "Трафік без збігу з правилами маршрутизації йде через цей вихідний (перший у списку)."
+      "defaultOutboundDesc": "Трафік без збігу з правилами маршрутизації йде через цей вихідний (перший у списку).",
+      "defaultOutboundSubscribed": "Вихідний за замовчуванням узято з підписки, бо її вихідний — перший активний у списку. Це можна змінити на сторінці вихідних.",
+      "untaggedOutbound": "Без тегу · {protocol}"
     },
     "hosts": {
       "addressActions": {
@@ -3036,6 +3130,16 @@
       "tgid_prompt": "🆔 Стандартний TG-користувач: {{ .ClientTGID }}\n\nНадішліть числовий id користувача, щоб прив'язати до клієнта, або - / none щоб очистити.",
       "cancel": "❌ Процес скасовано! \n\nВи можете знову розпочати, використовуючи /start у будь-який час. 🔄",
       "error_add_client": "⚠️ Помилка:\n\n {{ .error }}",
+      "flow_label": "🔀 Потік: {{ .Flow }}",
+      "flow_none": "Немає",
+      "flow_scope_note": "Потік застосовується лише до сумісних вхідних VLESS; інші прив’язані вхідні використовують «Немає».",
+      "flow_attach_hint": "Прив’яжіть сумісне вхідне VLESS, щоб вибрати потік.",
+      "flow_not_applicable": "Потік не застосовний: жодне прив’язане вхідне його не підтримує.",
+      "flow_check_failed": "⚠️ Не вдалося перевірити сумісність потоку для всіх прив’язаних вхідних.",
+      "flow_cleared": "Потік очищено: не залишилося жодного сумісного вхідного VLESS.",
+      "flow_not_supported": "Вибраний потік не підтримується жодним прив’язаним вхідним.",
+      "flow_saved_mismatch": "⚠️ Клієнта {{ .ClientEmail }} збережено, але запитаний потік {{ .Requested }} не застосовано (фактичний: {{ .Actual }}).",
+      "flow_verify_failed": "⚠️ Клієнта {{ .ClientEmail }} збережено, але перевірка потоку не вдалася: {{ .Error }}",
       "incorrect_input": "Ваш ввід невірний.\nФрази повинні бути без пробілів.\nПравильний приклад: aaaaaa\nНеправильний приклад: aaa aaa 🚫",
       "broadcastAskText": "📤 Розсилка: надішліть повідомлення для ваших клієнтів — текст, фото, відео, файл або цілий альбом.",
       "broadcastAlreadyRunning": "❗ Розсилка вже триває, зачекайте її завершення.",
@@ -3085,7 +3189,8 @@
       "guideAndroid": "🤖 <b>Android</b>\n1. Встановіть <b>v2rayNG</b> або <b>Hiddify</b> з Google Play.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку натисніть <b>+</b> → <b>Import from clipboard</b>.\n4. Оновіть підписку, оберіть сервер і підключіться.",
       "guideWindows": "🪟 <b>Windows</b>\n1. Встановіть <b>Hiddify</b> або <b>v2rayN</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
       "guideMacos": "💻 <b>macOS</b>\n1. Встановіть <b>Hiddify</b> або <b>V2Box</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
-      "guideLinux": "🐧 <b>Linux</b>\n1. Встановіть <b>Hiddify</b> (AppImage) або <b>Nekoray</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться."
+      "guideLinux": "🐧 <b>Linux</b>\n1. Встановіть <b>Hiddify</b> (AppImage) або <b>Nekoray</b>.\n2. Відкрийте сторінку посилань підписки в цьому боті та скопіюйте своє посилання.\n3. У застосунку додайте підписку та вставте посилання.\n4. Оновіть підписку, оберіть сервер і підключіться.",
+      "subLeakDetected": "Можливе спільне використання: {{ .Count }} різних адрес (межа {{ .Limit }}) за {{ .Hours }} год."
     },
     "buttons": {
       "closeKeyboard": "❌ Закрити клавіатуру",
@@ -3161,6 +3266,8 @@
       "successfulOperation": "✅ Операція успішна!",
       "errorOperation": "❗ Помилка в роботі.",
       "getInboundsFailed": "❌ Не вдалося отримати вхідні повідомлення.",
+      "inboundUnavailable": "❌ Це вхідне більше недоступне.",
+      "inboundCannotHostClients": "❌ Це вхідне не може містити клієнтів.",
       "getClientsFailed": "❌ Не вдалося отримати клієнтів.",
       "canceled": "❌ {{ .Email }}: Операцію скасовано.",
       "clientRefreshSuccess": "✅ {{ .Email }}: Клієнт успішно оновлено.",

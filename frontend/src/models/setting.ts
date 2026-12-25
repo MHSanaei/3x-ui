@@ -84,6 +84,9 @@ export class AllSetting {
   restartXrayOnClientDisable = true;
   restartXrayOnClientDepleted = true;
   nodeTrafficFetchTimeout = 4;
+  postgresAutoMaintenanceEnabled = false;
+  postgresAutoMaintenanceTime = '03:00';
+  postgresAutoMaintenanceStatus = 'disabled';
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';
@@ -91,6 +94,9 @@ export class AllSetting {
   subUpdates = 12;
   subRateLimitEnable = false;
   subRateLimit = 60;
+  subLeakAlertEnable = false;
+  subLeakAlertMaxIPs = 5;
+  subLeakAlertWindowHours = 24;
   subEncrypt = true;
   subURI = '';
   subJsonURI = '';

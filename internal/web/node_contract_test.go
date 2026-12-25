@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,10 +32,13 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+
+	"google.golang.org/protobuf/proto"
 )
 
 // nodeUnderContract serves the production router as a node and records every
@@ -812,7 +816,9 @@ var remoteMethodsOutsideContract = map[string]string{
 	"PreparePushedInboundAdvance": "local fingerprint bookkeeping",
 	"ForgetPushedInbound":         "local fingerprint bookkeeping",
 	"ForgetInbound":               "local bookkeeping for an inbound the node no longer has",
+	"MatchesDeliveryEnrollment":   "local enrollment and database generation verification",
 	"UpdatePanel":                 "replaces the node binary; node-sync is denied it on purpose (#6201)",
+	"UpdatePanelWithChannel":      "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 
 // A Remote method with no cell is how activeInbounds and bulkResetTraffic
@@ -854,5 +860,103 @@ func TestRoutingPushNeedsNodeAdminAuthority(t *testing.T) {
 				t.Fatalf("push with a %s token = %v, want it forbidden", tc.scope, err)
 			}
 		})
+	}
+}
+
+func TestUpdatePanelNeedsNodeAdminAuthority(t *testing.T) {
+	t.Setenv("XUI_IN_DOCKER", "true")
+	node := startContractNode(t)
+	scopes := []struct {
+		scope   string
+		allowed bool
+	}{
+		{model.ApiScopeAdmin, true},
+		{model.ApiScopeNodeAdmin, true},
+		{model.ApiScopeNodeSync, false},
+		{model.ApiScopeMonitor, false},
+	}
+	// Seed one token per scope once; reuse fresh Remote instances across wire modes.
+	u, _ := url.Parse(node.srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	for _, sc := range scopes {
+		token := "contract-" + sc.scope
+		if err := database.GetDB().Create(&model.ApiToken{
+			Name: "update-panel-" + sc.scope, Token: crypto.HashTokenSHA256(token), Enabled: true, Scope: sc.scope,
+		}).Error; err != nil {
+			t.Fatalf("seed %s token: %v", sc.scope, err)
+		}
+	}
+	f, tr := false, true
+	for _, protoMode := range []bool{false, true} {
+		wireName := "form"
+		if protoMode {
+			wireName = "protobuf"
+		}
+		for _, devCase := range []struct {
+			name string
+			dev  *bool
+		}{
+			{"omitted", nil},
+			{"false", &f},
+			{"true", &tr},
+		} {
+			for _, tc := range scopes {
+				t.Run(wireName+"/"+devCase.name+"/"+tc.scope, func(t *testing.T) {
+					token := "contract-" + tc.scope
+					if protoMode && tc.scope == model.ApiScopeMonitor {
+						// Monitor cannot prime caps via getWebCertFiles; exercise protobuf auth directly.
+						var body []byte
+						if devCase.dev != nil {
+							var merr error
+							body, merr = proto.Marshal(&nodepb.UpdatePanelRequest{Dev: devCase.dev})
+							if merr != nil {
+								t.Fatal(merr)
+							}
+						}
+						req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, node.srv.URL+"/panel/api/server/updatePanel", bytes.NewReader(body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+token)
+						req.Header.Set("Accept", wirecodec.MediaTypeProtobuf)
+						if devCase.dev != nil {
+							req.Header.Set("Content-Type", wirecodec.MediaTypeProtobuf)
+						}
+						resp, err := http.DefaultClient.Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer resp.Body.Close()
+						if resp.StatusCode != http.StatusForbidden {
+							t.Fatalf("monitor protobuf updatePanel status = %d, want 403", resp.StatusCode)
+						}
+						return
+					}
+					master := runtime.NewRemote(&model.Node{
+						Id: 1, Name: "contract-node", Scheme: "http", Address: u.Hostname(), Port: port,
+						BasePath: "/", ApiToken: token, Enable: true, AllowPrivateAddress: true,
+					}, nil)
+					if protoMode {
+						if _, err := master.GetWebCertFiles(context.Background()); err != nil {
+							t.Fatalf("prime protobuf caps (%s): %v", tc.scope, err)
+						}
+					}
+					err := master.UpdatePanelWithChannel(context.Background(), devCase.dev)
+					if err == nil {
+						t.Fatalf("expected Docker refusal or 403, got nil")
+					}
+					msg := err.Error()
+					if tc.allowed {
+						if !strings.Contains(msg, "Docker image") {
+							t.Fatalf("%s should reach handler Docker refusal, got: %v", tc.scope, err)
+						}
+						return
+					}
+					if !strings.Contains(msg, "403") && !strings.Contains(strings.ToLower(msg), "forbidden") {
+						t.Fatalf("%s should be forbidden (403), got: %v", tc.scope, err)
+					}
+				})
+			}
+		}
 	}
 }

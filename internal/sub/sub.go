@@ -13,10 +13,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/network"
@@ -25,8 +26,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// MaxSubscriptionDownloadBytes bounds panel-rendered subscription downloads fail-closed.
+const MaxSubscriptionDownloadBytes = maxRenderedBytes
+
+const SubscriptionDownloadTimeout = 15 * time.Second
+
+var (
+	ErrSubscriptionUnavailable     = errors.New("subscription server is unavailable")
+	ErrSubscriptionNotFound        = errors.New("subscription not found")
+	ErrSubscriptionJSONDisabled    = errors.New("json subscription is disabled")
+	ErrSubscriptionClashDisabled   = errors.New("clash subscription is disabled")
+	ErrSubscriptionInvalidID       = errors.New("invalid subscription id")
+	ErrSubscriptionInvalidFormat   = errors.New("unsupported subscription format")
+	ErrSubscriptionInvalidOrigin   = errors.New("subscription download configuration is invalid")
+	ErrSubscriptionPayloadTooLarge = errors.New("subscription payload exceeds size limit")
+	ErrSubscriptionHWIDBlocked     = errors.New("subscription download blocked by HWID policy")
+	ErrSubscriptionHWIDRequired    = errors.New("subscription requires a device HWID and cannot be downloaded from the panel")
+	ErrSubscriptionHWIDLimit       = errors.New("subscription device limit reached")
+	ErrSubscriptionHWIDDenied      = errors.New("subscription download denied by HWID policy")
+)
+
+// SubscriptionDownloadTarget separates an explicitly configured per-format URI
+// origin from the request-derived host used by ordinary subscription rendering.
+type SubscriptionDownloadTarget struct {
+	ConfiguredURI string
+	RequestHost   string
+}
+
 // Server represents the subscription server that serves subscription links and JSON configurations.
 type Server struct {
+	mu         sync.RWMutex
 	httpServer *http.Server
 	listener   net.Listener
 
@@ -35,6 +64,11 @@ type Server struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	closed bool
+
+	activeRenders int
+	renderDone    chan struct{}
+	stopCtrl      *SUBController
 }
 
 // NewServer creates a new subscription server instance with a cancellable context.
@@ -49,6 +83,17 @@ func NewServer() *Server {
 // initRouter configures the subscription server's Gin engine, middleware,
 // templates and static assets and returns the ready-to-use engine.
 func (s *Server) initRouter() (*gin.Engine, error) {
+	engine, ctrl, err := s.buildRouter()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.sub = ctrl
+	s.mu.Unlock()
+	return engine, nil
+}
+
+func (s *Server) buildRouter() (*gin.Engine, *SUBController, error) {
 	// Always run in release mode for the subscription server
 	gin.DefaultWriter = io.Discard
 	gin.DefaultErrorWriter = io.Discard
@@ -59,7 +104,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	subDomain, err := s.settingService.GetSubDomain()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if subDomain != "" {
@@ -72,27 +117,27 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	LinksPath, err := s.settingService.GetSubPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	JsonPath, err := s.settingService.GetSubJsonPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	ClashPath, err := s.settingService.GetSubClashPath()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subJsonEnable, err := s.settingService.GetSubJsonEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subClashEnable, err := s.settingService.GetSubClashEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	subPageEnable, err := s.settingService.GetSubPageEnable()
@@ -138,7 +183,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	Encrypt, err := s.settingService.GetSubEncrypt()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	RemarkTemplate, err := s.settingService.GetRemarkTemplate()
@@ -154,7 +199,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	// Off by default; an unreadable limit falls back to the default instead of failing the start.
 	subRateLimitEnable, err := s.settingService.GetSubRateLimitEnable()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var subRateLimiterInst *subRateLimiter
 	subRateTrustedCIDRs := service.DefaultTrustedProxyCIDRs
@@ -165,9 +210,10 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		}
 		subRateLimit = min(subRateLimit, subRateLimitMaxPerMinute)
 		subRateLimiterInst = newSubRateLimiter(subRateLimit, subRateLimitWindow)
-		if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
-			subRateTrustedCIDRs = value
-		}
+	}
+	// The rate limiter and the sharing alert both count the address a trusted proxy forwards.
+	if value, err := s.settingService.GetTrustedProxyCIDRs(); err == nil && strings.TrimSpace(value) != "" {
+		subRateTrustedCIDRs = value
 	}
 
 	SubJsonMux, err := s.settingService.GetSubJsonMux()
@@ -246,7 +292,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	SubEnableRouting, err := s.settingService.GetSubEnableRouting()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	SubRoutingRules, err := s.settingService.GetSubRoutingRules()
@@ -379,7 +425,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	g := engine.Group("/")
 
-	s.sub = NewSUBController(g,
+	ctrl := NewSUBController(g,
 		WithSUBPath(LinksPath),
 		WithSUBJsonPath(JsonPath),
 		WithSUBClashPath(ClashPath),
@@ -417,16 +463,20 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBIncyEnableRouting(SubIncyEnableRouting),
 		WithSUBIncyRoutingRules(SubIncyRoutingRules),
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),
+		WithSUBLeakObserver(subleak.Observe, subRateTrustedCIDRs),
 	)
 
-	return engine, nil
+	return engine, ctrl, nil
 }
 
 // Start initializes and starts the subscription server with configured settings.
 func (s *Server) Start() (err error) {
-	// This is an anonymous function, no function name
+	var ctrl *SUBController
 	defer func() {
 		if err != nil {
+			if ctrl != nil {
+				ctrl.Close()
+			}
 			_ = s.Stop()
 		}
 	}()
@@ -439,7 +489,7 @@ func (s *Server) Start() (err error) {
 		return nil
 	}
 
-	engine, err := s.initRouter()
+	engine, ctrl, err := s.buildRouter()
 	if err != nil {
 		return err
 	}
@@ -483,10 +533,12 @@ func (s *Server) Start() (err error) {
 	} else {
 		logger.Info("Sub server running HTTP on", listener.Addr())
 	}
-	s.listener = listener
 
-	s.httpServer = &http.Server{
+	httpServer := &http.Server{
 		Handler: engine,
+		BaseContext: func(net.Listener) context.Context {
+			return s.ctx
+		},
 		// The subscription server is the most exposed (public) listener; without
 		// these a few slow-header connections exhaust it (Slowloris). Mirrors the
 		// panel server timeouts in internal/web/web.go.
@@ -496,7 +548,19 @@ func (s *Server) Start() (err error) {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	go network.ServeHTTP(s.httpServer, listener, "Subscription server")
+	s.mu.Lock()
+	if s.closed || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		_ = listener.Close()
+		return context.Canceled
+	}
+	s.sub = ctrl
+	s.listener = listener
+	s.httpServer = httpServer
+	ctrl = nil
+	s.mu.Unlock()
+
+	go network.ServeHTTP(httpServer, listener, "Subscription server")
 
 	return nil
 }
@@ -508,25 +572,170 @@ func (s *Server) Stop() error {
 	return s.StopWithContext(ctx)
 }
 
-// StopWithContext drains subscription HTTP connections within the caller's deadline.
+// StopWithContext drains admitted renders and subscription HTTP connections within ctx.
 func (s *Server) StopWithContext(ctx context.Context) error {
-	s.cancel()
-	if s.sub != nil {
-		s.sub.Close()
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	var err1 error
-	var err2 error
-	if s.httpServer != nil {
-		err1 = s.httpServer.Shutdown(ctx)
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		s.cancel()
 	}
-	if s.listener != nil {
-		err2 = s.listener.Close()
-		if errors.Is(err2, net.ErrClosed) {
-			err2 = nil
+	ctrl := s.sub
+	s.sub = nil
+	httpServer := s.httpServer
+	s.httpServer = nil
+	listener := s.listener
+	s.listener = nil
+	renderDone := s.renderDone
+	if renderDone != nil && ctrl != nil {
+		s.stopCtrl = ctrl
+		ctrl = nil
+	}
+	s.mu.Unlock()
+
+	if ctrl != nil {
+		ctrl.Close()
+	}
+
+	var listenerErr error
+	if listener != nil && httpServer == nil {
+		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			listenerErr = err
 		}
 	}
-	return common.Combine(err1, err2)
+	var shutdownCh chan error
+	if httpServer != nil {
+		shutdownCh = make(chan error, 1)
+		go func() { shutdownCh <- httpServer.Shutdown(ctx) }()
+	}
+
+	var renderErr error
+	if renderDone != nil {
+		select {
+		case <-renderDone:
+		case <-ctx.Done():
+			renderErr = ctx.Err()
+		}
+	}
+	var shutdownErr error
+	if shutdownCh != nil && renderErr == nil {
+		select {
+		case err := <-shutdownCh:
+			if err != nil && !errors.Is(err, net.ErrClosed) {
+				shutdownErr = err
+			}
+		case <-ctx.Done():
+			shutdownErr = ctx.Err()
+		}
+	}
+	if renderErr != nil {
+		if listenerErr != nil {
+			return errors.Join(listenerErr, renderErr)
+		}
+		return renderErr
+	}
+	if shutdownErr != nil {
+		if listenerErr != nil {
+			return errors.Join(listenerErr, shutdownErr)
+		}
+		return shutdownErr
+	}
+	if listenerErr != nil {
+		return listenerErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// releaseRender marks one admitted render finished and releases the stopped
+// generation's controller after the last render exits.
+func (s *Server) releaseRender() {
+	var done chan struct{}
+	var ctrl *SUBController
+	s.mu.Lock()
+	s.activeRenders--
+	if s.activeRenders == 0 {
+		done = s.renderDone
+		s.renderDone = nil
+		if s.closed {
+			ctrl = s.stopCtrl
+			s.stopCtrl = nil
+		}
+	}
+	s.mu.Unlock()
+	if ctrl != nil {
+		ctrl.Close()
+	}
+	if done != nil {
+		close(done)
+	}
+}
+
+// RenderSubscriptionDownload renders one subscription download on the active controller.
+func (s *Server) RenderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
+	if s == nil {
+		return "", ErrSubscriptionUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	if s.closed || s.sub == nil || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return "", ErrSubscriptionUnavailable
+	}
+	ctrl := s.sub
+	serverCtx := s.ctx
+	if s.activeRenders == 0 {
+		s.renderDone = make(chan struct{})
+	}
+	s.activeRenders++
+	s.mu.Unlock()
+	defer s.releaseRender()
+
+	renderCtx, cancel := context.WithTimeout(ctx, SubscriptionDownloadTimeout)
+	defer cancel()
+	stop := context.AfterFunc(serverCtx, cancel)
+	defer stop()
+
+	content, err := ctrl.renderSubscriptionDownload(renderCtx, subID, format, target)
+	if err != nil {
+		if serverCtx.Err() != nil {
+			return "", ErrSubscriptionUnavailable
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		if renderErr := renderCtx.Err(); renderErr != nil {
+			return "", renderErr
+		}
+		return "", err
+	}
+	if err := renderCtx.Err(); err != nil {
+		if serverCtx.Err() != nil {
+			return "", ErrSubscriptionUnavailable
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", err
+	}
+	if serverCtx.Err() != nil {
+		return "", ErrSubscriptionUnavailable
+	}
+	return content, nil
 }
 
 // GetCtx returns the server's context for cancellation and deadline management.

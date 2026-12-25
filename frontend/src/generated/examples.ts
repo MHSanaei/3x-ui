@@ -51,6 +51,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -161,6 +163,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
     "subPageEnable": null,
     "subPath": "",
@@ -272,6 +277,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceStatus": "disabled",
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -382,6 +390,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
     "subPageEnable": null,
     "subPath": "",
@@ -1379,6 +1390,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "masterId": 0,
     "path": ""
   },
+  "InboundSummaryFallbackDefaults": {
+    "alpn": "",
+    "name": "",
+    "path": ""
+  },
   "InboundSummaryRow": {
     "counts": {
       "active": 0,
@@ -1391,9 +1407,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "enable": false,
     "excludeFromSub": false,
     "expiryTime": 0,
+    "fallbackDefaults": null,
     "fallbackParent": null,
     "id": 1,
     "lastTrafficResetTime": 0,
+    "legacyFallbackMasterId": 0,
     "listen": "",
     "network": "",
     "nextRefreshAt": 0,
@@ -1688,6 +1706,55 @@ export const EXAMPLES: Record<string, unknown> = {
     "nodes": [
       null
     ]
+  },
+  "NodePendingDeleteItem": {
+    "bindingStage": "unbound",
+    "email": "alice@example.test",
+    "lastAttemptAt": 1700000060000,
+    "nextRetryAfterAt": 1700000360000,
+    "queuedAt": 1700000000000,
+    "reason": "receiver_identity_mismatch"
+  },
+  "NodePendingDeleteReasonCounts": {
+    "boundPeerRequired": 0,
+    "ordinary": 0,
+    "originalIdentityUnavailable": 1,
+    "other": 0,
+    "receiverIdentityMismatch": 2
+  },
+  "NodePendingDeletesPage": {
+    "hasMore": false,
+    "items": [
+      {
+        "bindingStage": "unbound",
+        "email": "alice@example.test",
+        "lastAttemptAt": 1700000060000,
+        "nextRetryAfterAt": 1700000360000,
+        "queuedAt": 1700000000000,
+        "reason": "receiver_identity_mismatch"
+      }
+    ],
+    "nextCursor": "alice@example.test",
+    "nodeId": 2,
+    "summary": null
+  },
+  "NodePendingDeletesRequest": {
+    "afterEmail": "alice@example.test",
+    "includeSummary": true,
+    "limit": 50
+  },
+  "NodePendingDeletesSummary": {
+    "countsByReason": {
+      "boundPeerRequired": 0,
+      "ordinary": 0,
+      "originalIdentityUnavailable": 1,
+      "other": 0,
+      "receiverIdentityMismatch": 2
+    },
+    "nextRetryAfterAt": 1700000300000,
+    "oldestQueuedAt": 1700000000000,
+    "quarantined": 3,
+    "totalPending": 3
   },
   "NodeSnapshotAttachment": {
     "email": "user1",
@@ -2204,5 +2271,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "preSharedKey": "",
     "privateKey": "",
     "publicKey": ""
+  },
+  "subscriptionPayload": {
+    "content": "c3Vic2NyaXB0aW9u"
   }
 };

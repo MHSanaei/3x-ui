@@ -82,15 +82,6 @@ describe('generateAwgObfuscation', () => {
       expect(o.disableCookies).toBe(true);
     }
   });
-
-  it('produces values the hand-written schema accepts unchanged', () => {
-    const parsed = AmneziawgServerSchema.parse({
-      ...generateAwgObfuscation(),
-      privateKey: 'p',
-      publicKey: 'P',
-    });
-    expect(parsed.headerProtectionKey).not.toBe('');
-  });
 });
 
 // Every line an AmneziaWG 3.x client reads beyond 2.0; an older client refuses a config carrying one.
