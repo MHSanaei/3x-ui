@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dropdown, Space, Switch, Tag, Tooltip } from 'antd';
+import OutboundTransfer from './OutboundTransfer';
 import OutboundAvailabilityTag from './OutboundAvailabilityTag';
 import OpenVPNStatusTag from './OpenVPNStatusTag';
 import {
@@ -255,6 +256,12 @@ export default function OutboundCardList({
                   <span className="address-pill">{addr}</span>
                 </Tooltip>
               ))}
+            </div>
+          )}
+          {record.transfer && (
+            <div className="card-transfer">
+              <span>{t('pages.nodes.trafficMonitor.title')}</span>
+              <OutboundTransfer key={record.transfer.tag} check={record.transfer} />
             </div>
           )}
           {renderEgress(record.testKey)}

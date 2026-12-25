@@ -1587,6 +1587,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "status": "online",
     "telemetry": null,
     "tlsVerifyMode": "verify",
+    "trafficCheckInterval": 0,
+    "trafficFailureThreshold": 0,
+    "trafficProbeTag": "",
     "transitive": false,
     "unavailableMetrics": [
       ""
@@ -1661,7 +1664,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "port": 1,
     "remark": "",
     "scheme": "http",
-    "tlsVerifyMode": "verify"
+    "tlsVerifyMode": "verify",
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10,
+    "trafficProbeTag": "edge-v6"
   },
   "NodeOnlineObservation": {
     "failure": "fetch",
@@ -1741,6 +1747,15 @@ export const EXAMPLES: Record<string, unknown> = {
     "tcpCount": 75,
     "udpCount": 12,
     "uptimeSecs": 3600
+  },
+  "NodeTrafficCheck": {
+    "failures": 0,
+    "httpStatus": 503,
+    "lastCheck": 1700000000,
+    "lastSuccess": 1700000000,
+    "reason": "partial",
+    "status": "healthy",
+    "tag": "edge-v6"
   },
   "NodeTrafficSnapshotV1": {
     "activeInboundTree": {},
@@ -1824,6 +1839,10 @@ export const EXAMPLES: Record<string, unknown> = {
     "status": "online",
     "telemetry": null,
     "tlsVerifyMode": "verify",
+    "trafficCheck": null,
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10,
+    "trafficProbeTag": "edge-v6",
     "transitive": false,
     "unavailableMetrics": [
       ""
@@ -1853,6 +1872,19 @@ export const EXAMPLES: Record<string, unknown> = {
     "terminal": null,
     "truncated": false,
     "validated": false
+  },
+  "OutboundTrafficCheck": {
+    "managedByNode": false,
+    "nodeId": 0,
+    "tag": "edge-v6",
+    "trafficCheck": null,
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10
+  },
+  "OutboundTrafficRequest": {
+    "tag": "edge-v6",
+    "trafficCheckInterval": 300,
+    "trafficFailureThreshold": 10
   },
   "OutboundTraffics": {
     "down": 0,

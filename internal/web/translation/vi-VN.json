@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "Đang giám sát",
+      "transferOther": "Đang thử lại hoặc chưa rõ",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Lưu trữ",
@@ -1282,6 +1284,39 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Kiểm tra truyền dữ liệu",
+        "enable": "Kiểm tra truyền dữ liệu qua proxy",
+        "hint": "Chọn kết nối proxy đi trên máy chủ chính chuyển lưu lượng đến nút này. Mỗi lần kiểm tra, bảng điều khiển tải 64 KiB từ speed.cloudflare.com qua tuyến đó, ngay cả khi không có máy khách trực tuyến.",
+        "interval": "Khoảng cách giữa các lần kiểm tra (giây)",
+        "threshold": "Số lần lỗi trước khi cảnh báo",
+        "probeTag": "Kết nối proxy đi",
+        "invalidInterval": "Nhập từ 60 đến 3600 giây.",
+        "invalidThreshold": "Nhập từ 1 đến 10 lần lỗi liên tiếp.",
+        "invalidTag": "Chọn một kết nối proxy đi.",
+        "healthy": "Đạt",
+        "failed": "Không đạt",
+        "pending": "Đang thử lại",
+        "off": "Đã tắt giám sát",
+        "lastSuccess": "Lần kiểm tra thành công gần nhất",
+        "lastCheck": "Lần kiểm tra gần nhất",
+        "failures": "Số lần lỗi liên tiếp",
+        "method": "Tải 64 KiB qua HTTPS bằng proxy đã chọn trong vòng 15 giây.",
+        "healthyTip": "Đã nhận đủ 64 KiB.",
+        "failedTip": "Đã đạt ngưỡng lỗi.",
+        "pendingTip": "Chưa đạt ngưỡng lỗi.",
+        "unknownTip": "Chưa có kết quả kiểm tra gần đây.",
+        "disabledTip": "Đã tắt giám sát hoặc nút.",
+        "reasons": {
+          "timeout": "Đã hết thời gian chờ truyền dữ liệu",
+          "connection": "Không thể kết nối qua proxy",
+          "partial": "Dữ liệu chưa được truyền đầy đủ",
+          "response": "Phản hồi không mong đợi từ máy chủ kiểm tra",
+          "http": "Máy chủ kiểm tra trả về HTTP {status}",
+          "tester": "Dịch vụ kiểm tra cục bộ không khả dụng",
+          "route": "Proxy đầu ra không khả dụng"
+        }
+      },
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
       "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
       "configState": {
@@ -1812,6 +1847,8 @@
       "eventXrayCrash": "Sự cố",
       "eventNodeDown": "Ngừng hoạt động",
       "eventNodeUp": "Hoạt động",
+      "eventNodeTrafficFailed": "Kiểm tra truyền dữ liệu thất bại",
+      "eventNodeTrafficRecovered": "Kiểm tra truyền dữ liệu thành công trở lại",
       "eventCPUHigh": "CPU cao (%)",
       "requestFailed": "Yêu cầu thất bại",
       "smtpEncryption": "Mã hóa",
@@ -2212,6 +2249,9 @@
       "eventSubLeakDetected": "Nghi ngờ chia sẻ đăng ký"
     },
     "xray": {
+      "transferOff": "Tắt",
+      "transferManaged": "Bạn có thể cấu hình phép kiểm tra này trong mục Nút.",
+      "transferHint": "Bảng điều khiển tải 64 KiB từ speed.cloudflare.com qua kết nối đi này ngay cả khi máy khách không có lưu lượng. Cài đặt kiểm tra có hiệu lực ngay sau khi lưu.",
       "openvpnImport": {
         "wireguardProfileDetected": "Đây có vẻ là cấu hình WireGuard. Hãy chọn WireGuard làm giao thức kết nối đi.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Lỗi: {{ .Error }}",
       "eventNodeDown": "Node {{ .Name }} đã NGỪNG HOẠT ĐỘNG",
       "eventNodeUp": "Node {{ .Name }} đã HOẠT ĐỘNG",
+      "eventNodeTrafficFailed": "Vẫn truy cập được bảng điều khiển của nút nhưng kiểm tra truyền dữ liệu qua proxy thất bại {{ .Failures }} lần liên tiếp.",
+      "eventNodeTrafficRecovered": "Kiểm tra truyền dữ liệu qua proxy đã thành công trở lại.",
+      "eventOutboundTrafficFailed": "Kiểm tra truyền dữ liệu qua kết nối đi thất bại {{ .Failures }} lần liên tiếp.",
+      "eventOutboundTrafficRecovered": "Kiểm tra truyền dữ liệu qua kết nối đi đã thành công trở lại.",
       "eventLoginFallback": "Đăng nhập thất bại từ {{ .Source }}",
       "memoryThreshold": "Sử dụng bộ nhớ {{ .Percent }}% vượt quá ngưỡng {{ .Threshold }}%",
       "clientTrafficHigh": "Lưu lượng của khách hàng vượt {{ .Limit }} MB trong {{ .Minutes }} phút",

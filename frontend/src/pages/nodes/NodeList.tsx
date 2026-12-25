@@ -47,6 +47,7 @@ import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
+import TrafficStatus from './TrafficStatus';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import {
   isNodePanelUpdateAvailable,
@@ -665,6 +666,7 @@ export default function NodeList({
   const [historyId, setHistoryId] = useState<number>();
   const [showAddress, setShowAddress] = useState(false);
   const hasNodes = nodes.length > 0;
+  const showTrafficStatus = nodes.some((node) => !node.transitive && node.trafficCheckInterval);
   const samples = useMemo(() => nodes.map((node) => node.telemetry), [nodes]);
   const now = useTelemetryClock(samples, nodesUpdatedAt);
 
@@ -908,7 +910,19 @@ export default function NodeList({
         key: 'status',
         title: t('pages.nodes.status'),
         onCell: labelled(t('pages.nodes.status')),
-        render: (_value, row) => <HealthStatus node={row.node} relativeTime={relativeTime} />,
+        render: (_value, row) => (
+          <div className="node-cell-stack">
+            <HealthStatus node={row.node} relativeTime={relativeTime} />
+            {showTrafficStatus && !row.node.transitive && (
+              <TrafficStatus
+                tag={row.node.trafficProbeTag}
+                interval={row.node.enable ? row.node.trafficCheckInterval : 0}
+                threshold={row.node.trafficFailureThreshold}
+                result={row.node.status === 'online' ? row.node.trafficCheck : undefined}
+              />
+            )}
+          </div>
+        ),
       },
       {
         key: 'cpu',
@@ -1036,6 +1050,7 @@ export default function NodeList({
     selectable,
     selectedIds,
     showAddress,
+    showTrafficStatus,
     t,
   ]);
 

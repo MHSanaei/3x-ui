@@ -61,6 +61,7 @@ export const keys = {
   xray: {
     root: () => ['xray'] as const,
     config: () => ['xray', 'config'] as const,
+    trafficChecks: () => ['xray', 'trafficChecks'] as const,
     outboundsTraffic: () => ['xray', 'outboundsTraffic'] as const,
     openvpnStatus: () => ['xray', 'openvpnStatus'] as const,
     masterRouting: () => ['xray', 'masterRouting'] as const,

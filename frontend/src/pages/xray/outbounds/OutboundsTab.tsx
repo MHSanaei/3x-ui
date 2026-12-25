@@ -1,4 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -67,7 +68,9 @@ import {
   type ExternalOutbounds,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
-import { outboundTestKey } from '@/hooks/useXraySetting';
+import { useOutboundTrafficChecks } from '@/api/outboundTrafficChecks';
+import { keys } from '@/api/queryKeys';
+import { fetchXrayConfig, outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   XraySettingsValue,
   SetTemplate,
@@ -269,12 +272,34 @@ export default function OutboundsTab({
     [availability.outbounds],
   );
 
+  const tagCounts = useMemo(
+    () => outboundTagCounts(templateSettings?.outbounds),
+    [templateSettings?.outbounds],
+  );
+  const { data: saved } = useQuery({
+    queryKey: keys.xray.config(),
+    queryFn: fetchXrayConfig,
+    enabled: false,
+  });
+  const { data: checks, isError: checksUnavailable } = useOutboundTrafficChecks();
+  const transferChecks = useMemo(() => {
+    const eligible = new Map(checks?.map((check) => [check.tag, check]));
+    const savedRows = saved?.xraySetting?.outbounds;
+    if (!Array.isArray(savedRows) || checksUnavailable) return new Map<string, never>();
+    return new Map(savedRows.map((row) => [outboundTestKey(row), eligible.get(row.tag ?? '')]));
+  }, [saved, checks, checksUnavailable]);
+
   const rows = useMemo(
     () =>
       outbounds
         .map((outbound, key) => {
           const row: OutboundRow = { ...outbound, key, testKey: outboundTestKey(outbound) };
           row.lostVia = outboundLostVia(outbound, availability);
+          // A draft may reuse a saved tag for a different endpoint. A check always targets the saved route.
+          row.transfer =
+            row.lostVia === undefined && isEligibleTag(row.tag, tagCounts)
+              ? transferChecks.get(row.testKey)
+              : undefined;
           if (row.protocol?.toLowerCase() === 'openvpn') {
             row.openvpnStatus =
               !openvpnEnabled || row.settings?.disabled === true || row.lostVia !== undefined
@@ -287,7 +312,7 @@ export default function OutboundsTab({
           const tag = outboundTagValue(row);
           return tag === null || !isBalancerLoopbackTag(tag);
         }),
-    [outbounds, availability, openvpnEnabled, openvpnStatuses],
+    [outbounds, availability, openvpnEnabled, openvpnStatuses, tagCounts, transferChecks],
   );
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
@@ -295,10 +320,6 @@ export default function OutboundsTab({
   const masterRulesRef = useRef<MasterRules['rules']>([]);
   masterRulesRef.current = masterRouting.flatMap((master) => master.rules);
 
-  const tagCounts = useMemo(
-    () => outboundTagCounts(templateSettings?.outbounds),
-    [templateSettings?.outbounds],
-  );
   const isSelectable = useCallback(
     (row: OutboundRow) => isEligibleTag(row.tag, tagCounts),
     [tagCounts],
@@ -937,6 +958,7 @@ export default function OutboundsTab({
           />
         ) : (
           <Table
+            className={rows.some((row) => row.transfer) ? 'outbound-transfer-table' : undefined}
             columns={columns}
             dataSource={rows}
             rowKey={(r) => r.key}

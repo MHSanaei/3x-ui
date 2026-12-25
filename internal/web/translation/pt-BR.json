@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "Monitoradas",
+      "transferOther": "Nova tentativa ou sem dados",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Armazenamento",
@@ -1282,6 +1284,39 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Teste de transferência",
+        "enable": "Testar transferências via proxy",
+        "hint": "Selecione no servidor principal a saída proxy que encaminha o tráfego para este nó. Cada teste baixa 64 KiB de speed.cloudflare.com por essa rota, mesmo sem clientes conectados.",
+        "interval": "Intervalo de verificação (segundos)",
+        "threshold": "Falhas antes do alerta",
+        "probeTag": "Saída proxy",
+        "invalidInterval": "Informe de 60 a 3600 segundos.",
+        "invalidThreshold": "Informe de 1 a 10 falhas consecutivas.",
+        "invalidTag": "Selecione uma saída proxy.",
+        "healthy": "Sucesso",
+        "failed": "Falha",
+        "pending": "Tentando novamente",
+        "off": "Monitor desligado",
+        "lastSuccess": "Último teste bem-sucedido",
+        "lastCheck": "Último teste",
+        "failures": "Falhas consecutivas",
+        "method": "Baixar 64 KiB por HTTPS via proxy selecionado em até 15 segundos.",
+        "healthyTip": "Todos os 64 KiB foram recebidos.",
+        "failedTip": "O limite de falhas foi atingido.",
+        "pendingTip": "O limite de falhas ainda não foi atingido.",
+        "unknownTip": "Nenhum teste recente.",
+        "disabledTip": "O monitor ou o nó está desligado.",
+        "reasons": {
+          "timeout": "Tempo limite da transferência excedido",
+          "connection": "Não foi possível conectar pelo proxy",
+          "partial": "Transferência incompleta",
+          "response": "Resposta inesperada do servidor de teste",
+          "http": "O servidor de teste retornou HTTP {status}",
+          "tester": "Serviço de teste local indisponível",
+          "route": "Proxy de saída indisponível"
+        }
+      },
       "configSyncPending": "Sincronização da configuração pendente",
       "configSyncPaused": "Sincronização da configuração em pausa",
       "configState": {
@@ -1812,6 +1847,8 @@
       "eventXrayCrash": "Falha",
       "eventNodeDown": "Inativo",
       "eventNodeUp": "Ativo",
+      "eventNodeTrafficFailed": "Falha no teste de transferência",
+      "eventNodeTrafficRecovered": "Transferência restabelecida",
       "eventCPUHigh": "CPU alta (%)",
       "requestFailed": "Falha na requisição",
       "smtpEncryption": "Criptografia",
@@ -2212,6 +2249,9 @@
       "eventSubLeakDetected": "Possível compartilhamento da assinatura"
     },
     "xray": {
+      "transferOff": "Desligado",
+      "transferManaged": "Este teste é configurado em Nós.",
+      "transferHint": "O painel baixa 64 KiB de speed.cloudflare.com por esta saída mesmo sem tráfego de clientes. As configurações do teste entram em vigor ao salvar.",
       "openvpnImport": {
         "wireguardProfileDetected": "Esta parece ser uma configuração do WireGuard. Use WireGuard como protocolo de saída.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Erro: {{ .Error }}",
       "eventNodeDown": "O nó {{ .Name }} está INATIVO",
       "eventNodeUp": "O nó {{ .Name }} está ATIVO",
+      "eventNodeTrafficFailed": "O painel do nó responde, mas o teste de transferência via proxy falhou. Falhas consecutivas — {{ .Failures }}.",
+      "eventNodeTrafficRecovered": "O teste de transferência pelo proxy do nó voltou a funcionar.",
+      "eventOutboundTrafficFailed": "O teste de transferência pela saída falhou. Falhas consecutivas — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "O teste de transferência pela saída voltou a funcionar.",
       "eventLoginFallback": "Falha de login a partir de {{ .Source }}",
       "memoryThreshold": "Uso de memória {{ .Percent }}% excede o limite de {{ .Threshold }}%",
       "clientTrafficHigh": "Tráfego de cliente acima de {{ .Limit }} MB em {{ .Minutes }} minutos",

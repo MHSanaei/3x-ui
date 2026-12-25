@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "Monitored",
+      "transferOther": "Retrying or unknown",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Storage",
@@ -1412,6 +1414,39 @@
       "dialerProxyHint": "Enter the exact outbound tag in the final client configuration. The panel does not create or validate this outbound. Leave empty to unset. Unsupported subscription formats or protocols may not carry this option."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Transfer check",
+        "enable": "Check proxy transfers",
+        "hint": "Select the master’s proxy outbound that carries traffic to this node. Each check downloads 64 KiB from speed.cloudflare.com through that route, even without clients.",
+        "interval": "Check interval (seconds)",
+        "threshold": "Failures before alert",
+        "probeTag": "Proxy outbound",
+        "invalidInterval": "Enter 60 to 3600 seconds.",
+        "invalidThreshold": "Enter 1 to 10 consecutive failures.",
+        "invalidTag": "Select a proxy outbound.",
+        "healthy": "Passed",
+        "failed": "Failed",
+        "pending": "Retrying",
+        "off": "Monitor off",
+        "lastSuccess": "Last successful check",
+        "lastCheck": "Last check",
+        "failures": "Consecutive failures",
+        "method": "Download 64 KiB over HTTPS through the selected proxy within 15 seconds.",
+        "healthyTip": "All 64 KiB received.",
+        "failedTip": "Failure threshold reached.",
+        "pendingTip": "Below the failure threshold.",
+        "unknownTip": "No recent check available.",
+        "disabledTip": "Monitoring or the node is off.",
+        "reasons": {
+          "timeout": "Transfer timed out",
+          "connection": "Could not connect through the proxy",
+          "partial": "Incomplete transfer",
+          "response": "Unexpected test response",
+          "http": "Test endpoint returned HTTP {status}",
+          "tester": "Local tester unavailable",
+          "route": "Proxy outbound unavailable"
+        }
+      },
       "configSyncPending": "Config sync pending",
       "configSyncPaused": "Config sync paused",
       "configState": {
@@ -1946,6 +1981,8 @@
       "eventXrayCrash": "Crash",
       "eventNodeDown": "Down",
       "eventNodeUp": "Up",
+      "eventNodeTrafficFailed": "Transfer check failed",
+      "eventNodeTrafficRecovered": "Transfer check recovered",
       "eventCPUHigh": "CPU high (%)",
       "requestFailed": "Request failed",
       "smtpEncryption": "Encryption",
@@ -2342,6 +2379,9 @@
       "eventSubLeakDetected": "Suspected subscription sharing"
     },
     "xray": {
+      "transferOff": "Off",
+      "transferManaged": "This check is managed in Nodes.",
+      "transferHint": "The panel downloads 64 KiB from speed.cloudflare.com through this outbound, even without client traffic. Saving applies the check immediately.",
       "openvpnImport": {
         "wireguardProfileDetected": "This looks like a WireGuard configuration. Use the WireGuard outbound protocol.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Error: {{ .Error }}",
       "eventNodeDown": "Node {{ .Name }} is DOWN",
       "eventNodeUp": "Node {{ .Name }} is UP",
+      "eventNodeTrafficFailed": "The node panel is reachable, but the proxy transfer check failed ({{ .Failures }} in a row).",
+      "eventNodeTrafficRecovered": "The proxy transfer check is passing again.",
+      "eventOutboundTrafficFailed": "The outbound transfer check failed ({{ .Failures }} in a row).",
+      "eventOutboundTrafficRecovered": "The outbound transfer check is passing again.",
       "eventLoginFallback": "Login failed from {{ .Source }}",
       "memoryThreshold": "Memory Load {{ .Percent }}% exceeds the threshold of {{ .Threshold }}%",
       "clientTrafficHigh": "Client traffic over {{ .Limit }} MB within {{ .Minutes }} minutes",

@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "Dipantau",
+      "transferOther": "Mencoba lagi atau tidak diketahui",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Penyimpanan",
@@ -1282,6 +1284,39 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Pemeriksaan transfer",
+        "enable": "Periksa transfer melalui proksi",
+        "hint": "Pilih outbound proksi di server utama yang meneruskan lalu lintas ke simpul ini. Setiap pemeriksaan mengunduh 64 KiB dari speed.cloudflare.com melalui rute tersebut meski tidak ada klien yang terhubung.",
+        "interval": "Interval pemeriksaan (detik)",
+        "threshold": "Jumlah kegagalan sebelum peringatan",
+        "probeTag": "Outbound proksi",
+        "invalidInterval": "Masukkan 60 hingga 3600 detik.",
+        "invalidThreshold": "Masukkan 1 hingga 10 kegagalan berturut-turut.",
+        "invalidTag": "Pilih outbound proksi.",
+        "healthy": "Berhasil",
+        "failed": "Gagal",
+        "pending": "Mencoba lagi",
+        "off": "Pemantauan nonaktif",
+        "lastSuccess": "Pemeriksaan terakhir yang berhasil",
+        "lastCheck": "Pemeriksaan terakhir",
+        "failures": "Kegagalan berturut-turut",
+        "method": "Unduh 64 KiB melalui HTTPS lewat proksi terpilih dalam 15 detik.",
+        "healthyTip": "Seluruh 64 KiB diterima.",
+        "failedTip": "Ambang kegagalan tercapai.",
+        "pendingTip": "Ambang kegagalan belum tercapai.",
+        "unknownTip": "Tidak ada pemeriksaan terbaru.",
+        "disabledTip": "Pemantauan atau simpul nonaktif.",
+        "reasons": {
+          "timeout": "Batas waktu transfer terlampaui",
+          "connection": "Tidak dapat terhubung melalui proksi",
+          "partial": "Transfer tidak lengkap",
+          "response": "Respons server uji tidak sesuai harapan",
+          "http": "Server uji mengembalikan HTTP {status}",
+          "tester": "Layanan pengujian lokal tidak tersedia",
+          "route": "Proksi keluar tidak tersedia"
+        }
+      },
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
       "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "configState": {
@@ -1812,6 +1847,8 @@
       "eventXrayCrash": "Crash",
       "eventNodeDown": "Mati",
       "eventNodeUp": "Aktif",
+      "eventNodeTrafficFailed": "Pemeriksaan transfer gagal",
+      "eventNodeTrafficRecovered": "Transfer pulih",
       "eventCPUHigh": "CPU tinggi (%)",
       "requestFailed": "Permintaan gagal",
       "smtpEncryption": "Enkripsi",
@@ -2212,6 +2249,9 @@
       "eventSubLeakDetected": "Dugaan berbagi langganan"
     },
     "xray": {
+      "transferOff": "Mati",
+      "transferManaged": "Pemeriksaan ini diatur di menu Node.",
+      "transferHint": "Panel mengunduh 64 KiB dari speed.cloudflare.com melalui outbound ini meski tidak ada lalu lintas klien. Pengaturan pemeriksaan langsung berlaku setelah disimpan.",
       "openvpnImport": {
         "wireguardProfileDetected": "Ini tampaknya konfigurasi WireGuard. Gunakan WireGuard sebagai protokol keluar.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Kesalahan: {{ .Error }}",
       "eventNodeDown": "Node {{ .Name }} MATI",
       "eventNodeUp": "Node {{ .Name }} AKTIF",
+      "eventNodeTrafficFailed": "Panel simpul dapat dijangkau, tetapi pemeriksaan transfer melalui proksi gagal {{ .Failures }} kali berturut-turut.",
+      "eventNodeTrafficRecovered": "Pemeriksaan transfer melalui proksi simpul kembali berhasil.",
+      "eventOutboundTrafficFailed": "Pemeriksaan transfer melalui outbound gagal {{ .Failures }} kali berturut-turut.",
+      "eventOutboundTrafficRecovered": "Pemeriksaan transfer melalui outbound kembali berhasil.",
       "eventLoginFallback": "Gagal masuk dari {{ .Source }}",
       "memoryThreshold": "Penggunaan memori {{ .Percent }}% melebihi ambang batas {{ .Threshold }}%",
       "clientTrafficHigh": "Trafik klien melebihi {{ .Limit }} MB dalam {{ .Minutes }} menit",

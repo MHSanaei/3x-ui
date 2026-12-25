@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "已監控",
+      "transferOther": "重試中或未知",
       "cpu": "CPU",
       "swap": "交換空間",
       "storage": "儲存",
@@ -1282,6 +1284,39 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "傳輸檢查",
+        "enable": "檢查代理傳輸",
+        "hint": "在主面板選擇將流量轉送至此節點的代理出站。即使沒有用戶端上線，每次檢查仍會透過該路徑從 speed.cloudflare.com 下載 64 KiB。",
+        "interval": "檢查間隔（秒）",
+        "threshold": "發出警示前的連續失敗次數",
+        "probeTag": "代理出站",
+        "invalidInterval": "請輸入 60 到 3600 秒。",
+        "invalidThreshold": "請輸入 1 到 10 次連續失敗。",
+        "invalidTag": "請選擇一個代理出站。",
+        "healthy": "通過",
+        "failed": "失敗",
+        "pending": "重試中",
+        "off": "監控已關閉",
+        "lastSuccess": "上次檢查成功時間",
+        "lastCheck": "上次檢查時間",
+        "failures": "連續失敗次數",
+        "method": "在 15 秒內透過所選代理使用 HTTPS 下載 64 KiB。",
+        "healthyTip": "已完整接收 64 KiB。",
+        "failedTip": "已達失敗門檻。",
+        "pendingTip": "尚未達到失敗門檻。",
+        "unknownTip": "近期沒有檢查結果。",
+        "disabledTip": "監控或節點已關閉。",
+        "reasons": {
+          "timeout": "傳輸逾時",
+          "connection": "無法透過代理伺服器連線",
+          "partial": "傳輸未完成",
+          "response": "測試伺服器回應異常",
+          "http": "測試伺服器傳回 HTTP {status}",
+          "tester": "本機測試服務無法使用",
+          "route": "出站代理伺服器無法使用"
+        }
+      },
       "configSyncPending": "設定等待同步",
       "configSyncPaused": "設定同步已暫停",
       "configState": {
@@ -1812,6 +1847,8 @@
       "eventXrayCrash": "當機",
       "eventNodeDown": "離線",
       "eventNodeUp": "上線",
+      "eventNodeTrafficFailed": "傳輸檢查失敗",
+      "eventNodeTrafficRecovered": "傳輸檢查恢復",
       "eventCPUHigh": "CPU 偏高（%）",
       "requestFailed": "請求失敗",
       "smtpEncryption": "加密",
@@ -2212,6 +2249,9 @@
       "eventSubLeakDetected": "疑似共用訂閱"
     },
     "xray": {
+      "transferOff": "已關閉",
+      "transferManaged": "此檢查由「節點」管理。",
+      "transferHint": "即使沒有用戶端流量，面板也會透過此出站從 speed.cloudflare.com 下載 64 KiB 資料。檢查設定會在儲存後立即生效。",
       "openvpnImport": {
         "wireguardProfileDetected": "這似乎是 WireGuard 設定。請選擇 WireGuard 作為出站通訊協定。",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "錯誤：{{ .Error }}",
       "eventNodeDown": "節點 {{ .Name }} 已離線",
       "eventNodeUp": "節點 {{ .Name }} 已上線",
+      "eventNodeTrafficFailed": "節點面板可連線，但代理傳輸檢查連續失敗 {{ .Failures }} 次。",
+      "eventNodeTrafficRecovered": "代理傳輸檢查已恢復正常。",
+      "eventOutboundTrafficFailed": "出站傳輸檢查連續失敗 {{ .Failures }} 次。",
+      "eventOutboundTrafficRecovered": "出站傳輸檢查已恢復正常。",
       "eventLoginFallback": "來自 {{ .Source }} 的登入失敗",
       "memoryThreshold": "記憶體使用率 {{ .Percent }}% 超過閾值 {{ .Threshold }}%",
       "clientTrafficHigh": "客戶端流量在 {{ .Minutes }} 分鐘內超過 {{ .Limit }} MB",

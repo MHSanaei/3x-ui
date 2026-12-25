@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "Sledované",
+      "transferOther": "Opakovanie alebo neznámy stav",
       "cpu": "CPU",
       "swap": "Swap",
       "storage": "Úložisko",
@@ -1412,6 +1414,39 @@
       "dialerProxyHint": "Zadajte presnú značku outboundu z konečnej konfigurácie klienta. Panel tento outbound nevytvára ani neoveruje. Ak chcete hodnotu odstrániť, nechajte pole prázdne. Nepodporované formáty odberu alebo protokoly nemusia túto možnosť prenášať."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Kontrola prenosu",
+        "enable": "Kontrolovať prenos cez proxy",
+        "hint": "Na hlavnom serveri vyberte výstup proxy, ktorý smeruje prevádzku do tohto uzla. Pri každej kontrole sa touto trasou stiahne 64 KiB z webu speed.cloudflare.com, aj keď nie sú pripojení žiadni klienti.",
+        "interval": "Interval kontroly (sekundy)",
+        "threshold": "Počet zlyhaní pred upozornením",
+        "probeTag": "Výstup proxy",
+        "invalidInterval": "Zadajte 60 až 3600 sekúnd.",
+        "invalidThreshold": "Zadajte 1 až 10 zlyhaní za sebou.",
+        "invalidTag": "Vyberte výstup proxy.",
+        "healthy": "Úspech",
+        "failed": "Zlyhanie",
+        "pending": "Opakovanie",
+        "off": "Kontrola vypnutá",
+        "lastSuccess": "Posledná úspešná kontrola",
+        "lastCheck": "Posledná kontrola",
+        "failures": "Zlyhania za sebou",
+        "method": "Stiahnuť 64 KiB cez HTTPS cez vybraný proxy do 15 sekúnd.",
+        "healthyTip": "Prijatých všetkých 64 KiB.",
+        "failedTip": "Dosiahol sa limit zlyhaní.",
+        "pendingTip": "Limit zlyhaní ešte nebol dosiahnutý.",
+        "unknownTip": "Chýba aktuálna kontrola.",
+        "disabledTip": "Kontrola alebo uzol je vypnutý.",
+        "reasons": {
+          "timeout": "Vypršal časový limit prenosu",
+          "connection": "Nepodarilo sa pripojiť cez proxy",
+          "partial": "Neúplný prenos",
+          "response": "Neočakávaná odpoveď testovacieho servera",
+          "http": "Testovací server vrátil HTTP {status}",
+          "tester": "Lokálna testovacia služba nie je dostupná",
+          "route": "Výstupný proxy server nie je dostupný"
+        }
+      },
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
       "configState": {
@@ -1946,6 +1981,8 @@
       "eventXrayCrash": "Pád procesu",
       "eventNodeDown": "Nedostupný",
       "eventNodeUp": "Dostupný",
+      "eventNodeTrafficFailed": "Kontrola prenosu zlyhala",
+      "eventNodeTrafficRecovered": "Prenos obnovený",
       "eventCPUHigh": "Vysoké využitie CPU (%)",
       "requestFailed": "Požiadavka zlyhala",
       "smtpEncryption": "Šifrovanie",
@@ -2342,6 +2379,9 @@
       "eventSubLeakDetected": "Podozrenie na zdieľanie odberu"
     },
     "xray": {
+      "transferOff": "Vyp.",
+      "transferManaged": "Táto kontrola sa nastavuje v časti Servery.",
+      "transferHint": "Panel cez tento výstup stiahne 64 KiB z webu speed.cloudflare.com aj bez klientskej prevádzky. Nastavenia kontroly sa použijú ihneď po uložení.",
       "openvpnImport": {
         "wireguardProfileDetected": "Vyzerá to ako konfigurácia WireGuard. Vyberte WireGuard ako odchádzajúci protokol.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Chyba: {{ .Error }}",
       "eventNodeDown": "Server {{ .Name }} je NEDOSTUPNÝ",
       "eventNodeUp": "Server {{ .Name }} je DOSTUPNÝ",
+      "eventNodeTrafficFailed": "Panel uzla je dostupný, ale kontrola prenosu cez proxy zlyhala. Počet zlyhaní za sebou — {{ .Failures }}.",
+      "eventNodeTrafficRecovered": "Kontrola prenosu cez proxy uzla je opäť úspešná.",
+      "eventOutboundTrafficFailed": "Kontrola prenosu cez výstup zlyhala. Počet zlyhaní za sebou — {{ .Failures }}.",
+      "eventOutboundTrafficRecovered": "Kontrola prenosu cez výstup je opäť úspešná.",
       "eventLoginFallback": "Neúspešné prihlásenie z {{ .Source }}",
       "memoryThreshold": "Využitie pamäte {{ .Percent }}% prekročilo prah {{ .Threshold }}%",
       "clientTrafficHigh": "Prevádzka klienta prekročila {{ .Limit }} MB za {{ .Minutes }} min.",

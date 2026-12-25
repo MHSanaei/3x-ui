@@ -123,6 +123,16 @@ type OutboundTraffics struct {
 	Total int64  `json:"total" form:"total" gorm:"default:0"`
 }
 
+// OutboundMonitor is panel-local. Re-enabling a check creates a new ID to fence in-flight results.
+type OutboundMonitor struct {
+	ID               uint   `gorm:"primaryKey"`
+	Tag              string `gorm:"uniqueIndex;not null"`
+	RouteHash        string
+	IntervalSeconds  int
+	FailureThreshold int
+	State            string
+}
+
 // InboundClientIps stores IP addresses associated with inbound clients for access control.
 type InboundClientIps struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -946,6 +956,12 @@ type Node struct {
 	InboundSyncMode     string   `json:"inboundSyncMode" form:"inboundSyncMode" gorm:"column:inbound_sync_mode;default:all" validate:"omitempty,oneof=all selected"`
 	InboundTags         []string `json:"inboundTags" form:"inboundTags" gorm:"serializer:json;column:inbound_tags"`
 	OutboundTag         string   `json:"outboundTag" form:"outboundTag" gorm:"column:outbound_tag"`
+
+	// A zero interval leaves traffic monitoring off for existing installations.
+	TrafficCheckInterval    int    `json:"trafficCheckInterval" form:"trafficCheckInterval" gorm:"column:traffic_check_interval;default:0"`
+	TrafficFailureThreshold int    `json:"trafficFailureThreshold" form:"trafficFailureThreshold" gorm:"column:traffic_failure_threshold;default:10"`
+	TrafficProbeTag         string `json:"trafficProbeTag" form:"trafficProbeTag" gorm:"column:traffic_probe_tag;default:''"`
+	TrafficCheckState       string `json:"-" form:"-" gorm:"column:traffic_check_state;default:''"`
 
 	// Guid is the remote panel's stable self-identifier (its panelGuid),
 	// learned from each heartbeat. It is the globally stable node identity used

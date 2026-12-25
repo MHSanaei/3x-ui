@@ -149,6 +149,8 @@
       }
     },
     "index": {
+      "transferMonitored": "İzlenen",
+      "transferOther": "Yeniden deneniyor veya bilinmiyor",
       "cpu": "CPU",
       "swap": "Takas",
       "storage": "Depolama",
@@ -1282,6 +1284,39 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "trafficMonitor": {
+        "title": "Aktarım kontrolü",
+        "enable": "Proxy üzerinden aktarımı kontrol et",
+        "hint": "Ana sunucuda trafiği bu düğüme ileten proxy çıkışını seçin. Çevrimiçi istemci olmasa bile her kontrolde bu rota üzerinden speed.cloudflare.com adresinden 64 KiB indirilir.",
+        "interval": "Kontrol aralığı (saniye)",
+        "threshold": "Uyarı için gereken hata sayısı",
+        "probeTag": "Proxy çıkışı",
+        "invalidInterval": "60 ile 3600 saniye arasında bir değer girin.",
+        "invalidThreshold": "1 ile 10 arasında ardışık hata sayısı girin.",
+        "invalidTag": "Bir proxy çıkışı seçin.",
+        "healthy": "Başarılı",
+        "failed": "Başarısız",
+        "pending": "Yeniden deneniyor",
+        "off": "İzleme kapalı",
+        "lastSuccess": "Son başarılı kontrol",
+        "lastCheck": "Son kontrol",
+        "failures": "Ardışık hatalar",
+        "method": "Seçilen proxy üzerinden HTTPS ile 15 saniyede 64 KiB indirin.",
+        "healthyTip": "64 KiB verinin tamamı alındı.",
+        "failedTip": "Hata eşiğine ulaşıldı.",
+        "pendingTip": "Hata eşiğine henüz ulaşılmadı.",
+        "unknownTip": "Yakın zamanda kontrol yapılmadı.",
+        "disabledTip": "İzleme veya düğüm kapalı.",
+        "reasons": {
+          "timeout": "Aktarım zaman aşımına uğradı",
+          "connection": "Vekil sunucu üzerinden bağlantı kurulamadı",
+          "partial": "Aktarım tamamlanmadı",
+          "response": "Test sunucusundan beklenmeyen yanıt",
+          "http": "Test sunucusu HTTP {status} döndürdü",
+          "tester": "Yerel test hizmeti kullanılamıyor",
+          "route": "Çıkış vekil sunucusu kullanılamıyor"
+        }
+      },
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
       "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
       "configState": {
@@ -1812,6 +1847,8 @@
       "eventXrayCrash": "Çökme",
       "eventNodeDown": "Çevrimdışı",
       "eventNodeUp": "Çevrimiçi",
+      "eventNodeTrafficFailed": "Aktarım kontrolü başarısız",
+      "eventNodeTrafficRecovered": "Aktarım yeniden çalışıyor",
       "eventCPUHigh": "Yüksek CPU (%)",
       "requestFailed": "İstek başarısız oldu",
       "smtpEncryption": "Şifreleme",
@@ -2212,6 +2249,9 @@
       "eventSubLeakDetected": "Şüpheli abonelik paylaşımı"
     },
     "xray": {
+      "transferOff": "Kapalı",
+      "transferManaged": "Bu kontrol Düğümler bölümünden yönetilir.",
+      "transferHint": "Panel, istemci trafiği olmasa bile bu çıkış üzerinden speed.cloudflare.com adresinden 64 KiB indirir. Kontrol ayarları kaydedildiğinde hemen uygulanır.",
       "openvpnImport": {
         "wireguardProfileDetected": "Bu, bir WireGuard yapılandırmasına benziyor. Giden bağlantı protokolü olarak WireGuard'ı seçin.",
         "menu": "OpenVPN",
@@ -3110,6 +3150,10 @@
       "eventXrayCrashError": "Hata: {{ .Error }}",
       "eventNodeDown": "{{ .Name }} düğümü ÇEVRİMDIŞI",
       "eventNodeUp": "{{ .Name }} düğümü ÇEVRİMİÇİ",
+      "eventNodeTrafficFailed": "Düğüm paneline erişilebiliyor ancak proxy üzerinden aktarım kontrolü art arda {{ .Failures }} kez başarısız oldu.",
+      "eventNodeTrafficRecovered": "Düğümün proxy çıkışı üzerinden aktarım kontrolü yeniden başarılı.",
+      "eventOutboundTrafficFailed": "Çıkış üzerinden aktarım kontrolü art arda {{ .Failures }} kez başarısız oldu.",
+      "eventOutboundTrafficRecovered": "Çıkış üzerinden aktarım kontrolü yeniden başarılı.",
       "eventLoginFallback": "{{ .Source }} adresinden oturum açma başarısız",
       "memoryThreshold": "Bellek kullanımı {{ .Percent }}% eşiği {{ .Threshold }}% aşıyor",
       "clientTrafficHigh": "Kullanıcı trafiği {{ .Minutes }} dakika içinde {{ .Limit }} MB sınırını aştı",

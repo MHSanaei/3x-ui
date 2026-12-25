@@ -33,6 +33,8 @@ const GROUPS: NotificationGroupConfig[] = [
     events: [
       { key: 'node.down', label: 'eventNodeDown', settingKey: '' },
       { key: 'node.up', label: 'eventNodeUp', settingKey: '' },
+      { key: 'node.traffic.failed', label: 'eventNodeTrafficFailed', settingKey: '' },
+      { key: 'node.traffic.recovered', label: 'eventNodeTrafficRecovered', settingKey: '' },
     ],
   },
   {
