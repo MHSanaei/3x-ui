@@ -32,21 +32,19 @@ type subscriptionPayload struct {
 
 // subscriptionDownloadRenderer matches the active sub.Server download method.
 type subscriptionDownloadRenderer interface {
-	RenderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error)
-}
-
-type subscriptionRequestDownloadRenderer interface {
-	RenderSubscriptionDownloadForRequest(ctx context.Context, subID, format, configuredURI, requestHost string) (string, error)
+	RenderSubscriptionDownload(ctx context.Context, subID, format string, target sub.SubscriptionDownloadTarget) (string, error)
 }
 
 // downloadSubscription renders a subscription through the panel origin on the
 // active subscription server, avoiding cross-origin and mixed-content blocks.
 func (a *ClientController) downloadSubscription(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), sub.SubscriptionDownloadTimeout)
+	defer cancel()
+
 	c.Header("Cache-Control", "no-store, no-cache, must-revalidate")
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
 
-	ctx := c.Request.Context()
 	subId := c.Param("subId")
 	if !service.SubIDValid(subId) {
 		writeSubscriptionDownloadError(c, sub.ErrSubscriptionInvalidID)
@@ -81,16 +79,10 @@ func (a *ClientController) downloadSubscription(c *gin.Context) {
 		return
 	}
 
-	var content string
-	if direct, ok := renderer.(subscriptionRequestDownloadRenderer); ok {
-		content, err = direct.RenderSubscriptionDownloadForRequest(ctx, subId, string(format), configuredURI, requestHost)
-	} else {
-		publicOrigin := configuredURI
-		if strings.TrimSpace(publicOrigin) == "" {
-			publicOrigin = a.settingService.BuildSubURIBase(requestHost)
-		}
-		content, err = renderer.RenderSubscriptionDownload(ctx, subId, string(format), publicOrigin)
-	}
+	content, err := renderer.RenderSubscriptionDownload(ctx, subId, string(format), sub.SubscriptionDownloadTarget{
+		ConfiguredURI: configuredURI,
+		RequestHost:   requestHost,
+	})
 	if err != nil {
 		writeSubscriptionDownloadError(c, err)
 		return
@@ -134,6 +126,10 @@ func safeSubscriptionDownloadError(err error) (string, bool) {
 		return "unsupported subscription format", true
 	case errors.Is(err, sub.ErrSubscriptionInvalidOrigin):
 		return "subscription download configuration is invalid", true
+	case errors.Is(err, context.DeadlineExceeded):
+		return "subscription download timed out", true
+	case errors.Is(err, context.Canceled):
+		return "subscription download canceled", true
 	default:
 		return "", false
 	}

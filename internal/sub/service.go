@@ -231,7 +231,11 @@ func (s *SubService) prepareForRequest(host string) error {
 	var settings service.SubscriptionRenderSettings
 	var err error
 	if s.ctx != nil {
-		settings, err = s.settingService.GetSubscriptionRenderSettingsWithContext(s.ctx)
+		if s.strictDownload {
+			settings, err = s.settingService.GetSubscriptionRenderSettingsForDownload(s.ctx)
+		} else {
+			settings, err = s.settingService.GetSubscriptionRenderSettingsWithContext(s.ctx)
+		}
 		if err != nil {
 			return err
 		}
@@ -1109,23 +1113,40 @@ func (s *SubService) loadInboundsBySubId(subId string) ([]*model.Inbound, error)
 	return inbounds, nil
 }
 
+func loadInboundSettingsRow(db *gorm.DB, inboundId int) (string, error) {
+	var settings string
+	err := db.Model(&model.Inbound{}).Select("settings").Where("id = ?", inboundId).Row().Scan(&settings)
+	return settings, err
+}
+
 // WireGuard/AmneziaWG need their peers, and TUIC link generation reads embedded clients.
 // Other protocols can share cached settings without the clients array.
 func (s *SubService) subscriptionSettings(inbound *model.Inbound) (string, error) {
-	load := func() (string, error) {
-		var settings string
-		err := s.db().Model(&model.Inbound{}).Select("settings").Where("id = ?", inbound.Id).Row().Scan(&settings)
+	uncached := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG || inbound.Protocol == model.TUIC
+	if s.ctx == nil {
+		load := func() (string, error) { return loadInboundSettingsRow(database.GetDB(), inbound.Id) }
+		if uncached {
+			return load()
+		}
+		return s.settingsCache.settingsFor(inbound.Id, load)
+	}
+	loadCtx := func(ctx context.Context) (string, error) {
+		settings, err := loadInboundSettingsRow(database.GetDB().WithContext(ctx), inbound.Id)
 		if err != nil {
-			if ctxErr := s.contextErr(); ctxErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
 			}
+			return "", err
 		}
-		return settings, err
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return settings, nil
 	}
-	if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG || inbound.Protocol == model.TUIC {
-		return load()
+	if uncached {
+		return loadCtx(s.ctx)
 	}
-	return s.settingsCache.settingsFor(inbound.Id, load)
+	return s.settingsCache.settingsForContext(s.ctx, inbound.Id, loadCtx)
 }
 
 // indexStatsBySubId loads the traffic rows for just this subscriber's clients

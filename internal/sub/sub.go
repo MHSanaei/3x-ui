@@ -29,7 +29,7 @@ import (
 // MaxSubscriptionDownloadBytes bounds panel-rendered subscription downloads fail-closed.
 const MaxSubscriptionDownloadBytes = maxRenderedBytes
 
-const subscriptionDownloadTimeout = 15 * time.Second
+const SubscriptionDownloadTimeout = 15 * time.Second
 
 var (
 	ErrSubscriptionUnavailable     = errors.New("subscription server is unavailable")
@@ -51,8 +51,6 @@ var (
 type SubscriptionDownloadTarget struct {
 	ConfiguredURI string
 	RequestHost   string
-
-	resolveConfiguredURI bool
 }
 
 // Server represents the subscription server that serves subscription links and JSON configurations.
@@ -682,49 +680,7 @@ func (s *Server) releaseRender() {
 }
 
 // RenderSubscriptionDownload renders one subscription download on the active controller.
-// publicOrigin is validated as the request/base host; an explicitly configured per-format
-// URI keeps its documented last-resort advertised-host exception.
-func (s *Server) RenderSubscriptionDownload(ctx context.Context, subID, format, publicOrigin string) (string, error) {
-	if strings.TrimSpace(publicOrigin) == "" {
-		return "", ErrSubscriptionInvalidOrigin
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	host, err := parseDownloadOriginHost(publicOrigin)
-	if err != nil {
-		return "", err
-	}
-	return s.renderSubscriptionDownload(ctx, subID, format, SubscriptionDownloadTarget{
-		RequestHost:          host,
-		resolveConfiguredURI: true,
-	})
-}
-
-func (s *Server) configuredDownloadURI(ctx context.Context, format string) (string, error) {
-	switch format {
-	case "json":
-		return s.settingService.GetSubJsonURIWithContext(ctx)
-	case "clash":
-		return s.settingService.GetSubClashURIWithContext(ctx)
-	default:
-		return s.settingService.GetSubURIWithContext(ctx)
-	}
-}
-
-// RenderSubscriptionDownloadForRequest renders a download while keeping an explicit
-// per-format URI separate from the request host used as the normal fallback.
-func (s *Server) RenderSubscriptionDownloadForRequest(ctx context.Context, subID, format, configuredURI, requestHost string) (string, error) {
-	return s.renderSubscriptionDownload(ctx, subID, format, SubscriptionDownloadTarget{
-		ConfiguredURI: configuredURI,
-		RequestHost:   requestHost,
-	})
-}
-
-func (s *Server) renderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
+func (s *Server) RenderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
 	if s == nil {
 		return "", ErrSubscriptionUnavailable
 	}
@@ -749,27 +705,10 @@ func (s *Server) renderSubscriptionDownload(ctx context.Context, subID, format s
 	s.mu.Unlock()
 	defer s.releaseRender()
 
-	renderCtx, cancel := context.WithTimeout(ctx, subscriptionDownloadTimeout)
+	renderCtx, cancel := context.WithTimeout(ctx, SubscriptionDownloadTimeout)
 	defer cancel()
 	stop := context.AfterFunc(serverCtx, cancel)
 	defer stop()
-
-	if target.resolveConfiguredURI {
-		configuredURI, err := s.configuredDownloadURI(renderCtx, format)
-		if err != nil {
-			if serverCtx.Err() != nil {
-				return "", ErrSubscriptionUnavailable
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", ctxErr
-			}
-			if renderErr := renderCtx.Err(); renderErr != nil {
-				return "", renderErr
-			}
-			return "", err
-		}
-		target.ConfiguredURI = strings.TrimSpace(configuredURI)
-	}
 
 	content, err := ctrl.renderSubscriptionDownload(renderCtx, subID, format, target)
 	if err != nil {

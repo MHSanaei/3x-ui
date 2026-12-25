@@ -35,6 +35,15 @@ func freeLoopbackPort(t *testing.T) int {
 	return port
 }
 
+func renderDownload(t *testing.T, srv *Server, ctx context.Context, subID, format, publicOrigin string) (string, error) {
+	t.Helper()
+	host, err := parseDownloadOriginHost(publicOrigin)
+	if err != nil {
+		return "", err
+	}
+	return srv.RenderSubscriptionDownload(ctx, subID, format, SubscriptionDownloadTarget{RequestHost: host})
+}
+
 func upsertSubSetting(t *testing.T, key, value string) {
 	t.Helper()
 	var row model.Setting
@@ -110,7 +119,7 @@ func TestServerRenderSubscriptionDownload_DefaultAndFormats(t *testing.T) {
 				"subEncrypt": strconv.FormatBool(encrypt),
 			})
 
-			stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-dl-1", "standard", "http://panel.example.test:2096")
+			stdBody, err := renderDownload(t, srv, t.Context(), "sub-dl-1", "standard", "http://panel.example.test:2096")
 			if err != nil {
 				t.Fatalf("standard download: %v", err)
 			}
@@ -126,7 +135,7 @@ func TestServerRenderSubscriptionDownload_DefaultAndFormats(t *testing.T) {
 				t.Fatalf("unexpected standard body: %q", decoded)
 			}
 
-			jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-dl-1", "json", "http://panel.example.test:2096")
+			jsonBody, err := renderDownload(t, srv, t.Context(), "sub-dl-1", "json", "http://panel.example.test:2096")
 			if err != nil {
 				t.Fatalf("json download: %v", err)
 			}
@@ -138,7 +147,7 @@ func TestServerRenderSubscriptionDownload_DefaultAndFormats(t *testing.T) {
 				t.Fatalf("json body missing panel host: %s", jsonBody)
 			}
 
-			clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-dl-1", "clash", "http://panel.example.test:2096")
+			clashBody, err := renderDownload(t, srv, t.Context(), "sub-dl-1", "clash", "http://panel.example.test:2096")
 			if err != nil {
 				t.Fatalf("clash download: %v", err)
 			}
@@ -172,22 +181,31 @@ func TestServerRenderSubscriptionDownload_PublicOriginAndSubDomain(t *testing.T)
 	}
 
 	// Explicit per-format URIs keep their last-resort advertised host exception without dialing.
-	const requestOrigin = "https://panel.example.test:2096"
-	stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", requestOrigin)
+	stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", SubscriptionDownloadTarget{
+		ConfiguredURI: "https://public-sub.example.test:8443/prefix/sub/",
+		RequestHost:   "panel.example.test",
+	})
 	if err != nil || !strings.Contains(stdBody, "@public-sub.example.test:44301") {
 		t.Fatalf("standard origin render = (%q, %v)", stdBody, err)
 	}
-	jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "json", requestOrigin)
+	jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "json", SubscriptionDownloadTarget{
+		ConfiguredURI: "https://public-json.example.test:9443/prefix/json/",
+		RequestHost:   "panel.example.test",
+	})
 	if err != nil || !strings.Contains(jsonBody, "public-json.example.test") {
 		t.Fatalf("json origin render = (%q, %v)", jsonBody, err)
 	}
-	clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "clash", requestOrigin)
+	clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "clash", SubscriptionDownloadTarget{
+		ConfiguredURI: "https://[2001:db8::1]:8443/prefix/clash/",
+		RequestHost:   "panel.example.test",
+	})
 	if err != nil || !strings.Contains(clashBody, "2001:db8::1") {
 		t.Fatalf("ipv6 clash origin render = (%q, %v)", clashBody, err)
 	}
-	upsertSubSetting(t, "subURI", "https://[2001:db8::1]:8443/prefix/sub/")
-	service.InvalidateSettingsCache()
-	stdIPv6, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", requestOrigin)
+	stdIPv6, err := srv.RenderSubscriptionDownload(t.Context(), "sub-origin-1", "standard", SubscriptionDownloadTarget{
+		ConfiguredURI: "https://[2001:db8::1]:8443/prefix/sub/",
+		RequestHost:   "panel.example.test",
+	})
 	if err != nil || !strings.Contains(stdIPv6, "@[2001:db8::1]:44301") {
 		t.Fatalf("ipv6 standard origin render = (%q, %v)", stdIPv6, err)
 	}
@@ -203,18 +221,18 @@ func TestServerRenderSubscriptionDownload_ExplicitStandardIgnoresAutoDetect(t *t
 		"subClashUserAgentRegex": ".*",
 	})
 
-	stdBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-auto-1", "standard", "https://sub.example.test/sub/")
+	stdBody, err := renderDownload(t, srv, t.Context(), "sub-auto-1", "standard", "https://sub.example.test/sub/")
 	if err != nil {
 		t.Fatalf("standard download with catch-all auto-detect: %v", err)
 	}
 	if !strings.HasPrefix(stdBody, "vless://") || strings.Contains(stdBody, "proxies:") {
 		t.Fatalf("standard download was hijacked by auto-detect: %q", stdBody)
 	}
-	jsonBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-auto-1", "json", "https://sub.example.test/json/")
+	jsonBody, err := renderDownload(t, srv, t.Context(), "sub-auto-1", "json", "https://sub.example.test/json/")
 	if err != nil || !strings.Contains(jsonBody, `"outbounds"`) {
 		t.Fatalf("json download = (%q, %v)", jsonBody, err)
 	}
-	clashBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-auto-1", "clash", "https://sub.example.test/clash/")
+	clashBody, err := renderDownload(t, srv, t.Context(), "sub-auto-1", "clash", "https://sub.example.test/clash/")
 	if err != nil || !strings.Contains(clashBody, "proxies:") {
 		t.Fatalf("clash download = (%q, %v)", clashBody, err)
 	}
@@ -228,10 +246,10 @@ func TestServerRenderSubscriptionDownload_LifecycleAndStaleSettings(t *testing.T
 			"subJsonEnable":  "false",
 			"subClashEnable": "false",
 		})
-		if _, err := srv.RenderSubscriptionDownload(t.Context(), "sub-fmt-1", "json", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionJSONDisabled) {
+		if _, err := renderDownload(t, srv, t.Context(), "sub-fmt-1", "json", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionJSONDisabled) {
 			t.Fatalf("disabled json err = %v, want ErrSubscriptionJSONDisabled", err)
 		}
-		if _, err := srv.RenderSubscriptionDownload(t.Context(), "sub-fmt-1", "clash", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionClashDisabled) {
+		if _, err := renderDownload(t, srv, t.Context(), "sub-fmt-1", "clash", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionClashDisabled) {
 			t.Fatalf("disabled clash err = %v, want ErrSubscriptionClashDisabled", err)
 		}
 	})
@@ -241,26 +259,26 @@ func TestServerRenderSubscriptionDownload_LifecycleAndStaleSettings(t *testing.T
 		seedDownloadClient(t, "sub-life-1", "life1@e", 0)
 		unstarted := NewServer()
 		t.Cleanup(func() { _ = unstarted.Stop() })
-		if _, err := unstarted.RenderSubscriptionDownload(t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
+		if _, err := renderDownload(t, unstarted, t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
 			t.Fatalf("unstarted server err = %v, want ErrSubscriptionUnavailable", err)
 		}
 
 		disabledSrv, _ := startTestSubServer(t, map[string]string{"subEnable": "false"})
-		if _, err := disabledSrv.RenderSubscriptionDownload(t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
+		if _, err := renderDownload(t, disabledSrv, t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
 			t.Fatalf("disabled server err = %v, want ErrSubscriptionUnavailable", err)
 		}
 
 		srv, _ := startTestSubServer(t, nil)
 		canceledCtx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := srv.RenderSubscriptionDownload(canceledCtx, "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, context.Canceled) {
+		if _, err := renderDownload(t, srv, canceledCtx, "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled ctx err = %v, want context.Canceled", err)
 		}
 
 		if err := srv.Stop(); err != nil {
 			t.Fatalf("stop server: %v", err)
 		}
-		if _, err := srv.RenderSubscriptionDownload(t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
+		if _, err := renderDownload(t, srv, t.Context(), "sub-life-1", "standard", "http://panel.example.test:2096"); !errors.Is(err, ErrSubscriptionUnavailable) {
 			t.Fatalf("stopped server err = %v, want ErrSubscriptionUnavailable", err)
 		}
 	})
@@ -283,7 +301,7 @@ func TestServerRenderSubscriptionDownload_LifecycleAndStaleSettings(t *testing.T
 		upsertSubSetting(t, "subPath", "/reconfigured/")
 		service.InvalidateSettingsCache()
 
-		body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-stale-1", "standard", "https://sub.example.test/sub/")
+		body, err := renderDownload(t, srv, t.Context(), "sub-stale-1", "standard", "https://sub.example.test/sub/")
 		if err != nil || !strings.Contains(body, "vless://") {
 			t.Fatalf("render after unapplied settings change = (%q, %v)", body, err)
 		}
@@ -300,7 +318,7 @@ func TestServerRenderSubscriptionDownload_HwidPolicy(t *testing.T) {
 	srv, _ := startTestSubServer(t, nil)
 
 	// HWID disabled: succeeds and registers zero devices.
-	body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-hwid-off", "standard", "https://sub.example.test/sub/")
+	body, err := renderDownload(t, srv, t.Context(), "sub-hwid-off", "standard", "https://sub.example.test/sub/")
 	if err != nil || !strings.Contains(body, "vless://") {
 		t.Fatalf("hwid disabled download = (%q, %v)", body, err)
 	}
@@ -310,7 +328,7 @@ func TestServerRenderSubscriptionDownload_HwidPolicy(t *testing.T) {
 	}
 
 	// HWID enabled without device identity: fails clearly without dummy replacement or registration.
-	body, err = srv.RenderSubscriptionDownload(t.Context(), "sub-hwid-on", "standard", "https://sub.example.test/sub/")
+	body, err = renderDownload(t, srv, t.Context(), "sub-hwid-on", "standard", "https://sub.example.test/sub/")
 	if err == nil || body != "" {
 		t.Fatalf("hwid enabled download = (%q, %v), want error and empty body", body, err)
 	}
@@ -352,7 +370,7 @@ func TestServerRenderSubscriptionDownload_DoesNotRecordFetchOrConsumeRateLimit(t
 	t.Cleanup(service.StopTrafficWriter)
 
 	for _, format := range []string{"standard", "json", "clash"} {
-		body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-acct-1", format, "http://panel.example.test:2096")
+		body, err := renderDownload(t, srv, t.Context(), "sub-acct-1", format, "http://panel.example.test:2096")
 		if err != nil || body == "" {
 			t.Fatalf("panel download %s = (%q, %v)", format, body, err)
 		}
@@ -400,7 +418,7 @@ func TestServerRenderSubscriptionDownload_SizeBoundary(t *testing.T) {
 	seedDownloadClient(t, "sub-size-1", "size1@e", 0)
 	srv, _ := startTestSubServer(t, nil)
 
-	exactBody, err := srv.RenderSubscriptionDownload(t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
+	exactBody, err := renderDownload(t, srv, t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
 	if err != nil {
 		t.Fatalf("baseline render: %v", err)
 	}
@@ -413,7 +431,7 @@ func TestServerRenderSubscriptionDownload_SizeBoundary(t *testing.T) {
 	srv.mu.Lock()
 	srv.sub.maxDownloadBytes = n
 	srv.mu.Unlock()
-	got, err := srv.RenderSubscriptionDownload(t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
+	got, err := renderDownload(t, srv, t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
 	if err != nil || got != exactBody {
 		t.Fatalf("exact boundary render = (len=%d, %v), want len=%d", len(got), err, n)
 	}
@@ -421,7 +439,7 @@ func TestServerRenderSubscriptionDownload_SizeBoundary(t *testing.T) {
 	srv.mu.Lock()
 	srv.sub.maxDownloadBytes = n - 1
 	srv.mu.Unlock()
-	got, err = srv.RenderSubscriptionDownload(t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
+	got, err = renderDownload(t, srv, t.Context(), "sub-size-1", "standard", "https://sub.example.test/sub/")
 	if err == nil || got != "" || !errors.Is(err, ErrSubscriptionPayloadTooLarge) || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("over-boundary render = (len=%d, %v), want fail-closed error", len(got), err)
 	}
@@ -440,7 +458,7 @@ func TestServerRenderSubscriptionDownload_ConcurrentStopRace(t *testing.T) {
 			defer wg.Done()
 			for j := range 25 {
 				format := formats[(id+j)%len(formats)]
-				body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-race-1", format, "https://sub.example.test/sub/")
+				body, err := renderDownload(t, srv, t.Context(), "sub-race-1", format, "https://sub.example.test/sub/")
 				if err == nil && body == "" {
 					t.Errorf("worker %d iter %d got empty body with nil error", id, j)
 				}

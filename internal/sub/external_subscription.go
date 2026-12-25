@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -26,6 +27,7 @@ import (
 
 const (
 	subscriptionCacheTTL      = 5 * time.Minute
+	subscriptionFetchTimeout  = 6 * time.Second
 	subscriptionMaxBytes      = 2 << 20 // 2 MiB
 	subscriptionMaxLinks      = 1000
 	subscriptionCacheCapacity = 256
@@ -71,7 +73,7 @@ var subscriptionProxy = http.ProxyFromEnvironment
 // The provider picks every redirect target, so each hop is resolved, checked and dialed by
 // the SSRF guard unless the host's proxy covers that hop; headers are bounded like the body.
 var subscriptionHTTPClient = &http.Client{
-	Timeout: 6 * time.Second,
+	Timeout: subscriptionFetchTimeout,
 	Transport: &ssrfAwareProxyTransport{
 		direct: &http.Transport{
 			DialContext:            netsafe.SSRFGuardedDialContext,
@@ -101,8 +103,10 @@ type subscriptionCacheEntry struct {
 }
 
 type subscriptionFetch struct {
-	done  chan struct{}
-	links []string
+	done     chan struct{}
+	links    []string
+	err      error
+	reported atomic.Bool
 }
 
 var subscriptionCache = struct {
@@ -114,8 +118,8 @@ var subscriptionCache = struct {
 	inflight: make(map[string]*subscriptionFetch),
 }
 
-// subscriptionFetchResult reports whether this caller performed the network
-// fetch, so only it records status and cache hits stay read-only.
+// subscriptionFetchResult reports whether this caller may record status for the
+// shared network attempt, so cache hits and duplicate waiters stay read-only.
 type subscriptionFetchResult struct {
 	links   []string
 	fetched bool
@@ -148,42 +152,54 @@ func fetchSubscriptionLinksContext(ctx context.Context, rawURL string) subscript
 		subscriptionCache.Unlock()
 		return subscriptionFetchResult{links: cached.links}
 	}
-	if fetch, waiting := subscriptionCache.inflight[rawURL]; waiting {
-		subscriptionCache.Unlock()
-		select {
-		case <-fetch.done:
-			if err := ctx.Err(); err != nil {
-				return subscriptionFetchResult{err: err}
+	fetch, waiting := subscriptionCache.inflight[rawURL]
+	if !waiting {
+		fetch = &subscriptionFetch{done: make(chan struct{})}
+		subscriptionCache.inflight[rawURL] = fetch
+	}
+	subscriptionCache.Unlock()
+
+	if !waiting {
+		common.GoRecover("external-subscription-fetch", func() {
+			var links []string
+			var err error
+			defer func() {
+				subscriptionCache.Lock()
+				fetch.links = links
+				fetch.err = err
+				delete(subscriptionCache.inflight, rawURL)
+				close(fetch.done)
+				subscriptionCache.Unlock()
+			}()
+			fetchCtx, cancel := context.WithTimeout(context.Background(), subscriptionFetchTimeout)
+			defer cancel()
+			links, err = doFetchSubscriptionLinksContext(fetchCtx, rawURL)
+			if err != nil {
+				if ok {
+					links = cached.links
+				}
+				return
 			}
-			return subscriptionFetchResult{links: fetch.links}
-		case <-ctx.Done():
-			return subscriptionFetchResult{err: ctx.Err()}
-		}
-	}
-	fetch := &subscriptionFetch{done: make(chan struct{})}
-	subscriptionCache.inflight[rawURL] = fetch
-	subscriptionCache.Unlock()
-	defer func() {
-		subscriptionCache.Lock()
-		close(fetch.done)
-		delete(subscriptionCache.inflight, rawURL)
-		subscriptionCache.Unlock()
-	}()
-
-	links, err := doFetchSubscriptionLinksContext(ctx, rawURL)
-	if err != nil {
-		if ok {
-			fetch.links = cached.links
-		}
-		return subscriptionFetchResult{links: fetch.links, fetched: true, err: err}
+			subscriptionCache.Lock()
+			subscriptionCache.m[rawURL] = subscriptionCacheEntry{links: links, fetchedAt: time.Now()}
+			trimSubscriptionCacheLocked(rawURL)
+			subscriptionCache.Unlock()
+		})
 	}
 
-	subscriptionCache.Lock()
-	subscriptionCache.m[rawURL] = subscriptionCacheEntry{links: links, fetchedAt: time.Now()}
-	trimSubscriptionCacheLocked(rawURL)
-	subscriptionCache.Unlock()
-	fetch.links = links
-	return subscriptionFetchResult{links: links, fetched: true}
+	select {
+	case <-fetch.done:
+		if err := ctx.Err(); err != nil {
+			return subscriptionFetchResult{err: err}
+		}
+		return subscriptionFetchResult{
+			links:   fetch.links,
+			fetched: fetch.reported.CompareAndSwap(false, true),
+			err:     fetch.err,
+		}
+	case <-ctx.Done():
+		return subscriptionFetchResult{err: ctx.Err()}
+	}
 }
 
 func trimSubscriptionCacheLocked(keep string) {
@@ -223,11 +239,15 @@ func recordExternalSubscriptionFetchContext(ctx context.Context, rawURL string, 
 	if rawURL == "" {
 		return
 	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
 	lastFetchError := ""
 	if fetchErr != nil {
 		lastFetchError = common.TruncateStatusText(service.WithoutRequestURL(fetchErr).Error())
 	}
-	if err := database.GetDB().WithContext(ctx).
+	if err := db.WithContext(ctx).
 		Model(&model.ClientExternalLink{}).
 		Where("kind = ? AND value = ?", model.ExternalLinkKindSubscription, rawURL).
 		Updates(map[string]any{

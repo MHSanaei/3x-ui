@@ -82,7 +82,7 @@ func TestServerRenderSubscriptionDownload_CancelsBlockedSettingsRead(t *testing.
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := srv.RenderSubscriptionDownloadForRequest(ctx, "sub-cancel-settings", "standard", "", "sub.example.test")
+		_, err := srv.RenderSubscriptionDownload(ctx, "sub-cancel-settings", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"})
 		result <- err
 	}()
 	select {
@@ -115,7 +115,7 @@ func TestServerRenderSubscriptionDownload_StopCancelsBlockedRead(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := srv.RenderSubscriptionDownloadForRequest(t.Context(), "sub-stop-cancel", "standard", "", "sub.example.test")
+		_, err := srv.RenderSubscriptionDownload(t.Context(), "sub-stop-cancel", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"})
 		result <- err
 	}()
 	select {
@@ -141,7 +141,7 @@ func TestServerRenderSubscriptionDownload_StopCancelsBlockedRead(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("render did not drain after server cancellation")
 	}
-	if _, err := srv.RenderSubscriptionDownloadForRequest(t.Context(), "sub-stop-cancel", "standard", "", "sub.example.test"); !errors.Is(err, ErrSubscriptionUnavailable) {
+	if _, err := srv.RenderSubscriptionDownload(t.Context(), "sub-stop-cancel", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"}); !errors.Is(err, ErrSubscriptionUnavailable) {
 		t.Fatalf("admission after stop = %v, want ErrSubscriptionUnavailable", err)
 	}
 	if conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond); err == nil {
@@ -169,7 +169,7 @@ func TestServerRenderSubscriptionDownload_StopDrainDeadlineIsTruthful(t *testing
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := srv.RenderSubscriptionDownloadForRequest(t.Context(), "sub-stop-timeout", "standard", "", "sub.example.test")
+		_, err := srv.RenderSubscriptionDownload(t.Context(), "sub-stop-timeout", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"})
 		result <- err
 	}()
 	select {
@@ -195,12 +195,17 @@ func TestServerRenderSubscriptionDownload_StopDrainDeadlineIsTruthful(t *testing
 	if !closed || stopCtrl == nil {
 		t.Fatalf("after timeout closed=%v stopCtrl=%v, want admission closed with pending controller cleanup", closed, stopCtrl != nil)
 	}
-	if _, err := srv.RenderSubscriptionDownloadForRequest(t.Context(), "sub-stop-timeout", "standard", "", "sub.example.test"); !errors.Is(err, ErrSubscriptionUnavailable) {
+	if _, err := srv.RenderSubscriptionDownload(t.Context(), "sub-stop-timeout", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"}); !errors.Is(err, ErrSubscriptionUnavailable) {
 		t.Fatalf("admission while draining = %v, want ErrSubscriptionUnavailable", err)
 	}
 	if conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond); err == nil {
 		_ = conn.Close()
 		t.Fatal("public listener still accepted connections after drain timeout")
+	}
+	secondCtx, secondCancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer secondCancel()
+	if err := srv.StopWithContext(secondCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("repeated StopWithContext error = %v, want context.DeadlineExceeded while cleanup pending", err)
 	}
 
 	releaseOnce.Do(func() { close(release) })
@@ -242,7 +247,7 @@ func TestServerRenderSubscriptionDownload_StopDrainsHTTPAndInternalOverlap(t *te
 
 	internalResult := make(chan error, 1)
 	go func() {
-		_, err := srv.RenderSubscriptionDownloadForRequest(t.Context(), "sub-overlap", "standard", "", "sub.example.test")
+		_, err := srv.RenderSubscriptionDownload(t.Context(), "sub-overlap", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"})
 		internalResult <- err
 	}()
 	httpResult := make(chan error, 1)
@@ -308,7 +313,7 @@ func TestServerRenderSubscriptionDownload_CancelsBlockedInboundRead(t *testing.T
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := srv.RenderSubscriptionDownloadForRequest(ctx, "sub-cancel-inbounds", "standard", "", "sub.example.test")
+		_, err := srv.RenderSubscriptionDownload(ctx, "sub-cancel-inbounds", "standard", SubscriptionDownloadTarget{RequestHost: "sub.example.test"})
 		result <- err
 	}()
 	select {

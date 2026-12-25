@@ -15,13 +15,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 	yaml "github.com/goccy/go-yaml"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -677,11 +680,7 @@ func (f failingSubscriptionRenderer) GetCtx() context.Context {
 	return context.Background()
 }
 
-func (f failingSubscriptionRenderer) RenderSubscriptionDownload(context.Context, string, string, string) (string, error) {
-	return "", f.err
-}
-
-func (f failingSubscriptionRenderer) RenderSubscriptionDownloadForRequest(context.Context, string, string, string, string) (string, error) {
+func (f failingSubscriptionRenderer) RenderSubscriptionDownload(context.Context, string, string, sub.SubscriptionDownloadTarget) (string, error) {
 	return "", f.err
 }
 
@@ -723,6 +722,8 @@ func TestDownloadSubscription_ErrorsAreSafeTypedAndNoStore(t *testing.T) {
 			{sub.ErrSubscriptionHWIDBlocked, "subscription download blocked by HWID policy"},
 			{sub.ErrSubscriptionHWIDDenied, "subscription download denied by HWID policy"},
 			{sub.ErrSubscriptionInvalidOrigin, "subscription download configuration is invalid"},
+			{context.Canceled, "subscription download canceled"},
+			{context.DeadlineExceeded, "subscription download timed out"},
 		} {
 			global.SetSubServer(failingSubscriptionRenderer{err: tc.err})
 			rec := doDownloadRequest(t, f.engine, "/panel/api/clients/subscription/download/error-sub?format=standard", f.adminToken, true)
@@ -733,4 +734,63 @@ func TestDownloadSubscription_ErrorsAreSafeTypedAndNoStore(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDownloadSubscription_PreflightDeadlineStopsBeforeRender(t *testing.T) {
+	f := newSubscriptionDownloadFixture(t, map[string]string{"subEncrypt": "false"})
+	seedControllerSubClient(t, "preflight-timeout-sub", "preflight-timeout@e", 0)
+
+	db := database.GetDB()
+	name := fmt.Sprintf("test:preflight-block-%d", time.Now().UnixNano())
+	var settingsOnce sync.Once
+	settingsEntered := make(chan struct{})
+	var renderQueries atomic.Int32
+	cb := func(tx *gorm.DB) {
+		if tx.Statement == nil {
+			return
+		}
+		if tx.Statement.Table == "inbounds" {
+			renderQueries.Add(1)
+			return
+		}
+		if tx.Statement.Table != "settings" {
+			return
+		}
+		settingsOnce.Do(func() { close(settingsEntered) })
+		select {
+		case <-tx.Statement.Context.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if err := db.Callback().Query().Before("gorm:query").Register(name, cb); err != nil {
+		t.Fatalf("register preflight query callback: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+
+	reqCtx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/panel/api/clients/subscription/download/preflight-timeout-sub?format=standard", nil).WithContext(reqCtx)
+	req.Host = "panel.example.test:2053"
+	req.TLS = &tls.ConnectionState{}
+	req.Header.Set("Authorization", "Bearer "+f.adminToken)
+	rec := httptest.NewRecorder()
+	started := time.Now()
+	f.engine.ServeHTTP(rec, req)
+	elapsed := time.Since(started)
+	if elapsed > 2*time.Second {
+		t.Fatalf("preflight timeout took %v, want bounded by context deadline", elapsed)
+	}
+	assertNoStoreHeaders(t, rec)
+	resp := decodeDownloadResponse(t, rec)
+	if resp.Success || resp.Obj != nil || resp.Msg != "subscription download timed out" {
+		t.Fatalf("preflight timeout response = %+v, want safe timeout error with no content", resp)
+	}
+	select {
+	case <-settingsEntered:
+	default:
+		t.Fatal("preflight settings read was never entered")
+	}
+	if got := renderQueries.Load(); got != 0 {
+		t.Fatalf("render queries after preflight timeout = %d, want 0", got)
+	}
 }

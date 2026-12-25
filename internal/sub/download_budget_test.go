@@ -30,7 +30,7 @@ func TestServerRenderSubscriptionDownload_InternalBudgetOverflowFailsClosed(t *t
 
 	for _, format := range []string{"standard", "json", "clash"} {
 		t.Run(format, func(t *testing.T) {
-			body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-budget", format, "https://sub.example.test/sub/")
+			body, err := renderDownload(t, srv, t.Context(), "sub-budget", format, "https://sub.example.test/sub/")
 			if !errors.Is(err, ErrSubscriptionPayloadTooLarge) || body != "" {
 				t.Fatalf("strict download = (%d bytes, %v), want empty ErrSubscriptionPayloadTooLarge", len(body), err)
 			}
@@ -64,7 +64,7 @@ func TestServerRenderSubscriptionDownload_Base64GrowthRejected(t *testing.T) {
 	}
 	srv, _ := startTestSubServer(t, map[string]string{"subEncrypt": "true"})
 
-	body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-b64", "standard", "https://sub.example.test/sub/")
+	body, err := renderDownload(t, srv, t.Context(), "sub-b64", "standard", "https://sub.example.test/sub/")
 	if !errors.Is(err, ErrSubscriptionPayloadTooLarge) || body != "" {
 		t.Fatalf("base64 growth download = (%d bytes, %v), want empty ErrSubscriptionPayloadTooLarge", len(body), err)
 	}
@@ -90,7 +90,7 @@ func TestServerRenderSubscriptionDownload_ExternalLinkBudgetFailsClosed(t *testi
 				t.Fatalf("seed external link: %v", err)
 			}
 			srv, _ := startTestSubServer(t, map[string]string{"subEncrypt": "false"})
-			body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-ext-budget", format, "https://sub.example.test/sub/")
+			body, err := renderDownload(t, srv, t.Context(), "sub-ext-budget", format, "https://sub.example.test/sub/")
 			if !errors.Is(err, ErrSubscriptionPayloadTooLarge) || body != "" {
 				t.Fatalf("external-overflow %s download = (%d bytes, %v), want empty ErrSubscriptionPayloadTooLarge", format, len(body), err)
 			}
@@ -134,7 +134,7 @@ func TestServerRenderSubscriptionDownload_PreservesHiddenBalancerAndNormalOutput
 		{"clash", publicClash},
 	} {
 		t.Run(tc.format, func(t *testing.T) {
-			body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-semantics", tc.format, "https://sub.example.test/sub/")
+			body, err := renderDownload(t, srv, t.Context(), "sub-semantics", tc.format, "https://sub.example.test/sub/")
 			if err != nil {
 				t.Fatalf("download %s: %v", tc.format, err)
 			}
@@ -156,7 +156,7 @@ func TestServerRenderSubscriptionDownload_InternalBudgetExactBoundary(t *testing
 	}
 	srv, _ := startTestSubServer(t, map[string]string{"subEncrypt": "false"})
 
-	baseline, err := srv.RenderSubscriptionDownload(t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
+	baseline, err := renderDownload(t, srv, t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
 	if err != nil {
 		t.Fatalf("baseline render: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestServerRenderSubscriptionDownload_InternalBudgetExactBoundary(t *testing
 	if err := database.GetDB().Model(inbound).Update("remark", exactRemark).Error; err != nil {
 		t.Fatalf("set exact remark: %v", err)
 	}
-	body, err := srv.RenderSubscriptionDownload(t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
+	body, err := renderDownload(t, srv, t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
 	if err != nil || len(body) != maxRenderedBytes {
 		t.Fatalf("exact internal boundary = (%d bytes, %v), want %d bytes success", len(body), err, maxRenderedBytes)
 	}
@@ -176,7 +176,7 @@ func TestServerRenderSubscriptionDownload_InternalBudgetExactBoundary(t *testing
 	if err := database.GetDB().Model(inbound).Update("remark", exactRemark+"r").Error; err != nil {
 		t.Fatalf("set one-over remark: %v", err)
 	}
-	body, err = srv.RenderSubscriptionDownload(t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
+	body, err = renderDownload(t, srv, t.Context(), "sub-boundary", "standard", "https://sub.example.test/sub/")
 	if !errors.Is(err, ErrSubscriptionPayloadTooLarge) || body != "" {
 		t.Fatalf("one-over internal boundary = (%d bytes, %v), want empty ErrSubscriptionPayloadTooLarge", len(body), err)
 	}

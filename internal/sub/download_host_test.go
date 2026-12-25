@@ -14,9 +14,11 @@ import (
 
 func explicitDownloadAddress(t *testing.T, srv *Server, subID string) (string, int) {
 	t.Helper()
-	body, err := srv.RenderSubscriptionDownloadForRequest(
-		t.Context(), subID, "standard",
-		"https://reverse.example.test:8443/prefix/sub/", "panel.example.test",
+	body, err := srv.RenderSubscriptionDownload(
+		t.Context(), subID, "standard", SubscriptionDownloadTarget{
+			ConfiguredURI: "https://reverse.example.test:8443/prefix/sub/",
+			RequestHost:   "panel.example.test",
+		},
 	)
 	if err != nil {
 		t.Fatalf("render standard download: %v", err)

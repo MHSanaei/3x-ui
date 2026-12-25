@@ -25,23 +25,31 @@ type SubscriptionRenderSettings struct {
 // GetSubscriptionRenderSettings loads the presentation settings for one preparation.
 // Fall back to single-key reads on query failure to preserve partial results.
 func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSettings {
-	settings, _ := s.getSubscriptionRenderSettings(context.Background())
+	settings, _ := s.getSubscriptionRenderSettings(context.Background(), false, false)
 	return settings
 }
 
 // GetSubscriptionRenderSettingsWithContext is GetSubscriptionRenderSettings with a
 // request-local read so cancellation propagates instead of falling back to defaults.
 func (s *SettingService) GetSubscriptionRenderSettingsWithContext(ctx context.Context) (SubscriptionRenderSettings, error) {
+	return s.getSubscriptionRenderSettings(ctx, true, false)
+}
+
+// GetSubscriptionRenderSettingsForDownload fails closed instead of guessing a public
+// host when the batched settings read fails.
+func (s *SettingService) GetSubscriptionRenderSettingsForDownload(ctx context.Context) (SubscriptionRenderSettings, error) {
+	return s.getSubscriptionRenderSettings(ctx, true, true)
+}
+
+func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context, useContext, strict bool) (SubscriptionRenderSettings, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return SubscriptionRenderSettings{}, err
+	if useContext {
+		if err := ctx.Err(); err != nil {
+			return SubscriptionRenderSettings{}, err
+		}
 	}
-	return s.getSubscriptionRenderSettings(ctx)
-}
-
-func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context) (SubscriptionRenderSettings, error) {
 	keys := []string{
 		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
@@ -50,7 +58,7 @@ func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context) (Sub
 	get := s.getString
 	var rows []model.Setting
 	query := database.GetDB()
-	if ctx != nil {
+	if useContext {
 		query = query.WithContext(ctx)
 	}
 	if err := query.Select("key", "value").Where("key IN ?", keys).Order("id").Find(&rows).Error; err == nil {
@@ -67,8 +75,16 @@ func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context) (Sub
 			}
 			return defaultValueMap[key], nil
 		}
-	} else if ctx != nil && ctx.Err() != nil {
-		return SubscriptionRenderSettings{}, ctx.Err()
+	} else if useContext {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return SubscriptionRenderSettings{}, ctxErr
+		}
+		if strict {
+			return SubscriptionRenderSettings{}, err
+		}
+		get = func(key string) (string, error) {
+			return s.getStringWithContext(ctx, key)
+		}
 	}
 
 	getBool := func(key string) bool {
@@ -96,7 +112,7 @@ func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context) (Sub
 	if settings.PublicHost == "" {
 		settings.PublicHost, _ = get("webDomain")
 	}
-	if ctx != nil {
+	if useContext {
 		if err := ctx.Err(); err != nil {
 			return SubscriptionRenderSettings{}, err
 		}
