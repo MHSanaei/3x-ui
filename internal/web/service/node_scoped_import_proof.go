@@ -4,13 +4,17 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"slices"
 	"strings"
 
+	googleuuid "github.com/google/uuid"
+	xrayuuid "github.com/xtls/xray-core/common/uuid"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -24,26 +28,170 @@ func isScopedImportSupportedProtocol(protocol model.Protocol) bool {
 	}
 }
 
-func scopedImportClientCredential(protocol model.Protocol, c model.Client) string {
+func scopedImportCredentialColumn(protocol model.Protocol) string {
 	switch protocol {
 	case model.VLESS, model.VMESS:
-		return strings.TrimSpace(c.ID)
+		return "uuid"
 	case model.Trojan, model.Shadowsocks:
-		return strings.TrimSpace(c.Password)
+		return "password"
 	default:
 		return ""
 	}
 }
 
-func scopedImportRecordCredential(protocol model.Protocol, rec model.ClientRecord) string {
+func scopedImportIsStandardUUID(s string) bool {
+	return len(s) == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-'
+}
+
+// scopedImportCandidateCredential validates and canonicalizes a candidate client's
+// credential for scoped v1 without rewriting stored values. VLESS/VMess require
+// canonical standard RFC-4122 UUIDs; Trojan/Shadowsocks passwords stay exact.
+func scopedImportCandidateCredential(protocol model.Protocol, c model.Client) (string, bool) {
 	switch protocol {
 	case model.VLESS, model.VMESS:
-		return strings.TrimSpace(rec.UUID)
+		raw := strings.TrimSpace(c.ID)
+		if !scopedImportIsStandardUUID(raw) {
+			return "", false
+		}
+		u, err := googleuuid.Parse(raw)
+		if err != nil {
+			return "", false
+		}
+		return u.String(), true
 	case model.Trojan, model.Shadowsocks:
-		return strings.TrimSpace(rec.Password)
+		raw := strings.TrimSpace(c.Password)
+		return raw, raw != ""
+	default:
+		return "", false
+	}
+}
+
+func scopedImportRecordCredentialCanonical(protocol model.Protocol, rec model.ClientRecord) (string, bool) {
+	return scopedImportCandidateCredential(protocol, model.Client{ID: rec.UUID, Password: rec.Password})
+}
+
+// scopedImportSemanticCredential maps an existing stored credential into Xray's
+// effective credential identity without rewriting it (UUIDv5/case-insensitive UUID
+// for VLESS/VMess; exact case-sensitive password for Trojan/Shadowsocks).
+func scopedImportSemanticCredential(protocol model.Protocol, raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	switch protocol {
+	case model.VLESS, model.VMESS:
+		if u, err := xrayuuid.ParseString(s); err == nil {
+			return u.String()
+		}
+		return strings.ToLower(s)
+	case model.Trojan, model.Shadowsocks:
+		return s
 	default:
 		return ""
 	}
+}
+
+func scopedImportOtherClientSemanticCredential(targetProtocol, otherProtocol model.Protocol, c model.Client) string {
+	targetCol := scopedImportCredentialColumn(targetProtocol)
+	if targetCol == "" || scopedImportCredentialColumn(otherProtocol) != targetCol {
+		return ""
+	}
+	if targetCol == "uuid" {
+		return scopedImportSemanticCredential(otherProtocol, c.ID)
+	}
+	return scopedImportSemanticCredential(otherProtocol, c.Password)
+}
+
+// parseScopedImportRosterClients decodes an inbound's Settings clients for scoped
+// independence checks, applying in-memory legacy normalization before failing closed.
+func parseScopedImportRosterClients(settings string) ([]model.Client, bool) {
+	if strings.TrimSpace(settings) == "" {
+		return nil, true
+	}
+	if clients, err := ParseInboundSettingsClients(settings); err == nil {
+		return clients, true
+	}
+	copyIb := model.Inbound{Settings: settings}
+	normalizeLegacyClientSettings(&copyIb)
+	if copyIb.Settings != settings {
+		if clients, err := ParseInboundSettingsClients(copyIb.Settings); err == nil {
+			return clients, true
+		}
+	}
+	return nil, false
+}
+
+// hasForeignScopedCredentialMatch checks ClientRecord credential collisions using
+// semantic UUID matching for VLESS/VMess and exact case-sensitive matching for passwords.
+func hasForeignScopedCredentialMatch(
+	tx *gorm.DB,
+	protocol model.Protocol,
+	creds []string,
+	credSet map[string]struct{},
+	ownClientIDs map[int]struct{},
+) (bool, error) {
+	col := scopedImportCredentialColumn(protocol)
+	if col == "" || len(creds) == 0 {
+		return false, nil
+	}
+	isForeign := func(id int) bool {
+		if ownClientIDs == nil {
+			return true
+		}
+		_, own := ownClientIDs[id]
+		return !own
+	}
+	if col == "password" {
+		for _, batch := range chunkStrings(uniqueNonEmptyStrings(creds), sqlInChunk) {
+			var ids []int
+			if err := tx.Model(&model.ClientRecord{}).Where("password IN ?", batch).Pluck("id", &ids).Error; err != nil {
+				return false, err
+			}
+			for _, id := range ids {
+				if isForeign(id) {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+
+	// Standard UUIDs: case-insensitive match via LOWER(TRIM(uuid)) IN ?.
+	for _, batch := range chunkStrings(uniqueNonEmptyStrings(creds), sqlInChunk) {
+		var ids []int
+		if err := tx.Model(&model.ClientRecord{}).
+			Where("LOWER(TRIM(uuid)) IN ?", batch).
+			Pluck("id", &ids).Error; err != nil {
+			return false, err
+		}
+		for _, id := range ids {
+			if isForeign(id) {
+				return true, nil
+			}
+		}
+	}
+	// Non-standard stored UUID strings (32-hex / Xray UUIDv5): resolve semantically in Go.
+	var nonStd []struct {
+		Id   int
+		UUID string
+	}
+	if err := tx.Model(&model.ClientRecord{}).
+		Select("id, uuid").
+		Where("uuid <> '' AND LENGTH(TRIM(uuid)) <> 36").
+		Find(&nonStd).Error; err != nil {
+		return false, err
+	}
+	for _, row := range nonStd {
+		if !isForeign(row.Id) {
+			continue
+		}
+		if sem := scopedImportSemanticCredential(protocol, row.UUID); sem != "" {
+			if _, hit := credSet[sem]; hit {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // GetScopedInboundImportProof verifies in one consistent read-only snapshot that one
@@ -183,8 +331,8 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 				result = denied("ambiguous_client_identity")
 				return nil
 			}
-			cred := scopedImportClientCredential(ib.Protocol, sc)
-			if cred == "" {
+			cred, credOK := scopedImportCandidateCredential(ib.Protocol, sc)
+			if !credOK {
 				result = denied("malformed_settings")
 				return nil
 			}
@@ -235,7 +383,9 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 				result = denied("unprovable_or_foreign_provenance")
 				return nil
 			}
-			if scopedImportRecordCredential(ib.Protocol, rec) != scopedImportClientCredential(ib.Protocol, sc) ||
+			recCred, recCredOK := scopedImportRecordCredentialCanonical(ib.Protocol, rec)
+			scCred, scCredOK := scopedImportCandidateCredential(ib.Protocol, sc)
+			if !recCredOK || !scCredOK || recCred != scCred ||
 				strings.TrimSpace(rec.SubID) != strings.TrimSpace(sc.SubID) {
 				result = denied("divergent_client_record")
 				return nil
@@ -286,21 +436,12 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 
 			// Reject legacy Settings-only sibling occurrences across all other receiver inbounds.
+			// Fail closed whenever a sibling's Settings roster cannot be decoded even after legacy normalization.
 			for _, other := range others {
-				if other.Settings == "" {
-					continue
-				}
-				otherClients, parseErr := ParseInboundSettingsClients(other.Settings)
-				if parseErr != nil {
-					// If another inbound's Settings cannot be parsed, check raw string conservatively.
-					lowerRaw := strings.ToLower(other.Settings)
-					for lower := range byLowerEmail {
-						if strings.Contains(lowerRaw, lower) {
-							result = denied("sibling_membership")
-							return nil
-						}
-					}
-					continue
+				otherClients, ok := parseScopedImportRosterClients(other.Settings)
+				if !ok {
+					result = denied("malformed_settings")
+					return nil
 				}
 				for _, oc := range otherClients {
 					if _, hit := byLowerEmail[strings.ToLower(strings.TrimSpace(oc.Email))]; hit {
@@ -313,7 +454,7 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 							return nil
 						}
 					}
-					if c := scopedImportClientCredential(other.Protocol, oc); c != "" {
+					if c := scopedImportOtherClientSemanticCredential(ib.Protocol, other.Protocol, oc); c != "" {
 						if _, hit := seenCreds[c]; hit {
 							result = denied("shared_credential")
 							return nil
@@ -361,21 +502,13 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 					return nil
 				}
 			}
-			credCol := "uuid"
-			if ib.Protocol == model.Trojan || ib.Protocol == model.Shadowsocks {
-				credCol = "password"
+			credMatch, credErr := hasForeignScopedCredentialMatch(tx, ib.Protocol, creds, seenCreds, ownClientIDs)
+			if credErr != nil {
+				return credErr
 			}
-			for _, batch := range chunkStrings(creds, sqlInChunk) {
-				var ids []int
-				if err := tx.Model(&model.ClientRecord{}).
-					Where(credCol+" IN ?", batch).
-					Pluck("id", &ids).Error; err != nil {
-					return err
-				}
-				if hasForeignClientID(ids) {
-					result = denied("shared_credential")
-					return nil
-				}
+			if credMatch {
+				result = denied("shared_credential")
+				return nil
 			}
 
 			// Reject if any candidate email has pending work or former-replica records on receiver.
@@ -401,10 +534,52 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 		}
 
-		var hostCount int64
-		if err := tx.Model(&model.Host{}).Where("inbound_id = ?", ib.Id).Count(&hostCount).Error; err != nil {
+		// Project target inbound's adoptable host rows in the same read snapshot and bind exact content digest.
+		var targetHosts []*model.Host
+		if err := tx.Where("inbound_id = ?", ib.Id).Order("sort_order asc, id asc").Find(&targetHosts).Error; err != nil {
 			return err
 		}
+		var projectedHosts []*model.Host
+		if len(targetHosts) > 0 {
+			groupIDs := make([]string, 0, len(targetHosts))
+			for _, h := range targetHosts {
+				if h.GroupId != "" {
+					groupIDs = append(groupIDs, h.GroupId)
+				}
+			}
+			relevantHosts := targetHosts
+			if uniqGroups := uniqueNonEmptyStrings(groupIDs); len(uniqGroups) > 0 {
+				var expanded []*model.Host
+				if err := tx.Where("inbound_id = ? OR group_id IN ?", ib.Id, uniqGroups).
+					Order("inbound_id asc, sort_order asc, id asc").
+					Find(&expanded).Error; err != nil {
+					return err
+				}
+				relevantHosts = expanded
+			}
+			allGroups := groupHosts(relevantHosts)
+			adoptable := adoptableHostGroups(allGroups)
+			adoptableSet := make(map[*entity.HostGroup]struct{}, len(adoptable))
+			for _, g := range adoptable {
+				adoptableSet[g] = struct{}{}
+			}
+			for _, g := range allGroups {
+				if g == nil || !slices.Contains(g.InboundIds, ib.Id) {
+					continue
+				}
+				if _, ok := adoptableSet[g]; !ok {
+					result = denied("malformed_hosts")
+					return nil
+				}
+			}
+			var skipped int
+			projectedHosts, skipped = adoptedHostRows(adoptable, ib.Id, 0, maxAdoptedHostRows)
+			if skipped > 0 {
+				result = denied("host_budget_exceeded")
+				return nil
+			}
+		}
+		hostDigest := runtime.ComputeScopedImportHostProjectionDigest(projectedHosts)
 
 		proofClients := make([]runtime.ScopedImportProofClient, 0, len(normRows))
 		digestClients := make([]runtime.ScopedImportProofDigestClient, 0, len(normRows))
@@ -457,7 +632,8 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			SubSortIndex:          ib.SubSortIndex,
 			ExcludeFromSub:        ib.ExcludeFromSub,
 			DisableFlow:           ib.DisableFlow,
-			HostCount:             int(hostCount),
+			HostCount:             len(projectedHosts),
+			HostDigest:            hostDigest,
 			Clients:               digestClients,
 		})
 		result = &runtime.ScopedInboundImportProof{
@@ -467,7 +643,7 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			Tag:              ib.Tag,
 			SnapshotRevision: revState.revision,
 			ClientCount:      len(proofClients),
-			HostCount:        int(hostCount),
+			HostCount:        len(projectedHosts),
 			MembershipDigest: digest,
 			Clients:          proofClients,
 		}

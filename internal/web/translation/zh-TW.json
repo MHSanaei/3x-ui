@@ -1563,7 +1563,8 @@
           "client_sync_rejected": "Client synchronization was rejected by existing panel constraints.",
           "membership_count_mismatch": "Verified membership count changed during commit.",
           "wire_parity_mismatch": "Built configuration differs from the observed receiver wire payload.",
-          "unknownReason": "Independence could not be verified safely."
+          "unknownReason": "Independence could not be verified safely.",
+          "host_group_conflict": "主機群組 ID 與目前面板上已存在的主機群組衝突。"
         }
       }
     },

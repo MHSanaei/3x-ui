@@ -1693,7 +1693,8 @@
           "client_sync_rejected": "Client synchronization was rejected by existing panel constraints.",
           "membership_count_mismatch": "Verified membership count changed during commit.",
           "wire_parity_mismatch": "Built configuration differs from the observed receiver wire payload.",
-          "unknownReason": "Independence could not be verified safely."
+          "unknownReason": "Independence could not be verified safely.",
+          "host_group_conflict": "A host group ID collides with an existing host group on this panel."
         }
       }
     },

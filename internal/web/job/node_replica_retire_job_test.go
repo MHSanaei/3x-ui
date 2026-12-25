@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,9 +184,10 @@ func TestNodeReplicaRetirementSharedFenceWaitsForCleanObservation(t *testing.T) 
 	defer job.Close()
 
 	// Reconcile clears config_dirty and leaves the shared fence awaiting its first clean observation.
-	fence := service.NodeConfigFenceFor(node.Id)
+	fence, release := service.AcquireNodeConfigFence(node)
 	cfg := &nodeConfigPollState{}
 	job.syncConfig(t.Context(), mgr, node, cfg, fence)
+	release()
 	if err := db.Take(node, node.Id).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -236,5 +238,34 @@ func TestNodeReplicaRetirementSharedFenceWaitsForCleanObservation(t *testing.T) 
 	job.workers.Wait()
 	if retireCalls.Load() != 1 {
 		t.Fatalf("retireCalls after clean observation = %d, want 1", retireCalls.Load())
+	}
+
+	// Race check in production shared-fence mode: concurrent acquire/release, retirement dispatch, and prune.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, rel := service.AcquireNodeConfigFence(node)
+			_ = f.IsObservedClean()
+			rel()
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		service.PruneSharedNodeConfigFences(map[int]*model.Node{node.Id: node})
+	}()
+	wg.Wait()
+
+	// Deleting the node prunes its shared fence once active leases release.
+	_, hold := service.AcquireNodeConfigFence(node)
+	service.PruneSharedNodeConfigFences(map[int]*model.Node{})
+	if service.ExistingNodeConfigFence(node) == nil {
+		t.Fatalf("shared fence pruned while lease was still held")
+	}
+	hold()
+	if service.ExistingNodeConfigFence(node) != nil {
+		t.Fatalf("shared fence was not pruned immediately when final lease released")
 	}
 }

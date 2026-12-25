@@ -283,17 +283,23 @@ establish all of the following atomically:
   ineligible for scoped import until pending deletes settle and normal
   convergence completes.
 - None of the candidate's clients, case/Unicode email spellings, `subId`s, or
-  protocol credentials collide with existing master records, baselines,
-  tombstones, moves, or pending delete/reset/depletion/retirement queues.
+  semantic protocol credentials (including case-insensitive VLESS/VMess UUIDs)
+  collide with existing master records, baselines, tombstones, moves, or
+  pending delete/reset/depletion/retirement queues, and adopted host content
+  matches the proof without colliding with an existing master host group ID.
 - Built push wire payload matches the observed receiver wire payload so a
   delivered fingerprint can be recorded without rewriting the inbound later.
 
-Each attempt returns a typed outcome (`imported`, `already_present`, `deferred`,
-or `conflict`) and never modifies `configDirty`, `inboundsAdoptedAt`, queued
-deletes, or existing inbounds/clients. Because the action is explicitly
-request-scoped, retrying after an interruption or receiver upgrade is safe and
-idempotent; once the unrelated deletes settle, normal reconciliation and clean
-adoption proceed without duplicates.
+This workflow uses a point-in-time receiver proof (not a distributed atomic
+transaction across peers; no network RPCs run while holding the master traffic
+writer): any observed change before the proof or write transaction causes the
+import to fail closed, while ordinary post-import reconciliation and accounting
+safeguards remain active afterward. Each attempt returns a typed outcome
+(`imported`, `already_present`, `deferred`, or `conflict`) and never modifies
+`configDirty`, `inboundsAdoptedAt`, queued deletes, or existing inbounds/clients.
+Because the action is explicitly request-scoped, retrying after an interruption
+or receiver upgrade is safe and idempotent; once the unrelated deletes settle,
+normal reconciliation and clean adoption proceed without duplicates.
 
 A bound delete can also remove a runtime-only VLESS user whose live handler
 reports the bound email and UUID while the original receiver row still exists.

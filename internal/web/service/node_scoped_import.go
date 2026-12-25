@@ -62,7 +62,9 @@ func classifyReceiverProofDenial(reason string) (outcome, mapped string) {
 		"pending_receiver_work",
 		"unprovable_or_foreign_provenance",
 		"divergent_client_record",
-		"oversize_inbound":
+		"oversize_inbound",
+		"malformed_hosts",
+		"host_budget_exceeded":
 		return ScopedImportOutcomeConflict, reason
 	case "stale_snapshot",
 		"move_in_progress",
@@ -80,7 +82,7 @@ func classifyReceiverProofDenial(reason string) (outcome, mapped string) {
 // ImportSelectedNodeInbound performs one explicit, request-scoped, all-or-nothing
 // adoption of a single provably independent selected inbound from a directly enrolled node.
 func (s *InboundService) ImportSelectedNodeInbound(ctx context.Context, nodeID int, req NodeScopedInboundImportRequest) (*NodeScopedInboundImportResult, error) {
-	return s.ImportSelectedNodeInboundWithFence(ctx, runtime.GetManager(), nodeID, req, NodeConfigFenceFor(nodeID))
+	return s.ImportSelectedNodeInboundWithFence(ctx, runtime.GetManager(), nodeID, req, nil)
 }
 
 // ImportSelectedNodeInboundWithFence lets tests supply an isolated manager and config fence.
@@ -123,8 +125,13 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 	if !slices.Contains(sampled.InboundTags, req.Tag) {
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeConflict, "not_selected"), nil
 	}
-	if mgr == nil || fence == nil {
+	if mgr == nil {
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "runtime_unavailable"), nil
+	}
+	if fence == nil {
+		var releaseFence func()
+		fence, releaseFence = AcquireNodeConfigFence(&sampled)
+		defer releaseFence()
 	}
 
 	// Capture authority and move state before any remote RPC. A stable awaitingObservation
@@ -178,7 +185,13 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 		return scopedImportOutcome(nodeID, req, memberOutcome, memberReason), nil
 	}
 
-	// Ask receiver to prove locality, complete membership, provenance, and exclusivity at exact revision.
+	// Prepare off-writer master Settings scan before the final receiver proof to minimize proof-to-commit gap.
+	preScan, preErr := scanMasterLegacySettingsForScopedImport(ctx, db, snapIb.Protocol, settingsClients)
+	if preErr != nil {
+		return nil, preErr
+	}
+
+	// Ask receiver to prove locality, complete membership, provenance, hosts, and exclusivity at exact revision.
 	proof, err := rt.FetchScopedInboundImportProof(ctx, snapIb.Id, snapIb.Tag, scopedSnap.Revision)
 	if err != nil {
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "receiver_proof_unavailable"), nil
@@ -195,8 +208,8 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "stale_snapshot"), nil
 	}
 
-	// Validate adoptable host groups match the exact receiver host count (no silent truncation).
-	hostGroups, hostOutcome, hostReason := validateScopedImportHostGroups(scopedSnap.HostGroups, snapIb.Id, proof.HostCount)
+	// Validate adoptable host groups match the exact receiver host count and compute content digest.
+	hostGroups, hostDigest, hostOutcome, hostReason := validateScopedImportHostGroups(scopedSnap.HostGroups, snapIb.Id, proof.HostCount)
 	if hostOutcome != "" {
 		return scopedImportOutcome(nodeID, req, hostOutcome, hostReason), nil
 	}
@@ -255,17 +268,11 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 		ExcludeFromSub:        snapIb.ExcludeFromSub,
 		DisableFlow:           snapIb.DisableFlow,
 		HostCount:             proof.HostCount,
+		HostDigest:            hostDigest,
 		Clients:               digestClients,
 	})
 	if expectedDigest != proof.MembershipDigest {
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "stale_snapshot"), nil
-	}
-
-	// Scan existing master Settings blobs off the serialized traffic writer using single-pass
-	// parsing, then validate snapshot_revision metadata cheaply inside the write transaction.
-	preScan, preErr := scanMasterLegacySettingsForScopedImport(ctx, db, snapIb.Protocol, settingsClients)
-	if preErr != nil {
-		return nil, preErr
 	}
 
 	masterGuid, _ := (&SettingService{}).GetPanelGuid()
@@ -387,7 +394,7 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			return nil
 		}
 
-		// Verify host row budget before any write so host rows are never partially adopted.
+		// Verify host row budget and master group-ID uniqueness before any write.
 		var hostRowBudget int
 		if proof.HostCount > 0 {
 			hostRowBudget, err = adoptedHostRowBudget(tx, nodeID)
@@ -398,6 +405,22 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			if skipped > 0 || len(previewRows) != proof.HostCount {
 				outcomeResult = scopedImportOutcome(nodeID, req, ScopedImportOutcomeConflict, "host_budget_exceeded")
 				return nil
+			}
+			groupIDs := make([]string, 0, len(previewRows))
+			for _, row := range previewRows {
+				if row.GroupId != "" {
+					groupIDs = append(groupIDs, row.GroupId)
+				}
+			}
+			for _, batch := range chunkStrings(uniqueNonEmptyStrings(groupIDs), sqlInChunk) {
+				var existing int64
+				if err := tx.Model(&model.Host{}).Where("group_id IN ?", batch).Count(&existing).Error; err != nil {
+					return err
+				}
+				if existing > 0 {
+					outcomeResult = scopedImportOutcome(nodeID, req, ScopedImportOutcomeConflict, "host_group_conflict")
+					return nil
+				}
 			}
 		}
 
@@ -421,6 +444,7 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			}
 		}
 
+		trafficRows := make([]xray.ClientTraffic, 0, len(settingsClients))
 		syncClients := make([]model.Client, 0, len(settingsClients))
 		baselineChanges := make(map[string]model.NodeClientTraffic, len(settingsClients))
 		for _, sc := range settingsClients {
@@ -441,9 +465,7 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 				Down:         st.Down,
 				LastOnline:   st.LastOnline,
 			}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
+			trafficRows = append(trafficRows, row)
 			baselineChanges[st.Email] = model.NodeClientTraffic{
 				NodeId:     nodeID,
 				Email:      st.Email,
@@ -459,6 +481,11 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			stCopy := st
 			applyMasterClientLifecycle(&clientCopy, &row, &stCopy)
 			syncClients = append(syncClients, clientCopy)
+		}
+		if len(trafficRows) > 0 {
+			if err := tx.CreateInBatches(&trafficRows, 200).Error; err != nil {
+				return err
+			}
 		}
 
 		var linkResult nodeInboundSyncResult
@@ -490,21 +517,24 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			return err
 		}
 
-		// Seed NodeDeliveredFp only if the persisted row's built wire payload exactly matches the observed inbound.
+		// Seed NodeDeliveredFp only if the persisted row matches the observed wire fields
+		// and builds a valid push payload (single build pass under the writer).
 		var persistedIb model.Inbound
 		if err := tx.Where("id = ?", newIb.Id).Take(&persistedIb).Error; err != nil {
 			return err
 		}
 		observedWire := adoptedWireInboundForRow(&persistedIb, snapIb, snapIb.Settings, true)
-		observedBuilt, obsErr := s.buildInboundForNodePush(tx, observedWire)
-		persistedBuilt, buildErr := s.buildInboundForNodePush(tx, &persistedIb)
-		if obsErr != nil || buildErr != nil {
+		if !adoptedWireFieldsEqual(&persistedIb, observedWire) {
 			outcomeResult = scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "wire_parity_mismatch")
 			return nil
 		}
-		observedFP := runtime.InboundWireFingerprint(observedBuilt, nodeID)
+		persistedBuilt, buildErr := s.buildInboundForNodePush(tx, &persistedIb)
+		if buildErr != nil {
+			outcomeResult = scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "wire_parity_mismatch")
+			return nil
+		}
 		builtFP := runtime.InboundWireFingerprint(persistedBuilt, nodeID)
-		if observedFP == "" || builtFP == "" || builtFP != observedFP {
+		if builtFP == "" {
 			outcomeResult = scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "wire_parity_mismatch")
 			return nil
 		}
@@ -614,8 +644,8 @@ func validateScopedSnapshotMembership(
 		if _, dup := byLower[lower]; dup {
 			return nil, nil, ScopedImportOutcomeConflict, "ambiguous_client_identity"
 		}
-		cred := scopedImportClientCredential(candidate.Protocol, sc)
-		if cred == "" {
+		cred, credOK := scopedImportCandidateCredential(candidate.Protocol, sc)
+		if !credOK {
 			return nil, nil, ScopedImportOutcomeDeferred, "malformed_settings"
 		}
 		if _, dup := seenCreds[cred]; dup {
@@ -677,38 +707,35 @@ func validateScopedSnapshotMembership(
 		return nil, nil, ScopedImportOutcomeDeferred, "incomplete_membership"
 	}
 
-	// Cross-check sibling/unselected inbounds in snapshot for email, SubID, or credential overlap.
-	for _, other := range scopedSnap.Snapshot.Inbounds {
-		if other == nil || other == candidate {
-			continue
-		}
-		for _, st := range other.ClientStats {
-			if _, hit := byLower[strings.ToLower(st.Email)]; hit {
-				return nil, nil, ScopedImportOutcomeConflict, "sibling_membership"
+	// Cross-check sibling/unselected inbounds in snapshot for email, SubID, or semantic credential overlap.
+	// Fail closed whenever a sibling's Settings roster cannot be decoded even after legacy normalization.
+	if len(settingsClients) > 0 {
+		for _, other := range scopedSnap.Snapshot.Inbounds {
+			if other == nil || other == candidate {
+				continue
 			}
-		}
-		otherClients, parseErr := ParseInboundSettingsClients(other.Settings)
-		if parseErr != nil {
-			lowerRaw := strings.ToLower(other.Settings)
-			for lower := range byLower {
-				if strings.Contains(lowerRaw, lower) {
+			for _, st := range other.ClientStats {
+				if _, hit := byLower[strings.ToLower(st.Email)]; hit {
 					return nil, nil, ScopedImportOutcomeConflict, "sibling_membership"
 				}
 			}
-			continue
-		}
-		for _, oc := range otherClients {
-			if _, hit := byLower[strings.ToLower(strings.TrimSpace(oc.Email))]; hit {
-				return nil, nil, ScopedImportOutcomeConflict, "sibling_membership"
+			otherClients, ok := parseScopedImportRosterClients(other.Settings)
+			if !ok {
+				return nil, nil, ScopedImportOutcomeDeferred, "malformed_settings"
 			}
-			if sub := strings.TrimSpace(oc.SubID); sub != "" {
-				if _, hit := seenSubs[sub]; hit {
-					return nil, nil, ScopedImportOutcomeConflict, "shared_sub_id"
+			for _, oc := range otherClients {
+				if _, hit := byLower[strings.ToLower(strings.TrimSpace(oc.Email))]; hit {
+					return nil, nil, ScopedImportOutcomeConflict, "sibling_membership"
 				}
-			}
-			if cred := scopedImportClientCredential(other.Protocol, oc); cred != "" {
-				if _, hit := seenCreds[cred]; hit {
-					return nil, nil, ScopedImportOutcomeConflict, "shared_credential"
+				if sub := strings.TrimSpace(oc.SubID); sub != "" {
+					if _, hit := seenSubs[sub]; hit {
+						return nil, nil, ScopedImportOutcomeConflict, "shared_sub_id"
+					}
+				}
+				if cred := scopedImportOtherClientSemanticCredential(candidate.Protocol, other.Protocol, oc); cred != "" {
+					if _, hit := seenCreds[cred]; hit {
+						return nil, nil, ScopedImportOutcomeConflict, "shared_credential"
+					}
 				}
 			}
 		}
@@ -716,7 +743,7 @@ func validateScopedSnapshotMembership(
 	return settingsClients, statByEmail, "", ""
 }
 
-func validateScopedImportHostGroups(raw []*entity.HostGroup, remoteInboundID, expectedHostCount int) ([]*entity.HostGroup, string, string) {
+func validateScopedImportHostGroups(raw []*entity.HostGroup, remoteInboundID, expectedHostCount int) ([]*entity.HostGroup, string, string, string) {
 	adoptable := adoptableHostGroups(raw)
 	adoptableSet := make(map[*entity.HostGroup]struct{}, len(adoptable))
 	for _, g := range adoptable {
@@ -727,14 +754,35 @@ func validateScopedImportHostGroups(raw []*entity.HostGroup, remoteInboundID, ex
 			continue
 		}
 		if _, ok := adoptableSet[g]; !ok {
-			return nil, ScopedImportOutcomeConflict, "malformed_hosts"
+			return nil, "", ScopedImportOutcomeConflict, "malformed_hosts"
 		}
 	}
 	preview, skipped := adoptedHostRows(adoptable, remoteInboundID, 0, maxAdoptedHostRows)
 	if skipped > 0 || len(preview) != expectedHostCount {
-		return nil, ScopedImportOutcomeDeferred, "stale_snapshot"
+		return nil, "", ScopedImportOutcomeDeferred, "stale_snapshot"
 	}
-	return adoptable, "", ""
+	return adoptable, runtime.ComputeScopedImportHostProjectionDigest(preview), "", ""
+}
+
+func adoptedWireFieldsEqual(a, b *model.Inbound) bool {
+	return a.Enable == b.Enable &&
+		a.Remark == b.Remark &&
+		a.SubSortIndex == b.SubSortIndex &&
+		a.ExcludeFromSub == b.ExcludeFromSub &&
+		a.Listen == b.Listen &&
+		a.Port == b.Port &&
+		a.Protocol == b.Protocol &&
+		a.Total == b.Total &&
+		a.ExpiryTime == b.ExpiryTime &&
+		a.Settings == b.Settings &&
+		a.StreamSettings == b.StreamSettings &&
+		a.Sniffing == b.Sniffing &&
+		a.TrafficReset == b.TrafficReset &&
+		a.TrafficResetDay == b.TrafficResetDay &&
+		a.PreservesClientTraffic() == b.PreservesClientTraffic() &&
+		a.ShareAddrStrategy == b.ShareAddrStrategy &&
+		a.ShareAddr == b.ShareAddr &&
+		a.DisableFlow == b.DisableFlow
 }
 
 func resolveScopedImportInboundSlot(tx *gorm.DB, nodeID int, originGuid, selfKey string, snapIb *model.Inbound) (chosenTag string, existingID int, outcome, reason string, err error) {
@@ -796,6 +844,7 @@ func resolveScopedImportInboundSlot(tx *gorm.DB, nodeID int, originGuid, selfKey
 type masterLegacySettingsScan struct {
 	revisions      map[int]string
 	conflictReason string
+	malformed      bool
 	untracked      bool
 }
 
@@ -818,7 +867,7 @@ func scanMasterLegacySettingsForScopedImport(
 		if sub := strings.TrimSpace(c.SubID); sub != "" {
 			subSet[sub] = struct{}{}
 		}
-		if cred := scopedImportClientCredential(protocol, c); cred != "" {
+		if cred, ok := scopedImportCandidateCredential(protocol, c); ok {
 			credSet[cred] = struct{}{}
 		}
 	}
@@ -845,14 +894,12 @@ func scanMasterLegacySettingsForScopedImport(
 				scan.untracked = true
 			}
 			scan.revisions[ib.ID] = ib.SnapshotRevision
-			if scan.conflictReason != "" {
+			if scan.conflictReason != "" || scan.malformed {
 				continue
 			}
-			parsed, parseErr := ParseInboundSettingsClients(ib.Settings)
-			if parseErr != nil {
-				if rawSettingsMentionsCandidate(ib.Settings, lowerSet, subSet, credSet) {
-					scan.conflictReason = "legacy_settings_conflict"
-				}
+			parsed, ok := parseScopedImportRosterClients(ib.Settings)
+			if !ok {
+				scan.malformed = true
 				continue
 			}
 			for _, pc := range parsed {
@@ -866,7 +913,7 @@ func scanMasterLegacySettingsForScopedImport(
 						break
 					}
 				}
-				if cred := scopedImportClientCredential(ib.Protocol, pc); cred != "" {
+				if cred := scopedImportOtherClientSemanticCredential(protocol, ib.Protocol, pc); cred != "" {
 					if _, hit := credSet[cred]; hit {
 						scan.conflictReason = "credential_conflict"
 						break
@@ -877,26 +924,6 @@ func scanMasterLegacySettingsForScopedImport(
 		return nil
 	})
 	return scan, err
-}
-
-func rawSettingsMentionsCandidate(raw string, lowerSet, subSet, credSet map[string]struct{}) bool {
-	lowerRaw := strings.ToLower(raw)
-	for lower := range lowerSet {
-		if strings.Contains(lowerRaw, lower) {
-			return true
-		}
-	}
-	for sub := range subSet {
-		if strings.Contains(raw, sub) {
-			return true
-		}
-	}
-	for cred := range credSet {
-		if strings.Contains(raw, cred) {
-			return true
-		}
-	}
-	return false
 }
 
 func checkScopedImportMasterConflicts(
@@ -919,6 +946,7 @@ func checkScopedImportMasterConflicts(
 	emails := make([]string, 0, len(clients))
 	subIDs := make([]string, 0, len(clients))
 	creds := make([]string, 0, len(clients))
+	credSet := make(map[string]struct{}, len(clients))
 	for _, c := range clients {
 		emails = append(emails, c.Email)
 		if isClientEmailTombstoned(c.Email) {
@@ -930,8 +958,9 @@ func checkScopedImportMasterConflicts(
 		if sub := strings.TrimSpace(c.SubID); sub != "" {
 			subIDs = append(subIDs, sub)
 		}
-		if cred := scopedImportClientCredential(protocol, c); cred != "" {
+		if cred, ok := scopedImportCandidateCredential(protocol, c); ok {
 			creds = append(creds, cred)
+			credSet[cred] = struct{}{}
 		}
 	}
 	spellings := EmailSpellings(emails)
@@ -962,18 +991,12 @@ func checkScopedImportMasterConflicts(
 			return ScopedImportOutcomeConflict, "sub_id_conflict", nil
 		}
 	}
-	credCol := "uuid"
-	if protocol == model.Trojan || protocol == model.Shadowsocks {
-		credCol = "password"
+	credMatch, credErr := hasForeignScopedCredentialMatch(tx, protocol, creds, credSet, nil)
+	if credErr != nil {
+		return "", "", credErr
 	}
-	for _, batch := range chunkStrings(uniqueNonEmptyStrings(creds), sqlInChunk) {
-		var count int64
-		if err := tx.Model(&model.ClientRecord{}).Where(credCol+" IN ?", batch).Count(&count).Error; err != nil {
-			return "", "", err
-		}
-		if count > 0 {
-			return ScopedImportOutcomeConflict, "credential_conflict", nil
-		}
+	if credMatch {
+		return ScopedImportOutcomeConflict, "credential_conflict", nil
 	}
 
 	// Check ClientTraffic, node baselines, pending queues, and former-replica records.
@@ -1023,6 +1046,9 @@ func checkScopedImportMasterConflicts(
 		if row.SnapshotRevision == "" || preScan.revisions[row.ID] != row.SnapshotRevision {
 			return ScopedImportOutcomeDeferred, "concurrent_change", nil
 		}
+	}
+	if preScan.malformed {
+		return ScopedImportOutcomeDeferred, "malformed_settings", nil
 	}
 	if preScan.conflictReason != "" {
 		return ScopedImportOutcomeConflict, preScan.conflictReason, nil

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,6 +159,9 @@ func makeValidScopedProof(peer *fakeScopedImportPeer, ib *model.Inbound, proofCl
 			ResetCount:   st.ResetCount,
 		})
 	}
+	adoptableHosts := adoptableHostGroups(peer.hosts)
+	projectedHosts, _ := adoptedHostRows(adoptableHosts, ib.Id, 0, maxAdoptedHostRows)
+	hostDigest := runtime.ComputeScopedImportHostProjectionDigest(projectedHosts)
 	digest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
 		ReceiverGuid:          peer.guid,
 		InboundID:             ib.Id,
@@ -184,6 +188,7 @@ func makeValidScopedProof(peer *fakeScopedImportPeer, ib *model.Inbound, proofCl
 		ExcludeFromSub:        ib.ExcludeFromSub,
 		DisableFlow:           ib.DisableFlow,
 		HostCount:             hostCount,
+		HostDigest:            hostDigest,
 		Clients:               digestClients,
 	})
 	return runtime.ScopedInboundImportProof{
@@ -1005,4 +1010,357 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 	if err != nil || !pEmpty.Eligible || pEmpty.ClientCount != 0 {
 		t.Fatalf("truly empty inbound proof = (%+v, %v), want eligible", pEmpty, err)
 	}
+}
+
+func TestScopedSelectedInboundImportHostContentProofAndCollisions(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	makeHostPeer := func(t *testing.T, id int, tag string, port int, email, uid, sub string, snapHosts, proofHosts []*entity.HostGroup) (*fakeScopedImportPeer, model.Node) {
+		t.Helper()
+		settings := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"enable":true,"subId":%q,"created_at":1710000001000}],"decryption":"none","fallbacks":[]}`, uid, email, sub)
+		ib := &model.Inbound{
+			Id: id, Tag: tag, Remark: tag, Enable: true, Listen: "0.0.0.0", Port: port, Protocol: model.VLESS,
+			Up: 100, Down: 200, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+		}
+		peer := &fakeScopedImportPeer{
+			guid:        "guid-host-" + tag,
+			caps:        wirecodec.NodeCaps,
+			revision:    strings.Repeat("c", 64),
+			inbounds:    []*model.Inbound{ib},
+			attachments: []runtime.NodeSnapshotAttachment{{InboundID: id, Email: email}},
+			clients:     []runtime.NodeClientTraffic{{ID: id * 10, InboundID: id, Email: email, Enable: true, Up: 100, Down: 200}},
+			hosts:       snapHosts,
+		}
+		proofPeer := &fakeScopedImportPeer{guid: peer.guid, revision: peer.revision, clients: peer.clients, hosts: proofHosts}
+		projected, _ := adoptedHostRows(adoptableHostGroups(proofHosts), id, 0, maxAdoptedHostRows)
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			return makeValidScopedProof(proofPeer, ib, []runtime.ScopedImportProofClient{{Email: email, CreatedAt: 1710000001000, SubID: sub}}, len(projected))
+		}
+		srv := peer.server(t)
+		node := makeScopedImportNode(t, db, srv, "node-"+tag, peer.guid, []string{tag}, 1700000000000)
+		return peer, node
+	}
+
+	// 1. Unchanged multi-address host group succeeds and preserves both addresses.
+	multiHosts := []*entity.HostGroup{{
+		GroupId: "hg-multi-ok", InboundIds: []int{81}, Remark: "Multi Edge",
+		Hosts: []string{"edge1.example.test:443", "edge2.example.test:8443"}, Security: "tls", Sni: "sni.example.test",
+	}}
+	_, nodeMulti := makeHostPeer(t, 81, "host-multi", 48101, "hm@example.test", "60000000-0000-4000-8000-000000000001", "sub-hm1", multiHosts, multiHosts)
+	resMulti, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeMulti.Id, NodeScopedInboundImportRequest{RemoteInboundID: 81, Tag: "host-multi"}, &NodeConfigFence{})
+	if err != nil || resMulti.Outcome != ScopedImportOutcomeImported {
+		t.Fatalf("multi-address host import = (%+v, %v), want imported", resMulti, err)
+	}
+	var multiCount int64
+	if err := db.Model(&model.Host{}).Where("inbound_id = ?", resMulti.CentralInboundId).Count(&multiCount).Error; err != nil || multiCount != 2 {
+		t.Fatalf("multi-address host rows = %d (err=%v), want 2", multiCount, err)
+	}
+
+	// 2. Empty host group (0 addresses -> 1 blank-address row) succeeds.
+	emptyHosts := []*entity.HostGroup{{
+		GroupId: "hg-empty-addr", InboundIds: []int{82}, Remark: "Empty Addr", Hosts: []string{}, Security: "same",
+	}}
+	_, nodeEmpty := makeHostPeer(t, 82, "host-empty", 48102, "he@example.test", "60000000-0000-4000-8000-000000000002", "sub-he2", emptyHosts, emptyHosts)
+	resEmpty, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeEmpty.Id, NodeScopedInboundImportRequest{RemoteInboundID: 82, Tag: "host-empty"}, &NodeConfigFence{})
+	if err != nil || resEmpty.Outcome != ScopedImportOutcomeImported {
+		t.Fatalf("empty host group import = (%+v, %v), want imported", resEmpty, err)
+	}
+
+	// 3. Same-count host content mutation (security/address/SNI/visibility) between hosts/list A and proof B fails closed as stale_snapshot.
+	hostsA := []*entity.HostGroup{{
+		GroupId: "hg-drift", InboundIds: []int{83}, Remark: "Edge", Hosts: []string{"old.example.test:443"}, Security: "tls", Sni: "a.example.test",
+	}}
+	hostsB := []*entity.HostGroup{{
+		GroupId: "hg-drift", InboundIds: []int{83}, Remark: "Edge", Hosts: []string{"new.example.test:443"}, Security: "none", Sni: "b.example.test", IsHidden: true,
+	}}
+	_, nodeDrift := makeHostPeer(t, 83, "host-drift", 48103, "hd@example.test", "60000000-0000-4000-8000-000000000003", "sub-hd3", hostsA, hostsB)
+	if err := db.Create(&model.NodePendingClientDelete{NodeId: nodeDrift.Id, Email: "unrelated-q@example.test", Generation: "g-d", Identity: strings.Repeat("9", 64), QueuedAt: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resDrift, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeDrift.Id, NodeScopedInboundImportRequest{RemoteInboundID: 83, Tag: "host-drift"}, &NodeConfigFence{})
+	if err != nil || resDrift.Outcome != ScopedImportOutcomeDeferred || resDrift.Reason != "stale_snapshot" {
+		t.Fatalf("same-count host drift = (%+v, %v), want (deferred, stale_snapshot)", resDrift, err)
+	}
+	var driftIbs, driftHosts, driftQueues int64
+	_ = db.Model(&model.Inbound{}).Where("tag = ?", "host-drift").Count(&driftIbs).Error
+	_ = db.Model(&model.Host{}).Where("group_id = ?", "hg-drift").Count(&driftHosts).Error
+	_ = db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeDrift.Id).Count(&driftQueues).Error
+	if driftIbs != 0 || driftHosts != 0 || driftQueues != 1 {
+		t.Fatalf("host drift mutated state: ibs=%d hosts=%d queues=%d", driftIbs, driftHosts, driftQueues)
+	}
+
+	// 4. Existing unrelated master host GroupId collision is rejected as host_group_conflict without altering existing hosts.
+	collidingHosts := []*entity.HostGroup{{
+		GroupId: "hg-multi-ok", InboundIds: []int{84}, Remark: "Collide", Hosts: []string{"other.example.test:443"}, Security: "same",
+	}}
+	_, nodeCollide := makeHostPeer(t, 84, "host-collide", 48104, "hc@example.test", "60000000-0000-4000-8000-000000000004", "sub-hc4", collidingHosts, collidingHosts)
+	resCollide, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeCollide.Id, NodeScopedInboundImportRequest{RemoteInboundID: 84, Tag: "host-collide"}, &NodeConfigFence{})
+	if err != nil || resCollide.Outcome != ScopedImportOutcomeConflict || resCollide.Reason != "host_group_conflict" {
+		t.Fatalf("host group collision = (%+v, %v), want (conflict, host_group_conflict)", resCollide, err)
+	}
+	if err := db.Model(&model.Host{}).Where("group_id = ?", "hg-multi-ok").Count(&multiCount).Error; err != nil || multiCount != 2 {
+		t.Fatalf("existing master host group altered on collision: count=%d err=%v", multiCount, err)
+	}
+}
+
+func TestScopedSelectedInboundImportSemanticCredentialsAndMalformedRoster(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	// 1. Master ClientRecord stores lowercase UUID; candidate uses UPPERCASE same UUID on distinct email -> credential_conflict.
+	upperUUID := "70000000-0000-4000-8000-ABCDEF012345"
+	lowerUUID := strings.ToLower(upperUUID)
+	if err := db.Create(&model.ClientRecord{
+		Email: "existing-lower@example.test", UUID: lowerUUID, SubID: "sub-lower-1",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	makeSimple := func(t *testing.T, id int, tag string, port int, settings string, emails []string, proofClients []runtime.ScopedImportProofClient, extraInbounds ...*model.Inbound) (model.Node, *runtime.Manager) {
+		t.Helper()
+		ib := &model.Inbound{
+			Id: id, Tag: tag, Remark: tag, Enable: true, Listen: "0.0.0.0", Port: port, Protocol: model.VLESS,
+			Up: 10, Down: 20, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+		}
+		atts := make([]runtime.NodeSnapshotAttachment, 0, len(emails))
+		stats := make([]runtime.NodeClientTraffic, 0, len(emails))
+		for i, em := range emails {
+			atts = append(atts, runtime.NodeSnapshotAttachment{InboundID: id, Email: em})
+			stats = append(stats, runtime.NodeClientTraffic{ID: id*100 + i, InboundID: id, Email: em, Enable: true, Up: 10, Down: 20})
+		}
+		peer := &fakeScopedImportPeer{
+			guid:        "guid-sem-" + tag,
+			caps:        wirecodec.NodeCaps,
+			revision:    strings.Repeat("f", 64),
+			inbounds:    append([]*model.Inbound{ib}, extraInbounds...),
+			attachments: atts,
+			clients:     stats,
+		}
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			return makeValidScopedProof(peer, ib, proofClients, 0)
+		}
+		srv := peer.server(t)
+		node := makeScopedImportNode(t, db, srv, "sem-"+tag, peer.guid, []string{tag}, 1700000000000)
+		return node, runtime.NewManager(runtime.LocalDeps{})
+	}
+
+	sUpper := fmt.Sprintf(`{"clients":[{"id":%q,"email":"distinct-upper@example.test","enable":true,"subId":"sub-u-case","created_at":1710000001000}],"decryption":"none"}`, upperUUID)
+	n1, m1 := makeSimple(t, 91, "sem-uuid-case", 49101, sUpper, []string{"distinct-upper@example.test"}, []runtime.ScopedImportProofClient{{Email: "distinct-upper@example.test", CreatedAt: 1710000001000, SubID: "sub-u-case"}})
+	res1, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), m1, n1.Id, NodeScopedInboundImportRequest{RemoteInboundID: 91, Tag: "sem-uuid-case"}, &NodeConfigFence{})
+	if err != nil || res1.Outcome != ScopedImportOutcomeConflict || res1.Reason != "credential_conflict" {
+		t.Fatalf("case-variant UUID master conflict = (%+v, %v), want (conflict, credential_conflict)", res1, err)
+	}
+
+	// 2. Duplicate candidate UUID differing only in hex case -> shared_credential.
+	sDupCase := fmt.Sprintf(`{"clients":[{"id":%q,"email":"dup-a@example.test","enable":true,"subId":"sub-da"},{"id":%q,"email":"dup-b@example.test","enable":true,"subId":"sub-db"}],"decryption":"none"}`,
+		"71111111-1111-4111-8111-ABCDEF000001", "71111111-1111-4111-8111-abcdef000001")
+	n2, m2 := makeSimple(t, 92, "sem-dup-case", 49102, sDupCase, []string{"dup-a@example.test", "dup-b@example.test"}, nil)
+	res2, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), m2, n2.Id, NodeScopedInboundImportRequest{RemoteInboundID: 92, Tag: "sem-dup-case"}, &NodeConfigFence{})
+	if err != nil || res2.Outcome != ScopedImportOutcomeConflict || res2.Reason != "shared_credential" {
+		t.Fatalf("duplicate candidate case-variant UUID = (%+v, %v), want (conflict, shared_credential)", res2, err)
+	}
+
+	// 3. Escaped JSON legacy-only membership on master (\u0040) is caught by typed decoding (not bypassed by raw text).
+	escapedSettings := `{"clients":[{"id":"72222222-2222-4222-8222-222222222222","email":"escaped\u0040example.test","enable":true,"subId":"sub-esc-m"}],"decryption":"none"}`
+	if err := db.Create(&model.Inbound{UserId: 1, Tag: "master-escaped-ib", Enable: true, Listen: "0.0.0.0", Port: 49103, Protocol: model.VLESS, Settings: escapedSettings}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sEscCand := `{"clients":[{"id":"73333333-3333-4333-8333-333333333333","email":"escaped@example.test","enable":true,"subId":"sub-esc-c","created_at":1710000001000}],"decryption":"none"}`
+	n3, m3 := makeSimple(t, 93, "sem-escaped", 49104, sEscCand, []string{"escaped@example.test"}, []runtime.ScopedImportProofClient{{Email: "escaped@example.test", CreatedAt: 1710000001000, SubID: "sub-esc-c"}})
+	res3, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), m3, n3.Id, NodeScopedInboundImportRequest{RemoteInboundID: 93, Tag: "sem-escaped"}, &NodeConfigFence{})
+	if err != nil || res3.Outcome != ScopedImportOutcomeConflict || res3.Reason != "legacy_settings_conflict" {
+		t.Fatalf("escaped legacy membership = (%+v, %v), want (conflict, legacy_settings_conflict)", res3, err)
+	}
+
+	// 4. Valid disjoint legacy string-number Settings ("totalGB":"100","limitIp":"2") on master normalize cleanly without blocking import.
+	legacyStrNumSettings := `{"clients":[{"id":"74444444-4444-4444-8444-444444444444","email":"other-v2@example.test","enable":true,"totalGB":"100","limitIp":"2","subId":"sub-v2"}],"decryption":"none"}`
+	if err := db.Create(&model.Inbound{UserId: 1, Tag: "master-v2-legacy", Enable: true, Listen: "0.0.0.0", Port: 49105, Protocol: model.VLESS, Settings: legacyStrNumSettings}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sDisj := `{"clients":[{"id":"75555555-5555-4555-8555-555555555555","email":"clean-after-v2@example.test","enable":true,"subId":"sub-clean-v2","created_at":1710000001000}],"decryption":"none"}`
+	n4, m4 := makeSimple(t, 94, "sem-v2-ok", 49106, sDisj, []string{"clean-after-v2@example.test"}, []runtime.ScopedImportProofClient{{Email: "clean-after-v2@example.test", CreatedAt: 1710000001000, SubID: "sub-clean-v2"}})
+	res4, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), m4, n4.Id, NodeScopedInboundImportRequest{RemoteInboundID: 94, Tag: "sem-v2-ok"}, &NodeConfigFence{})
+	if err != nil || res4.Outcome != ScopedImportOutcomeImported {
+		t.Fatalf("valid disjoint legacy v2 normalization = (%+v, %v), want imported", res4, err)
+	}
+
+	// 5. Malformed undecodable sibling Settings on snapshot/receiver fails closed with malformed_settings (no substring guessing).
+	malformedSibling := &model.Inbound{
+		Id: 99, Tag: "sib-corrupt", Port: 49107, Protocol: model.VLESS,
+		Settings: `{"clients":[{"id":"76666666-6666-4666-8666-666666666666","email":"other@example.test","subId":"sub-corrupt-hit"`,
+	}
+	sCand5 := `{"clients":[{"id":"76666666-6666-4666-8666-666666666666","email":"fresh5@example.test","enable":true,"subId":"sub-corrupt-hit","created_at":1710000001000}],"decryption":"none"}`
+	n5, m5 := makeSimple(t, 95, "sem-malformed-sib", 49108, sCand5, []string{"fresh5@example.test"}, []runtime.ScopedImportProofClient{{Email: "fresh5@example.test", CreatedAt: 1710000001000, SubID: "sub-corrupt-hit"}}, malformedSibling)
+	res5, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), m5, n5.Id, NodeScopedInboundImportRequest{RemoteInboundID: 95, Tag: "sem-malformed-sib"}, &NodeConfigFence{})
+	if err != nil || res5.Outcome != ScopedImportOutcomeDeferred || res5.Reason != "malformed_settings" {
+		t.Fatalf("malformed sibling = (%+v, %v), want (deferred, malformed_settings)", res5, err)
+	}
+
+	// 6. Receiver-side proof also rejects uppercase/lowercase UUID collision on distinct receiver client records.
+	if err := db.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Setting{Key: "panelGuid", Value: "recv-guid-sem-uuid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	recvIb := model.Inbound{
+		UserId: 1, Tag: "recv-upper-uuid", Enable: true, Listen: "0.0.0.0", Port: 49109, Protocol: model.VLESS,
+		Settings:     fmt.Sprintf(`{"clients":[{"id":%q,"email":"recv-u1@example.test","enable":true,"subId":"sub-ru1","created_at":1710000001000}],"decryption":"none"}`, upperUUID),
+		TrafficReset: "never",
+	}
+	if err := db.Create(&recvIb).Error; err != nil {
+		t.Fatal(err)
+	}
+	recvRec := model.ClientRecord{
+		Email: "recv-u1@example.test", UUID: upperUUID, SubID: "sub-ru1", CreatedAt: 1710000001000, ReplicaProvenance: model.ClientReplicaProvenanceLocal,
+	}
+	if err := db.Create(&recvRec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: recvRec.Id, InboundId: recvIb.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: recvIb.Id, Email: recvRec.Email, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.GetNodeTrafficSnapshot(t.Context(), 1, "", "0", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofResp, err := svc.GetScopedInboundImportProof(t.Context(), 1, recvIb.Id, recvIb.Tag, snap.Revision)
+	if err != nil || proofResp.Eligible || proofResp.Reason != "shared_credential" {
+		t.Fatalf("receiver case-variant UUID collision = (%+v, %v), want shared_credential", proofResp, err)
+	}
+
+	// 7. Shared fence lifecycle: invalid/nonexistent ID never allocates; DB generation change cannot inherit phase.
+	_, errInvalid := svc.ImportSelectedNodeInbound(t.Context(), 999991, NodeScopedInboundImportRequest{RemoteInboundID: 1, Tag: "no-node"})
+	if !errors.Is(errInvalid, ErrNodeNotFound) {
+		t.Fatalf("nonexistent node err = %v, want ErrNodeNotFound", errInvalid)
+	}
+	if ExistingNodeConfigFence(&model.Node{Id: 999991}) != nil {
+		t.Fatalf("nonexistent node request allocated a shared fence entry")
+	}
+	nodeA := &model.Node{Id: 888, CreatedAt: 1000, Enable: true, Guid: "g-old", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
+	fOld, relOld := AcquireNodeConfigFence(nodeA)
+	fOld.phase.Store(&nodeConfigPhase{awaitingObservation: true})
+	fOld.legacy = &legacyCounterObservation{node: *nodeA, domains: map[string]legacyCounterDomain{"x@example.test": {copies: 1}}}
+	relOld()
+	nodeReenrolled := &model.Node{Id: 888, CreatedAt: 2000, Enable: true, Guid: "g-new", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
+	fNew, relNew := AcquireNodeConfigFence(nodeReenrolled)
+	if fNew == fOld || !fNew.IsObservedClean() || fNew.legacy != nil {
+		t.Fatalf("re-enrolled node with reused ID inherited old fence, phase, or legacy domains")
+	}
+	fNew.phase.Store(&nodeConfigPhase{awaitingObservation: true})
+	fNew.legacy = &legacyCounterObservation{node: *nodeReenrolled, domains: map[string]legacyCounterDomain{"y@example.test": {copies: 1}}}
+	relNew()
+
+	// DB restore bumps ConnectionGeneration: same numeric ID and enrollment cannot inherit phase or domains.
+	setupClientNodeOrderDB(t)
+	if ExistingNodeConfigFence(nodeReenrolled) != nil {
+		t.Fatalf("restored DB generation exposed stale shared fence via ExistingNodeConfigFence")
+	}
+	fRestored, relRestored := AcquireNodeConfigFence(nodeReenrolled)
+	defer relRestored()
+	if fRestored == fNew || !fRestored.IsObservedClean() || fRestored.legacy != nil {
+		t.Fatalf("restored DB generation inherited old fence, phase, or legacy domains")
+	}
+	PruneSharedNodeConfigFences(map[int]*model.Node{})
+}
+
+func TestScopedSelectedInboundImportScaleQualification(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	const clientCount = 1000
+	clientsJSON := make([]map[string]any, 0, clientCount)
+	atts := make([]runtime.NodeSnapshotAttachment, 0, clientCount)
+	stats := make([]runtime.NodeClientTraffic, 0, clientCount)
+	proofClients := make([]runtime.ScopedImportProofClient, 0, clientCount)
+	for i := range clientCount {
+		email := fmt.Sprintf("scale-%04d@example.test", i)
+		uid := fmt.Sprintf("80000000-0000-4000-8000-%012d", i+1)
+		sub := fmt.Sprintf("sub-scale-%04d", i)
+		created := int64(1710000000000 + i)
+		clientsJSON = append(clientsJSON, map[string]any{
+			"id": uid, "email": email, "enable": true, "subId": sub, "created_at": created,
+		})
+		atts = append(atts, runtime.NodeSnapshotAttachment{InboundID: 120, Email: email})
+		stats = append(stats, runtime.NodeClientTraffic{ID: 10000 + i, InboundID: 120, Email: email, Enable: true, Up: int64(100 + i), Down: int64(200 + i)})
+		proofClients = append(proofClients, runtime.ScopedImportProofClient{Email: email, CreatedAt: created, SubID: sub})
+	}
+	rawSettings, err := json.Marshal(map[string]any{"clients": clientsJSON, "decryption": "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ibC := &model.Inbound{
+		Id: 120, Tag: "in-scale-1k", Remark: "Scale 1k", Enable: true, Listen: "0.0.0.0", Port: 49200, Protocol: model.VLESS,
+		Up: 500000, Down: 700000, Settings: string(rawSettings), StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+	peer := &fakeScopedImportPeer{
+		guid:        "guid-scale-1k",
+		caps:        wirecodec.NodeCaps,
+		revision:    strings.Repeat("7", 64),
+		inbounds:    []*model.Inbound{ibC},
+		attachments: atts,
+		clients:     stats,
+	}
+	peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+		return makeValidScopedProof(peer, ibC, proofClients, 0)
+	}
+	srv := peer.server(t)
+	dirtyAt := time.Now().UnixMilli()
+	node1 := makeScopedImportNode(t, db, srv, "scale-node-1", peer.guid, []string{"in-scale-1k"}, dirtyAt)
+	node2 := makeScopedImportNode(t, db, srv, "scale-node-2", "guid-scale-2", []string{"other"}, dirtyAt)
+
+	// Seed the 482-ticket quarantine fixture (211 on node1 + 271 on node2).
+	tickets := make([]model.NodePendingClientDelete, 0, 482)
+	for i := range 211 {
+		tickets = append(tickets, model.NodePendingClientDelete{
+			NodeId: node1.Id, Email: fmt.Sprintf("sq1-%03d@example.test", i), Generation: fmt.Sprintf("sg1-%d", i),
+			Identity: strings.Repeat("1", 64), QueuedAt: 1700000000000 + int64(i), RecoveryState: "original_identity_unavailable",
+		})
+	}
+	for i := range 271 {
+		tickets = append(tickets, model.NodePendingClientDelete{
+			NodeId: node2.Id, Email: fmt.Sprintf("sq2-%03d@example.test", i), Generation: fmt.Sprintf("sg2-%d", i),
+			Identity: strings.Repeat("2", 64), QueuedAt: 1700000000000 + int64(i), RecoveryState: "receiver_identity_mismatch",
+		})
+	}
+	if err := db.CreateInBatches(&tickets, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var memBefore, memAfter goruntime.MemStats
+	goruntime.ReadMemStats(&memBefore)
+	started := time.Now()
+	fence := &NodeConfigFence{}
+	res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), node1.Id, NodeScopedInboundImportRequest{
+		RemoteInboundID: 120, Tag: "in-scale-1k",
+	}, fence)
+	elapsed := time.Since(started)
+	goruntime.ReadMemStats(&memAfter)
+	if err != nil || res.Outcome != ScopedImportOutcomeImported || res.ClientCount != clientCount {
+		t.Fatalf("1k-client import = (%+v, %v), want imported %d clients", res, err, clientCount)
+	}
+
+	// Verify writer admission stays responsive immediately after import and all 482 tickets remain intact.
+	writerWaitStart := time.Now()
+	if err := submitTrafficWriteContext(t.Context(), func() error { return nil }, true); err != nil {
+		t.Fatalf("post-import writer admission: %v", err)
+	}
+	writerWait := time.Since(writerWaitStart)
+
+	var gotLinks, gotTraffics, gotBaselines, gotTickets int64
+	_ = db.Table("client_inbounds").Where("inbound_id = ?", res.CentralInboundId).Count(&gotLinks).Error
+	_ = db.Model(&xray.ClientTraffic{}).Where("inbound_id = ?", res.CentralInboundId).Count(&gotTraffics).Error
+	_ = db.Model(&model.NodeClientTraffic{}).Where("node_id = ?", node1.Id).Count(&gotBaselines).Error
+	_ = db.Model(&model.NodePendingClientDelete{}).Count(&gotTickets).Error
+	if gotLinks != clientCount || gotTraffics != clientCount || gotBaselines != clientCount || gotTickets != 482 {
+		t.Fatalf("scale state mismatch: links=%d traffics=%d baselines=%d tickets=%d", gotLinks, gotTraffics, gotBaselines, gotTickets)
+	}
+	allocDeltaKB := int64(memAfter.TotalAlloc-memBefore.TotalAlloc) / 1024
+	t.Logf("1k-client + 482-ticket scoped import (%s): elapsed=%v post_writer_wait=%v total_alloc_kb=%d", db.Name(), elapsed, writerWait, allocDeltaKB)
 }

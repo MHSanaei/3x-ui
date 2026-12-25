@@ -96,7 +96,56 @@ type ScopedImportProofDigestInput struct {
 	ExcludeFromSub        bool
 	DisableFlow           bool
 	HostCount             int
+	HostDigest            string
 	Clients               []ScopedImportProofDigestClient
+}
+
+// ComputeScopedImportHostProjectionDigest hashes the canonical adoptable host
+// projection (excluding local row ID and central inbound ID) in stable order.
+func ComputeScopedImportHostProjectionDigest(rows []*model.Host) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	encoded := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		norm := *row
+		norm.Id = 0
+		norm.InboundId = 0
+		if norm.Tags == nil {
+			norm.Tags = []string{}
+		}
+		if norm.Snis == nil {
+			norm.Snis = []string{}
+		}
+		if norm.Alpn == nil {
+			norm.Alpn = []string{}
+		}
+		if norm.PinnedPeerCertSha256 == nil {
+			norm.PinnedPeerCertSha256 = []string{}
+		}
+		if norm.ExcludeFromSubTypes == nil {
+			norm.ExcludeFromSubTypes = []string{}
+		}
+		if norm.NodeGuids == nil {
+			norm.NodeGuids = []string{}
+		}
+		b, _ := json.Marshal(norm)
+		encoded = append(encoded, string(b))
+	}
+	slices.Sort(encoded)
+	h := sha256.New()
+	var lenBuf [8]byte
+	binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(encoded)))
+	_, _ = h.Write(lenBuf[:])
+	for _, item := range encoded {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(item)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write([]byte(item))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ComputeScopedInboundProofDigest binds the receiver's authoritative proof to the
@@ -149,6 +198,7 @@ func ComputeScopedInboundProofDigest(in ScopedImportProofDigestInput) string {
 	writeBool(in.ExcludeFromSub)
 	writeBool(in.DisableFlow)
 	writeI64(int64(in.HostCount))
+	writeStr(in.HostDigest)
 
 	sorted := slices.Clone(in.Clients)
 	slices.SortFunc(sorted, func(a, b ScopedImportProofDigestClient) int {

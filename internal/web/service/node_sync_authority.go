@@ -27,29 +27,105 @@ type NodeConfigFence struct {
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
 }
 
-var (
-	nodeConfigFencesMu sync.Mutex
-	nodeConfigFences   = make(map[int]*NodeConfigFence)
-)
-
-// NodeConfigFenceFor returns the shared per-node configuration fence used by
-// scheduled sync/reconcile workers and request-scoped selected-inbound imports.
-func NodeConfigFenceFor(nodeID int) *NodeConfigFence {
-	nodeConfigFencesMu.Lock()
-	defer nodeConfigFencesMu.Unlock()
-	f := nodeConfigFences[nodeID]
-	if f == nil {
-		f = &NodeConfigFence{}
-		nodeConfigFences[nodeID] = f
-	}
-	return f
+type sharedNodeConfigFence struct {
+	fence        *NodeConfigFence
+	generation   uint64
+	enrollment   model.Node
+	leases       int
+	prunePending bool
 }
 
-// ExistingNodeConfigFence returns the shared fence if one has been created for nodeID.
-func ExistingNodeConfigFence(nodeID int) *NodeConfigFence {
+var (
+	nodeConfigFencesMu sync.Mutex
+	nodeConfigFences   = make(map[int]*sharedNodeConfigFence)
+)
+
+func sameSharedFenceEnrollment(stored, current *model.Node) bool {
+	if stored == nil || current == nil || !runtime.SameNodeBinding(stored, current) {
+		return false
+	}
+	return stored.Guid == "" || current.Guid == "" || stored.Guid == current.Guid
+}
+
+// AcquireNodeConfigFence returns the shared fence for an active enrolled node incarnation
+// and holds a lease until the returned release callback runs.
+func AcquireNodeConfigFence(node *model.Node) (*NodeConfigFence, func()) {
+	if node == nil || node.Id <= 0 {
+		return &NodeConfigFence{}, func() {}
+	}
+	gen := database.ConnectionGeneration()
+	nodeConfigFencesMu.Lock()
+	entry := nodeConfigFences[node.Id]
+	if entry == nil || entry.generation != gen || !sameSharedFenceEnrollment(&entry.enrollment, node) {
+		entry = &sharedNodeConfigFence{
+			fence:      &NodeConfigFence{},
+			generation: gen,
+			enrollment: *node,
+		}
+		nodeConfigFences[node.Id] = entry
+	} else {
+		if entry.enrollment.Guid == "" && node.Guid != "" {
+			entry.enrollment.Guid = node.Guid
+		}
+		entry.prunePending = false
+	}
+	entry.leases++
+	fence := entry.fence
+	nodeID := node.Id
+	nodeConfigFencesMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			nodeConfigFencesMu.Lock()
+			defer nodeConfigFencesMu.Unlock()
+			entry.leases--
+			if entry.leases <= 0 && entry.prunePending && nodeConfigFences[nodeID] == entry {
+				delete(nodeConfigFences, nodeID)
+			}
+		})
+	}
+	return fence, release
+}
+
+// ExistingNodeConfigFence returns the shared fence for node if it matches the active
+// DB generation and node enrollment, without allocating a new entry.
+func ExistingNodeConfigFence(node *model.Node) *NodeConfigFence {
+	if node == nil || node.Id <= 0 {
+		return nil
+	}
+	gen := database.ConnectionGeneration()
 	nodeConfigFencesMu.Lock()
 	defer nodeConfigFencesMu.Unlock()
-	return nodeConfigFences[nodeID]
+	entry := nodeConfigFences[node.Id]
+	if entry == nil || entry.generation != gen || !sameSharedFenceEnrollment(&entry.enrollment, node) {
+		return nil
+	}
+	return entry.fence
+}
+
+// PruneSharedNodeConfigFences removes entries for deleted, restored, or re-enrolled nodes
+// once no active job worker or scoped import still holds a lease on them.
+func PruneSharedNodeConfigFences(active map[int]*model.Node) {
+	gen := database.ConnectionGeneration()
+	nodeConfigFencesMu.Lock()
+	defer nodeConfigFencesMu.Unlock()
+	for id, entry := range nodeConfigFences {
+		current, ok := active[id]
+		stale := entry.generation != gen || !ok || (current != nil && !sameSharedFenceEnrollment(&entry.enrollment, current))
+		if !stale {
+			if current != nil && entry.enrollment.Guid == "" && current.Guid != "" {
+				entry.enrollment.Guid = current.Guid
+			}
+			entry.prunePending = false
+			continue
+		}
+		if entry.leases <= 0 {
+			delete(nodeConfigFences, id)
+		} else {
+			entry.prunePending = true
+		}
+	}
 }
 
 type nodeConfigPhase struct {

@@ -195,9 +195,32 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.routing, id)
 		}
 	}
-	for id := range j.fences {
-		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
-			delete(j.fences, id)
+	if j.sharedFences {
+		active := make(map[int]*model.Node, len(present))
+		for id, node := range present {
+			active[id] = node
+		}
+		for id, poll := range j.polls {
+			if _, ok := active[id]; !ok {
+				active[id] = poll.node
+			}
+		}
+		for id, config := range j.configs {
+			if _, ok := active[id]; !ok {
+				active[id] = config.node
+			}
+		}
+		for id, retire := range j.retirements {
+			if _, ok := active[id]; !ok {
+				active[id] = retire.node
+			}
+		}
+		service.PruneSharedNodeConfigFences(active)
+	} else {
+		for id := range j.fences {
+			if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
+				delete(j.fences, id)
+			}
 		}
 	}
 	j.clientSpeedMu.Lock()
@@ -261,11 +284,12 @@ func (j *NodeTrafficSyncJob) Run() {
 		state.busy = true
 		state.cancel = cancel
 		state.node = node
-		fence := j.configFence(node.Id)
+		fence, releaseFence := j.acquireConfigFence(node)
 		j.inFlight++
 		onlinePoll := j.inboundService.BeginNodeOnlinePoll(node.Id)
 		j.startWorker("node-traffic-sync:"+node.Name, func() {
 			defer func() {
+				releaseFence()
 				cancel()
 				j.dispatch.Lock()
 				state.busy = false
