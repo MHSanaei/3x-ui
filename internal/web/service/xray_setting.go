@@ -203,16 +203,39 @@ func checkTemplateLuaScripts(cfg *xray.Config) error {
 	return nil
 }
 
+type xrayGeodataSchedule struct {
+	Cron   string `json:"cron"`
+	Assets []struct {
+		File string `json:"file"`
+	} `json:"assets"`
+}
+
+func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
+	var geodata xrayGeodataSchedule
+	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
+		return xrayGeodataSchedule{}, false
+	}
+	return geodata, true
+}
+
+func visitScheduledGeofiles(config *xray.Config, visit func(string)) {
+	if config == nil {
+		return
+	}
+	if geodata, ok := parseScheduledGeodata(config.Geodata); ok {
+		for _, asset := range geodata.Assets {
+			if asset.File != "" {
+				visit(asset.File)
+			}
+		}
+	}
+}
+
 // checkTemplateGeodata applies the checks xray-core 26.10.29 (#7267) runs on a scheduled geodata
 // section only when the core starts, where a refusal stops every inbound.
 func checkTemplateGeodata(raw []byte) error {
-	var geodata struct {
-		Cron   string `json:"cron"`
-		Assets []struct {
-			File string `json:"file"`
-		} `json:"assets"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
+	geodata, ok := parseScheduledGeodata(raw)
+	if !ok {
 		return nil
 	}
 	if len(geodata.Assets) > 100 {
