@@ -70,6 +70,10 @@ func GetIPLimitBannedPrevLogPath() string {
 
 func getLogPath(key string) (string, error) {
 	config, err := os.ReadFile(GetConfigPath())
+	if errors.Is(err, os.ErrNotExist) {
+		// The file is written at the first launch: until then Xray logs nowhere.
+		return "", nil
+	}
 	if err != nil {
 		logger.Warningf("Failed to read configuration file: %s", err)
 		return "", err
