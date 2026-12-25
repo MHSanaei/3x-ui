@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -145,6 +146,65 @@ func TestReaddCreatedAtRulesAcrossCreateAndBulkCreate(t *testing.T) {
 	recLegacy := lookupClientRecord(t, "legacy-zero@x")
 	if !okA || !okB || cA.CreatedAt <= 0 || cA.CreatedAt != cB.CreatedAt || cA.CreatedAt != recLegacy.CreatedAt {
 		t.Fatalf("legacy zero fan-out diverged: ibA=%d ibB=%d rec=%d", cA.CreatedAt, cB.CreatedAt, recLegacy.CreatedAt)
+	}
+
+	// Future positive canonical timestamp (ahead of local wall clock) must be preserved
+	// on omitted Create, BulkCreate (splice & non-splice), and slow add without lowering.
+	futureTs := time.Now().Add(24 * time.Hour).UnixMilli()
+	const futureEmail = "FutureAhead@x"
+	const futureSub = "sub-future-ahead"
+	const futureUUID = "eeeeeeee-1111-2222-3333-444444444444"
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: futureEmail, ID: futureUUID, SubID: futureSub, Enable: true, CreatedAt: futureTs},
+		InboundIds: []int{ibA.Id},
+	}); err != nil {
+		t.Fatalf("seed future Create: %v", err)
+	}
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true},
+		InboundIds: []int{ibB.Id},
+	}); err != nil {
+		t.Fatalf("omitted Create against futureTs: %v", err)
+	}
+	if res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{{
+		Client:     model.Client{Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true},
+		InboundIds: []int{ibC.Id, ibWG.Id},
+	}}); err != nil || res.Created != 1 {
+		t.Fatalf("omitted BulkCreate (splice+non-splice) against futureTs: created=%d skipped=%+v err=%v", res.Created, res.Skipped, err)
+	}
+	// Simulate concurrent preflight race: Settings carries preflight-defaulted now while rawCreated=0.
+	ibSlow := mkInbound(t, 21016, model.VLESS, `{"clients":[]}`)
+	preflightNow := time.Now().UnixMilli()
+	if _, err := svc.addInboundClientWithCreated(inboundSvc, &model.Inbound{
+		Id:       ibSlow.Id,
+		Settings: clientsSettings(t, []model.Client{{ID: futureUUID, Email: strings.ToLower(futureEmail), SubID: futureSub, Enable: true, CreatedAt: preflightNow}}),
+	}, false, nil, nil, []int64{0}, preflightNow); err != nil {
+		t.Fatalf("slow-add with omitted rawCreated against futureTs: %v", err)
+	}
+	for _, ibID := range []int{ibA.Id, ibB.Id, ibC.Id, ibWG.Id, ibSlow.Id} {
+		c, ok := settingsClient(t, ibID, futureEmail)
+		if !ok || c.CreatedAt != futureTs || c.Email != futureEmail {
+			t.Fatalf("inbound %d futureTs client = (%q, %d, ok=%t), want (%q, %d)", ibID, c.Email, c.CreatedAt, ok, futureEmail, futureTs)
+		}
+	}
+	if rec := lookupClientRecord(t, futureEmail); rec.CreatedAt != futureTs {
+		t.Fatalf("futureTs canonical record lowered to %d, want %d", rec.CreatedAt, futureTs)
+	}
+
+	// Explicit earlier positive timestamp against futureTs still lowers as intended.
+	ibExplicit := mkInbound(t, 21017, model.VLESS, `{"clients":[]}`)
+	explicitEarlier := time.Now().Add(-1 * time.Hour).UnixMilli()
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: futureEmail, SubID: futureSub, Enable: true, CreatedAt: explicitEarlier},
+		InboundIds: []int{ibExplicit.Id},
+	}); err != nil {
+		t.Fatalf("explicit earlier Create against futureTs: %v", err)
+	}
+	if c, ok := settingsClient(t, ibExplicit.Id, futureEmail); !ok || c.CreatedAt != explicitEarlier {
+		t.Fatalf("explicit earlier client = (%v, %d), want %d", ok, c.CreatedAt, explicitEarlier)
+	}
+	if rec := lookupClientRecord(t, futureEmail); rec.CreatedAt != explicitEarlier {
+		t.Fatalf("canonical record after explicit earlier = %d, want %d", rec.CreatedAt, explicitEarlier)
 	}
 }
 

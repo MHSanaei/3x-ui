@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -345,5 +346,114 @@ func TestAddInboundCaseVariantImportPreservesStatsAndRejectsConflicts(t *testing
 		map[string]existingClientIdentity{"importalice": {Email: "ImportAlice", SubID: "s-recreated-new", Ambiguous: true}},
 	); dup == "" {
 		t.Fatal("checkEmailsExistAgainstIdentities accepted ambiguous identity map entry")
+	}
+}
+
+func TestLoadExistingClientIdentitiesStickyAmbiguityAcrossChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		first  model.ClientRecord
+		second model.ClientRecord
+	}{
+		{
+			name:   "upper_then_lower",
+			first:  model.ClientRecord{Email: "ÉCase", UUID: "aaaaaaaa-1111-2222-3333-444444444441", SubID: "sub-a", CreatedAt: 1000},
+			second: model.ClientRecord{Email: "écase", UUID: "aaaaaaaa-1111-2222-3333-444444444442", SubID: "sub-b", CreatedAt: 2000},
+		},
+		{
+			name:   "lower_then_upper",
+			first:  model.ClientRecord{Email: "écase", UUID: "aaaaaaaa-1111-2222-3333-444444444442", SubID: "sub-b", CreatedAt: 2000},
+			second: model.ClientRecord{Email: "ÉCase", UUID: "aaaaaaaa-1111-2222-3333-444444444441", SubID: "sub-a", CreatedAt: 1000},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			db := database.GetDB()
+			single := model.ClientRecord{Email: "ÖSingle", UUID: "aaaaaaaa-1111-2222-3333-444444444443", SubID: "sub-single", CreatedAt: 3000}
+			for _, rec := range []model.ClientRecord{tc.first, tc.second, single} {
+				if err := db.Create(&rec).Error; err != nil {
+					t.Fatalf("seed %q: %v", rec.Email, err)
+				}
+			}
+
+			// Build sqlInChunk-2 ASCII padding emails before "ÉCase" so caseVariants("ÉCase")
+			// splits across chunks: chunk 1 gets ["écase","ÉCase"] (both rows), and chunk 2
+			// gets ["ÉCASE","Écase"] (returning ÉCase a second time via SQLite LOWER).
+			clients := make([]model.Client, 0, sqlInChunk)
+			for i := range sqlInChunk - 2 {
+				clients = append(clients, model.Client{Email: fmt.Sprintf("pad-%03d@example.test", i)})
+			}
+			clients = append(clients, model.Client{Email: "ÉCase", SubID: "sub-a"})
+
+			identities, err := loadExistingClientIdentities(db, clients)
+			if err != nil {
+				t.Fatalf("loadExistingClientIdentities: %v", err)
+			}
+			ambig, ok := identities[strings.ToLower("ÉCase")]
+			if !ok || !ambig.Ambiguous {
+				t.Fatalf("identities[écase] = (%+v, ok=%t), want Ambiguous=true across chunk boundary", ambig, ok)
+			}
+
+			// Single Unicode row matched in two chunks must remain non-ambiguous.
+			singleClients := make([]model.Client, 0, sqlInChunk)
+			for i := range sqlInChunk - 2 {
+				singleClients = append(singleClients, model.Client{Email: fmt.Sprintf("spad-%03d@example.test", i)})
+			}
+			singleClients = append(singleClients, model.Client{Email: "ÖSingle", SubID: "sub-single"})
+			singleIDs, err := loadExistingClientIdentities(db, singleClients)
+			if err != nil {
+				t.Fatalf("loadExistingClientIdentities(single): %v", err)
+			}
+			nonAmbig, ok := singleIDs[strings.ToLower("ÖSingle")]
+			if !ok || nonAmbig.Ambiguous || nonAmbig.Email != "ÖSingle" {
+				t.Fatalf("identities[ösingle] = (%+v, ok=%t), want single non-ambiguous ÖSingle", nonAmbig, ok)
+			}
+
+			// Both AddInbound (import) and AddInboundClient (slow-add) must refuse ambiguous rows before write.
+			inboundSvc := &InboundService{}
+			clientSvc := &ClientService{}
+			targetIb := mkInbound(t, 9201, model.VLESS, `{"clients":[]}`)
+			var inboundsBefore, trafficsBefore int64
+			db.Model(&model.Inbound{}).Count(&inboundsBefore)
+			db.Model(&xray.ClientTraffic{}).Count(&trafficsBefore)
+
+			importClients := make([]model.Client, 0, sqlInChunk)
+			for i := range sqlInChunk - 2 {
+				importClients = append(importClients, model.Client{
+					ID: fmt.Sprintf("11111111-1111-2222-3333-%012d", i+1), Email: fmt.Sprintf("imp-%03d@example.test", i),
+					SubID: fmt.Sprintf("sub-imp-%03d", i), Enable: true,
+				})
+			}
+			importClients = append(importClients, model.Client{
+				ID: tc.first.UUID, Email: "ÉCase", SubID: tc.first.SubID, Enable: true,
+			})
+			clientsJSON, err := json.Marshal(importClients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawImport := `{"clients":` + string(clientsJSON) + `,"decryption":"none"}`
+			if _, _, err := inboundSvc.AddInbound(makeImportInbound("in-ambig-chunk", 9202, rawImport, []xray.ClientTraffic{
+				{Email: "ÉCase", Up: 10, Down: 20},
+			})); err == nil || !strings.Contains(err.Error(), "Duplicate email") {
+				t.Fatalf("AddInbound ambiguous chunk err = %v, want Duplicate email", err)
+			}
+			if _, err := clientSvc.AddInboundClient(inboundSvc, &model.Inbound{Id: targetIb.Id, Settings: rawImport}); err == nil || !strings.Contains(err.Error(), "Duplicate email") {
+				t.Fatalf("AddInboundClient ambiguous chunk err = %v, want Duplicate email", err)
+			}
+
+			var inboundsAfter, trafficsAfter int64
+			db.Model(&model.Inbound{}).Count(&inboundsAfter)
+			db.Model(&xray.ClientTraffic{}).Count(&trafficsAfter)
+			if inboundsAfter != inboundsBefore || trafficsAfter != trafficsBefore {
+				t.Fatalf("ambiguous rejection mutated DB: inbounds %d->%d traffics %d->%d",
+					inboundsBefore, inboundsAfter, trafficsBefore, trafficsAfter)
+			}
+			for _, orig := range []model.ClientRecord{tc.first, tc.second} {
+				var cur model.ClientRecord
+				if err := db.Where("email = ?", orig.Email).First(&cur).Error; err != nil || cur.SubID != orig.SubID || cur.CreatedAt != orig.CreatedAt {
+					t.Fatalf("canonical row %q mutated: got=%+v err=%v", orig.Email, cur, err)
+				}
+			}
+		})
 	}
 }

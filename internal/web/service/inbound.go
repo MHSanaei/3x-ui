@@ -845,9 +845,11 @@ func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[stri
 		}
 		for _, r := range rows {
 			key := strings.ToLower(r.Email)
-			if prev, exists := result[key]; exists && prev.Email != r.Email {
-				prev.Ambiguous = true
-				result[key] = prev
+			if prev, exists := result[key]; exists {
+				if prev.Email != r.Email {
+					prev.Ambiguous = true
+					result[key] = prev
+				}
 				continue
 			}
 			result[key] = r

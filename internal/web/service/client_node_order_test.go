@@ -1335,11 +1335,16 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 		name      string
 		caps      string
 		readdPath string
+		future    bool
 	}{
 		{name: "json-create-batched", caps: wirecodec.CapBoundClientDelete, readdPath: "create"},
 		{name: "proto-create-batched", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "create"},
 		{name: "json-bulk-create-remote", caps: wirecodec.CapBoundClientDelete, readdPath: "bulkCreate"},
 		{name: "proto-create-tunnel-slow", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "wireguard"},
+		{name: "json-create-batched-future-ts", caps: wirecodec.CapBoundClientDelete, readdPath: "create", future: true},
+		{name: "proto-create-batched-future-ts", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "create", future: true},
+		{name: "json-bulk-create-remote-future-ts", caps: wirecodec.CapBoundClientDelete, readdPath: "bulkCreate", future: true},
+		{name: "proto-create-tunnel-slow-future-ts", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "wireguard", future: true},
 	}
 	for _, tc := range modes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1372,10 +1377,13 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 			simB.tags[ibB.Tag] = 202
 
 			const (
-				email     = "SharedUser@example.test"
-				subID     = "shared-sub-7847"
-				earlierTs = int64(1700000000000)
+				email = "SharedUser@example.test"
+				subID = "shared-sub-7847"
 			)
+			earlierTs := int64(1700000000000)
+			if tc.future {
+				earlierTs = time.Now().Add(24 * time.Hour).UnixMilli()
+			}
 			origUUID := uuid.NewString()
 			clientSvc, inboundSvc := &ClientService{}, &InboundService{}
 			if _, err := clientSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
@@ -1478,6 +1486,55 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 			}
 		})
 	}
+
+	// Brand-new client fanned out across local + remote + tunnel peers gets ONE single CreatedAt.
+	t.Run("new-client-mixed-fanout-single-timestamp", func(t *testing.T) {
+		setupClientNodeOrderDB(t)
+		mgr := useTestRuntimeManager(t)
+		simA, srvA := newBoundPeerSimulator(t, wirecodec.CapBoundClientDelete+","+wirecodec.CapProtobuf)
+		simB, srvB := newBoundPeerSimulator(t, wirecodec.CapBoundClientDelete)
+		nodeA := reconcileTestNode(t, srvA, "fanout-a", "all", nil)
+		nodeB := reconcileTestNode(t, srvB, "fanout-b", "all", nil)
+		mgr.SetRuntimeOverride(nodeA.Id, runtime.NewRemote(nodeA, nil))
+		mgr.SetRuntimeOverride(nodeB.Id, runtime.NewRemote(nodeB, nil))
+
+		ibLocal := mkInbound(t, 46151, model.VLESS, `{"clients":[]}`)
+		ibRemoteA := nodeInbound(t, nodeA.Id, 46152, nil)
+		ibRemoteB := &model.Inbound{
+			UserId: 1, Tag: fmt.Sprintf("node-%d-wg-46153", nodeB.Id), Enable: true,
+			Port: 46153, Protocol: model.WireGuard, NodeID: &nodeB.Id,
+			Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
+		}
+		if err := database.GetDB().Create(ibRemoteB).Error; err != nil {
+			t.Fatal(err)
+		}
+		simA.tags[ibRemoteA.Tag] = 601
+		simB.tags[ibRemoteB.Tag] = 602
+
+		const email = "FanoutNew@example.test"
+		clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+		if _, err := clientSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: email, Enable: true},
+			InboundIds: []int{ibLocal.Id, ibRemoteA.Id, ibRemoteB.Id},
+		}); err != nil {
+			t.Fatalf("mixed new CreateWithContext: %v", err)
+		}
+		rec := lookupClientRecord(t, email)
+		for _, ibID := range []int{ibLocal.Id, ibRemoteA.Id, ibRemoteB.Id} {
+			c, ok := settingsClient(t, ibID, email)
+			if !ok || c.CreatedAt <= 0 || c.CreatedAt != rec.CreatedAt {
+				t.Fatalf("inbound %d CreatedAt = (%d, ok=%t), want master=%d", ibID, c.CreatedAt, ok, rec.CreatedAt)
+			}
+		}
+		for name, sim := range map[string]*boundPeerSimulator{"peerA": simA, "peerB": simB} {
+			sim.mu.Lock()
+			peerRec := sim.records[strings.ToLower(email)]
+			sim.mu.Unlock()
+			if peerRec == nil || peerRec.CreatedAt != rec.CreatedAt || peerRec.ClientDeleteIdentity() != rec.ClientDeleteIdentity() {
+				t.Fatalf("%s diverged on new mixed fanout: got=%+v want=%d", name, peerRec, rec.CreatedAt)
+			}
+		}
+	})
 }
 
 func TestReceiverOlderTimestampDoesNotSpreadDriftAcrossPathsAndRelay(t *testing.T) {

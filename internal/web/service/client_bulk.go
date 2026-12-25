@@ -1503,12 +1503,14 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	type prepared struct {
-		client     model.Client
-		inboundIds []int
-		limitHwid  int
-		payloadIdx int
-		reused     bool
+		client       model.Client
+		rawCreatedAt int64
+		inboundIds   []int
+		limitHwid    int
+		payloadIdx   int
+		reused       bool
 	}
+	batchNow := time.Now().UnixMilli()
 	prep := make([]prepared, 0, len(payloads))
 	lowerEmails := make([]string, 0, len(payloads))
 	emails := make([]string, 0, len(payloads))
@@ -1564,11 +1566,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			client.SubID = uuid.NewString()
 		}
 		// Preserve enable (omit→true in UnmarshalJSON; explicit false kept) (#6478).
-		now := time.Now().UnixMilli()
+		rawCreatedAt := client.CreatedAt
 		if client.CreatedAt == 0 {
-			client.CreatedAt = now
+			client.CreatedAt = batchNow
 		}
-		client.UpdatedAt = now
+		client.UpdatedAt = batchNow
 
 		le := strings.ToLower(email)
 		if _, dup := seenEmail[le]; dup {
@@ -1590,7 +1592,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			}
 		}
 
-		prep = append(prep, prepared{client: client, inboundIds: targetIBs, limitHwid: payloads[i].LimitHwid, payloadIdx: i})
+		prep = append(prep, prepared{client: client, rawCreatedAt: rawCreatedAt, inboundIds: targetIBs, limitHwid: payloads[i].LimitHwid, payloadIdx: i})
 		lowerEmails = append(lowerEmails, le)
 		emails = append(emails, email)
 		subIDs = append(subIDs, client.SubID)
@@ -1687,9 +1689,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					txReused[idx] = true
 					txExistingLimitHwid[idx] = rec.LimitHwid
 					txClients[idx].Email = rec.Email
-					if !s.FromNodeSync {
-						txClients[idx].CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, txClients[idx].CreatedAt)
-					}
+					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
 					if txClients[idx].ID == "" {
 						txClients[idx].ID = rec.UUID
 					}
@@ -1702,6 +1702,8 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					if txClients[idx].Secret == "" {
 						txClients[idx].Secret = rec.Secret
 					}
+				} else {
+					txClients[idx].CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 				}
 				if owners, ok := existingSubOwners[txClients[idx].SubID]; ok {
 					if _, sameOwner := owners[le]; !sameOwner || len(owners) > 1 {
@@ -2358,8 +2360,8 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			prep[idx].reused = true
 			if !s.FromNodeSync {
 				prep[idx].client.Email = rec.Email
-				prep[idx].client.CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, prep[idx].client.CreatedAt)
 			}
+			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(rec.CreatedAt, prep[idx].rawCreatedAt, batchNow, !s.FromNodeSync)
 			if prep[idx].client.ID == "" {
 				prep[idx].client.ID = rec.UUID
 			}
@@ -2372,6 +2374,8 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			if prep[idx].client.Secret == "" {
 				prep[idx].client.Secret = rec.Secret
 			}
+		} else {
+			prep[idx].client.CreatedAt = resolveCreateClientCreatedAt(0, prep[idx].rawCreatedAt, batchNow, false)
 		}
 		if owner, ok := existingSubOwner[prep[idx].client.SubID]; ok && owner != le {
 			failed[idx] = true
@@ -2421,7 +2425,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		if e != nil {
 			return inboundApplyOutcome{err: e}
 		}
-		nr, e := s.AddInboundClient(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)})
+		rawCreated := make([]int64, len(idxByInbound[ibId]))
+		for j, prepIdx := range idxByInbound[ibId] {
+			rawCreated[j] = prep[prepIdx].rawCreatedAt
+		}
+		nr, e := s.addInboundClientWithCreated(inboundSvc, &model.Inbound{Id: ibId, Settings: string(payload)}, false, nil, nil, rawCreated, batchNow)
 		return inboundApplyOutcome{needRestart: nr, err: e}
 	})
 	for i, out := range createResults {

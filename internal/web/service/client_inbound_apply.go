@@ -613,6 +613,10 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings) (restartNeeded bool, saveErr error) {
+	return s.addInboundClientWithCreated(inboundSvc, data, gateFlow, queued, bindings, nil, 0)
+}
+
+func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings, requestedCreated []int64, defaultNow int64) (restartNeeded bool, saveErr error) {
 	if bindings == nil {
 		defer InvalidateSubData()
 	}
@@ -648,11 +652,18 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	}
 
 	rawCreated := make([]int64, len(clients))
-	for i := range clients {
-		rawCreated[i] = clients[i].CreatedAt
+	if len(requestedCreated) == len(clients) {
+		copy(rawCreated, requestedCreated)
+	} else {
+		for i := range clients {
+			rawCreated[i] = clients[i].CreatedAt
+		}
 	}
 	interfaceClients := settings["clients"].([]any)
-	nowTs := time.Now().Unix() * 1000
+	nowTs := defaultNow
+	if nowTs == 0 {
+		nowTs = time.Now().Unix() * 1000
+	}
 	for i := range interfaceClients {
 		if cm, ok := interfaceClients[i].(map[string]any); ok {
 			// Create and attach filter flow against the locked inbound snapshot.
