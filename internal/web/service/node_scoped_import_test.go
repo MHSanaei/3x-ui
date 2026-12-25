@@ -159,28 +159,32 @@ func makeValidScopedProof(peer *fakeScopedImportPeer, ib *model.Inbound, proofCl
 		})
 	}
 	digest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
-		ReceiverGuid:    peer.guid,
-		InboundID:       ib.Id,
-		Tag:             ib.Tag,
-		Enable:          ib.Enable,
-		Listen:          ib.Listen,
-		Port:            ib.Port,
-		Protocol:        string(ib.Protocol),
-		Remark:          ib.Remark,
-		Up:              ib.Up,
-		Down:            ib.Down,
-		Total:           ib.Total,
-		ExpiryTime:      ib.ExpiryTime,
-		Settings:        ib.Settings,
-		StreamSettings:  ib.StreamSettings,
-		Sniffing:        ib.Sniffing,
-		TrafficReset:    ib.TrafficReset,
-		TrafficResetDay: ib.TrafficResetDay,
-		SubSortIndex:    ib.SubSortIndex,
-		ExcludeFromSub:  ib.ExcludeFromSub,
-		DisableFlow:     ib.DisableFlow,
-		HostCount:       hostCount,
-		Clients:         digestClients,
+		ReceiverGuid:          peer.guid,
+		InboundID:             ib.Id,
+		Tag:                   ib.Tag,
+		Enable:                ib.Enable,
+		Listen:                ib.Listen,
+		Port:                  ib.Port,
+		Protocol:              string(ib.Protocol),
+		Remark:                ib.Remark,
+		Up:                    ib.Up,
+		Down:                  ib.Down,
+		Total:                 ib.Total,
+		ExpiryTime:            ib.ExpiryTime,
+		Settings:              ib.Settings,
+		StreamSettings:        ib.StreamSettings,
+		Sniffing:              ib.Sniffing,
+		TrafficReset:          ib.TrafficReset,
+		TrafficResetDay:       ib.TrafficResetDay,
+		LastTrafficResetTime:  ib.LastTrafficResetTime,
+		PreserveClientTraffic: ib.PreservesClientTraffic(),
+		ShareAddrStrategy:     ib.ShareAddrStrategy,
+		ShareAddr:             ib.ShareAddr,
+		SubSortIndex:          ib.SubSortIndex,
+		ExcludeFromSub:        ib.ExcludeFromSub,
+		DisableFlow:           ib.DisableFlow,
+		HostCount:             hostCount,
+		Clients:               digestClients,
 	})
 	return runtime.ScopedInboundImportProof{
 		Eligible:         true,
@@ -309,6 +313,25 @@ func TestScopedSelectedInboundImportPositiveAndHandoff(t *testing.T) {
 	fence.phase.Store(awaitPhase)
 	mgr := runtime.NewManager(runtime.LocalDeps{})
 
+	// Capture an in-flight pre-import scheduled poll with lower counters before the scoped import commits.
+	preImportAuth, err := fence.Capture(t.Context(), &node1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preImportMove, err := ReadNodeMovePollStamp(t.Context(), node1.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preImportSnap := &runtime.TrafficSnapshot{
+		StructuralRevision: strings.Repeat("0", 64),
+		Inbounds: []*model.Inbound{
+			{
+				Id: 12, Tag: "in-c", Protocol: model.VLESS, Port: 44303, Settings: cSettings,
+				ClientStats: []xray.ClientTraffic{{InboundId: 12, Email: c1Email, Enable: true, Up: 2000, Down: 3500}},
+			},
+		},
+	}
+
 	res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node1.Id, NodeScopedInboundImportRequest{
 		RemoteInboundID: 12,
 		Tag:             "in-c",
@@ -377,7 +400,16 @@ func TestScopedSelectedInboundImportPositiveAndHandoff(t *testing.T) {
 		t.Fatalf("repeat import = (%+v, %v), want already_present id=%d", res2, err, adoptedIb.Id)
 	}
 
-	// Next dirty fenced usage poll counts ONLY incremental delta (+1000/+2000), never doubling initial usage.
+	// A pre-import scheduled poll with older lower counters must be fenced out as stale and
+	// never move the newly seeded NodeClientTraffic baseline backward.
+	if _, err := svc.MergeScheduledNodeTraffic(t.Context(), &node1, preImportSnap, xray.NodeOnlinePoll{}, time.Now(), preImportMove, preImportAuth, false, nil); !errors.Is(err, ErrStaleNodeAccountingSnapshot) {
+		t.Fatalf("pre-import stale poll err = %v, want ErrStaleNodeAccountingSnapshot", err)
+	}
+	if err := db.Where("node_id = ? AND email = ?", node1.Id, c1Email).First(&base1).Error; err != nil || base1.Up != 3000 || base1.Down != 4000 {
+		t.Fatalf("baseline rolled back after stale pre-import poll: %+v err=%v", base1, err)
+	}
+
+	// Next dirty fenced usage poll counts ONLY incremental delta (+1000/+1000), never doubling initial usage.
 	peer.mu.Lock()
 	peer.clients[0].Up = 4000
 	peer.clients[0].Down = 6000
@@ -667,6 +699,116 @@ func TestScopedSelectedInboundImportNegativeMatrix(t *testing.T) {
 		assertNotImported(t, node3.Id, "neg-wg", res3, err, ScopedImportOutcomeDeferred, "unsupported_protocol")
 		_ = peer3
 	})
+
+	t.Run("legacy_settings_only_master_conflict_caught_off_writer", func(t *testing.T) {
+		legacyEmail := "legacy-only-master@example.test"
+		legacySettings := fmt.Sprintf(`{"clients":[{"id":"10000000-0000-4000-8000-000000000029","email":%q,"enable":true,"subId":"sub-leg-29"}],"decryption":"none"}`, legacyEmail)
+		if err := db.Create(&model.Inbound{
+			UserId: 1, Tag: "master-legacy-ib", Enable: true, Listen: "0.0.0.0", Port: 45029, Protocol: model.VLESS, Settings: legacySettings,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		_, _, node, fence, mgr := makeBase(t, "neg-legacy", 45030, legacyEmail, "10000000-0000-4000-8000-000000000030", "sub-fresh-30")
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-legacy"}, fence)
+		assertNotImported(t, node.Id, "neg-legacy", res, err, ScopedImportOutcomeConflict, "legacy_settings_conflict")
+	})
+}
+
+func TestScopedSelectedInboundImportIndentedAndEscapedWireJSON(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	// Indented JSON with raw &, <, > mirrors json.MarshalIndent output written by ordinary panel ops.
+	email := "indented-user@example.test"
+	rawSettings, err := json.MarshalIndent(map[string]any{
+		"clients": []map[string]any{{
+			"id":         "55555555-5555-4555-8555-555555555555",
+			"email":      email,
+			"enable":     true,
+			"subId":      "sub-indent-1",
+			"comment":    "a & b <c> > d",
+			"created_at": 1710000009000,
+		}},
+		"decryption": "none",
+		"fallbacks":  []any{},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStream, err := json.MarshalIndent(map[string]any{
+		"network":  "ws",
+		"security": "none",
+		"wsSettings": map[string]any{
+			"path": "/ws?a=1&b=2<x>",
+		},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSniff, err := json.MarshalIndent(map[string]any{
+		"enabled":      true,
+		"destOverride": []string{"http", "tls"},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ib := &model.Inbound{
+		Id:             77,
+		Tag:            "in-indented",
+		Remark:         "Indented & Escaped",
+		Enable:         true,
+		Listen:         "0.0.0.0",
+		Port:           47777,
+		Protocol:       model.VLESS,
+		Up:             100,
+		Down:           200,
+		Settings:       string(rawSettings),
+		StreamSettings: string(rawStream),
+		Sniffing:       string(rawSniff),
+		TrafficReset:   "never",
+	}
+
+	// Verify Protobuf wire normalization also produces the exact same proof digest as raw indented DB text.
+	pbRoundTrip := runtime.InboundListFromProto(runtime.InboundListToProto([]*model.Inbound{ib}))[0]
+	rawDigest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
+		ReceiverGuid: "guid-indent", InboundID: ib.Id, Tag: ib.Tag, Enable: ib.Enable,
+		Listen: ib.Listen, Port: ib.Port, Protocol: string(ib.Protocol), Remark: ib.Remark,
+		Up: ib.Up, Down: ib.Down, Settings: ib.Settings, StreamSettings: ib.StreamSettings,
+		Sniffing: ib.Sniffing, TrafficReset: ib.TrafficReset,
+	})
+	pbDigest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
+		ReceiverGuid: "guid-indent", InboundID: pbRoundTrip.Id, Tag: pbRoundTrip.Tag, Enable: pbRoundTrip.Enable,
+		Listen: pbRoundTrip.Listen, Port: pbRoundTrip.Port, Protocol: string(pbRoundTrip.Protocol), Remark: pbRoundTrip.Remark,
+		Up: pbRoundTrip.Up, Down: pbRoundTrip.Down, Settings: pbRoundTrip.Settings, StreamSettings: pbRoundTrip.StreamSettings,
+		Sniffing: pbRoundTrip.Sniffing, TrafficReset: pbRoundTrip.TrafficReset,
+	})
+	if rawDigest != pbDigest {
+		t.Fatalf("digest mismatch between indented DB text and protobuf-normalized wire: %s != %s", rawDigest, pbDigest)
+	}
+
+	peer := &fakeScopedImportPeer{
+		guid:        "guid-indent",
+		caps:        wirecodec.NodeCaps,
+		revision:    strings.Repeat("e", 64),
+		inbounds:    []*model.Inbound{ib},
+		attachments: []runtime.NodeSnapshotAttachment{{InboundID: 77, Email: email}},
+		clients:     []runtime.NodeClientTraffic{{ID: 770, InboundID: 77, Email: email, Enable: true, Up: 100, Down: 200}},
+	}
+	peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+		// Receiver hashes raw indented DB strings; peer HTTP response marshals via Inbound.MarshalJSON.
+		return makeValidScopedProof(peer, ib, []runtime.ScopedImportProofClient{{Email: email, CreatedAt: 1710000009000, SubID: "sub-indent-1"}}, 0)
+	}
+	srv := peer.server(t)
+	node := makeScopedImportNode(t, db, srv, "indent-node", peer.guid, []string{"in-indented"}, 1700000000000)
+
+	res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), node.Id, NodeScopedInboundImportRequest{
+		RemoteInboundID: 77, Tag: "in-indented",
+	}, &NodeConfigFence{})
+	if err != nil || res.Outcome != ScopedImportOutcomeImported || res.ClientCount != 1 {
+		t.Fatalf("indented JSON scoped import = (%+v, %v), want imported with 1 client", res, err)
+	}
 }
 
 func TestScopedSelectedInboundImportAtomicRollbackOnFault(t *testing.T) {
@@ -736,7 +878,15 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const rev = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	currentRev := func(t *testing.T) string {
+		t.Helper()
+		snap, err := inboundSvc.GetNodeTrafficSnapshot(t.Context(), 1, "", "0", true)
+		if err != nil || snap == nil || snap.Revision == "" {
+			t.Fatalf("GetNodeTrafficSnapshot: snap=%+v err=%v", snap, err)
+		}
+		return snap.Revision
+	}
+
 	email := "local-proof@example.test"
 	settings := fmt.Sprintf(`{"clients":[{"id":"44444444-4444-4444-8444-444444444444","email":%q,"enable":true,"subId":"sub-local-p","created_at":1710000005000}],"decryption":"none","fallbacks":[]}`, email)
 	ib := model.Inbound{
@@ -763,10 +913,24 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Provably local, complete, disjoint inbound succeeds.
-	proof, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
-	if err != nil || !proof.Eligible || proof.ClientCount != 1 || proof.HostCount != 1 || proof.MembershipDigest == "" {
+	// 1. Provably local, complete, disjoint inbound succeeds against its live snapshot revision.
+	liveRev := currentRev(t)
+	proof, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, liveRev)
+	if err != nil || !proof.Eligible || proof.ClientCount != 1 || proof.HostCount != 1 || proof.MembershipDigest == "" || proof.SnapshotRevision != liveRev {
 		t.Fatalf("valid receiver proof = (%+v, %v)", proof, err)
+	}
+
+	// 1b. Mismatched or stale revision (including edits to last_traffic_reset_time / preserve_client_traffic) fails closed.
+	pStale, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, strings.Repeat("0", 64))
+	if err != nil || pStale.Eligible || pStale.Reason != "stale_snapshot" {
+		t.Fatalf("mismatched revision proof = (%+v, %v), want stale_snapshot", pStale, err)
+	}
+	if err := db.Model(&ib).Updates(map[string]any{"last_traffic_reset_time": int64(1710000099000), "preserve_client_traffic": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pDrift, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, liveRev)
+	if err != nil || pDrift.Eligible || pDrift.Reason != "stale_snapshot" {
+		t.Fatalf("post-edit stale revision proof = (%+v, %v), want stale_snapshot", pDrift, err)
 	}
 
 	// 2. Unknown, master_replica, shared, and local_claimed provenance are all rejected.
@@ -782,7 +946,7 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 		if err := db.Model(&rec).Updates(map[string]any{"replica_owner_guid": prov.owner, "replica_provenance": prov.kind}).Error; err != nil {
 			t.Fatal(err)
 		}
-		p, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+		p, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, currentRev(t))
 		if err != nil || p.Eligible || p.Reason != "unprovable_or_foreign_provenance" {
 			t.Fatalf("provenance (%q,%q) = (%+v, %v), want unprovable_or_foreign_provenance", prov.owner, prov.kind, p, err)
 		}
@@ -799,7 +963,7 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: otherIb.Id}).Error; err != nil {
 		t.Fatal(err)
 	}
-	pSib, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	pSib, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, currentRev(t))
 	if err != nil || pSib.Eligible || pSib.Reason != "sibling_membership" {
 		t.Fatalf("sibling proof = (%+v, %v), want sibling_membership", pSib, err)
 	}
@@ -811,7 +975,7 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: "orphan-stat@example.test", Enable: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	pOrph, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	pOrph, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, currentRev(t))
 	if err != nil || pOrph.Eligible || pOrph.Reason != "incomplete_membership" {
 		t.Fatalf("orphaned stat proof = (%+v, %v), want incomplete_membership", pOrph, err)
 	}
@@ -824,7 +988,7 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 	if err := db.Create(&fb).Error; err != nil {
 		t.Fatal(err)
 	}
-	pFB, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	pFB, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, currentRev(t))
 	if err != nil || pFB.Eligible || pFB.Reason != "fallback_inbound" {
 		t.Fatalf("fallback child proof = (%+v, %v), want fallback_inbound", pFB, err)
 	}
@@ -837,7 +1001,7 @@ func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
 	if err := db.Create(&emptyIb).Error; err != nil {
 		t.Fatal(err)
 	}
-	pEmpty, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, emptyIb.Id, emptyIb.Tag, rev)
+	pEmpty, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, emptyIb.Id, emptyIb.Tag, currentRev(t))
 	if err != nil || !pEmpty.Eligible || pEmpty.ClientCount != 0 {
 		t.Fatalf("truly empty inbound proof = (%+v, %v), want eligible", pEmpty, err)
 	}

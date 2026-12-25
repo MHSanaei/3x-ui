@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"strings"
 
@@ -61,6 +62,8 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 	}
 
 	var result *runtime.ScopedInboundImportProof
+	dbGen := database.ConnectionGeneration()
+	var verifiedGuid string
 	db := database.GetDB().WithContext(ctx)
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
 		var guidSetting model.Setting
@@ -74,6 +77,17 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 		receiverGuid := strings.TrimSpace(guidSetting.Value)
 		if receiverGuid == "" {
 			result = denied("receiver_identity_unavailable")
+			return nil
+		}
+		verifiedGuid = receiverGuid
+
+		// Verify the receiver's live snapshot revision matches the caller's snapshot revision.
+		revState, err := loadNodeSnapshotRevisionState(tx, dbGen, userID, receiverGuid, false, nil)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare([]byte(revState.revision), []byte(expectedRevision)) != 1 {
+			result = denied("stale_snapshot")
 			return nil
 		}
 
@@ -309,27 +323,40 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 
 			// Ensure no other ClientRecord on receiver collides on email spelling, SubID, or credential.
+			// Filter own client IDs in Go so large inbounds never exceed SQLite's bind-variable limit.
+			ownClientIDs := make(map[int]struct{}, len(normIDs))
+			for _, id := range normIDs {
+				ownClientIDs[id] = struct{}{}
+			}
+			hasForeignClientID := func(ids []int) bool {
+				for _, id := range ids {
+					if _, own := ownClientIDs[id]; !own {
+						return true
+					}
+				}
+				return false
+			}
 			spellings := EmailSpellings(emails)
 			for _, batch := range chunkStrings(spellings, sqlInChunk) {
-				var count int64
+				var ids []int
 				if err := tx.Model(&model.ClientRecord{}).
-					Where("id NOT IN ? AND (LOWER(email) IN ? OR email IN ?)", normIDs, batch, batch).
-					Count(&count).Error; err != nil {
+					Where("LOWER(email) IN ? OR email IN ?", batch, batch).
+					Pluck("id", &ids).Error; err != nil {
 					return err
 				}
-				if count > 0 {
+				if hasForeignClientID(ids) {
 					result = denied("ambiguous_client_identity")
 					return nil
 				}
 			}
 			for _, batch := range chunkStrings(subIDs, sqlInChunk) {
-				var count int64
+				var ids []int
 				if err := tx.Model(&model.ClientRecord{}).
-					Where("id NOT IN ? AND sub_id IN ?", normIDs, batch).
-					Count(&count).Error; err != nil {
+					Where("sub_id IN ?", batch).
+					Pluck("id", &ids).Error; err != nil {
 					return err
 				}
-				if count > 0 {
+				if hasForeignClientID(ids) {
 					result = denied("shared_sub_id")
 					return nil
 				}
@@ -339,13 +366,13 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 				credCol = "password"
 			}
 			for _, batch := range chunkStrings(creds, sqlInChunk) {
-				var count int64
+				var ids []int
 				if err := tx.Model(&model.ClientRecord{}).
-					Where("id NOT IN ? AND "+credCol+" IN ?", normIDs, batch).
-					Count(&count).Error; err != nil {
+					Where(credCol+" IN ?", batch).
+					Pluck("id", &ids).Error; err != nil {
 					return err
 				}
-				if count > 0 {
+				if hasForeignClientID(ids) {
 					result = denied("shared_credential")
 					return nil
 				}
@@ -406,35 +433,39 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 		}
 
 		digest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
-			ReceiverGuid:    receiverGuid,
-			InboundID:       ib.Id,
-			Tag:             ib.Tag,
-			Enable:          ib.Enable,
-			Listen:          ib.Listen,
-			Port:            ib.Port,
-			Protocol:        string(ib.Protocol),
-			Remark:          ib.Remark,
-			Up:              ib.Up,
-			Down:            ib.Down,
-			Total:           ib.Total,
-			ExpiryTime:      ib.ExpiryTime,
-			Settings:        ib.Settings,
-			StreamSettings:  ib.StreamSettings,
-			Sniffing:        ib.Sniffing,
-			TrafficReset:    ib.TrafficReset,
-			TrafficResetDay: ib.TrafficResetDay,
-			SubSortIndex:    ib.SubSortIndex,
-			ExcludeFromSub:  ib.ExcludeFromSub,
-			DisableFlow:     ib.DisableFlow,
-			HostCount:       int(hostCount),
-			Clients:         digestClients,
+			ReceiverGuid:          receiverGuid,
+			InboundID:             ib.Id,
+			Tag:                   ib.Tag,
+			Enable:                ib.Enable,
+			Listen:                ib.Listen,
+			Port:                  ib.Port,
+			Protocol:              string(ib.Protocol),
+			Remark:                ib.Remark,
+			Up:                    ib.Up,
+			Down:                  ib.Down,
+			Total:                 ib.Total,
+			ExpiryTime:            ib.ExpiryTime,
+			Settings:              ib.Settings,
+			StreamSettings:        ib.StreamSettings,
+			Sniffing:              ib.Sniffing,
+			TrafficReset:          ib.TrafficReset,
+			TrafficResetDay:       ib.TrafficResetDay,
+			LastTrafficResetTime:  ib.LastTrafficResetTime,
+			PreserveClientTraffic: ib.PreservesClientTraffic(),
+			ShareAddrStrategy:     ib.ShareAddrStrategy,
+			ShareAddr:             ib.ShareAddr,
+			SubSortIndex:          ib.SubSortIndex,
+			ExcludeFromSub:        ib.ExcludeFromSub,
+			DisableFlow:           ib.DisableFlow,
+			HostCount:             int(hostCount),
+			Clients:               digestClients,
 		})
 		result = &runtime.ScopedInboundImportProof{
 			Eligible:         true,
 			ReceiverGuid:     receiverGuid,
 			InboundID:        ib.Id,
 			Tag:              ib.Tag,
-			SnapshotRevision: expectedRevision,
+			SnapshotRevision: revState.revision,
 			ClientCount:      len(proofClients),
 			HostCount:        int(hostCount),
 			MembershipDigest: digest,
@@ -444,6 +475,9 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 	})
 	if err != nil {
 		return nil, err
+	}
+	if result != nil && result.Eligible && (database.ConnectionGeneration() != dbGen || (verifiedGuid != "" && s.panelGuid() != verifiedGuid)) {
+		return denied("stale_snapshot"), nil
 	}
 	return result, nil
 }

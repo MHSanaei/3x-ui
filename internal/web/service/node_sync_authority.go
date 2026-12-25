@@ -45,6 +45,13 @@ func NodeConfigFenceFor(nodeID int) *NodeConfigFence {
 	return f
 }
 
+// ExistingNodeConfigFence returns the shared fence if one has been created for nodeID.
+func ExistingNodeConfigFence(nodeID int) *NodeConfigFence {
+	nodeConfigFencesMu.Lock()
+	defer nodeConfigFencesMu.Unlock()
+	return nodeConfigFences[nodeID]
+}
+
 type nodeConfigPhase struct {
 	applying            bool
 	awaitingObservation bool

@@ -278,7 +278,10 @@ establish all of the following atomically:
   online receiver with no active inbound move.
 - Raw `Settings`, normalized `client_inbounds`, and `client_traffics` match
   1-to-1 with provable local/import provenance and zero sibling/unselected
-  memberships on the receiver.
+  memberships on the receiver. Clients created before v3.13.0 carry empty
+  provenance (unverified legacy origin) and permanently make an inbound
+  ineligible for scoped import until pending deletes settle and normal
+  convergence completes.
 - None of the candidate's clients, case/Unicode email spellings, `subId`s, or
   protocol credentials collide with existing master records, baselines,
   tombstones, moves, or pending delete/reset/depletion/retirement queues.

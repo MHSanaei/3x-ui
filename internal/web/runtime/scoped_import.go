@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
@@ -70,28 +71,32 @@ type ScopedImportProofDigestClient struct {
 }
 
 type ScopedImportProofDigestInput struct {
-	ReceiverGuid    string
-	InboundID       int
-	Tag             string
-	Enable          bool
-	Listen          string
-	Port            int
-	Protocol        string
-	Remark          string
-	Up              int64
-	Down            int64
-	Total           int64
-	ExpiryTime      int64
-	Settings        string
-	StreamSettings  string
-	Sniffing        string
-	TrafficReset    string
-	TrafficResetDay int
-	SubSortIndex    int
-	ExcludeFromSub  bool
-	DisableFlow     bool
-	HostCount       int
-	Clients         []ScopedImportProofDigestClient
+	ReceiverGuid          string
+	InboundID             int
+	Tag                   string
+	Enable                bool
+	Listen                string
+	Port                  int
+	Protocol              string
+	Remark                string
+	Up                    int64
+	Down                  int64
+	Total                 int64
+	ExpiryTime            int64
+	Settings              string
+	StreamSettings        string
+	Sniffing              string
+	TrafficReset          string
+	TrafficResetDay       int
+	LastTrafficResetTime  int64
+	PreserveClientTraffic bool
+	ShareAddrStrategy     string
+	ShareAddr             string
+	SubSortIndex          int
+	ExcludeFromSub        bool
+	DisableFlow           bool
+	HostCount             int
+	Clients               []ScopedImportProofDigestClient
 }
 
 // ComputeScopedInboundProofDigest binds the receiver's authoritative proof to the
@@ -130,11 +135,16 @@ func ComputeScopedInboundProofDigest(in ScopedImportProofDigestInput) string {
 	writeI64(in.Down)
 	writeI64(in.Total)
 	writeI64(in.ExpiryTime)
-	writeStr(in.Settings)
-	writeStr(in.StreamSettings)
-	writeStr(in.Sniffing)
+	// Normalize JSON text fields identically to Inbound.MarshalJSON / protobuf wire form.
+	writeStr(model.NormalizeInboundWireJSON(in.Settings))
+	writeStr(model.NormalizeInboundWireJSON(in.StreamSettings))
+	writeStr(model.NormalizeInboundWireJSON(in.Sniffing))
 	writeStr(in.TrafficReset)
 	writeI64(int64(in.TrafficResetDay))
+	writeI64(in.LastTrafficResetTime)
+	writeBool(in.PreserveClientTraffic)
+	writeStr(in.ShareAddrStrategy)
+	writeStr(in.ShareAddr)
 	writeI64(int64(in.SubSortIndex))
 	writeBool(in.ExcludeFromSub)
 	writeBool(in.DisableFlow)

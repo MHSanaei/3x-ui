@@ -230,31 +230,42 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 		})
 	}
 	expectedDigest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
-		ReceiverGuid:    proof.ReceiverGuid,
-		InboundID:       snapIb.Id,
-		Tag:             snapIb.Tag,
-		Enable:          snapIb.Enable,
-		Listen:          snapIb.Listen,
-		Port:            snapIb.Port,
-		Protocol:        string(snapIb.Protocol),
-		Remark:          snapIb.Remark,
-		Up:              snapIb.Up,
-		Down:            snapIb.Down,
-		Total:           snapIb.Total,
-		ExpiryTime:      snapIb.ExpiryTime,
-		Settings:        snapIb.Settings,
-		StreamSettings:  snapIb.StreamSettings,
-		Sniffing:        snapIb.Sniffing,
-		TrafficReset:    snapIb.TrafficReset,
-		TrafficResetDay: snapIb.TrafficResetDay,
-		SubSortIndex:    snapIb.SubSortIndex,
-		ExcludeFromSub:  snapIb.ExcludeFromSub,
-		DisableFlow:     snapIb.DisableFlow,
-		HostCount:       proof.HostCount,
-		Clients:         digestClients,
+		ReceiverGuid:          proof.ReceiverGuid,
+		InboundID:             snapIb.Id,
+		Tag:                   snapIb.Tag,
+		Enable:                snapIb.Enable,
+		Listen:                snapIb.Listen,
+		Port:                  snapIb.Port,
+		Protocol:              string(snapIb.Protocol),
+		Remark:                snapIb.Remark,
+		Up:                    snapIb.Up,
+		Down:                  snapIb.Down,
+		Total:                 snapIb.Total,
+		ExpiryTime:            snapIb.ExpiryTime,
+		Settings:              snapIb.Settings,
+		StreamSettings:        snapIb.StreamSettings,
+		Sniffing:              snapIb.Sniffing,
+		TrafficReset:          snapIb.TrafficReset,
+		TrafficResetDay:       snapIb.TrafficResetDay,
+		LastTrafficResetTime:  snapIb.LastTrafficResetTime,
+		PreserveClientTraffic: snapIb.PreservesClientTraffic(),
+		ShareAddrStrategy:     snapIb.ShareAddrStrategy,
+		ShareAddr:             snapIb.ShareAddr,
+		SubSortIndex:          snapIb.SubSortIndex,
+		ExcludeFromSub:        snapIb.ExcludeFromSub,
+		DisableFlow:           snapIb.DisableFlow,
+		HostCount:             proof.HostCount,
+		Clients:               digestClients,
 	})
 	if expectedDigest != proof.MembershipDigest {
 		return scopedImportOutcome(nodeID, req, ScopedImportOutcomeDeferred, "stale_snapshot"), nil
+	}
+
+	// Scan existing master Settings blobs off the serialized traffic writer using single-pass
+	// parsing, then validate snapshot_revision metadata cheaply inside the write transaction.
+	preScan, preErr := scanMasterLegacySettingsForScopedImport(ctx, db, snapIb.Protocol, settingsClients)
+	if preErr != nil {
+		return nil, preErr
 	}
 
 	masterGuid, _ := (&SettingService{}).GetPanelGuid()
@@ -367,7 +378,7 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 		}
 
 		// Check every master table and in-memory fence for client/identity/queue/move collisions BEFORE any write.
-		conflictOutcome, conflictReason, conflictErr := checkScopedImportMasterConflicts(tx, nodeID, snapIb.Protocol, settingsClients, moveFences)
+		conflictOutcome, conflictReason, conflictErr := checkScopedImportMasterConflicts(tx, nodeID, snapIb.Protocol, settingsClients, moveFences, preScan)
 		if conflictErr != nil {
 			return conflictErr
 		}
@@ -505,6 +516,9 @@ func (s *InboundService) ImportSelectedNodeInboundWithFence(
 			return nodeAccountingCommitError(db.Name(), err)
 		}
 		committed = true
+		// Advance the per-node accounting reset epoch while holding reset.gate so any
+		// pre-import in-flight poll with lower counters cannot roll back seeded baselines.
+		authority.reset.epoch.Add(1)
 		delete(s.snapshotMerges, nodeID)
 		adoptedWire = persistedBuilt
 		res := scopedImportOutcome(nodeID, req, ScopedImportOutcomeImported, "")
@@ -779,12 +793,119 @@ func resolveScopedImportInboundSlot(tx *gorm.DB, nodeID int, originGuid, selfKey
 	return "", 0, ScopedImportOutcomeConflict, "tag_or_listener_conflict", nil
 }
 
+type masterLegacySettingsScan struct {
+	revisions      map[int]string
+	conflictReason string
+	untracked      bool
+}
+
+func scanMasterLegacySettingsForScopedImport(
+	ctx context.Context,
+	db *gorm.DB,
+	protocol model.Protocol,
+	clients []model.Client,
+) (masterLegacySettingsScan, error) {
+	scan := masterLegacySettingsScan{revisions: make(map[int]string)}
+	if len(clients) == 0 {
+		return scan, nil
+	}
+
+	lowerSet := make(map[string]struct{}, len(clients))
+	subSet := make(map[string]struct{}, len(clients))
+	credSet := make(map[string]struct{}, len(clients))
+	for _, c := range clients {
+		lowerSet[strings.ToLower(c.Email)] = struct{}{}
+		if sub := strings.TrimSpace(c.SubID); sub != "" {
+			subSet[sub] = struct{}{}
+		}
+		if cred := scopedImportClientCredential(protocol, c); cred != "" {
+			credSet[cred] = struct{}{}
+		}
+	}
+
+	err := readNodeSnapshot(db.WithContext(ctx), func(tx *gorm.DB) error {
+		var rows []struct {
+			ID               int
+			SnapshotRevision string
+			Protocol         model.Protocol
+			Settings         string
+		}
+		if err := tx.Model(&model.Inbound{}).
+			Select("id, snapshot_revision, protocol, settings").
+			Where("settings <> ''").
+			Order("id").
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, ib := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if ib.SnapshotRevision == "" {
+				scan.untracked = true
+			}
+			scan.revisions[ib.ID] = ib.SnapshotRevision
+			if scan.conflictReason != "" {
+				continue
+			}
+			parsed, parseErr := ParseInboundSettingsClients(ib.Settings)
+			if parseErr != nil {
+				if rawSettingsMentionsCandidate(ib.Settings, lowerSet, subSet, credSet) {
+					scan.conflictReason = "legacy_settings_conflict"
+				}
+				continue
+			}
+			for _, pc := range parsed {
+				if _, hit := lowerSet[strings.ToLower(strings.TrimSpace(pc.Email))]; hit {
+					scan.conflictReason = "legacy_settings_conflict"
+					break
+				}
+				if sub := strings.TrimSpace(pc.SubID); sub != "" {
+					if _, hit := subSet[sub]; hit {
+						scan.conflictReason = "sub_id_conflict"
+						break
+					}
+				}
+				if cred := scopedImportClientCredential(ib.Protocol, pc); cred != "" {
+					if _, hit := credSet[cred]; hit {
+						scan.conflictReason = "credential_conflict"
+						break
+					}
+				}
+			}
+		}
+		return nil
+	})
+	return scan, err
+}
+
+func rawSettingsMentionsCandidate(raw string, lowerSet, subSet, credSet map[string]struct{}) bool {
+	lowerRaw := strings.ToLower(raw)
+	for lower := range lowerSet {
+		if strings.Contains(lowerRaw, lower) {
+			return true
+		}
+	}
+	for sub := range subSet {
+		if strings.Contains(raw, sub) {
+			return true
+		}
+	}
+	for cred := range credSet {
+		if strings.Contains(raw, cred) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkScopedImportMasterConflicts(
 	tx *gorm.DB,
 	nodeID int,
 	protocol model.Protocol,
 	clients []model.Client,
 	moveFences nodeMoveFences,
+	preScan masterLegacySettingsScan,
 ) (outcome, reason string, err error) {
 	if len(clients) == 0 {
 		return "", "", nil
@@ -796,12 +917,10 @@ func checkScopedImportMasterConflicts(
 	}
 
 	emails := make([]string, 0, len(clients))
-	lowerSet := make(map[string]struct{}, len(clients))
 	subIDs := make([]string, 0, len(clients))
 	creds := make([]string, 0, len(clients))
 	for _, c := range clients {
 		emails = append(emails, c.Email)
-		lowerSet[strings.ToLower(c.Email)] = struct{}{}
 		if isClientEmailTombstoned(c.Email) {
 			return ScopedImportOutcomeConflict, "tombstone_conflict", nil
 		}
@@ -883,74 +1002,30 @@ func checkScopedImportMasterConflicts(
 		}
 	}
 
-	// Check legacy Settings-only membership in existing master inbounds (fast substring pre-filter).
-	var existingSettings []struct {
-		Id       int
-		Protocol model.Protocol
-		Settings string
+	// Verify the off-writer legacy Settings scan is still exact using lightweight revision metadata.
+	if preScan.untracked {
+		return ScopedImportOutcomeDeferred, "concurrent_change", nil
+	}
+	var currentRevs []struct {
+		ID               int
+		SnapshotRevision string
 	}
 	if err := tx.Model(&model.Inbound{}).
-		Select("id, protocol, settings").
+		Select("id, snapshot_revision").
 		Where("settings <> ''").
-		Find(&existingSettings).Error; err != nil {
+		Find(&currentRevs).Error; err != nil {
 		return "", "", err
 	}
-	subSet := make(map[string]struct{}, len(subIDs))
-	for _, s := range subIDs {
-		subSet[s] = struct{}{}
+	if len(currentRevs) != len(preScan.revisions) {
+		return ScopedImportOutcomeDeferred, "concurrent_change", nil
 	}
-	credSet := make(map[string]struct{}, len(creds))
-	for _, c := range creds {
-		credSet[c] = struct{}{}
+	for _, row := range currentRevs {
+		if row.SnapshotRevision == "" || preScan.revisions[row.ID] != row.SnapshotRevision {
+			return ScopedImportOutcomeDeferred, "concurrent_change", nil
+		}
 	}
-	for _, ib := range existingSettings {
-		lowerRaw := strings.ToLower(ib.Settings)
-		possibleHit := false
-		for lower := range lowerSet {
-			if strings.Contains(lowerRaw, lower) {
-				possibleHit = true
-				break
-			}
-		}
-		if !possibleHit {
-			for sub := range subSet {
-				if strings.Contains(ib.Settings, sub) {
-					possibleHit = true
-					break
-				}
-			}
-		}
-		if !possibleHit {
-			for cred := range credSet {
-				if strings.Contains(ib.Settings, cred) {
-					possibleHit = true
-					break
-				}
-			}
-		}
-		if !possibleHit {
-			continue
-		}
-		parsed, parseErr := ParseInboundSettingsClients(ib.Settings)
-		if parseErr != nil {
-			// Conservative fail-closed on unparseable Settings that mention a candidate identifier.
-			return ScopedImportOutcomeConflict, "legacy_settings_conflict", nil
-		}
-		for _, pc := range parsed {
-			if _, hit := lowerSet[strings.ToLower(strings.TrimSpace(pc.Email))]; hit {
-				return ScopedImportOutcomeConflict, "legacy_settings_conflict", nil
-			}
-			if sub := strings.TrimSpace(pc.SubID); sub != "" {
-				if _, hit := subSet[sub]; hit {
-					return ScopedImportOutcomeConflict, "sub_id_conflict", nil
-				}
-			}
-			if cred := scopedImportClientCredential(ib.Protocol, pc); cred != "" {
-				if _, hit := credSet[cred]; hit {
-					return ScopedImportOutcomeConflict, "credential_conflict", nil
-				}
-			}
-		}
+	if preScan.conflictReason != "" {
+		return ScopedImportOutcomeConflict, preScan.conflictReason, nil
 	}
 	_ = nodeID
 	return "", "", nil

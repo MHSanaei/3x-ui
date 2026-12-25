@@ -43,6 +43,14 @@ func (j *NodeTrafficSyncJob) configFence(id int) *service.NodeConfigFence {
 	return j.fences[id]
 }
 
+// Caller holds dispatch.
+func (j *NodeTrafficSyncJob) existingConfigFence(id int) *service.NodeConfigFence {
+	if j.sharedFences {
+		return service.ExistingNodeConfigFence(id)
+	}
+	return j.fences[id]
+}
+
 func (j *NodeTrafficSyncJob) dispatchConfig(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
 	for remaining := len(nodes); remaining > 0 && j.configInFlight < nodeConfigSyncConcurrency; remaining-- {
 		j.nextConfig %= len(nodes)
@@ -125,7 +133,7 @@ func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, no
 		if cfg := j.configs[node.Id]; cfg != nil && cfg.busy {
 			continue
 		}
-		if fence := j.fences[node.Id]; fence != nil && !fence.IsObservedClean() {
+		if fence := j.existingConfigFence(node.Id); fence != nil && !fence.IsObservedClean() {
 			continue
 		}
 		state := j.retirements[node.Id]
