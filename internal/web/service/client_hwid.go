@@ -325,9 +325,8 @@ func (s *ClientService) HwidSlotStatusForSubID(subID string) (status HwidSlotSta
 	return status, true, nil
 }
 
-// SelfServiceHwidDevice is the minimal per-device summary exposed to a
-// subscriber on their own subscription page when self-service HWID management
-// is enabled. Admin-blocked devices and raw HWID hashes are never included.
+// SelfServiceHwidDevice is the per-device summary exposed on the subscription
+// page when self-service HWID management is enabled (never blocked or raw hash).
 type SelfServiceHwidDevice struct {
 	Id          int    `json:"id"`
 	FirstSeen   int64  `json:"firstSeen"`

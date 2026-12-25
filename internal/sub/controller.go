@@ -416,18 +416,18 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 	gLink.HEAD(":subid", a.subs)
 	gLink.GET(":subid/hwid-status", a.hwidStatus)
 	gLink.HEAD(":subid/hwid-status", a.hwidStatus)
-	gLink.GET(":subid/hwid-devices", a.hwidDevices)
-	gLink.DELETE(":subid/hwid-devices", a.clearHwidDevices)
-	gLink.DELETE(":subid/hwid-devices/:id", a.deleteHwidDevice)
+	a.registerHwidSelfServiceRoutes(gLink)
 	if a.jsonEnabled {
 		gJson := g.Group(a.subJsonPath, setNoCacheHeaders)
 		gJson.GET(":subid", a.subJsons)
 		gJson.HEAD(":subid", a.subJsons)
+		a.registerHwidSelfServiceRoutes(gJson)
 	}
 	if a.clashEnabled {
 		gClash := g.Group(a.subClashPath, setNoCacheHeaders)
 		gClash.GET(":subid", a.subClashs)
 		gClash.HEAD(":subid", a.subClashs)
+		a.registerHwidSelfServiceRoutes(gClash)
 		if sameSubscriptionPath(a.subClashPath, subMihomoPath) {
 			// The configured Clash path already provides the full Mihomo profile.
 		} else if owner := a.configuredSubscriptionPathOwner(subMihomoPath); owner != "" {
@@ -436,6 +436,7 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 			gMihomo := g.Group(subMihomoPath, setNoCacheHeaders)
 			gMihomo.GET(":subid", a.subClashs)
 			gMihomo.HEAD(":subid", a.subClashs)
+			a.registerHwidSelfServiceRoutes(gMihomo)
 		}
 		if owner := a.configuredSubscriptionPathOwner(subClashLegacyPath); owner != "" {
 			logger.Warningf("Legacy Clash subscription alias %q is unavailable because it conflicts with the configured %s path", subClashLegacyPath, owner)
@@ -443,8 +444,15 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 			gLegacy := g.Group(subClashLegacyPath, setNoCacheHeaders)
 			gLegacy.GET(":subid", a.subClashLegacy)
 			gLegacy.HEAD(":subid", a.subClashLegacy)
+			a.registerHwidSelfServiceRoutes(gLegacy)
 		}
 	}
+}
+
+func (a *SUBController) registerHwidSelfServiceRoutes(g *gin.RouterGroup) {
+	g.GET(":subid/hwid-devices", a.hwidDevices)
+	g.DELETE(":subid/hwid-devices", a.clearHwidDevices)
+	g.DELETE(":subid/hwid-devices/:id", a.deleteHwidDevice)
 }
 
 func sameSubscriptionPath(left, right string) bool {
@@ -857,9 +865,11 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	subUpdates, _ := a.settingService.GetSubUpdates()
 	updateHours, _ := strconv.Atoi(subUpdates)
 	hwidSelfService := false
-	if enabled, err := a.settingService.GetSubHwidSelfServiceEnable(); err == nil && enabled {
-		if active, err := a.clientService.HwidLimitActiveForSubID(page.SId); err == nil && active {
-			hwidSelfService = true
+	if page.Enabled {
+		if enabled, err := a.settingService.GetSubHwidSelfServiceEnable(); err == nil && enabled {
+			if active, err := a.clientService.HwidLimitActiveForSubID(page.SId); err == nil && active {
+				hwidSelfService = true
+			}
 		}
 	}
 

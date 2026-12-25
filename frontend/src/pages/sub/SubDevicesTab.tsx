@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Empty, Popconfirm, Space, Spin, Tag, Typography, message } from 'antd';
+import { Alert, Button, Empty, Popconfirm, Space, Spin, Tag, Typography } from 'antd';
+import type { MessageInstance } from 'antd/es/message/interface';
 import { DeleteOutlined, MobileOutlined, ReloadOutlined } from '@ant-design/icons';
+
+import { IntlUtil } from '@/utils';
+
+interface SubDevicesTabProps {
+  messageApi: MessageInstance;
+  datepicker: string;
+  lang: string;
+}
 
 interface SelfServiceDevice {
   id: number;
@@ -37,13 +46,15 @@ function formatDeviceTitle(d: SelfServiceDevice, fallback: string): string {
 
 function formatCooldown(seconds: number): string {
   if (seconds <= 0) return '';
-  const hours = Math.floor(seconds / 3600);
-  const mins = Math.ceil((seconds % 3600) / 60);
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${Math.max(1, mins)}m`;
+  const totalMins = Math.max(1, Math.ceil(seconds / 60));
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
 }
 
-export default function SubDevicesTab() {
+export default function SubDevicesTab({ messageApi, datepicker, lang }: SubDevicesTabProps) {
   const { t } = useTranslation();
   const [data, setData] = useState<SelfServiceResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -113,24 +124,24 @@ export default function SubDevicesTab() {
         if (resp.status === 429) {
           const body = (await resp.json().catch(() => ({}))) as { retryAfterSeconds?: number };
           const wait = formatCooldown(body.retryAfterSeconds ?? 0);
-          message.warning(t('subscription.devicesCooldownActive', { time: wait }));
+          messageApi.warning(t('subscription.devicesCooldownActive', { time: wait }));
           await load();
           return;
         }
         if (!resp.ok) {
-          message.error(t('subscription.devicesRemoveFailed'));
+          messageApi.error(t('subscription.devicesRemoveFailed'));
           return;
         }
         const json = (await resp.json()) as SelfServiceResponse;
         setData(json);
-        message.success(t('subscription.devicesRemoved'));
+        messageApi.success(t('subscription.devicesRemoved'));
       } catch {
-        message.error(t('subscription.devicesRemoveFailed'));
+        messageApi.error(t('subscription.devicesRemoveFailed'));
       } finally {
         setBusy(false);
       }
     },
-    [load, t],
+    [load, messageApi, t],
   );
 
   if (loading && !data) {
@@ -189,8 +200,8 @@ export default function SubDevicesTab() {
           {data.devices.length > 0 && (
             <Popconfirm
               title={t('subscription.devicesClearConfirm')}
-              okText={t('yes')}
-              cancelText={t('no')}
+              okText={t('confirm')}
+              cancelText={t('cancel')}
               disabled={busy || onCooldown}
               onConfirm={() => void removeDevice()}
             >
@@ -247,15 +258,15 @@ export default function SubDevicesTab() {
                   )}
                   {device.lastSeen > 0 && (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {new Date(device.lastSeen * 1000).toLocaleString()}
+                      {IntlUtil.formatDate(device.lastSeen, datepicker, lang)}
                     </Typography.Text>
                   )}
                 </Space>
               </div>
               <Popconfirm
                 title={t('subscription.deviceRemoveConfirm')}
-                okText={t('yes')}
-                cancelText={t('no')}
+                okText={t('confirm')}
+                cancelText={t('cancel')}
                 disabled={busy || onCooldown}
                 onConfirm={() => void removeDevice(device.id)}
               >

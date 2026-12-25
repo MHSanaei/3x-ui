@@ -137,11 +137,13 @@ export default function SubPage() {
         key: 'devices',
         icon: <MobileOutlined aria-hidden />,
         label: t('subscription.tabDevices'),
-        children: <SubDevicesTab />,
+        children: (
+          <SubDevicesTab messageApi={messageApi} datepicker={heroData.datepicker} lang={lang} />
+        ),
       });
     }
     return items;
-  }, [t, copy, open]);
+  }, [t, copy, open, messageApi, lang]);
 
   const direction = RTL_LANGUAGES.has(lang) ? 'rtl' : 'ltr';
   const pageClass = ['subscription-page', isDark && 'is-dark', isUltra && 'is-ultra']

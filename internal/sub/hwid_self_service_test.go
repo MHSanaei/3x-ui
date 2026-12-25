@@ -197,3 +197,18 @@ func TestSubHwidResetLimiterBoundsEntries(t *testing.T) {
 		t.Fatalf("recent sub-5 remaining = %d, want > 0", rem)
 	}
 }
+
+func TestSubHwidSelfServiceOriginPortAndFormatPaths(t *testing.T) {
+	router, subID := initHwidSubRouter(t, 2)
+	setSelfServiceSettings(t, true, 0)
+	requestSub(t, router, http.MethodGet, "/sub/"+subID, "device-alpha-001", "")
+
+	// Reverse proxy on a non-default port forwarding $host without port is accepted.
+	rec := requestSubSelfService(t, router, http.MethodDelete, "/sub/"+subID+"/hwid-devices", map[string]string{
+		subHwidSelfServiceHeader: "1",
+		"Origin":                 "https://sub.example.com:8443",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE with non-default Origin port = %d, want 200", rec.Code)
+	}
+}
