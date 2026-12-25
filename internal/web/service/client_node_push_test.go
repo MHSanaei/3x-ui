@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -542,4 +543,384 @@ func TestAddInboundClientTransmitsStampedAndReusedIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAddInboundClientAuthoritativeSlowPathResolution(t *testing.T) {
+	// 1. Prepared Settings timestamp differs from raw request across absent row,
+	// matching-SubID newer replacement, future existing row, negative raw value,
+	// and direct/queued JSON+Protobuf delivery with bound delete verification.
+	const nowTs = int64(3000000000000)
+	futureTs := time.Now().Add(24 * time.Hour).UnixMilli()
+	cases := []struct {
+		name           string
+		seedExisting   bool
+		existingEmail  string
+		existingSubID  string
+		existingTs     int64
+		preparedTs     int64
+		rawRequested   int64
+		reqEmail       string
+		reqSubID       string
+		wantEmail      string
+		wantCreatedAt  int64
+		expectBoundDel bool
+	}{
+		{
+			name:           "absent_row_omitted_uses_now",
+			preparedTs:     1000000000000,
+			rawRequested:   0,
+			reqEmail:       "absent-omit@example.test",
+			reqSubID:       "sub-absent-omit",
+			wantEmail:      "absent-omit@example.test",
+			wantCreatedAt:  resolveCreateClientCreatedAt(0, 0, nowTs, false),
+			expectBoundDel: true,
+		},
+		{
+			name:           "absent_row_explicit_positive_kept",
+			preparedTs:     1000000000000,
+			rawRequested:   4000000000000,
+			reqEmail:       "absent-pos@example.test",
+			reqSubID:       "sub-absent-pos",
+			wantEmail:      "absent-pos@example.test",
+			wantCreatedAt:  resolveCreateClientCreatedAt(0, 4000000000000, nowTs, false),
+			expectBoundDel: true,
+		},
+		{
+			name:           "absent_row_negative_preserved_fail_closed",
+			preparedTs:     1000000000000,
+			rawRequested:   -5,
+			reqEmail:       "absent-neg@example.test",
+			reqSubID:       "sub-absent-neg",
+			wantEmail:      "absent-neg@example.test",
+			wantCreatedAt:  resolveCreateClientCreatedAt(0, -5, nowTs, false),
+			expectBoundDel: false,
+		},
+		{
+			name:           "replaced_newer_matching_subid_with_nonzero_request",
+			seedExisting:   true,
+			existingEmail:  "ReplacedRow@example.test",
+			existingSubID:  "sub-replaced-row",
+			existingTs:     2000000000000,
+			preparedTs:     1000000000000,
+			rawRequested:   4000000000000,
+			reqEmail:       "replacedrow@example.test",
+			reqSubID:       "sub-replaced-row",
+			wantEmail:      "ReplacedRow@example.test",
+			wantCreatedAt:  resolveCreateClientCreatedAt(2000000000000, 4000000000000, nowTs, true),
+			expectBoundDel: true,
+		},
+		{
+			name:           "future_existing_row_omitted_request",
+			seedExisting:   true,
+			existingEmail:  "FutureSlow@example.test",
+			existingSubID:  "sub-future-slow",
+			existingTs:     futureTs,
+			preparedTs:     1000000000000,
+			rawRequested:   0,
+			reqEmail:       "futureslow@example.test",
+			reqSubID:       "sub-future-slow",
+			wantEmail:      "FutureSlow@example.test",
+			wantCreatedAt:  resolveCreateClientCreatedAt(futureTs, 0, nowTs, true),
+			expectBoundDel: true,
+		},
+	}
+
+	for _, queued := range []bool{false, true} {
+		mode := "direct"
+		caps := wirecodec.CapBoundClientDelete
+		if queued {
+			mode = "queued"
+			caps = wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf
+		}
+		for _, tc := range cases {
+			t.Run(mode+"_"+tc.name, func(t *testing.T) {
+				setupClientNodeOrderDB(t)
+				mgr := useTestRuntimeManager(t)
+				sim, srv := newBoundPeerSimulator(t, caps)
+				node := reconcileTestNode(t, srv, "slow-"+mode+"-"+tc.name, "all", nil)
+				rt := runtime.NewRemote(node, nil)
+				mgr.SetRuntimeOverride(node.Id, rt)
+
+				clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+				clientUUID := uuid.NewString()
+				if tc.seedExisting {
+					localSeed := mkInbound(t, 53601, model.VLESS, `{"clients":[]}`)
+					if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+						Client:     model.Client{Email: tc.existingEmail, ID: clientUUID, SubID: tc.existingSubID, Enable: true, CreatedAt: tc.existingTs},
+						InboundIds: []int{localSeed.Id},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				remoteIb := nodeInbound(t, node.Id, 53602, nil)
+				sim.tags[remoteIb.Tag] = 701
+				if err := setInboundDeliveredFingerprintTx(database.GetDB(), remoteIb.Id, node.Id, runtime.InboundWireFingerprint(remoteIb, node.Id)); err != nil {
+					t.Fatal(err)
+				}
+				rt.RecordAdoptedInbound(remoteIb)
+
+				raw := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"subId":%q,"enable":true,"created_at":%d}]}`,
+					clientUUID, tc.reqEmail, tc.reqSubID, tc.preparedTs)
+				add := &model.Inbound{Id: remoteIb.Id, Protocol: remoteIb.Protocol, Settings: raw}
+				if queued {
+					var q queuedClientCreate
+					if _, err := clientSvc.addInboundClientWithCreated(inboundSvc, add, false, &q, nil, []int64{tc.rawRequested}, nowTs); err != nil {
+						t.Fatalf("queued addInboundClientWithCreated: %v", err)
+					}
+					if _, err := clientSvc.pushClientCreates(t.Context(), []queuedClientCreate{q}); err != nil {
+						t.Fatalf("pushClientCreates: %v", err)
+					}
+				} else {
+					if _, err := clientSvc.addInboundClientWithCreated(inboundSvc, add, false, nil, nil, []int64{tc.rawRequested}, nowTs); err != nil {
+						t.Fatalf("direct addInboundClientWithCreated: %v", err)
+					}
+				}
+
+				saved, ok := settingsClient(t, remoteIb.Id, tc.wantEmail)
+				if !ok || saved.Email != tc.wantEmail || saved.CreatedAt != tc.wantCreatedAt {
+					t.Fatalf("settings = (%q, %d, ok=%t), want (%q, %d)", saved.Email, saved.CreatedAt, ok, tc.wantEmail, tc.wantCreatedAt)
+				}
+				rec := lookupClientRecord(t, tc.wantEmail)
+				if rec.Email != tc.wantEmail || rec.CreatedAt != tc.wantCreatedAt {
+					t.Fatalf("record = (%q, %d), want (%q, %d)", rec.Email, rec.CreatedAt, tc.wantEmail, tc.wantCreatedAt)
+				}
+				updatedIb, err := inboundSvc.GetInbound(remoteIb.Id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if wantFP := runtime.InboundWireFingerprint(updatedIb, node.Id); updatedIb.NodeDeliveredFp != wantFP {
+					t.Fatalf("NodeDeliveredFp = %q, want %q", updatedIb.NodeDeliveredFp, wantFP)
+				}
+
+				sim.mu.Lock()
+				var sent ClientCreatePayload
+				if len(sim.adds) > 0 {
+					sent = sim.adds[len(sim.adds)-1]
+				}
+				peerRec := sim.records[strings.ToLower(tc.wantEmail)]
+				sim.mu.Unlock()
+				if sent.Client.Email != tc.wantEmail || sent.Client.CreatedAt != tc.wantCreatedAt {
+					t.Fatalf("wire = (%q, %d), want (%q, %d)", sent.Client.Email, sent.Client.CreatedAt, tc.wantEmail, tc.wantCreatedAt)
+				}
+				if !tc.expectBoundDel {
+					if rec.ClientDeleteIdentity() != "" {
+						t.Fatalf("negative CreatedAt produced non-empty identity %q", rec.ClientDeleteIdentity())
+					}
+					return
+				}
+				if peerRec == nil || peerRec.CreatedAt != tc.wantCreatedAt || peerRec.ClientDeleteIdentity() != rec.ClientDeleteIdentity() {
+					t.Fatalf("peer record = %+v, want CreatedAt=%d digest=%s", peerRec, tc.wantCreatedAt, rec.ClientDeleteIdentity())
+				}
+				if err := database.GetDB().Model(&model.Node{}).Where("id = ?", node.Id).Update("status", "offline").Error; err != nil {
+					t.Fatal(err)
+				}
+				if _, err := clientSvc.Delete(inboundSvc, rec.Id, false); err != nil {
+					t.Fatalf("Delete: %v", err)
+				}
+				if err := database.GetDB().Model(&model.Node{}).Where("id = ?", node.Id).Update("status", "online").Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); err != nil {
+					t.Fatalf("deliverNodeClientDeletes: %v", err)
+				}
+				sim.mu.Lock()
+				mismatches := sim.bindMismatch
+				remaining := sim.records[strings.ToLower(tc.wantEmail)]
+				sim.mu.Unlock()
+				if mismatches != 0 || remaining != nil {
+					t.Fatalf("bound delete did not settle: mismatches=%d remaining=%+v", mismatches, remaining)
+				}
+			})
+		}
+	}
+
+	// 2. Mixed batch with one existing row, one absent row, and one already-on-inbound duplicate
+	// proves per-row !ok entries still normalize and rawCreated stays aligned after dedup.
+	t.Run("mixed_batch_per_row_absent_and_dedup_alignment", func(t *testing.T) {
+		setupClientNodeOrderDB(t)
+		mgr := useTestRuntimeManager(t)
+		sim, srv := newBoundPeerSimulator(t, wirecodec.CapBoundClientDelete+","+wirecodec.CapProtobuf)
+		node := reconcileTestNode(t, srv, "slow-mixed-batch", "all", nil)
+		rt := runtime.NewRemote(node, nil)
+		mgr.SetRuntimeOverride(node.Id, rt)
+
+		clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+		localSeed := mkInbound(t, 53611, model.VLESS, `{"clients":[]}`)
+		existingUUID := uuid.NewString()
+		if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: "KeepExist@example.test", ID: existingUUID, SubID: "sub-keep-exist", Enable: true, CreatedAt: 1500000000000},
+			InboundIds: []int{localSeed.Id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		dupSeed := model.Client{Email: "dup-present@example.test", ID: uuid.NewString(), SubID: "sub-dup-present", Enable: true, CreatedAt: 1400000000000}
+		remoteIb := nodeInbound(t, node.Id, 53612, []model.Client{dupSeed})
+		sim.tags[remoteIb.Tag] = 702
+
+		batchClients := []model.Client{
+			dupSeed,
+			{Email: "keepexist@example.test", ID: existingUUID, SubID: "sub-keep-exist", Enable: true, CreatedAt: 9000000000000},
+			{Email: "gone-before-tx@example.test", ID: uuid.NewString(), SubID: "sub-gone-tx", Enable: true, CreatedAt: 1000000000000},
+		}
+		add := &model.Inbound{Id: remoteIb.Id, Protocol: remoteIb.Protocol, Settings: clientsSettings(t, batchClients)}
+		if _, err := clientSvc.addInboundClientWithCreated(inboundSvc, add, false, nil, nil, []int64{dupSeed.CreatedAt, 0, 4000000000000}, nowTs); err != nil {
+			t.Fatalf("mixed batch addInboundClientWithCreated: %v", err)
+		}
+
+		cKeep, okKeep := settingsClient(t, remoteIb.Id, "KeepExist@example.test")
+		cGone, okGone := settingsClient(t, remoteIb.Id, "gone-before-tx@example.test")
+		if !okKeep || cKeep.Email != "KeepExist@example.test" || cKeep.CreatedAt != 1500000000000 {
+			t.Fatalf("existing batch client = (%+v, ok=%t), want canonical @ 1500000000000", cKeep, okKeep)
+		}
+		if !okGone || cGone.CreatedAt != 4000000000000 {
+			t.Fatalf("absent batch client = (%+v, ok=%t), want raw requested 4000000000000", cGone, okGone)
+		}
+		if recGone := lookupClientRecord(t, "gone-before-tx@example.test"); recGone.CreatedAt != 4000000000000 {
+			t.Fatalf("absent client record CreatedAt = %d, want 4000000000000", recGone.CreatedAt)
+		}
+		sim.mu.Lock()
+		adds := append([]ClientCreatePayload(nil), sim.adds...)
+		sim.mu.Unlock()
+		if len(adds) != 2 || adds[0].Client.Email != "KeepExist@example.test" || adds[0].Client.CreatedAt != 1500000000000 ||
+			adds[1].Client.Email != "gone-before-tx@example.test" || adds[1].Client.CreatedAt != 4000000000000 {
+			t.Fatalf("wire batch payloads = %+v", adds)
+		}
+	})
+
+	// 3. Mismatched SubID and Ambiguous DB rows are rejected inside addInboundClientWithCreated before write.
+	t.Run("mismatch_and_ambiguity_rejected", func(t *testing.T) {
+		setupClientNodeOrderDB(t)
+		db := database.GetDB()
+		clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+		ib := mkInbound(t, 53621, model.VLESS, `{"clients":[]}`)
+		for _, rec := range []model.ClientRecord{
+			{Email: "mismatch@example.test", UUID: uuid.NewString(), SubID: "sub-real", CreatedAt: 1500000000000},
+			{Email: "ÉAmbig", UUID: uuid.NewString(), SubID: "sub-ambig", CreatedAt: 1500000000000},
+			{Email: "éambig", UUID: uuid.NewString(), SubID: "sub-ambig", CreatedAt: 1600000000000},
+		} {
+			if err := db.Create(&rec).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			email string
+			subID string
+		}{
+			{"mismatch@example.test", "sub-wrong"},
+			{"ÉAmbig", "sub-ambig"},
+		} {
+			add := &model.Inbound{Id: ib.Id, Settings: clientsSettings(t, []model.Client{
+				{Email: tc.email, ID: uuid.NewString(), SubID: tc.subID, Enable: true, CreatedAt: 1000000000000},
+			})}
+			if _, err := clientSvc.addInboundClientWithCreated(inboundSvc, add, false, nil, nil, []int64{0}, nowTs); err == nil || !strings.Contains(err.Error(), "Duplicate email") {
+				t.Fatalf("addInboundClientWithCreated(%s) err = %v, want Duplicate email", tc.email, err)
+			}
+			if _, present := settingsClient(t, ib.Id, tc.email); present {
+				t.Fatalf("rejected client %s leaked into inbound settings", tc.email)
+			}
+		}
+	})
+
+	// 4. Deterministic writer interleaving (zero sleeps): permanent delete between CreateWithContext
+	// preflight and mixed batched+slow fan-out converges BOTH paths onto the same fresh request now.
+	t.Run("deterministic_delete_between_preflight_and_mixed_fanout", func(t *testing.T) {
+		setupClientNodeOrderDB(t)
+		mgr := useTestRuntimeManager(t)
+		mgr.SetLocalRuntimeOverride(&recordingBatchRuntime{})
+		sim, srv := newBoundPeerSimulator(t, wirecodec.CapBoundClientDelete+","+wirecodec.CapProtobuf)
+		node := reconcileTestNode(t, srv, "interleave-peer", "all", nil)
+		rt := runtime.NewRemote(node, nil)
+		mgr.SetRuntimeOverride(node.Id, rt)
+
+		clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+		priorIb := mkInbound(t, 53631, model.VLESS, `{"clients":[]}`)
+		localIb := mkInbound(t, 53632, model.VLESS, `{"clients":[]}`)
+		remoteWG := &model.Inbound{
+			UserId: 1, Tag: fmt.Sprintf("node-%d-wg-53633", node.Id), Enable: true,
+			Port: 53633, Protocol: model.WireGuard, NodeID: &node.Id,
+			Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
+		}
+		if err := database.GetDB().Create(remoteWG).Error; err != nil {
+			t.Fatal(err)
+		}
+		sim.tags[remoteWG.Tag] = 703
+
+		const (
+			email   = "InterleaveDelete@example.test"
+			subID   = "sub-interleave-del"
+			oldTs   = int64(1700000000000)
+			origUID = "99999999-1111-2222-3333-444444444444"
+		)
+		if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: email, ID: origUID, SubID: subID, Enable: true, CreatedAt: oldTs},
+			InboundIds: []int{priorIb.Id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedRec := lookupClientRecord(t, email)
+
+		// Delete the seeded client right after CreateWithContext preflight reads existing,
+		// before createMixedInboundBatches enters either createBatchedNonTunnel or addInboundClientWithCreated.
+		db := database.GetDB()
+		const hook = "test:delete-between-preflight-and-mixed-fanout"
+		var once sync.Once
+		if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+			ib, ok := tx.Statement.Dest.(*model.Inbound)
+			if ok && tx.Error == nil && ib.Id == remoteWG.Id && ib.Settings == "" {
+				once.Do(func() {
+					_, delErr := clientSvc.Delete(inboundSvc, seedRec.Id, false)
+					_ = tx.AddError(delErr)
+				})
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+
+		if _, err := clientSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: email, SubID: subID, Enable: true},
+			InboundIds: []int{localIb.Id, remoteWG.Id},
+		}); err != nil {
+			t.Fatalf("interleaved mixed CreateWithContext: %v", err)
+		}
+
+		cLocal, okL := settingsClient(t, localIb.Id, email)
+		cWG, okW := settingsClient(t, remoteWG.Id, email)
+		rec := lookupClientRecord(t, email)
+		if !okL || !okW {
+			t.Fatalf("missing client after interleaved fanout: local=%t wg=%t", okL, okW)
+		}
+		if cLocal.CreatedAt <= oldTs || cWG.CreatedAt != cLocal.CreatedAt || rec.CreatedAt != cLocal.CreatedAt {
+			t.Fatalf("fast/slow paths diverged or kept deleted timestamp %d: local=%d wg=%d rec=%d",
+				oldTs, cLocal.CreatedAt, cWG.CreatedAt, rec.CreatedAt)
+		}
+		sim.mu.Lock()
+		peerRec := sim.records[strings.ToLower(email)]
+		sim.mu.Unlock()
+		if peerRec == nil || peerRec.CreatedAt != rec.CreatedAt || peerRec.ClientDeleteIdentity() != rec.ClientDeleteIdentity() {
+			t.Fatalf("remote peer diverged after interleaved delete: peer=%+v master=%+v", peerRec, rec)
+		}
+
+		// Permanent deletion must bind and settle cleanly on the remote peer.
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("status", "offline").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := clientSvc.Delete(inboundSvc, rec.Id, false); err != nil {
+			t.Fatalf("final Delete: %v", err)
+		}
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("status", "online").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); err != nil {
+			t.Fatalf("deliverNodeClientDeletes: %v", err)
+		}
+		sim.mu.Lock()
+		mismatches := sim.bindMismatch
+		remaining := sim.records[strings.ToLower(email)]
+		sim.mu.Unlock()
+		if mismatches != 0 || remaining != nil {
+			t.Fatalf("interleaved bound delete did not settle: mismatches=%d remaining=%+v", mismatches, remaining)
+		}
+	})
 }

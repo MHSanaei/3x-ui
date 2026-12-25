@@ -561,41 +561,36 @@ func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, int
 	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail); existEmail != "" {
 		return false, common.NewError("Duplicate email:", existEmail)
 	}
-	if len(existingByEmail) == 0 {
-		return false, nil
-	}
 	changed := false
 	for i := range addedClients {
 		if addedClients[i].Email == "" {
 			continue
 		}
 		rec, ok := existingByEmail[strings.ToLower(addedClients[i].Email)]
-		if !ok {
-			continue
+		requested := addedClients[i].CreatedAt
+		if i < len(rawCreated) {
+			requested = rawCreated[i]
 		}
-		incomingTs := addedClients[i].CreatedAt
-		if i < len(rawCreated) && rawCreated[i] == 0 {
-			incomingTs = 0
+		nextCreated := resolveCreateClientCreatedAt(rec.CreatedAt, requested, nowTs, ok)
+		nextEmail := addedClients[i].Email
+		if ok {
+			nextEmail = rec.Email
 		}
-		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, incomingTs)
-		if nextCreated == 0 {
-			nextCreated = nowTs
-		}
-		emailChanged := rec.Email != addedClients[i].Email
+		emailChanged := nextEmail != addedClients[i].Email
 		createdChanged := nextCreated != addedClients[i].CreatedAt
 		if !emailChanged && !createdChanged {
 			continue
 		}
-		addedClients[i].Email = rec.Email
+		addedClients[i].Email = nextEmail
 		addedClients[i].CreatedAt = nextCreated
 		if i < len(clients) {
-			clients[i].Email = rec.Email
+			clients[i].Email = nextEmail
 			clients[i].CreatedAt = nextCreated
 		}
 		if i < len(interfaceClients) {
 			if cm, ok := interfaceClients[i].(map[string]any); ok {
 				if emailChanged {
-					cm["email"] = rec.Email
+					cm["email"] = nextEmail
 				}
 				if createdChanged {
 					cm["created_at"] = nextCreated
