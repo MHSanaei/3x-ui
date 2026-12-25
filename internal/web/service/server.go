@@ -1328,8 +1328,17 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
-	checkErr := xray.CheckConfig(staged, xrayConfig)
+	// The staged core is tested with the databases it needs: an older one stats files the
+	// running core starts without.
+	geofileErr := downloadMissingGeofilesContext(context.Background(), xrayConfig, staged)
+	var checkErr error
+	if geofileErr == nil {
+		checkErr = xray.CheckConfig(staged, xrayConfig)
+	}
 	panelOpenVPN.Release(xrayConfig.OpenVPN)
+	if geofileErr != nil {
+		return fmt.Errorf("xray %s was not installed: %w", version, geofileErr)
+	}
 	if checkErr != nil {
 		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
