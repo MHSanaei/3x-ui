@@ -11,7 +11,7 @@ const meta = { title: 'Inbounds/Client rollup performance' } satisfies Meta;
 export default meta;
 
 function Rollups() {
-  const { dbInbounds, clientCount, applyTrafficEvent } = useInbounds();
+  const { dbInbounds, clientCount, applyTrafficEvent } = useInbounds(false);
   const [input, setInput] = useState('');
   return (
     <>

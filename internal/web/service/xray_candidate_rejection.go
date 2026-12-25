@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -85,6 +84,7 @@ type xrayCandidateRejection struct {
 	config        *xray.Config
 	generation    uint64
 	dependencies  [32]byte
+	unscheduled   []string
 	attempts      int
 	retryAt       time.Time
 	restored      bool
@@ -237,14 +237,50 @@ func (s *xrayLifecycle) deferCandidate(config *xray.Config, generation uint64, k
 	return rejected.attempts > xrayRestoredCandidateRetries
 }
 
+func cloneSafeAssetNames(names []string) []string {
+	seen := map[string]struct{}{}
+	for _, name := range names {
+		if isSafeXrayAssetName(name) {
+			seen[name] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, restored, environmental bool, now time.Time) {
-	dependencies := xrayCandidateDependencies(config)
+	s.rejectCandidateWithUnscheduled(config, generation, restored, environmental, nil, now)
+}
+
+func (s *xrayLifecycle) rejectCandidateWithUnscheduled(config *xray.Config, generation uint64, restored, environmental bool, unscheduled []string, now time.Time) {
+	nextUnscheduled := cloneSafeAssetNames(unscheduled)
+	s.mu.RLock()
+	last := s.rejection
+	s.mu.RUnlock()
+	prevUnchanged := last != nil && last.matches(config, generation)
+	if prevUnchanged && len(nextUnscheduled) == 0 && len(last.unscheduled) > 0 {
+		nextUnscheduled = slices.Clone(last.unscheduled)
+	}
+	dependencies := xrayCandidateDependenciesWithUnscheduled(config, nextUnscheduled)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	attempts := 1
-	if last := s.rejection; last.sameConfig(config, generation) && last.dependencies == dependencies {
-		attempts = min(last.attempts+1, 6)
-		restored = restored || last.restored
+	if cur := s.rejection; cur != nil && cur.sameConfig(config, generation) {
+		if (cur == last && prevUnchanged) || cur.dependencies == xrayCandidateDependenciesWithUnscheduled(config, cur.unscheduled) {
+			attempts = min(cur.attempts+1, 6)
+			restored = restored || cur.restored
+			if len(nextUnscheduled) == 0 && len(cur.unscheduled) > 0 {
+				nextUnscheduled = slices.Clone(cur.unscheduled)
+				dependencies = xrayCandidateDependenciesWithUnscheduled(config, nextUnscheduled)
+			}
+		}
 	}
 	// The builder owns this config. Keep a separate inbound slice because
 	// runtime relay bookkeeping is allowed to update inbound metadata.
@@ -253,7 +289,8 @@ func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, 
 	delay := xrayRetryBackoffDelay(attempts)
 	s.rejection = &xrayCandidateRejection{
 		config: &snapshot, generation: generation, dependencies: dependencies,
-		attempts: attempts, retryAt: now.Add(delay), restored: restored, environmental: environmental,
+		unscheduled: nextUnscheduled, attempts: attempts, retryAt: now.Add(delay),
+		restored: restored, environmental: environmental,
 	}
 }
 
@@ -271,7 +308,7 @@ func (r *xrayCandidateRejection) sameConfig(config *xray.Config, generation uint
 }
 
 func (r *xrayCandidateRejection) matches(config *xray.Config, generation uint64) bool {
-	return r.sameConfig(config, generation) && r.dependencies == xrayCandidateDependencies(config)
+	return r.sameConfig(config, generation) && r.dependencies == xrayCandidateDependenciesWithUnscheduled(config, r.unscheduled)
 }
 
 // xrayAssetDirs lists where the core looks for an asset, its own asset folder first.
@@ -285,7 +322,11 @@ func xrayAssetDirs() []string {
 }
 
 func xrayBaseDependencyPaths() (map[string]struct{}, func(string)) {
-	paths := map[string]struct{}{xray.GetBinaryPath(): {}}
+	binaryPath := xray.GetBinaryPath()
+	if resolved, _, err := xray.ResolveExecutablePath(binaryPath); err == nil {
+		binaryPath = resolved
+	}
+	paths := map[string]struct{}{binaryPath: {}}
 	assetDirs := xrayAssetDirs()
 	asset := xrayAssetPathAdder(paths, assetDirs)
 	asset("geoip.dat")
@@ -295,7 +336,7 @@ func xrayBaseDependencyPaths() (map[string]struct{}, func(string)) {
 
 func xrayAssetPathAdder(paths map[string]struct{}, dirs []string) func(string) {
 	return func(name string) {
-		if name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:") {
+		if isSafeXrayAssetName(name) {
 			for _, directory := range dirs {
 				paths[filepath.Join(directory, name)] = struct{}{}
 			}
@@ -303,7 +344,7 @@ func xrayAssetPathAdder(paths map[string]struct{}, dirs []string) func(string) {
 	}
 }
 
-func hashDependencyPaths(paths, scheduled map[string]struct{}) [32]byte {
+func hashDependencyPaths(paths, geodataAssets map[string]struct{}) [32]byte {
 	sum := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		info, err := os.Stat(path)
@@ -313,8 +354,9 @@ func hashDependencyPaths(paths, scheduled map[string]struct{}) [32]byte {
 			_, _ = fmt.Fprintf(sum, "%q %d %d %d\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 		}
 	}
-	// A schedule-only refresh replaces regular files without changing startup eligibility.
-	for _, path := range slices.Sorted(maps.Keys(scheduled)) {
+	// The core only needs these to exist: a refresh replaces a regular file with another
+	// and leaves startup eligibility as it was.
+	for _, path := range slices.Sorted(maps.Keys(geodataAssets)) {
 		if _, ordinary := paths[path]; ordinary {
 			continue
 		}
@@ -341,15 +383,24 @@ func xrayBaseDependencies() [32]byte {
 // File installation and TLS renewal can fix an unchanged database config.
 // Hash only file metadata, without reading certificate keys or logging paths.
 func xrayCandidateDependencies(config *xray.Config) [32]byte {
-	paths, asset := xrayBaseDependencyPaths()
-	scanXrayConfigFiles(config, paths, asset)
-	scheduled := map[string]struct{}{}
-	visitScheduledGeofiles(config, xrayAssetPathAdder(scheduled, xrayAssetDirs()))
-	return hashDependencyPaths(paths, scheduled)
+	return xrayCandidateDependenciesWithUnscheduled(config, nil)
 }
 
-// scanXrayConfigFiles finds ordinary certificate and geo database dependencies.
-func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(string)) {
+func xrayCandidateDependenciesWithUnscheduled(config *xray.Config, unscheduled []string) [32]byte {
+	paths, asset := xrayBaseDependencyPaths()
+	scanXrayConfigFiles(config, paths, func(name string, _ bool) { asset(name) })
+	presenceOnly := map[string]struct{}{}
+	addPresence := xrayAssetPathAdder(presenceOnly, xrayAssetDirs())
+	visitScheduledGeofiles(config, addPresence)
+	for _, name := range unscheduled {
+		addPresence(name)
+	}
+	return hashDependencyPaths(paths, presenceOnly)
+}
+
+// scanXrayConfigFiles finds ordinary certificate and geo database dependencies. A database is
+// shipped when a geoip: or geosite: rule implies it: every build carries those two.
+func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(name string, shipped bool)) {
 	if config == nil {
 		return
 	}
@@ -369,10 +420,12 @@ func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset f
 	}
 }
 
-func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(string)) {
+func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(name string, shipped bool)) {
 	switch value := value.(type) {
 	case map[string]any:
 		for name, field := range value {
+			// DNS hosts carry their domain rule in the key.
+			collectXrayCandidateFiles(name, paths, asset)
 			switch strings.ToLower(name) {
 			case "certificatefile", "keyfile":
 				if path, ok := field.(string); ok && path != "" {
@@ -395,8 +448,12 @@ func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(
 		switch strings.ToLower(strings.TrimLeft(prefix, "!")) {
 		case "ext", "ext-ip", "ext-domain", "ext-site":
 			if name, _, ok := strings.Cut(rule, ":"); ok {
-				asset(name)
+				asset(name, false)
 			}
+		case "geoip":
+			asset("geoip.dat", true)
+		case "geosite":
+			asset("geosite.dat", true)
 		}
 	}
 }

@@ -36,6 +36,9 @@ export type ReplicaRetireConflict = z.infer<typeof ReplicaRetireConflictSchema>;
 export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
 
+export const subscriptionFormatSchema = z.string();
+export type subscriptionFormat = z.infer<typeof subscriptionFormatSchema>;
+
 export const AllSettingSchema = z.object({
   clientTrafficAlertMB: z.number().int().min(0).max(104857600),
   clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
@@ -1275,15 +1278,24 @@ export const InboundSummaryFallbackSchema = z.object({
 });
 export type InboundSummaryFallback = z.infer<typeof InboundSummaryFallbackSchema>;
 
+export const InboundSummaryFallbackDefaultsSchema = z.object({
+  alpn: z.string(),
+  name: z.string(),
+  path: z.string(),
+});
+export type InboundSummaryFallbackDefaults = z.infer<typeof InboundSummaryFallbackDefaultsSchema>;
+
 export const InboundSummaryRowSchema = z.object({
   counts: z.lazy(() => InboundSummaryCountsSchema),
   down: z.number().int(),
   enable: z.boolean(),
   excludeFromSub: z.boolean(),
   expiryTime: z.number().int(),
+  fallbackDefaults: z.lazy(() => InboundSummaryFallbackDefaultsSchema).nullable().optional(),
   fallbackParent: z.lazy(() => InboundSummaryFallbackSchema).nullable().optional(),
   id: z.number().int(),
   lastTrafficResetTime: z.number().int(),
+  legacyFallbackMasterId: z.number().int().optional(),
   listen: z.string(),
   network: z.string(),
   nextRefreshAt: z.number().int().optional(),
@@ -2010,4 +2022,9 @@ export const WireguardDeviceSchema = z.object({
   publicKey: z.string(),
 });
 export type WireguardDevice = z.infer<typeof WireguardDeviceSchema>;
+
+export const subscriptionPayloadSchema = z.object({
+  content: z.string(),
+});
+export type subscriptionPayload = z.infer<typeof subscriptionPayloadSchema>;
 
