@@ -42,6 +42,7 @@ import {
 } from '@ant-design/icons';
 
 import NodeHistoryModal from './NodeHistoryModal';
+import NodePendingDeletesModal from './NodePendingDeletesModal';
 import { NetworkSpeedValues } from './NodeNetworkSpeed';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 import { routingRefusalText } from './sharedRouting';
@@ -663,6 +664,7 @@ export default function NodeList({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [historyId, setHistoryId] = useState<number>();
+  const [pendingDeletesId, setPendingDeletesId] = useState<number>();
   const [showAddress, setShowAddress] = useState(false);
   const hasNodes = nodes.length > 0;
   const samples = useMemo(() => nodes.map((node) => node.telemetry), [nodes]);
@@ -784,16 +786,25 @@ export default function NodeList({
                 <Dropdown
                   trigger={['click']}
                   menu={{
-                    items: (['xray', 'panel'] as const).map((target) => ({
-                      key: target,
-                      label:
-                        target === 'xray'
-                          ? t('pages.nodes.restartXray')
-                          : t('pages.nodes.restartPanel'),
-                      icon: <ReloadOutlined aria-hidden />,
-                      disabled: !managed.enable || restartingIds.has(managed.id),
-                      onClick: () => onRestart(managed, target),
-                    })),
+                    items: [
+                      ...(['xray', 'panel'] as const).map((target) => ({
+                        key: target,
+                        label:
+                          target === 'xray'
+                            ? t('pages.nodes.restartXray')
+                            : t('pages.nodes.restartPanel'),
+                        icon: <ReloadOutlined aria-hidden />,
+                        disabled: !managed.enable || restartingIds.has(managed.id),
+                        onClick: () => onRestart(managed, target),
+                      })),
+                      { type: 'divider' as const },
+                      {
+                        key: 'pendingDeletes',
+                        label: t('pages.nodes.pendingDeletes.menuItem'),
+                        icon: <ExclamationCircleOutlined aria-hidden />,
+                        onClick: () => setPendingDeletesId(managed.id),
+                      },
+                    ],
                   }}
                 >
                   <Button
@@ -1040,6 +1051,7 @@ export default function NodeList({
   ]);
 
   const historyNode = nodes.find((node) => node.id === historyId && !node.transitive);
+  const pendingDeletesNode = nodes.find((node) => node.id === pendingDeletesId && !node.transitive);
   const filterOptions = [
     { value: 'all', label: t('pages.nodes.fleet.allStatuses') },
     { value: 'online', label: t('pages.nodes.statusValues.online') },
@@ -1156,6 +1168,10 @@ export default function NodeList({
             />
           )
         }
+      />
+      <NodePendingDeletesModal
+        node={pendingDeletesNode}
+        onClose={() => setPendingDeletesId(undefined)}
       />
     </section>
   );

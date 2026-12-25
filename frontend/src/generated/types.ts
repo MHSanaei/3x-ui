@@ -1441,6 +1441,39 @@ export interface NodeOverview {
   nodes: NodeView | null[];
 }
 
+export interface NodePendingDeleteItem {
+  bindingStage: string;
+  email: string;
+  lastAttemptAt?: number | null;
+  nextRetryAfterAt?: number | null;
+  queuedAt?: number | null;
+  reason: string;
+}
+
+export interface NodePendingDeleteReasonCounts {
+  boundPeerRequired: number;
+  ordinary: number;
+  originalIdentityUnavailable: number;
+  other: number;
+  receiverIdentityMismatch: number;
+}
+
+export interface NodePendingDeletesPage {
+  hasMore: boolean;
+  items: NodePendingDeleteItem[];
+  nextCursor: string;
+  nodeId: number;
+  summary?: NodePendingDeletesSummary | null;
+}
+
+export interface NodePendingDeletesSummary {
+  countsByReason: NodePendingDeleteReasonCounts;
+  nextRetryAfterAt?: number | null;
+  oldestQueuedAt?: number | null;
+  quarantined: number;
+  totalPending: number;
+}
+
 export interface NodeSnapshotAttachment {
   email: string;
   inboundId: number;

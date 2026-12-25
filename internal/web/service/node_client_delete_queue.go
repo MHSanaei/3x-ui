@@ -66,12 +66,13 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		Desired       bool
 		RemoteRecord  *int
 		RemoteVersion string
+		RecoveryState string
 	}
 	result := sameNodeClientDelete(db, row).
 		Select("EXISTS (" +
 			"SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id " +
 			"WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = node_pending_client_deletes.node_id) AS desired, " +
-			"node_pending_client_deletes.remote_record, node_pending_client_deletes.remote_version").
+			"node_pending_client_deletes.remote_record, node_pending_client_deletes.remote_version, node_pending_client_deletes.recovery_state").
 		Joins("LEFT JOIN clients ON clients.email = node_pending_client_deletes.email").
 		Limit(1).Scan(&target)
 	if result.Error != nil || result.RowsAffected == 0 {
@@ -115,6 +116,11 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 				target.RemoteVersion = version
 			}
 			applied, err = remote.DeleteBoundClient(ctx, row.Email, target.RemoteVersion, *target.RemoteRecord)
+		} else if target.RecoveryState != "" {
+			if row.QueuedAt == 0 && row.Identity == "" {
+				return applied, false, runtime.ErrMigratedDeleteNeedsBoundPeer
+			}
+			return applied, false, runtime.ErrQuarantinedDeleteNeedsBoundPeer
 		} else if row.QueuedAt == 0 && row.Identity == "" {
 			return applied, false, errors.Join(runtime.ErrMigratedDeleteNeedsBoundPeer, quarantineNodeClientDelete(db, row, "bound_peer_required"))
 		} else if isRemote {
