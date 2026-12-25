@@ -40,6 +40,7 @@ export const subscriptionFormatSchema = z.string();
 export type subscriptionFormat = z.infer<typeof subscriptionFormatSchema>;
 
 export const AllSettingSchema = z.object({
+  clientIpHistoryLimit: z.number().int().nullable().optional(),
   clientTrafficAlertMB: z.number().int().min(0).max(104857600),
   clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),
@@ -258,6 +259,7 @@ export const AllSettingSchema = z.object({
 export type AllSetting = z.infer<typeof AllSettingSchema>;
 
 export const AllSettingViewSchema = z.object({
+  clientIpHistoryLimit: z.number().int().nullable().optional(),
   clientTrafficAlertMB: z.number().int().min(0).max(104857600),
   clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
   datepicker: z.string(),

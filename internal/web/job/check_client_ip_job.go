@@ -379,6 +379,11 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 	sort.Strings(emails)
 
 	limitByEmail := j.loadClientLimits(emails)
+	historyLimit, err := (&service.SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		j.checkError(err)
+		return false
+	}
 	inboundByEmail, err := j.loadInboundsByEmails(emails)
 	if err != nil {
 		j.checkError(err)
@@ -467,7 +472,7 @@ func (j *CheckClientIpJob) processObserved(observed map[string]map[string]int64,
 			}
 		}
 
-		candidates, keptLive := j.updateInboundClientIps(tx, clientIpsRecord, inbound, email, limitByEmail[email], ipsWithTime, enforce, observedAreLive)
+		candidates, keptLive := j.updateInboundClientIps(tx, clientIpsRecord, inbound, email, limitByEmail[email], historyLimit, ipsWithTime, enforce, observedAreLive)
 		bans = append(bans, pendingBan{inbound: inbound, email: email, candidates: candidates, keptLive: keptLive})
 	}
 
@@ -511,21 +516,11 @@ func (j *CheckClientIpJob) recordLocalAttribution(attribution map[string][]model
 
 // mergeClientIps retains fresh entries and exempts currently observed live
 // connections from expiry even when their dispatch timestamps are old.
-func mergeClientIps(old, new []model.ClientIpEntry, staleCutoff int64, newAlwaysLive bool) map[string]int64 {
-	ipMap := make(map[string]int64, len(old)+len(new))
-	for _, ipTime := range old {
-		if ipTime.Timestamp < staleCutoff {
-			continue
-		}
-		ipMap[ipTime.IP] = ipTime.Timestamp
-	}
-	for _, ipTime := range new {
-		if !newAlwaysLive && ipTime.Timestamp < staleCutoff {
-			continue
-		}
-		if existingTime, ok := ipMap[ipTime.IP]; !ok || ipTime.Timestamp > existingTime {
-			ipMap[ipTime.IP] = ipTime.Timestamp
-		}
+func mergeClientIps(old, new []model.ClientIpEntry, staleCutoff int64, newAlwaysLive bool, historyLimit int) map[string]int64 {
+	retained := service.RetainClientIpEntries(old, new, staleCutoff, historyLimit, newAlwaysLive)
+	ipMap := make(map[string]int64, len(retained))
+	for _, entry := range retained {
+		ipMap[entry.IP] = entry.Timestamp
 	}
 	return ipMap
 }
@@ -590,7 +585,7 @@ func (j *CheckClientIpJob) delInboundClientIps(tx *gorm.DB, clientEmail string) 
 }
 
 // updateInboundClientIps returns ban candidates; publication must wait for commit.
-func (j *CheckClientIpJob) updateInboundClientIps(tx *gorm.DB, inboundClientIps *model.InboundClientIps, inbound *model.Inbound, clientEmail string, limitIp int, newIpsWithTime []model.ClientIpEntry, enforce, observedAreLive bool) (banCandidates []model.ClientIpEntry, keptLiveCount int) {
+func (j *CheckClientIpJob) updateInboundClientIps(tx *gorm.DB, inboundClientIps *model.InboundClientIps, inbound *model.Inbound, clientEmail string, limitIp, historyLimit int, newIpsWithTime []model.ClientIpEntry, enforce, observedAreLive bool) (banCandidates []model.ClientIpEntry, keptLiveCount int) {
 	if inbound.Settings == "" {
 		logger.Debug("wrong data:", inbound)
 		return nil, 0
@@ -613,7 +608,7 @@ func (j *CheckClientIpJob) updateInboundClientIps(tx *gorm.DB, inboundClientIps 
 		if inboundClientIps.Ips != "" {
 			_ = json.Unmarshal([]byte(inboundClientIps.Ips), &oldIpsWithTime)
 		}
-		ipMap := mergeClientIps(oldIpsWithTime, newIpsWithTime, staleCutoff, observedAreLive)
+		ipMap := mergeClientIps(oldIpsWithTime, newIpsWithTime, staleCutoff, observedAreLive, historyLimit)
 
 		dbIps := make([]model.ClientIpEntry, 0, len(ipMap))
 		var bannedLive []model.ClientIpEntry

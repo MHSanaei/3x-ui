@@ -2,6 +2,13 @@
 export const SCHEMAS: Record<string, unknown> = {
   "AllSetting": {
     "properties": {
+      "clientIpHistoryLimit": {
+        "description": "0 keeps the default 30-minute IP retention window; 1..100 retains up to N most recent distinct IPs per client.",
+        "maximum": 100,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
       "clientTrafficAlertMB": {
         "description": "A client is reported for using more than this many MB within this many minutes; 0 turns it off.",
         "maximum": 104857600,
@@ -934,6 +941,13 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "AllSettingView": {
     "properties": {
+      "clientIpHistoryLimit": {
+        "description": "0 keeps the default 30-minute IP retention window; 1..100 retains up to N most recent distinct IPs per client.",
+        "maximum": 100,
+        "minimum": 0,
+        "nullable": true,
+        "type": "integer"
+      },
       "clientTrafficAlertMB": {
         "description": "A client is reported for using more than this many MB within this many minutes; 0 turns it off.",
         "maximum": 104857600,

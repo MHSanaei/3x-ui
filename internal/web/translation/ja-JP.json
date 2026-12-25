@@ -1861,6 +1861,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "IP 制限の許可リスト",
       "ipLimitAllowlistDesc": "IP 制限がカウントもブロックもしないアドレスとネットワーク。オフィスや学内の共有アドレスがクライアントの上限を使い切らないようにします。IP/CIDR (カンマ区切り)。",
+      "clientIpHistoryLimit": "クライアントIP履歴の上限",
+      "clientIpHistoryLimitDesc": "クライアントごとに保持する最近の異なるIPアドレスの最大数（0はデフォルトの30分間、1〜100は古いIPをIP制限に含めずに最新N件を保持）。",
       "subBalancers": {
         "menu": "サブスクリプションバランサー",
         "title": "サブスクリプションバランサー",
