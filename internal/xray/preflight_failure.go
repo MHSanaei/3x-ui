@@ -2,7 +2,10 @@ package xray
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
 	"os/exec"
 )
 
@@ -44,17 +47,56 @@ func (e *ConfigTestFailure) Error() string { return e.Category.String() }
 
 func (e *ConfigTestFailure) Unwrap() error { return e.err }
 
-// categorizeConfigTest explains the error cmd.Run returned. A core killed at the deadline
-// reports only the signal, so the context is asked first.
-func categorizeConfigTest(ctx context.Context, cmd *exec.Cmd, err error) ConfigTestCategory {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+// categorizeConfigTest explains the error the shared config-test engine returned. A core
+// killed at the deadline reports only the signal, and the engine hands the bare context
+// error back, so the deadline is asked before anything else.
+func categorizeConfigTest(err error) ConfigTestCategory {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.ExitCode() == -1 {
+			return ConfigTestKilled
+		}
+		return ConfigTestRejected
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return ConfigTestTimeout
 	}
-	if cmd.Process == nil {
+	if isConfigTestStartFailure(err) {
 		return ConfigTestExecutable
 	}
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == -1 {
-		return ConfigTestKilled
+	if isConfigTestPreparation(err) {
+		return ConfigTestPreparation
 	}
 	return ConfigTestRejected
+}
+
+// isConfigTestStartFailure reports an error the operating system raised while starting the
+// core: a path lookup that found nothing, or a fork/exec the kernel refused. Writing the
+// candidate fails with the same errnos, so only the start syscall itself counts here.
+func isConfigTestStartFailure(err error) bool {
+	var lookErr *exec.Error
+	if errors.As(err, &lookErr) || errors.Is(err, exec.ErrNotFound) {
+		return true
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Op == "fork/exec" {
+		return true
+	}
+	var sysErr *os.SyscallError
+	return errors.As(err, &sysErr) && sysErr.Syscall == "fork/exec"
+}
+
+// isConfigTestPreparation reports an error from writing the candidate out: the marshaled
+// config or the temporary file that carries it.
+func isConfigTestPreparation(err error) bool {
+	var marshalErr *json.MarshalerError
+	if errors.As(err, &marshalErr) {
+		return true
+	}
+	var unsupportedErr *json.UnsupportedValueError
+	if errors.As(err, &unsupportedErr) {
+		return true
+	}
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr)
 }
