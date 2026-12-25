@@ -29,6 +29,35 @@ var errNoOutboundLeft = common.NewError("xray template config invalid: at least 
 type unavailableTargets struct {
 	outbounds map[string]bool
 	balancers map[string]bool
+	// because says what each lost target needed; one without an entry is gone by itself.
+	because map[targetRef][]targetRef
+}
+
+// targetRef names an outbound or a balancer, which may share a tag.
+type targetRef struct {
+	balancer bool
+	tag      string
+}
+
+// roots are the outbounds gone by themselves that together keep a lost target lost.
+func (u unavailableTargets) roots(target targetRef) map[string]bool {
+	roots, seen := map[string]bool{}, map[targetRef]bool{}
+	var visit func(targetRef)
+	visit = func(target targetRef) {
+		if seen[target] {
+			return
+		}
+		seen[target] = true
+		causes := u.because[target]
+		if len(causes) == 0 {
+			roots[target.tag] = true
+		}
+		for _, cause := range causes {
+			visit(cause)
+		}
+	}
+	visit(target)
+	return roots
 }
 
 func (u unavailableTargets) pinLost(tag string, balancers map[string]bool) bool {
@@ -49,8 +78,15 @@ func (u unavailableTargets) lostPins(balancers map[string]bool) map[string]bool 
 }
 
 type outboundTarget struct {
-	Tag     string `json:"tag"`
-	Enabled *bool  `json:"enabled"`
+	Tag      string `json:"tag"`
+	Protocol string `json:"protocol"`
+	Enabled  *bool  `json:"enabled"`
+}
+
+// isBalancerLoopback tells the loopback the panel generates for a balancer from an outbound that
+// merely has its prefix, such as an imported one.
+func (t outboundTarget) isBalancerLoopback() bool {
+	return strings.HasPrefix(t.Tag, balancerLoopbackPrefix) && strings.EqualFold(t.Protocol, "loopback")
 }
 
 func readOutboundTargets(raw []byte) []outboundTarget {
@@ -81,7 +117,7 @@ func dropDisabledOutbounds(cfg *xray.Config) map[string]bool {
 			kept = append(kept, item)
 			continue
 		}
-		if target.Enabled != nil && !*target.Enabled && !strings.HasPrefix(target.Tag, balancerLoopbackPrefix) {
+		if target.Enabled != nil && !*target.Enabled && !target.isBalancerLoopback() {
 			if target.Tag != "" {
 				disabled[target.Tag] = true
 			}
@@ -212,7 +248,7 @@ func balancerTargetTags(routing []byte) map[string]bool {
 // suppressUnavailableTargets takes everything that depends on a disabled outbound out of cfg, as
 // if each dependent rule were disabled too. It runs once the outbound list is complete.
 func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reverseTags []string) (unavailableTargets, error) {
-	gone := unavailableTargets{outbounds: map[string]bool{}, balancers: map[string]bool{}}
+	gone := unavailableTargets{outbounds: map[string]bool{}, balancers: map[string]bool{}, because: map[targetRef][]targetRef{}}
 	if len(disabled) == 0 {
 		return gone, nil
 	}
@@ -223,14 +259,15 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 		}
 	}
 	type entry struct {
-		tag     string
-		dialers []string
+		tag      string
+		loopback bool
+		dialers  []string
 	}
 	entries := make([]entry, len(outbounds))
 	for i, raw := range outbounds {
 		var target outboundTarget
 		_ = json.Unmarshal(raw, &target)
-		entries[i] = entry{target.Tag, outboundDialerTargets(raw)}
+		entries[i] = entry{target.Tag, target.isBalancerLoopback(), outboundDialerTargets(raw)}
 	}
 	routing := map[string]any{}
 	if len(cfg.RouterConfig) > 0 {
@@ -265,16 +302,26 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 			if tag == "" || gone.outbounds[tag] {
 				continue
 			}
-			if dialsThrough(item.dialers, gone.outbounds) || feedsLostBalancer(tag, rules, gone.balancers) {
-				gone.outbounds[tag] = true
-				delete(available, tag)
-				changed = true
+			cause := targetRef{tag: lostDialer(item.dialers, gone.outbounds)}
+			if cause.tag == "" && item.loopback {
+				cause = targetRef{true, lostBalancerFedBy(tag, rules, gone.balancers)}
 			}
+			if cause.tag == "" {
+				continue
+			}
+			gone.outbounds[tag] = true
+			gone.because[targetRef{tag: tag}] = []targetRef{cause}
+			delete(available, tag)
+			changed = true
 		}
 		for _, item := range balancers {
 			tag := stringField(item, "tag")
-			if tag != "" && !gone.balancers[tag] && balancerLost(item, available, gone.outbounds) {
+			if tag == "" || gone.balancers[tag] {
+				continue
+			}
+			if causes := balancerLoss(item, available, gone); len(causes) > 0 {
 				gone.balancers[tag] = true
+				gone.because[targetRef{true, tag}] = causes
 				changed = true
 			}
 		}
@@ -283,7 +330,7 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	keptOutbounds := outbounds[:0]
 	for i, item := range entries {
 		// An untagged chain has no name to route to, but it could still be the default outbound.
-		if !gone.outbounds[item.tag] && !dialsThrough(item.dialers, gone.outbounds) {
+		if !gone.outbounds[item.tag] && lostDialer(item.dialers, gone.outbounds) == "" {
 			keptOutbounds = append(keptOutbounds, outbounds[i])
 		}
 	}
@@ -319,6 +366,22 @@ func suppressUnavailableTargets(cfg *xray.Config, disabled map[string]bool, reve
 	}
 	cfg.RouterConfig = json_util.RawMessage(encoded)
 	return gone, nil
+}
+
+// suppressForPins returns what a pin loses, missing tags included. Those keep their rules in cfg:
+// the core closes a connection to an unknown tag, while the panel's own bridge would go direct.
+func suppressForPins(cfg *xray.Config, disabled map[string]bool, missing, reverseTags []string) (unavailableTargets, error) {
+	pinned := &xray.Config{OutboundConfigs: cfg.OutboundConfigs, RouterConfig: cfg.RouterConfig}
+	gone, err := suppressUnavailableTargets(cfg, disabled, reverseTags)
+	if err != nil || len(missing) == 0 {
+		return gone, err
+	}
+	all := map[string]bool{}
+	maps.Copy(all, disabled)
+	for _, tag := range missing {
+		all[tag] = true
+	}
+	return suppressUnavailableTargets(pinned, all, reverseTags)
 }
 
 func stringField(item any, key string) string {
@@ -364,53 +427,65 @@ func outboundDialerTargets(raw json.RawMessage) []string {
 	return tags
 }
 
-func dialsThrough(dialers []string, tags map[string]bool) bool {
-	return slices.ContainsFunc(dialers, func(tag string) bool { return tags[tag] })
-}
-
-func feedsLostBalancer(tag string, rules []any, lost map[string]bool) bool {
-	if !strings.HasPrefix(tag, balancerLoopbackPrefix) {
-		return false
-	}
-	for _, item := range rules {
-		rule, _ := item.(map[string]any)
-		if lost[stringField(rule, "balancerTag")] && slices.Contains(readInboundTags(rule["inboundTag"]), tag) {
-			return true
+// lostDialer picks the first lost one by name, so that the same loss always has the same cause.
+func lostDialer(dialers []string, lost map[string]bool) string {
+	var found string
+	for _, tag := range dialers {
+		if lost[tag] && (found == "" || tag < found) {
+			found = tag
 		}
 	}
-	return false
+	return found
 }
 
-// balancerLost reports a balancer that a disabled outbound left with nothing to pick. One that
-// lost neither a member nor its fallback is the operator's own config and stays as it is.
-func balancerLost(item any, available, gone map[string]bool) bool {
+func lostBalancerFedBy(loopback string, rules []any, lost map[string]bool) string {
+	for _, item := range rules {
+		rule, _ := item.(map[string]any)
+		if tag := stringField(rule, "balancerTag"); lost[tag] && slices.Contains(readInboundTags(rule["inboundTag"]), loopback) {
+			return tag
+		}
+	}
+	return ""
+}
+
+// balancerLoss says why a balancer that a disabled outbound left with nothing to pick is lost. One
+// that lost neither a member nor its fallback is the operator's own config and stays as it is.
+func balancerLoss(item any, available map[string]bool, gone unavailableTargets) []targetRef {
 	balancer, _ := item.(map[string]any)
 	fallback := stringField(balancer, "fallbackTag")
 	if available[fallback] {
-		return false
+		return nil
 	}
-	lostMember := gone[fallback]
 	selectors, _ := balancer["selector"].([]any)
-	for _, raw := range selectors {
-		selector, ok := raw.(string)
-		if !ok {
+	member := func(tag string) bool {
+		return slices.ContainsFunc(selectors, func(raw any) bool {
+			selector, ok := raw.(string)
+			return ok && strings.HasPrefix(tag, selector)
+		})
+	}
+	for tag := range available {
+		if member(tag) {
+			return nil
+		}
+	}
+	// A member that is lost through another target returns with it, so each of those counts. Of the
+	// members gone by themselves, one is enough.
+	var causes []targetRef
+	var witness string
+	for tag := range gone.outbounds {
+		if tag != fallback && !member(tag) {
 			continue
 		}
-		if anyTagHasPrefix(available, selector) {
-			return false
-		}
-		lostMember = lostMember || anyTagHasPrefix(gone, selector)
-	}
-	return lostMember
-}
-
-func anyTagHasPrefix(tags map[string]bool, prefix string) bool {
-	for tag := range tags {
-		if strings.HasPrefix(tag, prefix) {
-			return true
+		if target := (targetRef{tag: tag}); len(gone.because[target]) > 0 {
+			causes = append(causes, target)
+		} else if witness == "" || tag < witness {
+			witness = tag
 		}
 	}
-	return false
+	if len(causes) == 0 && witness != "" {
+		causes = []targetRef{{tag: witness}}
+	}
+	return causes
 }
 
 // The core reads outboundTag first, so a balancerTag beside it is unused.
@@ -481,6 +556,8 @@ type templateReach struct {
 	// owners says what each tag a pin can name stands for, switched off or not.
 	owners    map[string]string
 	balancers map[string]bool
+	// imported holds every tag the subscriptions account for, the held items' included.
+	imported map[string]bool
 }
 
 const (
@@ -488,17 +565,11 @@ const (
 	ownedByBalancer = "balancer"
 )
 
-// tagOwners distinguishes a subscription outbound by content because its
+// tagOwners distinguishes a subscription outbound by its item because its
 // tag can move when the template claims the same name.
-func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
+func tagOwners(cfg *xray.Config, subscribed map[string]string) map[string]string {
 	owners := map[string]string{}
-	for _, item := range subscribed {
-		outbound, _ := item.(map[string]any)
-		content := maps.Clone(outbound)
-		delete(content, "tag")
-		encoded, _ := json.Marshal(content)
-		owners[stringField(item, "tag")] = "subscription " + string(encoded)
-	}
+	maps.Copy(owners, subscribed)
 	for _, item := range readOutboundTargets(cfg.OutboundConfigs) {
 		owners[item.Tag] = ownedByTemplate
 	}
@@ -506,7 +577,8 @@ func tagOwners(cfg *xray.Config, subscribed []any) map[string]string {
 	return owners
 }
 
-func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
+// reachOfTemplate judges what is pinned as if the tags in missing were gone too.
+func reachOfTemplate(db *gorm.DB, template string, missing ...string) (templateReach, error) {
 	var reach templateReach
 	cfg := &xray.Config{}
 	if err := json.Unmarshal([]byte(template), cfg); err != nil {
@@ -517,24 +589,28 @@ func reachOfTemplate(db *gorm.DB, template string) (templateReach, error) {
 	}
 	_ = json.Unmarshal(cfg.Geodata, &geodata)
 	reach.geodata = geodata.Outbound
-	prepend, appendList, err := activeOutboundsSplitOn(db, template)
+	subscribed, err := subscribedOutboundsOn(db, template)
 	if err != nil {
 		return reach, err
 	}
-	reach.owners = tagOwners(cfg, slices.Concat(prepend, appendList))
+	reach.imported = make(map[string]bool, len(subscribed.owners))
+	for tag := range subscribed.owners {
+		reach.imported[tag] = true
+	}
+	missing = append(missing, subscribed.missing...)
+	reach.owners = tagOwners(cfg, subscribed.owners)
 	reach.balancers = balancerTargetTags(cfg.RouterConfig)
 	cfg.RouterConfig = stripDisabledRules(normalizeRoutingTargets(cfg.RouterConfig))
-	disabled := dropDisabledOutbounds(cfg)
-	mergeSubscriptionOutbounds(cfg, prepend, appendList)
-	if disabled != nil {
+	disabled := subscribed.mergeInto(cfg, dropDisabledOutbounds(cfg))
+	if disabled != nil || len(missing) > 0 {
 		reverseTags, err := runningReverseTags(db)
 		if err != nil {
 			return reach, err
 		}
-		if reach.gone, err = suppressUnavailableTargets(cfg, disabled, reverseTags); err != nil {
+		if reach.gone, err = suppressForPins(cfg, disabled, missing, reverseTags); err != nil {
 			return reach, err
 		}
-		reach.noneLeft = !hasOutbound(cfg.OutboundConfigs)
+		reach.noneLeft = disabled != nil && !hasOutbound(cfg.OutboundConfigs)
 	}
 	reach.outbounds = cfg.OutboundConfigs
 	return reach, nil
@@ -599,13 +675,9 @@ func refuseLostEgress(tag string) error {
 	return nil
 }
 
-// checkOutboundChange refuses a save that leaves the core without an outbound or takes the target
-// of a pinned egress away. What the stored template already lost does not block other edits.
-func checkOutboundChange(db *gorm.DB, template string) error {
-	after, err := reachOfTemplate(db, template)
-	if err != nil {
-		return err
-	}
+// checkOutboundChange stores switches and refuses a save that leaves the core without an outbound
+// or takes the target of a pinned egress away. What was already lost does not block other edits.
+func checkOutboundChange(db *gorm.DB, template string, switches []SubscriptionSwitch) error {
 	stored, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return err
@@ -615,6 +687,13 @@ func checkOutboundChange(db *gorm.DB, template string) error {
 		logger.Warning("the stored xray template is unreadable, checking the new one in full:", err)
 		before = templateReach{}
 	}
+	if err := applySubscriptionSwitches(db, switches); err != nil {
+		return err
+	}
+	after, err := reachOfTemplate(db, template)
+	if err != nil {
+		return err
+	}
 	if after.noneLeft && !before.noneLeft {
 		return errNoOutboundLeft
 	}
@@ -622,10 +701,7 @@ func checkOutboundChange(db *gorm.DB, template string) error {
 }
 
 func (r templateReach) pinOwner(tag string) string {
-	if r.balancers[tag] {
-		return ownedByBalancer
-	}
-	return r.owners[tag]
+	return r.owner(targetRef{r.balancers[tag], tag})
 }
 
 // lossOf says how a save takes tag from what is pinned to it, or "" when it does not. A tag that
@@ -647,11 +723,31 @@ func pinLoss(before, after templateReach, tag string) string {
 		before.gone.pinLost(tag, before.balancers), after.gone.pinLost(tag, after.balancers))
 }
 
-func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
-	refuse := func(loss, consumer string) error {
-		return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
-	}
+func pinnedEgressError(loss, consumer string) error {
+	return common.NewError(fmt.Sprintf("%s, but it carries %s; select another outbound there first", loss, consumer))
+}
 
+// target is what a pin stands for: a balancer owns the tag it shares, except for geodata updates,
+// which the core sends to an outbound by its tag.
+func (r templateReach) target(pin egressPin) targetRef {
+	return targetRef{pin.consumer != geodataUpdates && r.balancers[pin.tag], pin.tag}
+}
+
+func (r templateReach) owner(target targetRef) string {
+	if target.balancer {
+		return ownedByBalancer
+	}
+	return r.owners[target.tag]
+}
+
+func (r templateReach) isLost(target targetRef) bool {
+	if target.balancer {
+		return r.gone.balancers[target.tag]
+	}
+	return r.gone.outbounds[target.tag]
+}
+
+func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 	previous := before
 	if after.geodata != before.geodata {
 		// A pin this save makes must not start on a target that is already lost.
@@ -659,40 +755,20 @@ func checkPinnedEgress(db *gorm.DB, before, after templateReach) error {
 	}
 	geo := after.geodata
 	if loss := lossOf(geo, previous.owners[geo], after.owners[geo], previous.gone.outbounds[geo], after.gone.outbounds[geo]); loss != "" {
-		return refuse(loss, "geodata updates")
+		return pinnedEgressError(loss, geodataUpdates)
 	}
-	panelTag, err := getStringSetting(db, "panelOutbound")
+	pins, err := egressPins(db)
 	if err != nil {
 		return err
 	}
-	if loss := pinLoss(before, after, panelTag); loss != "" {
-		return refuse(loss, "the panel's own traffic")
-	}
-
-	// Switched off, a node or inbound uses nothing now, but its pin must still name the same
-	// target when it is switched on again. A disabled outbound refuses it by itself then.
-	pinned := func(tag string, enabled bool) string {
-		if !enabled && after.pinOwner(tag) == before.pinOwner(tag) {
-			return ""
+	for _, pin := range pins {
+		// Switched off, a node or inbound uses nothing now, but its pin must still name the same
+		// target when it is switched on again. A disabled outbound refuses it by itself then.
+		if !pin.enabled && after.pinOwner(pin.tag) == before.pinOwner(pin.tag) {
+			continue
 		}
-		return pinLoss(before, after, tag)
-	}
-	var nodes []*model.Node
-	if err := db.Where("outbound_tag <> ''").Order("id asc").Find(&nodes).Error; err != nil {
-		return err
-	}
-	for _, node := range nodes {
-		if loss := pinned(node.OutboundTag, node.Enable); loss != "" {
-			return refuse(loss, fmt.Sprintf("node %q", node.Name))
-		}
-	}
-	var inbounds []*model.Inbound
-	if err := db.Where("node_id IS NULL AND protocol = ?", model.MTProto).Order("id asc").Find(&inbounds).Error; err != nil {
-		return err
-	}
-	for _, inbound := range inbounds {
-		if loss := pinned(mtprotoEgressTag(inbound), inbound.Enable); loss != "" {
-			return refuse(loss, fmt.Sprintf("inbound %q", inbound.Tag))
+		if loss := pinLoss(before, after, pin.tag); loss != "" {
+			return pinnedEgressError(loss, pin.consumer)
 		}
 	}
 	return nil

@@ -549,10 +549,13 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 		Name        string          `json:"name"`
 		Outbounds   json.RawMessage `json:"outbounds"`
 		Balancers   []any           `json:"balancers"`
+		Rules       []any           `json:"rules"`
 		ReverseTags []string        `json:"reverseTags"`
 		Prepend     []any           `json:"prepend"`
 		Append      []any           `json:"append"`
-		Want        struct {
+		// Tags of disabled subscription outbounds that the provider does not list now.
+		DisabledTags []string `json:"disabledTags"`
+		Want         struct {
 			Outbounds []string `json:"outbounds"`
 			Balancers []string `json:"balancers"`
 			Running   []string `json:"running"`
@@ -563,13 +566,16 @@ func TestSharedOutboundAvailabilityCases(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.Name, func(t *testing.T) {
-			router, err := json.Marshal(map[string]any{"balancers": tt.Balancers})
+			router, err := json.Marshal(map[string]any{"balancers": tt.Balancers, "rules": tt.Rules})
 			if err != nil {
 				t.Fatal(err)
 			}
 			cfg := &xray.Config{OutboundConfigs: json_util.RawMessage(tt.Outbounds), RouterConfig: router}
-			disabled := dropDisabledOutbounds(cfg)
-			mergeSubscriptionOutbounds(cfg, tt.Prepend, tt.Append)
+			subscribed := subscribedOutbounds{prepend: tt.Prepend, appended: tt.Append}
+			for _, tag := range tt.DisabledTags {
+				subscribed.unlisted = append(subscribed.unlisted, UnlistedItem{Tag: tag})
+			}
+			disabled := subscribed.mergeInto(cfg, dropDisabledOutbounds(cfg))
 			gone, err := suppressUnavailableTargets(cfg, disabled, tt.ReverseTags)
 			if err != nil {
 				t.Fatal(err)

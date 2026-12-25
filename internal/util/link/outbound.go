@@ -81,13 +81,28 @@ func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
 		identity := res.Identity
 		// A repeated identity would share one stored tag, shifting both tags on every refresh.
 		if n := seen[res.Identity]; n > 0 {
-			identity = fmt.Sprintf("%s#%d", res.Identity, n)
+			identity = res.Identity + repeatMark + strconv.Itoa(n)
 		}
 		seen[res.Identity]++
 		outbounds = append(outbounds, res.Outbound)
 		identities = append(identities, identity)
 	}
 	return outbounds, identities, nil
+}
+
+const repeatMark = "#"
+
+// SplitRepeatedIdentity undoes the numbering ParseSubscriptionBody gives a link after its first
+// copy. The number is only the copy's position, so it says nothing about which server it is.
+func SplitRepeatedIdentity(identity string) (base string, repeated bool) {
+	at := strings.LastIndex(identity, repeatMark)
+	if at < 0 {
+		return identity, false
+	}
+	if n, err := strconv.Atoi(identity[at+len(repeatMark):]); err != nil || n < 1 {
+		return identity, false
+	}
+	return identity[:at], true
 }
 
 func tryBase64(s string) (string, bool) {

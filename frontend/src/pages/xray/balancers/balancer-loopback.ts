@@ -1,5 +1,8 @@
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
-import { BALANCER_LOOPBACK_PREFIX as LOOPBACK_PREFIX } from '@/lib/xray/outbound-availability';
+import {
+  BALANCER_LOOPBACK_PREFIX as LOOPBACK_PREFIX,
+  isBalancerLoopback,
+} from '@/lib/xray/outbound-availability';
 
 export function isBalancerLoopbackTag(tag: string): boolean {
   return tag.startsWith(LOOPBACK_PREFIX);
@@ -215,7 +218,7 @@ export function cleanupOrphanedBalancerLoopbacks(settings: XraySettingsValue): v
 
   const orphanedTags: string[] = [];
   for (const o of settings.outbounds as Array<{ tag?: string; protocol?: string }>) {
-    if (o.protocol !== 'loopback' || !o.tag || !isBalancerLoopbackTag(o.tag)) continue;
+    if (!o.tag || !isBalancerLoopback(o)) continue;
     const targetTag = balancerTagFromLoopback(o.tag);
     if (targetTag && countLoopbackRefs(settings, targetTag) === 0) {
       orphanedTags.push(targetTag);

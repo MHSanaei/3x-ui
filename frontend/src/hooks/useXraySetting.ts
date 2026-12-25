@@ -8,9 +8,13 @@ import { keys } from '@/api/queryKeys';
 import {
   isOutboundDisabled,
   externalOutboundsOf,
+  pendingSubscriptionSwitches,
   resolveOutboundAvailability,
   runningOutbounds,
+  subscriptionItemId,
+  withSubscriptionSwitches,
   type ExternalOutbounds,
+  type SubscriptionSwitches,
 } from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
@@ -21,6 +25,8 @@ import {
   XraySettingsValueSchema,
   type OutboundTestResult,
   type OutboundTrafficRow,
+  type SubscriptionItem,
+  type UnlistedItem,
 } from '@/schemas/xray';
 
 const DEFAULT_TEST_URL = 'https://www.google.com/generate_204';
@@ -66,6 +72,17 @@ export function isUdpOutbound(outbound: unknown): boolean {
     // The core resolves "kcp" and "mkcp" to the same mKCP transport.
     network === 'mkcp' ||
     network === 'quic'
+  );
+}
+
+const NO_SWITCHES: SubscriptionSwitches = new Map();
+
+function encodeSwitches(switches: SubscriptionSwitches): string {
+  return JSON.stringify(
+    [...switches].map(([id, enabled]) => {
+      const at = id.indexOf('/');
+      return { subscriptionId: Number(id.slice(0, at)), key: id.slice(at + 1), enabled };
+    }),
   );
 }
 
@@ -118,6 +135,10 @@ export interface UseXraySettingResult {
   externalOutbounds: ExternalOutbounds;
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
+  subscriptionOutboundItems: SubscriptionItem[];
+  subscriptionUnlistedItems: UnlistedItem[];
+  pendingSubscriptionSwitches: SubscriptionSwitches;
+  setSubscriptionOutboundEnabled: (item: SubscriptionItem, enabled: boolean) => void;
   openvpnEnabled: boolean;
   openvpnStatuses: XrayConfigPayload['openvpnStatuses'];
   outboundsTraffic: OutboundTrafficRow[];
@@ -208,9 +229,26 @@ export function useXraySetting(): UseXraySettingResult {
   const config = configQuery.data;
   const inboundTags = useMemo(() => config?.inboundTags || [], [config]);
   const clientReverseTags = useMemo(() => config?.clientReverseTags || [], [config]);
-  const externalOutbounds = useMemo(() => externalOutboundsOf(config), [config]);
+  const [switches, setSwitches] = useState<SubscriptionSwitches>(NO_SWITCHES);
+  const pendingSwitches = useMemo(
+    () => (config ? pendingSubscriptionSwitches(config, switches) : NO_SWITCHES),
+    [config, switches],
+  );
+  const draftConfig = useMemo(
+    () => config && withSubscriptionSwitches(config, pendingSwitches),
+    [config, pendingSwitches],
+  );
+  const externalOutbounds = useMemo(() => externalOutboundsOf(draftConfig), [draftConfig]);
   const subscriptionOutbounds = useMemo<unknown[]>(
-    () => config?.subscriptionOutbounds || [],
+    () => draftConfig?.subscriptionOutbounds || [],
+    [draftConfig],
+  );
+  const subscriptionOutboundItems = useMemo(
+    () => config?.subscriptionOutboundItems || [],
+    [config],
+  );
+  const subscriptionUnlistedItems = useMemo(
+    () => config?.subscriptionUnlistedItems || [],
     [config],
   );
   const subscriptionOutboundTags = useMemo(() => config?.subscriptionOutboundTags || [], [config]);
@@ -227,6 +265,7 @@ export function useXraySetting(): UseXraySettingResult {
   const templateSettingsRef = useRef<XraySettingsValue | null>(null);
   const subscriptionOutboundsRef = useRef<unknown[]>([]);
   const externalOutboundsRef = useRef<ExternalOutbounds>({});
+  const pendingSwitchesRef = useRef<SubscriptionSwitches>(NO_SWITCHES);
 
   const [syncedConfig, setSyncedConfig] = useState<XrayConfigPayload | undefined>();
 
@@ -238,12 +277,15 @@ export function useXraySetting(): UseXraySettingResult {
     templateSettingsRef.current = templateSettings;
     subscriptionOutboundsRef.current = subscriptionOutbounds;
     externalOutboundsRef.current = externalOutbounds;
+    pendingSwitchesRef.current = pendingSwitches;
   });
 
   // Adopt a fetched config during render, so the editor never paints one frame
   // of the previous config after a refetch. Local edits win over the refetch.
   if (config && config !== syncedConfig) {
     setSyncedConfig(config);
+    // A switch the panel has stored, or whose outbound is gone, must not come back later.
+    if (switches.size > 0) setSwitches(pendingSwitches);
     const isDirty =
       savedXraySetting !== xraySetting ||
       savedOutboundTestUrl !== normalizeOutboundTestUrl(outboundTestUrl);
@@ -292,6 +334,11 @@ export function useXraySetting(): UseXraySettingResult {
     });
   }, []);
 
+  const setSubscriptionOutboundEnabled = useCallback((item: SubscriptionItem, enabled: boolean) => {
+    const id = subscriptionItemId(item);
+    if (id) setSwitches((prev) => new Map(prev).set(id, enabled));
+  }, []);
+
   const setOutboundTestUrl = useCallback((v: string) => {
     setOutboundTestUrlState(v);
   }, []);
@@ -311,9 +358,11 @@ export function useXraySetting(): UseXraySettingResult {
     mutationFn: async () => {
       const sentXraySetting = xraySettingRef.current;
       const sentTestUrl = normalizeOutboundTestUrl(outboundTestUrlRef.current);
+      const sentSwitches = pendingSwitchesRef.current;
       const msg = await HttpUtil.post('/panel/api/xray/update', {
         xraySetting: sentXraySetting,
         outboundTestUrl: sentTestUrl,
+        ...(sentSwitches.size > 0 && { subscriptionSwitches: encodeSwitches(sentSwitches) }),
       });
       return { msg, sentXraySetting, sentTestUrl };
     },
@@ -486,6 +535,7 @@ export function useXraySetting(): UseXraySettingResult {
   );
 
   const saveDisabled =
+    pendingSwitches.size === 0 &&
     savedXraySetting === xraySetting &&
     savedOutboundTestUrl === normalizeOutboundTestUrl(outboundTestUrl);
 
@@ -508,6 +558,10 @@ export function useXraySetting(): UseXraySettingResult {
       externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      subscriptionOutboundItems,
+      subscriptionUnlistedItems,
+      pendingSubscriptionSwitches: pendingSwitches,
+      setSubscriptionOutboundEnabled,
       openvpnEnabled: config?.openvpnEnabled ?? false,
       openvpnStatuses: !openvpnStatusActive
         ? config?.openvpnStatuses
@@ -542,6 +596,10 @@ export function useXraySetting(): UseXraySettingResult {
       externalOutbounds,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      subscriptionOutboundItems,
+      subscriptionUnlistedItems,
+      pendingSwitches,
+      setSubscriptionOutboundEnabled,
       config,
       configQuery.dataUpdatedAt,
       openvpnStatusActive,

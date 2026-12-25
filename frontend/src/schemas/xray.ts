@@ -64,6 +64,19 @@ const OpenVPNStatusSchema = z.object({
 export type OpenVPNStatus = z.infer<typeof OpenVPNStatusSchema>;
 export const OpenVPNStatusMapSchema = z.record(z.string(), OpenVPNStatusSchema);
 
+export const SubscriptionItemSchema = z.object({
+  subscriptionId: z.number(),
+  key: z.string().optional(),
+  // Why the item cannot be disabled by itself: "repeated" or "unknown".
+  issue: z.string().optional(),
+});
+
+export type SubscriptionItem = z.infer<typeof SubscriptionItemSchema>;
+
+const UnlistedItemSchema = SubscriptionItemSchema.extend({ tag: z.string() });
+
+export type UnlistedItem = z.infer<typeof UnlistedItemSchema>;
+
 export const XrayConfigPayloadSchema = z
   .object({
     xraySetting: XraySettingsValueSchema,
@@ -79,6 +92,10 @@ export const XrayConfigPayloadSchema = z
     // balancers / routing rules.
     subscriptionOutbounds: z.array(z.unknown()).optional(),
     subscriptionOutboundTags: z.array(z.string()).optional(),
+    // Says which subscription item each of subscriptionOutbounds is, in the same order.
+    subscriptionOutboundItems: z.array(SubscriptionItemSchema).optional(),
+    // Disabled items the provider does not list now; each keeps its tag until it is enabled.
+    subscriptionUnlistedItems: z.array(UnlistedItemSchema).optional(),
     // How many of subscriptionOutbounds the core places before the template's outbounds.
     subscriptionPrependCount: z.number().optional(),
     geodataSources: z.array(z.object({ url: z.string(), file: z.string() })).optional(),

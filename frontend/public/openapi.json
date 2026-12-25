@@ -22138,6 +22138,10 @@
                   "outboundTestUrl": {
                     "type": "string",
                     "description": "URL used for outbound reachability tests. Defaults to https://www.google.com/generate_204."
+                  },
+                  "subscriptionSwitches": {
+                    "type": "string",
+                    "description": "JSON array that turns outbounds imported from subscriptions on or off: [{\"subscriptionId\":1,\"key\":\"…\",\"enabled\":false}]. subscriptionId and key come from subscriptionOutboundItems in the response of POST /panel/api/xray/, which is parallel to its subscriptionOutbounds. A disabled outbound that its provider no longer lists is in subscriptionUnlistedItems instead and can be enabled the same way, which frees its tag. An item whose issue is \"repeated\" or \"unknown\" cannot be disabled. Outbounds that are not listed keep their state. The switches are stored together with the template, or neither is."
                   }
                 },
                 "required": [

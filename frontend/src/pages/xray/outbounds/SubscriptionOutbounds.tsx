@@ -1,12 +1,18 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Table, Tag, Tooltip } from 'antd';
+import { Button, Space, Switch, Table, Tag, Tooltip } from 'antd';
 import { ThunderboltOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
-import { outboundLostVia, type OutboundAvailability } from '@/lib/xray/outbound-availability';
+import {
+  outboundLostVia,
+  subscriptionItemId,
+  type OutboundAvailability,
+  type SubscriptionSwitches,
+} from '@/lib/xray/outbound-availability';
 import { OutboundProtocols as Protocols } from '@/schemas/primitives';
+import type { SubscriptionItem, UnlistedItem } from '@/schemas/xray';
 import { outboundTestKey } from '@/hooks/useXraySetting';
 import type {
   OutboundTestMode,
@@ -30,6 +36,12 @@ import {
 
 interface SubscriptionOutboundsProps {
   subscriptionOutbounds: unknown[];
+  items?: SubscriptionItem[];
+  /** Disabled items the provider does not list now: they can only be enabled. */
+  unlisted?: UnlistedItem[];
+  pendingSwitches?: SubscriptionSwitches;
+  onToggle: (position: number, enabled: boolean) => void;
+  onToggleUnlisted?: (item: UnlistedItem, enabled: boolean) => void;
   availability: OutboundAvailability;
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<string, OutboundTestState>;
@@ -38,11 +50,17 @@ interface SubscriptionOutboundsProps {
   onTest: (outbound: unknown, mode: string) => void;
 }
 
-// Read-only view of outbounds imported from active subscriptions. They are not
-// part of the editable template (so no edit/delete/move), but traffic is matched
-// by tag and they can be latency-tested via the same backend endpoint.
+const NONE: UnlistedItem[] = [];
+
+// Outbounds imported from active subscriptions. The provider owns their content,
+// so they can only be tested and switched off, not edited, deleted or moved.
 export default function SubscriptionOutbounds({
   subscriptionOutbounds,
+  items,
+  unlisted = NONE,
+  pendingSwitches,
+  onToggle,
+  onToggleUnlisted,
   availability,
   outboundsTraffic,
   outboundTestStates,
@@ -54,7 +72,13 @@ export default function SubscriptionOutbounds({
 
   const rows = useMemo<OutboundRow[]>(
     () =>
-      (subscriptionOutbounds || []).map(
+      [
+        ...subscriptionOutbounds,
+        ...unlisted.map((item) => ({
+          tag: item.tag,
+          enabled: !!pendingSwitches?.get(subscriptionItemId(item)),
+        })),
+      ].map(
         (o, i) =>
           ({
             ...(o as object),
@@ -63,19 +87,60 @@ export default function SubscriptionOutbounds({
             lostVia: outboundLostVia(o, availability),
           }) as OutboundRow,
       ),
-    [subscriptionOutbounds, availability],
+    [subscriptionOutbounds, unlisted, pendingSwitches, availability],
   );
 
   if (rows.length === 0) return null;
 
+  const unlistedItem = (record: OutboundRow) =>
+    unlisted[record.key - subscriptionOutbounds.length] as UnlistedItem | undefined;
+
+  // Without an identity of its own an outbound cannot be disabled, but a held one can be enabled.
+  const enableSwitch = (record: OutboundRow) => {
+    const gone = unlistedItem(record);
+    const item = gone ?? items?.[record.key];
+    if (!item) return null;
+    const enabled = record.enabled !== false;
+    const unsaved = !!pendingSwitches?.has(subscriptionItemId(item));
+    const locked = !item.key || (!!item.issue && enabled && !unsaved);
+    const reason =
+      item.issue === 'repeated'
+        ? t('pages.xray.outboundSub.switchRepeated')
+        : t('pages.xray.outboundSub.switchUnknown');
+    return (
+      <Tooltip title={locked ? reason : undefined}>
+        <span>
+          <Switch
+            size="small"
+            aria-label={`${t('enable')} ${record.tag ?? ''}`.trim()}
+            checked={enabled}
+            disabled={locked}
+            onChange={(checked) =>
+              gone ? onToggleUnlisted?.(gone, checked) : onToggle(record.key, checked)
+            }
+          />
+        </span>
+      </Tooltip>
+    );
+  };
+
   const identityCell = (record: OutboundRow) => (
     <div className="identity-cell">
-      <Tooltip title={record.tag}>
-        <span className="tag-name">{record.tag || '—'}</span>
-      </Tooltip>
-      <div className="protocol-line">
-        <Tag color="green">{record.protocol}</Tag>
+      <span className="tag-line">
+        {!isMobile && enableSwitch(record)}
+        <Tooltip title={record.tag}>
+          <span className="tag-name">{record.tag || '—'}</span>
+        </Tooltip>
         <OutboundAvailabilityTag row={record} />
+      </span>
+      <div className="protocol-line">
+        {unlistedItem(record) ? (
+          <Tooltip title={t('pages.xray.outboundSub.unlistedHint')}>
+            <Tag>{t('pages.xray.outboundSub.unlisted')}</Tag>
+          </Tooltip>
+        ) : (
+          <Tag color="green">{record.protocol}</Tag>
+        )}
         {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].includes(
           record.protocol as never,
         ) && (
@@ -129,24 +194,25 @@ export default function SubscriptionOutbounds({
     return <TestResultPopover result={r} />;
   };
 
-  const testButton = (record: OutboundRow) => (
-    <Tooltip title={`${t('check')} (${testModeLabel(effectiveTestMode(record, testMode), t)})`}>
-      <Button
-        aria-label={t('check')}
-        type="primary"
-        shape="circle"
-        size={isMobile ? 'small' : undefined}
-        loading={isTesting(outboundTestStates, record.testKey)}
-        disabled={
-          record.lostVia !== undefined ||
-          isUntestable(record) ||
-          isTesting(outboundTestStates, record.testKey)
-        }
-        icon={<ThunderboltOutlined aria-hidden />}
-        onClick={() => onTest(subscriptionOutbounds[record.key], testMode)}
-      />
-    </Tooltip>
-  );
+  const testButton = (record: OutboundRow) =>
+    unlistedItem(record) ? null : (
+      <Tooltip title={`${t('check')} (${testModeLabel(effectiveTestMode(record, testMode), t)})`}>
+        <Button
+          aria-label={t('check')}
+          type="primary"
+          shape="circle"
+          size={isMobile ? 'small' : undefined}
+          loading={isTesting(outboundTestStates, record.testKey)}
+          disabled={
+            record.lostVia !== undefined ||
+            isUntestable(record) ||
+            isTesting(outboundTestStates, record.testKey)
+          }
+          icon={<ThunderboltOutlined aria-hidden />}
+          onClick={() => onTest(subscriptionOutbounds[record.key], testMode)}
+        />
+      </Tooltip>
+    );
 
   const header = (
     <div className="subscription-outbounds-head">
@@ -168,7 +234,10 @@ export default function SubscriptionOutbounds({
                 <span className="card-num">{index + 1}</span>
                 {identityCell(record)}
               </div>
-              {testButton(record)}
+              <Space size={8}>
+                {enableSwitch(record)}
+                {testButton(record)}
+              </Space>
             </div>
             {outboundAddresses(record).length > 0 && addressCell(record)}
             <div className="card-foot">

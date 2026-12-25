@@ -46,7 +46,7 @@ import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 
 import OutboundFormModal from './OutboundFormModal';
-import type { OpenVPNStatus } from '@/schemas/xray';
+import type { OpenVPNStatus, SubscriptionItem, UnlistedItem } from '@/schemas/xray';
 import { propagateOutboundTagRename } from '../basics/helpers';
 import {
   planOutboundDeletion,
@@ -59,12 +59,18 @@ import DeletionImpactList from '../DeletionImpactList';
 import { useMasterRouting, type MasterRules } from '@/api/queries/useMasterRouting';
 import OutboundDisableImpactList from './OutboundDisableImpactList';
 import {
+  externalOutboundsOf,
   keepOutboundSwitch,
   outboundLostVia,
   planOutboundDisable,
+  planSubscriptionDisable,
   resolveOutboundAvailability,
+  subscriptionItemId,
+  withSubscriptionSwitches,
+  type SubscriptionSwitches,
   switchOutboundOn,
   type ExternalOutbounds,
+  type OutboundDisableImpact,
 } from '@/lib/xray/outbound-availability';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import { outboundTestKey } from '@/hooks/useXraySetting';
@@ -172,6 +178,10 @@ interface OutboundsTabProps {
   inboundTags: string[];
   externalOutbounds?: ExternalOutbounds;
   subscriptionOutbounds?: unknown[];
+  subscriptionOutboundItems?: SubscriptionItem[];
+  subscriptionUnlistedItems?: UnlistedItem[];
+  pendingSubscriptionSwitches?: SubscriptionSwitches;
+  onToggleSubscriptionOutbound?: (item: SubscriptionItem, enabled: boolean) => void;
   subscriptionOutboundTags?: string[];
   openvpnEnabled?: boolean;
   openvpnStatuses?: Record<string, OpenVPNStatus>;
@@ -194,6 +204,10 @@ export default function OutboundsTab({
   inboundTags: _inboundTags,
   externalOutbounds,
   subscriptionOutbounds,
+  subscriptionOutboundItems,
+  subscriptionUnlistedItems,
+  pendingSubscriptionSwitches,
+  onToggleSubscriptionOutbound,
   subscriptionOutboundTags,
   openvpnEnabled,
   openvpnStatuses,
@@ -474,12 +488,46 @@ export default function OutboundsTab({
       apply();
       return;
     }
-    const impact = planOutboundDisable(
-      templateSettings,
-      target,
-      externalOutbounds,
-      masterRulesRef.current,
+    confirmDisable(
+      planOutboundDisable(templateSettings, target, externalOutbounds, masterRulesRef.current),
+      outbounds[target],
+      apply,
     );
+  }
+  function toggleSubscriptionOutbound(position: number, enabled: boolean) {
+    const item = subscriptionOutboundItems?.[position];
+    if (!templateSettings || !item || !onToggleSubscriptionOutbound) return;
+    const apply = () => onToggleSubscriptionOutbound(item, enabled);
+    if (enabled) {
+      apply();
+      return;
+    }
+    const payload = {
+      subscriptionOutbounds,
+      subscriptionOutboundItems,
+      subscriptionPrependCount: externalOutbounds?.before?.length,
+    };
+    const switched = withSubscriptionSwitches(
+      payload,
+      new Map([[subscriptionItemId(item), enabled]]),
+    );
+    const next = externalOutboundsOf(switched);
+    confirmDisable(
+      planSubscriptionDisable(
+        templateSettings,
+        externalOutbounds ?? {},
+        { ...externalOutbounds, before: next.before, after: next.after },
+        masterRulesRef.current,
+      ),
+      subscriptionOutbounds?.[position] as OutboundRow | undefined,
+      apply,
+    );
+  }
+  function confirmDisable(
+    impact: OutboundDisableImpact,
+    outbound: { tag?: string; protocol?: string } | undefined,
+    apply: () => void,
+  ) {
     if (impact.last) {
       messageApi.warning(t('pages.xray.outbound.lastEnabled'));
       return;
@@ -493,7 +541,7 @@ export default function OutboundsTab({
     }
     modal.confirm({
       title: t('pages.xray.outbound.disableTitle', {
-        tag: outbounds[target]?.tag || outbounds[target]?.protocol,
+        tag: outbound?.tag || outbound?.protocol,
       }),
       content: <OutboundDisableImpactList impact={impact} />,
       okText: t('pages.clients.disable'),
@@ -1024,18 +1072,21 @@ export default function OutboundsTab({
           json
         />
 
-        {/* Subscription outbounds (read-only, merged at runtime) */}
-        {Array.isArray(subscriptionOutbounds) && subscriptionOutbounds.length > 0 && (
-          <SubscriptionOutbounds
-            subscriptionOutbounds={subscriptionOutbounds}
-            availability={availability}
-            outboundsTraffic={outboundsTraffic}
-            outboundTestStates={outboundTestStates}
-            testMode={testMode}
-            isMobile={isMobile}
-            onTest={onTest}
-          />
-        )}
+        {/* Subscription outbounds (merged at runtime; only their switch can change) */}
+        <SubscriptionOutbounds
+          subscriptionOutbounds={subscriptionOutbounds ?? []}
+          items={subscriptionOutboundItems}
+          unlisted={subscriptionUnlistedItems}
+          pendingSwitches={pendingSubscriptionSwitches}
+          onToggle={toggleSubscriptionOutbound}
+          onToggleUnlisted={onToggleSubscriptionOutbound}
+          availability={availability}
+          outboundsTraffic={outboundsTraffic}
+          outboundTestStates={outboundTestStates}
+          testMode={testMode}
+          isMobile={isMobile}
+          onTest={onTest}
+        />
       </Space>
 
       <Modal

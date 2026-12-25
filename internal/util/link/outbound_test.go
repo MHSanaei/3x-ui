@@ -913,3 +913,16 @@ func TestParseLinkRejectsDeeplyNestedJSON(t *testing.T) {
 		t.Fatalf("a real download stream with a finalmask was refused: %v", err)
 	}
 }
+
+func TestSplitRepeatedIdentityFindsTheCopiesOfALink(t *testing.T) {
+	const link = "trojan://h%231@203.0.113.9:443?type=tcp#n"
+	_, identities, err := ParseSubscriptionBody([]byte(link + "\n" + link))
+	if err != nil || len(identities) != 2 {
+		t.Fatalf("identities = %v, %v", identities, err)
+	}
+	for i, wantRepeated := range []bool{false, true} {
+		if base, repeated := SplitRepeatedIdentity(identities[i]); base != identities[0] || repeated != wantRepeated {
+			t.Errorf("copy %d: base = %q, repeated = %t; want %q, %t", i, base, repeated, identities[0], wantRepeated)
+		}
+	}
+}

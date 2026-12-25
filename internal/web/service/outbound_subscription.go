@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -116,6 +117,7 @@ func (s *OutboundSubscriptionService) List() ([]*model.OutboundSubscription, err
 		// Don't ship the heavy raw blobs to the list view.
 		sub.LastFetchedOutbounds = ""
 		sub.LinkIdentities = ""
+		sub.HeldItems = ""
 	}
 	return subs, nil
 }
@@ -286,10 +288,29 @@ func (s *OutboundSubscriptionService) Update(id int, remark, rawURL, tagPrefix, 
 		"tag_prefix":      prefix,
 		"update_interval": updateInterval,
 	}
-	if oldEffective != newEffective {
+	rewritten := oldEffective != newEffective
+	if rewritten {
 		s.rewriteStoredPrefix(sub, oldEffective, newEffective, updates)
 	}
-	return database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Updates(updates).Error
+	return changeSubscriptions(func(tx *gorm.DB) error {
+		query := tx.Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id)
+		if rewritten {
+			query = whereStateUnchanged(query, sub)
+		}
+		res := query.Updates(updates)
+		if res.Error == nil && res.RowsAffected == 0 && rewritten {
+			return common.NewErrorf("subscription %q was changed meanwhile; try again", sub.Remark)
+		}
+		return res.Error
+	})
+}
+
+// whereStateUnchanged keeps a write that was built from sub from undoing a refresh or a switch.
+// COALESCE: legacy rows hold NULL until something stores the column.
+func whereStateUnchanged(query *gorm.DB, sub *model.OutboundSubscription) *gorm.DB {
+	return query.
+		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
+		Where("COALESCE(held_items,'') = ?", sub.HeldItems)
 }
 
 // rewriteStoredPrefix moves the stored tags and identities to the new prefix at edit time,
@@ -353,11 +374,21 @@ func (s *OutboundSubscriptionService) rewriteStoredPrefix(sub *model.OutboundSub
 			}
 		}
 	}
+	if held, err := readHeldItems(sub.HeldItems); err == nil && len(held) > 0 {
+		for _, key := range slices.Sorted(maps.Keys(held)) {
+			item := held[key]
+			item.Tag = allocate(item.Tag)
+			held[key] = item
+		}
+		updates["held_items"] = encodeHeldItems(held)
+	}
 }
 
 // Delete removes a subscription.
 func (s *OutboundSubscriptionService) Delete(id int) error {
-	return database.GetDB().Delete(&model.OutboundSubscription{}, id).Error
+	return changeSubscriptions(func(tx *gorm.DB) error {
+		return tx.Delete(&model.OutboundSubscription{}, id).Error
+	})
 }
 
 // GetLastOutbounds returns the last successfully fetched outbounds for a subscription
@@ -450,7 +481,12 @@ type subscriptionFetch struct {
 	url        string
 	outbounds  []any
 	identities string
-	lastError  string
+	held       map[string]heldItem
+	// rotated are the tags that passed to the same server with new credentials.
+	rotated map[string]bool
+	// runs says whether the list has an outbound that is not disabled.
+	runs      bool
+	lastError string
 }
 
 // fetchAndStore downloads a subscription, stores the result on its row, and
@@ -483,20 +519,47 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
 		updates["link_identities"] = fetched.identities
 	}
+	held := encodeHeldItems(disabledItems(fetched.held))
+	if held != sub.HeldItems {
+		updates["held_items"] = held
+	}
 	// Only the fetch's own columns, and only while the row still holds the snapshot
 	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
-	res := database.GetDB().Model(&model.OutboundSubscription{}).
-		Where("id = ? AND url = ?", sub.Id, readURL).
-		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
-		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
-		Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
-		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
-		Updates(updates)
-	if res.Error != nil {
-		return nil, false, res.Error
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
+		store := func() error {
+			res := whereStateUnchanged(tx.Model(&model.OutboundSubscription{}), sub).
+				Where("id = ? AND url = ?", sub.Id, readURL).
+				Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
+				Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
+			}
+			return nil
+		}
+		if !changed && !hasMissingItem(fetched.held) {
+			return store()
+		}
+		if err := lockOutboundChange(tx); err != nil {
+			return err
+		}
+		_, pinned, err := pinnedTags(tx)
+		if err != nil {
+			return err
+		}
+		if !pinned && fetched.runs {
+			return store()
+		}
+		return storeRefresh(tx, sub, fetched, store)
+	})
+	if errors.Is(err, errRefreshRefused) {
+		s.recordError(sub, err)
 	}
-	if res.RowsAffected == 0 {
-		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
+	if err != nil {
+		return nil, false, err
 	}
 	return fetched.outbounds, changed, nil
 }
@@ -630,8 +693,8 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	// Also load previous outbounds so we can reuse tags even for identities we
 	// temporarily lost (defensive).
 	prevTagByIndex := map[int]string{}
+	var prevObs []any
 	if strings.TrimSpace(sub.LastFetchedOutbounds) != "" {
-		var prevObs []any
 		if json.Unmarshal([]byte(sub.LastFetchedOutbounds), &prevObs) == nil {
 			for i, o := range prevObs {
 				if m, ok := o.(map[string]any); ok {
@@ -671,15 +734,31 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 	// Identity reuse, positional fallback, then a fresh allocation; tags stay unique in the
 	// batch and against the template and the other subscriptions.
 	var externalUsed map[string]bool
+	held, err := readHeldItems(sub.HeldItems)
+	if err != nil {
+		return nil, err
+	}
+	tags := fetchTags{held: held, reserved: map[string]bool{}}
 	if sub.Id > 0 {
 		externalUsed = s.reservedExternalTags(sub.Id)
+		pinned, _, err := pinnedTags(database.GetDB())
+		if err != nil {
+			return nil, err
+		}
+		tags.constrain(keptLinks, keptIdentities, prev, prevObs, pinned)
 	}
-	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed)
+	assigned := assignStableTagsWithExternal(keptLinks, keptIdentities, prev, prevTagByIndex, sub.Id, sub.TagPrefix, externalUsed, tags.reserved)
 
 	// Persist identities for next time
 	newIdent := map[string]string{}
+	rotated, runs := map[string]bool{}, false
 	for i, id := range keptIdentities {
 		newIdent[id] = assigned[i]
+		if tag := tags.rotated[id]; tag != "" && tag == assigned[i] {
+			rotated[tag] = true
+		}
+		base, _ := link.SplitRepeatedIdentity(id)
+		runs = runs || !held[itemKey(base)].Disabled
 	}
 	identJSON, _ := json.Marshal(newIdent)
 
@@ -688,7 +767,7 @@ func (s *OutboundSubscriptionService) fetchOutbounds(sub *model.OutboundSubscrip
 		kept[i] = map[string]any(keptLinks[i])
 	}
 
-	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON)}
+	fetched := &subscriptionFetch{url: cleanURL, outbounds: kept, identities: string(identJSON), held: tags.settle(keptIdentities, assigned), rotated: rotated, runs: runs}
 	if len(dropped) > 0 {
 		fetched.lastError = fmt.Sprintf("dropped %d outbound(s): %s", len(dropped), dropped[0])
 	}
@@ -764,10 +843,12 @@ func (s *OutboundSubscriptionService) recordError(sub *model.OutboundSubscriptio
 // written back into parsed[i]["tag"]. The returned slice holds the assigned tags
 // in order. When tagPrefix is empty a "sub<subID>-" prefix is used for fresh tags.
 func assignStableTags(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string) []string {
-	return assignStableTagsWithExternal(parsed, identities, prev, prevTagByIndex, subID, tagPrefix, nil)
+	return assignStableTagsWithExternal(parsed, identities, prev, prevTagByIndex, subID, tagPrefix, nil, nil)
 }
 
-func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string, externalUsed map[string]bool) []string {
+// assignStableTagsWithExternal also keeps out of externalUsed, and gives a tag in reserved only to
+// the identity that prev maps to it.
+func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, prev map[string]string, prevTagByIndex map[int]string, subID int, tagPrefix string, externalUsed, reserved map[string]bool) []string {
 	prefix := tagPrefix
 	if prefix == "" {
 		prefix = fmt.Sprintf("sub%d-", subID)
@@ -775,6 +856,7 @@ func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, p
 	expectedPrefix := normalizedSubscriptionPrefix(subID, prefix)
 
 	reservedStableTags := map[string]bool{}
+	maps.Copy(reservedStableTags, reserved)
 	for i := range parsed {
 		if i < len(identities) && prev[identities[i]] != "" {
 			tag := prev[identities[i]]
@@ -858,6 +940,11 @@ func (s *OutboundSubscriptionService) reservedExternalTags(excludeSubID int) map
 		return used
 	}
 	for _, sub := range subs {
+		if held, err := readHeldItems(sub.HeldItems); err == nil {
+			for _, item := range held {
+				used[item.Tag] = true
+			}
+		}
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
 			continue
 		}
@@ -912,9 +999,8 @@ func dedupeSubscriptionOutboundList(list []any, usedTags map[string]bool) []any 
 	return out
 }
 
-// AllActiveOutbounds returns the concatenation of the last-fetched outbounds
-// for every enabled subscription. This is the set that should be merged into
-// the final Xray config.
+// AllActiveOutbounds returns the last-fetched outbounds of every enabled subscription. One the
+// admin disabled is among them, marked `enabled: false` as in the template.
 func (s *OutboundSubscriptionService) AllActiveOutbounds() ([]any, error) {
 	prepend, appendList, err := s.ActiveOutboundsSplit()
 	if err != nil {
@@ -947,18 +1033,44 @@ func (s *OutboundSubscriptionService) RunningAmneziaWGOutbounds() ([]json.RawMes
 // so the admin can control the merged order.
 func (s *OutboundSubscriptionService) ActiveOutboundsSplit() (prepend []any, appendList []any, err error) {
 	template, _ := s.settingService.GetXrayConfigTemplate()
-	return activeOutboundsSplitOn(database.GetDB(), template)
+	subscribed, err := subscribedOutboundsOn(database.GetDB(), template)
+	return subscribed.prepend, subscribed.appended, err
 }
 
-func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, appendList []any, err error) {
+// PanelOutbounds is what the panel shows of the active subscriptions, in the core's order.
+type PanelOutbounds struct {
+	Outbounds []any
+	// Items says which item each of Outbounds is.
+	Items []SubscriptionItem
+	// Prepended is how many of Outbounds precede the template's own.
+	Prepended int
+	Unlisted  []UnlistedItem
+}
+
+func (p PanelOutbounds) Tags() []string { return outboundTags(p.Outbounds) }
+
+func (s *OutboundSubscriptionService) PanelOutbounds() (PanelOutbounds, error) {
+	template, _ := s.settingService.GetXrayConfigTemplate()
+	subscribed, err := subscribedOutboundsOn(database.GetDB(), template)
+	return PanelOutbounds{subscribed.all(), subscribed.items, len(subscribed.prepend), subscribed.unlisted}, err
+}
+
+func subscribedOutboundsOn(db *gorm.DB, template string) (subscribedOutbounds, error) {
+	result := subscribedOutbounds{owners: map[string]string{}}
 	var subs []*model.OutboundSubscription
-	if err := db.Where("enabled = ?", true).Order("priority asc, id asc").Find(&subs).Error; err != nil {
-		return nil, nil, err
+	if err := db.Order("priority asc, id asc").Find(&subs).Error; err != nil {
+		return subscribedOutbounds{}, err
 	}
 	ownPorts := xrayPortsFromTemplate(template)
+	var prependItems, appendItems []SubscriptionItem
+	var prependOwners, appendOwners []string
 	for _, sub := range subs {
 		xmcBudget := maxSubscriptionXMCMasks
-		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
+		if !sub.Enabled || strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
+			// Nothing is merged, but the tags it holds still count.
+			if _, _, err := result.markItems(sub, nil, nil); err != nil {
+				return subscribedOutbounds{}, err
+			}
 			continue
 		}
 		// Heal legacy stored VLESS testseed entries on raw bytes before map decoding.
@@ -969,8 +1081,9 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 		var arr []any
 		if err := json.Unmarshal(sanitized, &arr); err != nil {
 			logger.Warningf("outbound sub %d has corrupt LastFetchedOutbounds: %v", sub.Id, err)
-			continue
+			arr = nil
 		}
+		stored := slices.Clone(arr)
 		outboundcompat.UpgradeAll(arr, outboundcompat.Upgrade)
 		// Rows stored before the fetch refused these, or while allowPrivate was on.
 		arr = slices.DeleteFunc(arr, func(ob any) bool {
@@ -991,16 +1104,35 @@ func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, append
 			}
 		}
 		arr, _ = filterOutboundsRejectedByCore(fmt.Sprintf("outbound sub %d", sub.Id), arr)
+		items, owners, err := result.markItems(sub, stored, arr)
+		if err != nil {
+			return subscribedOutbounds{}, err
+		}
 		if sub.Prepend {
-			prepend = append(prepend, arr...)
+			result.prepend = append(result.prepend, arr...)
+			prependItems, prependOwners = append(prependItems, items...), append(prependOwners, owners...)
 		} else {
-			appendList = append(appendList, arr...)
+			result.appended = append(result.appended, arr...)
+			appendItems, appendOwners = append(appendItems, items...), append(appendOwners, owners...)
 		}
 	}
 	usedTags := templateOutboundTags(template)
-	prepend = dedupeSubscriptionOutboundList(prepend, usedTags)
-	appendList = dedupeSubscriptionOutboundList(appendList, usedTags)
-	return prepend, appendList, nil
+	for _, item := range result.unlisted {
+		usedTags[item.Tag] = true
+	}
+	for _, tag := range result.missing {
+		usedTags[tag] = true
+	}
+	result.prepend = dedupeSubscriptionOutboundList(result.prepend, usedTags)
+	result.appended = dedupeSubscriptionOutboundList(result.appended, usedTags)
+	result.items = slices.Concat(prependItems, appendItems)
+	owners := slices.Concat(prependOwners, appendOwners)
+	for i, item := range result.all() {
+		if tag := stringField(item, "tag"); tag != "" {
+			result.owners[tag] = owners[i]
+		}
+	}
+	return result, nil
 }
 
 // Move shifts a subscription one step up or down in the priority order and
@@ -1029,14 +1161,16 @@ func (s *OutboundSubscriptionService) Move(id int, up bool) error {
 		return nil // already at the edge
 	}
 	subs[idx], subs[swap] = subs[swap], subs[idx]
-	for i, sub := range subs {
-		if sub.Priority != i {
-			if err := db.Model(sub).Update("priority", i).Error; err != nil {
-				return err
+	return changeSubscriptions(func(tx *gorm.DB) error {
+		for i, sub := range subs {
+			if sub.Priority != i {
+				if err := tx.Model(sub).Update("priority", i).Error; err != nil {
+					return err
+				}
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // AllActiveOutboundTags returns only the tags of active subscription outbounds.
@@ -1046,15 +1180,17 @@ func (s *OutboundSubscriptionService) AllActiveOutboundTags() ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	tags := make([]string, 0, len(obs))
-	for _, o := range obs {
-		if m, ok := o.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t != "" {
-				tags = append(tags, t)
-			}
+	return outboundTags(obs), nil
+}
+
+func outboundTags(outbounds []any) []string {
+	tags := make([]string, 0, len(outbounds))
+	for _, item := range outbounds {
+		if tag := stringField(item, "tag"); tag != "" {
+			tags = append(tags, tag)
 		}
 	}
-	return tags, nil
+	return tags
 }
 
 /*
@@ -1087,6 +1223,15 @@ Consequences for balancers / routing:
   candidates. If you configured a `fallbackTag` on the balancer, Xray will use
   it. Otherwise connections that would have used the missing member may fail
   or be routed by the next rule.
+- An outbound the admin disabled is remembered by its identity, never by its tag
+  or position, until the subscription is deleted. Its tag stays reserved for it.
+  With rotated credentials it is a new identity, so it comes back enabled.
+- When a panel, node, MTProto or geodata egress is pinned to a tag, only the same
+  server keeps it: the same identity, or new credentials at the same address when
+  nothing else there changed. A remark or a place in the list proves nothing. The
+  pin is refused while its target is missing, and then only the same identity ends
+  that. A refresh that would take the panel's own target, or the last running
+  outbound, is not applied: the old list stays.
 - If the provider rotates credentials/UUIDs/hosts for a server, the identity
   changes → we treat it as a brand new outbound and give it a new tag. Any
   balancer/rule that referenced the *old* tag will no longer see it. This is
