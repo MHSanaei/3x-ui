@@ -21,6 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestInstallGeofilesStalledBodyTimesOutAndReleasesInFlight(t *testing.T) {
@@ -437,7 +438,7 @@ func TestGeofileClaimRechecksPresenceAndSkipsDuplicateDownload(t *testing.T) {
 	t.Setenv("XUI_BIN_FOLDER", bin)
 	unsetXrayAssetLocation(t)
 	cfg := configNamingGeofiles(t, geofileRule, "")
-	names := missingGeofiles(cfg)
+	names := missingGeofiles(cfg, xray.GetBinaryPath())
 	if len(names) != 1 || names[0] != "geoip_IR.dat" {
 		t.Fatalf("initial missing names = %v", names)
 	}
