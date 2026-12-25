@@ -1861,6 +1861,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "Daftar izin batas IP",
       "ipLimitAllowlistDesc": "Alamat dan jaringan yang tidak pernah dihitung maupun diblokir oleh batas IP, sehingga alamat kantor atau kampus bersama tidak menghabiskan batas klien. IP/CIDR (dipisahkan koma).",
+      "clientIpHistoryLimit": "Batas Riwayat IP Klien",
+      "clientIpHistoryLimitDesc": "Jumlah maksimum alamat IP unik terbaru yang disimpan per klien (0 menggunakan jendela default 30 menit; 1–100 menyimpan N IP terbaru tanpa menghitung IP lama ke batas IP).",
       "subBalancers": {
         "menu": "Penyeimbang langganan",
         "title": "Penyeimbang langganan",

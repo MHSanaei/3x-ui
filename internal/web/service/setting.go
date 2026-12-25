@@ -91,6 +91,7 @@ var defaultValueMap = map[string]string{
 	"realityScanCandidates":       DefaultRealityScanCandidatesCSV,
 	"realityWatch":                "{}",
 	"ipLimitAllowlist":            "",
+	clientIpHistoryLimitKey:       "0",
 	"pageSize":                    "25",
 	"expireDiff":                  "0",
 	"trafficDiff":                 "0",
@@ -366,6 +367,14 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 			fieldV.SetString(value)
 		case bool:
 			fieldV.SetBool(effectiveSettingValue(key, value) == "true")
+		case *int:
+			if value != "" {
+				n, err := strconv.Atoi(effectiveSettingValue(key, value))
+				if err != nil {
+					return err
+				}
+				fieldV.Set(reflect.ValueOf(&n))
+			}
 		case *bool:
 			if value != "" {
 				flag, err := strconv.ParseBool(value)
@@ -985,6 +994,29 @@ func (s *SettingService) GetSessionMaxAge() (int, error) {
 // which the IP limit neither counts nor bans.
 func (s *SettingService) GetIpLimitAllowlist() (string, error) {
 	return s.getString("ipLimitAllowlist")
+}
+
+const (
+	clientIpHistoryLimitKey = "clientIpHistoryLimit"
+	// MaxClientIpHistoryLimit caps the per-client count-based IP history ring buffer
+	// so stored JSON blobs stay bounded across SQLite, PostgreSQL, and UI reads.
+	MaxClientIpHistoryLimit = 100
+)
+
+// GetClientIpHistoryLimit returns the configured per-client IP history cap.
+// 0 uses the default 30-minute time-based pruning window.
+func (s *SettingService) GetClientIpHistoryLimit() (int, error) {
+	return s.getInt(clientIpHistoryLimitKey)
+}
+
+// EffectiveClientIpHistoryLimit returns the clamped per-client IP history cap,
+// falling back to 0 (30-minute window) if the setting cannot be read or is negative.
+func (s *SettingService) EffectiveClientIpHistoryLimit() int {
+	limit, err := s.GetClientIpHistoryLimit()
+	if err != nil || limit <= 0 {
+		return 0
+	}
+	return min(limit, MaxClientIpHistoryLimit)
 }
 
 func (s *SettingService) GetTrustedProxyCIDRs() (string, error) {
@@ -2023,6 +2055,11 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if seconds := allSetting.NodeTrafficFetchTimeout; seconds != 0 && (seconds < 1 || seconds > 30) {
 		return errors.New("node traffic fetch timeout must be between 1 and 30 seconds")
 	}
+	if allSetting.ClientIpHistoryLimit != nil {
+		if limit := *allSetting.ClientIpHistoryLimit; limit < 0 || limit > MaxClientIpHistoryLimit {
+			return fmt.Errorf("client IP history limit must be between 0 and %d", MaxClientIpHistoryLimit)
+		}
+	}
 	if err := validateNetworkTrafficSettings(allSetting); err != nil {
 		return err
 	}
@@ -2130,7 +2167,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
-			if key == pgmaintenance.EnabledSettingKey || key == pgmaintenance.TimeSettingKey {
+			if key == pgmaintenance.EnabledSettingKey || key == pgmaintenance.TimeSettingKey || key == clientIpHistoryLimitKey {
 				if fieldV.IsNil() {
 					continue
 				}

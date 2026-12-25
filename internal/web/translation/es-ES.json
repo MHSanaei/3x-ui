@@ -1861,6 +1861,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "Lista de permitidos del límite de IP",
       "ipLimitAllowlistDesc": "Direcciones y redes que el límite de IP nunca cuenta ni banea, para que una dirección compartida de oficina o campus no agote el límite de un cliente. IP/CIDR separados por coma.",
+      "clientIpHistoryLimit": "Límite del historial de IP del cliente",
+      "clientIpHistoryLimitDesc": "Número máximo de direcciones IP distintas recientes a conservar por cliente (0 usa la ventana predeterminada de 30 minutos; 1–100 conserva las N IP más recientes sin contar las antiguas en el límite de IP).",
       "subBalancers": {
         "menu": "Balanceadores de suscripción",
         "title": "Balanceador de suscripción",

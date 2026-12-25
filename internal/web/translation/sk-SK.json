@@ -1991,6 +1991,8 @@
       "calendarJalalian": "Jalali (شمسی)",
       "ipLimitAllowlist": "Výnimky z limitu IP adries",
       "ipLimitAllowlistDesc": "Adresy a siete, ktoré sa nikdy nezapočítajú do limitu IP ani nezablokujú. Spoločná adresa kancelárie alebo školy tak nevyčerpá limit klienta. Zadajte IP alebo CIDR oddelené čiarkou.",
+      "clientIpHistoryLimit": "Limit histórie IP klienta",
+      "clientIpHistoryLimitDesc": "Maximálny počet posledných odlišných IP adries uchovávaných pre klienta (0 používa predvolené 30-minútové okno; 1–100 uchová N najnovších IP bez započítania starých do limitu IP).",
       "subBalancers": {
         "menu": "Vyvažovanie v odbere",
         "title": "Vyvažovanie odberu konfigurácií",

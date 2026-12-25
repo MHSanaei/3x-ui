@@ -13,6 +13,7 @@ export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
 
 export interface AllSetting {
+  clientIpHistoryLimit?: number | null;
   clientTrafficAlertMB: number;
   clientTrafficAlertMinutes: number;
   datepicker: string;
@@ -230,6 +231,7 @@ export interface AllSetting {
 }
 
 export interface AllSettingView {
+  clientIpHistoryLimit?: number | null;
   clientTrafficAlertMB: number;
   clientTrafficAlertMinutes: number;
   datepicker: string;

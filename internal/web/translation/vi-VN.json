@@ -1861,6 +1861,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "Danh sách cho phép của giới hạn IP",
       "ipLimitAllowlistDesc": "Các địa chỉ và mạng mà giới hạn IP không bao giờ tính và không bao giờ chặn, để một địa chỉ dùng chung của văn phòng hoặc trường học không dùng hết giới hạn của người dùng. IPs/CIDRs cách nhau bằng dấu phẩy.",
+      "clientIpHistoryLimit": "Giới hạn lịch sử IP khách hàng",
+      "clientIpHistoryLimitDesc": "Số lượng địa chỉ IP riêng biệt gần nhất tối đa lưu giữ cho mỗi khách hàng (0 dùng khung 30 phút mặc định; 1–100 giữ N IP mới nhất mà không tính IP cũ vào giới hạn IP).",
       "subBalancers": {
         "menu": "Bộ cân bằng đăng ký",
         "title": "Bộ cân bằng đăng ký",

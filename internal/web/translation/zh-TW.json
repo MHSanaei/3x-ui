@@ -1861,6 +1861,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "IP 限制白名單",
       "ipLimitAllowlistDesc": "IP 限制永遠不會計入也不會封鎖的位址與網段，避免辦公室或校園的共用位址耗盡客戶端的額度。IP/CIDR(逗號分隔)。",
+      "clientIpHistoryLimit": "用戶端 IP 歷史記錄上限",
+      "clientIpHistoryLimitDesc": "每個用戶端保留的最近不重複 IP 位址最大數量（0 使用預設 30 分鐘視窗；1–100 保留最新 N 個 IP，且舊 IP 不計入 IP 限制）。",
       "subBalancers": {
         "menu": "訂閱平衡器",
         "title": "訂閱平衡器",

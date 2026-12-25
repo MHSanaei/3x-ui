@@ -381,6 +381,27 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
 
               <SettingListItem
                 paddings="small"
+                title={t('pages.settings.clientIpHistoryLimit')}
+                badge={
+                  <DefaultSettingTag
+                    settingKey="clientIpHistoryLimit"
+                    value={allSetting.clientIpHistoryLimit}
+                  />
+                }
+                description={t('pages.settings.clientIpHistoryLimitDesc')}
+              >
+                <InputNumber
+                  value={allSetting.clientIpHistoryLimit}
+                  min={0}
+                  max={100}
+                  step={5}
+                  style={{ width: '100%' }}
+                  onChange={onNumber((v) => updateSetting({ clientIpHistoryLimit: v }))}
+                />
+              </SettingListItem>
+
+              <SettingListItem
+                paddings="small"
                 title={t('pages.settings.panelOutbound')}
                 description={t('pages.settings.panelOutboundDesc')}
               >

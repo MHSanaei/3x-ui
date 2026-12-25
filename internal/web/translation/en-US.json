@@ -1991,6 +1991,8 @@
       "calendarJalalian": "Jalalian (شمسی)",
       "ipLimitAllowlist": "IP limit allowlist",
       "ipLimitAllowlistDesc": "Addresses and networks that the IP limit never counts and never bans, so a shared office or campus address cannot use up a client's limit. Comma-separated, IP or CIDR.",
+      "clientIpHistoryLimit": "Client IP History Limit",
+      "clientIpHistoryLimitDesc": "Maximum number of recent distinct IP addresses to retain per client (0 uses the default 30-minute window; 1–100 keeps the newest N IPs without counting old IPs toward IP limits).",
       "subBalancers": {
         "menu": "Sub Balancers",
         "title": "Subscription balancer",
