@@ -347,9 +347,9 @@ jobs:
           test "$XUI_DB_TYPE" = postgres
           test -n "$XUI_DB_DSN"
           test -n "$XUI_TEST_PG_DSN"
-          pattern='^(TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome|TestStageAbortBeforeAdmissionPreventsMutation|TestStageConcurrentCommitAbortAndAdmissionRace|TestStageDisabledMembershipChangeKeepsHealthyHandlerWithoutReplacement|TestStageFailedDisableAndSidecarFailureStayPending|TestStageFailedRuntimeApplyReplayCannotClaimApplied|TestStageIdleExpiryRemovesSpoolWithoutRPC|TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup|TestStageInUseExpiryRetainsReservationUntilCleanup|TestStageLimitsMaintainedAndReleaseOnce|TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle|TestStageReceiptDoesNotBindConcurrentWriterState|TestStageReceiptReplayAfterExpiryAndRestart|TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision|TestStageSnapshotOwnershipCASAndHotStateUnconfirmed)$'
+          pattern='^(TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome|TestStageAbortBeforeAdmissionPreventsMutation|TestStageConcurrentCommitAbortAndAdmissionRace|TestStageDisabledMembershipChangeKeepsHealthyHandlerWithoutReplacement|TestStageFailedDisableAndSidecarFailureStayPending|TestStageFailedRuntimeApplyReplayCannotClaimApplied|TestStageIdleExpiryRemovesSpoolWithoutRPC|TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup|TestStageInUseExpiryRetainsReservationUntilCleanup|TestStageLimitsMaintainedAndReleaseOnce|TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle|TestStageReceiptDoesNotBindConcurrentWriterState|TestStageReceiptReplayAfterExpiryAndRestart|TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision|TestStageSnapshotOwnershipCASAndHotStateUnconfirmed|TestStageInitialTrafficBatchPreservesImportedAndAccumulatedUsage|TestStageUpdateInteractingWithFirstUseTrafficAndAccounting)$'
           go test ./internal/web/service -run "$pattern" -count=1 -v | tee /tmp/postgres-inbound-stage-service.log
-          for test in TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome TestStageAbortBeforeAdmissionPreventsMutation TestStageConcurrentCommitAbortAndAdmissionRace TestStageDisabledMembershipChangeKeepsHealthyHandlerWithoutReplacement TestStageFailedDisableAndSidecarFailureStayPending TestStageFailedRuntimeApplyReplayCannotClaimApplied TestStageIdleExpiryRemovesSpoolWithoutRPC TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup TestStageInUseExpiryRetainsReservationUntilCleanup TestStageLimitsMaintainedAndReleaseOnce TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle TestStageReceiptDoesNotBindConcurrentWriterState TestStageReceiptReplayAfterExpiryAndRestart TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision TestStageSnapshotOwnershipCASAndHotStateUnconfirmed; do
+          for test in TestStageAbortAfterAdmissionReturnsBusyAndKeepsOutcome TestStageAbortBeforeAdmissionPreventsMutation TestStageConcurrentCommitAbortAndAdmissionRace TestStageDisabledMembershipChangeKeepsHealthyHandlerWithoutReplacement TestStageFailedDisableAndSidecarFailureStayPending TestStageFailedRuntimeApplyReplayCannotClaimApplied TestStageIdleExpiryRemovesSpoolWithoutRPC TestStageInUseExpiryAndRestoreRetainReservationUntilCleanup TestStageInUseExpiryRetainsReservationUntilCleanup TestStageLimitsMaintainedAndReleaseOnce TestStagePendingRestartConvergesOnlyAfterSubsequentLifecycle TestStageReceiptDoesNotBindConcurrentWriterState TestStageReceiptReplayAfterExpiryAndRestart TestStageRejectsUnderstatedMembershipAndPreservesPreviousRevision TestStageSnapshotOwnershipCASAndHotStateUnconfirmed TestStageInitialTrafficBatchPreservesImportedAndAccumulatedUsage TestStageUpdateInteractingWithFirstUseTrafficAndAccounting; do
             if ! grep -q -- "^--- PASS: $test " /tmp/postgres-inbound-stage-service.log; then
               echo "expected PostgreSQL inbound stage receiver test to pass: $test" >&2
               exit 1
@@ -385,6 +385,23 @@ jobs:
             echo "expected both PostgreSQL node client reconciliation rollback tests to pass, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL pending node delete diagnostics and downgrade guard
+        run: |
+          set -o pipefail
+          tests=(
+            TestGetNodePendingDeletesDiagnostics
+            TestGetNodePendingDeletesDoesNotLogCursorInDebugSQL
+            TestQuarantinedNodeClientDeleteDowngradeGuard
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-pending-node-deletes.log
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-pending-node-deletes.log; then
+              echo "expected PostgreSQL pending-delete test to pass: $test" >&2
+              exit 1
+            fi
+          done
 
       - name: PostgreSQL node-reported client deadlines
         run: |
@@ -1210,7 +1227,7 @@ jobs:
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestAliasedInboundKeepsMasterEditsAcrossRestart", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken", "TestNodeE2E_StagedInboundAddUpdateReconcileAndParity"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodePermittedReaddIdentityConvergesAndDeletes"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -1220,7 +1237,7 @@ jobs:
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients", "TestNodeE2E_StagedInboundAddUpdateReconcileAndParity"],
-              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodePermittedReaddIdentityConvergesAndDeletes"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -1238,6 +1255,7 @@ jobs:
               "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
+              "TestNodePermittedReaddIdentityConvergesAndDeletes",
               "TestNodeE2E_StagedInboundAddUpdateReconcileAndParity",
           ]
 

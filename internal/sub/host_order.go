@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -58,8 +57,14 @@ func (s *SubService) loadSubscriptionHosts(inbounds []*model.Inbound) error {
 		ids[i] = inbound.Id
 	}
 	for lo := 0; lo < len(ids); lo += 400 {
+		if err := s.contextErr(); err != nil {
+			return err
+		}
 		var rows []*model.Host
-		if err := database.GetDB().Where("inbound_id IN ?", ids[lo:min(lo+400, len(ids))]).Order("inbound_id ASC, sort_order ASC, id ASC").Find(&rows).Error; err != nil {
+		if err := s.db().Where("inbound_id IN ?", ids[lo:min(lo+400, len(ids))]).Order("inbound_id ASC, sort_order ASC, id ASC").Find(&rows).Error; err != nil {
+			if ctxErr := s.contextErr(); ctxErr != nil {
+				return ctxErr
+			}
 			return err
 		}
 		for _, row := range rows {

@@ -470,11 +470,135 @@ export const DesktopLayoutFitRTL: Story = {
   },
 };
 
-// rc-table stretches a table to its container, and with every column sized the browser shares
-// the spare width among all of them: a stored Client width resized every other column.
+const headerOf = (root: HTMLElement, key: string) =>
+  root.querySelector<HTMLElement>(`thead th[data-col-key="${key}"]`)!;
+
+const columnWidths = (root: HTMLElement) =>
+  Object.fromEntries(
+    Object.keys(CLIENT_COLUMN_SIZING).map((key) => [
+      key,
+      Math.round(headerOf(root, key).getBoundingClientRect().width),
+    ]),
+  );
+
+// The edge under the pointer has to move with it. A fluid column before the dragged one gives up
+// the room instead, and the edge stays where it is while the other one moves away.
+async function assertDragMovesOnlyTheDraggedEdge(canvasElement: HTMLElement, rtl: boolean) {
+  await within(canvasElement).findByText(WORST_CASE_CLIENTS[0]!.email);
+  const edges = (th: HTMLElement) => {
+    const { left, right } = th.getBoundingClientRect();
+    return rtl ? { start: -right, end: -left } : { start: left, end: right };
+  };
+  for (const [index, key] of Object.keys(CLIENT_COLUMN_SIZING).entries()) {
+    const th = headerOf(canvasElement, key);
+    const handle = th.querySelector<HTMLElement>('.col-resize-handle')!;
+    const before = { ...edges(th), widths: columnWidths(canvasElement) };
+    const expectDragged = (when: string) => {
+      const now = edges(th);
+      expect(Math.abs(now.end - before.end - 20), `${key} edge ${when}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(now.start - before.start), `${key} start ${when}`).toBeLessThanOrEqual(1);
+      expect(columnWidths(canvasElement)).toEqual({
+        ...before.widths,
+        [key]: before.widths[key]! + 20,
+      });
+    };
+    const pointer = { bubbles: true, button: 0, pointerId: index + 1 };
+    handle.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientX: 500 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientX: rtl ? 480 : 520 }));
+    expectDragged('during the drag');
+    window.dispatchEvent(new PointerEvent('pointerup', pointer));
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem('clientsColumnWidths') || '{}')).toHaveProperty(key),
+    );
+    expectDragged('after the drag');
+  }
+}
+
+export const DesktopColumnEdgeFollowsThePointer: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: ({ canvasElement }) => assertDragMovesOnlyTheDraggedEdge(canvasElement, false),
+};
+
+export const DesktopColumnEdgeFollowsThePointerRTL: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} rtl />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: ({ canvasElement }) => assertDragMovesOnlyTheDraggedEdge(canvasElement, true),
+};
+
+// Names get the spare width up to a readable size, and the rest stays behind the last column.
+export const DesktopSpareWidthGoesToNamesFirst: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} />,
+  beforeEach: () => {
+    const restore = mockWorstCaseClientsApi(true);
+    localStorage.setItem('clientsColumnWidths', JSON.stringify({ traffic: 300 }));
+    return restore;
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const others = { actionsEnable: 148, inboundIds: 196, expiryTime: 116, statusSpeed: 210 };
+    const wide = { ...others, email: 320, group: 160, traffic: 300, remaining: 90 };
+    await waitFor(() => expect(columnWidths(canvasElement)).toEqual(wide));
+
+    const shell = canvas.getByTestId('clients-layout-shell');
+    const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content')!;
+    // 100px more than the default widths need, whatever the page takes around the table.
+    const around = 2100 - tableContent.clientWidth;
+    shell.style.width = `${around + 1288 + 100}px`;
+    await waitFor(() =>
+      expect(columnWidths(canvasElement)).toEqual({ ...wide, email: 256, group: 96 }),
+    );
+    shell.style.width = '1024px';
+    await waitFor(() =>
+      expect(columnWidths(canvasElement)).toEqual({ ...wide, email: 156, group: 96 }),
+    );
+  },
+};
+
+export const DesktopHiddenColumnLeavesItsRoomToNames: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} />,
+  beforeEach: () => {
+    const restore = mockWorstCaseClientsApi(true);
+    localStorage.setItem('clientsHiddenColumns', JSON.stringify(['inboundIds']));
+    return restore;
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content')!;
+    // Exactly what the default widths need with every column shown.
+    const around = 2100 - tableContent.clientWidth;
+    canvas.getByTestId('clients-layout-shell').style.width = `${around + 1288}px`;
+    const width = (key: string) =>
+      Math.round(headerOf(canvasElement, key).getBoundingClientRect().width);
+    await waitFor(() => expect([width('email'), width('group')]).toEqual([320, 128]));
+  },
+};
+
+// The column that takes the spare width is layout only: a screen reader must not find it.
+export const DesktopSpareColumnIsNotAnnounced: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const announced = Object.keys(CLIENT_COLUMN_SIZING).length + 1; // and the selection column
+    expect(canvas.getAllByRole('columnheader')).toHaveLength(announced);
+    const row = canvas.getByRole('row', { name: new RegExp(WORST_CASE_CLIENTS[0]!.email) });
+    expect(within(row).getAllByRole('cell')).toHaveLength(announced);
+  },
+};
+
+// Every column has a width, so none may take part in sharing out the spare width.
 export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
   parameters: { a11y: { disable: true } },
-  render: () => <Fixture width={1920} />,
+  render: () => <Fixture width={2100} />,
   beforeEach: () => {
     const restore = mockWorstCaseClientsApi(true);
     localStorage.setItem('clientsColumnWidths', JSON.stringify({ email: 300 }));
@@ -482,11 +606,18 @@ export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
   },
   play: async ({ canvasElement }) => {
     await within(canvasElement).findByText(WORST_CASE_CLIENTS[0]!.email);
-    for (const [key, { defaultWidth }] of Object.entries(CLIENT_COLUMN_SIZING)) {
-      const th = canvasElement.querySelector<HTMLElement>(`thead th[data-col-key="${key}"]`);
-      const width = th!.getBoundingClientRect().width;
-      expect(Math.abs(width - defaultWidth), `${key} is ${width}px wide`).toBeLessThanOrEqual(1);
-    }
+    await waitFor(() =>
+      expect(columnWidths(canvasElement)).toEqual({
+        actionsEnable: 148,
+        email: 300,
+        group: 160,
+        inboundIds: 196,
+        expiryTime: 116,
+        statusSpeed: 210,
+        traffic: 244,
+        remaining: 90,
+      }),
+    );
   },
 };
 

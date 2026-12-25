@@ -81,6 +81,10 @@ var ErrNodeDeleteBindingMismatch = errors.New("receiver identity differs from th
 // ErrMigratedDeleteNeedsBoundPeer prevents unguarded replay of a pre-upgrade queue entry.
 var ErrMigratedDeleteNeedsBoundPeer = errors.New("migrated client deletion needs a binding-capable receiver; upgrade the node to verify or recover it")
 
+// ErrQuarantinedDeleteNeedsBoundPeer prevents a previously quarantined ticket
+// from falling back to legacy email-only deletion if the peer loses binding support.
+var ErrQuarantinedDeleteNeedsBoundPeer = errors.New("quarantined client deletion needs a binding-capable receiver; upgrade the node to verify or recover it")
+
 // ErrDepletionDesiredStatePending marks a receiver response that requested disables are still active.
 var ErrDepletionDesiredStatePending = errors.New("receiver depletion desired state is pending")
 
@@ -1461,6 +1465,8 @@ func ClientDeleteFailure(err error) string {
 		return ErrNodeDeleteBindingMismatch.Error()
 	case errors.Is(err, ErrMigratedDeleteNeedsBoundPeer):
 		return ErrMigratedDeleteNeedsBoundPeer.Error()
+	case errors.Is(err, ErrQuarantinedDeleteNeedsBoundPeer):
+		return ErrQuarantinedDeleteNeedsBoundPeer.Error()
 	case errors.Is(err, errLegacyDeleteNeedsUpgrade):
 		return errLegacyDeleteNeedsUpgrade.Error()
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

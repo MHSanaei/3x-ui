@@ -721,8 +721,19 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	prepareStarted = fetchedAt
 	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
+	// A narrower scope would read a renamed inbound as deleted, so the poll stops here instead.
+	if err := service.ScopeNodeSnapshot(pollCtx, n, snap); err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
+		if errors.Is(err, service.ErrAmbiguousNodeRename) {
+			outcome = "ambiguous_rename"
+			if state.snapshotSampling.Failures() == 0 {
+				logger.Warningf("node traffic sync: %s is not synced: %v", n.Name, err)
+			}
+		}
+		fail("merge")
+		return
+	}
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
-	service.FilterNodeSnapshot(n, snap)
 	if authority.MayAdopt() {
 		pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap)
 		if checkErr != nil {

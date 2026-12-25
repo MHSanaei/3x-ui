@@ -17,7 +17,7 @@ import {
   Tabs,
   message,
 } from 'antd';
-import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
 import {
   deriveWireguardPublicKey,
@@ -198,6 +198,7 @@ interface InboundFormModalProps {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  isCurrentView?: () => boolean;
   mode: 'add' | 'edit';
   dbInbound: DBInbound | null;
   dbInbounds: DBInbound[];
@@ -256,6 +257,7 @@ export default function InboundFormModal({
   open,
   onClose,
   onSaved,
+  isCurrentView,
   mode,
   dbInbound,
   dbInbounds,
@@ -610,6 +612,7 @@ export default function InboundFormModal({
   }, [mode, methods]);
 
   const saveValues = async () => {
+    if (isCurrentView?.() === false) return;
     // settings.fallbacks has no bound field; shouldUnregister=false keeps it from
     // the reset object. An edit sends no clients: the server keeps the stored ones.
     const values = methods.getValues() as InboundFormValues;
@@ -661,6 +664,7 @@ export default function InboundFormModal({
         existingId && clearFallbacks
           ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
           : await HttpUtil.post(url, payload);
+      if (isCurrentView?.() === false) return;
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
@@ -673,6 +677,7 @@ export default function InboundFormModal({
         }
         const watch = realityWatchDraft.current;
         if (
+          isCurrentView?.() !== false &&
           mode === 'add' &&
           masterId &&
           parsed.data.streamSettings?.security === 'reality' &&
@@ -1107,21 +1112,15 @@ export default function InboundFormModal({
       {/* Transport masks don't apply to tunnel (a transparent forwarder), so
           its stream tab is just sockopt + TProxy. No proxy client applies one either. */}
       {protocol !== Protocols.TUNNEL && !proxyInbound && (
-        <Controller
-          control={control}
-          name="streamSettings.finalmask"
-          render={({ field }) => (
-            <FinalMaskField
-              key={`${protocol}:${network}`}
-              value={field.value}
-              onChange={field.onChange}
-              network={network}
-              protocol={protocol}
-              side="server"
-              onKcpMtu={(mtu) => setV('streamSettings.kcpSettings.mtu', mtu)}
-            />
-          )}
-        />
+        <FormField name={['streamSettings', 'finalmask']} noStyle>
+          <FinalMaskField
+            key={`${protocol}:${network}`}
+            network={network}
+            protocol={protocol}
+            side="server"
+            onKcpMtu={(mtu) => setV('streamSettings.kcpSettings.mtu', mtu)}
+          />
+        </FormField>
       )}
     </>
   );

@@ -5112,6 +5112,26 @@
         ],
         "type": "object"
       },
+      "InboundSummaryFallbackDefaults": {
+        "description": "InboundSummaryFallbackDefaults provides the match fields used when selecting a child.",
+        "properties": {
+          "alpn": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alpn",
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
       "InboundSummaryRow": {
         "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
         "properties": {
@@ -5131,6 +5151,20 @@
           "expiryTime": {
             "format": "int64",
             "type": "integer"
+          },
+          "fallbackDefaults": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InboundSummaryFallbackDefaults"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
           },
           "fallbackParent": {
             "anyOf": [
@@ -5152,6 +5186,9 @@
           },
           "lastTrafficResetTime": {
             "format": "int64",
+            "type": "integer"
+          },
+          "legacyFallbackMasterId": {
             "type": "integer"
           },
           "listen": {
@@ -6233,6 +6270,180 @@
           "fleet",
           "master",
           "nodes"
+        ],
+        "type": "object"
+      },
+      "NodePendingDeleteItem": {
+        "properties": {
+          "bindingStage": {
+            "example": "unbound",
+            "type": "string"
+          },
+          "email": {
+            "example": "alice@example.test",
+            "type": "string"
+          },
+          "lastAttemptAt": {
+            "example": 1700000060000,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "nextRetryAfterAt": {
+            "example": 1700000360000,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "queuedAt": {
+            "example": 1700000000000,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "reason": {
+            "example": "receiver_identity_mismatch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bindingStage",
+          "email",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "NodePendingDeleteReasonCounts": {
+        "properties": {
+          "boundPeerRequired": {
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "ordinary": {
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "originalIdentityUnavailable": {
+            "example": 1,
+            "format": "int64",
+            "type": "integer"
+          },
+          "other": {
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "receiverIdentityMismatch": {
+            "example": 2,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "boundPeerRequired",
+          "ordinary",
+          "originalIdentityUnavailable",
+          "other",
+          "receiverIdentityMismatch"
+        ],
+        "type": "object"
+      },
+      "NodePendingDeletesPage": {
+        "properties": {
+          "hasMore": {
+            "example": false,
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodePendingDeleteItem"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "example": "alice@example.test",
+            "type": "string"
+          },
+          "nodeId": {
+            "example": 2,
+            "type": "integer"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodePendingDeletesSummary"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "hasMore",
+          "items",
+          "nextCursor",
+          "nodeId"
+        ],
+        "type": "object"
+      },
+      "NodePendingDeletesRequest": {
+        "properties": {
+          "afterEmail": {
+            "example": "alice@example.test",
+            "type": "string"
+          },
+          "includeSummary": {
+            "example": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "limit": {
+            "example": 50,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "NodePendingDeletesSummary": {
+        "properties": {
+          "countsByReason": {
+            "$ref": "#/components/schemas/NodePendingDeleteReasonCounts"
+          },
+          "nextRetryAfterAt": {
+            "example": 1700000300000,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "oldestQueuedAt": {
+            "example": 1700000000000,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "quarantined": {
+            "example": 3,
+            "format": "int64",
+            "type": "integer"
+          },
+          "totalPending": {
+            "example": 3,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "countsByReason",
+          "quarantined",
+          "totalPending"
         ],
         "type": "object"
       },
@@ -8174,6 +8385,19 @@
         ],
         "type": "object"
       },
+      "subscriptionPayload": {
+        "description": "subscriptionPayload carries the rendered body back to the browser.",
+        "properties": {
+          "content": {
+            "example": "c3Vic2NyaXB0aW9u",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
       "NodeSnapshotInboundPart": {
         "description": "Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).",
         "properties": {
@@ -9656,9 +9880,11 @@
                       "enable": false,
                       "excludeFromSub": false,
                       "expiryTime": 0,
+                      "fallbackDefaults": null,
                       "fallbackParent": null,
                       "id": 1,
                       "lastTrafficResetTime": 0,
+                      "legacyFallbackMasterId": 0,
                       "listen": "",
                       "network": "",
                       "nextRefreshAt": 0,
@@ -18697,6 +18923,70 @@
         }
       }
     },
+    "/panel/api/clients/subscription/download/{subId}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.",
+        "operationId": "get_panel_api_clients_subscription_download_subId",
+        "parameters": [
+          {
+            "name": "subId",
+            "in": "path",
+            "required": true,
+            "description": "Subscription ID (client subId), used as one path segment at the configured subscription endpoint.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Payload format: standard raw subscription (base64 when subEncrypt is on), JSON, or Clash/Mihomo YAML.",
+            "schema": {
+              "type": "string",
+              "default": "standard",
+              "enum": [
+                "standard",
+                "json",
+                "clash"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/subscriptionPayload"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "content": "c3Vic2NyaXB0aW9u"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/clients/happLink/{id}": {
       "post": {
         "tags": [
@@ -20043,6 +20333,100 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/nodes/pendingDeletes/{id}": {
+      "post": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Read-only, keyset-paginated diagnostics for pending and quarantined client deletions on one directly enrolled node.",
+        "operationId": "post_panel_api_nodes_pendingDeletes_id",
+        "description": "Read-only POST using a JSON body so sensitive client email cursors stay out of URLs and HTTP request logs, and stored cursors of any length round-trip within the existing 10 MiB global request body limit. Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations. Deployment-controlled reverse proxies must not log request bodies for this route.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Directly enrolled node ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "afterEmail": {
+                    "type": "string",
+                    "description": "Exclusive exact-email keyset cursor returned by the previous page (nextCursor)."
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum rows per page (1-100, default 50)."
+                  },
+                  "includeSummary": {
+                    "type": "boolean",
+                    "description": "Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages)."
+                  }
+                }
+              },
+              "example": {
+                "limit": 50,
+                "includeSummary": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/NodePendingDeletesPage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "hasMore": false,
+                    "items": [
+                      {
+                        "bindingStage": "unbound",
+                        "email": "alice@example.test",
+                        "lastAttemptAt": 1700000060000,
+                        "nextRetryAfterAt": 1700000360000,
+                        "queuedAt": 1700000000000,
+                        "reason": "receiver_identity_mismatch"
+                      }
+                    ],
+                    "nextCursor": "alice@example.test",
+                    "nodeId": 2,
+                    "summary": null
                   }
                 }
               }

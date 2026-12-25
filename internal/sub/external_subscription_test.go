@@ -417,7 +417,6 @@ func TestExternalSubscriptionFetchErrorIsBoundedAndKeepsTheURLSecret(t *testing.
 	if result.err == nil {
 		t.Fatal("a provider with 128 KiB of headers was accepted")
 	}
-	recordExternalSubscriptionFetch(rawURL, result.err)
 	var row model.ClientExternalLink
 	if err := database.GetDB().Where("value = ?", rawURL).First(&row).Error; err != nil {
 		t.Fatalf("load link: %v", err)
