@@ -59,7 +59,10 @@ func mergeNodeClientIpAttribution(db *gorm.DB, reporter *model.Node, guid string
 	sort.Strings(emails)
 
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
-	historyLimit := (&SettingService{}).EffectiveClientIpHistoryLimit()
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return err
+	}
 	for range ClientIpCasRetries {
 		changes, err := planNodeClientIpChanges(db, guid, emails, perEmail, cutoff, historyLimit)
 		if err != nil || len(changes) == 0 {
@@ -303,7 +306,10 @@ func (s *InboundService) GetClientIpNodeAttribution(email string) (map[string]st
 		return nil, err
 	}
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
-	historyLimit := (&SettingService{}).EffectiveClientIpHistoryLimit()
+	historyLimit, err := (&SettingService{}).ClampedClientIpHistoryLimit()
+	if err != nil {
+		return nil, err
+	}
 	ipGuid := make(map[string]string)
 	ipTs := make(map[string]int64)
 	for _, row := range rows {
@@ -414,15 +420,9 @@ func (s *InboundService) DeleteNodeClientIpsByGuid(guid string) error {
 	return db.Where("node_guid = ?", guid).Delete(&model.NodeClientIp{}).Error
 }
 
-// pruneStaleNodeClientIps sweeps every attribution row with the default
-// time-based cutoff.
-func pruneStaleNodeClientIps(cutoff int64) error {
-	return pruneStaleNodeClientIpsWithLimit(cutoff, 0)
-}
-
-// pruneStaleNodeClientIpsWithLimit sweeps every attribution row: upsertNodeClientIps
+// pruneStaleNodeClientIps sweeps every attribution row: upsertNodeClientIps
 // only revisits emails present in a scan, so unobserved rows never expire there.
-func pruneStaleNodeClientIpsWithLimit(cutoff int64, historyLimit int) error {
+func pruneStaleNodeClientIps(cutoff int64, historyLimit int) error {
 	db := database.GetDB()
 	var rows []model.NodeClientIp
 	if err := db.Find(&rows).Error; err != nil {

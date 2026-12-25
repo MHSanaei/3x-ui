@@ -1009,14 +1009,27 @@ func (s *SettingService) GetClientIpHistoryLimit() (int, error) {
 	return s.getInt(clientIpHistoryLimitKey)
 }
 
-// EffectiveClientIpHistoryLimit returns the clamped per-client IP history cap,
-// falling back to 0 (30-minute window) if the setting cannot be read or is negative.
-func (s *SettingService) EffectiveClientIpHistoryLimit() int {
+// ClampedClientIpHistoryLimit returns the clamped per-client IP history cap,
+// propagating database read errors so callers do not mistakenly prune history.
+func (s *SettingService) ClampedClientIpHistoryLimit() (int, error) {
 	limit, err := s.GetClientIpHistoryLimit()
-	if err != nil || limit <= 0 {
+	if err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+	return min(limit, MaxClientIpHistoryLimit), nil
+}
+
+// EffectiveClientIpHistoryLimit returns the clamped per-client IP history cap,
+// falling back to 0 when the setting cannot be read.
+func (s *SettingService) EffectiveClientIpHistoryLimit() int {
+	limit, err := s.ClampedClientIpHistoryLimit()
+	if err != nil {
 		return 0
 	}
-	return min(limit, MaxClientIpHistoryLimit)
+	return limit
 }
 
 func (s *SettingService) GetTrustedProxyCIDRs() (string, error) {

@@ -26,7 +26,7 @@ func TestMergeClientIps_EvictsStaleOldEntries(t *testing.T) {
 		{IP: "2.2.2.2", Timestamp: 2000}, // same IP, newer log line
 	}
 
-	got := mergeClientIps(old, new, 1000, false)
+	got := mergeClientIps(old, new, 1000, false, 0)
 
 	want := map[string]int64{"2.2.2.2": 2000}
 	if !reflect.DeepEqual(got, want) {
@@ -40,7 +40,7 @@ func TestMergeClientIps_KeepsFreshOldEntriesUnchanged(t *testing.T) {
 	old := []model.ClientIpEntry{
 		{IP: "1.1.1.1", Timestamp: 1500},
 	}
-	got := mergeClientIps(old, nil, 1000, false)
+	got := mergeClientIps(old, nil, 1000, false, 0)
 
 	want := map[string]int64{"1.1.1.1": 1500}
 	if !reflect.DeepEqual(got, want) {
@@ -52,7 +52,7 @@ func TestMergeClientIps_PrefersLaterTimestampForSameIp(t *testing.T) {
 	old := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 1500}}
 	new := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 1700}}
 
-	got := mergeClientIps(old, new, 1000, false)
+	got := mergeClientIps(old, new, 1000, false, 0)
 
 	if got["1.1.1.1"] != 1700 {
 		t.Fatalf("expected latest timestamp 1700, got %d", got["1.1.1.1"])
@@ -63,7 +63,7 @@ func TestMergeClientIps_DropsStaleNewEntries(t *testing.T) {
 	// A log line with a clock-skewed old timestamp must not resurrect a
 	// stale IP past the cutoff.
 	new := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 500}}
-	got := mergeClientIps(nil, new, 1000, false)
+	got := mergeClientIps(nil, new, 1000, false, 0)
 
 	if len(got) != 0 {
 		t.Fatalf("stale new IP should have been dropped, got %v", got)
@@ -76,7 +76,7 @@ func TestMergeClientIps_NoStaleCutoffStillWorks(t *testing.T) {
 	old := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 100}}
 	new := []model.ClientIpEntry{{IP: "2.2.2.2", Timestamp: 200}}
 
-	got := mergeClientIps(old, new, 0, false)
+	got := mergeClientIps(old, new, 0, false, 0)
 
 	want := map[string]int64{"1.1.1.1": 100, "2.2.2.2": 200}
 	if !reflect.DeepEqual(got, want) {
@@ -89,7 +89,7 @@ func TestMergeClientIps_LiveObservationsBypassStaleCutoff(t *testing.T) {
 	// a connection held open for hours has an "old" timestamp while being live
 	// by definition. It must survive the stale cutoff.
 	new := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 500}} // opened long ago, still connected
-	got := mergeClientIps(nil, new, 1000, true)
+	got := mergeClientIps(nil, new, 1000, true, 0)
 
 	want := map[string]int64{"1.1.1.1": 500}
 	if !reflect.DeepEqual(got, want) {
@@ -102,7 +102,7 @@ func TestMergeClientIps_LiveModeStillEvictsStaleOldEntries(t *testing.T) {
 	// from past scans still age out as before.
 	old := []model.ClientIpEntry{{IP: "2.2.2.2", Timestamp: 100}}
 	new := []model.ClientIpEntry{{IP: "1.1.1.1", Timestamp: 2000}}
-	got := mergeClientIps(old, new, 1000, true)
+	got := mergeClientIps(old, new, 1000, true, 0)
 
 	want := map[string]int64{"1.1.1.1": 2000}
 	if !reflect.DeepEqual(got, want) {

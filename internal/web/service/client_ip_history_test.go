@@ -296,3 +296,99 @@ func TestClientIpHistoryLimitSettingSurvivesOlderPayload(t *testing.T) {
 		t.Fatalf("after explicit reset = %v, want 0", afterReset.ClientIpHistoryLimit)
 	}
 }
+
+func TestNodeIpSyncExcludesHistoricalEntries(t *testing.T) {
+	setupClientIpTestDB(t)
+	db := database.GetDB()
+	now := time.Now().Unix()
+
+	if err := (&SettingService{}).saveSetting(clientIpHistoryLimitKey, "50"); err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Node{Name: "Sync-Node", Guid: "node-guid-sync", Address: "127.0.0.1", Port: 2053}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodeClientTraffic{NodeId: node.Id, Email: "sync@x"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := model.ClientIpEntry{IP: "203.0.113.1", Timestamp: now - 60}
+	stale1 := model.ClientIpEntry{IP: "203.0.113.2", Timestamp: now - 3600}
+	stale2 := model.ClientIpEntry{IP: "203.0.113.3", Timestamp: now - 7200}
+	if err := db.Create(&model.InboundClientIps{ClientEmail: "sync@x", Ips: marshalIps(t, fresh, stale1, stale2)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.InboundClientIps{ClientEmail: "stale-only@x", Ips: marshalIps(t, stale1, stale2)}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	inboundSvc := &InboundService{}
+	all, err := inboundSvc.GetAllInboundClientIps()
+	if err != nil {
+		t.Fatalf("GetAllInboundClientIps: %v", err)
+	}
+	if len(all) != 1 || all[0].ClientEmail != "sync@x" {
+		t.Fatalf("GetAllInboundClientIps = %+v, want only sync@x", all)
+	}
+	var allEntries []model.ClientIpEntry
+	if err := json.Unmarshal([]byte(all[0].Ips), &allEntries); err != nil {
+		t.Fatal(err)
+	}
+	if len(allEntries) != 1 || allEntries[0].IP != fresh.IP {
+		t.Fatalf("GetAllInboundClientIps entries = %+v, want only %s", allEntries, fresh.IP)
+	}
+
+	pushed, err := inboundSvc.GetNodeInboundClientIps(node.Id)
+	if err != nil {
+		t.Fatalf("GetNodeInboundClientIps: %v", err)
+	}
+	if len(pushed) != 1 || pushed[0].ClientEmail != "sync@x" {
+		t.Fatalf("GetNodeInboundClientIps = %+v, want only sync@x", pushed)
+	}
+	var pushedEntries []model.ClientIpEntry
+	if err := json.Unmarshal([]byte(pushed[0].Ips), &pushedEntries); err != nil {
+		t.Fatal(err)
+	}
+	if len(pushedEntries) != 1 || pushedEntries[0].IP != fresh.IP {
+		t.Fatalf("GetNodeInboundClientIps entries = %+v, want only %s", pushedEntries, fresh.IP)
+	}
+}
+
+func TestClearClientIpsRemovesNodeAttribution(t *testing.T) {
+	setupClientIpTestDB(t)
+	db := database.GetDB()
+	now := time.Now().Unix()
+
+	if err := (&SettingService{}).saveSetting(clientIpHistoryLimitKey, "20"); err != nil {
+		t.Fatal(err)
+	}
+	stale := model.ClientIpEntry{IP: "198.51.100.9", Timestamp: now - 5400}
+	if err := db.Create(&model.InboundClientIps{ClientEmail: "clear@x", Ips: marshalIps(t, stale)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	inboundSvc := &InboundService{}
+	if err := inboundSvc.RecordLocalClientIps("node-guid-clear", map[string][]model.ClientIpEntry{
+		"clear@x": {stale},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := inboundSvc.ClearClientIps("clear@x"); err != nil {
+		t.Fatalf("ClearClientIps: %v", err)
+	}
+	var flat model.InboundClientIps
+	if err := db.Where("client_email = ?", "clear@x").First(&flat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if flat.Ips != "" {
+		t.Fatalf("flat ips = %q, want empty", flat.Ips)
+	}
+	var nodeRows int64
+	if err := db.Model(&model.NodeClientIp{}).Where("email = ?", "clear@x").Count(&nodeRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if nodeRows != 0 {
+		t.Fatalf("node_client_ips rows = %d, want 0", nodeRows)
+	}
+}
