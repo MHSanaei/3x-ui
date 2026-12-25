@@ -400,6 +400,19 @@ func nodeSelectionGrew(existing, in *model.Node) bool {
 	return false
 }
 
+// onlyAddsSelectedTags reports a save that leaves an enabled node as it was and selects more of
+// its inbounds: there is nothing to push, the next clean snapshot imports them (#7841).
+func onlyAddsSelectedTags(current, next *model.Node) bool {
+	if current.InboundSyncMode != "selected" || next.InboundSyncMode != "selected" ||
+		current.Name != next.Name || current.Remark != next.Remark ||
+		!runtime.SameNodeEnrollment(current, next) || !nodeSelectionGrew(current, next) {
+		return false
+	}
+	return !slices.ContainsFunc(current.InboundTags, func(tag string) bool {
+		return !slices.Contains(next.InboundTags, tag)
+	})
+}
+
 func (s *NodeService) Update(id int, in *model.Node) error {
 	if err := s.normalize(in); err != nil {
 		return err
@@ -437,14 +450,15 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	if nodeSelectionGrew(existing, in) {
-		updates["inbounds_adopted_at"] = 0
-	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, updates)
+	if err != nil {
 		return err
 	}
 	if nodeEgressChanged(existing, in) {
 		xrayState.noteConfigChange()
+	}
+	if nothingToPush {
+		return nil
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -498,14 +512,15 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"inbound_tags":          string(inboundTagsJSON),
 		"outbound_tag":          in.OutboundTag,
 	}
-	if nodeSelectionGrew(existing, in) {
-		updates["inbounds_adopted_at"] = 0
-	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, updates)
+	if err != nil {
 		return err
 	}
 	if nodeEgressChanged(existing, in) {
 		xrayState.noteConfigChange()
+	}
+	if nothingToPush {
+		return nil
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -513,28 +528,44 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	return nil
 }
 
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool) error {
+// saveNodeUpdate reports whether the save left the node nothing to push. The caller then keeps the
+// node's runtime: only a reconcile finds the tags it has learned for adopted inbounds again.
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, updates map[string]any) (nothingToPush bool, err error) {
 	var enabledChanged bool
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
+		current := &model.Node{}
+		if err := tx.Where("id = ?", id).First(current).Error; err != nil {
+			return err
+		}
+		next := *in
+		next.Id, next.CreatedAt, next.ApiToken = current.Id, current.CreatedAt, updates["api_token"].(string)
+		if nodeSelectionGrew(current, &next) {
+			updates["inbounds_adopted_at"] = 0
+		}
+		nothingToPush = onlyAddsSelectedTags(current, &next)
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		changed, err := updateNodeEnable(tx, id, enable)
+		changed, err := updateNodeEnable(tx, id, in.Enable)
 		if err != nil {
 			return err
 		}
 		enabledChanged = changed
+		if nothingToPush {
+			return nil
+		}
 		return s.MarkNodeDirtyTx(tx, id)
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return false, err
 	}
 	if enabledChanged {
 		invalidateNodeHealthEnrollment(id)
 	}
-	return nil
+	return nothingToPush, nil
 }
 
 func (s *NodeService) RuntimeNodeFromRequest(id int, req *NodeMutationRequest) (*model.Node, error) {
