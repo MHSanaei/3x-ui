@@ -463,6 +463,72 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 		})
 	}
 	t.Run("cache order and revision", testInboundSummaryCacheOrder)
+	t.Run("legacy traffic without email", testInboundSummaryIgnoresTrafficWithoutEmail)
+}
+
+func testInboundSummaryIgnoresTrafficWithoutEmail(t *testing.T) {
+	db := database.GetDB().WithContext(t.Context())
+	const owner = 92
+	const meteredEmail = "legacy-null-metered"
+	inbounds := []model.Inbound{
+		{UserId: owner, Tag: "nullable-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"` + meteredEmail + `","enable":true}]}`},
+		{UserId: owner, Tag: "null-only-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"unmetered","enable":true}]}`},
+	}
+	if err := db.Create(&inbounds).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, ib := range inbounds {
+		if err := db.Exec("INSERT INTO client_traffics (inbound_id, email, up, total) VALUES (?, ?, ?, ?)",
+			ib.Id, nil, 100, 100).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	traffic := []xray.ClientTraffic{
+		{InboundId: inbounds[0].Id, Email: meteredEmail, Up: 9, Down: 1, Total: 10},
+		{InboundId: inbounds[0].Id, Email: "", Up: 100, Total: 100},
+	}
+	if err := db.Create(&traffic).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	now := db.NowFunc()
+	freshSince := globalTrafficFreshSince(now)
+	index, err := buildInboundDisplayTrafficIndex(db, []int{inbounds[0].Id, inbounds[1].Id}, freshSince)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(index.counters) != 1 {
+		t.Fatalf("got %d indexed counters, want only the named counter", len(index.counters))
+	}
+	wantTraffic := inboundsummary.Traffic{Up: 9, Down: 1, Total: 10}
+	if got := index.lookupFor(inbounds[0].Id)(meteredEmail); got != wantTraffic {
+		t.Fatalf("named counter = %+v, want %+v", got, wantTraffic)
+	}
+
+	svc := &InboundService{}
+	rows, err := svc.GetInboundSummaries(t.Context(), owner)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("summary returned %d rows, error %v", len(rows), err)
+	}
+	wantCounts := map[int]inboundsummary.Counts{
+		inbounds[0].Id: {Total: 1, Depleted: 1},
+		inbounds[1].Id: {Total: 1, Active: 1},
+	}
+	for _, row := range rows {
+		if want, ok := wantCounts[row.ID]; !ok || row.Counts != want {
+			t.Fatalf("inbound %d counts = %+v, want %+v", row.ID, row.Counts, want)
+		}
+	}
+	query, err := inbounddetails.Parse("depleted", "1", "50", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badge, err := svc.legacyInboundBadgePage(db, &inbounds[0], query, nil, now.UnixMilli(), freshSince, 0, 0)
+	if err != nil || badge.total != 1 || len(badge.items) != 1 || badge.items[0].Email != meteredEmail {
+		t.Fatalf("legacy badge = %+v, err = %v; want the named depleted member", badge, err)
+	}
 }
 
 func testInboundSummaryCacheOrder(t *testing.T) {

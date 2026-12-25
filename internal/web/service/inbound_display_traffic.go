@@ -21,7 +21,7 @@ const (
 	inboundOwnDisplayTrafficSQL = `
 		SELECT id, COALESCE(inbound_id, 0), email, COALESCE(up, 0), COALESCE(down, 0), COALESCE(total, 0), COALESCE(expiry_time, 0)
 		FROM client_traffics
-		WHERE inbound_id IN ?`
+		WHERE inbound_id IN ? AND email IS NOT NULL AND email <> ''`
 	inboundLinkedDisplayTrafficSQL = `
 		SELECT c.id, t.id, COALESCE(t.inbound_id, 0), t.email, COALESCE(t.up, 0), COALESCE(t.down, 0), COALESCE(t.total, 0), COALESCE(t.expiry_time, 0)
 		FROM clients c
