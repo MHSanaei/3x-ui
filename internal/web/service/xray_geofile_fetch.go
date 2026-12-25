@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -230,11 +231,49 @@ func classifyCandidateUnscheduledGeofiles(ctx context.Context, cfg *xray.Config,
 	return tracked, downloadable, snap, true
 }
 
+// preflightRefusal explains a failed config test. A database the config uses and the core cannot
+// find is named only when the panel knows it: another file name is the operator's own text.
+func preflightRefusal(err error, cfg *xray.Config, legacyUnscheduled []string) string {
+	reason := "config refused: " + err.Error()
+	if failure, ok := errors.AsType[*xray.ConfigTestFailure](err); !ok || failure.Category != xray.ConfigTestRejected {
+		return reason
+	}
+	known, custom := map[string]struct{}{}, map[string]struct{}{}
+	need := func(name string) {
+		if !isSafeXrayAssetName(name) || xrayAssetExists(name) {
+			return
+		}
+		if _, listed := geofileAllowlist[name]; listed {
+			known[name] = struct{}{}
+		} else {
+			custom[name] = struct{}{}
+		}
+	}
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string, _ bool) { need(name) })
+	visitScheduledGeofiles(cfg, need)
+	for _, name := range legacyUnscheduled {
+		need(name)
+	}
+	missing := slices.Sorted(maps.Keys(known))
+	if len(custom) > 0 {
+		missing = append(missing, fmt.Sprintf("custom files (%d)", len(custom)))
+	}
+	if len(missing) == 0 {
+		return reason
+	}
+	return reason + "; the asset folder lacks geo databases it uses: " + strings.Join(missing, ", ")
+}
+
 // missingGeofiles lists the databases cfg names that the panel has yet to download.
 func missingGeofiles(cfg *xray.Config) []string {
 	named := map[string]struct{}{}
 	add := func(name string) { named[name] = struct{}{} }
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
+	// Every build ships the two databases a geoip: or geosite: rule implies.
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string, shipped bool) {
+		if !shipped {
+			add(name)
+		}
+	})
 	visitScheduledGeofiles(cfg, add)
 	var missing []string
 	for name := range named {
