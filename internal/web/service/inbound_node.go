@@ -1607,7 +1607,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				continue
 			}
 			if !ok {
-				if dirty {
+				// A tag outside the selection is in the snapshot only as a renamed managed inbound.
+				if dirty || unmanagedTag(snapIb.Tag) {
 					continue
 				}
 				// Try snap.Tag first; on collision fall back to the n<id>-
