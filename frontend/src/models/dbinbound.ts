@@ -1,5 +1,6 @@
 import dayjs, { type Dayjs } from 'dayjs';
 import { ObjectUtil, NumberFormatter, SizeFormatter } from '@/utils';
+import type { InboundSummaryFallbackDefaults } from '@/generated/types';
 import { Protocols } from '@/schemas/primitives';
 
 export type RawJsonField = string | Record<string, unknown> | unknown[];
@@ -49,6 +50,8 @@ export type DBInboundInit = Partial<{
   disableFlow: boolean;
   originNodeGuid: string;
   fallbackParent: FallbackParentRef | null;
+  fallbackDefaults: InboundSummaryFallbackDefaults | null;
+  legacyFallbackMasterId: number;
 }>;
 
 export function coerceInboundJsonField(value: unknown): Record<string, unknown> {
@@ -100,6 +103,9 @@ export class DBInbound {
   disableFlow: boolean;
   originNodeGuid: string;
   fallbackParent: FallbackParentRef | null;
+
+  fallbackDefaults: InboundSummaryFallbackDefaults | null = null;
+  legacyFallbackMasterId = 0;
 
   private _clientStatsMap: Map<string, ClientStats> | null = null;
 

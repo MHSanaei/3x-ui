@@ -231,6 +231,92 @@ func TestUpdateXray(t *testing.T) {
 	}
 }
 
+// A core before 26.10.31 fails its config test while a listed geodata asset is missing,
+// with or without a schedule; the installed 26.12.22 runs the same config without the file.
+func TestUpdateXrayFetchesTheGeofileAnOlderCoreStats(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake cores are shell scripts")
+	}
+	const current, older = "26.12.22", "26.10.21"
+	installed := fakeXrayCore(current, true)
+	candidate := testxray.CoreScriptRequiringAsset(older, "geoip_IR.dat")
+
+	for _, tc := range []struct {
+		name        string
+		upstream    fakeUpstream
+		wantErr     string
+		wantBinary  string
+		wantVersion string
+		wantFile    string
+	}{
+		{
+			name:        "the database is on disk before the staged core is tested",
+			upstream:    fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}},
+			wantBinary:  candidate,
+			wantVersion: older,
+			wantFile:    "iran ranges",
+		},
+		{
+			name:        "a database that cannot be downloaded leaves the running core alone",
+			upstream:    fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true},
+			wantErr:     "xray v26.10.21 was not installed: geo database geoip_IR.dat could not be downloaded: ",
+			wantBinary:  installed,
+			wantVersion: current,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbDir := t.TempDir()
+			t.Setenv("XUI_DB_FOLDER", dbDir)
+			dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+			unsetXrayAssetLocation(t)
+			clear(xrayGeofileFetches.failures)
+			t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+			serveGeoipIR(t, tc.upstream)
+
+			binary := filepath.Join(binFolder, xray.GetBinaryName())
+			if err := os.WriteFile(binary, []byte(installed), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			useFreeXrayAPIPort(t)
+			setTemplateGeodata(t, unscheduledGeoipIR)
+			running := startFakeCore(t)
+			t.Cleanup(xrayGeofileFetches.running.Wait)
+			xrayReleaseServer(t, "v"+older, xrayReleaseZip(t, candidate))
+
+			err := (&ServerService{}).UpdateXray("v" + older)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("UpdateXray: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("UpdateXray error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if tc.wantErr != "" && (XrayProcess() != running || !running.IsRunning()) {
+				t.Fatal("a failed update stopped or replaced the running core")
+			}
+			if got := XrayProcess().GetXrayVersion(); got != tc.wantVersion {
+				t.Fatalf("running core version = %q, want %q", got, tc.wantVersion)
+			}
+			got, err := os.ReadFile(binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.wantBinary {
+				t.Fatalf("installed core:\n%s\nwant:\n%s", got, tc.wantBinary)
+			}
+			file, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat"))
+			if tc.wantFile == "" && !os.IsNotExist(err) {
+				t.Fatalf("geoip_IR.dat = %q, %v; want no file", file, err)
+			}
+			if tc.wantFile != "" && string(file) != tc.wantFile {
+				t.Fatalf("geoip_IR.dat = %q, %v; want %q", file, err, tc.wantFile)
+			}
+		})
+	}
+}
+
 func TestRestartXrayPreflightKeepsWorkingCore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")

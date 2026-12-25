@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
@@ -27,7 +26,7 @@ const (
 // closes only the inbound it served; ids that resolve to no inbound at all fail closed everywhere.
 func (s *SubService) clientHostBinding(inbound *model.Inbound, client model.Client) (hostBinding, []*model.Host) {
 	ids := model.EffectiveClientHostRuleIds(client)
-	db := database.GetDB()
+	db := s.db()
 	if len(ids) == 0 || db == nil {
 		return hostBindingNone, nil
 	}
