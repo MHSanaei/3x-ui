@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -962,4 +964,697 @@ func TestRealCoreRoutesOnAGeofileDownloadedForItsConfig(t *testing.T) {
 			t.Errorf("route of %s = %+v, %v; want matched=%t outbound=%q", ip, got, err, want.Matched, want.OutboundTag)
 		}
 	}
+}
+
+const (
+	unscheduledGeoipIR     = `{"assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+	nullCronGeoipIR        = `{"cron":null,"assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+	emptyCronGeoipIR       = `{"cron":"","assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+	customUnscheduledAsset = `{"assets":[{"url":"https://example.com/custom.dat","file":"custom.dat"}]}`
+)
+
+func withProbeXrayVersionStub(t *testing.T, fn func(context.Context, string) (string, xray.ExecutableSnapshot, error)) {
+	t.Helper()
+	original := probeXrayVersion
+	probeXrayVersion = fn
+	t.Cleanup(func() { probeXrayVersion = original })
+}
+
+func writeTemplateGeodata(t *testing.T, rawGeodata string) {
+	t.Helper()
+	settings := SettingService{}
+	template, err := settings.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(template), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if rawGeodata == "" {
+		delete(fields, "geodata")
+	} else {
+		fields["geodata"] = json.RawMessage(rawGeodata)
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.saveSetting("xrayTemplateConfig", string(encoded)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyUnscheduledGeodataClassificationMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{"26.6.26", false},
+		{"26.6.27", true},
+		{"v26.6.27", true},
+		{"26.10.21", true},
+		{"v26.10.21", true},
+		{"26.10.30", true},
+		{"26.10.31", false},
+		{"26.12.22", false},
+		{"", false},
+		{"Unknown", false},
+		{"26.10.-1", false},
+		{"custom", false},
+	} {
+		if got := xrayCoreRequiresUnscheduledGeodata(tc.version); got != tc.want {
+			t.Errorf("xrayCoreRequiresUnscheduledGeodata(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name             string
+		geodata          string
+		routingIP        string
+		onDisk           []string
+		dirOnDisk        []string
+		assetMoved       bool
+		probeVer         string
+		probeErr         error
+		mutateAfterProbe bool
+		wantProbes       int
+		wantLegacy       bool
+		wantTracked      []string
+		wantDownloadable []string
+		wantMerged       []string
+	}{
+		{
+			name:             "legacy omitted cron missing allowlisted asset",
+			geodata:          unscheduledGeoipIR,
+			probeVer:         "26.10.21",
+			wantProbes:       1,
+			wantLegacy:       true,
+			wantTracked:      []string{"geoip_IR.dat"},
+			wantDownloadable: []string{"geoip_IR.dat"},
+			wantMerged:       []string{"geoip_IR.dat"},
+		},
+		{
+			name:             "legacy null cron missing allowlisted asset",
+			geodata:          nullCronGeoipIR,
+			probeVer:         "26.6.27",
+			wantProbes:       1,
+			wantLegacy:       true,
+			wantTracked:      []string{"geoip_IR.dat"},
+			wantDownloadable: []string{"geoip_IR.dat"},
+			wantMerged:       []string{"geoip_IR.dat"},
+		},
+		{
+			name:       "explicit empty cron skips probe and fetch",
+			geodata:    emptyCronGeoipIR,
+			probeVer:   "26.10.21",
+			wantProbes: 0,
+		},
+		{
+			name:       "scheduled geodata skips legacy unscheduled probe",
+			geodata:    scheduledGeoipIR,
+			probeVer:   "26.10.21",
+			wantProbes: 0,
+			wantMerged: []string{"geoip_IR.dat"},
+		},
+		{
+			name:       "malformed geodata skips probe",
+			geodata:    `{"assets":false}`,
+			probeVer:   "26.10.21",
+			wantProbes: 0,
+		},
+		{
+			name:       "present regular file skips probe",
+			geodata:    unscheduledGeoipIR,
+			onDisk:     []string{"geoip_IR.dat"},
+			probeVer:   "26.10.21",
+			wantProbes: 0,
+		},
+		{
+			name:             "nonregular directory at asset path still probes once",
+			geodata:          unscheduledGeoipIR,
+			dirOnDisk:        []string{"geoip_IR.dat"},
+			probeVer:         "26.10.21",
+			wantProbes:       1,
+			wantLegacy:       true,
+			wantTracked:      []string{"geoip_IR.dat"},
+			wantDownloadable: []string{"geoip_IR.dat"},
+			wantMerged:       []string{"geoip_IR.dat"},
+		},
+		{
+			name:        "custom asset tracked without auto-download",
+			geodata:     customUnscheduledAsset,
+			probeVer:    "26.10.21",
+			wantProbes:  1,
+			wantLegacy:  true,
+			wantTracked: []string{"custom.dat"},
+		},
+		{
+			name:        "moved asset folder tracked without auto-download",
+			geodata:     unscheduledGeoipIR,
+			assetMoved:  true,
+			probeVer:    "26.10.21",
+			wantProbes:  1,
+			wantLegacy:  true,
+			wantTracked: []string{"geoip_IR.dat"},
+		},
+		{
+			name:       "unsafe asset names are ignored without probing",
+			geodata:    `{"assets":[{"file":"../geoip_IR.dat"},{"file":"a:b.dat"},{"file":"."},{"file":"sub\\a.dat"}]}`,
+			probeVer:   "26.10.21",
+			wantProbes: 0,
+		},
+		{
+			name:       "modern 26.10.31 requires no unscheduled downloads",
+			geodata:    unscheduledGeoipIR,
+			probeVer:   "26.10.31",
+			wantProbes: 1,
+		},
+		{
+			name:       "modern 26.12.22 requires no unscheduled downloads",
+			geodata:    unscheduledGeoipIR,
+			probeVer:   "26.12.22",
+			wantProbes: 1,
+		},
+		{
+			name:       "probe timeout adds no unscheduled downloads",
+			geodata:    unscheduledGeoipIR,
+			probeErr:   context.DeadlineExceeded,
+			wantProbes: 1,
+		},
+		{
+			name:       "probe changed error adds no unscheduled downloads",
+			geodata:    unscheduledGeoipIR,
+			probeErr:   xray.ErrExecutableChanged,
+			wantProbes: 1,
+		},
+		{
+			name:       "unrecognized version string adds no unscheduled downloads",
+			geodata:    unscheduledGeoipIR,
+			probeVer:   "Unknown",
+			wantProbes: 1,
+		},
+		{
+			name:             "binary replaced after probe discards legacy classification",
+			geodata:          unscheduledGeoipIR,
+			probeVer:         "26.10.21",
+			mutateAfterProbe: true,
+			wantProbes:       1,
+		},
+		{
+			name:             "routing and unscheduled duplicates merge cleanly",
+			geodata:          `{"assets":[{"file":"geoip_IR.dat"},{"file":"geoip_RU.dat"}]}`,
+			routingIP:        "ext:geoip_IR.dat:ir",
+			probeVer:         "26.10.21",
+			wantProbes:       1,
+			wantLegacy:       true,
+			wantTracked:      []string{"geoip_IR.dat", "geoip_RU.dat"},
+			wantDownloadable: []string{"geoip_IR.dat", "geoip_RU.dat"},
+			wantMerged:       []string{"geoip_IR.dat", "geoip_RU.dat"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			unsetXrayAssetLocation(t)
+			if tc.assetMoved {
+				t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
+			}
+			binaryPath := xray.GetBinaryPath()
+			if err := os.WriteFile(binaryPath, []byte("candidate-v1"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.onDisk {
+				if err := os.WriteFile(filepath.Join(binFolder, name), []byte("db"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range tc.dirOnDisk {
+				if err := os.Mkdir(filepath.Join(binFolder, name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var probes atomic.Int32
+			withProbeXrayVersionStub(t, func(_ context.Context, path string) (string, xray.ExecutableSnapshot, error) {
+				probes.Add(1)
+				if tc.probeErr != nil {
+					return "", xray.ExecutableSnapshot{}, tc.probeErr
+				}
+				snap, err := xray.SnapshotExecutable(path)
+				if err != nil {
+					return "", xray.ExecutableSnapshot{}, err
+				}
+				if tc.mutateAfterProbe {
+					if err := os.WriteFile(path, []byte("candidate-v2-mutated"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return tc.probeVer, snap, nil
+			})
+
+			cfg := configNamingGeofiles(t, tc.routingIP, "example.com")
+			cfg.Geodata = []byte(tc.geodata)
+			tracked, downloadable, _, legacy := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, binaryPath)
+			if got := int(probes.Load()); got != tc.wantProbes {
+				t.Fatalf("probe count = %d, want %d", got, tc.wantProbes)
+			}
+			if legacy != tc.wantLegacy {
+				t.Fatalf("legacy = %v, want %v", legacy, tc.wantLegacy)
+			}
+			if !slices.Equal(tracked, tc.wantTracked) {
+				t.Fatalf("tracked = %q, want %q", tracked, tc.wantTracked)
+			}
+			if !slices.Equal(downloadable, tc.wantDownloadable) {
+				t.Fatalf("downloadable = %q, want %q", downloadable, tc.wantDownloadable)
+			}
+			merged := mergeGeofileNames(missingGeofiles(cfg), downloadable)
+			if !slices.Equal(merged, tc.wantMerged) {
+				t.Fatalf("merged = %q, want %q", merged, tc.wantMerged)
+			}
+		})
+	}
+
+	t.Run("no cross-admission version cache", func(t *testing.T) {
+		binFolder := t.TempDir()
+		t.Setenv("XUI_BIN_FOLDER", binFolder)
+		unsetXrayAssetLocation(t)
+		binaryPath := xray.GetBinaryPath()
+		if err := os.WriteFile(binaryPath, []byte("modern"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var probes atomic.Int32
+		currentVer := "26.12.22"
+		withProbeXrayVersionStub(t, func(_ context.Context, path string) (string, xray.ExecutableSnapshot, error) {
+			probes.Add(1)
+			snap, err := xray.SnapshotExecutable(path)
+			return currentVer, snap, err
+		})
+		cfg := &xray.Config{Geodata: []byte(unscheduledGeoipIR)}
+		_, _, _, legacy1 := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, binaryPath)
+		currentVer = "26.10.21"
+		_, downloadable2, _, legacy2 := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, binaryPath)
+		if probes.Load() != 2 || legacy1 || !legacy2 || !slices.Equal(downloadable2, []string{"geoip_IR.dat"}) {
+			t.Fatalf("probes=%d legacy1=%v legacy2=%v downloadable2=%q", probes.Load(), legacy1, legacy2, downloadable2)
+		}
+	})
+}
+
+func TestCandidateDependenciesFollowLegacyUnscheduledGeodata(t *testing.T) {
+	binFolder := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", binFolder)
+	unsetXrayAssetLocation(t)
+	binaryPath := xray.GetBinaryPath()
+	if err := os.WriteFile(binaryPath, []byte("legacy-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var probes atomic.Int32
+	withProbeXrayVersionStub(t, func(context.Context, string) (string, xray.ExecutableSnapshot, error) {
+		probes.Add(1)
+		return "26.10.21", xray.ExecutableSnapshot{}, nil
+	})
+
+	replaceFile := func(path, payload string, seconds int64) {
+		t.Helper()
+		staged := path + ".tmp"
+		if err := os.WriteFile(staged, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(seconds, 0)
+		if err := os.Chtimes(staged, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(staged, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := &xray.Config{Geodata: []byte(unscheduledGeoipIR)}
+	path := filepath.Join(binFolder, "geoip_IR.dat")
+	tracked := []string{"geoip_IR.dat"}
+	now := time.Unix(1000, 0)
+
+	exhaustRetries := func(names []string) *xrayLifecycle {
+		state := &xrayLifecycle{}
+		for range xrayRestoredCandidateRetries + 1 {
+			state.rejectCandidateWithUnscheduled(cfg, 5, true, true, names, now)
+		}
+		if !state.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+			t.Fatal("exhausted candidate is not deferred")
+		}
+		return state
+	}
+
+	// Mutating caller slice must not corrupt stored unscheduled names.
+	callerSlice := []string{"geoip_IR.dat"}
+	awaiting := exhaustRetries(callerSlice)
+	callerSlice[0] = "tampered.dat"
+	if !slices.Equal(awaiting.rejection.unscheduled, tracked) {
+		t.Fatalf("stored unscheduled = %q, want %q", awaiting.rejection.unscheduled, tracked)
+	}
+
+	// Probe flip to empty unscheduled must not rearm exhausted retries and must preserve tracked names.
+	awaiting.rejectCandidateWithUnscheduled(cfg, 5, true, true, nil, now)
+	if !awaiting.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+		t.Fatal("probe flip rearmed exhausted retry budget")
+	}
+	if !slices.Equal(awaiting.rejection.unscheduled, tracked) {
+		t.Fatalf("probe flip dropped tracked unscheduled = %q, want %q", awaiting.rejection.unscheduled, tracked)
+	}
+
+	// Missing -> regular lifts deferral; routine regular -> regular refresh keeps deferral.
+	replaceFile(path, "first", 100)
+	if awaiting.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+		t.Fatal("arrival of legacy unscheduled asset did not lift deferral")
+	}
+	exhausted := exhaustRetries(tracked)
+	replaceFile(path, "refreshed contents", 200)
+	if !exhausted.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+		t.Fatal("routine regular refresh rearmed exhausted retry budget")
+	}
+
+	// Nonregular directory -> regular file lifts deferral.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirBlocked := exhaustRetries(tracked)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	replaceFile(path, "replaced dir", 300)
+	if dirBlocked.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+		t.Fatal("replacing directory with regular file did not lift deferral")
+	}
+
+	// Replacing installed binary lifts deferral.
+	binaryBlocked := exhaustRetries(tracked)
+	replaceFile(binaryPath, "upgraded-modern-binary", 400)
+	if binaryBlocked.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+		t.Fatal("replacing installed binary did not lift deferral")
+	}
+
+	// Dual-use routing ext: keeps metadata sensitivity.
+	dualCfg := &xray.Config{
+		Geodata:      []byte(unscheduledGeoipIR),
+		RouterConfig: []byte(`{"rules":[{"ip":["ext:geoip_IR.dat:ir"]}]}`),
+	}
+	beforeDual := xrayCandidateDependenciesWithUnscheduled(dualCfg, tracked)
+	replaceFile(path, "dual use updated", 500)
+	if xrayCandidateDependenciesWithUnscheduled(dualCfg, tracked) == beforeDual {
+		t.Fatal("dual-use routing dependency lost metadata sensitivity")
+	}
+
+	// Custom asset in moved asset folder lifts deferral when manually placed.
+	movedDir := t.TempDir()
+	t.Setenv("XRAY_LOCATION_ASSET", movedDir)
+	customCfg := &xray.Config{Geodata: []byte(customUnscheduledAsset)}
+	customState := &xrayLifecycle{}
+	for range xrayRestoredCandidateRetries + 1 {
+		customState.rejectCandidateWithUnscheduled(customCfg, 7, true, true, []string{"custom.dat"}, now)
+	}
+	if !customState.deferCandidate(customCfg, 7, true, now.Add(time.Hour)) {
+		t.Fatal("missing custom unscheduled asset was not deferred")
+	}
+	replaceFile(filepath.Join(movedDir, "custom.dat"), "operator custom db", 600)
+	if customState.deferCandidate(customCfg, 7, true, now.Add(time.Hour)) {
+		t.Fatal("manual placement of custom unscheduled asset did not lift deferral")
+	}
+
+	if probes.Load() != 0 {
+		t.Fatalf("candidate deferral invoked %d version probes, want 0", probes.Load())
+	}
+}
+
+func geofileOnDemandVersionFixture(t *testing.T, version string, upstream fakeUpstream) (geofileOnDemand, *atomic.Int32) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	launches := filepath.Join(t.TempDir(), "launches")
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart(version, true, fmt.Sprintf("echo x >> %q", launches)))
+	unsetXrayAssetLocation(t)
+	clear(xrayGeofileFetches.failures)
+	t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+
+	var probes atomic.Int32
+	origProbe := probeXrayVersion
+	withProbeXrayVersionStub(t, func(ctx context.Context, path string) (string, xray.ExecutableSnapshot, error) {
+		probes.Add(1)
+		return origProbe(ctx, path)
+	})
+
+	release := serveGeoipIR(t, upstream)
+	t.Cleanup(xrayGeofileFetches.running.Wait)
+	t.Cleanup(release)
+	return geofileOnDemand{svc: svc, binFolder: config.GetBinFolderPath(), launches: launches, release: release}, &probes
+}
+
+func TestRestartXrayLegacyUnscheduledGeodata(t *testing.T) {
+	t.Run("legacy omitted cron fetches once with zero premature launches and zero probes while deferred", func(t *testing.T) {
+		f, probes := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets: map[string]string{"geoip.dat": "iran ranges"},
+			held:   true,
+		})
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+
+		err := f.svc.RestartXray(true)
+		if err == nil || err.Error() != geofileWaiting || !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXray = %v, want %q", err, geofileWaiting)
+		}
+		if got := coreLaunches(t, f.launches); got != 0 {
+			t.Fatalf("core launches = %d, want 0", got)
+		}
+		probesAfterFirst := probes.Load()
+		if probesAfterFirst != 1 {
+			t.Fatalf("probes after first refusal = %d, want 1", probesAfterFirst)
+		}
+
+		// A deferred retry while downloading must do zero probes and zero launches.
+		if err := f.svc.RestartXray(false); !errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("deferred RestartXray = %v, want ErrXrayCandidateDeferred", err)
+		}
+		if probes.Load() != probesAfterFirst || coreLaunches(t, f.launches) != 0 {
+			t.Fatalf("deferred retry ran probes=%d launches=%d", probes.Load(), coreLaunches(t, f.launches))
+		}
+
+		f.release()
+		xrayGeofileFetches.running.Wait()
+		if !f.svc.IsXrayRunning() || coreLaunches(t, f.launches) != 1 {
+			t.Fatalf("core running=%v launches=%d after download", f.svc.IsXrayRunning(), coreLaunches(t, f.launches))
+		}
+		if reason := xrayState.mismatchReason(); reason != "" {
+			t.Fatalf("mismatch reason = %q, want empty", reason)
+		}
+	})
+
+	t.Run("legacy null cron fetches once and starts", func(t *testing.T) {
+		f, _ := geofileOnDemandVersionFixture(t, "26.6.27", fakeUpstream{
+			assets: map[string]string{"geoip.dat": "iran ranges"},
+			held:   true,
+		})
+		writeTemplateGeodata(t, nullCronGeoipIR)
+
+		if err := f.svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXray = %v, want ErrGeofileDownloading", err)
+		}
+		f.release()
+		xrayGeofileFetches.running.Wait()
+		if !f.svc.IsXrayRunning() || coreLaunches(t, f.launches) != 1 {
+			t.Fatalf("core running=%v launches=%d", f.svc.IsXrayRunning(), coreLaunches(t, f.launches))
+		}
+	})
+
+	t.Run("legacy explicit empty cron does not probe or fetch", func(t *testing.T) {
+		f, probes := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets:       map[string]string{"geoip.dat": "never"},
+			emptyRelease: true,
+		})
+		writeTemplateGeodata(t, emptyCronGeoipIR)
+
+		if err := f.svc.RestartXray(true); err != nil {
+			t.Fatalf("fake core RestartXray = %v", err)
+		}
+		if probes.Load() != 0 {
+			t.Fatalf("probes = %d, want 0 for explicit empty cron", probes.Load())
+		}
+		if _, err := os.Stat(filepath.Join(f.binFolder, "geoip_IR.dat")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected geoip_IR.dat created (stat: %v)", err)
+		}
+	})
+
+	t.Run("modern core starts offline with zero HTTP requests", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell stand-in requires POSIX /bin/sh")
+		}
+		launches := filepath.Join(t.TempDir(), "launches")
+		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.12.22", true, fmt.Sprintf("echo x >> %q", launches)))
+		unsetXrayAssetLocation(t)
+
+		var httpHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHits.Add(1)
+			http.Error(w, "unexpected download", http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+		origAllowlist := geofileAllowlist
+		geofileAllowlist = map[string]geofileEntry{"geoip_IR.dat": {srv.URL + "/ir", "geoip.dat", "geoip_IR.dat"}}
+		t.Cleanup(func() { geofileAllowlist = origAllowlist })
+
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+		if err := svc.RestartXray(true); err != nil {
+			t.Fatalf("modern core RestartXray = %v", err)
+		}
+		if httpHits.Load() != 0 || !svc.IsXrayRunning() || coreLaunches(t, launches) != 1 {
+			t.Fatalf("httpHits=%d running=%v launches=%d", httpHits.Load(), svc.IsXrayRunning(), coreLaunches(t, launches))
+		}
+	})
+
+	t.Run("running legacy core stays up during download and failed download", func(t *testing.T) {
+		f, _ := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets:       map[string]string{"geoip.dat": "never"},
+			emptyRelease: true,
+		})
+		if err := f.svc.RestartXray(true); err != nil {
+			t.Fatalf("initial start: %v", err)
+		}
+		serving := currentXrayProcess()
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+
+		if err := f.svc.RestartXray(false); !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXray = %v, want ErrGeofileDownloading", err)
+		}
+		xrayGeofileFetches.running.Wait()
+		if currentXrayProcess() != serving || !serving.IsRunning() || coreLaunches(t, f.launches) != 1 {
+			t.Fatal("running legacy core was interrupted by failed unscheduled download")
+		}
+	})
+
+	t.Run("urgent session cutoff skips legacy version probe", func(t *testing.T) {
+		f, probes := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets: map[string]string{"geoip.dat": "iran ranges"},
+			held:   true,
+		})
+		if err := f.svc.RestartXray(true); err != nil {
+			t.Fatalf("initial start: %v", err)
+		}
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+		markSessionDropPending()
+
+		if err := f.svc.RestartXray(false); err != nil {
+			t.Fatalf("urgent cutoff RestartXray: %v", err)
+		}
+		if probes.Load() != 0 {
+			t.Fatalf("urgent cutoff ran %d version probes, want 0", probes.Load())
+		}
+	})
+
+	t.Run("manual stop during held download keeps core stopped", func(t *testing.T) {
+		f, _ := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets: map[string]string{"geoip.dat": "iran ranges"},
+			held:   true,
+		})
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+		if err := f.svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXray = %v, want ErrGeofileDownloading", err)
+		}
+		if err := f.svc.StopXray(); err != nil {
+			t.Fatalf("StopXray: %v", err)
+		}
+		f.release()
+		xrayGeofileFetches.running.Wait()
+		if f.svc.IsXrayRunning() || coreLaunches(t, f.launches) != 0 {
+			t.Fatalf("manually stopped core was started after download (running=%v launches=%d)", f.svc.IsXrayRunning(), coreLaunches(t, f.launches))
+		}
+	})
+}
+
+func TestRealCoreStartsWithScheduledAndModernUnscheduledGeodata(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to an xray built from go.mod's xray-core (go build github.com/xtls/xray-core/main)")
+	}
+	rawBin, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("read XRAY_E2E_BINARY: %v", err)
+	}
+	inIran := netip.MustParsePrefix("198.51.100.0/24")
+	geoipProto, err := proto.Marshal(&xraygeodata.GeoIPList{Entry: []*xraygeodata.GeoIP{
+		{Code: "IR", Cidr: []*xraygeodata.CIDR{{Ip: inIran.Addr().AsSlice(), Prefix: uint32(inIran.Bits())}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	installRealCore := func(t *testing.T) (*XrayService, string) {
+		t.Helper()
+		svc, _ := setupStageBReadinessFixture(t, "")
+		unsetXrayAssetLocation(t)
+		clear(xrayGeofileFetches.failures)
+		t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+		_ = os.Remove(xray.GetBinaryPath())
+		target := xray.GetBinaryPath()
+		if runtime.GOOS == "windows" {
+			target += ".exe"
+		}
+		if err := os.WriteFile(target, rawBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return svc, config.GetBinFolderPath()
+	}
+
+	t.Run("modern core starts offline with omitted and null cron", func(t *testing.T) {
+		svc, binFolder := installRealCore(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(srv.Close)
+		origAllowlist := geofileAllowlist
+		geofileAllowlist = map[string]geofileEntry{"geoip_IR.dat": {srv.URL + "/ir", "geoip.dat", "geoip_IR.dat"}}
+		t.Cleanup(func() { geofileAllowlist = origAllowlist })
+
+		for _, rawGeodata := range []string{unscheduledGeoipIR, nullCronGeoipIR} {
+			writeTemplateGeodata(t, rawGeodata)
+			if err := svc.RestartXray(true); err != nil {
+				t.Fatalf("RestartXray(%s): %v", rawGeodata, err)
+			}
+			if !svc.IsXrayRunning() {
+				t.Fatalf("real core not running for %s: %v", rawGeodata, svc.GetXrayErr())
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("modern core made %d HTTP requests, want 0", hits.Load())
+		}
+		if _, err := os.Stat(filepath.Join(binFolder, "geoip_IR.dat")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected geoip_IR.dat on disk (stat: %v)", err)
+		}
+	})
+
+	t.Run("scheduled geodata fetches valid protobuf and starts real core", func(t *testing.T) {
+		svc, binFolder := installRealCore(t)
+		release := serveGeoipIR(t, fakeUpstream{
+			assets: map[string]string{"geoip.dat": string(geoipProto)},
+			held:   true,
+		})
+		t.Cleanup(xrayGeofileFetches.running.Wait)
+		t.Cleanup(release)
+
+		writeTemplateGeodata(t, scheduledGeoipIR)
+		if err := svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXray = %v, want ErrGeofileDownloading", err)
+		}
+		release()
+		xrayGeofileFetches.running.Wait()
+		if !svc.IsXrayRunning() {
+			t.Fatalf("real core not running after scheduled geofile download: %v", svc.GetXrayErr())
+		}
+		if _, err := os.Stat(filepath.Join(binFolder, "geoip_IR.dat")); err != nil {
+			t.Fatalf("scheduled geoip_IR.dat missing: %v", err)
+		}
+	})
 }

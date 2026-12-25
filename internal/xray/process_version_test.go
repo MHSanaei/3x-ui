@@ -1,6 +1,9 @@
 package xray
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -62,4 +65,178 @@ func TestProcessConfigSnapshotsAreRaceSafe(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestResolveExecutablePathAndSnapshot(t *testing.T) {
+	if _, _, err := ResolveExecutablePath(""); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty path err = %v, want os.ErrNotExist", err)
+	}
+
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing-xray")
+	if _, _, err := ResolveExecutablePath(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing path err = %v, want os.ErrNotExist", err)
+	}
+	if _, _, err := ResolveExecutablePath(dir); !errors.Is(err, ErrExecutableNotRegular) {
+		t.Fatalf("directory err = %v, want ErrExecutableNotRegular", err)
+	}
+
+	bin := filepath.Join(dir, "xray-bin")
+	if err := os.WriteFile(bin, []byte("v1-payload"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(bin, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := SnapshotExecutable(bin)
+	if err != nil {
+		t.Fatalf("SnapshotExecutable: %v", err)
+	}
+	if snap.Path != bin || !snap.MatchesCurrent() {
+		t.Fatalf("initial snapshot did not match current file (path=%q)", snap.Path)
+	}
+
+	// Replace atomically with identical size and mtime on Unix, or distinct size cross-platform.
+	replacement := filepath.Join(dir, "xray-bin.next")
+	payload := "v2-payload"
+	if runtime.GOOS == "windows" {
+		payload = "v2-payload-longer"
+	}
+	if err := os.WriteFile(replacement, []byte(payload), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, bin); err != nil {
+		t.Fatal(err)
+	}
+	if snap.MatchesCurrent() {
+		t.Fatal("snapshot still matched after replacing the binary")
+	}
+
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if snap.MatchesCurrent() {
+		t.Fatal("snapshot still matched after removing the binary")
+	}
+
+	if runtime.GOOS == "windows" {
+		exeBase := filepath.Join(dir, "xray-win")
+		exePath := exeBase + ".exe"
+		if err := os.WriteFile(exePath, []byte("exe-v1"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		exeSnap, err := SnapshotExecutable(exeBase)
+		if err != nil {
+			t.Fatalf("SnapshotExecutable(.exe fallback): %v", err)
+		}
+		if exeSnap.Path != exePath || !exeSnap.MatchesCurrent() {
+			t.Fatalf("resolved path = %q, want %q", exeSnap.Path, exePath)
+		}
+		if err := os.WriteFile(exePath, []byte("exe-v2-changed"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if exeSnap.MatchesCurrent() {
+			t.Fatal(".exe snapshot still matched after replacement")
+		}
+	}
+}
+
+func TestParseVersionOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"standard", "Xray 26.10.21 (Xray, Penetrates Everything.) Custom\n", "26.10.21"},
+		{"crlf", "\r\nXray 26.12.22 (Xray, Penetrates Everything.)\r\nline2\r\n", "26.12.22"},
+		{"case-insensitive", "xray 26.6.27\n", "26.6.27"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseVersionOutput([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("parseVersionOutput(%q): %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseVersionOutput(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+	for _, bad := range []string{"", "   \n", "Xray\n", "v2ray 5.0.0\n", "error: invalid flag\n"} {
+		if got, err := parseVersionOutput([]byte(bad)); !errors.Is(err, ErrUnrecognizedVersionOutput) {
+			t.Fatalf("parseVersionOutput(%q) = (%q, %v), want ErrUnrecognizedVersionOutput", bad, got, err)
+		}
+	}
+}
+
+func TestProbeVersionContracts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is Unix-only")
+	}
+
+	dir := t.TempDir()
+
+	t.Run("valid binary", func(t *testing.T) {
+		bin := filepath.Join(dir, "xray-valid")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'Xray 26.10.21 (fake)'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ver, snap, err := ProbeVersion(context.Background(), bin)
+		if err != nil {
+			t.Fatalf("ProbeVersion: %v", err)
+		}
+		if ver != "26.10.21" || !snap.MatchesCurrent() {
+			t.Fatalf("ProbeVersion = (%q, matches=%v), want 26.10.21 matching", ver, snap.MatchesCurrent())
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		bin := filepath.Join(dir, "xray-slow")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		prev := xrayVersionTimeout
+		xrayVersionTimeout = 20 * time.Millisecond
+		t.Cleanup(func() { xrayVersionTimeout = prev })
+
+		if _, _, err := ProbeVersion(context.Background(), bin); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout err = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("unrecognized output", func(t *testing.T) {
+		bin := filepath.Join(dir, "xray-weird")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'custom-core 1.0'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ProbeVersion(context.Background(), bin); !errors.Is(err, ErrUnrecognizedVersionOutput) {
+			t.Fatalf("unrecognized err = %v, want ErrUnrecognizedVersionOutput", err)
+		}
+	})
+
+	t.Run("mid-probe atomic swap", func(t *testing.T) {
+		bin := filepath.Join(dir, "xray-swap")
+		next := filepath.Join(dir, "xray-swap-next")
+		script := fmt.Sprintf("#!/bin/sh\nmv %q %q\necho 'Xray 26.10.21 (fake)'\n", next, bin)
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(next, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(1700000100, 0)
+		if err := os.Chtimes(bin, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(next, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ProbeVersion(context.Background(), bin); !errors.Is(err, ErrExecutableChanged) {
+			t.Fatalf("mid-probe swap err = %v, want ErrExecutableChanged", err)
+		}
+	})
 }

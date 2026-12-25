@@ -204,15 +204,23 @@ func checkTemplateLuaScripts(cfg *xray.Config) error {
 }
 
 type xrayGeodataSchedule struct {
-	Cron   string `json:"cron"`
+	Cron   *string `json:"cron"`
 	Assets []struct {
 		File string `json:"file"`
 	} `json:"assets"`
 }
 
-func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
+func decodeGeodataConfig(raw []byte) (xrayGeodataSchedule, bool) {
 	var geodata xrayGeodataSchedule
-	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
+	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil {
+		return xrayGeodataSchedule{}, false
+	}
+	return geodata, true
+}
+
+func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
+	geodata, ok := decodeGeodataConfig(raw)
+	if !ok || geodata.Cron == nil || *geodata.Cron == "" {
 		return xrayGeodataSchedule{}, false
 	}
 	return geodata, true
@@ -227,6 +235,23 @@ func visitScheduledGeofiles(config *xray.Config, visit func(string)) {
 			if asset.File != "" {
 				visit(asset.File)
 			}
+		}
+	}
+}
+
+// visitUnscheduledGeofiles visits asset filenames when cron is omitted or null.
+// Explicit empty cron ("") fails cron.ParseStandard on every core and is excluded.
+func visitUnscheduledGeofiles(config *xray.Config, visit func(string)) {
+	if config == nil {
+		return
+	}
+	geodata, ok := decodeGeodataConfig(config.Geodata)
+	if !ok || geodata.Cron != nil {
+		return
+	}
+	for _, asset := range geodata.Assets {
+		if asset.File != "" {
+			visit(asset.File)
 		}
 	}
 }
@@ -246,7 +271,7 @@ func checkTemplateGeodata(raw []byte) error {
 			return common.NewError(`xray template geodata: file extension must be .dat, not "` + asset.File + `".`)
 		}
 	}
-	schedule, err := cron.ParseStandard(geodata.Cron)
+	schedule, err := cron.ParseStandard(*geodata.Cron)
 	if err != nil {
 		return common.NewError("xray template geodata: invalid geodata cron:", err)
 	}
@@ -306,6 +331,19 @@ func compareXrayCoreVersions(a, b string) (int, bool) {
 	return 0, true
 }
 
+const (
+	legacyUnscheduledGeodataMinVersion = "26.6.27"
+	legacyUnscheduledGeodataMaxVersion = "26.10.31"
+)
+
+// xrayCoreRequiresUnscheduledGeodata reports a supported legacy core (>=26.6.27, <26.10.31)
+// whose GeodataAssetConfig.Build stats every asset even when cron is omitted or null.
+func xrayCoreRequiresUnscheduledGeodata(version string) bool {
+	minCmp, okMin := compareXrayCoreVersions(version, legacyUnscheduledGeodataMinVersion)
+	maxCmp, okMax := compareXrayCoreVersions(version, legacyUnscheduledGeodataMaxVersion)
+	return okMin && okMax && minCmp >= 0 && maxCmp < 0
+}
+
 func parseXrayCoreVersionParts(version string) ([3]int, bool) {
 	var result [3]int
 	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
@@ -314,7 +352,7 @@ func parseXrayCoreVersionParts(version string) ([3]int, bool) {
 	}
 	for i, part := range parts {
 		n, err := strconv.Atoi(part)
-		if err != nil {
+		if err != nil || n < 0 {
 			return result, false
 		}
 		result[i] = n

@@ -1324,14 +1324,8 @@ func (s *ServerService) UpdateXray(version string) error {
 	}
 	defer os.Remove(staged)
 
-	xrayConfig, err := s.xrayService.GetXrayConfig()
-	if err != nil {
+	if err := s.prepareAndCheckStagedXray(version, staged, target); err != nil {
 		return err
-	}
-	checkErr := xray.CheckConfig(staged, xrayConfig)
-	panelOpenVPN.Release(xrayConfig.OpenVPN)
-	if checkErr != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -1350,6 +1344,123 @@ func (s *ServerService) UpdateXray(version string) error {
 		return fmt.Errorf("xray %s is installed, but the restart failed: %w", version, err)
 	}
 
+	return nil
+}
+
+var stagedGeofileDownloadTimeout = 10 * time.Minute
+
+type stagedXrayAuthority struct {
+	generation      uint64
+	configEpoch     uint64
+	revocationGen   uint64
+	stopSeq         uint64
+	manuallyStopped bool
+}
+
+func captureStagedXrayAuthority() stagedXrayAuthority {
+	configEpoch, revocationGen := xrayState.currentBuildState()
+	return stagedXrayAuthority{
+		generation:      database.ConnectionGeneration(),
+		configEpoch:     configEpoch,
+		revocationGen:   revocationGen,
+		stopSeq:         xrayState.currentStopSeq(),
+		manuallyStopped: isManuallyStopped.Load(),
+	}
+}
+
+func (a stagedXrayAuthority) unchanged() bool {
+	return a == captureStagedXrayAuthority()
+}
+
+func snapshotOptionalExecutable(path string) (os.FileInfo, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return info, true, nil
+}
+
+func targetMatchesSnapshot(path string, before os.FileInfo, existed bool) bool {
+	cur, err := os.Stat(path)
+	if !existed {
+		return os.IsNotExist(err)
+	}
+	return err == nil && xray.SameExecutableFileInfo(before, cur)
+}
+
+// prepareAndCheckStagedXray fetches legacy-required unscheduled geofiles for staged,
+// rebuilds fresh config after any download wait, and verifies authority before swap.
+func (s *ServerService) prepareAndCheckStagedXray(version, staged, target string) error {
+	stagedSnap, err := xray.SnapshotExecutable(staged)
+	if err != nil {
+		return fmt.Errorf("xray %s staged binary could not be verified and was not installed: %w", version, err)
+	}
+	targetBefore, targetExisted, err := snapshotOptionalExecutable(target)
+	if err != nil {
+		return fmt.Errorf("xray %s target binary could not be inspected and was not installed: %w", version, err)
+	}
+
+	var xrayConfig *xray.Config
+	releasePlan := func() {
+		if xrayConfig != nil {
+			panelOpenVPN.Release(xrayConfig.OpenVPN)
+			xrayConfig = nil
+		}
+	}
+	defer releasePlan()
+
+	authority := captureStagedXrayAuthority()
+	xrayConfig, err = s.xrayService.GetXrayConfig()
+	if err != nil {
+		return err
+	}
+
+	_, legacyDownloadable, probeSnap, legacy := classifyCandidateUnscheduledGeofiles(context.Background(), xrayConfig, staged)
+	if legacy && len(legacyDownloadable) > 0 && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent() {
+		required := mergeGeofileNames(missingGeofiles(xrayConfig), legacyDownloadable)
+		// Release the initial OpenVPN plan before waiting on network downloads.
+		releasePlan()
+		dlCtx, cancel := context.WithTimeout(context.Background(), stagedGeofileDownloadTimeout)
+		dlErr := downloadGeofileNamesContext(dlCtx, required)
+		cancel()
+		if dlErr != nil {
+			return fmt.Errorf("xray %s failed preparing required geo databases and was not installed: %w", version, dlErr)
+		}
+		if !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+			return fmt.Errorf("xray %s binary state changed before validation and was not installed", version)
+		}
+		afterDownload := captureStagedXrayAuthority()
+		if afterDownload.generation != authority.generation ||
+			afterDownload.revocationGen != authority.revocationGen ||
+			afterDownload.stopSeq != authority.stopSeq ||
+			afterDownload.manuallyStopped != authority.manuallyStopped {
+			return fmt.Errorf("xray %s was not installed because panel state changed during geo database download; retry the update", version)
+		}
+		authority = afterDownload
+		xrayConfig, err = s.xrayService.GetXrayConfig()
+		if err != nil {
+			return fmt.Errorf("xray %s failed to build current config after geo database download and was not installed: %w", version, err)
+		}
+		stillMissing := mergeGeofileNames(missingGeofiles(xrayConfig), downloadableUnscheduledGeofiles(xrayConfig))
+		if len(stillMissing) > 0 {
+			return fmt.Errorf("xray %s requires newly referenced geo database %s and was not installed; retry the core switch", version, strings.Join(stillMissing, ", "))
+		}
+	}
+
+	if !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+		return fmt.Errorf("xray %s binary state changed before validation and was not installed", version)
+	}
+	checkErr := xray.CheckConfig(staged, xrayConfig)
+	releasePlan()
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
+	}
+	if !authority.unchanged() || !stagedSnap.MatchesCurrent() || !targetMatchesSnapshot(target, targetBefore, targetExisted) {
+		return fmt.Errorf("xray %s was not installed because panel configuration or core state changed during validation; retry the update", version)
+	}
 	return nil
 }
 

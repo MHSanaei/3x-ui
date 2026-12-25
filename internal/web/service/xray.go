@@ -2459,6 +2459,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	// candidate cools down; a down core keeps its cooldown so crash recovery runs.
 	liveCutoff := wasRunning && requiresCutoff
 	candidateStartFailed := false
+	var trackedUnscheduled []string
 	if !isForce && !unconfirmed && !liveCutoff && !authLost &&
 		xrayState.deferCandidate(xrayConfig, generation, wasRunning && !requiresCutoff, xrayNow()) {
 		return ErrXrayCandidateDeferred
@@ -2473,7 +2474,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			errors.Is(retErr, errXrayAuthorityChanged) || errors.Is(retErr, context.Canceled):
 			// Do not quarantine a failed stop cleanup, a degraded TUIC relay, or a superseded startup.
 		case retErr != nil:
-			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, xrayNow())
+			xrayState.rejectCandidateWithUnscheduled(xrayConfig, generation, event.Event == "restored", candidateStartFailed, trackedUnscheduled, xrayNow())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
 			xrayState.clearCandidateRejection()
 			xrayState.clearRevocationUpTo(buildRevocationGen)
@@ -2555,13 +2556,20 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 
 	// A database the panel downloads on first use is fetched outside this lock, and
 	// the candidate waits for it: without the file the core would only fail to load it.
-	if err := s.awaitGeofiles(xrayConfig); err != nil {
-		xrayState.setMismatchCause(err.Error())
+	var geoErr error
+	if unconfirmed || requiresCutoff || authLost {
+		// Keep urgent revocation/cutoff paths free of optional legacy version-probe waits.
+		geoErr = s.awaitGeofiles(xrayConfig)
+	} else {
+		trackedUnscheduled, geoErr = s.awaitGeofilesForInstalledBinary(xrayConfig)
+	}
+	if geoErr != nil {
+		xrayState.setMismatchCause(geoErr.Error())
 		if previous != nil && previous.IsRunning() {
 			event.NewPID = oldPID
 		}
 		event.Event, event.Reason = "config_rejected", "geofile_missing"
-		return refuse(err)
+		return refuse(geoErr)
 	}
 
 	// Recheck node-local certificate files before either mutating the running
