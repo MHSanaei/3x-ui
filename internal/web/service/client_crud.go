@@ -231,6 +231,28 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	return s.CreateWithContext(context.Background(), inboundSvc, payload)
 }
 
+// reuseExistingClientCreatedAt keeps a known positive timestamp on re-add
+// for omitted (0) or newer positive inputs; negative values stay untouched.
+func reuseExistingClientCreatedAt(existingCreatedAt, incomingCreatedAt int64) int64 {
+	if existingCreatedAt > 0 && (incomingCreatedAt == 0 || existingCreatedAt < incomingCreatedAt) {
+		return existingCreatedAt
+	}
+	return incomingCreatedAt
+}
+
+// resolveCreateClientCreatedAt applies existing-row reuse to the caller's raw
+// requested timestamp and defaults omitted (0) inputs to the per-request now.
+func resolveCreateClientCreatedAt(existingCreatedAt, requestedCreatedAt, now int64, reuse bool) int64 {
+	ts := requestedCreatedAt
+	if reuse {
+		ts = reuseExistingClientCreatedAt(existingCreatedAt, requestedCreatedAt)
+	}
+	if ts == 0 {
+		return now
+	}
+	return ts
+}
+
 // CreateWithContext applies the request context to delivery after the local commits.
 func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	if payload == nil {
@@ -270,14 +292,12 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		client.SubID = uuid.NewString()
 	}
 	// Enable: omit defaults true via ClientCreatePayload.UnmarshalJSON; explicit false kept.
+	requestedCreatedAt := client.CreatedAt
 	now := time.Now().UnixMilli()
-	if client.CreatedAt == 0 {
-		client.CreatedAt = now
-	}
 	client.UpdatedAt = now
 
 	if allLocalNonTunnelInbounds(payload.InboundIds) {
-		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, nil); handled {
+		if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now, requestedCreatedAt, nil); handled {
 			return needRestart, err
 		}
 	}
@@ -308,6 +328,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			client.Secret = existing.Secret
 		}
 	}
+	client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
 	if client.SubID != "" {
 		var subTaken int64
@@ -353,7 +374,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		prepared[ibId] = clientForInbound
 	}
 	pushes := make([]queuedClientCreate, len(adds))
-	needRestart, saveErr := s.createMixedInboundBatches(inboundSvc, client, adds, prepared, pushes, now)
+	needRestart, saveErr := s.createMixedInboundBatches(inboundSvc, client, adds, prepared, pushes, now, requestedCreatedAt)
 	// Finish create metadata before remote delivery can overlap a later rename.
 	if saveErr == nil && client.ClientHostRuleIds != nil {
 		saveErr = database.GetDB().Model(&model.ClientRecord{}).
@@ -383,7 +404,7 @@ type createNodeBatch struct {
 	pushes    map[int]*queuedClientCreate
 }
 
-func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, client model.Client, adds []*model.Inbound, prepared map[int]model.Client, pushes []queuedClientCreate, now int64) (bool, error) {
+func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, client model.Client, adds []*model.Inbound, prepared map[int]model.Client, pushes []queuedClientCreate, now, requestedCreatedAt int64) (bool, error) {
 	const batchTargets = 12
 	groups := make(map[int][]int)
 	eligible := make(map[int]bool)
@@ -405,7 +426,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 			}
 		}
 		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
-			return s.addInboundClient(inboundSvc, add, true, &pushes[i], nil)
+			return s.addInboundClientWithCreated(inboundSvc, add, true, &pushes[i], nil, []int64{requestedCreatedAt}, now)
 		}})
 	}
 	for _, nodeID := range slices.Sorted(maps.Keys(groups)) {
@@ -425,7 +446,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 				var errs []error
 				remaining := ids
 				for {
-					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, &batch)
+					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, requestedCreatedAt, &batch)
 					if !handled {
 						break
 					}
@@ -448,7 +469,7 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 					if !slices.Contains(remaining, adds[i].Id) {
 						continue
 					}
-					nr, err := s.addInboundClient(inboundSvc, adds[i], true, &pushes[i], nil)
+					nr, err := s.addInboundClientWithCreated(inboundSvc, adds[i], true, &pushes[i], nil, []int64{requestedCreatedAt}, now)
 					restart = restart || nr
 					if err != nil {
 						errs = append(errs, fmt.Errorf("inbound %d: %w", adds[i].Id, err))
@@ -501,7 +522,7 @@ func allLocalNonTunnelInbounds(ids []int) bool {
 	return found == len(ids)
 }
 
-func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now int64, batch *createNodeBatch) (bool, bool, error) {
+func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now, requestedCreatedAt int64, batch *createNodeBatch) (bool, bool, error) {
 	defer InvalidateSubData()
 	locks, unlock := lockInboundsSortedWithLocks(uniqueIDs)
 	defer unlock()
@@ -544,6 +565,7 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				client.Secret = existing.Secret
 			}
 		}
+		client.CreatedAt = resolveCreateClientCreatedAt(existing.CreatedAt, requestedCreatedAt, now, emailTaken && !s.FromNodeSync)
 
 		if client.SubID != "" {
 			var subTaken int64
@@ -600,6 +622,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			if batch != nil {
 				clientForInbound = batch.prepared[ibId]
 				clientForInbound.Email = client.Email
+				if !s.FromNodeSync {
+					clientForInbound.CreatedAt = client.CreatedAt
+				}
 				// A concurrent create or edit can establish credentials after preparation.
 				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
 				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)

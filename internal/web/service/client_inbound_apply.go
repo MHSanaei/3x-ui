@@ -520,11 +520,7 @@ func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundSe
 	return used, nil
 }
 
-func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
-	emailSubIDs, err := inboundSvc.emailSubIDsForClients(clients)
-	if err != nil {
-		return "", err
-	}
+func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity) string {
 	seen := make(map[string]string, len(clients))
 	for _, client := range clients {
 		if client.Email == "" {
@@ -533,18 +529,78 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 		key := strings.ToLower(client.Email)
 		if prev, ok := seen[key]; ok {
 			if prev != client.SubID || client.SubID == "" {
-				return client.Email, nil
+				return client.Email
 			}
 			continue
 		}
 		seen[key] = client.SubID
-		if existingSub, ok := emailSubIDs[key]; ok {
-			if client.SubID == "" || existingSub == "" || existingSub != client.SubID {
-				return client.Email, nil
+		if rec, ok := existing[key]; ok {
+			if rec.Ambiguous || client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
+				return client.Email
 			}
 		}
 	}
-	return "", nil
+	return ""
+}
+
+func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
+	identities, err := inboundSvc.emailIdentitiesForClients(clients)
+	if err != nil {
+		return "", err
+	}
+	return checkEmailsExistAgainstIdentities(clients, identities), nil
+}
+
+// normalizeReusedInboundAddClientsTx revalidates reuse inside tx and aligns
+// canonical email and CreatedAt across Settings JSON, delta, and wire payload.
+func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, interfaceClients []any, addedClients []model.Client, rawCreated []int64, nowTs int64) (bool, error) {
+	existingByEmail, err := loadExistingClientIdentities(tx, addedClients)
+	if err != nil {
+		return false, err
+	}
+	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail); existEmail != "" {
+		return false, common.NewError("Duplicate email:", existEmail)
+	}
+	changed := false
+	for i := range addedClients {
+		if addedClients[i].Email == "" {
+			continue
+		}
+		rec, ok := existingByEmail[strings.ToLower(addedClients[i].Email)]
+		requested := addedClients[i].CreatedAt
+		if i < len(rawCreated) {
+			requested = rawCreated[i]
+		}
+		nextCreated := resolveCreateClientCreatedAt(rec.CreatedAt, requested, nowTs, ok)
+		nextEmail := addedClients[i].Email
+		if ok {
+			nextEmail = rec.Email
+		}
+		emailChanged := nextEmail != addedClients[i].Email
+		createdChanged := nextCreated != addedClients[i].CreatedAt
+		if !emailChanged && !createdChanged {
+			continue
+		}
+		addedClients[i].Email = nextEmail
+		addedClients[i].CreatedAt = nextCreated
+		if i < len(clients) {
+			clients[i].Email = nextEmail
+			clients[i].CreatedAt = nextCreated
+		}
+		if i < len(interfaceClients) {
+			if cm, ok := interfaceClients[i].(map[string]any); ok {
+				if emailChanged {
+					cm["email"] = nextEmail
+				}
+				if createdChanged {
+					cm["created_at"] = nextCreated
+				}
+				interfaceClients[i] = cm
+			}
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
@@ -552,6 +608,10 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings) (restartNeeded bool, saveErr error) {
+	return s.addInboundClientWithCreated(inboundSvc, data, gateFlow, queued, bindings, nil, 0)
+}
+
+func (s *ClientService) addInboundClientWithCreated(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings, requestedCreated []int64, defaultNow int64) (restartNeeded bool, saveErr error) {
 	if bindings == nil {
 		defer InvalidateSubData()
 	}
@@ -586,22 +646,46 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		return false, err
 	}
 
+	rawCreated := make([]int64, len(clients))
+	if len(requestedCreated) == len(clients) {
+		copy(rawCreated, requestedCreated)
+	} else {
+		for i := range clients {
+			rawCreated[i] = clients[i].CreatedAt
+		}
+	}
 	interfaceClients := settings["clients"].([]any)
-	nowTs := time.Now().Unix() * 1000
+	nowTs := defaultNow
+	if nowTs == 0 {
+		nowTs = time.Now().Unix() * 1000
+	}
 	for i := range interfaceClients {
 		if cm, ok := interfaceClients[i].(map[string]any); ok {
 			// Create and attach filter flow against the locked inbound snapshot.
-			if gateFlow && clients[i].Flow != "" && clientWithInboundFlow(clients[i], oldInbound).Flow == "" {
+			if gateFlow && i < len(clients) && clients[i].Flow != "" && clientWithInboundFlow(clients[i], oldInbound).Flow == "" {
 				clients[i].Flow = ""
 				delete(cm, "flow")
 			}
-			if _, ok2 := cm["created_at"]; !ok2 {
+			rawCreated, hasCreated := cm["created_at"]
+			if !hasCreated || rawCreated == nil || (i < len(clients) && clients[i].CreatedAt == 0) {
 				cm["created_at"] = nowTs
+				if i < len(clients) {
+					clients[i].CreatedAt = nowTs
+				}
 			}
 			cm["updated_at"] = nowTs
+			if i < len(clients) {
+				clients[i].UpdatedAt = nowTs
+			}
 			existingSub, _ := cm["subId"].(string)
 			if strings.TrimSpace(existingSub) == "" {
-				cm["subId"] = random.NumLower(16)
+				generatedSub := random.NumLower(16)
+				cm["subId"] = generatedSub
+				if i < len(clients) {
+					clients[i].SubID = generatedSub
+				}
+			} else if i < len(clients) {
+				clients[i].SubID = existingSub
 			}
 			interfaceClients[i] = cm
 		}
@@ -638,6 +722,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		}
 		keptClients := make([]model.Client, 0, len(clients))
 		keptWire := make([]any, 0, len(interfaceClients))
+		keptRawCreated := make([]int64, 0, len(rawCreated))
 		for i, c := range clients {
 			if c.Email != "" {
 				if _, dup := existingEmails[strings.ToLower(c.Email)]; dup {
@@ -648,12 +733,16 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			if i < len(interfaceClients) {
 				keptWire = append(keptWire, interfaceClients[i])
 			}
+			if i < len(rawCreated) {
+				keptRawCreated = append(keptRawCreated, rawCreated[i])
+			}
 		}
 		if len(keptClients) == 0 {
 			return false, nil
 		}
 		clients = keptClients
 		interfaceClients = keptWire
+		rawCreated = keptRawCreated
 	}
 
 	var selfEmails map[string]struct{}
@@ -767,6 +856,21 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 				if hit := inboundSvc.checkForwardedPortsConflict(txPortCtx, clients[i].ForwardedPortsSpec()); hit != "" {
 					return common.NewError("amneziawg: forwardedPorts collides with", hit)
 				}
+			}
+		}
+		if bindings == nil && !s.FromNodeSync {
+			normalized, nErr := normalizeReusedInboundAddClientsTx(tx, clients, interfaceClients, addedClients, rawCreated, nowTs)
+			if nErr != nil {
+				return nErr
+			}
+			if normalized {
+				oldSettings["clients"] = append(append([]any(nil), oldClients...), interfaceClients...)
+				updatedSettings, mErr := json.MarshalIndent(oldSettings, "", "  ")
+				if mErr != nil {
+					return mErr
+				}
+				newSettings = updatedSettings
+				oldInbound.Settings = string(updatedSettings)
 			}
 		}
 		// Confirm absence in the writer so an earlier committed re-add survives.
