@@ -7,6 +7,7 @@ import {
   ClockCircleOutlined,
   CustomerServiceOutlined,
   LinkOutlined,
+  MobileOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
 
@@ -15,6 +16,7 @@ import { setMessageInstance } from '@/utils/messageBus';
 import { useTheme } from '@/hooks/useTheme';
 import SubAppsTab from './SubAppsTab';
 import SubConfigsTab from './SubConfigsTab';
+import SubDevicesTab from './SubDevicesTab';
 import SubHeader from './SubHeader';
 import SubHero from './SubHero';
 import SubLinksTab from './SubLinksTab';
@@ -33,6 +35,7 @@ const subTitle = subData.subTitle || '';
 const subSupportUrl = sanitizeSupportUrl(subData.subSupportUrl || '');
 const updateHours = Number(subData.subUpdates || 0);
 const announce = subData.announce || '';
+const hwidSelfService = !!subData.hwidSelfService;
 const links: string[] = Array.isArray(subData.links) ? subData.links : [];
 const linkEmails: string[] = Array.isArray(subData.emails) ? subData.emails : [];
 const linkRemarks: string[] = Array.isArray(subData.linkRemarks) ? subData.linkRemarks : [];
@@ -129,8 +132,18 @@ export default function SubPage() {
         children: <SubConfigsTab links={links} linkRemarks={linkRemarks} onCopy={copy} />,
       });
     }
+    if (hwidSelfService) {
+      items.push({
+        key: 'devices',
+        icon: <MobileOutlined aria-hidden />,
+        label: t('subscription.tabDevices'),
+        children: (
+          <SubDevicesTab messageApi={messageApi} datepicker={heroData.datepicker} lang={lang} />
+        ),
+      });
+    }
     return items;
-  }, [t, copy, open]);
+  }, [t, copy, open, messageApi, lang]);
 
   const direction = RTL_LANGUAGES.has(lang) ? 'rtl' : 'ltr';
   const pageClass = ['subscription-page', isDark && 'is-dark', isUltra && 'is-ultra']

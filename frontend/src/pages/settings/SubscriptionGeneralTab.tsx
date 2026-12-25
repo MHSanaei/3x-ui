@@ -129,6 +129,37 @@ export default function SubscriptionGeneralTab({
               </SettingListItem>
               <SettingListItem
                 paddings="small"
+                title={t('pages.settings.subHwidSelfServiceEnable')}
+                description={t('pages.settings.subHwidSelfServiceEnableDesc')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.subHwidSelfServiceEnable')}
+                  checked={allSetting.subHwidSelfServiceEnable}
+                  onChange={(v) => updateSetting({ subHwidSelfServiceEnable: v })}
+                />
+              </SettingListItem>
+              {allSetting.subHwidSelfServiceEnable && (
+                <SettingListItem
+                  paddings="small"
+                  title={t('pages.settings.subHwidSelfServiceCooldownHours')}
+                  description={t('pages.settings.subHwidSelfServiceCooldownHoursDesc')}
+                >
+                  <InputNumber
+                    value={allSetting.subHwidSelfServiceCooldownHours}
+                    min={0}
+                    max={720}
+                    step={1}
+                    style={{ width: '100%' }}
+                    onChange={(v) => {
+                      if (typeof v === 'number' && Number.isFinite(v)) {
+                        updateSetting({ subHwidSelfServiceCooldownHours: Math.trunc(v) });
+                      }
+                    }}
+                  />
+                </SettingListItem>
+              )}
+              <SettingListItem
+                paddings="small"
                 title={t('pages.settings.subHostSortMode')}
                 description={t('pages.settings.subHostSortModeDesc')}
               >

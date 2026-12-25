@@ -426,6 +426,16 @@
           "subHwidRejectWithConfig": {
             "type": "boolean"
           },
+          "subHwidSelfServiceCooldownHours": {
+            "maximum": 720,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "subHwidSelfServiceEnable": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "subIncyAnnounceUrl": {
             "type": "string"
           },
@@ -1390,6 +1400,16 @@
             "type": "boolean"
           },
           "subHwidRejectWithConfig": {
+            "type": "boolean"
+          },
+          "subHwidSelfServiceCooldownHours": {
+            "maximum": 720,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "subHwidSelfServiceEnable": {
+            "nullable": true,
             "type": "boolean"
           },
           "subIncyAnnounceUrl": {
