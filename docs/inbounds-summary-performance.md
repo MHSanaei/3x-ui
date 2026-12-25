@@ -1,6 +1,6 @@
 # Inbounds summary benchmark for #7407
 
-Phase 5 adds benchmark and replay fixtures. Production remains in legacy mode by default (`summaryMode=false`). The authenticated HTTP fixture compares two routes on one build, with `/panel/api/inbounds/list/slim` as the baseline and `/panel/api/inbounds/summary` as the candidate. The browser pairs the legacy and opt-in modes of the same checkout. It replays API responses in an isolated frontend fixture and can run against a development server or a production-mode build of that fixture.
+The production Inbounds route keeps the Slim list while the Summary cutover is qualified. The replay fixture selects the Summary API with `summaryMode={true}`. The authenticated HTTP fixture compares `/panel/api/inbounds/list/slim` and `/panel/api/inbounds/summary` on one build. The browser pairs both modes of the same checkout using replayed responses in a development or production-mode fixture.
 
 ## Reproduce and capture raw samples
 
@@ -16,7 +16,7 @@ GIN_MODE=release GOMAXPROCS=2 GOMEMLIMIT=4GiB XUI_SUMMARY_SCALE_TEST=1 \
 
 Without flags the test exercises both small layouts. Scale mode adds 10k, 54k and 108k shared-membership cases with 31 matched samples per route and three warm-ups per route. Set `XUI_SUMMARY_SAMPLES` and `XUI_SUMMARY_WARMUPS` to increase those counts for tail measurements. Runs alternate which route goes first and report p50, p95 and p99. Report sample sizes alongside percentiles. With 31 samples, nearest-rank p99 remains the maximum.
 
-Use a disposable PostgreSQL database with `XUI_DB_TYPE=postgres` and `XUI_DB_DSN`. The fixture uses a separate schema per case. Set `XUI_SUMMARY_CONTENTION_TEST=1` for the two-reader, sort-write and exact-accounting fixture at 54k. Combine it with scale mode to include 108k. Set `XUI_SUMMARY_GIT` if the checkout requires a different Git executable, such as Git for Windows in a Windows-owned worktree accessed from WSL.
+Use a disposable PostgreSQL database with `XUI_DB_TYPE=postgres` and `XUI_DB_DSN`. The fixture uses a separate schema per case. Set `XUI_SUMMARY_CONTENTION_TEST=1` for the two-reader, sort-write and exact-accounting fixture at 54k. Combine it with scale mode to include 108k. Set `XUI_SUMMARY_PROD_SHAPE_TEST=1` to include the larger inbound-count fixtures modeled on production and compare exact per-inbound counts. Set `XUI_SUMMARY_GIT` if the checkout requires a different Git executable, such as Git for Windows in a Windows-owned worktree accessed from WSL.
 
 Generate the 54k payloads and run the browser probe. JSONL metadata records the build mode, exact revision, tool versions and payload SHA-256. Each sample records the requested routes and metrics. The probe waits for the exact desktop total and active counts and checks the total in mobile's stats modal. It rejects unexpected API requests and checks both modes' VLESS edit action under a delayed Nodes failure. The summary mode also verifies pagination with the returned revision. Heap at readiness is a snapshot. Retained heap requires a separate churn test.
 
@@ -43,7 +43,7 @@ The [raw Chrome replay](benchmarks/inbounds-summary/chrome-production.jsonl) pin
 
 ## Production rollout gates
 
-Keep #7426 and #7427 open for normalized SQL aggregation and representative production acceptance. The current checks cover response shape and payload reduction. Production acceptance still requires matched builds against pinned baseline and candidate revisions, sustained 54k/108k master/receiver churn and mutations, SQL plans and rows processed, process RSS and retained browser heap, a live authenticated browser trace, real import/reload, and old-peer E2E. The fixture's production bundle uses replayed APIs.
+Track backend qualification and frontend rollout in #7426 and #7427. Before switching the default route, compare Summary against Summary on matched baseline and candidate builds, including cold starts and post-eviction reads. Qualification also requires sustained 54k/108k master/receiver churn and mutations, SQL plans and rows processed, process RSS and retained browser heap, a live authenticated browser trace, real import/reload, and old-peer E2E. The fixture's production bundle uses replayed APIs.
 
 ## Historical results from the earlier phase-5 branch
 

@@ -127,6 +127,20 @@ func resolveClashRoutingSource(raw string) (string, map[string]any, bool, error)
 	return entry.Content, entry.Clash, true, err
 }
 
+func resolveClashRoutingSourceContext(ctx context.Context, raw string) (string, map[string]any, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, false, err
+	}
+	content, clash, remote, err := resolveClashRoutingSource(raw)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", nil, false, ctxErr
+	}
+	return content, clash, remote, err
+}
+
 func (r *remoteRoutingResolver) resolveEntry(kind remoteRoutingKind, raw string) (remoteRoutingCacheEntry, bool, error) {
 	source, remote, err := common.ParseRemoteRoutingURL(raw)
 	if err != nil {

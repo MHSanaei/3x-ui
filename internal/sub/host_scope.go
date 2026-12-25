@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
@@ -18,7 +17,7 @@ func (s *SubService) ensureClientGroupIndex() {
 	s.clientGroupIndexLoaded = true
 	s.clientGroupIDsByName = map[string]int{}
 	s.hostGroupsByClientGroup = map[int]map[string]struct{}{}
-	db := database.GetDB()
+	db := s.db()
 	if db == nil {
 		return
 	}
@@ -70,10 +69,10 @@ func (s *SubService) hostsForInbound(inbound *model.Inbound) []*model.Host {
 	}
 	s.hostsLoaded[inbound.Id] = true
 	var hosts []*model.Host
-	if database.GetDB() == nil {
+	if s.db() == nil {
 		return nil
 	}
-	if err := database.GetDB().Where("inbound_id = ?", inbound.Id).
+	if err := s.db().Where("inbound_id = ?", inbound.Id).
 		Order("sort_order asc, id asc").Find(&hosts).Error; err != nil {
 		logger.Warning("SubService - hostsForInbound:", err)
 		return nil

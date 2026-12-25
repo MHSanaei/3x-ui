@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
+import { setupHttp } from '@/api/http-init';
 import DetachClientsModal from '@/pages/inbounds/clients/DetachClientsModal';
 import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, Msg } from '@/utils';
 
+import { CSRF_TOKEN } from './msw/handlers';
 import { renderWithProviders } from './test-utils';
 
 function sourceInbound() {
@@ -125,6 +127,14 @@ describe('DetachClientsModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Detach Clients' }));
     await waitFor(() => expect(detached).toHaveBeenCalledTimes(1));
     expect(close).toHaveBeenCalledTimes(1);
+    const jsonOptions = expect.objectContaining({
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/clients/detachCandidates/freeze',
+      { inboundId: 7 },
+      jsonOptions,
+    );
     expect(post).toHaveBeenCalledWith(
       '/panel/api/clients/bulkDetach',
       {
@@ -132,7 +142,7 @@ describe('DetachClientsModal', () => {
         inboundIds: [7],
         selection: { mode: 'allMatching', scopeToken: 'frozen', excludedClientIds: [101] },
       },
-      expect.anything(),
+      jsonOptions,
     );
   });
 
@@ -176,5 +186,197 @@ describe('DetachClientsModal', () => {
     );
     expect(screen.queryByText('stale@test')).toBeNull();
     expect(screen.getByText('new-current@test')).toBeTruthy();
+  });
+});
+
+describe('DetachClientsModal HTTP requests', () => {
+  const candidates = '/panel/api/clients/detachCandidates';
+  const detach = '/panel/api/clients/bulkDetach';
+  const rows = [
+    { id: 12, email: 'first@test', comment: '', enable: true },
+    { id: 101, email: 'second@test', comment: '', enable: true },
+  ];
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  beforeAll(() => {
+    vi.mocked(HttpUtil.get).mockRestore();
+    vi.mocked(HttpUtil.post).mockRestore();
+  });
+
+  beforeEach(() => {
+    window.X_UI_BASE_PATH = 'http://localhost';
+    setupHttp();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete window.X_UI_BASE_PATH;
+    setupHttp();
+  });
+
+  function mockNetwork({ total = 1, rejectFirst = false, holdDetach = false } = {}) {
+    const posts: { path: string; init: RequestInit }[] = [];
+    const status = vi.fn(() =>
+      Response.json({
+        success: true,
+        obj: {
+          running: false,
+          processed: total,
+          total,
+          result: { detached: total, skipped: 0, errors: 0 },
+        },
+      }),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit) => {
+        const url = new URL(input);
+        const path = url.pathname;
+        if (path === '/csrf-token') return Response.json({ success: true, obj: CSRF_TOKEN });
+        if (path === candidates && init.method === 'GET') {
+          const inScope = url.searchParams.get('scopeToken') === 'frozen';
+          return Response.json({
+            success: true,
+            obj: { items: rows.map((row) => ({ ...row, inScope })), total: 50000, attached: 50000 },
+          });
+        }
+        if (path === detach + '/job-1' && init.method === 'GET') return status();
+        if (path === candidates + '/freeze' || path === detach) {
+          posts.push({ path, init });
+          if (new Headers(init.headers).get('Content-Type') !== 'application/json') {
+            return Response.json({ success: false, msg: 'Expected a JSON request' });
+          }
+          if (path.endsWith('/freeze')) {
+            return Response.json({ success: true, obj: { scopeToken: 'frozen', total: 50000 } });
+          }
+          if (holdDetach) {
+            return new Promise<Response>((_resolve, reject) => {
+              const signal = init.signal!;
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }
+          if (rejectFirst && posts.length === 1) {
+            return Response.json({ success: false, msg: 'Job was not accepted' });
+          }
+          return Response.json({ success: true, obj: { jobId: 'job-1' } });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+    return { posts, status };
+  }
+
+  function expectJSONPost(post: { path: string; init: RequestInit }, path: string, body: unknown) {
+    expect(post.path).toBe(path);
+    expect(post.init.method).toBe('POST');
+    const headers = new Headers(post.init.headers);
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(headers.get('X-CSRF-Token')).toBe(CSRF_TOKEN);
+    expect(JSON.parse(String(post.init.body))).toEqual(body);
+  }
+
+  async function openModal() {
+    const detached = vi.fn();
+    const close = vi.fn();
+    const modal = renderWithProviders(
+      <DetachClientsModal open source={sourceInbound()} onClose={close} onDetached={detached} />,
+    );
+    await screen.findByText('first@test');
+    return { detached, close, unmount: modal.unmount };
+  }
+
+  async function submit() {
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(
+        false,
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Detach Clients$/ }));
+  }
+
+  it.each([
+    { name: 'one client', clientIds: [12] },
+    { name: 'the whole visible page', clientIds: [12, 101] },
+  ])('posts explicit selection as JSON for $name', async ({ clientIds }) => {
+    const { posts, status } = mockNetwork({ total: clientIds.length });
+    const { detached, close } = await openModal();
+    if (clientIds.length === 1) {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'first@test' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'Select this page' }));
+    }
+    await submit();
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expectJSONPost(posts[0], detach, {
+      inboundIds: [7],
+      selection: { mode: 'explicit', clientIds },
+      requestId: expect.stringMatching(uuid),
+    });
+    await waitFor(() => expect(detached).toHaveBeenCalledTimes(1));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('freezes all attached clients as JSON and submits only the scope and exclusions', async () => {
+    const { posts, status } = mockNetwork({ total: 49999 });
+    const { detached, close } = await openModal();
+    fireEvent.click(screen.getByRole('button', { name: 'Select all attached clients' }));
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expectJSONPost(posts[0], candidates + '/freeze', { inboundId: 7 });
+    await screen.findByText('50000 selected');
+    const choice = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'second@test' });
+    expect(choice.checked).toBe(true);
+    fireEvent.click(choice);
+    expect(screen.getByText('49999 selected')).toBeTruthy();
+    await submit();
+
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expectJSONPost(posts[1], detach, {
+      inboundIds: [7],
+      selection: { mode: 'allMatching', scopeToken: 'frozen', excludedClientIds: [101] },
+      requestId: expect.stringMatching(uuid),
+    });
+    await waitFor(() => expect(detached).toHaveBeenCalledTimes(1));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps selection and request ID when job creation fails and the user retries', async () => {
+    const { posts, status } = mockNetwork({ rejectFirst: true });
+    const { detached, close } = await openModal();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'first@test' }));
+    await submit();
+
+    await screen.findByText('Job was not accepted');
+    expect(posts).toHaveLength(1);
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(status).not.toHaveBeenCalled();
+    expect(detached).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+
+    await submit();
+    await waitFor(() => expect(detached).toHaveBeenCalledTimes(1));
+    expect(posts).toHaveLength(2);
+    expect(posts[1].init.body).toBe(posts[0].init.body);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts job creation on unmount', async () => {
+    const { posts, status } = mockNetwork({ holdDetach: true });
+    const { detached, close, unmount } = await openModal();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'first@test' }));
+    await submit();
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const signal = posts[0].init.signal;
+    expect(signal?.aborted).toBe(false);
+    await act(async () => unmount());
+    expect(signal?.aborted).toBe(true);
+    expect(status).not.toHaveBeenCalled();
+    expect(detached).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
   });
 });

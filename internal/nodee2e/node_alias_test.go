@@ -45,7 +45,7 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 
 	// setup leaves the master stopped, with an inbound it imported from the node and the node
 	// then renamed. With pushedOnce the master delivered one edit of its own before that.
-	setup := func(t *testing.T, pushedOnce bool, emails ...string) (*pair, int) {
+	setup := func(t *testing.T, selected, pushedOnce bool, emails ...string) (*pair, int) {
 		t.Helper()
 		slots <- struct{}{}
 		t.Cleanup(func() { <-slots })
@@ -61,10 +61,18 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 		var enrolled struct {
 			Id int `json:"id"`
 		}
-		obj := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+		enrollment := map[string]any{
 			"name": "alias-node", "scheme": "http", "address": "127.0.0.1", "port": node.port, "basePath": "/",
 			"apiToken": token, "enable": true, "allowPrivateAddress": true, "inboundSyncMode": "all",
-		})
+		}
+		if selected {
+			// A snapshot left empty by the selection is never swept against, so a second tag stays reported.
+			beside := freePort(t)
+			node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("beside", beside, nil))
+			enrollment["inboundSyncMode"] = "selected"
+			enrollment["inboundTags"] = []string{find(t, node, port).Tag, find(t, node, beside).Tag}
+		}
+		obj := master.call(http.MethodPost, "/panel/api/nodes/add", enrollment)
 		if err := json.Unmarshal(obj, &enrolled); err != nil || enrolled.Id == 0 {
 			t.Fatalf("node enrollment = %s: %v", obj, err)
 		}
@@ -118,7 +126,7 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 	}{{"imported, never pushed", false}, {"pushed once before", true}} {
 		t.Run("remark edit/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			pr, port := setup(t, tc.pushedOnce)
+			pr, port := setup(t, false, tc.pushedOnce)
 			pr.master.start()
 			edit(t, pr.master, port, map[string]any{"remark": "edited-after-restart"})
 			converge(pr, port, "the edited remark", func(ib inboundView) bool { return ib.Remark == "edited-after-restart" })
@@ -126,14 +134,14 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 		// An inbound without clients would be pushed again by the empty-snapshot guard (#6734).
 		t.Run("client add/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			pr, port := setup(t, tc.pushedOnce, "staying")
+			pr, port := setup(t, false, tc.pushedOnce, "staying")
 			pr.master.start()
 			addClient(t, pr.master, port, "late-client")
 			converge(pr, port, "the added client", func(ib inboundView) bool { return hasAll(ib.emails(), "late-client", "staying") })
 		})
 		t.Run("client detach/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			pr, port := setup(t, tc.pushedOnce, "leaving", "staying")
+			pr, port := setup(t, false, tc.pushedOnce, "leaving", "staying")
 			pr.master.start()
 			pr.master.call(http.MethodPost, "/panel/api/clients/leaving/detach", map[string]any{"inboundIds": []int{find(t, pr.master, port).Id}})
 			converge(pr, port, "the detached client", func(ib inboundView) bool {
@@ -142,7 +150,7 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 		})
 		t.Run("unedited alias keeps a client added on the node/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			pr, port := setup(t, tc.pushedOnce, "staying")
+			pr, port := setup(t, false, tc.pushedOnce, "staying")
 			addClient(t, pr.node, port, "node-only")
 			// With the node down the other inbound stays pending, so the first contact is a
 			// reconcile that finds the alias and not a clean sync that imports the client.
@@ -158,4 +166,16 @@ func TestAliasedInboundKeepsMasterEditsAcrossRestart(t *testing.T) {
 			}
 		})
 	}
+	// The selection lists the old tag only, and a restarted master has no runtime that learned the
+	// new one: read as a deletion, the rename cost the master the inbound and its clients.
+	t.Run("selected node keeps the renamed inbound across a master restart", func(t *testing.T) {
+		t.Parallel()
+		pr, port := setup(t, true, false, "staying")
+		addClient(t, pr.node, port, "node-only")
+		pr.master.start()
+		eventually(t, settleTimeout, "the renamed inbound's new client reaches the master", func() (bool, string) {
+			ib, found := pr.masterInbound(port)
+			return found && hasAll(ib.emails(), "node-only", "staying"), fmt.Sprintf("found=%t emails=%v", found, ib.emails())
+		})
+	})
 }
