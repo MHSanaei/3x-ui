@@ -284,8 +284,8 @@ func TestDisabledDirtyNodeConfigIsNotDispatched(t *testing.T) {
 	}
 }
 
-// Adding a tag to a clean node's selection has nothing to push (#7841), and an inbound the node
-// serves under another tag must survive it: only the kept runtime knows that tag.
+// Adding a tag to a clean node's selection has nothing to push (#7841): the new inbound arrives
+// without a write, and the runtime keeps the tag it learned for one served under another name.
 func TestNodeSelectionGrowthImportsWithoutPushing(t *testing.T) {
 	for _, tc := range []struct{ name, caps string }{
 		{"legacy snapshot", ""},
