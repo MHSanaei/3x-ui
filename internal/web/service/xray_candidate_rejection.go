@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -343,9 +344,17 @@ func xrayBaseDependencies() [32]byte {
 func xrayCandidateDependencies(config *xray.Config) [32]byte {
 	paths, asset := xrayBaseDependencyPaths()
 	scanXrayConfigFiles(config, paths, asset)
-	scheduled := map[string]struct{}{}
-	visitScheduledGeofiles(config, xrayAssetPathAdder(scheduled, xrayAssetDirs()))
-	return hashDependencyPaths(paths, scheduled)
+	presenceOnly := map[string]struct{}{}
+	addPresenceOnly := xrayAssetPathAdder(presenceOnly, xrayAssetDirs())
+	visitScheduledGeofiles(config, addPresenceOnly)
+	hasUnscheduled := false
+	visitUnscheduledGeofiles(config, func(string) { hasUnscheduled = true })
+	if hasUnscheduled {
+		if legacy, err := xrayBinaryRequiresUnscheduledGeodata(context.Background(), xray.GetBinaryPath()); err == nil && legacy {
+			visitUnscheduledGeofiles(config, addPresenceOnly)
+		}
+	}
+	return hashDependencyPaths(paths, presenceOnly)
 }
 
 // scanXrayConfigFiles finds ordinary certificate and geo database dependencies.

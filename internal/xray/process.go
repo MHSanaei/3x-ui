@@ -1250,16 +1250,29 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	return nil
 }
 
+// ProbeVersion runs binaryPath with -version under xrayVersionTimeout and returns its version token.
+func ProbeVersion(ctx context.Context, binaryPath string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, xrayVersionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, binaryPath, "-version").Output()
+	if err != nil {
+		return "", err
+	}
+	fields := bytes.Fields(out)
+	if len(fields) < 2 {
+		return "", errors.New("unexpected xray -version output")
+	}
+	return string(fields[1]), nil
+}
+
 // refreshVersion updates the version string by running the Xray binary with -version.
 func (p *process) refreshVersion() {
-	version := "Unknown"
-	ctx, cancel := context.WithTimeout(context.Background(), xrayVersionTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, GetBinaryPath(), "-version")
-	if data, err := cmd.Output(); err == nil {
-		if datas := bytes.Split(data, []byte(" ")); len(datas) > 1 {
-			version = string(datas[1])
-		}
+	version, err := ProbeVersion(context.Background(), GetBinaryPath())
+	if err != nil {
+		version = "Unknown"
 	}
 	p.mu.Lock()
 	p.version = version

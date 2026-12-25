@@ -3,8 +3,10 @@ package xray
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -271,4 +273,77 @@ func TestProcessExecutableIdentityNegativeCacheAndExitRace(t *testing.T) {
 			t.Fatalf("post-exit cached identity = %q, want empty", got)
 		}
 	})
+}
+
+func TestExecutableIdentityForPathAndProbeVersion(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "xray-probe")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if _, err := ExecutableIdentityForPath(bin); err == nil {
+		t.Fatal("missing binary unexpectedly returned an identity")
+	}
+	if _, err := ExecutableIdentityForPath(dir); err == nil {
+		t.Fatal("directory unexpectedly returned an identity")
+	}
+
+	buildProbe := func(out string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "main.go")
+		code := `package main
+import (
+	"fmt"
+	"os"
+)
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-version" {
+		if out := os.Getenv("TEST_PROBE_OUT"); out != "" {
+			fmt.Print(out)
+			return
+		}
+		fmt.Println("Xray 26.10.21 (test)")
+		return
+	}
+	os.Exit(1)
+}
+`
+		if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("go", "build", "-o", out, src)
+		if outBytes, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build probe helper: %v: %s", err, outBytes)
+		}
+	}
+
+	buildProbe(bin)
+	queryPath := bin
+	if runtime.GOOS == "windows" {
+		queryPath = strings.TrimSuffix(bin, ".exe")
+	}
+	id1, err := ExecutableIdentityForPath(queryPath)
+	if err != nil || !strings.HasPrefix(id1, "sha256:") {
+		t.Fatalf("ExecutableIdentityForPath = %q, %v; want sha256 identity", id1, err)
+	}
+
+	ver, err := ProbeVersion(context.Background(), queryPath)
+	if err != nil || ver != "26.10.21" {
+		t.Fatalf("ProbeVersion = %q, %v; want 26.10.21", ver, err)
+	}
+
+	t.Setenv("TEST_PROBE_OUT", "single-token\n")
+	if _, err := ProbeVersion(context.Background(), queryPath); err == nil {
+		t.Fatal("malformed -version output unexpectedly succeeded")
+	}
+	t.Setenv("TEST_PROBE_OUT", "")
+
+	other := filepath.Join(dir, "other-file")
+	if err := os.WriteFile(other, []byte(fmt.Sprintf("different-%d", time.Now().UnixNano())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id2, err := ExecutableIdentityForPath(other)
+	if err != nil || id2 == id1 {
+		t.Fatalf("replacement identity = %q, %v; want distinct from %q", id2, err, id1)
+	}
 }

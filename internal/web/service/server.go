@@ -1328,6 +1328,11 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
+	// Download databases required by the staged candidate before CheckConfig, outside the serving lock.
+	if err := downloadMissingGeofilesForBinaryContext(context.Background(), xrayConfig, staged); err != nil {
+		panelOpenVPN.Release(xrayConfig.OpenVPN)
+		return fmt.Errorf("xray %s failed to download required geo databases and was not installed: %w", version, err)
+	}
 	checkErr := xray.CheckConfig(staged, xrayConfig)
 	panelOpenVPN.Release(xrayConfig.OpenVPN)
 	if checkErr != nil {

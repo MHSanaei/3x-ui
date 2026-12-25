@@ -134,12 +134,102 @@ func fetchedOnDemand(name string) bool {
 	return geofilesInstallIntoCoreAssets() && !xrayAssetExists(name)
 }
 
+type xrayBinaryVersionCache struct {
+	mu      sync.Mutex
+	entries map[string]string
+}
+
+const maxXrayBinaryVersionCacheEntries = 16
+
+var (
+	xrayCandidateVersions  = &xrayBinaryVersionCache{entries: map[string]string{}}
+	probeXrayBinaryVersion = xray.ProbeVersion
+	xrayBinaryIdentity     = xray.ExecutableIdentityForPath
+)
+
+func (c *xrayBinaryVersionCache) get(digest string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	version, ok := c.entries[digest]
+	return version, ok
+}
+
+func (c *xrayBinaryVersionCache) set(digest, version string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) >= maxXrayBinaryVersionCacheEntries {
+		clear(c.entries)
+	}
+	c.entries[digest] = version
+}
+
+// xrayBinaryVersion probes binaryPath and caches the result only for its exact SHA-256 identity.
+func xrayBinaryVersion(ctx context.Context, binaryPath string) (string, error) {
+	digestBefore, err := xrayBinaryIdentity(binaryPath)
+	if err != nil {
+		return "", err
+	}
+	if cached, ok := xrayCandidateVersions.get(digestBefore); ok {
+		return cached, nil
+	}
+	version, err := probeXrayBinaryVersion(ctx, binaryPath)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := compareXrayCoreVersions(version, unscheduledGeodataStatRemovedVersion); !ok {
+		return "", errors.New("unrecognized xray core version")
+	}
+	digestAfter, err := xrayBinaryIdentity(binaryPath)
+	if err != nil || digestAfter != digestBefore {
+		return "", errors.New("xray binary changed during version probe")
+	}
+	xrayCandidateVersions.set(digestBefore, version)
+	return version, nil
+}
+
+func xrayBinaryRequiresUnscheduledGeodata(ctx context.Context, binaryPath string) (bool, error) {
+	version, err := xrayBinaryVersion(ctx, binaryPath)
+	if err != nil {
+		return false, err
+	}
+	return xrayCoreRequiresUnscheduledGeodata(version), nil
+}
+
 // missingGeofiles lists the databases cfg names that the panel has yet to download.
 func missingGeofiles(cfg *xray.Config) []string {
+	return missingGeofilesForBinary(context.Background(), cfg, xray.GetBinaryPath())
+}
+
+func missingGeofilesForBinary(ctx context.Context, cfg *xray.Config, binaryPath string) []string {
 	named := map[string]struct{}{}
 	add := func(name string) { named[name] = struct{}{} }
 	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
 	visitScheduledGeofiles(cfg, add)
+
+	var unscheduledMissing []string
+	unscheduledSeen := map[string]struct{}{}
+	visitUnscheduledGeofiles(cfg, func(name string) {
+		if _, ok := named[name]; ok {
+			return
+		}
+		if _, ok := unscheduledSeen[name]; ok {
+			return
+		}
+		unscheduledSeen[name] = struct{}{}
+		if fetchedOnDemand(name) {
+			unscheduledMissing = append(unscheduledMissing, name)
+		}
+	})
+	if len(unscheduledMissing) > 0 {
+		if legacy, err := xrayBinaryRequiresUnscheduledGeodata(ctx, binaryPath); err != nil {
+			logger.Warningf("skipping unscheduled geodata lookup: unable to determine candidate xray version: %v", err)
+		} else if legacy {
+			for _, name := range unscheduledMissing {
+				named[name] = struct{}{}
+			}
+		}
+	}
+
 	var missing []string
 	for name := range named {
 		if fetchedOnDemand(name) {
@@ -153,10 +243,17 @@ func missingGeofiles(cfg *xray.Config) []string {
 // downloadMissingGeofilesContext coalesces concurrent geofile downloads through
 // xrayGeofileFetches and stops waiting if ctx is canceled.
 func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config) error {
+	return downloadMissingGeofilesForBinaryContext(ctx, cfg, xray.GetBinaryPath())
+}
+
+func downloadMissingGeofilesForBinaryContext(ctx context.Context, cfg *xray.Config, binaryPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	missing := missingGeofiles(cfg)
+	missing := missingGeofilesForBinary(ctx, cfg, binaryPath)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(missing) == 0 {
 		return nil
 	}

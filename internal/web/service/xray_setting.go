@@ -29,9 +29,10 @@ type XraySettingService struct {
 }
 
 const (
-	unencryptedOutboundProhibitedError = "without TLS or other encryption is prohibited unless the server address is a private IP or domain"
-	unencryptedOutboundMinimumVersion  = "26.7.11"
-	narrowedPrivateIPMinimumVersion    = "26.10.29"
+	unencryptedOutboundProhibitedError   = "without TLS or other encryption is prohibited unless the server address is a private IP or domain"
+	unencryptedOutboundMinimumVersion    = "26.7.11"
+	narrowedPrivateIPMinimumVersion      = "26.10.29"
+	unscheduledGeodataStatRemovedVersion = "26.10.31"
 )
 
 // legacyPrivateIPPrefixes is the "private" set xray-core 26.7.11 to 26.10.28 let an unencrypted
@@ -203,17 +204,25 @@ func checkTemplateLuaScripts(cfg *xray.Config) error {
 	return nil
 }
 
-type xrayGeodataSchedule struct {
-	Cron   string `json:"cron"`
+type xrayGeodataConfig struct {
+	Cron   *string `json:"cron"`
 	Assets []struct {
 		File string `json:"file"`
 	} `json:"assets"`
 }
 
-func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
-	var geodata xrayGeodataSchedule
-	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
-		return xrayGeodataSchedule{}, false
+func parseGeodata(raw []byte) (xrayGeodataConfig, bool) {
+	var geodata xrayGeodataConfig
+	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil {
+		return xrayGeodataConfig{}, false
+	}
+	return geodata, true
+}
+
+func parseScheduledGeodata(raw []byte) (xrayGeodataConfig, bool) {
+	geodata, ok := parseGeodata(raw)
+	if !ok || geodata.Cron == nil || *geodata.Cron == "" {
+		return xrayGeodataConfig{}, false
 	}
 	return geodata, true
 }
@@ -231,6 +240,28 @@ func visitScheduledGeofiles(config *xray.Config, visit func(string)) {
 	}
 }
 
+// visitUnscheduledGeofiles visits assets when cron is omitted or null; explicit "" fails cron parsing first.
+func visitUnscheduledGeofiles(config *xray.Config, visit func(string)) {
+	if config == nil {
+		return
+	}
+	geodata, ok := parseGeodata(config.Geodata)
+	if !ok || geodata.Cron != nil {
+		return
+	}
+	for _, asset := range geodata.Assets {
+		if asset.File != "" {
+			visit(asset.File)
+		}
+	}
+}
+
+// xrayCoreRequiresUnscheduledGeodata reports cores before v26.10.31 (#7267) that stat every geodata asset at Build.
+func xrayCoreRequiresUnscheduledGeodata(version string) bool {
+	comparison, ok := compareXrayCoreVersions(version, unscheduledGeodataStatRemovedVersion)
+	return ok && comparison < 0
+}
+
 // checkTemplateGeodata applies the checks xray-core 26.10.29 (#7267) runs on a scheduled geodata
 // section only when the core starts, where a refusal stops every inbound.
 func checkTemplateGeodata(raw []byte) error {
@@ -246,7 +277,7 @@ func checkTemplateGeodata(raw []byte) error {
 			return common.NewError(`xray template geodata: file extension must be .dat, not "` + asset.File + `".`)
 		}
 	}
-	schedule, err := cron.ParseStandard(geodata.Cron)
+	schedule, err := cron.ParseStandard(*geodata.Cron)
 	if err != nil {
 		return common.NewError("xray template geodata: invalid geodata cron:", err)
 	}
