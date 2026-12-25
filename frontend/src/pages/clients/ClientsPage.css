@@ -409,6 +409,11 @@
   padding-inline-end: 4px;
 }
 
+/* The name columns are sized against the table's own width (cqw). */
+.clients-table {
+  container-type: inline-size;
+}
+
 /* Resizable table column headers. */
 .clients-page .ant-table-thead > tr > th.resizable-th {
   position: relative;
