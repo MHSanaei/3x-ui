@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,4 +204,183 @@ func measureVLESSPayload(port int, credential string, target *httptest.Server) (
 		return payloadBytes{}, fmt.Errorf("unexpected proxy payload status=%d bytes=%d", response.StatusCode, len(got))
 	}
 	return payloadBytes{up: int64(len(payload)), down: int64(len(wire))}, nil
+}
+
+func TestNodePermittedReaddIdentityConvergesAndDeletes(t *testing.T) {
+	bin := panelBinary(t)
+	if os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
+		t.Skip("requires Xray")
+	}
+	master := newPanel(t, bin, "readd-master")
+	peerA := newPanel(t, bin, "readd-peer-a")
+	peerB := newPanel(t, bin, "readd-peer-b")
+	tokenA := peerA.mintToken("readd-a", "node-sync")
+	tokenB := peerB.mintToken("readd-b", "node-sync")
+	peerA.start()
+	peerB.start()
+	master.start()
+
+	addNode := func(name string, peer *panel, token string) int {
+		t.Helper()
+		raw := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+			"name": name, "scheme": "http", "address": "127.0.0.1", "port": peer.port,
+			"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
+		})
+		var created struct {
+			Id int `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &created); err != nil || created.Id <= 0 {
+			t.Fatalf("add node %s: err=%v raw=%s", name, err, raw)
+		}
+		return created.Id
+	}
+	nodeAID := addNode("peer-a", peerA, tokenA)
+	nodeBID := addNode("peer-b", peerB, tokenB)
+
+	portA, portB := freePort(t), freePort(t)
+	var ibA, ibB inboundView
+	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("peer-a-in", portA, &nodeAID)), &ibA); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("peer-b-in", portB, &nodeBID)), &ibB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, settleTimeout, "both peers receive their inbounds", func() (bool, string) {
+		_, okA := peerA.inboundOnPort(portA)
+		_, okB := peerB.inboundOnPort(portB)
+		return okA && okB, fmt.Sprintf("peerA=%t peerB=%t", okA, okB)
+	})
+
+	getRecord := func(p *panel, email string) model.ClientRecord {
+		t.Helper()
+		var resp struct {
+			Client model.ClientRecord `json:"client"`
+		}
+		if err := json.Unmarshal(p.call(http.MethodGet, "/panel/api/clients/get/"+email, nil), &resp); err != nil {
+			t.Fatalf("%s get %s: %v", p.name, email, err)
+		}
+		return resp.Client
+	}
+
+	const earlierTs = int64(1700000000000)
+	const singleEmail = "readd-single@example.test"
+	const bulkEmail = "readd-bulk@example.test"
+	for _, spec := range []struct {
+		email string
+		subID string
+	}{
+		{singleEmail, "sub-readd-single"},
+		{bulkEmail, "sub-readd-bulk"},
+	} {
+		c := vlessClient(spec.email)
+		c["subId"] = spec.subID
+		c["created_at"] = earlierTs
+		master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+			"client": c, "inboundIds": []int{ibA.Id},
+		})
+	}
+	eventually(t, settleTimeout, "peer A stores both clients with original CreatedAt", func() (bool, string) {
+		ib, ok := peerA.inboundOnPort(portA)
+		if !ok || ib.client(singleEmail) == nil || ib.client(bulkEmail) == nil {
+			return false, "waiting for peer A clients"
+		}
+		return getRecord(peerA, singleEmail).CreatedAt == earlierTs && getRecord(peerA, bulkEmail).CreatedAt == earlierTs, "checking timestamps"
+	})
+
+	// Permitted re-add onto fresh peer B with omitted created_at (single create + bulkCreate).
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client":     map[string]any{"email": strings.ToUpper(singleEmail), "subId": "sub-readd-single", "enable": true},
+		"inboundIds": []int{ibB.Id},
+	})
+	master.call(http.MethodPost, "/panel/api/clients/bulkCreate", []map[string]any{{
+		"client":     map[string]any{"email": bulkEmail, "subId": "sub-readd-bulk", "enable": true},
+		"inboundIds": []int{ibB.Id},
+	}})
+
+	eventually(t, settleTimeout, "peer B receives both re-added clients", func() (bool, string) {
+		ib, ok := peerB.inboundOnPort(portB)
+		return ok && ib.client(singleEmail) != nil && ib.client(bulkEmail) != nil, "waiting for peer B"
+	})
+	for _, email := range []string{singleEmail, bulkEmail} {
+		masterRec := getRecord(master, email)
+		recA := getRecord(peerA, email)
+		recB := getRecord(peerB, email)
+		if masterRec.CreatedAt != earlierTs || recA.CreatedAt != earlierTs || recB.CreatedAt != earlierTs {
+			t.Fatalf("%s CreatedAt drift: master=%d peerA=%d peerB=%d want=%d",
+				email, masterRec.CreatedAt, recA.CreatedAt, recB.CreatedAt, earlierTs)
+		}
+		if recA.ClientDeleteIdentity() != masterRec.ClientDeleteIdentity() || recB.ClientDeleteIdentity() != masterRec.ClientDeleteIdentity() {
+			t.Fatalf("%s delete identity mismatch across peers", email)
+		}
+	}
+
+	// Capture original identity before permanent deletion for negative safety control below.
+	oldRec := getRecord(master, singleEmail)
+	oldIdentity := oldRec.ClientDeleteIdentity()
+
+	// Permanently delete single via /clients/del and bulk via /clients/bulkDel.
+	master.call(http.MethodPost, "/panel/api/clients/del/"+singleEmail, nil)
+	master.call(http.MethodPost, "/panel/api/clients/bulkDel", map[string]any{"emails": []string{bulkEmail}})
+
+	eventually(t, 2*settleTimeout, "both peers remove permanently deleted clients with zero quarantined tickets", func() (bool, string) {
+		ibPeerA, okA := peerA.inboundOnPort(portA)
+		ibPeerB, okB := peerB.inboundOnPort(portB)
+		if !okA || !okB {
+			return false, "missing peer inbound"
+		}
+		if ibPeerA.client(singleEmail) != nil || ibPeerA.client(bulkEmail) != nil ||
+			ibPeerB.client(singleEmail) != nil || ibPeerB.client(bulkEmail) != nil {
+			return false, "client still present on a peer"
+		}
+		db, closeDB := master.openDB(true)
+		defer closeDB()
+		var rows []model.NodePendingClientDelete
+		if err := db.Find(&rows).Error; err != nil {
+			return false, err.Error()
+		}
+		for _, row := range rows {
+			if row.RecoveryState == "receiver_identity_mismatch" {
+				t.Fatalf("unexpected receiver_identity_mismatch quarantine on node %d email %q", row.NodeId, row.Email)
+			}
+		}
+		if len(rows) != 0 {
+			return false, fmt.Sprintf("pending=%d", len(rows))
+		}
+		var dirtyCount int64
+		if err := db.Model(&model.Node{}).Where("config_dirty = ?", true).Count(&dirtyCount).Error; err != nil {
+			return false, err.Error()
+		}
+		return dirtyCount == 0, fmt.Sprintf("dirtyNodes=%d", dirtyCount)
+	})
+	for _, peer := range []*panel{peerA, peerB} {
+		api := &xray.XrayAPI{}
+		if err := api.Init(peer.corePort); err != nil {
+			t.Fatalf("%s XrayAPI init: %v", peer.name, err)
+		}
+		t.Cleanup(api.Close)
+		for _, email := range []string{singleEmail, bulkEmail} {
+			present, err := api.HasInboundUser(t.Context(), email)
+			if err != nil || present {
+				t.Fatalf("%s runtime still holds %s: present=%t err=%v", peer.name, email, present, err)
+			}
+		}
+	}
+
+	// Negative safety control: recreating same email as a new incarnation must reject the old delete identity.
+	recreated := vlessClient(singleEmail)
+	recreated["subId"] = "sub-readd-single"
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client": recreated, "inboundIds": []int{ibB.Id},
+	})
+	eventually(t, settleTimeout, "peer B stores recreated incarnation", func() (bool, string) {
+		ib, ok := peerB.inboundOnPort(portB)
+		return ok && ib.client(singleEmail) != nil, "waiting for recreated client"
+	})
+	remoteB := runtime.NewRemote(&model.Node{
+		Name: "check-peer-b", Scheme: "http", Address: "127.0.0.1", Port: peerB.port,
+		BasePath: "/", ApiToken: tokenB, Enable: true, AllowPrivateAddress: true,
+	}, nil)
+	if _, _, err := remoteB.BindClientDelete(t.Context(), singleEmail, oldIdentity); !errors.Is(err, runtime.ErrNodeDeleteBindingMismatch) {
+		t.Fatalf("stale delete identity on recreated client = %v, want ErrNodeDeleteBindingMismatch", err)
+	}
 }

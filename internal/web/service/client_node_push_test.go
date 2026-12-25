@@ -1,15 +1,25 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -277,5 +287,259 @@ func TestNodeClientCapacityPreservesPermanentDelete(t *testing.T) {
 	}
 	if got := node.hitCount("/clients/del/"); got != 1 {
 		t.Fatalf("reconcile sent %d permanent deletes after saturation, want one", got)
+	}
+}
+
+func TestAddInboundClientTransmitsStampedAndReusedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		caps     string
+		rawEntry string
+		queued   bool
+	}{
+		{
+			name:     "direct-json-absent-fields",
+			caps:     wirecodec.CapBoundClientDelete,
+			rawEntry: `{"id":"11111111-1111-1111-1111-111111111111","email":"direct-json@example.test","enable":true}`,
+		},
+		{
+			name:     "direct-proto-zero-and-whitespace",
+			caps:     wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf,
+			rawEntry: `{"id":"22222222-2222-2222-2222-222222222222","email":"direct-proto@example.test","enable":true,"created_at":0,"subId":"   "}`,
+		},
+		{
+			name:     "direct-json-null-timestamp",
+			caps:     wirecodec.CapBoundClientDelete,
+			rawEntry: `{"id":"33333333-3333-3333-3333-333333333333","email":"direct-null@example.test","enable":true,"created_at":null,"subId":""}`,
+		},
+		{
+			name:     "queued-proto-absent-fields",
+			caps:     wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf,
+			rawEntry: `{"id":"44444444-4444-4444-4444-444444444444","email":"queued-proto@example.test","enable":true}`,
+			queued:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			mgr := useTestRuntimeManager(t)
+			var mu sync.Mutex
+			var captured []ClientCreatePayload
+			var protoHits int
+			tags := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(wirecodec.CapsHeader, tc.caps)
+				if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") || strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+					mu.Lock()
+					list := make([]map[string]any, 0, len(tags))
+					for tag, id := range tags {
+						list = append(list, map[string]any{"id": id, "tag": tag})
+					}
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": list})
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/clients/add") {
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					var payload ClientCreatePayload
+					if wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
+						var pbReq nodepb.ClientCreateRequest
+						if err := proto.Unmarshal(raw, &pbReq); err != nil {
+							http.Error(w, err.Error(), http.StatusBadRequest)
+							return
+						}
+						c, _, _ := runtime.ClientFromProto(pbReq.Client)
+						payload = ClientCreatePayload{Client: c}
+						mu.Lock()
+						protoHits++
+						mu.Unlock()
+					} else if err := json.Unmarshal(raw, &payload); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					captured = append(captured, payload)
+					mu.Unlock()
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			node := reconcileTestNode(t, srv, "stamp-"+tc.name, "all", nil)
+			rt := runtime.NewRemote(node, nil)
+			mgr.SetRuntimeOverride(node.Id, rt)
+			dupSeed := model.Client{Email: "dup-seed@example.test", ID: uuid.NewString(), SubID: "dup-sub", Enable: true, CreatedAt: 1690000000000}
+			ib := nodeInbound(t, node.Id, 53501, []model.Client{dupSeed})
+			tags[ib.Tag] = 301
+
+			clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+			if tc.queued {
+				var queued queuedClientCreate
+				add := &model.Inbound{Id: ib.Id, Protocol: ib.Protocol, Settings: `{"clients":[` + tc.rawEntry + `]}`}
+				if _, err := clientSvc.addInboundClient(inboundSvc, add, false, &queued, nil); err != nil {
+					t.Fatalf("queued addInboundClient: %v", err)
+				}
+				if _, err := clientSvc.pushClientCreates(t.Context(), []queuedClientCreate{queued}); err != nil {
+					t.Fatalf("pushClientCreates: %v", err)
+				}
+			} else {
+				// Prepend an already-present client to confirm dedup stays aligned with stamped payloads.
+				dupJSON, err := json.Marshal(dupSeed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				add := &model.Inbound{Id: ib.Id, Protocol: ib.Protocol, Settings: `{"clients":[` + string(dupJSON) + `,` + tc.rawEntry + `]}`}
+				if _, err := clientSvc.AddInboundClient(inboundSvc, add); err != nil {
+					t.Fatalf("AddInboundClient: %v", err)
+				}
+			}
+
+			var parsed struct {
+				Email string `json:"email"`
+			}
+			if err := json.Unmarshal([]byte(tc.rawEntry), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			rec := lookupClientRecord(t, parsed.Email)
+			if rec.CreatedAt <= 0 || strings.TrimSpace(rec.SubID) == "" {
+				t.Fatalf("master record missing stamped identity: createdAt=%d subId=%q", rec.CreatedAt, rec.SubID)
+			}
+			saved, ok := settingsClient(t, ib.Id, parsed.Email)
+			if !ok {
+				t.Fatal("client missing from inbound settings")
+			}
+			mu.Lock()
+			got := append([]ClientCreatePayload(nil), captured...)
+			hits := protoHits
+			mu.Unlock()
+			if strings.Contains(tc.caps, wirecodec.CapProtobuf) && hits == 0 {
+				t.Fatal("expected protobuf wire request")
+			}
+			if len(got) != 1 {
+				t.Fatalf("captured %d remote adds, want 1", len(got))
+			}
+			wire := got[0].Client
+			if wire.Email != rec.Email || wire.CreatedAt != rec.CreatedAt || wire.SubID != rec.SubID {
+				t.Fatalf("transmitted identity = (%q, %d, %q), want committed (%q, %d, %q)",
+					wire.Email, wire.CreatedAt, wire.SubID, rec.Email, rec.CreatedAt, rec.SubID)
+			}
+			if saved.CreatedAt != rec.CreatedAt || saved.SubID != rec.SubID {
+				t.Fatalf("settings identity = (%d, %q), want (%d, %q)", saved.CreatedAt, saved.SubID, rec.CreatedAt, rec.SubID)
+			}
+		})
+	}
+
+	// Re-adding an existing client through direct and queued addInboundClient must reuse
+	// canonical Email and earlier CreatedAt in Settings, ClientRecord, wire payload, and delivered FP.
+	for _, queued := range []bool{false, true} {
+		name := "reused-existing-direct"
+		if queued {
+			name = "reused-existing-queued"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			mgr := useTestRuntimeManager(t)
+			var mu sync.Mutex
+			var captured []ClientCreatePayload
+			tags := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(wirecodec.CapsHeader, wirecodec.CapBoundClientDelete+","+wirecodec.CapProtobuf)
+				if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") || strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+					mu.Lock()
+					list := make([]map[string]any, 0, len(tags))
+					for tag, id := range tags {
+						list = append(list, map[string]any{"id": id, "tag": tag})
+					}
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": list})
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/clients/add") {
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					var pbReq nodepb.ClientCreateRequest
+					if err := proto.Unmarshal(raw, &pbReq); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					c, _, _ := runtime.ClientFromProto(pbReq.Client)
+					mu.Lock()
+					captured = append(captured, ClientCreatePayload{Client: c})
+					mu.Unlock()
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			node := reconcileTestNode(t, srv, "reuse-"+name, "all", nil)
+			rt := runtime.NewRemote(node, nil)
+			mgr.SetRuntimeOverride(node.Id, rt)
+			localIb := mkInbound(t, 53511, model.VLESS, `{"clients":[]}`)
+			remoteIb := nodeInbound(t, node.Id, 53512, nil)
+			tags[remoteIb.Tag] = 401
+
+			const (
+				canonicalEmail = "ReusedAdd@example.test"
+				subID          = "reused-add-sub"
+				earlierTs      = int64(1700000000000)
+			)
+			clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+			if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: canonicalEmail, ID: uuid.NewString(), SubID: subID, Enable: true, CreatedAt: earlierTs},
+				InboundIds: []int{localIb.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Seed initial delivered fingerprint so advancePushedInbound verifies the exact final Settings.
+			if err := setInboundDeliveredFingerprintTx(database.GetDB(), remoteIb.Id, node.Id, runtime.InboundWireFingerprint(remoteIb, node.Id)); err != nil {
+				t.Fatal(err)
+			}
+			rt.RecordAdoptedInbound(remoteIb)
+
+			raw := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"subId":%q,"enable":true}]}`,
+				lookupClientRecord(t, canonicalEmail).UUID, strings.ToLower(canonicalEmail), subID)
+			add := &model.Inbound{Id: remoteIb.Id, Protocol: remoteIb.Protocol, Settings: raw}
+			if queued {
+				var q queuedClientCreate
+				if _, err := clientSvc.addInboundClient(inboundSvc, add, false, &q, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := clientSvc.pushClientCreates(t.Context(), []queuedClientCreate{q}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := clientSvc.AddInboundClient(inboundSvc, add); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			updatedIb, err := inboundSvc.GetInbound(remoteIb.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, ok := settingsClient(t, remoteIb.Id, canonicalEmail)
+			if !ok || saved.CreatedAt != earlierTs {
+				t.Fatalf("remote settings = (%v, %d), want (%q, %d)", ok, saved.CreatedAt, canonicalEmail, earlierTs)
+			}
+			wantFP := runtime.InboundWireFingerprint(updatedIb, node.Id)
+			if updatedIb.NodeDeliveredFp != wantFP {
+				t.Fatalf("NodeDeliveredFp = %q, want final committed FP %q", updatedIb.NodeDeliveredFp, wantFP)
+			}
+			mu.Lock()
+			got := append([]ClientCreatePayload(nil), captured...)
+			mu.Unlock()
+			if len(got) != 1 || got[0].Client.Email != canonicalEmail || got[0].Client.CreatedAt != earlierTs || got[0].Client.SubID != subID {
+				t.Fatalf("transmitted reused client = %+v, want (%q, %d, %q)", got, canonicalEmail, earlierTs, subID)
+			}
+		})
 	}
 }

@@ -817,33 +817,42 @@ func (s *InboundService) GetAllEmails() ([]string, error) {
 	return emails, nil
 }
 
-// emailSubIDsForClients returns lower(email)→subId for just the emails being
-// checked. One clients row owns an email's identity, so the answer no longer
-// needs a scan of every inbound's settings JSON (#6252).
-func (s *InboundService) emailSubIDsForClients(clients []model.Client) (map[string]string, error) {
+type existingClientIdentity struct {
+	Email     string
+	SubID     string `gorm:"column:sub_id"`
+	CreatedAt int64  `gorm:"column:created_at"`
+}
+
+func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[string]existingClientIdentity, error) {
 	emails := make([]string, 0, len(clients))
 	for i := range clients {
-		emails = append(emails, clients[i].Email)
-	}
-	result := make(map[string]string, len(emails))
-	db := database.GetDB()
-	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
-		var rows []struct {
-			Email string
-			SubID string `gorm:"column:sub_id"`
+		if clients[i].Email != "" {
+			emails = append(emails, clients[i].Email)
 		}
-		err := db.Model(&model.ClientRecord{}).
-			Select("email, sub_id").
+	}
+	result := make(map[string]existingClientIdentity, len(emails))
+	if len(emails) == 0 {
+		return result, nil
+	}
+	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
+		var rows []existingClientIdentity
+		if err := db.Model(&model.ClientRecord{}).
+			Select("email, sub_id, created_at").
 			Where("LOWER(email) IN ? OR email IN ?", batch, batch).
-			Scan(&rows).Error
-		if err != nil {
+			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			result[strings.ToLower(r.Email)] = r.SubID
+			result[strings.ToLower(r.Email)] = r
 		}
 	}
 	return result, nil
+}
+
+// emailIdentitiesForClients returns lower(email)→identity for just the checked
+// emails using the clients table instead of scanning every inbound's JSON (#6252).
+func (s *InboundService) emailIdentitiesForClients(clients []model.Client) (map[string]existingClientIdentity, error) {
+	return loadExistingClientIdentities(database.GetDB(), clients)
 }
 
 // normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
@@ -1691,12 +1700,19 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
-	existEmail, err := s.clientService.checkEmailsExistForClients(s, clients)
+	existingIdentities, err := s.emailIdentitiesForClients(clients)
 	if err != nil {
 		return inbound, false, err
 	}
-	if existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities); existEmail != "" {
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
+	}
+	if !s.FromNodeSync {
+		for i := range clients {
+			if clients[i].CreatedAt < 0 {
+				return inbound, false, common.NewError("invalid client created_at")
+			}
+		}
 	}
 
 	if inbound.DisableFlow {
@@ -1708,13 +1724,19 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		}
 	}
 
-	// Ensure created_at and updated_at on clients in settings
+	// Ensure created_at and updated_at on clients in settings and normalized delta match.
 	if len(clients) > 0 {
 		var settings map[string]any
 		if err2 := json.Unmarshal([]byte(inbound.Settings), &settings); err2 == nil && settings != nil {
 			now := time.Now().Unix() * 1000
 			updatedClients := make([]model.Client, 0, len(clients))
 			for _, c := range clients {
+				if !s.FromNodeSync {
+					if rec, ok := existingIdentities[strings.ToLower(c.Email)]; ok && rec.SubID != "" && rec.SubID == c.SubID {
+						c.Email = rec.Email
+						c.CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, c.CreatedAt)
+					}
+				}
 				if c.CreatedAt == 0 {
 					c.CreatedAt = now
 				}
@@ -1724,6 +1746,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			settings["clients"] = updatedClients
 			if bs, err3 := json.MarshalIndent(settings, "", "  "); err3 == nil {
 				inbound.Settings = string(bs)
+				clients = updatedClients
 			} else {
 				logger.Debug("Unable to marshal inbound settings with timestamps:", err3)
 			}

@@ -159,3 +159,48 @@ func TestAddInbound_ImportForcedEnableSurvivesDisabledSettingsClient(t *testing.
 		t.Fatalf("frank.Enable = false, want true (import must force-enable even though Settings still says disabled)")
 	}
 }
+
+func TestAddInboundPreservesStampedAndReusedCreatedAt(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+
+	// First import omits created_at: Settings JSON and ClientRecord must store the exact same timestamp.
+	settings1 := `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"ImportAlice","subId":"s-import-alice","enable":true}],"decryption":"none"}`
+	in1, _, err := svc.AddInbound(makeImportInbound("in-9111-tcp", 9111, settings1, nil))
+	if err != nil {
+		t.Fatalf("import inbound #1: %v", err)
+	}
+	rec := lookupClientRecord(t, "ImportAlice")
+	c1, ok := settingsClient(t, in1.Id, "ImportAlice")
+	if !ok || rec.CreatedAt <= 0 || c1.CreatedAt != rec.CreatedAt {
+		t.Fatalf("inbound #1 created_at drifted: settings=%d record=%d", c1.CreatedAt, rec.CreatedAt)
+	}
+
+	// Lower canonical timestamp to simulate an older existing client, then import inbound #2 omitting created_at.
+	const earlierTs = int64(1700000000000)
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", rec.Id).UpdateColumn("created_at", earlierTs).Error; err != nil {
+		t.Fatal(err)
+	}
+	settings2 := `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"importalice","subId":"s-import-alice","enable":true}],"decryption":"none"}`
+	in2, _, err := svc.AddInbound(makeImportInbound("in-9112-tcp", 9112, settings2, nil))
+	if err != nil {
+		t.Fatalf("import inbound #2: %v", err)
+	}
+	c2, ok := settingsClient(t, in2.Id, "ImportAlice")
+	if !ok || c2.CreatedAt != earlierTs {
+		t.Fatalf("inbound #2 did not reuse existing canonical identity: ok=%t createdAt=%d want=%d", ok, c2.CreatedAt, earlierTs)
+	}
+
+	// Explicit earlier historical timestamp on import #3 still lowers canonical CreatedAt.
+	const historicalTs = int64(1600000000000)
+	settings3 := `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"ImportAlice","subId":"s-import-alice","enable":true,"created_at":1600000000000}],"decryption":"none"}`
+	in3, _, err := svc.AddInbound(makeImportInbound("in-9113-tcp", 9113, settings3, nil))
+	if err != nil {
+		t.Fatalf("import inbound #3: %v", err)
+	}
+	c3, ok := settingsClient(t, in3.Id, "ImportAlice")
+	recAfter := lookupClientRecord(t, "ImportAlice")
+	if !ok || c3.CreatedAt != historicalTs || recAfter.CreatedAt != historicalTs {
+		t.Fatalf("historical import failed: settings=%d record=%d want=%d", c3.CreatedAt, recAfter.CreatedAt, historicalTs)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,11 +15,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -1190,5 +1194,288 @@ func TestInboundEnableQueuesBeforeNewerClientEdit(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+type boundPeerSimulator struct {
+	mu           sync.Mutex
+	nextRecID    int
+	tags         map[string]int
+	records      map[string]*model.ClientRecord
+	adds         []ClientCreatePayload
+	protoAdds    int
+	bindMismatch int
+	deletes      int
+	caps         string
+}
+
+func newBoundPeerSimulator(t *testing.T, caps string) (*boundPeerSimulator, *httptest.Server) {
+	t.Helper()
+	sim := &boundPeerSimulator{
+		nextRecID: 1,
+		tags:      map[string]int{},
+		records:   map[string]*model.ClientRecord{},
+		caps:      caps,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(wirecodec.CapsHeader, sim.caps)
+		reply := map[string]any{"success": true}
+		q := r.URL.Query()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/inbounds/catalog"), strings.HasSuffix(r.URL.Path, "/inbounds/list"):
+			sim.mu.Lock()
+			list := make([]map[string]any, 0, len(sim.tags))
+			for tag, id := range sim.tags {
+				list = append(list, map[string]any{"id": id, "tag": tag})
+			}
+			sim.mu.Unlock()
+			reply["obj"] = list
+		case strings.HasSuffix(r.URL.Path, "/clients/add"):
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var payload ClientCreatePayload
+			isProto := wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type"))
+			if isProto {
+				var pbReq nodepb.ClientCreateRequest
+				if err := proto.Unmarshal(raw, &pbReq); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				c, _, _ := runtime.ClientFromProto(pbReq.Client)
+				ids := make([]int, len(pbReq.InboundIds))
+				for i, id := range pbReq.InboundIds {
+					ids[i] = int(id)
+				}
+				payload = ClientCreatePayload{Client: c, InboundIds: ids}
+			} else if err := json.Unmarshal(raw, &payload); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sim.mu.Lock()
+			if isProto {
+				sim.protoAdds++
+			}
+			sim.adds = append(sim.adds, payload)
+			// Mirror receiver CreateWithContext defaulting for omitted CreatedAt/SubID.
+			recClient := payload.Client
+			if recClient.CreatedAt == 0 {
+				recClient.CreatedAt = time.Now().UnixMilli()
+			}
+			if recClient.SubID == "" {
+				recClient.SubID = uuid.NewString()
+			}
+			key := strings.ToLower(recClient.Email)
+			if existing, ok := sim.records[key]; ok {
+				applyClientRecordMerge(existing, recClient.ToRecord())
+			} else {
+				row := recClient.ToRecord()
+				row.Id = sim.nextRecID
+				sim.nextRecID++
+				sim.records[key] = row
+			}
+			sim.mu.Unlock()
+		case r.URL.Path == "/panel/api/clients/get":
+			email := q.Get("email")
+			wantID := q.Get("deleteBinding")
+			sim.mu.Lock()
+			row := sim.records[strings.ToLower(email)]
+			if row == nil {
+				reply["obj"] = map[string]any{"deleteRecordId": 0}
+			} else if wantID == "" {
+				reply["success"] = false
+				reply["obj"] = map[string]string{"deleteBindingState": "original_identity_unavailable"}
+			} else if row.ClientDeleteIdentity() != wantID {
+				sim.bindMismatch++
+				reply["success"] = false
+				reply["obj"] = map[string]string{"deleteBindingState": "receiver_identity_mismatch"}
+			} else {
+				reply["obj"] = map[string]any{
+					"deleteRecordId": row.Id,
+					"deleteVersion":  row.ClientDeleteVersion(),
+				}
+			}
+			sim.mu.Unlock()
+		case r.Method == http.MethodDelete && r.URL.Path == "/panel/api/clients/del":
+			email := q.Get("email")
+			sim.mu.Lock()
+			row := sim.records[strings.ToLower(email)]
+			if row != nil {
+				if fmt.Sprint(row.Id) != q.Get("recordId") || row.ClientDeleteVersion() != q.Get("identity") {
+					sim.mu.Unlock()
+					reply["success"] = false
+					reply["msg"] = "bound delete mismatch"
+					_ = json.NewEncoder(w).Encode(reply)
+					return
+				}
+				delete(sim.records, strings.ToLower(email))
+				sim.deletes++
+				reply["obj"] = map[string]string{"deleteOutcome": "applied"}
+			} else {
+				reply["obj"] = map[string]string{"deleteOutcome": "verified_absent"}
+			}
+			sim.mu.Unlock()
+		case strings.Contains(r.URL.Path, "/inbounds/update/"):
+			_, _ = io.Copy(io.Discard, r.Body)
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	t.Cleanup(srv.Close)
+	return sim, srv
+}
+
+func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) {
+	modes := []struct {
+		name      string
+		caps      string
+		readdPath string
+	}{
+		{name: "json-create-batched", caps: wirecodec.CapBoundClientDelete, readdPath: "create"},
+		{name: "proto-create-batched", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "create"},
+		{name: "json-bulk-create-remote", caps: wirecodec.CapBoundClientDelete, readdPath: "bulkCreate"},
+		{name: "proto-create-tunnel-slow", caps: wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf, readdPath: "wireguard"},
+	}
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			mgr := useTestRuntimeManager(t)
+			simA, srvA := newBoundPeerSimulator(t, tc.caps)
+			simB, srvB := newBoundPeerSimulator(t, tc.caps)
+			nodeA := reconcileTestNode(t, srvA, "peer-a-"+tc.name, "all", nil)
+			nodeB := reconcileTestNode(t, srvB, "peer-b-"+tc.name, "all", nil)
+			rtA := runtime.NewRemote(nodeA, nil)
+			rtB := runtime.NewRemote(nodeB, nil)
+			mgr.SetRuntimeOverride(nodeA.Id, rtA)
+			mgr.SetRuntimeOverride(nodeB.Id, rtB)
+
+			ibA := nodeInbound(t, nodeA.Id, 46101, nil)
+			simA.tags[ibA.Tag] = 101
+			var ibB *model.Inbound
+			if tc.readdPath == "wireguard" {
+				ibB = &model.Inbound{
+					UserId: 1, Tag: fmt.Sprintf("node-%d-wg-46102", nodeB.Id), Enable: true,
+					Port: 46102, Protocol: model.WireGuard, NodeID: &nodeB.Id,
+					Settings: `{"clients":[]}`, StreamSettings: `{}`, Sniffing: `{}`,
+				}
+				if err := database.GetDB().Create(ibB).Error; err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ibB = nodeInbound(t, nodeB.Id, 46102, nil)
+			}
+			simB.tags[ibB.Tag] = 202
+
+			const (
+				email     = "SharedUser@example.test"
+				subID     = "shared-sub-7847"
+				earlierTs = int64(1700000000000)
+			)
+			origUUID := uuid.NewString()
+			clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+			if _, err := clientSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+				Client: model.Client{
+					Email: email, ID: origUUID, SubID: subID, Enable: true, CreatedAt: earlierTs,
+				},
+				InboundIds: []int{ibA.Id},
+			}); err != nil {
+				t.Fatalf("seed create on peer A: %v", err)
+			}
+
+			// Re-add same email (lower-case variant) and matching SubID onto fresh peer B with omitted CreatedAt.
+			readd := ClientCreatePayload{
+				Client:     model.Client{Email: strings.ToLower(email), SubID: subID, Enable: true},
+				InboundIds: []int{ibB.Id},
+			}
+			switch tc.readdPath {
+			case "bulkCreate":
+				res, _, err := clientSvc.BulkCreate(inboundSvc, []ClientCreatePayload{readd})
+				if err != nil || res.Created != 1 {
+					t.Fatalf("BulkCreate re-add on peer B: created=%d skipped=%+v err=%v", res.Created, res.Skipped, err)
+				}
+			default:
+				if _, err := clientSvc.CreateWithContext(t.Context(), inboundSvc, &readd); err != nil {
+					t.Fatalf("CreateWithContext re-add on peer B: %v", err)
+				}
+			}
+
+			masterRec := lookupClientRecord(t, email)
+			if masterRec.CreatedAt != earlierTs {
+				t.Fatalf("master CreatedAt = %d, want %d", masterRec.CreatedAt, earlierTs)
+			}
+			savedB, ok := settingsClient(t, ibB.Id, email)
+			if !ok {
+				t.Fatal("client missing from peer B inbound settings")
+			}
+			if savedB.CreatedAt != earlierTs || savedB.Email != email {
+				t.Fatalf("peer B settings client = (%q, %d), want (%q, %d)", savedB.Email, savedB.CreatedAt, email, earlierTs)
+			}
+			simB.mu.Lock()
+			recB := simB.records[strings.ToLower(email)]
+			var sentB ClientCreatePayload
+			if len(simB.adds) > 0 {
+				sentB = simB.adds[len(simB.adds)-1]
+			}
+			protoAdds := simB.protoAdds
+			simB.mu.Unlock()
+			if strings.Contains(tc.caps, wirecodec.CapProtobuf) && protoAdds == 0 {
+				t.Fatal("expected protobuf AddClient request on protobuf-capable peer B")
+			}
+			if sentB.Client.CreatedAt != earlierTs {
+				t.Fatalf("peer B transmitted CreatedAt = %d, want %d", sentB.Client.CreatedAt, earlierTs)
+			}
+			if recB == nil || recB.CreatedAt != earlierTs || recB.ClientDeleteIdentity() != masterRec.ClientDeleteIdentity() {
+				t.Fatalf("peer B receiver record diverged: got=%+v wantCreatedAt=%d wantDigest=%s",
+					recB, earlierTs, masterRec.ClientDeleteIdentity())
+			}
+
+			// Verify peer A stayed untouched.
+			simA.mu.Lock()
+			recA := simA.records[strings.ToLower(email)]
+			simA.mu.Unlock()
+			if recA == nil || recA.CreatedAt != earlierTs || recA.UUID != origUUID {
+				t.Fatalf("peer A record changed unexpectedly: %+v", recA)
+			}
+
+			// Permanently delete and verify bound deletion settles cleanly on BOTH peers.
+			if err := database.GetDB().Model(&model.Node{}).Where("id IN ?", []int{nodeA.Id, nodeB.Id}).Update("status", "offline").Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := clientSvc.Delete(inboundSvc, masterRec.Id, false); err != nil {
+				t.Fatalf("permanent Delete: %v", err)
+			}
+			if err := database.GetDB().Model(&model.Node{}).Where("id IN ?", []int{nodeA.Id, nodeB.Id}).Update("status", "online").Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range []struct {
+				name string
+				node *model.Node
+				rt   *runtime.Remote
+				sim  *boundPeerSimulator
+			}{
+				{"peerA", nodeA, rtA, simA},
+				{"peerB", nodeB, rtB, simB},
+			} {
+				if err := deliverNodeClientDeletes(t.Context(), pair.node.Id, pair.rt, nodeMoveFences{}); err != nil {
+					t.Fatalf("deliverNodeClientDeletes(%s): %v", pair.name, err)
+				}
+				pair.sim.mu.Lock()
+				mismatch := pair.sim.bindMismatch
+				remaining := pair.sim.records[strings.ToLower(email)]
+				pair.sim.mu.Unlock()
+				if mismatch != 0 || remaining != nil {
+					t.Fatalf("%s delete did not settle: mismatches=%d remaining=%+v", pair.name, mismatch, remaining)
+				}
+			}
+			var pending int64
+			if err := database.GetDB().Model(&model.NodePendingClientDelete{}).Count(&pending).Error; err != nil || pending != 0 {
+				t.Fatalf("pending deletes left = %d (err=%v), want 0", pending, err)
+			}
+		})
 	}
 }

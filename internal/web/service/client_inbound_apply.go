@@ -520,11 +520,7 @@ func (s *ClientService) otherTunnelAllowedIPs(db *gorm.DB, inboundSvc *InboundSe
 	return used, nil
 }
 
-func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
-	emailSubIDs, err := inboundSvc.emailSubIDsForClients(clients)
-	if err != nil {
-		return "", err
-	}
+func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[string]existingClientIdentity) string {
 	seen := make(map[string]string, len(clients))
 	for _, client := range clients {
 		if client.Email == "" {
@@ -533,18 +529,70 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 		key := strings.ToLower(client.Email)
 		if prev, ok := seen[key]; ok {
 			if prev != client.SubID || client.SubID == "" {
-				return client.Email, nil
+				return client.Email
 			}
 			continue
 		}
 		seen[key] = client.SubID
-		if existingSub, ok := emailSubIDs[key]; ok {
-			if client.SubID == "" || existingSub == "" || existingSub != client.SubID {
-				return client.Email, nil
+		if rec, ok := existing[key]; ok {
+			if client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
+				return client.Email
 			}
 		}
 	}
-	return "", nil
+	return ""
+}
+
+func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, clients []model.Client) (string, error) {
+	identities, err := inboundSvc.emailIdentitiesForClients(clients)
+	if err != nil {
+		return "", err
+	}
+	return checkEmailsExistAgainstIdentities(clients, identities), nil
+}
+
+// normalizeReusedInboundAddClientsTx aligns reused existing clients' canonical email
+// and earliest CreatedAt across Settings JSON, normalized delta, and outgoing payload.
+func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, interfaceClients []any, addedClients []model.Client) (bool, error) {
+	existingByEmail, err := loadExistingClientIdentities(tx, addedClients)
+	if err != nil || len(existingByEmail) == 0 {
+		return false, err
+	}
+	changed := false
+	for i := range addedClients {
+		if addedClients[i].Email == "" {
+			continue
+		}
+		rec, ok := existingByEmail[strings.ToLower(addedClients[i].Email)]
+		if !ok || rec.SubID == "" || rec.SubID != addedClients[i].SubID {
+			continue
+		}
+		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, addedClients[i].CreatedAt)
+		emailChanged := rec.Email != addedClients[i].Email
+		createdChanged := nextCreated != addedClients[i].CreatedAt
+		if !emailChanged && !createdChanged {
+			continue
+		}
+		addedClients[i].Email = rec.Email
+		addedClients[i].CreatedAt = nextCreated
+		if i < len(clients) {
+			clients[i].Email = rec.Email
+			clients[i].CreatedAt = nextCreated
+		}
+		if i < len(interfaceClients) {
+			if cm, ok := interfaceClients[i].(map[string]any); ok {
+				if emailChanged {
+					cm["email"] = rec.Email
+				}
+				if createdChanged {
+					cm["created_at"] = nextCreated
+				}
+				interfaceClients[i] = cm
+			}
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
@@ -564,6 +612,11 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	}
 	if err := validateClientsRenewal(clients); err != nil {
 		return false, err
+	}
+	for i := range clients {
+		if clients[i].CreatedAt < 0 {
+			return false, common.NewError("invalid client created_at")
+		}
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
@@ -591,17 +644,30 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	for i := range interfaceClients {
 		if cm, ok := interfaceClients[i].(map[string]any); ok {
 			// Create and attach filter flow against the locked inbound snapshot.
-			if gateFlow && clients[i].Flow != "" && clientWithInboundFlow(clients[i], oldInbound).Flow == "" {
+			if gateFlow && i < len(clients) && clients[i].Flow != "" && clientWithInboundFlow(clients[i], oldInbound).Flow == "" {
 				clients[i].Flow = ""
 				delete(cm, "flow")
 			}
-			if _, ok2 := cm["created_at"]; !ok2 {
+			rawCreated, hasCreated := cm["created_at"]
+			if !hasCreated || rawCreated == nil || (i < len(clients) && clients[i].CreatedAt == 0) {
 				cm["created_at"] = nowTs
+				if i < len(clients) {
+					clients[i].CreatedAt = nowTs
+				}
 			}
 			cm["updated_at"] = nowTs
+			if i < len(clients) {
+				clients[i].UpdatedAt = nowTs
+			}
 			existingSub, _ := cm["subId"].(string)
 			if strings.TrimSpace(existingSub) == "" {
-				cm["subId"] = random.NumLower(16)
+				generatedSub := random.NumLower(16)
+				cm["subId"] = generatedSub
+				if i < len(clients) {
+					clients[i].SubID = generatedSub
+				}
+			} else if i < len(clients) {
+				clients[i].SubID = existingSub
 			}
 			interfaceClients[i] = cm
 		}
@@ -769,6 +835,21 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 				}
 			}
 		}
+		if bindings == nil {
+			normalized, nErr := normalizeReusedInboundAddClientsTx(tx, clients, interfaceClients, addedClients)
+			if nErr != nil {
+				return nErr
+			}
+			if normalized {
+				oldSettings["clients"] = append(append([]any(nil), oldClients...), interfaceClients...)
+				updatedSettings, mErr := json.MarshalIndent(oldSettings, "", "  ")
+				if mErr != nil {
+					return mErr
+				}
+				newSettings = updatedSettings
+				oldInbound.Settings = string(updatedSettings)
+			}
+		}
 		// Confirm absence in the writer so an earlier committed re-add survives.
 		compacted, next, err := compactAddOrphans(tx, oldClients, mutation.lock.orphanOffset)
 		if err != nil {
@@ -910,6 +991,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 	if err := validateClientsRenewal(clients); err != nil {
 		return false, err
+	}
+	for i := range clients {
+		if clients[i].CreatedAt < 0 {
+			return false, common.NewError("invalid client created_at")
+		}
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
