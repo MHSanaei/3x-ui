@@ -243,7 +243,8 @@ func loadSummaryInboundRows(ctx context.Context, db *gorm.DB, userID int, order 
 			return nil, nil, err
 		}
 		for _, row := range full {
-			proj := parseInboundSummaryProjection(row.Protocol, row.Settings)
+			// Match the Slim projection even when Summary is the first reader.
+			proj := parseInboundSummaryProjection(row.Protocol, slimSettingsClients(row.Settings))
 			rememberSummaryProjection(slimSettingsKey{db, row.Id, row.SnapshotRevision}, proj)
 			row.Settings = ""
 			resolvedRows[row.Id] = row

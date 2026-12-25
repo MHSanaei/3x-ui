@@ -215,7 +215,7 @@ it('keeps rows while defaults and cached Hosts fail, and re-enables info only af
   const user = userEvent.setup();
   renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );

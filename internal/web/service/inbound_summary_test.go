@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -461,6 +462,66 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cache order and revision", testInboundSummaryCacheOrder)
+}
+
+func testInboundSummaryCacheOrder(t *testing.T) {
+	db := database.GetDB()
+	const owner = 91
+	const settings = `{"clients":[{"email":"x","Enable":true},{"Email":"y","Enable":true},{"Email":"ignored","email":"z","enable":false,"enabl\u0065":"true"},{"email":"depleted","enable":1},{"email":"off","enable":0},{"email":7,"enable":true},null,42,{}]}`
+	inbound := model.Inbound{UserId: owner, Tag: "cache-order", Protocol: model.VLESS, Enable: true, Settings: settings}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: "depleted", Up: 2, Total: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	want := inboundsummary.Counts{Total: 7, Active: 1, Disabled: 2, Depleted: 1}
+	read := func(want inboundsummary.Counts) inboundsummary.Row {
+		t.Helper()
+		rows, err := svc.GetInboundSummaries(t.Context(), owner)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("summary rows = %v, err = %v", rows, err)
+		}
+		if rows[0].Counts != want {
+			t.Fatalf("summary counts = %+v, want %+v", rows[0].Counts, want)
+		}
+		return rows[0]
+	}
+	cold := read(want)
+	read(want)
+
+	var row model.Inbound
+	if err := db.First(&row, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	key := slimSettingsKey{db, row.Id, row.SnapshotRevision}
+	slimSettingsCache.Lock()
+	elem := slimSettingsCache.entries[key]
+	if elem != nil {
+		slimSettingsCache.bytes -= slimSettingsCache.recency.Remove(elem).(slimSettingsEntry).bytes
+		delete(slimSettingsCache.entries, key)
+	}
+	slimSettingsCache.Unlock()
+	if elem == nil {
+		t.Fatal("summary did not populate the revision cache")
+	}
+	if rows, err := svc.GetInboundsSlim(owner); err != nil || len(rows) != 1 {
+		t.Fatalf("could not prime Slim: %v", err)
+	}
+	for range 2 {
+		got := read(want)
+		if !reflect.DeepEqual(got.Online, cold.Online) || got.OnlineAttribution != cold.OnlineAttribution ||
+			got.NextRefreshAt != cold.NextRefreshAt {
+			t.Fatalf("presence or scheduling changed: cold %+v, Slim-primed %+v", cold, got)
+		}
+	}
+	if err := db.Exec("UPDATE inbounds SET settings = ? WHERE id = ?",
+		`{"clients":[{"email":"x","enable":true}]}`, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(inboundsummary.Counts{Total: 1, Active: 1})
 }
 
 func TestInboundDisplayTrafficIndexSparseFallbackAndMultiUserIsolation(t *testing.T) {

@@ -31,7 +31,7 @@ export function summaryToInbound(row: InboundSummaryRow) {
   });
 }
 
-export function useInboundSummary(enabled: boolean) {
+export function useInboundSummary(enabled: boolean, onReset?: () => void) {
   const query = useQuery({
     queryKey: keys.inbounds.summary(),
     enabled,
@@ -50,6 +50,6 @@ export function useInboundSummary(enabled: boolean) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  useSummaryLive(enabled, query.data, query.dataUpdatedAt);
+  useSummaryLive(enabled, query.data, query.dataUpdatedAt, onReset);
   return query;
 }

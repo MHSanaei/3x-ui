@@ -1,6 +1,6 @@
 # Inbounds summary benchmark for #7407
 
-Phase 5 adds benchmark and replay fixtures. The Inbounds route defaults to the summary API. The replay fixture can still select the legacy path with `summaryMode={false}`. The authenticated HTTP fixture compares two routes on one build, with `/panel/api/inbounds/list/slim` as the baseline and `/panel/api/inbounds/summary` as the candidate. The browser pairs the legacy and summary modes of the same checkout. It replays API responses in an isolated frontend fixture and can run against a development server or a production-mode build of that fixture.
+The production Inbounds route keeps the Slim list while the Summary cutover is qualified. The replay fixture selects the Summary API with `summaryMode={true}`. The authenticated HTTP fixture compares `/panel/api/inbounds/list/slim` and `/panel/api/inbounds/summary` on one build. The browser pairs both modes of the same checkout using replayed responses in a development or production-mode fixture.
 
 ## Reproduce and capture raw samples
 
@@ -43,7 +43,7 @@ The [raw Chrome replay](benchmarks/inbounds-summary/chrome-production.jsonl) pin
 
 ## Production rollout gates
 
-Keep #7426 and #7427 open for normalized SQL aggregation and representative production acceptance. The current checks cover response shape and payload reduction. Production qualification still requires matched builds against pinned baseline and candidate revisions, sustained 54k/108k master/receiver churn and mutations, SQL plans and rows processed, process RSS and retained browser heap, a live authenticated browser trace, real import/reload, and old-peer E2E. The fixture's production bundle uses replayed APIs.
+Track backend qualification and frontend rollout in #7426 and #7427. Before switching the default route, compare Summary against Summary on matched baseline and candidate builds, including cold starts and post-eviction reads. Qualification also requires sustained 54k/108k master/receiver churn and mutations, SQL plans and rows processed, process RSS and retained browser heap, a live authenticated browser trace, real import/reload, and old-peer E2E. The fixture's production bundle uses replayed APIs.
 
 ## Historical results from the earlier phase-5 branch
 

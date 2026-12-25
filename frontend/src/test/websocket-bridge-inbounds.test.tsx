@@ -256,9 +256,7 @@ it.each(['disconnect', 'pagehide', 'logout'])(
       });
       expect(summarySignal?.aborted).toBe(true);
       expect(badgeSignal?.aborted).toBe(true);
-      expect(f.queryClient.getQueryData(f.key)).toEqual(
-        transition === 'disconnect' ? ['old database'] : undefined,
-      );
+      expect(f.queryClient.getQueryData(f.key)).toBeUndefined();
       await f.advance(1500);
       if (transition === 'pagehide') act(() => window.dispatchEvent(new Event('pageshow')));
       if (transition === 'disconnect') {

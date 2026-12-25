@@ -11,6 +11,7 @@ export function useSummaryLive(
   enabled: boolean,
   rows: InboundSummaryRow[] | undefined,
   updatedAt: number,
+  onReset?: () => void,
 ) {
   const queryClient = useQueryClient();
   const schedule = useRef<ReturnType<typeof scheduleSummaryRefresh> | null>(null);
@@ -50,6 +51,7 @@ export function useSummaryLive(
     // Query.reset() destroys the old retryer synchronously and clears its data.
     // A request that ignores its AbortSignal can no longer publish to this cache.
     const resetReadModel = () => {
+      onReset?.();
       refresh.reset();
       cache.find(summary)?.reset();
       for (const query of cache.findAll(badges)) query.reset();
@@ -61,12 +63,8 @@ export function useSummaryLive(
     const disconnected = () => {
       if (!hadConnection) return;
       hadConnection = false;
-      // Keep the last rows visible while the socket reconnects. Late
-      // responses from the previous connection must not publish.
-      refresh.reset();
-      void queryClient.cancelQueries(summary);
-      void queryClient.invalidateQueries({ ...summary, refetchType: 'none' });
-      for (const query of cache.findAll(badges)) query.reset();
+      // A restored database can reuse inbound IDs after a disconnected session.
+      resetReadModel();
       requestRefresh();
     };
     const endSession = () => {
@@ -129,7 +127,7 @@ export function useSummaryLive(
       refresh.stop();
       void queryClient.cancelQueries(summary);
     };
-  }, [enabled, queryClient, requestRefresh]);
+  }, [enabled, onReset, queryClient, requestRefresh]);
 
   useEffect(() => {
     if (!enabled || !rows?.length) return;

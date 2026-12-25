@@ -80,7 +80,7 @@ async function exportLinks(status: number, body: unknown) {
   const user = userEvent.setup();
   renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );

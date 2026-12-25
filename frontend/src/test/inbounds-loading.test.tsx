@@ -61,7 +61,7 @@ function renderInbounds(loadList: () => Promise<Msg>, warm = false) {
 
   const { container } = renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );
@@ -71,6 +71,27 @@ function renderInbounds(loadList: () => Promise<Msg>, warm = false) {
     spinner: () => container.querySelector('#content-layout .ant-spin-lg.ant-spin-spinning'),
   };
 }
+
+it('uses Slim for the production route pending Summary qualification', async () => {
+  const queryClient = makeTestQueryClient();
+  const pending = new Promise<Msg>(() => {});
+  const get = vi
+    .mocked(HttpUtil.get)
+    .mockImplementation(async (url) =>
+      url === '/panel/api/inbounds/list/slim'
+        ? new Msg(true, '', [{ ...inbound, settings: {}, streamSettings: {} }])
+        : pending,
+    );
+  vi.mocked(HttpUtil.post).mockImplementation(() => pending);
+  renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  expect(await screen.findByRole('row', { name: /Edge/ })).toBeTruthy();
+  expect(get.mock.calls.some(([url]) => url === listUrl)).toBe(false);
+});
 
 it.each([false, true])(
   'delays the cold loader and renders with optional queries pending (fast: %s)',
