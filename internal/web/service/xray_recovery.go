@@ -90,7 +90,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil, nil
 	}
 	if err := xray.PreflightConfig(prior); err != nil {
-		return nil, errors.New("Xray refused the recovery config")
+		return nil, fmt.Errorf("Xray refused the recovery config: %w", err)
 	}
 
 	startStopSeq := xrayState.currentStopSeq()

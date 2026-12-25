@@ -545,8 +545,8 @@ func TestReconcileNode_SelectedModeSweepsPrefixedSelectedTag(t *testing.T) {
 	}
 }
 
-// Saving the node form marks the node dirty in the same transaction that grows
-// its managed set, so reconcile would sweep a tag the panel has not imported yet.
+// A save that grows the managed set can meet a dirty node, so a reconcile before the next
+// import must not sweep a tag the panel has not imported yet.
 func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -608,6 +608,58 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 			}
 			if got := deletedIDs(); !slices.Equal(got, tc.wantDeleted) {
 				t.Fatalf("deleted remote ids = %v, want %v", got, tc.wantDeleted)
+			}
+		})
+	}
+}
+
+// Only a save that does nothing but select more inbounds is clean (#7841), and it never settles
+// work that was already owed to the node.
+func TestNodeSaveQueuesPushUnlessItOnlySelectsMore(t *testing.T) {
+	token := "rotated"
+	for _, tc := range []struct {
+		name      string
+		dirtyAt   int64
+		edit      func(*NodeMutationRequest)
+		wantDirty bool
+	}{
+		{"nothing else", 0, func(*NodeMutationRequest) {}, false},
+		{"node already owed a push", 7, func(*NodeMutationRequest) {}, true},
+		{"a tag removed", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "third"} }, true},
+		{"no new tag", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "fresh"} }, true},
+		{"mode", 0, func(r *NodeMutationRequest) { r.InboundSyncMode = "all" }, true},
+		{"port", 0, func(r *NodeMutationRequest) { r.Port++ }, true},
+		{"token", 0, func(r *NodeMutationRequest) { r.ApiToken = &token }, true},
+		{"remark", 0, func(r *NodeMutationRequest) { r.Remark = "edited" }, true},
+		{"disabled", 0, func(r *NodeMutationRequest) { r.Enable = false }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			ts, _ := fakeNodePanel(t, nil)
+			node := reconcileTestNode(t, ts, "growing", "selected", []string{"keep", "fresh"})
+			if err := database.GetDB().Model(node).Updates(map[string]any{
+				"config_dirty": tc.dirtyAt != 0, "config_dirty_at": tc.dirtyAt,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			req := &NodeMutationRequest{
+				Name: node.Name, Scheme: node.Scheme, Address: node.Address, Port: node.Port, BasePath: node.BasePath,
+				TlsVerifyMode: node.TlsVerifyMode, Enable: true, AllowPrivateAddress: true,
+				InboundSyncMode: "selected", InboundTags: []string{"keep", "fresh", "third"},
+			}
+			tc.edit(req)
+			if err := (&NodeService{}).UpdateFromRequest(node.Id, req); err != nil {
+				t.Fatal(err)
+			}
+			saved := &model.Node{}
+			if err := database.GetDB().First(saved, node.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if saved.ConfigDirty != tc.wantDirty {
+				t.Fatalf("dirty = %t, want %t", saved.ConfigDirty, tc.wantDirty)
+			}
+			if tc.dirtyAt != 0 && saved.ConfigDirtyAt != tc.dirtyAt {
+				t.Fatalf("dirty generation moved from %d to %d", tc.dirtyAt, saved.ConfigDirtyAt)
 			}
 		})
 	}

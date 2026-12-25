@@ -1215,7 +1215,22 @@ func CheckConfigContext(ctx context.Context, binaryPath string, cfg *Config) err
 // PreflightConfig runs the installed core's config test without retaining
 // process diagnostics, which can include configuration or credential details.
 func PreflightConfig(cfg *Config) error {
-	return checkConfig(context.Background(), GetBinaryPath(), cfg, false)
+	return preflightConfig(GetBinaryPath(), cfg, xrayCheckTimeout)
+}
+
+// preflightConfig bounds the shared engine and classifies its failure: the status page
+// names how the test ended, and the cause stays reachable through Unwrap.
+func preflightConfig(binaryPath string, cfg *Config, timeout time.Duration) error {
+	if _, _, err := ResolveExecutablePath(binaryPath); err != nil {
+		return &ConfigTestFailure{Category: ConfigTestExecutable, err: err}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := checkConfig(ctx, binaryPath, cfg, false)
+	if err == nil {
+		return nil
+	}
+	return &ConfigTestFailure{Category: categorizeConfigTest(err), err: err}
 }
 
 func checkConfig(parent context.Context, binaryPath string, cfg *Config, diagnostics bool) error {
