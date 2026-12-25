@@ -268,7 +268,7 @@ it.each([
   await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
 });
 
-it.each(['success', 'preview rejected', 'reserve rejected'] as const)(
+it.each(['success', 'preview rejected', 'reserve rejected', 'reserve response lost'] as const)(
   'sends move requests as JSON with a master destination (%s)',
   async (scenario) => {
     vi.mocked(HttpUtil.get).mockRestore();
@@ -278,6 +278,8 @@ it.each(['success', 'preview rejected', 'reserve rejected'] as const)(
 
     const endpoint = '/panel/api/inbounds/move/11';
     const snapshotDigest = 'confirmed-preview';
+    const freshDigest = 'refreshed-preview';
+    let previews = 0;
     const reservation = {
       operationId: 'test-reservation',
       inboundId: 11,
@@ -301,8 +303,9 @@ it.each(['success', 'preview rejected', 'reserve rejected'] as const)(
       }
       if (path === endpoint + '/preview') {
         if (scenario === 'preview rejected') {
-          return Response.json({ success: false, msg: 'Preview rejected' });
+          return Response.json({ success: false, msg: 'Preview rejected' }, { status: 400 });
         }
+        previews += 1;
         return Response.json({
           success: true,
           obj: {
@@ -313,15 +316,16 @@ it.each(['success', 'preview rejected', 'reserve rejected'] as const)(
             port: 443,
             clientCount: 4,
             wasEnabled: false,
-            snapshotDigest,
+            snapshotDigest: previews === 1 ? snapshotDigest : freshDigest,
           },
         });
       }
       if (path === endpoint + '/reserve') {
-        if (scenario === 'reserve rejected') {
-          return Response.json({ success: false, msg: 'Reservation rejected' });
+        if (scenario === 'reserve rejected' && previews === 1) {
+          return Response.json({ success: false, msg: 'Reservation rejected' }, { status: 409 });
         }
         status = reservation;
+        if (scenario === 'reserve response lost') throw new TypeError('Response lost');
         return Response.json({ success: true, obj: reservation });
       }
       return new Response(null, { status: 404 });
@@ -368,19 +372,29 @@ it.each(['success', 'preview rejected', 'reserve rejected'] as const)(
         expectRequest(1, 'reserve', { destinationId: 0, snapshotDigest });
         if (scenario === 'reserve rejected') {
           expect(await screen.findByText('Reservation rejected')).toBeVisible();
-          expect(screen.getByRole('button', { name: 'Reserve move' })).toBeVisible();
-        } else {
-          expect(await screen.findByRole('button', { name: 'Start move' })).toBeVisible();
+          const previewButton = await screen.findByRole('button', { name: 'Preview move' });
+          expect(screen.getByRole('combobox', { name: 'Destination' })).toHaveValue('0');
+          expect(screen.queryByRole('button', { name: 'Reserve move' })).not.toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: 'Start move' })).not.toBeInTheDocument();
+          expect(requests).toHaveLength(2);
+
+          await user.click(previewButton);
+          const reserveButton = await screen.findByRole('button', { name: 'Reserve move' });
+          expect(requests).toHaveLength(3);
+          expectRequest(2, 'preview', { destinationId: 0 });
+
+          await user.click(reserveButton);
+          await waitFor(() => expect(requests).toHaveLength(4));
+          expectRequest(3, 'reserve', { destinationId: 0, snapshotDigest: freshDigest });
         }
+        expect(await screen.findByRole('button', { name: 'Start move' })).toBeVisible();
       }
-      if (scenario !== 'success') {
+      if (scenario === 'preview rejected') {
         expect(screen.queryByRole('button', { name: 'Start move' })).not.toBeInTheDocument();
+        expect(requests).toHaveLength(1);
+      } else {
+        expect(requests).toHaveLength(scenario === 'reserve rejected' ? 4 : 2);
       }
-      expect(requests.map(({ path }) => path)).toEqual(
-        scenario === 'preview rejected'
-          ? [endpoint + '/preview']
-          : [endpoint + '/preview', endpoint + '/reserve'],
-      );
       expect(onMoved).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();

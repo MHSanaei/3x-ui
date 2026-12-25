@@ -116,8 +116,12 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
           data,
           { ...JSON_HEADERS, silent: true },
         );
-        if (result.success) setStatus(result.obj);
-        else setError(result.msg);
+        if (result.success) {
+          setStatus(result.obj);
+        } else {
+          setError(result.msg);
+          setPreview(null);
+        }
       } else {
         const result = await HttpUtil.post<InboundMovePreview>(
           `${route}/${record.id}/preview`,
