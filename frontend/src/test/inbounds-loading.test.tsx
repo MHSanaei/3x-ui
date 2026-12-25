@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 
@@ -138,4 +138,18 @@ it('clears the cold loader when the required list fails and retries the list', a
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   expect(await screen.findByRole('row', { name: /Edge/ })).toBeTruthy();
   expect(fetchList).toHaveBeenCalledTimes(2);
+});
+
+it('updates the enable switch immediately after the mutation succeeds', async () => {
+  const fetchList = vi.fn(async () => new Msg(true, '', [{ ...inbound, enable: false }]));
+  renderInbounds(fetchList, true);
+  const toggle = () => within(screen.getByRole('row', { name: /Edge/ })).getByRole('switch');
+  const post = vi.mocked(HttpUtil.post).mockResolvedValue(new Msg(true));
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+
+  fireEvent.click(toggle());
+  await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('false'));
+
+  expect(post).toHaveBeenCalledWith('/panel/api/inbounds/setEnable/7', expect.any(FormData));
+  expect(fetchList).toHaveBeenCalledTimes(1);
 });

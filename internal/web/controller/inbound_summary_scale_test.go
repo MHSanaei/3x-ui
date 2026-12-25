@@ -329,10 +329,6 @@ type summaryExpectedRow struct {
 	disabled int
 }
 
-func seedSummaryScaleFixture(t *testing.T, memberships int, mixed bool) ([]model.Inbound, map[int]summaryExpectedRow) {
-	return seedSummaryScaleFixtureWithShape(t, memberships, mixed, 20, false)
-}
-
 func seedSummaryScaleFixtureWithShape(t *testing.T, memberships int, mixed bool, inboundCount int, perInboundDisable bool) ([]model.Inbound, map[int]summaryExpectedRow) {
 	t.Helper()
 	db := database.GetDB()

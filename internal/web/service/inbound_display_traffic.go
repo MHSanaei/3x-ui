@@ -114,6 +114,10 @@ func (idx *inboundDisplayTrafficIndex) lookupFor(inboundID int) func(lowerEmail 
 // buildInboundDisplayTrafficIndex loads each unique traffic counter once and streams membership pairs.
 // Precedence matches the badge SQL: inbound's own counter beats linked counters, then higher traffic ID wins.
 func buildInboundDisplayTrafficIndex(db *gorm.DB, ids []int, freshSince int64) (*inboundDisplayTrafficIndex, error) {
+	return buildInboundDisplayTrafficIndexWithBudget(db, ids, freshSince, maxDenseTrafficBitsetBytes)
+}
+
+func buildInboundDisplayTrafficIndexWithBudget(db *gorm.DB, ids []int, freshSince int64, denseBudget int64) (*inboundDisplayTrafficIndex, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -308,7 +312,7 @@ func buildInboundDisplayTrafficIndex(db *gorm.DB, ids []int, freshSince int64) (
 	}
 
 	wordsPerInbound := (len(idx.counters) + 63) / 64
-	if int64(len(uniqueIDs))*int64(wordsPerInbound)*8 <= maxDenseTrafficBitsetBytes {
+	if int64(len(uniqueIDs))*int64(wordsPerInbound)*8 <= denseBudget {
 		idx.wordsPerInbound = wordsPerInbound
 		idx.linkedBits = make([]uint64, len(uniqueIDs)*wordsPerInbound)
 	} else {

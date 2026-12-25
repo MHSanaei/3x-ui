@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -45,6 +46,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		return nil, err
 	}
 	s.annotateFallbackParents(db, inbounds)
+	legacyMasters := inboundSummaryLegacyMasters(inbounds, projections)
 
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
@@ -54,6 +56,14 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		}
 		proj := projections[i]
 		row := inboundSummaryMetadata(ib, proj)
+		if row.FallbackParent == nil && strings.HasPrefix(ib.Listen, "@") {
+			for _, masterID := range legacyMasters[summaryFallbackSocket{inboundSummaryNode(ib), ib.Listen}] {
+				if masterID != ib.Id {
+					row.LegacyFallbackMasterID = masterID
+					break
+				}
+			}
+		}
 		row.ObservedAt = now.UnixMilli()
 		effectiveGUID := row.OriginNodeGUID
 		if effectiveGUID == "" {
@@ -152,21 +162,23 @@ func inboundSummaryTracksClients(protocol model.Protocol) bool {
 	}
 }
 
-func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
+func decodeInboundSummarySettings(settings string) ([]inboundsummary.Membership, json.RawMessage) {
 	rawSettings := []byte(settings)
 	var typed struct {
-		Clients []inboundsummary.Membership `json:"clients"`
+		Clients   []inboundsummary.Membership `json:"clients"`
+		Fallbacks json.RawMessage             `json:"fallbacks"`
 	}
 	// A zero entry can be null or a real object that still contributes to the total.
 	if err := json.Unmarshal(rawSettings, &typed); err == nil && !slices.Contains(typed.Clients, inboundsummary.Membership{}) {
-		return typed.Clients
+		return typed.Clients, typed.Fallbacks
 	}
 	// Decode ambiguous entries individually and preserve legacy enable values.
 	var projection struct {
-		Clients []json.RawMessage `json:"clients"`
+		Clients   []json.RawMessage `json:"clients"`
+		Fallbacks json.RawMessage   `json:"fallbacks"`
 	}
 	if err := json.Unmarshal(rawSettings, &projection); err != nil {
-		return nil
+		return nil, nil
 	}
 	members := make([]inboundsummary.Membership, 0, len(projection.Clients))
 	for _, raw := range projection.Clients {
@@ -174,7 +186,7 @@ func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
 			members = append(members, member)
 		}
 	}
-	return members
+	return members, projection.Fallbacks
 }
 
 func decodeSummaryMembership(raw json.RawMessage) (inboundsummary.Membership, bool) {
@@ -232,12 +244,10 @@ func inboundSummaryMetadata(ib *model.Inbound, proj *inboundSummaryProjection) i
 	if parent := ib.FallbackParent; parent != nil {
 		row.FallbackParent = &inboundsummary.InboundSummaryFallback{MasterID: parent.MasterId, Path: parent.Path}
 	}
-	var stream struct {
-		Network  string `json:"network"`
-		Security string `json:"security"`
-	}
+	var stream summaryStreamSettings
 	_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
 	row.Network, row.Security = stream.Network, stream.Security
+	row.FallbackDefaults = stream.fallbackDefaults()
 	if proj != nil {
 		switch ib.Protocol {
 		case model.Shadowsocks, model.Tunnel:

@@ -15,40 +15,49 @@ type InboundSummaryCounts struct {
 // InboundSummaryRow is independent of the full inbound settings model.
 // Online is nil when an observation is not available or complete.
 type InboundSummaryRow struct {
-	ID                int                     `json:"id" example:"1"`
-	Remark            string                  `json:"remark" example:"VLESS-443"`
-	Enable            bool                    `json:"enable"`
-	Port              int                     `json:"port"`
-	Protocol          string                  `json:"protocol"`
-	Tag               string                  `json:"tag"`
-	Listen            string                  `json:"listen"`
-	SubSortIndex      int                     `json:"subSortIndex"`
-	TrafficReset      string                  `json:"trafficReset"`
-	TrafficResetDay   int                     `json:"trafficResetDay"`
-	LastResetTime     int64                   `json:"lastTrafficResetTime"`
-	ExcludeFromSub    bool                    `json:"excludeFromSub"`
-	ShareAddrStrategy string                  `json:"shareAddrStrategy"`
-	ShareAddr         string                  `json:"shareAddr"`
-	FallbackParent    *InboundSummaryFallback `json:"fallbackParent,omitempty"`
-	Network           string                  `json:"network"`
-	Security          string                  `json:"security"`
-	UDPSupported      bool                    `json:"udpSupported"`
-	NodeID            *int                    `json:"nodeId"`
-	OriginNodeGUID    string                  `json:"originNodeGuid"`
-	Up                int64                   `json:"up"`
-	Down              int64                   `json:"down"`
-	Total             int64                   `json:"total"`
-	ExpiryTime        int64                   `json:"expiryTime"`
-	Counts            InboundSummaryCounts    `json:"counts"`
-	Online            *int                    `json:"online"`
-	OnlineAttribution string                  `json:"onlineAttribution"`
-	ObservedAt        int64                   `json:"observedAt,omitempty"`
-	NextRefreshAt     int64                   `json:"nextRefreshAt,omitempty"`
+	ID                     int                             `json:"id" example:"1"`
+	Remark                 string                          `json:"remark" example:"VLESS-443"`
+	Enable                 bool                            `json:"enable"`
+	Port                   int                             `json:"port"`
+	Protocol               string                          `json:"protocol"`
+	Tag                    string                          `json:"tag"`
+	Listen                 string                          `json:"listen"`
+	SubSortIndex           int                             `json:"subSortIndex"`
+	TrafficReset           string                          `json:"trafficReset"`
+	TrafficResetDay        int                             `json:"trafficResetDay"`
+	LastResetTime          int64                           `json:"lastTrafficResetTime"`
+	ExcludeFromSub         bool                            `json:"excludeFromSub"`
+	ShareAddrStrategy      string                          `json:"shareAddrStrategy"`
+	ShareAddr              string                          `json:"shareAddr"`
+	FallbackParent         *InboundSummaryFallback         `json:"fallbackParent,omitempty"`
+	FallbackDefaults       *InboundSummaryFallbackDefaults `json:"fallbackDefaults,omitempty"`
+	LegacyFallbackMasterID int                             `json:"legacyFallbackMasterId,omitempty"`
+	Network                string                          `json:"network"`
+	Security               string                          `json:"security"`
+	UDPSupported           bool                            `json:"udpSupported"`
+	NodeID                 *int                            `json:"nodeId"`
+	OriginNodeGUID         string                          `json:"originNodeGuid"`
+	Up                     int64                           `json:"up"`
+	Down                   int64                           `json:"down"`
+	Total                  int64                           `json:"total"`
+	ExpiryTime             int64                           `json:"expiryTime"`
+	Counts                 InboundSummaryCounts            `json:"counts"`
+	Online                 *int                            `json:"online"`
+	OnlineAttribution      string                          `json:"onlineAttribution"`
+	ObservedAt             int64                           `json:"observedAt,omitempty"`
+	NextRefreshAt          int64                           `json:"nextRefreshAt,omitempty"`
 }
 
 type InboundSummaryFallback struct {
 	MasterID int    `json:"masterId"`
 	Path     string `json:"path"`
+}
+
+// InboundSummaryFallbackDefaults provides the match fields used when selecting a child.
+type InboundSummaryFallbackDefaults struct {
+	Name string `json:"name"`
+	ALPN string `json:"alpn"`
+	Path string `json:"path"`
 }
 
 // Counts and Row keep domain call sites concise while the schema names identify the endpoint.

@@ -245,10 +245,10 @@ it('keeps rows while defaults and cached Hosts fail, and re-enables info only af
   );
 });
 
-function renderSlimInbounds(rows: object[], defaults: object = {}) {
+function renderInbounds(rows: object[], defaults: object = {}, summaryMode = false) {
   const queryClient = makeTestQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
-  queryClient.setQueryData(keys.inbounds.slim(), rows);
+  queryClient.setQueryData(summaryMode ? keys.inbounds.summary() : keys.inbounds.slim(), rows);
   queryClient.setQueryData(keys.settings.defaults(), defaults);
   queryClient.setQueryData(keys.hosts.list(), []);
   queryClient.setQueryData(keys.nodes.list(), []);
@@ -258,15 +258,20 @@ function renderSlimInbounds(rows: object[], defaults: object = {}) {
   queryClient.setQueryData(keys.clients.lastOnline(), {});
   renderWithProviders(
     <MemoryRouter>
-      <InboundsPage summaryMode={false} />
+      <InboundsPage summaryMode={summaryMode} />
     </MemoryRouter>,
     { queryClient },
   );
 }
 
-it.each([false, true])(
-  'projects the correct fallback parent (annotated: %s)',
-  async (annotated) => {
+it.each([
+  { summaryMode: false, annotated: false },
+  { summaryMode: false, annotated: true },
+  { summaryMode: true, annotated: false },
+  { summaryMode: true, annotated: true },
+])(
+  'projects the correct fallback parent (summary: $summaryMode, annotated: $annotated)',
+  async ({ summaryMode, annotated }) => {
     const unrelated = {
       id: 1,
       protocol: 'vless',
@@ -302,7 +307,25 @@ it.each([false, true])(
         if (url === '/panel/api/inbounds/get/2') return new Msg(true, '', master);
         return new Msg(false, 'Unrelated inbound unavailable');
       });
-    renderSlimInbounds([unrelated, master, child]);
+    if (summaryMode) {
+      const summary = [unrelated, master, child].map((inbound) => ({
+        id: inbound.id,
+        remark: inbound.remark,
+        protocol: inbound.protocol,
+        port: inbound.port,
+        listen: inbound === child ? child.listen : '',
+        network: 'tcp',
+        security: 'none',
+        counts: { total: 0, active: 0, disabled: 0, depleted: 0, expiring: 0 },
+        online: null,
+        onlineAttribution: 'unsupported',
+        fallbackParent: inbound === child ? child.fallbackParent : null,
+        legacyFallbackMasterId: inbound === child && !annotated ? master.id : undefined,
+      }));
+      renderInbounds(summary, {}, true);
+    } else {
+      renderInbounds([unrelated, master, child]);
+    }
     const user = userEvent.setup();
     const row = await screen.findByRole('row', { name: /Fallback child/ });
     await user.click(within(row).getByRole('button', { name: /^more$/i }));
@@ -312,7 +335,7 @@ it.each([false, true])(
     const requests = get.mock.calls
       .map(([url]) => url)
       .filter((url) => url.includes('/inbounds/get/'));
-    expect(requests).toEqual(annotated ? ['/panel/api/inbounds/get/2'] : []);
+    expect(requests).toEqual(summaryMode || annotated ? ['/panel/api/inbounds/get/2'] : []);
   },
 );
 
@@ -329,7 +352,7 @@ it('shows a start-after-first-use period shorter than a day the way the client l
   vi.mocked(HttpUtil.get)
     .mockClear()
     .mockImplementation(async () => new Msg(true, '', { inbound, totalPeers: 0, peerOffset: 0 }));
-  renderSlimInbounds([inbound]);
+  renderInbounds([inbound]);
   const user = userEvent.setup();
   const row = await screen.findByRole('row', { name: /Trial/ });
   await user.click(within(row).getByRole('button', { name: /^more$/i }));
@@ -350,7 +373,7 @@ it('reports a failed inbound during bulk subscription export and can retry the w
       if (url === '/panel/api/inbounds/get/2') return new Msg(false, 'Receiver unavailable');
       throw new Error('Unexpected GET ' + url);
     });
-  renderSlimInbounds([first, second], { subEnable: true, subURI: 'https://example.test/sub/' });
+  renderInbounds([first, second], { subEnable: true, subURI: 'https://example.test/sub/' });
   const user = userEvent.setup();
   const startExport = async () => {
     await user.click(await screen.findByRole('button', { name: 'General Actions' }));

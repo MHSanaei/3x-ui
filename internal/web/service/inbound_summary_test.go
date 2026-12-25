@@ -455,7 +455,8 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 				t.Fatalf("legacy total=%d summary=%+v, want %+v", len(slim.Clients), rows[index].Counts, want)
 			}
 			// Exercise the parser before the slim projection has removed null entries.
-			if count := len(inboundSummaryMemberships(inbounds[index].Settings)); count != want.Total {
+			members, _ := decodeInboundSummarySettings(inbounds[index].Settings)
+			if count := len(members); count != want.Total {
 				t.Fatalf("raw roster total=%d, want legacy total %d", count, want.Total)
 			}
 		})
@@ -516,10 +517,68 @@ func TestInboundDisplayTrafficIndexSparseFallbackAndMultiUserIsolation(t *testin
 	if got := idx.lookupFor(siblingIb.Id)("other@example.test"); got != (inboundsummary.Traffic{}) {
 		t.Fatalf("other user traffic leaked into user 1 index: %+v", got)
 	}
-	// Verify sparse fallback lookup matches dense bitset lookup identically.
-	idx.linkedSparse = []map[int32]struct{}{nil, {0: {}}}
-	idx.linkedBits = nil
+	if idx.linkedBits == nil {
+		t.Fatal("dense builder did not allocate a bitset")
+	}
+	idx, err = buildInboundDisplayTrafficIndexWithBudget(db, []int{ownerIb.Id, siblingIb.Id}, globalTrafficFreshSince(db.NowFunc()), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.linkedSparse == nil || idx.linkedBits != nil {
+		t.Fatal("builder did not select sparse storage")
+	}
 	if got := idx.lookupFor(siblingIb.Id)("shared@example.test"); got.Up != 100 || got.Total != 100 {
 		t.Fatalf("sparse fallback traffic = %+v, want up=100 total=100", got)
+	}
+}
+
+func TestInboundSummaryFallbackMetadata(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	master := model.Inbound{
+		UserId: 1, Tag: "master", Protocol: model.VLESS,
+		Settings:       `{"clients":[],"fallbacks":[{"dest":80},{"dest":"@ws"},{"dest":"@remote"}]}`,
+		StreamSettings: `{"network":"tcp","security":"tls"}`,
+	}
+	ws := model.Inbound{
+		UserId: 1, Tag: "ws", Listen: "@ws", Protocol: model.VLESS,
+		Settings:       `{"clients":[{"email":"fixture@example.test","enable":true}]}`,
+		StreamSettings: `{"network":"ws","wsSettings":{"path":"/ws"},"tlsSettings":{"serverName":"child.example.test","alpn":["http/1.1"],"privateKey":"not-in-summary"}}`,
+	}
+	remote := model.Inbound{UserId: 1, Tag: "remote", Listen: "@remote", Protocol: model.VLESS, NodeID: new(7)}
+	managed := model.Inbound{UserId: 1, Tag: "managed", Listen: "@ws", Protocol: model.VLESS}
+	for _, ib := range []*model.Inbound{&master, &ws, &remote, &managed} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.InboundFallback{MasterId: master.Id, ChildId: managed.Id, Path: "/managed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	for range 2 {
+		rows, err := svc.GetInboundSummaries(t.Context(), 1)
+		if err != nil || len(rows) != 4 {
+			t.Fatalf("summary rows: %d, %v", len(rows), err)
+		}
+		byTag := make(map[string]inboundsummary.Row, len(rows))
+		for _, row := range rows {
+			byTag[row.Tag] = row
+		}
+		got := byTag["ws"]
+		want := inboundsummary.InboundSummaryFallbackDefaults{Name: "child.example.test", ALPN: "http/1.1", Path: "/ws"}
+		if got.LegacyFallbackMasterID != master.Id || got.FallbackDefaults == nil || *got.FallbackDefaults != want {
+			t.Fatalf("unexpected fallback metadata: %+v, %+v", got, got.FallbackDefaults)
+		}
+		if row := byTag["managed"]; row.FallbackParent == nil || row.FallbackParent.Path != "/managed" || row.LegacyFallbackMasterID != 0 {
+			t.Fatalf("managed fallback must take precedence: %+v", row)
+		}
+		if byTag["remote"].LegacyFallbackMasterID != 0 {
+			t.Fatal("local fallback leaked to a remote node")
+		}
+		wire, err := json.Marshal(rows)
+		if err != nil || strings.Contains(string(wire), "not-in-summary") {
+			t.Fatalf("unexpected summary payload: %v", err)
+		}
 	}
 }

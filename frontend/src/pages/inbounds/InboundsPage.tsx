@@ -311,6 +311,10 @@ export default function InboundsPage({ summaryMode = true }: { summaryMode?: boo
       const parent = dbInbound?.fallbackParent;
       if (parent?.masterId) return fetchInboundDetail(parent.masterId, { silent: true });
       if (!dbInbound?.listen?.startsWith?.('@')) return null;
+      if (summaryMode) {
+        const masterId = dbInbound.legacyFallbackMasterId;
+        return masterId ? fetchInboundDetail(masterId, { silent: true }) : null;
+      }
       for (const candidate of dbInbounds) {
         if (candidate.id === dbInbound.id) continue;
         if ((candidate.nodeId ?? 0) !== (dbInbound.nodeId ?? 0)) continue;
@@ -326,7 +330,7 @@ export default function InboundsPage({ summaryMode = true }: { summaryMode?: boo
       }
       return null;
     },
-    [dbInbounds],
+    [dbInbounds, summaryMode],
   );
 
   const exportInboundLinks = useCallback(

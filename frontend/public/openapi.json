@@ -5102,6 +5102,26 @@
         ],
         "type": "object"
       },
+      "InboundSummaryFallbackDefaults": {
+        "description": "InboundSummaryFallbackDefaults provides the match fields used when selecting a child.",
+        "properties": {
+          "alpn": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alpn",
+          "name",
+          "path"
+        ],
+        "type": "object"
+      },
       "InboundSummaryRow": {
         "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
         "properties": {
@@ -5121,6 +5141,20 @@
           "expiryTime": {
             "format": "int64",
             "type": "integer"
+          },
+          "fallbackDefaults": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InboundSummaryFallbackDefaults"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
           },
           "fallbackParent": {
             "anyOf": [
@@ -5142,6 +5176,9 @@
           },
           "lastTrafficResetTime": {
             "format": "int64",
+            "type": "integer"
+          },
+          "legacyFallbackMasterId": {
             "type": "integer"
           },
           "listen": {
@@ -9646,9 +9683,11 @@
                       "enable": false,
                       "excludeFromSub": false,
                       "expiryTime": 0,
+                      "fallbackDefaults": null,
                       "fallbackParent": null,
                       "id": 1,
                       "lastTrafficResetTime": 0,
+                      "legacyFallbackMasterId": 0,
                       "listen": "",
                       "network": "",
                       "nextRefreshAt": 0,

@@ -121,7 +121,7 @@ func run(root, outDir string) error {
 		},
 		{
 			Path:        resolveRel(root, "internal/web/inboundsummary"),
-			StructAllow: setOf("InboundSummaryRow", "InboundSummaryCounts", "InboundSummaryFallback"),
+			StructAllow: setOf("InboundSummaryRow", "InboundSummaryCounts", "InboundSummaryFallback", "InboundSummaryFallbackDefaults"),
 		},
 		{
 			Path:        resolveRel(root, "internal/web/inbounddetails"),

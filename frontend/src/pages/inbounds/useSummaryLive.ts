@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { focusManager, onlineManager, useQueryClient } from '@tanstack/react-query';
 
-import { INBOUND_MUTATION_EVENT, PANEL_SESSION_END_EVENT } from '@/api/inboundInvalidation';
+import { PANEL_SESSION_END_EVENT } from '@/api/inboundInvalidation';
 import { keys } from '@/api/queryKeys';
 import { getSharedWebSocketClient } from '@/api/websocket';
 import { scheduleSummaryRefresh, SUMMARY_REFRESH_INTERVAL_MS } from './summaryInvalidation';
@@ -61,7 +61,12 @@ export function useSummaryLive(
     const disconnected = () => {
       if (!hadConnection) return;
       hadConnection = false;
-      resetReadModel();
+      // Keep the last rows visible while the socket reconnects. Late
+      // responses from the previous connection must not publish.
+      refresh.reset();
+      void queryClient.cancelQueries(summary);
+      void queryClient.invalidateQueries({ ...summary, refetchType: 'none' });
+      for (const query of cache.findAll(badges)) query.reset();
       requestRefresh();
     };
     const endSession = () => {
@@ -107,7 +112,6 @@ export function useSummaryLive(
       if (online) requestRefresh();
     });
     const poll = setInterval(requestRefresh, SUMMARY_REFRESH_INTERVAL_MS);
-    window.addEventListener(INBOUND_MUTATION_EVENT, requestRefresh);
     window.addEventListener(PANEL_SESSION_END_EVENT, endSession);
     window.addEventListener('pagehide', pageHide);
     window.addEventListener('pageshow', pageShow);
@@ -118,7 +122,6 @@ export function useSummaryLive(
       unsubscribeFocus();
       unsubscribeOnline();
       clearInterval(poll);
-      window.removeEventListener(INBOUND_MUTATION_EVENT, requestRefresh);
       window.removeEventListener(PANEL_SESSION_END_EVENT, endSession);
       window.removeEventListener('pagehide', pageHide);
       window.removeEventListener('pageshow', pageShow);

@@ -25,10 +25,11 @@ type slimSettingsKey struct {
 }
 
 type inboundSummaryProjection struct {
-	members      []inboundsummary.FoldedMembership
-	network      string
-	udpSupported bool
-	bytes        int
+	members         []inboundsummary.FoldedMembership
+	network         string
+	udpSupported    bool
+	fallbackSockets []string
+	bytes           int
 }
 
 type slimSettingsEntry struct {
@@ -159,7 +160,13 @@ func evictSlimSettingsLocked() {
 func parseInboundSummaryProjection(protocol model.Protocol, settings string) *inboundSummaryProjection {
 	proj := &inboundSummaryProjection{}
 	if inboundSummaryTracksClients(protocol) {
-		rawMembers := inboundSummaryMemberships(settings)
+		rawMembers, fallbacks := decodeInboundSummarySettings(settings)
+		if (protocol == model.VLESS || protocol == model.Trojan) && len(fallbacks) != 0 {
+			proj.fallbackSockets = summaryFallbackSockets(fallbacks)
+			for _, listen := range proj.fallbackSockets {
+				proj.bytes += 16 + len(listen)
+			}
+		}
 		if len(rawMembers) > 0 {
 			members := make([]inboundsummary.FoldedMembership, len(rawMembers))
 			bytesEstimate := len(rawMembers) * 48

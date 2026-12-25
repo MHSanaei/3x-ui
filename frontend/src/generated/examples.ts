@@ -1390,6 +1390,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "masterId": 0,
     "path": ""
   },
+  "InboundSummaryFallbackDefaults": {
+    "alpn": "",
+    "name": "",
+    "path": ""
+  },
   "InboundSummaryRow": {
     "counts": {
       "active": 0,
@@ -1402,9 +1407,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "enable": false,
     "excludeFromSub": false,
     "expiryTime": 0,
+    "fallbackDefaults": null,
     "fallbackParent": null,
     "id": 1,
     "lastTrafficResetTime": 0,
+    "legacyFallbackMasterId": 0,
     "listen": "",
     "network": "",
     "nextRefreshAt": 0,
