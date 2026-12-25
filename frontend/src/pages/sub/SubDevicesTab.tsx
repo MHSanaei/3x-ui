@@ -5,10 +5,11 @@ import type { MessageInstance } from 'antd/es/message/interface';
 import { DeleteOutlined, MobileOutlined, ReloadOutlined } from '@ant-design/icons';
 
 import { IntlUtil } from '@/utils';
+import type { CalendarKind } from '@/utils';
 
 interface SubDevicesTabProps {
   messageApi: MessageInstance;
-  datepicker: string;
+  datepicker: CalendarKind;
   lang: string;
 }
 
