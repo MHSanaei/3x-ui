@@ -785,12 +785,22 @@ func (s *InboundService) GetClientsBySubId(inboundId int, subId string, observe 
 	return s.clientService.ListForInboundBySubId(nil, inboundId, subId, observe)
 }
 
+// GetClientsBySubIdWithContext is GetClientsBySubId with a request-local DB read.
+func (s *InboundService) GetClientsBySubIdWithContext(ctx context.Context, inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
+	return s.clientService.ListForInboundBySubId(database.GetDB().WithContext(ctx), inboundId, subId, observe)
+}
+
 // ListClientsForInbound returns every client attached to the inbound from the
 // normalized clients tables — the same source the running Xray config uses —
 // instead of parsing the embedded settings JSON, which can hold a stale UUID
 // after a client identity change (#6436).
 func (s *InboundService) ListClientsForInbound(inboundId int) ([]model.Client, error) {
 	return s.clientService.ListForInbound(nil, inboundId)
+}
+
+// ListClientsForInboundWithContext is ListClientsForInbound with a request-local DB read.
+func (s *InboundService) ListClientsForInboundWithContext(ctx context.Context, inboundId int) ([]model.Client, error) {
+	return s.clientService.ListForInbound(database.GetDB().WithContext(ctx), inboundId)
 }
 
 func (s *InboundService) GetAllEmails() ([]string, error) {

@@ -36,6 +36,9 @@ export type ReplicaRetireConflict = z.infer<typeof ReplicaRetireConflictSchema>;
 export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
 
+export const subscriptionFormatSchema = z.string();
+export type subscriptionFormat = z.infer<typeof subscriptionFormatSchema>;
+
 export const AllSettingSchema = z.object({
   clientTrafficAlertMB: z.number().int().min(0).max(104857600),
   clientTrafficAlertMinutes: z.number().int().min(0).max(1440),
@@ -2006,4 +2009,9 @@ export const WireguardDeviceSchema = z.object({
   publicKey: z.string(),
 });
 export type WireguardDevice = z.infer<typeof WireguardDeviceSchema>;
+
+export const subscriptionPayloadSchema = z.object({
+  content: z.string(),
+});
+export type subscriptionPayload = z.infer<typeof subscriptionPayloadSchema>;
 
