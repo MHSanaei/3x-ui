@@ -846,6 +846,44 @@ func TestUpdateXrayUnscheduledGeodata(t *testing.T) {
 			assertNoTempLeftovers(t, binFolder)
 		})
 	}
+
+	t.Run("unrelated config edit during non-geodata check does not abort switch", func(t *testing.T) {
+		modern := fakeLegacyGeodataCore("26.12.22", false, false)
+		binFolder, _, _ := setupUpdateEnv(t, modern)
+		writeTemplateGeodata(t, "")
+
+		barrierDir := t.TempDir()
+		entered := filepath.Join(barrierDir, "entered")
+		proceed := filepath.Join(barrierDir, "proceed")
+		runCmd := "exec sleep 60"
+		if bin, err := testxray.FakeCoreBinary(); err == nil && bin != "" {
+			runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
+		}
+		slowCheckCore := fmt.Sprintf("#!/bin/sh\n"+
+			"case \"$*\" in\n"+
+			"-version) echo 'Xray 26.12.23 (fake)' ;;\n"+
+			"'run -test -c '*) touch %q; while [ ! -f %q ]; do sleep 0.01; done; exit 0 ;;\n"+
+			"'-c '*) %s ;;\n"+
+			"*) exit 99 ;;\n"+
+			"esac\n", entered, proceed, runCmd)
+		xrayReleaseServer(t, "v26.12.23", xrayReleaseZip(t, slowCheckCore))
+
+		done := make(chan error, 1)
+		go func() { done <- (&ServerService{}).UpdateXray("v26.12.23") }()
+
+		waitForFileBarrier(t, entered, 5*time.Second)
+		xrayState.noteConfigChange()
+		if err := os.WriteFile(proceed, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("UpdateXray aborted on unrelated config edit: %v", err)
+		}
+		if got := XrayProcess().GetXrayVersion(); got != "26.12.23" {
+			t.Fatalf("running version = %q, want 26.12.23", got)
+		}
+		assertNoTempLeftovers(t, binFolder)
+	})
 }
 
 func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
@@ -886,12 +924,45 @@ func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
 		stagedGeofileDownloadTimeout = 30 * time.Millisecond
 		t.Cleanup(func() { stagedGeofileDownloadTimeout = prevTimeout })
 
-		err := (&ServerService{}).prepareAndCheckStagedXray("v26.10.21", staged, target)
+		err := (&ServerService{}).prepareAndCheckStagedXray(context.Background(), "v26.10.21", staged, target)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 		}
 		release()
 		xrayGeofileFetches.running.Wait()
+	})
+
+	t.Run("canceled request context aborts held download", func(t *testing.T) {
+		staged, target := setupGuardEnv(t, "26.10.21")
+		release := serveGeoipIR(t, fakeUpstream{assets: map[string]string{"geoip.dat": "slow"}, held: true})
+		t.Cleanup(release)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- (&ServerService{}).prepareAndCheckStagedXray(ctx, "v26.10.21", staged, target)
+		}()
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+		err := <-done
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		release()
+		xrayGeofileFetches.running.Wait()
+	})
+
+	t.Run("unrelated config edit does not invalidate swap authority", func(t *testing.T) {
+		setupGuardEnv(t, "26.12.22")
+		before := captureStagedXrayAuthority()
+		xrayState.noteConfigChange()
+		if !before.lifecycleUnchanged(captureStagedXrayAuthority()) {
+			t.Fatal("configEpoch edit invalidated lifecycle swap authority")
+		}
+		xrayState.requestStop()
+		if before.lifecycleUnchanged(captureStagedXrayAuthority()) {
+			t.Fatal("stop request failed to invalidate lifecycle swap authority")
+		}
 	})
 
 	for _, tc := range []struct {
@@ -967,7 +1038,9 @@ func TestPrepareAndCheckStagedXrayGuards(t *testing.T) {
 			t.Cleanup(func() { geofileAllowlist = origAllowlist })
 
 			done := make(chan error, 1)
-			go func() { done <- (&ServerService{}).prepareAndCheckStagedXray("v26.10.21", staged, target) }()
+			go func() {
+				done <- (&ServerService{}).prepareAndCheckStagedXray(context.Background(), "v26.10.21", staged, target)
+			}()
 
 			<-dlStarted
 			tc.mutate(t, staged, target)

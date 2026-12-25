@@ -2557,8 +2557,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	// A database the panel downloads on first use is fetched outside this lock, and
 	// the candidate waits for it: without the file the core would only fail to load it.
 	var geoErr error
-	if unconfirmed || requiresCutoff || authLost {
-		// Keep urgent revocation/cutoff paths free of optional legacy version-probe waits.
+	if unconfirmed || liveCutoff || authLost {
+		// Skip optional legacy version probing only when a running core needs immediate cutoff.
 		geoErr = s.awaitGeofiles(xrayConfig)
 	} else {
 		trackedUnscheduled, geoErr = s.awaitGeofilesForInstalledBinary(xrayConfig)

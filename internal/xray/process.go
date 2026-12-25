@@ -1333,6 +1333,9 @@ func ProbeVersion(ctx context.Context, binaryPath string) (string, ExecutableSna
 	defer cancel()
 	data, err := exec.CommandContext(probeCtx, resolved, "-version").Output()
 	if err != nil {
+		if probeCtx.Err() != nil {
+			return "", ExecutableSnapshot{}, probeCtx.Err()
+		}
 		return "", ExecutableSnapshot{}, err
 	}
 	version, err := parseVersionOutput(data)

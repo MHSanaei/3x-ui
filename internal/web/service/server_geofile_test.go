@@ -1561,13 +1561,38 @@ func TestRestartXrayLegacyUnscheduledGeodata(t *testing.T) {
 		if err := f.svc.RestartXray(true); !errors.Is(err, ErrGeofileDownloading) {
 			t.Fatalf("RestartXray = %v, want ErrGeofileDownloading", err)
 		}
-		if err := f.svc.StopXray(); err != nil {
-			t.Fatalf("StopXray: %v", err)
+		if err := f.svc.StopXray(); !errors.Is(err, ErrXrayNotRunning) {
+			t.Fatalf("StopXray = %v, want ErrXrayNotRunning", err)
+		}
+		if !isManuallyStopped.Load() {
+			t.Fatal("StopXray did not record manual stop intent")
 		}
 		f.release()
 		xrayGeofileFetches.running.Wait()
 		if f.svc.IsXrayRunning() || coreLaunches(t, f.launches) != 0 {
 			t.Fatalf("manually stopped core was started after download (running=%v launches=%d)", f.svc.IsXrayRunning(), coreLaunches(t, f.launches))
+		}
+	})
+
+	t.Run("database restore on stopped legacy core starts download immediately", func(t *testing.T) {
+		f, probes := geofileOnDemandVersionFixture(t, "26.10.21", fakeUpstream{
+			assets: map[string]string{"geoip.dat": "iran ranges"},
+			held:   true,
+		})
+		writeTemplateGeodata(t, unscheduledGeoipIR)
+
+		err := f.svc.RestartXrayFrom(true, XrayOriginDatabaseRestore)
+		if !errors.Is(err, ErrGeofileDownloading) {
+			t.Fatalf("RestartXrayFrom(DatabaseRestore) = %v, want ErrGeofileDownloading", err)
+		}
+		if probes.Load() != 1 || coreLaunches(t, f.launches) != 0 {
+			t.Fatalf("probes=%d launches=%d, want 1 and 0", probes.Load(), coreLaunches(t, f.launches))
+		}
+
+		f.release()
+		xrayGeofileFetches.running.Wait()
+		if !f.svc.IsXrayRunning() || coreLaunches(t, f.launches) != 1 {
+			t.Fatalf("core running=%v launches=%d after restore download", f.svc.IsXrayRunning(), coreLaunches(t, f.launches))
 		}
 	})
 }
