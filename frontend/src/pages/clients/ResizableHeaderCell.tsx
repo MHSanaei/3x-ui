@@ -74,9 +74,8 @@ export default function ResizableHeaderCell({
     const col = table?.querySelector('colgroup')?.children[th.cellIndex] as HTMLElement | undefined;
     const widthBefore = col?.style.width ?? '';
     // The table is as wide as its columns, so it grows with the one being dragged; left as it
-    // was, a scrolling table would take the extra width out of its fluid column.
+    // was, a scrolling table would not make room for the extra width.
     const tableWidthBefore = table?.style.width ?? '';
-    const tableWidth = parseFloat(tableWidthBefore);
     const isRtl = getComputedStyle(th).direction === 'rtl';
     let hasMoved = false;
     let lastWidth = clamp(startWidth);
@@ -125,8 +124,8 @@ export default function ResizableHeaderCell({
       }
       lastWidth = clamp(startWidth + delta);
       if (col) col.style.width = `${lastWidth}px`;
-      if (table && Number.isFinite(tableWidth)) {
-        table.style.width = `${tableWidth + lastWidth - startWidth}px`;
+      if (table && tableWidthBefore) {
+        table.style.width = `calc(${tableWidthBefore} + ${lastWidth - startWidth}px)`;
       }
     };
 
