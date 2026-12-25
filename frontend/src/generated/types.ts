@@ -1345,6 +1345,7 @@ export interface Node {
   onlineCount: number;
   onlineTotalCount: number;
   outboundTag: string;
+  panelUpdateDisabled?: boolean | null;
   panelVersion: string;
   parentGuid?: string;
   pinnedCertSha256: string;
@@ -1521,6 +1522,7 @@ export interface NodeView {
   onlineObservation?: NodeOnlineObservation | null;
   onlineTotalCount: number;
   outboundTag: string;
+  panelUpdateDisabled?: boolean | null;
   panelVersion: string;
   parentGuid?: string;
   pinnedCertSha256: string;
