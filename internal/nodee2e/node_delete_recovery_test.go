@@ -218,6 +218,9 @@ func TestNodePermittedReaddIdentityConvergesAndDeletes(t *testing.T) {
 	t.Run("receiver_older_timestamp_does_not_spread_drift", func(t *testing.T) {
 		testNodeReceiverOlderTimestampDoesNotSpreadDrift(t, bin)
 	})
+	t.Run("quarantined_delete_diagnostics_and_safe_recovery", func(t *testing.T) {
+		testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t, bin)
+	})
 }
 
 func testNodePermittedReaddConvergesAndDeletes(t *testing.T, bin string) {
@@ -584,5 +587,184 @@ func testNodeReceiverOlderTimestampDoesNotSpreadDrift(t *testing.T, bin string) 
 	}
 	if recA := getRecord(peerA, email); recA.CreatedAt != olderPeerATs {
 		t.Fatalf("peer A protected record altered after refused delete: %+v", recA)
+	}
+}
+
+func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin string) {
+	master := newPanel(t, bin, "diag-master")
+	peerA := newPanel(t, bin, "diag-peer-a")
+	peerB := newPanel(t, bin, "diag-peer-b")
+	tokenA := peerA.mintToken("diag-a", "node-sync")
+	tokenB := peerB.mintToken("diag-b", "node-sync")
+	peerA.start()
+	peerB.start()
+	master.start()
+
+	addNode := func(name string, peer *panel, token string) int {
+		t.Helper()
+		raw := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+			"name": name, "scheme": "http", "address": "127.0.0.1", "port": peer.port,
+			"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
+		})
+		var created struct {
+			Id int `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &created); err != nil || created.Id <= 0 {
+			t.Fatalf("add node %s: err=%v raw=%s", name, err, raw)
+		}
+		return created.Id
+	}
+	nodeAID := addNode("diag-peer-a", peerA, tokenA)
+	nodeBID := addNode("diag-peer-b", peerB, tokenB)
+
+	portA, portB := freePort(t), freePort(t)
+	var ibA, ibB inboundView
+	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("diag-a-in", portA, &nodeAID)), &ibA); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("diag-b-in", portB, &nodeBID)), &ibB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, settleTimeout, "both peers receive managed inbounds", func() (bool, string) {
+		_, okA := peerA.inboundOnPort(portA)
+		_, okB := peerB.inboundOnPort(portB)
+		return okA && okB, fmt.Sprintf("peerA=%t peerB=%t", okA, okB)
+	})
+
+	const (
+		origEmail   = "diag-orig@example.test"
+		attachEmail = "diag-attach@example.test"
+		keepEmail   = "diag-keep@example.test"
+		olderTs     = int64(1600000000000)
+		masterTs    = int64(1750000000000)
+	)
+
+	// Seed peer A independently with older detached records for all 3 emails so master deletes quarantine them.
+	var tmpIb inboundView
+	if err := json.Unmarshal(peerA.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("diag-tmp", freePort(t), nil)), &tmpIb); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []struct{ email, sub string }{
+		{origEmail, "sub-diag-orig"},
+		{attachEmail, "sub-diag-attach"},
+		{keepEmail, "sub-diag-keep"},
+	} {
+		c := vlessClient(spec.email)
+		c["subId"] = spec.sub
+		c["created_at"] = olderTs
+		peerA.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": c, "inboundIds": []int{tmpIb.Id}})
+		peerA.call(http.MethodPost, "/panel/api/clients/"+spec.email+"/detach", map[string]any{"inboundIds": []int{tmpIb.Id}})
+	}
+	peerA.call(http.MethodPost, "/panel/api/inbounds/del/"+strconv.Itoa(tmpIb.Id), nil)
+
+	// Add all 3 clients on master with newer masterTs on peer A (and origEmail on peer B too), then delete on master.
+	for _, spec := range []struct {
+		email string
+		sub   string
+		ibs   []int
+	}{
+		{origEmail, "sub-diag-orig", []int{ibA.Id, ibB.Id}},
+		{attachEmail, "sub-diag-attach", []int{ibA.Id}},
+		{keepEmail, "sub-diag-keep", []int{ibA.Id}},
+	} {
+		c := vlessClient(spec.email)
+		c["subId"] = spec.sub
+		c["created_at"] = masterTs
+		master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": c, "inboundIds": spec.ibs})
+	}
+	eventually(t, settleTimeout, "peer A and peer B receive seeded clients", func() (bool, string) {
+		pA, okA := peerA.inboundOnPort(portA)
+		pB, okB := peerB.inboundOnPort(portB)
+		return okA && okB &&
+			pA.client(origEmail) != nil && pA.client(attachEmail) != nil && pA.client(keepEmail) != nil &&
+			pB.client(origEmail) != nil, "waiting for peers"
+	})
+
+	for _, email := range []string{origEmail, attachEmail, keepEmail} {
+		master.call(http.MethodPost, "/panel/api/clients/del/"+email, nil)
+	}
+
+	type diagPage struct {
+		NodeId     int    `json:"nodeId"`
+		NextCursor string `json:"nextCursor"`
+		HasMore    bool   `json:"hasMore"`
+		Items      []struct {
+			Email        string `json:"email"`
+			Reason       string `json:"reason"`
+			BindingStage string `json:"bindingStage"`
+		} `json:"items"`
+		Summary *struct {
+			TotalPending   int64 `json:"totalPending"`
+			Quarantined    int64 `json:"quarantined"`
+			CountsByReason struct {
+				ReceiverIdentityMismatch int64 `json:"receiverIdentityMismatch"`
+			} `json:"countsByReason"`
+		} `json:"summary"`
+	}
+	fetchDiag := func(nodeID int, body map[string]any) diagPage {
+		t.Helper()
+		raw := master.call(http.MethodPost, "/panel/api/nodes/pendingDeletes/"+strconv.Itoa(nodeID), body)
+		if strings.Contains(string(raw), `"remoteVersion"`) || strings.Contains(string(raw), `"identity"`) {
+			t.Fatalf("pendingDeletes leaked sensitive field: %s", raw)
+		}
+		var page diagPage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatalf("decode pendingDeletes: %v (%s)", err, raw)
+		}
+		return page
+	}
+
+	// All 3 tickets must appear on peer A diagnostics even with zero master client rows, while peer B settles clean.
+	var page1 diagPage
+	eventually(t, 2*settleTimeout, "diagnostics exposes all 3 quarantined tickets on peer A and 0 on peer B", func() (bool, string) {
+		pA := fetchDiag(nodeAID, map[string]any{"limit": 2})
+		pB := fetchDiag(nodeBID, map[string]any{})
+		if pA.Summary == nil || pB.Summary == nil {
+			return false, "missing summary"
+		}
+		page1 = pA
+		return pA.Summary.TotalPending == 3 && pA.Summary.CountsByReason.ReceiverIdentityMismatch == 3 &&
+				len(pA.Items) == 2 && pA.HasMore && pA.NextCursor != "" && pB.Summary.TotalPending == 0,
+			fmt.Sprintf("pA=%+v pB=%+v", pA.Summary, pB.Summary)
+	})
+	page2 := fetchDiag(nodeAID, map[string]any{"afterEmail": page1.NextCursor, "limit": 2, "includeSummary": false})
+	if len(page2.Items) != 1 || page2.HasMore || page2.Summary != nil {
+		t.Fatalf("diagnostics page 2 = %+v, want 1 item, hasMore=false, summary=nil", page2)
+	}
+
+	// Case 1: provably original deleted in peer A's own panel -> next verified probe clears exact ticket.
+	peerA.call(http.MethodPost, "/panel/api/clients/del/"+origEmail, nil)
+	// Advance only origEmail's retry timer in test DB so scheduled probe runs without waiting 5 minutes.
+	{
+		db, closeDB := master.openDB(false)
+		if err := db.Model(&model.NodePendingClientDelete{}).
+			Where("node_id = ? AND email = ?", nodeAID, origEmail).
+			Update("last_attempt_at", 0).Error; err != nil {
+			closeDB()
+			t.Fatal(err)
+		}
+		closeDB()
+	}
+
+	// Case 2: legitimate desired attachment on master supersedes only attachEmail on peer A.
+	reattach := vlessClient(attachEmail)
+	reattach["subId"] = "sub-diag-attach"
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+		"client": reattach, "inboundIds": []int{ibA.Id},
+	})
+
+	// Verify origEmail and attachEmail clear from diagnostics while unresolved keepEmail remains protected.
+	eventually(t, 2*settleTimeout, "verified deletion and desired attach clear their tickets while unresolved replacement stays quarantined", func() (bool, string) {
+		pA := fetchDiag(nodeAID, map[string]any{})
+		if pA.Summary == nil {
+			return false, "missing summary"
+		}
+		return pA.Summary.TotalPending == 1 && len(pA.Items) == 1 &&
+				pA.Items[0].Email == keepEmail && pA.Items[0].Reason == "receiver_identity_mismatch",
+			fmt.Sprintf("items=%+v summary=%+v", pA.Items, pA.Summary)
+	})
+	ibPeerA, ok := peerA.inboundOnPort(portA)
+	if !ok || ibPeerA.client(keepEmail) == nil || ibPeerA.client(origEmail) != nil {
+		t.Fatalf("peer A final state wrong: ok=%t keep=%v orig=%v", ok, ibPeerA.client(keepEmail), ibPeerA.client(origEmail))
 	}
 }

@@ -1564,6 +1564,50 @@ export const NodeOverviewSchema = z.object({
 });
 export type NodeOverview = z.infer<typeof NodeOverviewSchema>;
 
+export const NodePendingDeleteItemSchema = z.object({
+  bindingStage: z.string(),
+  email: z.string(),
+  lastAttemptAt: z.number().int().nullable().optional(),
+  nextRetryAfterAt: z.number().int().nullable().optional(),
+  queuedAt: z.number().int().nullable().optional(),
+  reason: z.string(),
+});
+export type NodePendingDeleteItem = z.infer<typeof NodePendingDeleteItemSchema>;
+
+export const NodePendingDeleteReasonCountsSchema = z.object({
+  boundPeerRequired: z.number().int(),
+  ordinary: z.number().int(),
+  originalIdentityUnavailable: z.number().int(),
+  other: z.number().int(),
+  receiverIdentityMismatch: z.number().int(),
+});
+export type NodePendingDeleteReasonCounts = z.infer<typeof NodePendingDeleteReasonCountsSchema>;
+
+export const NodePendingDeletesPageSchema = z.object({
+  hasMore: z.boolean(),
+  items: z.array(z.lazy(() => NodePendingDeleteItemSchema)),
+  nextCursor: z.string(),
+  nodeId: z.number().int(),
+  summary: z.lazy(() => NodePendingDeletesSummarySchema).nullable().optional(),
+});
+export type NodePendingDeletesPage = z.infer<typeof NodePendingDeletesPageSchema>;
+
+export const NodePendingDeletesRequestSchema = z.object({
+  afterEmail: z.string().optional(),
+  includeSummary: z.boolean().nullable().optional(),
+  limit: z.number().int().nullable().optional(),
+});
+export type NodePendingDeletesRequest = z.infer<typeof NodePendingDeletesRequestSchema>;
+
+export const NodePendingDeletesSummarySchema = z.object({
+  countsByReason: z.lazy(() => NodePendingDeleteReasonCountsSchema),
+  nextRetryAfterAt: z.number().int().nullable().optional(),
+  oldestQueuedAt: z.number().int().nullable().optional(),
+  quarantined: z.number().int(),
+  totalPending: z.number().int(),
+});
+export type NodePendingDeletesSummary = z.infer<typeof NodePendingDeletesSummarySchema>;
+
 export const NodeSnapshotAttachmentSchema = z.object({
   email: z.string(),
   inboundId: z.number().int(),

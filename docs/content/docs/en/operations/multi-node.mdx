@@ -194,24 +194,68 @@ On production systems, verify recovery with read-only observations:
   that online observations and counter baselines converge. Leave the queue
   intact and perform fault injection on disposable panels.
 
-### Pending deletes from before an upgrade
+### Pending and quarantined node client deletes
 
-The master can recover a binding from the original local record ID when it
-still exists with the original email. When that evidence is gone and the node
-still has a record, the generation stays queued and is quarantined. Its next
-probe can verify that the client is absent without deleting the current record.
-The queue distinguishes `original_identity_unavailable`, `receiver_identity_mismatch`
-and `bound_peer_required`.
+When a permanent client deletion cannot be confirmed immediately on a node, the
+master retains the queued generation in `node_pending_client_deletes` and probes
+it on the scheduled retry cadence (every 30s for ordinary retries; every 5m for
+quarantined entries). Use **Nodes → More → Pending Deletes** (or read-only
+`POST /panel/api/nodes/pendingDeletes/:id` with a JSON body
+`{"afterEmail", "limit", "includeSummary"}` using an admin session with normal
+CSRF protection or an admin API token) to inspect the read-only summary counts
+by reason, oldest known queue time, earliest nominal retry eligibility, and
+paged client emails for any directly enrolled node (including offline or
+disabled nodes). Using a JSON POST keeps client identifiers out of URLs and
+HTTP access/debug query logs and allows stored cursors of any length within the
+existing 10 MiB global request body cap; deployment-controlled reverse proxies
+must not capture request bodies in access logs for this endpoint.
 
-Use backups or provisioning history to identify the original incarnation before
-changing desired state. If the original client is still provably the receiver's
-current record and should be removed, use the receiver's supported client
-management interface and let the master's next probe verify runtime absence.
-Keep any replacement that has a different incarnation. When an intended
-replacement belongs on this master, manage its attachment through the normal
-client workflow so the new desired state supersedes the old delete. A receiver
-without binding support must be upgraded before it can verify the queued
-operation. Keep the pending row and generation intact throughout recovery.
+The queue classifies persisted reasons into fixed categories:
+
+- `ordinary`: normal retry waiting for delivery or verification (does not imply
+  success or absence).
+- `receiver_identity_mismatch`: the receiver holds a record with the same email
+  whose creation time or subscription ID differs from the queued delete.
+- `original_identity_unavailable`: a pre-upgrade migrated ticket whose original
+  identity evidence is no longer present while the receiver still has a record.
+- `bound_peer_required`: a pre-upgrade migrated ticket waiting for the receiver
+  to be upgraded to a binding-capable build.
+
+If a receiver loses bound-delete capability (for example, after a downgrade or
+reconnecting to an older build), any previously quarantined ticket stays
+fail-closed and will not fall back to legacy email-only deletion while preserving
+its recorded reason and binding evidence.
+
+Supported operator recovery paths using existing panels (do **not** delete and
+re-enroll the node, run manual SQL writes against `node_pending_client_deletes`,
+or clear `configDirty`):
+
+1. **Already absent on the receiver:** let the scheduled bound verification
+   confirm that desired memberships, legacy settings-only entries, live runtime
+   users, and child work are absent; once verified, the exact queued generation
+   clears automatically. Runtime remnants continue through normal reconciliation.
+2. **Provably the original incarnation and should be removed:** verify against
+   private provisioning records or an isolated read-only backup together with
+   the receiver's current record and ownership. If confirmed to be the intended
+   original incarnation, delete that client in the receiver's own panel UI; the
+   master's next scheduled probe verifies full absence and settles the ticket.
+   If proof is incomplete or the receiver record changed, do not delete it.
+3. **Legitimate client that should belong on this master and node:** create or
+   attach the client on the master with its intended identity and desired
+   inbound on that node; the new desired attachment transactionally supersedes
+   only that node's pending delete ticket.
+4. **Replacement, foreign-owned, unknown-origin, unreachable, or legacy
+   receiver:** leave both the receiver record and the pending ticket intact.
+   Upgrade legacy/downgraded peers to a binding-capable release so verification
+   can proceed. There is intentionally no force-delete, clear-all, or
+   drop-ticket action because blindly discarding a ticket can cause a later push
+   or snapshot to detach or readopt the client unexpectedly.
+
+For pre-upgrade migrated tickets, the master can still recover a binding from
+the original local record ID when it still exists with the original email. When
+that evidence is gone and the node still has a record, the generation stays
+queued as `original_identity_unavailable` until verified or resolved through the
+paths above.
 
 A bound delete can also remove a runtime-only VLESS user whose live handler
 reports the bound email and UUID while the original receiver row still exists.
