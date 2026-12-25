@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,7 +43,10 @@ type geofileFetches struct {
 	failures map[string]string
 }
 
-var xrayGeofileFetches = &geofileFetches{inFlight: map[string]*geofileFetch{}, failures: map[string]string{}}
+var (
+	xrayGeofileFetches = &geofileFetches{inFlight: map[string]*geofileFetch{}, failures: map[string]string{}}
+	probeXrayVersion   = xray.ProbeVersion
+)
 
 // claim marks the names nobody is downloading yet as in flight and returns them,
 // any already-running fetches to await, and the previous failure if any.
@@ -134,13 +138,104 @@ func fetchedOnDemand(name string) bool {
 	return geofilesInstallIntoCoreAssets() && !xrayAssetExists(name)
 }
 
-// missingGeofiles lists the databases the core at coreBinary needs for cfg that the panel
-// has yet to download.
-func missingGeofiles(cfg *xray.Config, coreBinary string) []string {
+func isSafeXrayAssetName(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:")
+}
+
+func safeUnscheduledGeofiles(cfg *xray.Config) []string {
+	named := map[string]struct{}{}
+	visitUnscheduledGeofiles(cfg, func(name string) {
+		if isSafeXrayAssetName(name) {
+			named[name] = struct{}{}
+		}
+	})
+	if len(named) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(named))
+	for name := range named {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func missingSafeUnscheduledGeofiles(cfg *xray.Config) []string {
+	var missing []string
+	for _, name := range safeUnscheduledGeofiles(cfg) {
+		if !xrayAssetExists(name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func downloadableUnscheduledGeofiles(cfg *xray.Config) []string {
+	var missing []string
+	for _, name := range safeUnscheduledGeofiles(cfg) {
+		if fetchedOnDemand(name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func mergeGeofileNames(groups ...[]string) []string {
+	seen := map[string]struct{}{}
+	for _, group := range groups {
+		for _, name := range group {
+			seen[name] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// classifyCandidateUnscheduledGeofiles probes binaryPath once only when cfg names missing
+// safe unscheduled assets. Unknown or modern cores add no legacy downloads.
+func classifyCandidateUnscheduledGeofiles(ctx context.Context, cfg *xray.Config, binaryPath string) (tracked, downloadable []string, snap xray.ExecutableSnapshot, legacy bool) {
+	missingSafe := missingSafeUnscheduledGeofiles(cfg)
+	if len(missingSafe) == 0 {
+		return nil, nil, xray.ExecutableSnapshot{}, false
+	}
+	version, snap, err := probeXrayVersion(ctx, binaryPath)
+	if err != nil {
+		logger.Warning("xray version probe failed for candidate binary; skipping unscheduled geodata auto-fetch")
+		return nil, nil, xray.ExecutableSnapshot{}, false
+	}
+	if _, ok := parseXrayCoreVersionParts(version); !ok {
+		logger.Warning("xray version probe returned unrecognized version; skipping unscheduled geodata auto-fetch")
+		return nil, nil, xray.ExecutableSnapshot{}, false
+	}
+	if !xrayCoreRequiresUnscheduledGeodata(version) {
+		return nil, nil, snap, false
+	}
+	if !snap.MatchesCurrent() {
+		logger.Warning("xray candidate binary changed during version probe; skipping unscheduled geodata auto-fetch")
+		return nil, nil, xray.ExecutableSnapshot{}, false
+	}
+	tracked = safeUnscheduledGeofiles(cfg)
+	for _, name := range missingSafe {
+		if fetchedOnDemand(name) {
+			downloadable = append(downloadable, name)
+		}
+	}
+	return tracked, downloadable, snap, true
+}
+
+// missingGeofiles lists the databases cfg names that the panel has yet to download.
+func missingGeofiles(cfg *xray.Config) []string {
 	named := map[string]struct{}{}
 	add := func(name string) { named[name] = struct{}{} }
 	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
-	visitStartupGeofiles(cfg, coreBinary, add)
+	visitScheduledGeofiles(cfg, add)
 	var missing []string
 	for name := range named {
 		if fetchedOnDemand(name) {
@@ -153,11 +248,18 @@ func missingGeofiles(cfg *xray.Config, coreBinary string) []string {
 
 // downloadMissingGeofilesContext coalesces concurrent geofile downloads through
 // xrayGeofileFetches and stops waiting if ctx is canceled.
-func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config, coreBinary string) error {
+func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	missing := missingGeofiles(cfg, coreBinary)
+	return downloadGeofileNamesContext(ctx, missingGeofiles(cfg))
+}
+
+func downloadGeofileNamesContext(ctx context.Context, names []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	missing := mergeGeofileNames(names)
 	if len(missing) == 0 {
 		return nil
 	}
@@ -193,7 +295,19 @@ func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config, coreB
 // awaitGeofiles refuses a config whose databases are still missing and downloads them in
 // the background: the caller holds the Xray lifecycle lock, and one database is 87 MB.
 func (s *XrayService) awaitGeofiles(cfg *xray.Config) error {
-	missing := missingGeofiles(cfg, xray.GetBinaryPath())
+	return s.awaitGeofileNames(missingGeofiles(cfg))
+}
+
+func (s *XrayService) awaitGeofilesForInstalledBinary(cfg *xray.Config) ([]string, error) {
+	tracked, downloadable, snap, legacy := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, xray.GetBinaryPath())
+	missing := missingGeofiles(cfg)
+	if legacy && len(downloadable) > 0 && snap.MatchesCurrent() {
+		missing = mergeGeofileNames(missing, downloadable)
+	}
+	return tracked, s.awaitGeofileNames(missing)
+}
+
+func (s *XrayService) awaitGeofileNames(missing []string) error {
 	if len(missing) == 0 {
 		return nil
 	}

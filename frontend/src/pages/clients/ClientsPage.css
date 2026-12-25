@@ -263,7 +263,7 @@
   }
 }
 
-/* The Client column takes the width the other columns leave: its lines claim none
+/* The Client column's width is set by the table, not by its content: its lines claim none
    of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
 .email-cell {
   display: flex;
@@ -407,6 +407,11 @@
   font-size: 12px;
   white-space: nowrap;
   padding-inline-end: 4px;
+}
+
+/* The name columns are sized against the table's own width (cqw). */
+.clients-table {
+  container-type: inline-size;
 }
 
 /* Resizable table column headers. */
