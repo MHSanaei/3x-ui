@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,24 @@ var ErrNodeReconcileSuperseded = errors.New("node configuration changed during r
 type NodeConfigFence struct {
 	phase  atomic.Pointer[nodeConfigPhase]
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
+}
+
+var (
+	nodeConfigFencesMu sync.Mutex
+	nodeConfigFences   = make(map[int]*NodeConfigFence)
+)
+
+// NodeConfigFenceFor returns the shared per-node configuration fence used by
+// scheduled sync/reconcile workers and request-scoped selected-inbound imports.
+func NodeConfigFenceFor(nodeID int) *NodeConfigFence {
+	nodeConfigFencesMu.Lock()
+	defer nodeConfigFencesMu.Unlock()
+	f := nodeConfigFences[nodeID]
+	if f == nil {
+		f = &NodeConfigFence{}
+		nodeConfigFences[nodeID] = f
+	}
+	return f
 }
 
 type nodeConfigPhase struct {

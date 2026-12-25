@@ -6437,6 +6437,63 @@
         ],
         "type": "object"
       },
+      "NodeScopedInboundImportRequest": {
+        "properties": {
+          "remoteInboundId": {
+            "example": 7,
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remoteInboundId",
+          "tag"
+        ],
+        "type": "object"
+      },
+      "NodeScopedInboundImportResult": {
+        "properties": {
+          "centralInboundId": {
+            "example": 42,
+            "type": "integer"
+          },
+          "clientCount": {
+            "example": 3,
+            "type": "integer"
+          },
+          "nodeId": {
+            "example": 2,
+            "type": "integer"
+          },
+          "outcome": {
+            "example": "imported",
+            "type": "string"
+          },
+          "reason": {
+            "example": "pending_delete_overlap",
+            "type": "string"
+          },
+          "remoteInboundId": {
+            "example": 7,
+            "type": "integer"
+          },
+          "tag": {
+            "example": "in-443",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clientCount",
+          "nodeId",
+          "outcome",
+          "remoteInboundId",
+          "tag"
+        ],
+        "type": "object"
+      },
       "NodeSnapshotAttachment": {
         "properties": {
           "email": {
@@ -7541,6 +7598,86 @@
           "port",
           "protocol",
           "remark",
+          "tag"
+        ],
+        "type": "object"
+      },
+      "ScopedImportProofClient": {
+        "properties": {
+          "createdAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "email": {
+            "type": "string"
+          },
+          "subId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "email",
+          "subId"
+        ],
+        "type": "object"
+      },
+      "ScopedInboundImportProof": {
+        "properties": {
+          "clientCount": {
+            "type": "integer"
+          },
+          "clients": {
+            "items": {
+              "$ref": "#/components/schemas/ScopedImportProofClient"
+            },
+            "type": "array"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "hostCount": {
+            "type": "integer"
+          },
+          "inboundId": {
+            "type": "integer"
+          },
+          "membershipDigest": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "receiverGuid": {
+            "type": "string"
+          },
+          "snapshotRevision": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "clientCount",
+          "eligible",
+          "hostCount",
+          "inboundId",
+          "tag"
+        ],
+        "type": "object"
+      },
+      "ScopedInboundImportProofRequest": {
+        "properties": {
+          "snapshotRevision": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshotRevision",
           "tag"
         ],
         "type": "object"
@@ -10908,6 +11045,111 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/scopedImportProof": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Verify point-in-time locality, complete membership parity, provenance, and exclusivity for one receiver inbound.",
+        "operationId": "post_panel_api_inbounds_id_scopedImportProof",
+        "description": "Internal read-only master-to-node proof endpoint (Cache-Control: no-store). Runs inside one consistent read snapshot and returns a minimal typed proof bound to the requested inbound ID, tag, and snapshot revision without exposing owner secrets or pending delete queues.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID on the receiver.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-3x-Master-Push",
+            "in": "header",
+            "required": true,
+            "description": "Required on a master request.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tag",
+                  "snapshotRevision"
+                ],
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Expected receiver inbound tag."
+                  },
+                  "snapshotRevision": {
+                    "type": "string",
+                    "description": "Compact snapshot revision observed by the master."
+                  }
+                }
+              },
+              "example": {
+                "tag": "in-443",
+                "snapshotRevision": "0000...0001"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ScopedInboundImportProof"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "clientCount": 0,
+                    "clients": [
+                      {
+                        "createdAt": 0,
+                        "email": "",
+                        "subId": ""
+                      }
+                    ],
+                    "eligible": false,
+                    "hostCount": 0,
+                    "inboundId": 0,
+                    "membershipDigest": "",
+                    "reason": "",
+                    "receiverGuid": "",
+                    "snapshotRevision": "",
+                    "tag": ""
                   }
                 }
               }
@@ -19977,6 +20219,92 @@
                     "nextCursor": "alice@example.test",
                     "nodeId": 2,
                     "summary": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/nodes/importSelectedInbound/{id}": {
+      "post": {
+        "tags": [
+          "Nodes"
+        ],
+        "summary": "Explicitly import one provably independent selected inbound from a directly enrolled node without clearing pending delete fences.",
+        "operationId": "post_panel_api_nodes_importSelectedInbound_id",
+        "description": "Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Fetches a fresh compact snapshot and authoritative receiver proof outside the writer, verifies complete membership parity, local provenance, and zero overlap with master records or pending delete/reset/depletion/move work inside the serialized writer transaction, and atomically adopts only the requested inbound while preserving ConfigDirty, InboundsAdoptedAt, and queued deletes.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Directly enrolled node ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "remoteInboundId",
+                  "tag"
+                ],
+                "properties": {
+                  "remoteInboundId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Positive inbound ID on the directly enrolled receiver."
+                  },
+                  "tag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact saved selected inbound tag on the receiver."
+                  }
+                }
+              },
+              "example": {
+                "remoteInboundId": 7,
+                "tag": "in-443"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/NodeScopedInboundImportResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "centralInboundId": 42,
+                    "clientCount": 3,
+                    "nodeId": 2,
+                    "outcome": "imported",
+                    "reason": "pending_delete_overlap",
+                    "remoteInboundId": 7,
+                    "tag": "in-443"
                   }
                 }
               }

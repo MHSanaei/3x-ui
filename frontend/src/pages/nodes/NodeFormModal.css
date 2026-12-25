@@ -20,3 +20,51 @@
 .test-result {
   width: 100%;
 }
+
+.scoped-import-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 6px;
+}
+
+.scoped-import-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.scoped-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scoped-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scoped-import-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scoped-import-tag {
+  font-size: 12px;
+}
+
+.scoped-import-meta {
+  font-size: 12px;
+  opacity: 0.7;
+}

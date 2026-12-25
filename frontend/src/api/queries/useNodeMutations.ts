@@ -18,6 +18,7 @@ export interface NodeUpdateResult {
 export type NodeUpdateChannelChoice = 'preserve' | 'stable' | 'dev';
 
 export interface RemoteInboundOption {
+  id?: number;
   tag: string;
   remark?: string;
   protocol?: string;

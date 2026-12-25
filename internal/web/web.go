@@ -397,6 +397,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, s.nodeHeartbeatJob)
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
+	s.nodeTrafficJob.UseSharedConfigFences()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
 
 	// The cadence is the job's own period: its window counts checks, not seconds.

@@ -750,6 +750,37 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/inbounds/:id/scopedImportProof',
+        summary:
+          'Verify point-in-time locality, complete membership parity, provenance, and exclusivity for one receiver inbound.',
+        description:
+          'Internal read-only master-to-node proof endpoint (Cache-Control: no-store). Runs inside one consistent read snapshot and returns a minimal typed proof bound to the requested inbound ID, tag, and snapshot revision without exposing owner secrets or pending delete queues.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID on the receiver.' },
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master request.',
+          },
+        ],
+        requestSchema: {
+          type: 'object',
+          required: ['tag', 'snapshotRevision'],
+          properties: {
+            tag: { type: 'string', description: 'Expected receiver inbound tag.' },
+            snapshotRevision: {
+              type: 'string',
+              description: 'Compact snapshot revision observed by the master.',
+            },
+          },
+        },
+        body: JSON.stringify({ tag: 'in-443', snapshotRevision: '0000...0001' }, null, 2),
+        responseSchema: 'ScopedInboundImportProof',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/inbounds/:id/subSortIndex',
         summary:
           'Set only the subscription sort order. Reads the stored inbound, so a reorder cannot carry a stale client list over a concurrent edit.',
@@ -3013,6 +3044,33 @@ export const sections: readonly Section[] = [
         },
         body: JSON.stringify({ limit: 50, includeSummary: true }, null, 2),
         responseSchema: 'NodePendingDeletesPage',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/importSelectedInbound/:id',
+        summary:
+          'Explicitly import one provably independent selected inbound from a directly enrolled node without clearing pending delete fences.',
+        description:
+          'Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Fetches a fresh compact snapshot and authoritative receiver proof outside the writer, verifies complete membership parity, local provenance, and zero overlap with master records or pending delete/reset/depletion/move work inside the serialized writer transaction, and atomically adopts only the requested inbound while preserving ConfigDirty, InboundsAdoptedAt, and queued deletes.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Directly enrolled node ID.' }],
+        requestSchema: {
+          type: 'object',
+          required: ['remoteInboundId', 'tag'],
+          properties: {
+            remoteInboundId: {
+              type: 'integer',
+              minimum: 1,
+              description: 'Positive inbound ID on the directly enrolled receiver.',
+            },
+            tag: {
+              type: 'string',
+              minLength: 1,
+              description: 'Exact saved selected inbound tag on the receiver.',
+            },
+          },
+        },
+        body: JSON.stringify({ remoteInboundId: 7, tag: 'in-443' }, null, 2),
+        responseSchema: 'NodeScopedInboundImportResult',
       },
     ],
   },

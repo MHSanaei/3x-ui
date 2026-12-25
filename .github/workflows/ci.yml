@@ -363,6 +363,10 @@ jobs:
             TestGetNodePendingDeletesDiagnostics
             TestGetNodePendingDeletesDoesNotLogCursorInDebugSQL
             TestQuarantinedNodeClientDeleteDowngradeGuard
+            TestScopedSelectedInboundImportPositiveAndHandoff
+            TestScopedSelectedInboundImportNegativeMatrix
+            TestScopedSelectedInboundImportAtomicRollbackOnFault
+            TestReceiverScopedInboundImportProofInvariants
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-pending-node-deletes.log

@@ -6411,6 +6411,63 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeScopedInboundImportRequest": {
+    "properties": {
+      "remoteInboundId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "tag": {
+        "example": "in-443",
+        "type": "string"
+      }
+    },
+    "required": [
+      "remoteInboundId",
+      "tag"
+    ],
+    "type": "object"
+  },
+  "NodeScopedInboundImportResult": {
+    "properties": {
+      "centralInboundId": {
+        "example": 42,
+        "type": "integer"
+      },
+      "clientCount": {
+        "example": 3,
+        "type": "integer"
+      },
+      "nodeId": {
+        "example": 2,
+        "type": "integer"
+      },
+      "outcome": {
+        "example": "imported",
+        "type": "string"
+      },
+      "reason": {
+        "example": "pending_delete_overlap",
+        "type": "string"
+      },
+      "remoteInboundId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "tag": {
+        "example": "in-443",
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientCount",
+      "nodeId",
+      "outcome",
+      "remoteInboundId",
+      "tag"
+    ],
+    "type": "object"
+  },
   "NodeSnapshotAttachment": {
     "properties": {
       "email": {
@@ -7515,6 +7572,86 @@ export const SCHEMAS: Record<string, unknown> = {
       "port",
       "protocol",
       "remark",
+      "tag"
+    ],
+    "type": "object"
+  },
+  "ScopedImportProofClient": {
+    "properties": {
+      "createdAt": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "type": "string"
+      },
+      "subId": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "createdAt",
+      "email",
+      "subId"
+    ],
+    "type": "object"
+  },
+  "ScopedInboundImportProof": {
+    "properties": {
+      "clientCount": {
+        "type": "integer"
+      },
+      "clients": {
+        "items": {
+          "$ref": "#/components/schemas/ScopedImportProofClient"
+        },
+        "type": "array"
+      },
+      "eligible": {
+        "type": "boolean"
+      },
+      "hostCount": {
+        "type": "integer"
+      },
+      "inboundId": {
+        "type": "integer"
+      },
+      "membershipDigest": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "receiverGuid": {
+        "type": "string"
+      },
+      "snapshotRevision": {
+        "type": "string"
+      },
+      "tag": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientCount",
+      "eligible",
+      "hostCount",
+      "inboundId",
+      "tag"
+    ],
+    "type": "object"
+  },
+  "ScopedInboundImportProofRequest": {
+    "properties": {
+      "snapshotRevision": {
+        "type": "string"
+      },
+      "tag": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "snapshotRevision",
       "tag"
     ],
     "type": "object"

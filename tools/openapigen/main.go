@@ -102,7 +102,7 @@ func run(root, outDir string) error {
 		},
 		{
 			Path:        resolveRel(root, "internal/web/runtime"),
-			StructAllow: setOf("NodeSnapshotInboundRef", "NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
+			StructAllow: setOf("NodeSnapshotInboundRef", "NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption", "ScopedInboundImportProofRequest", "ScopedImportProofClient", "ScopedInboundImportProof"),
 			Overrides: map[string][]walkOverride{
 				"NodeSnapshotStructure": {
 					{
@@ -192,6 +192,8 @@ func run(root, outDir string) error {
 				"NodePendingDeletesSummary",
 				"NodePendingDeleteItem",
 				"NodePendingDeletesPage",
+				"NodeScopedInboundImportRequest",
+				"NodeScopedInboundImportResult",
 				"SharedRouting",
 				"MasterRoutingAck",
 				"ProbeResultUI",

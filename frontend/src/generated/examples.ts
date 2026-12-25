@@ -1756,6 +1756,19 @@ export const EXAMPLES: Record<string, unknown> = {
     "quarantined": 3,
     "totalPending": 3
   },
+  "NodeScopedInboundImportRequest": {
+    "remoteInboundId": 7,
+    "tag": "in-443"
+  },
+  "NodeScopedInboundImportResult": {
+    "centralInboundId": 42,
+    "clientCount": 3,
+    "nodeId": 2,
+    "outcome": "imported",
+    "reason": "pending_delete_overlap",
+    "remoteInboundId": 7,
+    "tag": "in-443"
+  },
   "NodeSnapshotAttachment": {
     "email": "user1",
     "inboundId": 1
@@ -2034,6 +2047,33 @@ export const EXAMPLES: Record<string, unknown> = {
     "protocol": "vless",
     "remark": "VLESS-443",
     "tag": "in-443"
+  },
+  "ScopedImportProofClient": {
+    "createdAt": 0,
+    "email": "",
+    "subId": ""
+  },
+  "ScopedInboundImportProof": {
+    "clientCount": 0,
+    "clients": [
+      {
+        "createdAt": 0,
+        "email": "",
+        "subId": ""
+      }
+    ],
+    "eligible": false,
+    "hostCount": 0,
+    "inboundId": 0,
+    "membershipDigest": "",
+    "reason": "",
+    "receiverGuid": "",
+    "snapshotRevision": "",
+    "tag": ""
+  },
+  "ScopedInboundImportProofRequest": {
+    "snapshotRevision": "",
+    "tag": ""
   },
   "ServerSettings": {
     "clientAllowedIPs": "",

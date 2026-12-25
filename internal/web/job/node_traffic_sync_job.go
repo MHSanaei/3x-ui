@@ -83,6 +83,7 @@ type NodeTrafficSyncJob struct {
 	routingInFlight            int
 	nextRouting                int
 	fences                     map[int]*service.NodeConfigFence
+	sharedFences               bool
 	maintaining, publishing    bool
 	hadNodes                   bool
 

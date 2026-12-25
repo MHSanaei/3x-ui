@@ -1,0 +1,844 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+type fakeScopedImportPeer struct {
+	mu          sync.Mutex
+	guid        string
+	caps        string
+	revision    string
+	inbounds    []*model.Inbound
+	attachments []runtime.NodeSnapshotAttachment
+	clients     []runtime.NodeClientTraffic
+	hosts       []*entity.HostGroup
+	proofFn     func(inboundID int, req runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof
+	onProofCall func()
+
+	writeRPCs atomic.Int32
+	proofRPCs atomic.Int32
+	snapRPCs  atomic.Int32
+	pushCalls []string
+}
+
+func (p *fakeScopedImportPeer) server(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		caps := p.caps
+		p.mu.Unlock()
+		if caps != "" {
+			w.Header().Set(wirecodec.CapsHeader, caps)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/server/status"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": map[string]any{"panelGuid": p.guid}})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/inbounds/catalog"):
+			p.mu.Lock()
+			opts := make([]runtime.RemoteInboundOption, 0, len(p.inbounds))
+			for _, ib := range p.inbounds {
+				opts = append(opts, runtime.RemoteInboundOption{
+					Id:       ib.Id,
+					Tag:      ib.Tag,
+					Remark:   ib.Remark,
+					Protocol: ib.Protocol,
+					Port:     ib.Port,
+				})
+			}
+			p.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": opts})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/inbounds/trafficSnapshot"):
+			p.snapRPCs.Add(1)
+			p.mu.Lock()
+			inTraffic := make([]runtime.NodeInboundTraffic, 0, len(p.inbounds))
+			for _, ib := range p.inbounds {
+				inTraffic = append(inTraffic, runtime.NodeInboundTraffic{ID: ib.Id, Up: ib.Up, Down: ib.Down})
+			}
+			snap := runtime.NodeTrafficSnapshotV1{
+				Version:           1,
+				Revision:          p.revision,
+				StructureRevision: p.revision,
+				Structure: &runtime.NodeSnapshotStructure{
+					Inbounds:    p.inbounds,
+					Attachments: p.attachments,
+				},
+				InboundTraffic: inTraffic,
+				Clients:        p.clients,
+			}
+			p.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": snap})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/hosts/list"):
+			p.mu.Lock()
+			hosts := p.hosts
+			p.mu.Unlock()
+			if hosts == nil {
+				hosts = []*entity.HostGroup{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": hosts})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/scopedImportProof"):
+			p.proofRPCs.Add(1)
+			if p.onProofCall != nil {
+				p.onProofCall()
+			}
+			parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/scopedImportProof"), "/")
+			ibID, _ := strconv.Atoi(parts[len(parts)-1])
+			var req runtime.ScopedInboundImportProofRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			p.mu.Lock()
+			fn := p.proofFn
+			p.mu.Unlock()
+			var proof runtime.ScopedInboundImportProof
+			if fn != nil {
+				proof = fn(ibID, req)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": proof})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
+			p.mu.Lock()
+			inbs := p.inbounds
+			p.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": inbs})
+		case r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/inbounds/add") || strings.Contains(r.URL.Path, "/inbounds/update/")):
+			p.writeRPCs.Add(1)
+			p.mu.Lock()
+			p.pushCalls = append(p.pushCalls, r.URL.Path)
+			p.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": map[string]any{"id": 99, "tag": "in-c"}})
+		default:
+			p.writeRPCs.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": map[string]any{}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func makeValidScopedProof(peer *fakeScopedImportPeer, ib *model.Inbound, proofClients []runtime.ScopedImportProofClient, hostCount int) runtime.ScopedInboundImportProof {
+	statByEmail := make(map[string]runtime.NodeClientTraffic, len(peer.clients))
+	for _, c := range peer.clients {
+		statByEmail[c.Email] = c
+	}
+	digestClients := make([]runtime.ScopedImportProofDigestClient, 0, len(proofClients))
+	for _, pc := range proofClients {
+		st := statByEmail[pc.Email]
+		digestClients = append(digestClients, runtime.ScopedImportProofDigestClient{
+			Email:        pc.Email,
+			CreatedAt:    pc.CreatedAt,
+			SubID:        pc.SubID,
+			Enable:       st.Enable,
+			Up:           st.Up,
+			Down:         st.Down,
+			Total:        st.Total,
+			ExpiryTime:   st.ExpiryTime,
+			Reset:        st.Reset,
+			ResetDay:     st.ResetDay,
+			ResetWeekday: st.ResetWeekday,
+			ResetMax:     st.ResetMax,
+			ResetCount:   st.ResetCount,
+		})
+	}
+	digest := runtime.ComputeScopedInboundProofDigest(runtime.ScopedImportProofDigestInput{
+		ReceiverGuid:    peer.guid,
+		InboundID:       ib.Id,
+		Tag:             ib.Tag,
+		Enable:          ib.Enable,
+		Listen:          ib.Listen,
+		Port:            ib.Port,
+		Protocol:        string(ib.Protocol),
+		Remark:          ib.Remark,
+		Up:              ib.Up,
+		Down:            ib.Down,
+		Total:           ib.Total,
+		ExpiryTime:      ib.ExpiryTime,
+		Settings:        ib.Settings,
+		StreamSettings:  ib.StreamSettings,
+		Sniffing:        ib.Sniffing,
+		TrafficReset:    ib.TrafficReset,
+		TrafficResetDay: ib.TrafficResetDay,
+		SubSortIndex:    ib.SubSortIndex,
+		ExcludeFromSub:  ib.ExcludeFromSub,
+		DisableFlow:     ib.DisableFlow,
+		HostCount:       hostCount,
+		Clients:         digestClients,
+	})
+	return runtime.ScopedInboundImportProof{
+		Eligible:         true,
+		ReceiverGuid:     peer.guid,
+		InboundID:        ib.Id,
+		Tag:              ib.Tag,
+		SnapshotRevision: peer.revision,
+		ClientCount:      len(proofClients),
+		HostCount:        hostCount,
+		MembershipDigest: digest,
+		Clients:          proofClients,
+	}
+}
+
+func makeScopedImportNode(t *testing.T, db *gorm.DB, srv *httptest.Server, name, guid string, tags []string, dirtyAt int64) model.Node {
+	t.Helper()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	n := model.Node{
+		Name:                name,
+		Guid:                guid,
+		Scheme:              u.Scheme,
+		Address:             u.Hostname(),
+		Port:                port,
+		BasePath:            "/",
+		ApiToken:            "tok-" + name,
+		Enable:              true,
+		Status:              "online",
+		AllowPrivateAddress: true,
+		InboundSyncMode:     "selected",
+		InboundTags:         tags,
+		ConfigDirty:         true,
+		ConfigDirtyAt:       dirtyAt,
+		InboundsAdoptedAt:   0,
+	}
+	if err := db.Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestScopedSelectedInboundImportPositiveAndHandoff(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	c1Email, c2Email := "disjoint-c1@example.test", "disjoint-c2@example.test"
+	c1Created, c2Created := int64(1710000001000), int64(1710000002000)
+	cSettings := fmt.Sprintf(`{"clients":[{"id":"11111111-1111-4111-8111-111111111111","email":%q,"enable":true,"flow":"xtls-rprx-vision","subId":"sub-c1","totalGB":104857600,"expiryTime":1893456000000,"reset":30,"created_at":%d},{"id":"22222222-2222-4222-8222-222222222222","email":%q,"enable":true,"subId":"sub-c2","totalGB":209715200,"created_at":%d}],"decryption":"none","fallbacks":[]}`,
+		c1Email, c1Created, c2Email, c2Created)
+
+	ibA := &model.Inbound{Id: 10, Tag: "in-a", Remark: "A", Enable: true, Listen: "0.0.0.0", Port: 44301, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`}
+	ibB := &model.Inbound{Id: 11, Tag: "in-b", Remark: "B", Enable: true, Listen: "0.0.0.0", Port: 44302, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`}
+	ibC := &model.Inbound{
+		Id: 12, Tag: "in-c", Remark: "Populated C", Enable: true, Listen: "0.0.0.0", Port: 44303, Protocol: model.VLESS,
+		Up: 7000, Down: 9000, Settings: cSettings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+
+	peer := &fakeScopedImportPeer{
+		guid:     "peer-guid-scoped-1",
+		caps:     wirecodec.NodeCaps,
+		revision: strings.Repeat("a", 64),
+		inbounds: []*model.Inbound{ibA, ibB, ibC},
+		attachments: []runtime.NodeSnapshotAttachment{
+			{InboundID: 12, Email: c1Email},
+			{InboundID: 12, Email: c2Email},
+		},
+		clients: []runtime.NodeClientTraffic{
+			{ID: 101, InboundID: 12, Email: c1Email, Enable: true, Up: 3000, Down: 4000, Total: 104857600, ExpiryTime: 1893456000000, Reset: 30, ResetCount: 2, LastOnline: 1710000100000},
+			{ID: 102, InboundID: 12, Email: c2Email, Enable: true, Up: 4000, Down: 5000, Total: 209715200, ResetCount: 1, LastOnline: 1710000200000},
+		},
+		hosts: []*entity.HostGroup{
+			{GroupId: "hg-c", InboundIds: []int{12}, Remark: "cdn-c", Hosts: []string{"cdn.example.test:443"}},
+		},
+	}
+	proofClients := []runtime.ScopedImportProofClient{
+		{Email: c1Email, CreatedAt: c1Created, SubID: "sub-c1"},
+		{Email: c2Email, CreatedAt: c2Created, SubID: "sub-c2"},
+	}
+	peer.proofFn = func(id int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+		return makeValidScopedProof(peer, ibC, proofClients, 1)
+	}
+	srv := peer.server(t)
+
+	const dirtyAt = int64(1700000000000)
+	node1 := makeScopedImportNode(t, db, srv, "edge-1", peer.guid, []string{"in-a", "in-b", "in-c"}, dirtyAt)
+	node2 := makeScopedImportNode(t, db, srv, "edge-2", "peer-guid-scoped-2", []string{"in-a"}, dirtyAt)
+
+	// Seed existing master inbounds A and B on node1, plus 211+271 = 482 quarantined tickets.
+	for _, existing := range []model.Inbound{
+		{UserId: 1, NodeID: &node1.Id, OriginNodeGuid: node1.Guid, Tag: "in-a", Listen: "0.0.0.0", Port: 44301, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`},
+		{UserId: 1, NodeID: &node1.Id, OriginNodeGuid: node1.Guid, Tag: "in-b", Listen: "0.0.0.0", Port: 44302, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`},
+	} {
+		if err := db.Create(&existing).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for i := range 211 {
+			if err := tx.Create(&model.NodePendingClientDelete{
+				NodeId: node1.Id, Email: fmt.Sprintf("q1-%03d@example.test", i), Generation: fmt.Sprintf("g1-%d", i),
+				Identity: strings.Repeat("1", 64), QueuedAt: 1700000000000 + int64(i), RecoveryState: "receiver_identity_mismatch",
+			}).Error; err != nil {
+				return err
+			}
+		}
+		for i := range 271 {
+			if err := tx.Create(&model.NodePendingClientDelete{
+				NodeId: node2.Id, Email: fmt.Sprintf("q2-%03d@example.test", i), Generation: fmt.Sprintf("g2-%d", i),
+				Identity: strings.Repeat("2", 64), QueuedAt: 1700000000000 + int64(i), RecoveryState: "receiver_identity_mismatch",
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate failed reconcile having left the node in awaitingObservation phase.
+	fence := &NodeConfigFence{}
+	awaitPhase := &nodeConfigPhase{awaitingObservation: true}
+	fence.phase.Store(awaitPhase)
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+
+	res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node1.Id, NodeScopedInboundImportRequest{
+		RemoteInboundID: 12,
+		Tag:             "in-c",
+	}, fence)
+	if err != nil {
+		t.Fatalf("ImportSelectedNodeInboundWithFence: %v", err)
+	}
+	if res.Outcome != ScopedImportOutcomeImported || res.CentralInboundId <= 0 || res.ClientCount != 2 {
+		t.Fatalf("unexpected import result: %+v", res)
+	}
+	if peer.writeRPCs.Load() != 0 {
+		t.Fatalf("scoped import triggered %d remote write RPCs, want 0", peer.writeRPCs.Load())
+	}
+
+	// Verify durable materialization: inbound, hosts, clients (with exact CreatedAt/SubID/Flow),
+	// ClientTraffic, NodeClientTraffic baselines, and persisted NodeDeliveredFp.
+	var adoptedIb model.Inbound
+	if err := db.Where("id = ?", res.CentralInboundId).First(&adoptedIb).Error; err != nil {
+		t.Fatal(err)
+	}
+	if adoptedIb.Tag != "in-c" || adoptedIb.NodeDeliveredFp == "" || adoptedIb.OriginNodeGuid != peer.guid {
+		t.Fatalf("adopted inbound = %+v", adoptedIb)
+	}
+	var hostCount int64
+	if err := db.Model(&model.Host{}).Where("inbound_id = ?", adoptedIb.Id).Count(&hostCount).Error; err != nil || hostCount != 1 {
+		t.Fatalf("adopted hostCount = %d err=%v, want 1", hostCount, err)
+	}
+	var rec1 model.ClientRecord
+	if err := db.Where("email = ?", c1Email).First(&rec1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec1.CreatedAt != c1Created || rec1.SubID != "sub-c1" || rec1.UUID != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("adopted client record 1 = %+v", rec1)
+	}
+	var st1 xray.ClientTraffic
+	if err := db.Where("email = ?", c1Email).First(&st1).Error; err != nil || st1.Up != 3000 || st1.Down != 4000 || st1.ResetCount != 2 || st1.InboundId != adoptedIb.Id {
+		t.Fatalf("adopted traffic 1 = %+v err=%v", st1, err)
+	}
+	var base1 model.NodeClientTraffic
+	if err := db.Where("node_id = ? AND email = ?", node1.Id, c1Email).First(&base1).Error; err != nil || base1.Up != 3000 || base1.Down != 4000 || base1.ResetCount != 2 {
+		t.Fatalf("adopted baseline 1 = %+v err=%v", base1, err)
+	}
+
+	// Verify dirty flag, dirtyAt, adoptedAt=0, awaitingObservation phase, and all 482 tickets remain untouched.
+	var nodeAfter model.Node
+	if err := db.Where("id = ?", node1.Id).First(&nodeAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !nodeAfter.ConfigDirty || nodeAfter.ConfigDirtyAt != dirtyAt || nodeAfter.InboundsAdoptedAt != 0 {
+		t.Fatalf("node state mutated: dirty=%t dirtyAt=%d adoptedAt=%d", nodeAfter.ConfigDirty, nodeAfter.ConfigDirtyAt, nodeAfter.InboundsAdoptedAt)
+	}
+	if fence.phase.Load() != awaitPhase {
+		t.Fatal("scoped import altered awaitingObservation phase pointer")
+	}
+	var pendingTotal int64
+	if err := db.Model(&model.NodePendingClientDelete{}).Count(&pendingTotal).Error; err != nil || pendingTotal != 482 {
+		t.Fatalf("pending delete count = %d err=%v, want 482 untouched", pendingTotal, err)
+	}
+
+	// Repeat action is idempotent (already_present) with zero writes.
+	res2, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node1.Id, NodeScopedInboundImportRequest{
+		RemoteInboundID: 12,
+		Tag:             "in-c",
+	}, fence)
+	if err != nil || res2.Outcome != ScopedImportOutcomeAlreadyPresent || res2.CentralInboundId != adoptedIb.Id {
+		t.Fatalf("repeat import = (%+v, %v), want already_present id=%d", res2, err, adoptedIb.Id)
+	}
+
+	// Next dirty fenced usage poll counts ONLY incremental delta (+1000/+2000), never doubling initial usage.
+	peer.mu.Lock()
+	peer.clients[0].Up = 4000
+	peer.clients[0].Down = 6000
+	peer.revision = strings.Repeat("b", 64)
+	peer.mu.Unlock()
+	rt, err := ScheduledRemote(t.Context(), mgr, &nodeAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := fence.Capture(t.Context(), &nodeAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapNext, err := rt.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	moveStamp, err := ReadNodeMovePollStamp(t.Context(), node1.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.MergeScheduledNodeTraffic(t.Context(), &nodeAfter, snapNext, xray.NodeOnlinePoll{}, time.Now(), moveStamp, auth, false, nil); err != nil {
+		t.Fatalf("dirty fenced usage poll after scoped import: %v", err)
+	}
+	if err := db.Where("email = ?", c1Email).First(&st1).Error; err != nil || st1.Up != 4000 || st1.Down != 6000 {
+		t.Fatalf("after fenced delta poll st1 = (up:%d down:%d err:%v), want 4000/6000 (no double count)", st1.Up, st1.Down, err)
+	}
+
+	// Settle pending queues and run ordinary reconcile on the live manager: RecordAdoptedInbound
+	// prevents rewriting unchanged C while A and B still reconcile cleanly.
+	if err := db.Where("node_id = ?", node1.Id).Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	peer.mu.Lock()
+	peer.pushCalls = nil
+	peer.mu.Unlock()
+	cleared, _, err := svc.ReconcileScheduledNode(t.Context(), mgr, &nodeAfter, fence)
+	if err != nil || !cleared {
+		t.Fatalf("reconcile after settlement: cleared=%t err=%v", cleared, err)
+	}
+	peer.mu.Lock()
+	pushes := append([]string(nil), peer.pushCalls...)
+	peer.mu.Unlock()
+	for _, p := range pushes {
+		if strings.Contains(p, "/inbounds/update/12") {
+			t.Fatalf("unchanged adopted inbound C was rewritten during reconcile: pushes=%v", pushes)
+		}
+	}
+
+	// Simulate restart (fresh runtime.Manager without in-memory pushedFP): persisted NodeDeliveredFp
+	// still matches the built wire payload, so durable alias adoption skips rewriting unchanged C.
+	freshMgr := runtime.NewManager(runtime.LocalDeps{})
+	freshRT, err := ScheduledRemote(t.Context(), freshMgr, &nodeAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtC, err := svc.buildInboundForNodePush(db, &adoptedIb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantFP := runtime.InboundWireFingerprint(builtC, node1.Id); adoptedIb.NodeDeliveredFp != wantFP {
+		t.Fatalf("persisted NodeDeliveredFp = %q, want %q", adoptedIb.NodeDeliveredFp, wantFP)
+	}
+	freshRT.AdoptInboundAlias(builtC, runtime.RemoteInboundOption{Id: 12, Tag: "in-c"})
+	if pushed, err := freshRT.ReconcileInbound(t.Context(), builtC, true); err != nil || pushed {
+		t.Fatalf("fresh manager alias reconcile for unchanged C: pushed=%t err=%v, want skip", pushed, err)
+	}
+
+	// Clean observation + clean adoption converges without duplicates or inflated counters and stamps adoptedAt.
+	var cleanNode model.Node
+	if err := db.Where("id = ?", node1.Id).First(&cleanNode).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		cleanAuth, err := fence.Capture(t.Context(), &cleanNode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanRT, err := ScheduledRemote(t.Context(), freshMgr, &cleanNode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanSnap, err := cleanRT.FetchTrafficSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms, err := ReadNodeMovePollStamp(t.Context(), node1.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.MergeScheduledNodeTraffic(t.Context(), &cleanNode, cleanSnap, xray.NodeOnlinePoll{}, time.Now(), ms, cleanAuth, true, nil); err != nil {
+			t.Fatalf("clean merge: %v", err)
+		}
+	}
+	var cCount int64
+	if err := db.Model(&model.Inbound{}).Where("node_id = ? AND tag = ?", node1.Id, "in-c").Count(&cCount).Error; err != nil || cCount != 1 {
+		t.Fatalf("inbound C count after clean adoption = %d err=%v, want 1", cCount, err)
+	}
+	if err := db.Where("email = ?", c1Email).First(&st1).Error; err != nil || st1.Up != 4000 || st1.Down != 6000 {
+		t.Fatalf("after clean adoption st1 = (up:%d down:%d err:%v), want 4000/6000", st1.Up, st1.Down, err)
+	}
+	if err := db.Where("id = ?", node1.Id).First(&cleanNode).Error; err != nil || cleanNode.InboundsAdoptedAt <= 0 {
+		t.Fatalf("expected clean path to stamp InboundsAdoptedAt, got %+v err=%v", cleanNode, err)
+	}
+}
+
+func TestScopedSelectedInboundImportNegativeMatrix(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	svc := &InboundService{}
+
+	makeBase := func(t *testing.T, tag string, port int, email, uuid, subID string) (*fakeScopedImportPeer, *model.Inbound, model.Node, *NodeConfigFence, *runtime.Manager) {
+		t.Helper()
+		settings := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"enable":true,"subId":%q,"created_at":1710000000000}],"decryption":"none","fallbacks":[]}`, uuid, email, subID)
+		ib := &model.Inbound{
+			Id: 50, Tag: tag, Remark: tag, Enable: true, Listen: "0.0.0.0", Port: port, Protocol: model.VLESS,
+			Up: 100, Down: 200, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+		}
+		peer := &fakeScopedImportPeer{
+			guid:        "guid-" + tag,
+			caps:        wirecodec.NodeCaps,
+			revision:    strings.Repeat("c", 64),
+			inbounds:    []*model.Inbound{ib},
+			attachments: []runtime.NodeSnapshotAttachment{{InboundID: 50, Email: email}},
+			clients:     []runtime.NodeClientTraffic{{ID: 500, InboundID: 50, Email: email, Enable: true, Up: 100, Down: 200}},
+		}
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			return makeValidScopedProof(peer, ib, []runtime.ScopedImportProofClient{{Email: email, CreatedAt: 1710000000000, SubID: subID}}, 0)
+		}
+		srv := peer.server(t)
+		node := makeScopedImportNode(t, db, srv, "n-"+tag, peer.guid, []string{tag}, 1700000000000)
+		return peer, ib, node, &NodeConfigFence{}, runtime.NewManager(runtime.LocalDeps{})
+	}
+
+	assertNotImported := func(t *testing.T, nodeID int, tag string, res *NodeScopedInboundImportResult, err error, wantOutcome, wantReason string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Outcome != wantOutcome || (wantReason != "" && res.Reason != wantReason) {
+			t.Fatalf("got (%s, %s), want (%s, %s)", res.Outcome, res.Reason, wantOutcome, wantReason)
+		}
+		var cnt int64
+		if err := db.Model(&model.Inbound{}).Where("node_id = ? AND tag = ?", nodeID, tag).Count(&cnt).Error; err != nil || cnt != 0 {
+			t.Fatalf("failed negative case unexpectedly persisted inbound %s (cnt=%d err=%v)", tag, cnt, err)
+		}
+	}
+
+	t.Run("legacy_peer_without_proof_cap", func(t *testing.T) {
+		peer, _, node, fence, mgr := makeBase(t, "neg-cap", 45001, "cap@example.test", "10000000-0000-4000-8000-000000000001", "sub-cap")
+		peer.caps = wirecodec.CapTrafficSnapshot
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-cap"}, fence)
+		assertNotImported(t, node.Id, "neg-cap", res, err, ScopedImportOutcomeDeferred, "peer_upgrade_required")
+		if peer.proofRPCs.Load() != 0 {
+			t.Fatalf("legacy peer should not be called for proof, got %d", peer.proofRPCs.Load())
+		}
+	})
+
+	t.Run("normalized_only_attachment_without_stats", func(t *testing.T) {
+		peer, _, node, fence, mgr := makeBase(t, "neg-norm", 45002, "norm@example.test", "10000000-0000-4000-8000-000000000002", "sub-norm")
+		// Extra normalized attachment with no stats row and no Settings entry: expand() drops it,
+		// so only preserving raw Attachments catches this hidden pending user.
+		peer.attachments = append(peer.attachments, runtime.NodeSnapshotAttachment{InboundID: 50, Email: "hidden-pending@example.test"})
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-norm"}, fence)
+		assertNotImported(t, node.Id, "neg-norm", res, err, ScopedImportOutcomeDeferred, "incomplete_membership")
+	})
+
+	t.Run("settings_only_client_without_attachment", func(t *testing.T) {
+		peer, _, node, fence, mgr := makeBase(t, "neg-setonly", 45003, "setonly@example.test", "10000000-0000-4000-8000-000000000003", "sub-setonly")
+		peer.attachments = []runtime.NodeSnapshotAttachment{}
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-setonly"}, fence)
+		assertNotImported(t, node.Id, "neg-setonly", res, err, ScopedImportOutcomeDeferred, "incomplete_membership")
+	})
+
+	t.Run("stale_proof_digest_mismatch", func(t *testing.T) {
+		peer, ib, node, fence, mgr := makeBase(t, "neg-stale", 45004, "stale@example.test", "10000000-0000-4000-8000-000000000004", "sub-stale")
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			p := makeValidScopedProof(peer, ib, []runtime.ScopedImportProofClient{{Email: "stale@example.test", CreatedAt: 1710000000000, SubID: "sub-stale"}}, 0)
+			p.MembershipDigest = strings.Repeat("0", 64)
+			return p
+		}
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-stale"}, fence)
+		assertNotImported(t, node.Id, "neg-stale", res, err, ScopedImportOutcomeDeferred, "stale_snapshot")
+	})
+
+	t.Run("pending_delete_unicode_case_overlap", func(t *testing.T) {
+		_, _, node, fence, mgr := makeBase(t, "neg-qdel", 45005, "Alice-É@example.test", "10000000-0000-4000-8000-000000000005", "sub-qdel")
+		if err := db.Create(&model.NodePendingClientDelete{
+			NodeId: node.Id, Email: "alice-é@example.test", Generation: "g-case", Identity: strings.Repeat("e", 64), QueuedAt: 1700000000000, RecoveryState: "receiver_identity_mismatch",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-qdel"}, fence)
+		assertNotImported(t, node.Id, "neg-qdel", res, err, ScopedImportOutcomeConflict, "pending_delete_overlap")
+	})
+
+	t.Run("canonical_orphan_subid_and_credential_collisions", func(t *testing.T) {
+		if err := db.Create(&model.ClientRecord{
+			Email: "orphan-existing@example.test", UUID: "10000000-0000-4000-8000-000000000099", SubID: "sub-taken-99",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		_, _, nodeEmail, fence1, mgr1 := makeBase(t, "neg-canon", 45006, "orphan-existing@example.test", "10000000-0000-4000-8000-000000000006", "sub-u6")
+		res1, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr1, nodeEmail.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-canon"}, fence1)
+		assertNotImported(t, nodeEmail.Id, "neg-canon", res1, err, ScopedImportOutcomeConflict, "canonical_client_conflict")
+
+		_, _, nodeSub, fence2, mgr2 := makeBase(t, "neg-sub", 45007, "fresh-sub@example.test", "10000000-0000-4000-8000-000000000007", "sub-taken-99")
+		res2, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr2, nodeSub.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-sub"}, fence2)
+		assertNotImported(t, nodeSub.Id, "neg-sub", res2, err, ScopedImportOutcomeConflict, "sub_id_conflict")
+
+		_, _, nodeUUID, fence3, mgr3 := makeBase(t, "neg-uuid", 45008, "fresh-uuid@example.test", "10000000-0000-4000-8000-000000000099", "sub-u8")
+		res3, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr3, nodeUUID.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-uuid"}, fence3)
+		assertNotImported(t, nodeUUID.Id, "neg-uuid", res3, err, ScopedImportOutcomeConflict, "credential_conflict")
+	})
+
+	t.Run("pending_reset_depletion_retirement_former_replica_and_tombstone", func(t *testing.T) {
+		for idx, tc := range []struct {
+			name       string
+			seed       func(nodeID int, email string) error
+			wantReason string
+		}{
+			{"reset", func(nodeID int, email string) error {
+				return db.Create(&model.NodePendingReset{NodeId: nodeID, Email: email}).Error
+			}, "pending_reset_overlap"},
+			{"depletion", func(nodeID int, email string) error {
+				return db.Create(&model.NodePendingDepletion{NodeID: nodeID, Email: email, ClientID: 1}).Error
+			}, "pending_depletion_overlap"},
+			{"retirement", func(nodeID int, email string) error {
+				return db.Create(&model.NodePendingReplicaRetirement{NodeId: nodeID, Email: email, Generation: "ret-1", Identity: strings.Repeat("d", 64), QueuedAt: 1}).Error
+			}, "pending_retirement_overlap"},
+			{"former_replica", func(nodeID int, email string) error {
+				return db.Create(&model.NodeClientReplica{NodeId: nodeID, ClientId: 904, Email: email, Identity: strings.Repeat("d", 64)}).Error
+			}, "former_replica_overlap"},
+		} {
+			tag := "neg-q-" + tc.name
+			email := tc.name + "@example.test"
+			_, _, node, fence, mgr := makeBase(t, tag, 45010+idx, email, fmt.Sprintf("10000000-0000-4000-8000-00000000010%d", idx), "sub-"+tc.name)
+			if err := tc.seed(node.Id, email); err != nil {
+				t.Fatal(err)
+			}
+			res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: tag}, fence)
+			assertNotImported(t, node.Id, tag, res, err, ScopedImportOutcomeConflict, tc.wantReason)
+		}
+
+		// Tombstone check.
+		tombEmail := "tombstone-c@example.test"
+		tombstoneClientEmail(tombEmail)
+		t.Cleanup(func() { withdrawClientTombstones(tombEmail) })
+		_, _, node, fence, mgr := makeBase(t, "neg-tomb", 45019, tombEmail, "10000000-0000-4000-8000-000000000119", "sub-tomb")
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-tomb"}, fence)
+		assertNotImported(t, node.Id, "neg-tomb", res, err, ScopedImportOutcomeConflict, "tombstone_conflict")
+	})
+
+	t.Run("phase_transition_and_selection_shrink_during_fetch", func(t *testing.T) {
+		peer, _, node, fence, mgr := makeBase(t, "neg-phase", 45020, "phase@example.test", "10000000-0000-4000-8000-000000000020", "sub-phase")
+		peer.onProofCall = func() {
+			// Simulate concurrent failed reconcile rotating phase pointer to a new awaitingObservation.
+			fence.phase.Store(&nodeConfigPhase{awaitingObservation: true})
+		}
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-phase"}, fence)
+		assertNotImported(t, node.Id, "neg-phase", res, err, ScopedImportOutcomeDeferred, "concurrent_change")
+
+		peer2, _, node2, fence2, mgr2 := makeBase(t, "neg-shrink", 45021, "shrink@example.test", "10000000-0000-4000-8000-000000000021", "sub-shrink")
+		peer2.onProofCall = func() {
+			_ = db.Model(&model.Node{}).Where("id = ?", node2.Id).Update("inbound_tags", `[]`).Error
+		}
+		res2, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr2, node2.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-shrink"}, fence2)
+		assertNotImported(t, node2.Id, "neg-shrink", res2, err, ScopedImportOutcomeDeferred, "concurrent_change")
+	})
+
+	t.Run("foreign_provenance_sibling_and_unsupported_protocol", func(t *testing.T) {
+		peer, _, node, fence, mgr := makeBase(t, "neg-prov", 45022, "prov@example.test", "10000000-0000-4000-8000-000000000022", "sub-prov")
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			return runtime.ScopedInboundImportProof{Eligible: false, Reason: "unprovable_or_foreign_provenance", InboundID: 50, Tag: "neg-prov"}
+		}
+		res, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr, node.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-prov"}, fence)
+		assertNotImported(t, node.Id, "neg-prov", res, err, ScopedImportOutcomeConflict, "unprovable_or_foreign_provenance")
+
+		peer2, _, node2, fence2, mgr2 := makeBase(t, "neg-sib", 45023, "sib@example.test", "10000000-0000-4000-8000-000000000023", "sub-sib")
+		peer2.inbounds = append(peer2.inbounds, &model.Inbound{Id: 51, Tag: "other-ib", Port: 45024, Protocol: model.VLESS, Settings: `{"clients":[{"id":"10000000-0000-4000-8000-000000000023","email":"sib@example.test","enable":true}],"decryption":"none"}`})
+		res2, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr2, node2.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-sib"}, fence2)
+		assertNotImported(t, node2.Id, "neg-sib", res2, err, ScopedImportOutcomeConflict, "sibling_membership")
+
+		peer3, ib3, node3, fence3, mgr3 := makeBase(t, "neg-wg", 45025, "wg@example.test", "10000000-0000-4000-8000-000000000025", "sub-wg")
+		ib3.Protocol = model.WireGuard
+		res3, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mgr3, node3.Id, NodeScopedInboundImportRequest{RemoteInboundID: 50, Tag: "neg-wg"}, fence3)
+		assertNotImported(t, node3.Id, "neg-wg", res3, err, ScopedImportOutcomeDeferred, "unsupported_protocol")
+		_ = peer3
+	})
+}
+
+func TestScopedSelectedInboundImportAtomicRollbackOnFault(t *testing.T) {
+	for _, faultTable := range []string{"inbounds", "client_traffics"} {
+		t.Run("fault_after_"+faultTable, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			db := database.GetDB()
+			svc := &InboundService{}
+
+			email := "rb-" + faultTable + "@example.test"
+			settings := fmt.Sprintf(`{"clients":[{"id":"33333333-3333-4333-8333-333333333333","email":%q,"enable":true,"subId":"sub-rb","created_at":1710000000000}],"decryption":"none","fallbacks":[]}`, email)
+			ib := &model.Inbound{
+				Id: 60, Tag: "rb-c", Remark: "RB", Enable: true, Listen: "0.0.0.0", Port: 46001, Protocol: model.VLESS,
+				Up: 500, Down: 600, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+			}
+			peer := &fakeScopedImportPeer{
+				guid:        "guid-rb",
+				caps:        wirecodec.NodeCaps,
+				revision:    strings.Repeat("d", 64),
+				inbounds:    []*model.Inbound{ib},
+				attachments: []runtime.NodeSnapshotAttachment{{InboundID: 60, Email: email}},
+				clients:     []runtime.NodeClientTraffic{{ID: 600, InboundID: 60, Email: email, Enable: true, Up: 500, Down: 600}},
+			}
+			peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+				return makeValidScopedProof(peer, ib, []runtime.ScopedImportProofClient{{Email: email, CreatedAt: 1710000000000, SubID: "sub-rb"}}, 0)
+			}
+			srv := peer.server(t)
+			node := makeScopedImportNode(t, db, srv, "rb-node", peer.guid, []string{"rb-c"}, 1700000000000)
+
+			const cbName = "test:scoped_import_fault"
+			if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == faultTable {
+					_ = tx.AddError(errors.New("simulated write fault"))
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
+
+			_, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), node.Id, NodeScopedInboundImportRequest{
+				RemoteInboundID: 60, Tag: "rb-c",
+			}, &NodeConfigFence{})
+			if err == nil {
+				t.Fatalf("expected fault error after %s insert", faultTable)
+			}
+			var ibCnt, clCnt, trCnt, baseCnt int64
+			_ = db.Model(&model.Inbound{}).Where("tag = ?", "rb-c").Count(&ibCnt).Error
+			_ = db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&clCnt).Error
+			_ = db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Count(&trCnt).Error
+			_ = db.Model(&model.NodeClientTraffic{}).Where("email = ?", email).Count(&baseCnt).Error
+			if ibCnt != 0 || clCnt != 0 || trCnt != 0 || baseCnt != 0 {
+				t.Fatalf("partial state leaked after rollback: inbounds=%d clients=%d traffics=%d baselines=%d", ibCnt, clCnt, trCnt, baseCnt)
+			}
+		})
+	}
+}
+
+func TestReceiverScopedInboundImportProofInvariants(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	inboundSvc := &InboundService{}
+
+	if err := db.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Setting{Key: "panelGuid", Value: "recv-guid-proof-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	const rev = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	email := "local-proof@example.test"
+	settings := fmt.Sprintf(`{"clients":[{"id":"44444444-4444-4444-8444-444444444444","email":%q,"enable":true,"subId":"sub-local-p","created_at":1710000005000}],"decryption":"none","fallbacks":[]}`, email)
+	ib := model.Inbound{
+		UserId: 1, Tag: "recv-c", Remark: "Recv C", Enable: true, Listen: "0.0.0.0", Port: 47001, Protocol: model.VLESS,
+		Up: 250, Down: 350, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := model.ClientRecord{
+		Email: email, UUID: "44444444-4444-4444-8444-444444444444", SubID: "sub-local-p",
+		CreatedAt: 1710000005000, ReplicaProvenance: model.ClientReplicaProvenanceLocal,
+	}
+	if err := db.Create(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: ib.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: email, Enable: true, Up: 250, Down: 350}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Host{GroupId: "hg-recv", InboundId: ib.Id, Address: "host.example.test", Port: 443}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Provably local, complete, disjoint inbound succeeds.
+	proof, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	if err != nil || !proof.Eligible || proof.ClientCount != 1 || proof.HostCount != 1 || proof.MembershipDigest == "" {
+		t.Fatalf("valid receiver proof = (%+v, %v)", proof, err)
+	}
+
+	// 2. Unknown, master_replica, shared, and local_claimed provenance are all rejected.
+	for _, prov := range []struct {
+		owner string
+		kind  string
+	}{
+		{"", model.ClientReplicaProvenanceUnknown},
+		{"other-master-guid", model.ClientReplicaProvenanceMaster},
+		{"", model.ClientReplicaProvenanceShared},
+		{"", model.ClientReplicaProvenanceLocalClaimed},
+	} {
+		if err := db.Model(&rec).Updates(map[string]any{"replica_owner_guid": prov.owner, "replica_provenance": prov.kind}).Error; err != nil {
+			t.Fatal(err)
+		}
+		p, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+		if err != nil || p.Eligible || p.Reason != "unprovable_or_foreign_provenance" {
+			t.Fatalf("provenance (%q,%q) = (%+v, %v), want unprovable_or_foreign_provenance", prov.owner, prov.kind, p, err)
+		}
+	}
+	if err := db.Model(&rec).Updates(map[string]any{"replica_owner_guid": "", "replica_provenance": model.ClientReplicaProvenanceLocal}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Receiver-side sibling membership on another inbound is rejected.
+	otherIb := model.Inbound{UserId: 1, Tag: "recv-other", Enable: true, Listen: "0.0.0.0", Port: 47002, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`}
+	if err := db.Create(&otherIb).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: otherIb.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pSib, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	if err != nil || pSib.Eligible || pSib.Reason != "sibling_membership" {
+		t.Fatalf("sibling proof = (%+v, %v), want sibling_membership", pSib, err)
+	}
+	if err := db.Where("client_id = ? AND inbound_id = ?", rec.Id, otherIb.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Orphaned ClientTraffic row on candidate inbound is rejected.
+	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: "orphan-stat@example.test", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pOrph, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	if err != nil || pOrph.Eligible || pOrph.Reason != "incomplete_membership" {
+		t.Fatalf("orphaned stat proof = (%+v, %v), want incomplete_membership", pOrph, err)
+	}
+	if err := db.Where("email = ?", "orphan-stat@example.test").Delete(&xray.ClientTraffic{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Managed fallback parent/child relationships are rejected.
+	fb := model.InboundFallback{MasterId: otherIb.Id, ChildId: ib.Id, Path: "/fb"}
+	if err := db.Create(&fb).Error; err != nil {
+		t.Fatal(err)
+	}
+	pFB, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, ib.Id, ib.Tag, rev)
+	if err != nil || pFB.Eligible || pFB.Reason != "fallback_inbound" {
+		t.Fatalf("fallback child proof = (%+v, %v), want fallback_inbound", pFB, err)
+	}
+	if err := db.Delete(&fb).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Truly empty inbound with 0 Settings, 0 ClientInbound, 0 ClientTraffic is eligible.
+	emptyIb := model.Inbound{UserId: 1, Tag: "recv-empty", Enable: true, Listen: "0.0.0.0", Port: 47003, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, TrafficReset: "never"}
+	if err := db.Create(&emptyIb).Error; err != nil {
+		t.Fatal(err)
+	}
+	pEmpty, err := inboundSvc.GetScopedInboundImportProof(t.Context(), 1, emptyIb.Id, emptyIb.Tag, rev)
+	if err != nil || !pEmpty.Eligible || pEmpty.ClientCount != 0 {
+		t.Fatalf("truly empty inbound proof = (%+v, %v), want eligible", pEmpty, err)
+	}
+}

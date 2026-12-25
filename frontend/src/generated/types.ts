@@ -1480,6 +1480,21 @@ export interface NodePendingDeletesSummary {
   totalPending: number;
 }
 
+export interface NodeScopedInboundImportRequest {
+  remoteInboundId: number;
+  tag: string;
+}
+
+export interface NodeScopedInboundImportResult {
+  centralInboundId?: number;
+  clientCount: number;
+  nodeId: number;
+  outcome: string;
+  reason?: string;
+  remoteInboundId: number;
+  tag: string;
+}
+
 export interface NodeSnapshotAttachment {
   email: string;
   inboundId: number;
@@ -1707,6 +1722,30 @@ export interface RemoteInboundOption {
   port: number;
   protocol: Protocol;
   remark: string;
+  tag: string;
+}
+
+export interface ScopedImportProofClient {
+  createdAt: number;
+  email: string;
+  subId: string;
+}
+
+export interface ScopedInboundImportProof {
+  clientCount: number;
+  clients?: ScopedImportProofClient[];
+  eligible: boolean;
+  hostCount: number;
+  inboundId: number;
+  membershipDigest?: string;
+  reason?: string;
+  receiverGuid?: string;
+  snapshotRevision?: string;
+  tag: string;
+}
+
+export interface ScopedInboundImportProofRequest {
+  snapshotRevision: string;
   tag: string;
 }
 

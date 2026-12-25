@@ -21,10 +21,11 @@ import (
 )
 
 type NodeController struct {
-	nodeService  service.NodeService
-	panelService panel.PanelService
-	xrayService  service.XrayService
-	localStatus  func() *service.Status
+	nodeService    service.NodeService
+	inboundService service.InboundService
+	panelService   panel.PanelService
+	xrayService    service.XrayService
+	localStatus    func() *service.Status
 }
 
 func NewNodeController(g *gin.RouterGroup) *NodeController {
@@ -53,6 +54,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/restartPanel/:id", a.restartPanel)
 	g.GET("/history/:id/:metric/:bucket", a.history)
 	g.POST("/pendingDeletes/:id", a.pendingDeletes)
+	g.POST("/importSelectedInbound/:id", a.importSelectedInbound)
 	g.GET("/routing", a.sharedRouting)
 	g.POST("/routing", a.saveSharedRouting)
 	g.POST("/mtls/ca", a.mtlsCa)
@@ -509,6 +511,58 @@ func (a *NodeController) pendingDeletes(c *gin.Context) {
 		return
 	}
 	jsonObj(c, page, nil)
+}
+
+func (a *NodeController) importSelectedInbound(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidNodeID)
+		return
+	}
+	var req service.NodeScopedInboundImportRequest
+	if c.Request.Body == nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidScopedImportRequest)
+		return
+	}
+	dec := json.NewDecoder(c.Request.Body)
+	if decErr := dec.Decode(&req); decErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(decErr, &maxErr) {
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"success": false, "msg": "request body too large"})
+			return
+		}
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidScopedImportRequest)
+		return
+	}
+	var extra any
+	if trailErr := dec.Decode(&extra); trailErr != io.EOF {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), service.ErrInvalidScopedImportRequest)
+		return
+	}
+	res, err := a.inboundService.ImportSelectedNodeInbound(c.Request.Context(), id, req)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.obtain"), sanitizeScopedImportError(err))
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func sanitizeScopedImportError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidNodeID):
+		return service.ErrInvalidNodeID
+	case errors.Is(err, service.ErrNodeNotFound):
+		return service.ErrNodeNotFound
+	case errors.Is(err, service.ErrInvalidScopedImportRequest):
+		return service.ErrInvalidScopedImportRequest
+	case errors.Is(err, context.Canceled):
+		return errors.New("request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("request timed out")
+	default:
+		return errors.New("failed to import selected node inbound")
+	}
 }
 
 func sanitizePendingDeletesError(err error) error {

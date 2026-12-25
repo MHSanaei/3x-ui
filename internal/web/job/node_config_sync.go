@@ -24,8 +24,19 @@ func sameActiveNode(sample, current *model.Node) bool {
 		runtime.SameNodeEnrollment(sample, current) && runtime.SameNodeSnapshotScope(sample, current)
 }
 
+// UseSharedConfigFences binds this job to the process-wide per-node fences so
+// request-scoped imports coordinate directly with scheduled config reconciliation.
+func (j *NodeTrafficSyncJob) UseSharedConfigFences() {
+	j.dispatch.Lock()
+	j.sharedFences = true
+	j.dispatch.Unlock()
+}
+
 // Caller holds dispatch.
 func (j *NodeTrafficSyncJob) configFence(id int) *service.NodeConfigFence {
+	if j.sharedFences {
+		return service.NodeConfigFenceFor(id)
+	}
 	if j.fences[id] == nil {
 		j.fences[id] = &service.NodeConfigFence{}
 	}
