@@ -40,8 +40,13 @@ function ResizableClientsTable({ rtl = false }: { rtl?: boolean }) {
         onHeaderCell: headerCellFor('actionsEnable', 'Actions & Enabled'),
         render: () => 'act',
       },
-      // The Client column is fluid: it has no width and no handle.
-      { title: 'Client', key: 'email', dataIndex: 'email' },
+      {
+        title: 'Client',
+        key: 'email',
+        dataIndex: 'email',
+        width: widthFor('email'),
+        onHeaderCell: headerCellFor('email', 'Client'),
+      },
       {
         title: 'Attached inbounds',
         key: 'inboundIds',
@@ -138,21 +143,25 @@ describe('clients resizable column widths', () => {
     expect(localStorage.getItem('clientsColumnWidths')).toBeNull();
   });
 
-  // v3.13.0 stored a width for the Client column, which made the browser resize every column.
-  it('leaves the Client column without a handle and forgets a width stored for it', () => {
+  it('keeps the Client width a resize stored and forgets one for an unknown column', () => {
     localStorage.setItem(
       'clientsColumnWidths',
       JSON.stringify({ email: 300, inboundIds: 250, unknownCol: 300 }),
     );
     render(<ResizableClientsTable />);
-    mockHeaderWidths({ actionsEnable: 148, inboundIds: 250 });
-    expect(screen.queryByRole('button', { name: 'Resize Client column' })).toBeNull();
+    mockHeaderWidths({ actionsEnable: 148, email: 300, inboundIds: 250 });
     expect(widths()).toBe('148/250');
 
     fireEvent.pointerDown(inboundsHandle(), { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 510 });
     fireEvent.pointerUp(window, { pointerId: 1 });
-    expect(stored()).toEqual({ inboundIds: 260 });
+    expect(stored()).toEqual({ email: 300, inboundIds: 260 });
+
+    const clientHandle = screen.getByRole('button', { name: 'Resize Client column' });
+    fireEvent.pointerDown(clientHandle, { button: 0, pointerId: 2, clientX: 500 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 0 });
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    expect(stored()).toEqual({ email: CLIENT_COLUMN_SIZING.email.minWidth, inboundIds: 260 });
   });
 
   it('clamps stored and dragged widths to the column minimum and MAX_COLUMN_WIDTH', () => {
