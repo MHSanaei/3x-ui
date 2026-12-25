@@ -43,6 +43,55 @@ func TestRefreshVersionTimesOut(t *testing.T) {
 	}
 }
 
+func TestProbeVersionFollowsReplacementAndTransientFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture is Unix-only")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "xray")
+	install := func(version string) {
+		t.Helper()
+		staged := binary + ".staged"
+		script := fmt.Sprintf("#!/bin/sh\necho 'Xray %s (fake)'\n", version)
+		if err := os.WriteFile(staged, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(staged, binary); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	install("26.10.21")
+	ver, snap, err := ProbeVersion(context.Background(), binary)
+	if err != nil || ver != "26.10.21" || !snap.MatchesCurrent() {
+		t.Fatalf("ProbeVersion = (%q, match=%v, err=%v), want 26.10.21 matching", ver, snap.MatchesCurrent(), err)
+	}
+	install("26.12.22")
+	if snap.MatchesCurrent() {
+		t.Fatal("previous snapshot still matched after atomic binary replacement")
+	}
+	if ver, _, err := ProbeVersion(context.Background(), binary); err != nil || ver != "26.12.22" {
+		t.Fatalf("ProbeVersion after replacement = (%q, %v), want 26.12.22", ver, err)
+	}
+
+	// Transient failure is not cached: the same binary answers once ready.
+	ready := filepath.Join(dir, "ready")
+	flaky := filepath.Join(dir, "xray-flaky")
+	script := fmt.Sprintf("#!/bin/sh\n[ -f %q ] || exit 1\necho 'Xray 26.10.21 (fake)'\n", ready)
+	if err := os.WriteFile(flaky, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ProbeVersion(context.Background(), flaky); err == nil {
+		t.Fatal("ProbeVersion succeeded before fixture was ready")
+	}
+	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ver, _, err := ProbeVersion(context.Background(), flaky); err != nil || ver != "26.10.21" {
+		t.Fatalf("ProbeVersion once ready = (%q, %v), want 26.10.21", ver, err)
+	}
+}
+
 func TestProcessConfigSnapshotsAreRaceSafe(t *testing.T) {
 	p := NewProcess(&Config{})
 	first := &Config{}

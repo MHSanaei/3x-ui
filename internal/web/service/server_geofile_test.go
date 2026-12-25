@@ -553,6 +553,7 @@ func TestMissingGeofiles(t *testing.T) {
 		routingIP  string
 		sniffing   string
 		geodata    string
+		core       string
 		onDisk     []string
 		assetMoved bool
 		want       []string
@@ -561,12 +562,14 @@ func TestMissingGeofiles(t *testing.T) {
 		{name: "a negated rule names it just the same", routingIP: "!ext:geoip_RU.dat:ru", sniffing: "example.com", want: []string{"geoip_RU.dat"}},
 		{name: "a sniffing exclusion names it", routingIP: "10.0.0.0/8", sniffing: "ext:geosite_IR.dat:ir", want: []string{"geosite_IR.dat"}},
 		{name: "the geodata schedule updates databases no rule names", routingIP: "ext:geosite_RU.dat:ru", sniffing: "example.com", geodata: `{"cron":"0 4 * * *","assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"},{"url":"https://example.com/b.dat","file":"geoip_RU.dat"}]}`, want: []string{"geoip_IR.dat", "geoip_RU.dat", "geosite_RU.dat"}},
-		{name: "modern cores ignore unused geodata assets without a schedule", routingIP: "10.0.0.0/8", sniffing: "example.com", geodata: `{"assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`},
+		{name: "a core from 26.10.31 on starts without assets that have no schedule", routingIP: "10.0.0.0/8", sniffing: "example.com", geodata: `{"assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`, core: "26.10.31"},
+		{name: "a core before 26.10.31 stats assets that have no schedule", routingIP: "10.0.0.0/8", sniffing: "example.com", geodata: `{"assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`, core: "26.10.21", want: []string{"geoip_IR.dat"}},
+		{name: "without a core to ask, assets that have no schedule are left alone", routingIP: "10.0.0.0/8", sniffing: "example.com", geodata: `{"assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"}]}`},
 		{name: "scheduled and routed db is downloaded once", routingIP: "ext:geoip_IR.dat:ir", geodata: `{"cron":"0 4 * * *","assets":[{"file":"geoip_IR.dat"},{"file":"geoip_IR.dat"}]}`, want: []string{"geoip_IR.dat"}},
 		{name: "scheduled databases on disk need no download", geodata: `{"cron":"0 4 * * *","assets":[{"file":"geoip_IR.dat"}]}`, onDisk: []string{"geoip_IR.dat"}},
 		{name: "schedule cannot download custom or unsafe names", geodata: `{"cron":"0 4 * * *","assets":[{"file":"custom.dat"},{"file":"../geoip_IR.dat"},{"file":""}]}`},
 		{name: "schedule does not manage the operator's asset directory", geodata: `{"cron":"0 4 * * *","assets":[{"file":"geoip_IR.dat"}]}`, assetMoved: true},
-		{name: "empty schedule is ignored", geodata: `{"cron":"","assets":[{"file":"geoip_IR.dat"}]}`},
+		{name: "an empty cron is refused by every core before it reads a file", geodata: `{"cron":"","assets":[{"file":"geoip_IR.dat"}]}`, core: "26.10.21"},
 		{name: "malformed geodata does not hide routing dependencies", routingIP: "ext:geoip_IR.dat:ir", geodata: `{"cron":"0 4 * * *","assets":false}`, want: []string{"geoip_IR.dat"}},
 		{name: "a database on disk is not missing", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", onDisk: []string{"geoip_IR.dat"}},
 		{name: "a database the panel has no upstream for is the operator's", routingIP: "ext:custom.dat:corp", sniffing: "example.com"},
@@ -584,10 +587,28 @@ func TestMissingGeofiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.core != "" {
+				if runtime.GOOS == "windows" {
+					t.Skip("the fake core is a shell script")
+				}
+				if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript(tc.core, true)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			cfg := configNamingGeofiles(t, tc.routingIP, tc.sniffing)
 			cfg.Geodata = []byte(tc.geodata)
 			got := missingGeofiles(cfg)
+			if tc.core != "" {
+				// Pure missingGeofiles never spawns a probe; legacy unscheduled assets are added only by admission classification.
+				if len(got) != 0 {
+					t.Fatalf("pure missingGeofiles unexpectedly included unscheduled assets: %q", got)
+				}
+				_, legacyDownloadable, snap, legacy := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, xray.GetBinaryPath())
+				if legacy && snap.MatchesCurrent() {
+					got = mergeGeofileNames(got, legacyDownloadable)
+				}
+			}
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("missingGeofiles = %q, want %q", got, tc.want)
 			}
@@ -595,7 +616,10 @@ func TestMissingGeofiles(t *testing.T) {
 	}
 }
 
-const scheduledGeoipIR = `{"cron":"0 4 * * *","assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+const (
+	scheduledGeoipIR   = `{"cron":"0 4 * * *","assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+	unscheduledGeoipIR = `{"assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
+)
 
 func TestCandidateDependenciesFollowScheduledGeodata(t *testing.T) {
 	binFolder := t.TempDir()
@@ -682,6 +706,59 @@ func TestCandidateDependenciesFollowScheduledGeodata(t *testing.T) {
 	}
 }
 
+func TestCandidateDependenciesFollowUnscheduledGeodataOnACoreThatStatsIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	binFolder := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", binFolder)
+	unsetXrayAssetLocation(t)
+	cfg := &xray.Config{Geodata: []byte(unscheduledGeoipIR)}
+	asset := filepath.Join(binFolder, "geoip_IR.dat")
+	installCore := func(version string) {
+		t.Helper()
+		if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript(version, true)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAsset := func(payload string) {
+		t.Helper()
+		if err := os.WriteFile(asset, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	installCore("26.10.21")
+	tracked, _, snap, legacy := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, xray.GetBinaryPath())
+	if !legacy || !snap.MatchesCurrent() || !slices.Equal(tracked, []string{"geoip_IR.dat"}) {
+		t.Fatalf("legacy classification = (legacy=%v match=%v tracked=%v)", legacy, snap.MatchesCurrent(), tracked)
+	}
+	missing := xrayCandidateDependenciesWithUnscheduled(cfg, tracked)
+	writeAsset("first")
+	present := xrayCandidateDependenciesWithUnscheduled(cfg, tracked)
+	if present == missing {
+		t.Fatal("the arrival of an asset the core stats did not change its dependencies")
+	}
+	writeAsset("a longer refreshed database")
+	if xrayCandidateDependenciesWithUnscheduled(cfg, tracked) != present {
+		t.Fatal("a refresh of an asset the core only stats changed its dependencies")
+	}
+
+	installCore("26.10.31")
+	if err := os.Remove(asset); err != nil {
+		t.Fatal(err)
+	}
+	modernTracked, _, _, modernLegacy := classifyCandidateUnscheduledGeofiles(context.Background(), cfg, xray.GetBinaryPath())
+	if modernLegacy || len(modernTracked) != 0 {
+		t.Fatalf("modern core unexpectedly tracked unscheduled asset: legacy=%v tracked=%v", modernLegacy, modernTracked)
+	}
+	absent := xrayCandidateDependenciesWithUnscheduled(cfg, modernTracked)
+	writeAsset("present")
+	if xrayCandidateDependenciesWithUnscheduled(cfg, modernTracked) != absent {
+		t.Fatal("an asset the core never opens changed its dependencies")
+	}
+}
+
 // serveGeoipIR makes upstream the only source of geoip_IR.dat and returns its release.
 func serveGeoipIR(t *testing.T, upstream fakeUpstream) (release func()) {
 	t.Helper()
@@ -755,6 +832,11 @@ func coreLaunches(t *testing.T, launches string) int {
 
 func scheduleGeoipIR(t *testing.T) {
 	t.Helper()
+	setTemplateGeodata(t, scheduledGeoipIR)
+}
+
+func setTemplateGeodata(t *testing.T, section string) {
+	t.Helper()
 	settings := SettingService{}
 	template, err := settings.GetXrayConfigTemplate()
 	if err != nil {
@@ -764,7 +846,7 @@ func scheduleGeoipIR(t *testing.T) {
 	if err := json.Unmarshal([]byte(template), &fields); err != nil {
 		t.Fatal(err)
 	}
-	fields["geodata"] = json.RawMessage(scheduledGeoipIR)
+	fields["geodata"] = json.RawMessage(section)
 	config, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -775,19 +857,26 @@ func scheduleGeoipIR(t *testing.T) {
 }
 
 func TestRestartXrayDownloadsAGeofileItsConfigNamesBeforeStartingTheCore(t *testing.T) {
-	testRestartXrayDownloadsGeofileBeforeStarting(t, false)
+	testRestartXrayDownloadsGeofileBeforeStarting(t, "")
 }
 
 func TestRestartXrayDownloadsScheduledGeofileBeforeStartingTheCore(t *testing.T) {
-	testRestartXrayDownloadsGeofileBeforeStarting(t, true)
+	testRestartXrayDownloadsGeofileBeforeStarting(t, scheduledGeoipIR)
 }
 
-func testRestartXrayDownloadsGeofileBeforeStarting(t *testing.T, scheduled bool) {
+// The fixture's core reports 26.10.21, which refuses a config while a listed asset is missing.
+func TestRestartXrayDownloadsUnscheduledGeofileForACoreThatStatsIt(t *testing.T) {
+	testRestartXrayDownloadsGeofileBeforeStarting(t, unscheduledGeoipIR)
+}
+
+// testRestartXrayDownloadsGeofileBeforeStarting names geoip_IR.dat through the geodata
+// section, or through a routing rule when geodata is empty.
+func testRestartXrayDownloadsGeofileBeforeStarting(t *testing.T, geodata string) {
 	t.Helper()
 	f := geofileOnDemandFixture(t, fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}, held: true})
 	svc, binFolder, launches := f.svc, f.binFolder, f.launches
-	if scheduled {
-		scheduleGeoipIR(t)
+	if geodata != "" {
+		setTemplateGeodata(t, geodata)
 	} else {
 		f.routeOnGeofile()
 	}
@@ -967,7 +1056,6 @@ func TestRealCoreRoutesOnAGeofileDownloadedForItsConfig(t *testing.T) {
 }
 
 const (
-	unscheduledGeoipIR     = `{"assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
 	nullCronGeoipIR        = `{"cron":null,"assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
 	emptyCronGeoipIR       = `{"cron":"","assets":[{"url":"https://example.com/configured.dat","file":"geoip_IR.dat"}]}`
 	customUnscheduledAsset = `{"assets":[{"url":"https://example.com/custom.dat","file":"custom.dat"}]}`

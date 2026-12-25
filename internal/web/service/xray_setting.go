@@ -226,6 +226,7 @@ func parseScheduledGeodata(raw []byte) (xrayGeodataSchedule, bool) {
 	return geodata, true
 }
 
+// visitScheduledGeofiles visits asset filenames when a non-empty cron schedule is set.
 func visitScheduledGeofiles(config *xray.Config, visit func(string)) {
 	if config == nil {
 		return

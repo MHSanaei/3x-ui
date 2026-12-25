@@ -233,6 +233,92 @@ func TestUpdateXray(t *testing.T) {
 	}
 }
 
+// A core before 26.10.31 fails its config test while a listed geodata asset is missing,
+// with or without a schedule; the installed 26.12.22 runs the same config without the file.
+func TestUpdateXrayFetchesTheGeofileAnOlderCoreStats(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake cores are shell scripts")
+	}
+	const current, older = "26.12.22", "26.10.21"
+	installed := fakeXrayCore(current, true)
+	candidate := testxray.CoreScriptRequiringAsset(older, "geoip_IR.dat")
+
+	for _, tc := range []struct {
+		name        string
+		upstream    fakeUpstream
+		wantErr     string
+		wantBinary  string
+		wantVersion string
+		wantFile    string
+	}{
+		{
+			name:        "the database is on disk before the staged core is tested",
+			upstream:    fakeUpstream{assets: map[string]string{"geoip.dat": "iran ranges"}},
+			wantBinary:  candidate,
+			wantVersion: older,
+			wantFile:    "iran ranges",
+		},
+		{
+			name:        "a database that cannot be downloaded leaves the running core alone",
+			upstream:    fakeUpstream{assets: map[string]string{"geoip.dat": "never uploaded"}, emptyRelease: true},
+			wantErr:     "geo database geoip_IR.dat could not be downloaded: ",
+			wantBinary:  installed,
+			wantVersion: current,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbDir := t.TempDir()
+			t.Setenv("XUI_DB_FOLDER", dbDir)
+			dbtest.InitDB(t, filepath.Join(dbDir, "x-ui.db"))
+			binFolder := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", binFolder)
+			t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+			unsetXrayAssetLocation(t)
+			clear(xrayGeofileFetches.failures)
+			t.Cleanup(func() { clear(xrayGeofileFetches.failures) })
+			serveGeoipIR(t, tc.upstream)
+
+			binary := filepath.Join(binFolder, xray.GetBinaryName())
+			if err := os.WriteFile(binary, []byte(installed), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			useFreeXrayAPIPort(t)
+			setTemplateGeodata(t, unscheduledGeoipIR)
+			running := startFakeCore(t)
+			t.Cleanup(xrayGeofileFetches.running.Wait)
+			xrayReleaseServer(t, "v"+older, xrayReleaseZip(t, candidate))
+
+			err := (&ServerService{}).UpdateXray("v" + older)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("UpdateXray: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("UpdateXray error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if tc.wantErr != "" && (XrayProcess() != running || !running.IsRunning()) {
+				t.Fatal("a failed update stopped or replaced the running core")
+			}
+			if got := XrayProcess().GetXrayVersion(); got != tc.wantVersion {
+				t.Fatalf("running core version = %q, want %q", got, tc.wantVersion)
+			}
+			got, err := os.ReadFile(binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.wantBinary {
+				t.Fatalf("installed core:\n%s\nwant:\n%s", got, tc.wantBinary)
+			}
+			file, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat"))
+			if tc.wantFile == "" && !os.IsNotExist(err) {
+				t.Fatalf("geoip_IR.dat = %q, %v; want no file", file, err)
+			}
+			if tc.wantFile != "" && string(file) != tc.wantFile {
+				t.Fatalf("geoip_IR.dat = %q, %v; want %q", file, err, tc.wantFile)
+			}
+		})
+	}
+}
+
 func TestRestartXrayPreflightKeepsWorkingCore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
@@ -883,6 +969,135 @@ func TestUpdateXrayUnscheduledGeodata(t *testing.T) {
 			t.Fatalf("running version = %q, want 26.12.23", got)
 		}
 		assertNoTempLeftovers(t, binFolder)
+	})
+
+	t.Run("modern staged core auto-fetches missing scheduled asset and guards mutations", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			cancel        bool
+			mutate        func(t *testing.T)
+			wantErr       string
+			expectStopped bool
+		}{
+			{name: "succeeds with single fetch"},
+			{
+				name: "newly referenced scheduled asset during wait aborts before swap",
+				mutate: func(t *testing.T) {
+					writeTemplateGeodata(t, `{"cron":"0 4 * * *","assets":[{"file":"geoip_IR.dat"},{"file":"geoip_RU.dat"}]}`)
+				},
+				wantErr: "requires newly referenced geo database geoip_RU.dat",
+			},
+			{
+				name: "manual stop during wait aborts without restarting stopped core",
+				mutate: func(t *testing.T) {
+					if err := (&XrayService{}).StopXray(); err != nil {
+						t.Fatalf("StopXray: %v", err)
+					}
+				},
+				wantErr:       "panel state changed during geo database download",
+				expectStopped: true,
+			},
+			{
+				name:    "request cancel during wait aborts before swap",
+				cancel:  true,
+				wantErr: context.Canceled.Error(),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				modernOld := fakeLegacyGeodataCore("26.12.22", false, false)
+				modernNew := testxray.CoreScriptRequiringAsset("26.12.23", "geoip_IR.dat")
+				binFolder, binary, running := setupUpdateEnv(t, modernOld)
+				writeTemplateGeodata(t, scheduledGeoipIR)
+
+				dlStarted := make(chan struct{})
+				releaseDL := make(chan struct{})
+				closeDL := sync.OnceFunc(func() { close(releaseDL) })
+				t.Cleanup(closeDL)
+				var irHits, ruHits atomic.Int32
+
+				const body = "scheduled iran ranges"
+				sum := sha256.Sum256([]byte(body))
+				mux := http.NewServeMux()
+				mux.HandleFunc("/ir/releases/latest/download/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, "/ir/releases/download/v1/geoip.dat", http.StatusFound)
+				})
+				mux.HandleFunc("/ir/releases/download/v1/geoip.dat", func(w http.ResponseWriter, r *http.Request) {
+					irHits.Add(1)
+					select {
+					case <-dlStarted:
+					default:
+						close(dlStarted)
+					}
+					<-releaseDL
+					_, _ = w.Write([]byte(body))
+				})
+				mux.HandleFunc("/ir/releases/download/v1/geoip.dat.sha256sum", func(w http.ResponseWriter, r *http.Request) {
+					_, _ = fmt.Fprintf(w, "%s  geoip.dat\n", hex.EncodeToString(sum[:]))
+				})
+				mux.HandleFunc("/ru/", func(w http.ResponseWriter, r *http.Request) {
+					ruHits.Add(1)
+					http.Error(w, "unexpected secondary download", http.StatusInternalServerError)
+				})
+				geoSrv := httptest.NewServer(mux)
+				t.Cleanup(geoSrv.Close)
+				origAllowlist := geofileAllowlist
+				geofileAllowlist = map[string]geofileEntry{
+					"geoip_IR.dat": {geoSrv.URL + "/ir", "geoip.dat", "geoip_IR.dat"},
+					"geoip_RU.dat": {geoSrv.URL + "/ru", "geoip.dat", "geoip_RU.dat"},
+				}
+				t.Cleanup(func() { geofileAllowlist = origAllowlist })
+
+				xrayReleaseServer(t, "v26.12.23", xrayReleaseZip(t, modernNew))
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- (&ServerService{}).UpdateXrayContext(ctx, "v26.12.23") }()
+
+				<-dlStarted
+				if tc.cancel {
+					cancel()
+				}
+				if tc.mutate != nil {
+					tc.mutate(t)
+				}
+				closeDL()
+
+				err := <-done
+				if tc.wantErr == "" {
+					if err != nil {
+						t.Fatalf("UpdateXrayContext: %v", err)
+					}
+					if irHits.Load() != 1 || ruHits.Load() != 0 {
+						t.Fatalf("geofile fetches ir=%d ru=%d, want 1 and 0", irHits.Load(), ruHits.Load())
+					}
+					if got := XrayProcess().GetXrayVersion(); got != "26.12.23" {
+						t.Fatalf("running version = %q, want 26.12.23", got)
+					}
+					if got, err := os.ReadFile(filepath.Join(binFolder, "geoip_IR.dat")); err != nil || string(got) != body {
+						t.Fatalf("geoip_IR.dat = %q, %v", got, err)
+					}
+				} else {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Fatalf("UpdateXrayContext err = %v, want %q", err, tc.wantErr)
+					}
+					if ruHits.Load() != 0 {
+						t.Fatalf("unexpected secondary downloads = %d, want 0", ruHits.Load())
+					}
+					if got, err := os.ReadFile(binary); err != nil || string(got) != modernOld {
+						t.Fatal("target binary changed despite aborted modern scheduled fetch")
+					}
+					if tc.expectStopped {
+						if !isManuallyStopped.Load() || (XrayProcess() != nil && XrayProcess().IsRunning()) {
+							t.Fatal("manually stopped core was unexpectedly restarted")
+						}
+					} else if XrayProcess() != running || !running.IsRunning() {
+						t.Fatal("running modern core PID changed or stopped")
+					}
+				}
+				xrayGeofileFetches.running.Wait()
+				assertNoTempLeftovers(t, binFolder)
+			})
+		}
 	})
 
 	for _, tc := range []struct {

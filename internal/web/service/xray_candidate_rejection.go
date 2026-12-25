@@ -344,7 +344,7 @@ func xrayAssetPathAdder(paths map[string]struct{}, dirs []string) func(string) {
 	}
 }
 
-func hashDependencyPaths(paths, scheduled map[string]struct{}) [32]byte {
+func hashDependencyPaths(paths, geodataAssets map[string]struct{}) [32]byte {
 	sum := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		info, err := os.Stat(path)
@@ -354,8 +354,9 @@ func hashDependencyPaths(paths, scheduled map[string]struct{}) [32]byte {
 			_, _ = fmt.Fprintf(sum, "%q %d %d %d\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 		}
 	}
-	// A schedule-only refresh replaces regular files without changing startup eligibility.
-	for _, path := range slices.Sorted(maps.Keys(scheduled)) {
+	// The core only needs these to exist: a refresh replaces a regular file with another
+	// and leaves startup eligibility as it was.
+	for _, path := range slices.Sorted(maps.Keys(geodataAssets)) {
 		if _, ordinary := paths[path]; ordinary {
 			continue
 		}

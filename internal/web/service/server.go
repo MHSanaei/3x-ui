@@ -1119,10 +1119,6 @@ func (s *ServerService) restartXrayService(origin XrayOrigin) error {
 	return nil
 }
 
-func (s *ServerService) downloadXRay(version string) (string, error) {
-	return s.downloadXRayContext(context.Background(), version)
-}
-
 func (s *ServerService) downloadXRayContext(ctx context.Context, version string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1446,8 +1442,8 @@ func targetMatchesSnapshot(path string, before os.FileInfo, existed bool) bool {
 	return err == nil && xray.SameExecutableFileInfo(before, cur)
 }
 
-// prepareAndCheckStagedXray fetches legacy-required unscheduled geofiles for staged,
-// rebuilds fresh config after any download wait, and verifies authority before swap.
+// prepareAndCheckStagedXray fetches missing routing/scheduled geofiles and any
+// legacy-required unscheduled assets for staged, then validates a fresh config.
 func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, staged, target string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1481,9 +1477,14 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 
 	waitedForGeofiles := false
 	var freshConfigEpoch, freshRevocationGen uint64
+	baseMissing := missingGeofiles(xrayConfig)
 	_, legacyDownloadable, probeSnap, legacy := classifyCandidateUnscheduledGeofiles(ctx, xrayConfig, staged)
-	if legacy && len(legacyDownloadable) > 0 && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent() {
-		required := mergeGeofileNames(missingGeofiles(xrayConfig), legacyDownloadable)
+	legacyConfirmed := legacy && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent()
+	required := baseMissing
+	if legacyConfirmed && len(legacyDownloadable) > 0 {
+		required = mergeGeofileNames(baseMissing, legacyDownloadable)
+	}
+	if len(required) > 0 && stagedSnap.MatchesCurrent() {
 		// Release the initial OpenVPN plan before waiting on network downloads.
 		releasePlan()
 		dlCtx, cancel := context.WithTimeout(ctx, stagedGeofileDownloadTimeout)
@@ -1504,7 +1505,7 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 		}
 		authority = afterDownload
 		waitedForGeofiles = true
-		// Capture build state right before rebuilding so post-download CheckConfig guards only this path.
+		// Capture build state right before rebuilding so post-download CheckConfig guards only wait paths.
 		freshConfigEpoch, freshRevocationGen = xrayState.currentBuildState()
 		xrayConfig, err = s.xrayService.GetXrayConfig()
 		if err != nil {
@@ -1513,7 +1514,10 @@ func (s *ServerService) prepareAndCheckStagedXray(ctx context.Context, version, 
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("xray %s installation was canceled before validation: %w", version, err)
 		}
-		stillMissing := mergeGeofileNames(missingGeofiles(xrayConfig), downloadableUnscheduledGeofiles(xrayConfig))
+		stillMissing := missingGeofiles(xrayConfig)
+		if legacyConfirmed && probeSnap.MatchesCurrent() && stagedSnap.MatchesCurrent() {
+			stillMissing = mergeGeofileNames(stillMissing, downloadableUnscheduledGeofiles(xrayConfig))
+		}
 		if len(stillMissing) > 0 {
 			return fmt.Errorf("xray %s requires newly referenced geo database %s and was not installed; retry the core switch", version, strings.Join(stillMissing, ", "))
 		}
