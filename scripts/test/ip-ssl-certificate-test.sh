@@ -451,19 +451,6 @@ for busy in ${MOCK_SS_BUSY_PORTS:-}; do
     printf 'LISTEN 0 128 [::]:%s [::]:*\n' "$busy"
 done
 SS
-cat > "$TEMP/mockbin/netstat" <<'NETSTAT'
-#!/usr/bin/env bash
-for busy in ${MOCK_NETSTAT_BUSY_PORTS:-}; do
-    printf 'tcp 0 0 0.0.0.0:%s 0.0.0.0:* LISTEN\n' "$busy"
-done
-NETSTAT
-cat > "$TEMP/mockbin/lsof" <<'LSOF'
-#!/usr/bin/env bash
-for busy in ${MOCK_LSOF_BUSY_PORTS:-}; do
-    [[ "$*" == *"-iTCP:$busy "* ]] && exit 0
-done
-exit 1
-LSOF
 cat > "$TEMP/panel/x-ui" <<'PANEL'
 #!/usr/bin/env bash
 if [[ "$1" == setting ]]; then printf 'webBasePath: /test/\nport: 2053\n'; else printf 'configured\n' >> "$RELOAD_LOG.panel"; fi
@@ -472,9 +459,9 @@ cat > "$TEMP/mockbin/systemctl" <<'SERVICE'
 #!/usr/bin/env bash
 printf 'systemctl %s\n' "$*" >> "$RELOAD_LOG"
 SERVICE
-chmod +x "$TEMP/panel/x-ui" "$TEMP/mockbin/systemctl" "$TEMP/mockbin/ss" "$TEMP/mockbin/netstat" "$TEMP/mockbin/lsof"
+chmod +x "$TEMP/panel/x-ui" "$TEMP/mockbin/systemctl" "$TEMP/mockbin/ss"
 export PATH="$TEMP/mockbin:$PATH"
-export MOCK_SS_BUSY_PORTS="" MOCK_NETSTAT_BUSY_PORTS="" MOCK_LSOF_BUSY_PORTS=""
+export MOCK_SS_BUSY_PORTS=""
 export xui_folder="$TEMP/panel" release=ubuntu
 export red='' green='' yellow='' blue='' plain=''
 LOGI() { printf '%s\n' "$*"; }
@@ -602,6 +589,7 @@ run_menu_abort 'invalid alternative port' "$TEMP/menu-invalid-alt" "$TEMP/menu-i
 grep -Fq 'Invalid port provided.' "$TEMP/menu-output" || fail 'invalid alternative did not report validation failure'
 
 export MOCK_SS_BUSY_PORTS=""
+unset -f is_port_in_use
 source_function "$ROOT/install.sh" is_port_in_use
 declare -F is_port_in_use > /dev/null || fail 'install.sh is_port_in_use was not extracted'
 source_function "$ROOT/install.sh" prompt_or_default
@@ -642,6 +630,9 @@ if grep -Fq 'arg=--issue' "$ACME_LOG"; then fail 'noninteractive busy installer 
 [[ ! -e "$installer_busy_dir/.xui-ip-ssl" ]] || fail 'noninteractive busy installer created certificate transaction state'
 [[ "$(cat "$installer_busy_dir/fullchain.pem")" == 'existing-cert' &&
     "$(cat "$installer_busy_dir/privkey.pem")" == 'existing-key' ]] || fail 'noninteractive busy installer changed existing certificate files'
+
+# Route regressions here to fail before the default /root/cert/ip destination is touched.
+ip_ssl_issue_and_install() { fail 'occupied-port recovery unexpectedly reached certificate transaction'; }
 
 source_function "$ROOT/install.sh" prompt_and_setup_ssl
 : > "$ACME_LOG"

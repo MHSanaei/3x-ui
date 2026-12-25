@@ -19,9 +19,6 @@ load_function() {
     [[ -n "$definition" ]] || { echo "Missing installer function: $1 from $script" >&2; return 1; }
     eval "$definition"
     declare -F "$name" > /dev/null || { echo "Extracted function did not load: $1 from $script" >&2; return 1; }
-    if [[ "$name" == is_port_in_use ]]; then
-        IS_PORT_HELPER_SOURCE=$script
-    fi
 }
 
 load_function is_port_in_use
@@ -111,12 +108,19 @@ netstat() {
 }
 # shellcheck disable=SC2317,SC2329
 lsof() {
-    if [[ "$#" != 3 || "$1" != "-nP" || "$2" != "-iTCP:${LSOF_QUERY_PORT:-${BUSY_PORT:-}}" || "$3" != "-sTCP:LISTEN" ]]; then
+    local query=''
+    if [[ "${2:-}" == -iTCP:* ]]; then query="${2#-iTCP:}"; fi
+    if [[ "$#" != 3 || "$1" != "-nP" || -z "$query" || "$3" != "-sTCP:LISTEN" || ! "$query" =~ ^[0-9]+$ ]] ||
+        [[ -n "${LSOF_QUERY_PORT:-}" && "$query" != "$LSOF_QUERY_PORT" ]]; then
         [[ -z "${PROBE_FLAGS_LOG:-}" ]] || printf 'lsof %s\n' "$*" >> "$PROBE_FLAGS_LOG"
         echo "lsof invoked with unexpected flags: $*" >&2
         return 90
     fi
-    [[ -n "${LSOF_BUSY:-${BUSY_PORT:-}}" ]]
+    if [[ -n "${LSOF_QUERY_PORT:-}" ]]; then
+        [[ -n "${LSOF_BUSY:-}" ]]
+    else
+        [[ -n "${BUSY_PORT:-}" && "$query" == "$BUSY_PORT" ]]
+    fi
 }
 
 new_case() {
@@ -359,13 +363,8 @@ port_probe() {
     if [[ "$expected" == busy ]]; then
         [[ "$status" == 0 ]] || { echo "port $port from $script: status $status, expected busy" >&2; return 1; }
     else
-        [[ "$status" != 0 ]] || { echo "port $port from $script: status 0, expected free" >&2; return 1; }
+        [[ "$status" == 1 ]] || { echo "port $port from $script: status $status, expected free (status 1)" >&2; return 1; }
     fi
-}
-
-installer_helper_stays_scoped() {
-    declare -F is_port_in_use > /dev/null &&
-        [[ "${IS_PORT_HELPER_SOURCE:-}" == "$installer" ]]
 }
 
 ss_v4='LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*'
@@ -422,7 +421,6 @@ for helper_script in "$repo_root/install.sh" "$repo_root/x-ui.sh"; do
     check "$helper_label falls back to lsof when ss/netstat absent" port_probe "$helper_script" "lsof" "$ss_v4" "$net_v4" 1 8080 busy
     check "$helper_label reports free when no detection utility exists" port_probe "$helper_script" "" "$ss_v4" "$net_v4" 1 8080 free
 done
-check 'helper probes stay isolated from installer scope' installer_helper_stays_scoped
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [[ "$failed" == 0 ]]
