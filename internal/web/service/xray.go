@@ -2527,13 +2527,15 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			event.Event, event.Reason = "config_rejected", "invalid_routing_rule"
 			return errors.New(reason)
 		}
-		if xray.PreflightConfig(xrayConfig) == nil {
-			return nil
+		if err := xray.PreflightConfig(xrayConfig); err != nil {
+			// Fixed, secret-free categories only; a missing named geodata asset is
+			// the one provable fact worth naming beyond the category.
+			reason := "config refused: " + xrayPreflightReason(err, xrayConfig)
+			xrayState.setMismatchCause(reason)
+			event.Event, event.Reason = "config_rejected", "core_config_test"
+			return errors.New(reason)
 		}
-		const reason = "config refused: Xray rejected the candidate during its config test"
-		xrayState.setMismatchCause(reason)
-		event.Event, event.Reason = "config_rejected", "core_config_test"
-		return errors.New(reason)
+		return nil
 	}
 	// A pending restart stays armed for the next tick: the config built here
 	// can predate the write behind it, so restarting an unchanged core gains nothing.

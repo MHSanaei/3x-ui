@@ -1210,7 +1210,7 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	checked.OutboundConfigs, _ = ForceUserspaceWireGuardTun(cfg.OutboundConfigs)
 	data, err := json.Marshal(&checked)
 	if err != nil {
-		return err
+		return newConfigTestFailure(ConfigTestPreparation, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
 	defer cancel()
@@ -1218,7 +1218,7 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
 		cmd.Stdin = bytes.NewReader(data)
 		if !diagnostics {
-			return cmd.Run()
+			return classifyConfigTest(ctx, cmd.Run())
 		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -1229,7 +1229,7 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	// CreateTemp creates the file as 0600; the config holds client credentials.
 	file, err := os.CreateTemp(filepath.Dir(binaryPath), ".config-check-*.json")
 	if err != nil {
-		return err
+		return newConfigTestFailure(ConfigTestPreparation, err)
 	}
 	defer os.Remove(file.Name())
 	_, err = file.Write(data)
@@ -1237,11 +1237,11 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return newConfigTestFailure(ConfigTestPreparation, err)
 	}
 	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
 	if !diagnostics {
-		return cmd.Run()
+		return classifyConfigTest(ctx, cmd.Run())
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
