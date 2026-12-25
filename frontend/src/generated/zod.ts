@@ -1274,15 +1274,24 @@ export const InboundSummaryFallbackSchema = z.object({
 });
 export type InboundSummaryFallback = z.infer<typeof InboundSummaryFallbackSchema>;
 
+export const InboundSummaryFallbackDefaultsSchema = z.object({
+  alpn: z.string(),
+  name: z.string(),
+  path: z.string(),
+});
+export type InboundSummaryFallbackDefaults = z.infer<typeof InboundSummaryFallbackDefaultsSchema>;
+
 export const InboundSummaryRowSchema = z.object({
   counts: z.lazy(() => InboundSummaryCountsSchema),
   down: z.number().int(),
   enable: z.boolean(),
   excludeFromSub: z.boolean(),
   expiryTime: z.number().int(),
+  fallbackDefaults: z.lazy(() => InboundSummaryFallbackDefaultsSchema).nullable().optional(),
   fallbackParent: z.lazy(() => InboundSummaryFallbackSchema).nullable().optional(),
   id: z.number().int(),
   lastTrafficResetTime: z.number().int(),
+  legacyFallbackMasterId: z.number().int().optional(),
   listen: z.string(),
   network: z.string(),
   nextRefreshAt: z.number().int().optional(),
