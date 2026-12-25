@@ -96,6 +96,39 @@ SQLite uses `.maintenance-lock` and `.maintenance-intent` beside the resolved
 database file. These paths stay the same while a restore replaces a symlink
 target. Leave the lock files in place while the panel or any CLI process is running.
 
+## Clients table bloat check
+
+On PostgreSQL the panel looks at its `clients` table once within an hour of every
+start and then weekly. The check is read-only: it changes nothing and repairs
+nothing. SQLite skips it. The table is the one the panel itself uses, so a DSN with
+a `search_path` is followed into that schema.
+
+A healthy table logs nothing. Anything else is one `WARNING` line, at most once a day
+for the same result:
+
+```text
+postgres clients bloat check: table=public.clients outcome=unverified reason=pgstattuple_not_installed ... action=verify_with_pgstattuple_approx
+```
+
+| `outcome`        | Meaning                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `bloat_detected` | The table is at least 128 MiB and at least 70% and 64 MiB of it is free space. Reclaiming it is worth planning.      |
+| `unverified`     | The table is at least 128 MiB, but free space cannot be measured: `reason` says why, usually a missing `pgstattuple`. |
+| `skipped`        | The check could not look (`lock_timeout`, a restore in progress) and tries again within the hour.                     |
+| `failed`         | A query failed; `error=` carries the database message. It also tries again within the hour.                          |
+
+To let the check measure free space, a database administrator installs the extension
+and grants its approximate function to the panel's role:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+GRANT EXECUTE ON FUNCTION pgstattuple_approx(regclass) TO panel_role;
+```
+
+Reclaiming the space is maintenance the panel never runs on its own. `VACUUM FULL
+clients` rewrites the table under a lock that blocks the panel's reads and writes
+until it finishes; the opt-in runner below uses `pg_repack`, which does not.
+
 ## Optional automatic `public.clients` maintenance
 
 The read-only bloat detector (weekly diagnostics, thresholds 128 MiB / 70% / 64 MiB)
@@ -108,15 +141,73 @@ at least **24 MiB**. Exact definitions and timeouts live in
 commands.
 
 **Supported deployment:** local PostgreSQL 16–18 on Debian/Ubuntu with systemd,
-using the protected `postgres` host identity (or another host-enrolled DBA
-identity) that can read PostgreSQL's data/tablespace/WAL filesystem paths. SQLite,
-remote PostgreSQL, Docker containers, non-Linux hosts and unenrolled systems stay
-functional but never execute automatic compaction.
+using the panel's restricted non-superuser table owner role for `public.clients`
+and the dedicated unprivileged `xui-pg-maintenance` OS account with minimal
+traversal (`--x`) access to PostgreSQL's verified data/tablespace/WAL paths.
+SQLite, remote PostgreSQL, Docker containers, non-Linux hosts, custom non-`public`
+`clients` schemas, legacy superuser/privileged panel roles and unenrolled systems
+stay functional but never execute automatic compaction.
 
-### Host administration procedure (explicit opt-in)
+### One-step setup from the root SSH menu (recommended)
 
-Provision the tools as the database administrator; the panel installer and updater
-never install extensions, create roles or enable the timer. For example:
+On a supported Debian/Ubuntu systemd host already running the panel on local
+PostgreSQL 16–18 with a restricted `public.clients` owner role, run the root SSH
+menu and select:
+
+```text
+sudo x-ui
+  25. PostgreSQL Management
+    11. Setup & Enable Automatic Maintenance
+```
+
+After explicit confirmation, this runs the single reusable idempotent setup
+command:
+
+```bash
+sudo bash /usr/local/x-ui/scripts/install-postgres-maintenance.sh \
+  --provision --enable-timer --enable-setting
+```
+
+Before changing anything, it verifies the host OS, systemd, active panel
+PostgreSQL backend, exact local cluster/database/`public.clients` identity,
+restricted role eligibility and absence of active backups, restores, migrations,
+compaction or unresolved recovery markers. It then:
+
+1. Installs only the matching `postgresql-<major>-repack` (`>= 1.5.3`) and
+   `pgstattuple` packages from configured `apt` sources if missing (without
+   unrelated upgrades or package removals).
+2. Validates existing extensions and `pg_catalog.xui_maintenance_data_directory()`
+   without replacing unexpected objects, creates any missing objects and applies
+   only the restricted owner-mode grants.
+3. Applies minimal `--x` traversal ACLs to verified paths (including
+   `/etc/3x-ui` if needed) without exposing credentials or database files.
+4. Enrolls the runner via `pg-maint-enroll`, enables
+   `3x-ui-pg-maintenance.timer`, waits for a fresh runner observation for the
+   enrolled target and enables only `postgresAutoMaintenanceEnabled` through
+   the guarded activation command (preserving any existing
+   schedule, defaulting to `03:00` server-local, without restarting the panel or
+   forcing compaction).
+
+**Limitations and safety boundaries:**
+
+- The panel installer (`install.sh`), updater (`update.sh`), backup restore and
+  SQLite import never opt in silently and preserve existing enrollment, cooldown
+  and recovery state.
+- Legacy installations whose panel PostgreSQL role is a superuser or inherits
+  elevated roles (`CREATEROLE`, `CREATEDB`, `REPLICATION`, `BYPASSRLS`,
+  `pg_read_all_settings`, server-file roles) are rejected with guidance before
+  provisioning; setup never silently demotes a live role or changes passwords.
+- After setup, **Panel Settings → General → PostgreSQL Maintenance** remains the
+  normal switch and daily schedule control (the switch records the desired state
+  and the badge shows verified runner readiness). Disabling the switch prevents
+  future runs without interrupting an in-flight compaction.
+
+### Manual host administration procedure
+
+For exceptional or custom-managed hosts, you can still provision extensions,
+grants and ACLs manually and run `scripts/install-postgres-maintenance.sh`
+without `--provision` (in that mode it never installs packages, extensions,
+roles or grants). For example:
 
 ```bash
 sudo apt install postgresql-16-repack postgresql-client-16  # match your PostgreSQL major

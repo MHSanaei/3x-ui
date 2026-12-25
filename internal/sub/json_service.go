@@ -43,8 +43,7 @@ type SubJsonService struct {
 	// dnsBlock is the panel DNS override, fixed for the service's lifetime.
 	dnsBlock map[string]any
 
-	simpleDomainStrategy string
-	simpleTemplate       map[string]any
+	simpleTemplate map[string]any
 
 	SubService *SubService
 }
@@ -107,7 +106,7 @@ func (s *SubJsonService) SetDomainStrategy(strategy string) {
 	}
 	baseRules, _ := routing["rules"].([]any)
 	rules := slices.Clone(baseRules)
-	if strategy == "IPIfNonMatch" && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
+	if resolvesUnmatchedDomains(strategy) && len(rules) > 0 && isBuiltinTerminalProxyRule(rules[len(rules)-1]) {
 		rules = rules[:len(rules)-1]
 	}
 	template := maps.Clone(s.configJson)
@@ -115,7 +114,6 @@ func (s *SubJsonService) SetDomainStrategy(strategy string) {
 	cloneRouting["domainStrategy"] = strategy
 	cloneRouting["rules"] = rules
 	template["routing"] = cloneRouting
-	s.simpleDomainStrategy = strategy
 	s.simpleTemplate = template
 }
 
@@ -674,7 +672,7 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 		}
 		rules = append(rules, ruleMap)
 	}
-	if s.simpleDomainStrategy == "IPIfNonMatch" {
+	if resolvesUnmatchedDomains(routing["domainStrategy"]) {
 		// IPIfNonMatch only applies to standalone documents; keep balancer output on
 		// AsIs with the generated terminal route so the balancer stays selected.
 		routing["domainStrategy"] = "AsIs"

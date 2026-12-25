@@ -164,32 +164,25 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 		}
 	case eventbus.EventSubLeakDetected:
 		data := eventData[eventbus.SubLeakData](event.Data)
-		if data == nil {
+		if data == nil || len(data.Subscriptions) == 0 {
 			return "", false
 		}
-		title = tr("tgbot.messages.subLeakDetected",
-			"Count=="+data.DistinctIPsLabel(),
-			"Limit=="+strconv.Itoa(data.LimitIPs),
-			"Hours=="+strconv.Itoa(data.WindowHours))
+		title = tr("pages.settings.eventSubLeakDetected")
+		// The subscriptions are the list itself, so the generic source line would repeat the first one.
 		fields = fields[:0]
-		fields = append(fields, "Fingerprint: "+plain(eventbus.CleanSubLeakLabel(data.Fingerprint)))
-		if len(data.Emails) > 0 {
-			emails := make([]string, len(data.Emails))
-			for i, email := range data.Emails {
-				emails[i] = eventbus.CleanSubLeakLabel(email)
+		for _, sub := range data.Subscriptions {
+			fields = append(fields, tr("tgbot.messages.subLeakDetected",
+				"Count=="+sub.DistinctIPsLabel(),
+				"Limit=="+strconv.Itoa(data.LimitIPs),
+				"Hours=="+strconv.Itoa(data.WindowHours)))
+			detail := "🔖 " + plain(eventbus.CleanSubLeakLabel(sub.Label))
+			if clients := sub.Clients(); clients != "" {
+				detail += " 👤 " + plain(clients)
 			}
-			clientText := plain(strings.Join(emails, ", "))
-			if more := data.MoreEmailsLabel(); more != "" {
-				clientText += " (+" + more + ")"
+			fields = append(fields, detail)
+			if addresses := sub.Addresses(); addresses != "" {
+				fields = append(fields, "🌐 "+plain(addresses))
 			}
-			fields = append(fields, tr("clients")+": "+clientText)
-		}
-		if len(data.SampleIPs) > 0 {
-			ips := make([]string, len(data.SampleIPs))
-			for i, ip := range data.SampleIPs {
-				ips[i] = eventbus.CleanSubLeakLabel(ip)
-			}
-			fields = append(fields, "IPs: "+plain(strings.Join(ips, ", ")))
 		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")

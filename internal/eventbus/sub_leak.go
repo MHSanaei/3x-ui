@@ -26,7 +26,7 @@ func CleanSubLeakLabel(value string) string {
 }
 
 // DistinctIPsLabel marks saturated detector counts as a lower bound.
-func (d *SubLeakData) DistinctIPsLabel() string {
+func (d SubLeak) DistinctIPsLabel() string {
 	label := strconv.Itoa(d.DistinctIPs)
 	if d.DistinctIPsLowerBound {
 		label += "+"
@@ -35,7 +35,7 @@ func (d *SubLeakData) DistinctIPsLabel() string {
 }
 
 // MoreEmailsLabel returns the overflow suffix, marking row-based counts approximate.
-func (d *SubLeakData) MoreEmailsLabel() string {
+func (d SubLeak) MoreEmailsLabel() string {
 	if d.MoreEmails <= 0 {
 		return ""
 	}
@@ -44,4 +44,30 @@ func (d *SubLeakData) MoreEmailsLabel() string {
 		label += " approx"
 	}
 	return label
+}
+
+// Clients lists the cleaned client names of the subscription with how many more it has,
+// unescaped, or "" when it names none.
+func (d SubLeak) Clients() string {
+	if len(d.Emails) == 0 {
+		return ""
+	}
+	names := make([]string, len(d.Emails))
+	for i, email := range d.Emails {
+		names[i] = CleanSubLeakLabel(email)
+	}
+	text := strings.Join(names, ", ")
+	if more := d.MoreEmailsLabel(); more != "" {
+		text += " (+" + more + ")"
+	}
+	return text
+}
+
+// Addresses lists the sampled addresses, cleaned and unescaped.
+func (d SubLeak) Addresses() string {
+	ips := make([]string, len(d.SampleIPs))
+	for i, ip := range d.SampleIPs {
+		ips[i] = CleanSubLeakLabel(ip)
+	}
+	return strings.Join(ips, ", ")
 }

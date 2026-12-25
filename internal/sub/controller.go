@@ -25,6 +25,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -103,8 +104,7 @@ type SUBController struct {
 	releaseSettingsCache func()
 
 	rateLimiter       *subRateLimiter
-	leakDetector      *subLeakDetector
-	leakPublish       func(eventbus.Event)
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
 }
 
@@ -152,8 +152,7 @@ type subControllerConfig struct {
 	subIncyRoutingRules  string
 
 	rateLimiter       *subRateLimiter
-	leakDetector      *subLeakDetector
-	leakPublish       func(eventbus.Event)
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
 }
 
@@ -168,11 +167,16 @@ func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBCont
 	}
 }
 
-// WithSUBLeakDetector installs the per-subscription distinct-IP leak alert detector.
-func WithSUBLeakDetector(detector *subLeakDetector, trustedProxyCIDRs string, publish func(eventbus.Event)) SUBControllerOption {
+// SubLeakObserver records one successful fetch for the sharing alert; it must not block.
+type SubLeakObserver func(key subleak.Key, clientIP string, labels func() subleak.Labels)
+
+// subLeakEmailCap is how many clients of one subscription an alert names.
+const subLeakEmailCap = 5
+
+// WithSUBLeakObserver feeds successful fetches to the sharing alert.
+func WithSUBLeakObserver(observe SubLeakObserver, trustedProxyCIDRs string) SUBControllerOption {
 	return func(c *subControllerConfig) {
-		c.leakDetector = detector
-		c.leakPublish = publish
+		c.leakObserve = observe
 		if trustedProxyCIDRs != "" {
 			c.trustedProxyCIDRs = trustedProxyCIDRs
 		}
@@ -393,8 +397,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		releaseSettingsCache: releaseSettingsCache,
 
 		rateLimiter:       config.rateLimiter,
-		leakDetector:      config.leakDetector,
-		leakPublish:       config.leakPublish,
+		leakObserve:       config.leakObserve,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
 	}
 	a.initRouter(g)
@@ -478,7 +481,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
-	if a.leakDetector != nil && a.leakPublish != nil && len(page.Result) > 0 {
+	if a.leakObserve != nil && len(page.Result) > 0 {
 		a.checkSubscriptionLeakFor(c, subscriptionFetchKey(c.Param("subid")), func() []string { return page.Emails }, 0)
 	}
 	return true
@@ -672,7 +675,7 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 }
 
 func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
-	if a.leakDetector == nil || a.leakPublish == nil || observation == nil {
+	if a.leakObserve == nil || observation == nil {
 		return
 	}
 	a.checkSubscriptionLeakFor(c, observation.key, func() []string {
@@ -685,31 +688,14 @@ func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subsc
 }
 
 func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Size]byte, emails func() []string, omitted int) {
-	if a.leakDetector == nil || a.leakPublish == nil || c.Request == nil ||
+	if a.leakObserve == nil || c.Request == nil ||
 		c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
 	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
-	report, hit := a.leakDetector.observe(key, ip)
-	if !hit {
-		return
-	}
-	cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
-	fingerprint := a.leakDetector.fingerprint(key)
-	a.leakPublish(eventbus.Event{
-		Type:   eventbus.EventSubLeakDetected,
-		Source: fingerprint,
-		Data: &eventbus.SubLeakData{
-			Fingerprint:           fingerprint,
-			Emails:                cleaned,
-			MoreEmails:            more + omitted,
-			MoreEmailsApprox:      omitted > 0,
-			DistinctIPs:           report.distinctIPs,
-			DistinctIPsLowerBound: report.lowerBound,
-			LimitIPs:              a.leakDetector.limitIPs,
-			WindowHours:           a.leakDetector.windowHours(),
-			SampleIPs:             report.sampleIPs,
-		},
+	a.leakObserve(key, ip, func() subleak.Labels {
+		cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
+		return subleak.Labels{Emails: cleaned, More: more + omitted, MoreApprox: omitted > 0}
 	})
 }
 

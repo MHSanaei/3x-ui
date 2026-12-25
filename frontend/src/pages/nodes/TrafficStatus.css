@@ -44,7 +44,11 @@
 .node-status-info {
   color: var(--ant-color-text-tertiary);
 }
-.node-status-tooltip h3 {
+.node-status-tooltip {
+  overflow-wrap: anywhere;
+}
+.node-status-tooltip h3,
+.node-status-tooltip h4 {
   margin: 0 0 4px;
   color: inherit;
   font-size: inherit;
@@ -63,7 +67,6 @@
   font-weight: 600;
 }
 .node-traffic-tooltip {
-  overflow-wrap: anywhere;
   line-height: 1.35;
 }
 .node-traffic-tooltip > div {

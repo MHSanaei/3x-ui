@@ -16,9 +16,6 @@ const DefaultBufferSize = 256
 // the others nor make the bus spawn an unbounded number of goroutines.
 const subscriberQueueSize = 64
 
-// Leak notices are best-effort and should leave room for operational events.
-const subLeakBacklogLimit = 2
-
 // subscriber pairs an ID with its event handler and the per-subscriber worker
 // state used to deliver events to it serially, without blocking the dispatch loop.
 type subscriber struct {
@@ -125,9 +122,6 @@ func (b *Bus) dispatch() {
 			}
 			b.mu.RLock()
 			for _, s := range b.subs {
-				if e.Type == EventSubLeakDetected && len(s.queue) >= subLeakBacklogLimit {
-					continue
-				}
 				select {
 				case s.queue <- e:
 				default:

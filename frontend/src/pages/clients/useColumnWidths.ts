@@ -2,13 +2,15 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 
 const COLUMN_WIDTHS_KEY = 'clientsColumnWidths';
 
-// Upper bound prevents corrupt or extreme stored values from breaking table layout
-// while staying above fluid Client widths even on unscaled 4K (3840px) viewports.
-export const MAX_COLUMN_WIDTH = 3600;
+// Keeps a corrupt or extreme stored value from breaking the table layout.
+export const MAX_COLUMN_WIDTH = 800;
+
+// The Client column takes what the others leave. Given a width of its own, every column is
+// sized, and the browser shares the table's spare width out among all of them.
+export const CLIENT_COLUMN_MIN_WIDTH = 156;
 
 export const CLIENT_COLUMN_SIZING = {
   actionsEnable: { defaultWidth: 148, minWidth: 120 },
-  email: { defaultWidth: 210, minWidth: 156 },
   group: { defaultWidth: 96, minWidth: 72 },
   inboundIds: { defaultWidth: 196, minWidth: 110 },
   expiryTime: { defaultWidth: 116, minWidth: 84 },
@@ -61,12 +63,6 @@ export function useClientColumnWidths() {
   const [customWidths, setCustomWidths] = useState<CustomColumnWidths>(readCustomColumnWidths);
   const committedRef = useRef<CustomColumnWidths>(customWidths);
 
-  // Live drag updates stay in React state so pointermove never hits storage.
-  const previewColumnWidth = useCallback((key: ClientColumnKey, width: number) => {
-    const clamped = clampWidth(key, width);
-    setCustomWidths((prev) => (prev[key] === clamped ? prev : { ...prev, [key]: clamped }));
-  }, []);
-
   const commitColumnWidth = useCallback((key: ClientColumnKey, width: number) => {
     const clamped = clampWidth(key, width);
     const next: CustomColumnWidths = { ...committedRef.current, [key]: clamped };
@@ -75,20 +71,8 @@ export function useClientColumnWidths() {
     persistCustomColumnWidths(next);
   }, []);
 
-  const discardColumnPreview = useCallback(() => {
-    setCustomWidths(committedRef.current);
-  }, []);
-
   const resetColumnWidth = useCallback((key: ClientColumnKey) => {
-    if (!(key in committedRef.current)) {
-      setCustomWidths((prev) => {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-      return;
-    }
+    if (!(key in committedRef.current)) return;
     const next: CustomColumnWidths = { ...committedRef.current };
     delete next[key];
     committedRef.current = next;
@@ -105,12 +89,7 @@ export function useClientColumnWidths() {
   const hasCustomWidths = useMemo(() => Object.keys(customWidths).length > 0, [customWidths]);
 
   const widthFor = useCallback(
-    (key: ClientColumnKey): number | undefined => {
-      if (customWidths[key] !== undefined) return customWidths[key];
-      // Client remains fluid unless explicitly resized so wide viewports reflow naturally.
-      if (key === 'email') return undefined;
-      return CLIENT_COLUMN_SIZING[key].defaultWidth;
-    },
+    (key: ClientColumnKey): number => customWidths[key] ?? CLIENT_COLUMN_SIZING[key].defaultWidth,
     [customWidths],
   );
 
@@ -118,9 +97,7 @@ export function useClientColumnWidths() {
     customWidths,
     hasCustomWidths,
     widthFor,
-    previewColumnWidth,
     commitColumnWidth,
-    discardColumnPreview,
     resetColumnWidth,
     resetAllWidths,
   };

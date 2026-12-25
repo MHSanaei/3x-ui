@@ -168,6 +168,7 @@
       "xraySwitchClickDesk": "Choose carefully, as older versions may not be compatible with current configurations.",
       "updatePanel": "Update Panel",
       "panelUpdateDesc": "This will update 3X-UI itself to the latest release and restart the panel service.",
+      "panelUpdateDockerNotice": "This panel runs from a Docker image and cannot update itself in place. Pull your configured image and tag and recreate the container on the host, or update your source checkout and rebuild for build-based Compose.",
       "currentPanelVersion": "Current panel version",
       "latestPanelVersion": "Latest panel version",
       "panelUpToDate": "Panel is up to date",
@@ -1517,6 +1518,10 @@
       "updateAvailable": "Update available",
       "updateConfirmTitle": "Update {count} node(s) to the latest version?",
       "updateConfirmContent": "Each selected node downloads the latest release and restarts onto it. Only enabled, online nodes are updated.",
+      "updateChannelKeep": "Keep each node's current channel",
+      "updateChannelStable": "Switch to Stable channel",
+      "updateStableChannelWarning": "Switching a dev node to Stable may downgrade the panel; back up first. Applies to this update only and does not change the node's saved channel setting.",
+      "updateUnsupportedVersion": "Managed channel updates require panel v3.4.1+ or a dev+<commit> build; update directly on the node.",
       "updateDevChannel": "Update to Dev channel (latest commit)",
       "testConnection": "Test Connection",
       "connectionOk": "Connection OK ({ms} ms)",
@@ -2349,7 +2354,8 @@
       "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
       "postgresMaintenance": {
         "title": "PostgreSQL Maintenance",
-        "descriptionText": "Runs only when public.clients exceeds all bloat thresholds and host safety checks pass. Uses the server's local timezone and requires explicit host enrollment.",
+        "descriptionText": "The switch sets the desired state; the badge shows verified host readiness. Runs only when public.clients exceeds all bloat thresholds and host safety checks pass, using the server's local timezone.",
+        "setupHint": "To provision and enroll this host, run sudo x-ui -> PostgreSQL Management -> Setup & Enable Automatic Maintenance.",
         "time": "Maintenance time",
         "timeDesc": "Daily server-local HH:mm window with a 5 minute grace. Changes apply without restarting the panel.",
         "status": {
