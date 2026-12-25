@@ -8201,6 +8201,19 @@
         ],
         "type": "object"
       },
+      "subscriptionPayload": {
+        "description": "subscriptionPayload carries the rendered body back to the browser.",
+        "properties": {
+          "content": {
+            "example": "c3Vic2NyaXB0aW9u",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
       "NodeSnapshotInboundPart": {
         "description": "Single stored Inbound returned by GET /panel/api/inbounds/trafficSnapshot in structurePart mode (up/down zeroed, clientStats always null or empty).",
         "properties": {
@@ -18279,6 +18292,70 @@
                     "vless://uuid@host:443?security=reality&...#user1",
                     "vmess://eyJ2IjoyLC..."
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/subscription/download/{subId}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.",
+        "operationId": "get_panel_api_clients_subscription_download_subId",
+        "parameters": [
+          {
+            "name": "subId",
+            "in": "path",
+            "required": true,
+            "description": "Subscription ID (client subId), used as one path segment at the configured subscription endpoint.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Payload format: standard raw subscription (base64 when subEncrypt is on), JSON, or Clash/Mihomo YAML.",
+            "schema": {
+              "type": "string",
+              "default": "standard",
+              "enum": [
+                "standard",
+                "json",
+                "clash"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/subscriptionPayload"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "content": "c3Vic2NyaXB0aW9u"
+                  }
                 }
               }
             }

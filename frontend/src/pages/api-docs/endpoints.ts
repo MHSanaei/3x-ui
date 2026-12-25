@@ -2750,6 +2750,30 @@ export const sections: readonly Section[] = [
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?security=reality&...#user1",\n    "vmess://eyJ2IjoyLC..."\n  ]\n}',
       },
       {
+        method: 'GET',
+        path: '/panel/api/clients/subscription/download/:subId',
+        summary:
+          'Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.',
+        params: [
+          {
+            name: 'subId',
+            in: 'path',
+            type: 'string',
+            desc: 'Subscription ID (client subId), used as one path segment at the configured subscription endpoint.',
+          },
+          {
+            name: 'format',
+            in: 'query',
+            type: 'string',
+            enum: ['standard', 'json', 'clash'],
+            defaultValue: 'standard',
+            optional: true,
+            desc: 'Payload format: standard raw subscription (base64 when subEncrypt is on), JSON, or Clash/Mihomo YAML.',
+          },
+        ],
+        responseSchema: 'subscriptionPayload',
+      },
+      {
         method: 'POST',
         path: '/panel/api/clients/happLink/:id',
         summary:
