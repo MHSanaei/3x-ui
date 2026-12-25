@@ -32,6 +32,8 @@ function isClientColumnKey(key: unknown): key is ClientColumnKey {
   return typeof key === 'string' && Object.hasOwn(CLIENT_COLUMN_SIZING, key);
 }
 
+const hiddenFromScreenReaders = () => ({ 'aria-hidden': true });
+
 // The spare width is what the default widths leave, whatever was resized since: were a drag to
 // change it, the name columns would move under the pointer. `cqw` is the table's own container.
 export function layOutClientColumns<T>(
@@ -68,7 +70,7 @@ export function layOutClientColumns<T>(
         grown.has(column.key) ? { ...column, width: grown.get(column.key) } : column,
       ),
       // Without a column to take it, the browser shares the rest out among all the others.
-      { key: 'spare' },
+      { key: 'spare', onHeaderCell: hiddenFromScreenReaders, onCell: hiddenFromScreenReaders },
     ],
     tableWidth: `calc(${[`${fixedWidth}px`, ...grown.values()].join(' + ')})`,
   };

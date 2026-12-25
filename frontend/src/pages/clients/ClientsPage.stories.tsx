@@ -580,6 +580,21 @@ export const DesktopHiddenColumnLeavesItsRoomToNames: Story = {
   },
 };
 
+// The column that takes the spare width is layout only: a screen reader must not find it.
+export const DesktopSpareColumnIsNotAnnounced: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={2100} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const announced = Object.keys(CLIENT_COLUMN_SIZING).length + 1; // and the selection column
+    expect(canvas.getAllByRole('columnheader')).toHaveLength(announced);
+    const row = canvas.getByRole('row', { name: new RegExp(WORST_CASE_CLIENTS[0]!.email) });
+    expect(within(row).getAllByRole('cell')).toHaveLength(announced);
+  },
+};
+
 // Every column has a width, so none may take part in sharing out the spare width.
 export const DesktopStoredClientWidthLeavesOtherColumnsAlone: Story = {
   parameters: { a11y: { disable: true } },
