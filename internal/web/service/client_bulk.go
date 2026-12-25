@@ -1549,10 +1549,6 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			skip(email, verr.Error())
 			continue
 		}
-		if client.CreatedAt < 0 {
-			skip(email, "invalid client created_at")
-			continue
-		}
 		normalizeClientTrafficReset(&client)
 		if client.ForwardedPortsSpec() == "" {
 			client.ForwardedPorts = nil
@@ -1691,7 +1687,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					txReused[idx] = true
 					txExistingLimitHwid[idx] = rec.LimitHwid
 					txClients[idx].Email = rec.Email
-					txClients[idx].CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, txClients[idx].CreatedAt)
+					if !s.FromNodeSync {
+						txClients[idx].CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, txClients[idx].CreatedAt)
+					}
 					if txClients[idx].ID == "" {
 						txClients[idx].ID = rec.UUID
 					}
@@ -2358,8 +2356,10 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 				continue
 			}
 			prep[idx].reused = true
-			prep[idx].client.Email = rec.Email
-			prep[idx].client.CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, prep[idx].client.CreatedAt)
+			if !s.FromNodeSync {
+				prep[idx].client.Email = rec.Email
+				prep[idx].client.CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, prep[idx].client.CreatedAt)
+			}
 			if prep[idx].client.ID == "" {
 				prep[idx].client.ID = rec.UUID
 			}

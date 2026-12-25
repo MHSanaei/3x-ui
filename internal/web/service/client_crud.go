@@ -231,10 +231,10 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	return s.CreateWithContext(context.Background(), inboundSvc, payload)
 }
 
-// reuseExistingClientCreatedAt keeps the known positive timestamp on re-add
-// unless the caller supplies an explicitly earlier positive timestamp.
+// reuseExistingClientCreatedAt keeps a known positive timestamp on re-add
+// for omitted (0) or newer positive inputs; negative values stay untouched.
 func reuseExistingClientCreatedAt(existingCreatedAt, incomingCreatedAt int64) int64 {
-	if existingCreatedAt > 0 && (incomingCreatedAt <= 0 || existingCreatedAt < incomingCreatedAt) {
+	if existingCreatedAt > 0 && (incomingCreatedAt == 0 || existingCreatedAt < incomingCreatedAt) {
 		return existingCreatedAt
 	}
 	return incomingCreatedAt
@@ -264,9 +264,6 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	if err := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); err != nil {
 		return false, err
-	}
-	if client.CreatedAt < 0 {
-		return false, common.NewError("invalid client created_at")
 	}
 	normalizeClientTrafficReset(&client)
 	// Nothing to withdraw on a new client, so a blank spec is no spec.
@@ -305,7 +302,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 			return false, common.NewError("email already in use:", client.Email)
 		}
 		client.Email = existing.Email
-		client.CreatedAt = reuseExistingClientCreatedAt(existing.CreatedAt, client.CreatedAt)
+		if !s.FromNodeSync {
+			client.CreatedAt = reuseExistingClientCreatedAt(existing.CreatedAt, client.CreatedAt)
+		}
 		// Reuse stored credentials when re-adding an existing identity, or
 		// fillProtocolDefaults mints a fresh UUID that desyncs other inbounds.
 		if client.ID == "" {
@@ -544,7 +543,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 				return common.NewError("email already in use:", client.Email)
 			}
 			client.Email = existing.Email
-			client.CreatedAt = reuseExistingClientCreatedAt(existing.CreatedAt, client.CreatedAt)
+			if !s.FromNodeSync {
+				client.CreatedAt = reuseExistingClientCreatedAt(existing.CreatedAt, client.CreatedAt)
+			}
 			if client.ID == "" {
 				client.ID = existing.UUID
 			}
@@ -614,7 +615,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			if batch != nil {
 				clientForInbound = batch.prepared[ibId]
 				clientForInbound.Email = client.Email
-				clientForInbound.CreatedAt = client.CreatedAt
+				if !s.FromNodeSync {
+					clientForInbound.CreatedAt = client.CreatedAt
+				}
 				// A concurrent create or edit can establish credentials after preparation.
 				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
 				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)

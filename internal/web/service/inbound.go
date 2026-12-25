@@ -821,6 +821,7 @@ type existingClientIdentity struct {
 	Email     string
 	SubID     string `gorm:"column:sub_id"`
 	CreatedAt int64  `gorm:"column:created_at"`
+	Ambiguous bool   `gorm:"-"`
 }
 
 func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[string]existingClientIdentity, error) {
@@ -843,7 +844,13 @@ func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[stri
 			return nil, err
 		}
 		for _, r := range rows {
-			result[strings.ToLower(r.Email)] = r
+			key := strings.ToLower(r.Email)
+			if prev, exists := result[key]; exists && prev.Email != r.Email {
+				prev.Ambiguous = true
+				result[key] = prev
+				continue
+			}
+			result[key] = r
 		}
 	}
 	return result, nil
@@ -853,6 +860,111 @@ func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[stri
 // emails using the clients table instead of scanning every inbound's JSON (#6252).
 func (s *InboundService) emailIdentitiesForClients(clients []model.Client) (map[string]existingClientIdentity, error) {
 	return loadExistingClientIdentities(database.GetDB(), clients)
+}
+
+// normalizeImportedInboundClientsTx revalidates reuse inside tx and returns the
+// exact original→canonical email mappings for validated reused clients.
+func normalizeImportedInboundClientsTx(tx *gorm.DB, clients []model.Client, rawCreatedAt []int64, now int64) (map[string]string, map[string]string, bool, error) {
+	txIdentities, err := loadExistingClientIdentities(tx, clients)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if existEmail := checkEmailsExistAgainstIdentities(clients, txIdentities); existEmail != "" {
+		return nil, nil, false, common.NewError("Duplicate email:", existEmail)
+	}
+	seenLower := make(map[string]string, len(clients))
+	var canonicalByOriginal map[string]string
+	var canonicalByLower map[string]string
+	changed := false
+	for i := range clients {
+		orig := clients[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if prevOrig, dup := seenLower[lower]; dup && prevOrig != orig {
+			return nil, nil, false, common.NewError("Duplicate email:", orig)
+		}
+		seenLower[lower] = orig
+		rec, ok := txIdentities[lower]
+		if !ok {
+			continue
+		}
+		incomingTs := clients[i].CreatedAt
+		if i < len(rawCreatedAt) && rawCreatedAt[i] == 0 {
+			incomingTs = 0
+		}
+		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, incomingTs)
+		if nextCreated == 0 {
+			nextCreated = now
+		}
+		if rec.Email != orig {
+			if canonicalByOriginal == nil {
+				canonicalByOriginal = make(map[string]string)
+				canonicalByLower = make(map[string]string)
+			}
+			canonicalByOriginal[orig] = rec.Email
+			canonicalByLower[lower] = rec.Email
+			clients[i].Email = rec.Email
+			changed = true
+		}
+		if nextCreated != clients[i].CreatedAt {
+			clients[i].CreatedAt = nextCreated
+			changed = true
+		}
+	}
+	return canonicalByOriginal, canonicalByLower, changed, nil
+}
+
+// applyCanonicalImportClientStats maps associated imported stats onto validated
+// canonical emails and rejects ambiguous case collisions before persistence.
+func applyCanonicalImportClientStats(stats []xray.ClientTraffic, canonicalByOriginal, canonicalByLower map[string]string) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	seenLower := make(map[string]string, len(stats))
+	for i := range stats {
+		orig := stats[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if canon, ok := canonicalByOriginal[orig]; ok {
+			stats[i].Email = canon
+		} else if canon, ok := canonicalByLower[lower]; ok && orig != canon {
+			return common.NewError("Duplicate email:", orig)
+		}
+		if prevOrig, dup := seenLower[lower]; dup && (prevOrig != orig || canonicalByLower[lower] != "") {
+			return common.NewError("Duplicate email:", stats[i].Email)
+		}
+		seenLower[lower] = orig
+	}
+	return nil
+}
+
+func replaceInboundSettingsClients(rawSettings string, clients []model.Client) (string, error) {
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(rawSettings), &settings); err != nil || settings == nil {
+		return rawSettings, err
+	}
+	entries, ok := settings["clients"].([]any)
+	if !ok || len(entries) != len(clients) {
+		settings["clients"] = clients
+	} else {
+		for i := range clients {
+			if cm, ok := entries[i].(map[string]any); ok {
+				cm["email"] = clients[i].Email
+				cm["created_at"] = clients[i].CreatedAt
+				entries[i] = cm
+			}
+		}
+		settings["clients"] = entries
+	}
+	bs, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(bs), nil
 }
 
 // normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
@@ -1707,13 +1819,6 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities); existEmail != "" {
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
 	}
-	if !s.FromNodeSync {
-		for i := range clients {
-			if clients[i].CreatedAt < 0 {
-				return inbound, false, common.NewError("invalid client created_at")
-			}
-		}
-	}
 
 	if inbound.DisableFlow {
 		if stripped, changed := stripClientFlows(inbound.Settings); changed {
@@ -1725,18 +1830,16 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	// Ensure created_at and updated_at on clients in settings and normalized delta match.
+	now := time.Now().Unix() * 1000
+	rawCreatedAt := make([]int64, len(clients))
+	for i := range clients {
+		rawCreatedAt[i] = clients[i].CreatedAt
+	}
 	if len(clients) > 0 {
 		var settings map[string]any
 		if err2 := json.Unmarshal([]byte(inbound.Settings), &settings); err2 == nil && settings != nil {
-			now := time.Now().Unix() * 1000
 			updatedClients := make([]model.Client, 0, len(clients))
 			for _, c := range clients {
-				if !s.FromNodeSync {
-					if rec, ok := existingIdentities[strings.ToLower(c.Email)]; ok && rec.SubID != "" && rec.SubID == c.SubID {
-						c.Email = rec.Email
-						c.CreatedAt = reuseExistingClientCreatedAt(rec.CreatedAt, c.CreatedAt)
-					}
-				}
 				if c.CreatedAt == 0 {
 					c.CreatedAt = now
 				}
@@ -1779,8 +1882,38 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 
 	needRestart := false
 	var postCommitApply func()
-	clientEmails := clientEmailsFromClients(clients)
+	baseInboundID := inbound.Id
+	baseSettings := inbound.Settings
+	baseClients := slices.Clone(clients)
+	baseStats := slices.Clone(inbound.ClientStats)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
+		inbound.Id = baseInboundID
+		inbound.Settings = baseSettings
+		txClients := slices.Clone(baseClients)
+		txStats := slices.Clone(baseStats)
+		inbound.ClientStats = txStats
+		if !s.FromNodeSync {
+			var canonicalByOriginal, canonicalByLower map[string]string
+			var changed bool
+			if len(txClients) > 0 {
+				var normErr error
+				canonicalByOriginal, canonicalByLower, changed, normErr = normalizeImportedInboundClientsTx(tx, txClients, rawCreatedAt, now)
+				if normErr != nil {
+					return normErr
+				}
+			}
+			if err := applyCanonicalImportClientStats(txStats, canonicalByOriginal, canonicalByLower); err != nil {
+				return err
+			}
+			if changed {
+				updatedSettings, sErr := replaceInboundSettingsClients(baseSettings, txClients)
+				if sErr != nil {
+					return sErr
+				}
+				inbound.Settings = updatedSettings
+			}
+		}
+		clientEmails := clientEmailsFromClients(txClients)
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1856,7 +1989,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		for _, client := range clients {
+		for _, client := range txClients {
 			if statEmails[client.Email] {
 				continue
 			}
@@ -1864,7 +1997,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, txClients); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {

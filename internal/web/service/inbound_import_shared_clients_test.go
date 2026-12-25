@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -202,5 +204,146 @@ func TestAddInboundPreservesStampedAndReusedCreatedAt(t *testing.T) {
 	recAfter := lookupClientRecord(t, "ImportAlice")
 	if !ok || c3.CreatedAt != historicalTs || recAfter.CreatedAt != historicalTs {
 		t.Fatalf("historical import failed: settings=%d record=%d want=%d", c3.CreatedAt, recAfter.CreatedAt, historicalTs)
+	}
+}
+
+func TestAddInboundCaseVariantImportPreservesStatsAndRejectsConflicts(t *testing.T) {
+	setupConflictDB(t)
+	svc := &InboundService{}
+
+	// 1. Seed canonical ImportAlice on inbound #1 with authoritative counters and lifecycle.
+	const earlierTs = int64(1700000000000)
+	settings1 := `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"ImportAlice","subId":"s-import-case","enable":true,"totalGB":1000,"expiryTime":123456,"reset":7,"resetDay":15,"resetMax":3,"created_at":1700000000000}],"decryption":"none"}`
+	in1, _, err := svc.AddInbound(makeImportInbound("in-9121-tcp", 9121, settings1, []xray.ClientTraffic{
+		{Email: "ImportAlice", Up: 100, Down: 200, Total: 1000, ExpiryTime: 123456, Reset: 7, ResetDay: 15, ResetMax: 3},
+	}))
+	if err != nil {
+		t.Fatalf("import inbound #1: %v", err)
+	}
+
+	// 2. Import inbound #2 with lowercase email, differing Settings lifecycle, and carried-over stats.
+	settings2 := `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"importalice","subId":"s-import-case","enable":false,"totalGB":0,"expiryTime":0,"reset":0}],"decryption":"none"}`
+	in2, _, err := svc.AddInbound(makeImportInbound("in-9122-tcp", 9122, settings2, []xray.ClientTraffic{
+		{Email: "importalice", Up: 999, Down: 999, Total: 9999, ExpiryTime: 999999, Reset: 99},
+	}))
+	if err != nil {
+		t.Fatalf("import inbound #2 case-variant: %v", err)
+	}
+
+	// Verify exactly one canonical traffic row exists (no lowercase orphan) and keeps original lifecycle/counters.
+	var trafficRows []xray.ClientTraffic
+	if err := database.GetDB().Where("LOWER(email) = ?", "importalice").Find(&trafficRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(trafficRows) != 1 {
+		t.Fatalf("traffic rows for importalice = %d (%+v), want exactly 1 canonical row", len(trafficRows), trafficRows)
+	}
+	row := trafficRows[0]
+	if row.Email != "ImportAlice" || row.InboundId != in1.Id || row.Up != 100 || row.Down != 200 ||
+		row.Total != 1000 || row.ExpiryTime != 123456 || !row.Enable || row.Reset != 7 || row.ResetDay != 15 || row.ResetMax != 3 {
+		t.Fatalf("canonical traffic row corrupted: %+v", row)
+	}
+	if c2, ok := settingsClient(t, in2.Id, "ImportAlice"); !ok || c2.Email != "ImportAlice" || c2.CreatedAt != earlierTs {
+		t.Fatalf("inbound #2 client = (%+v, ok=%t), want canonical ImportAlice @ %d", c2, ok, earlierTs)
+	}
+	var linkCount int64
+	if err := database.GetDB().Model(&model.ClientInbound{}).
+		Where("client_id = ? AND inbound_id IN ?", lookupClientRecord(t, "ImportAlice").Id, []int{in1.Id, in2.Id}).
+		Count(&linkCount).Error; err != nil || linkCount != 2 {
+		t.Fatalf("ImportAlice memberships = %d (err=%v), want 2", linkCount, err)
+	}
+
+	// 3. Case-variant import with MISSING stats still populates canonical traffic without creating an orphan.
+	settingsMissing1 := `{"clients":[{"id":"22222222-2222-2222-2222-222222222222","email":"MissingCase","subId":"s-missing-case","enable":true,"totalGB":2500,"created_at":1700000000000}],"decryption":"none"}`
+	if _, _, err := svc.AddInbound(makeImportInbound("in-9123-tcp", 9123, settingsMissing1, nil)); err != nil {
+		t.Fatalf("seed missing-case inbound: %v", err)
+	}
+	if err := database.GetDB().Where("email = ?", "MissingCase").Delete(&xray.ClientTraffic{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	settingsMissing2 := `{"clients":[{"id":"22222222-2222-2222-2222-222222222222","email":"missingcase","subId":"s-missing-case","enable":true,"totalGB":3500}],"decryption":"none"}`
+	if _, _, err := svc.AddInbound(makeImportInbound("in-9124-tcp", 9124, settingsMissing2, nil)); err != nil {
+		t.Fatalf("import missing-case inbound #2: %v", err)
+	}
+	var missingRows []xray.ClientTraffic
+	if err := database.GetDB().Where("LOWER(email) = ?", "missingcase").Find(&missingRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(missingRows) != 1 || missingRows[0].Email != "MissingCase" || missingRows[0].Total != 3500 {
+		t.Fatalf("missing-stats case variant rows = %+v, want 1 canonical row with total=3500", missingRows)
+	}
+
+	// 4. Ambiguous case collisions must roll back atomically without creating inbound, stats, or links.
+	countState := func() (inbounds, traffics, links int64) {
+		database.GetDB().Model(&model.Inbound{}).Count(&inbounds)
+		database.GetDB().Model(&xray.ClientTraffic{}).Count(&traffics)
+		database.GetDB().Model(&model.ClientInbound{}).Count(&links)
+		return
+	}
+	inBefore, trBefore, lkBefore := countState()
+	for _, tc := range []struct {
+		name     string
+		port     int
+		settings string
+		stats    []xray.ClientTraffic
+	}{
+		{
+			name:     "stats_both_case_variants",
+			port:     9125,
+			settings: settings2,
+			stats: []xray.ClientTraffic{
+				{Email: "importalice", Up: 1, Down: 1},
+				{Email: "ImportAlice", Up: 2, Down: 2},
+			},
+		},
+		{
+			name:     "stats_third_case_variant",
+			port:     9126,
+			settings: settings2,
+			stats:    []xray.ClientTraffic{{Email: "IMPORTALICE", Up: 5, Down: 5}},
+		},
+		{
+			name: "settings_conflicting_case_variants",
+			port: 9127,
+			settings: `{"clients":[` +
+				`{"id":"11111111-1111-1111-1111-111111111111","email":"importalice","subId":"s-import-case","enable":true},` +
+				`{"id":"11111111-1111-1111-1111-111111111111","email":"ImportAlice","subId":"s-import-case","enable":true}` +
+				`],"decryption":"none"}`,
+			stats: []xray.ClientTraffic{{Email: "importalice", Up: 1, Down: 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := svc.AddInbound(makeImportInbound("in-conflict-"+tc.name, tc.port, tc.settings, tc.stats)); err == nil {
+				t.Fatalf("%s unexpectedly succeeded", tc.name)
+			}
+			inAfter, trAfter, lkAfter := countState()
+			if inAfter != inBefore || trAfter != trBefore || lkAfter != lkBefore {
+				t.Fatalf("%s did not roll back atomically: before=(%d,%d,%d) after=(%d,%d,%d)",
+					tc.name, inBefore, trBefore, lkBefore, inAfter, trAfter, lkAfter)
+			}
+		})
+	}
+
+	// 5. Transactional revalidation rejects stale preflight (recreated SubID) and ambiguous DB identities.
+	if err := database.GetDB().Model(&model.ClientRecord{}).
+		Where("email = ?", "ImportAlice").Update("sub_id", "s-recreated-new").Error; err != nil {
+		t.Fatal(err)
+	}
+	staleClients := []model.Client{{Email: "importalice", SubID: "s-import-case", Enable: true}}
+	if _, _, _, err := normalizeImportedInboundClientsTx(database.GetDB(), staleClients, []int64{0}, 1750000000000); err == nil || !strings.Contains(err.Error(), "Duplicate email") {
+		t.Fatalf("normalizeImportedInboundClientsTx stale SubID err = %v, want Duplicate email", err)
+	}
+	var staleWire []any
+	if err := json.Unmarshal([]byte(`[{"email":"importalice","subId":"s-import-case","enable":true}]`), &staleWire); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := normalizeReusedInboundAddClientsTx(database.GetDB(), staleClients, staleWire, staleClients, []int64{0}, 1750000000000); err == nil || !strings.Contains(err.Error(), "Duplicate email") {
+		t.Fatalf("normalizeReusedInboundAddClientsTx stale SubID err = %v, want Duplicate email", err)
+	}
+	if dup := checkEmailsExistAgainstIdentities(
+		[]model.Client{{Email: "importalice", SubID: "s-recreated-new"}},
+		map[string]existingClientIdentity{"importalice": {Email: "ImportAlice", SubID: "s-recreated-new", Ambiguous: true}},
+	); dup == "" {
+		t.Fatal("checkEmailsExistAgainstIdentities accepted ambiguous identity map entry")
 	}
 }

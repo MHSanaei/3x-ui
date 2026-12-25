@@ -1479,3 +1479,154 @@ func TestReaddPreservesExistingCreatedAtAcrossPeersAndBoundDelete(t *testing.T) 
 		})
 	}
 }
+
+func TestReceiverOlderTimestampDoesNotSpreadDriftAcrossPathsAndRelay(t *testing.T) {
+	const (
+		olderReceiverTs  = int64(1600000000000)
+		upstreamMasterTs = int64(1750000000000)
+		email            = "DriftGuard@example.test"
+		subID            = "sub-drift-guard"
+	)
+
+	// 1. Real receiver persistence across batched Create, direct AddInboundClient, and queued tunnel slow-add.
+	for _, path := range []string{"batched-create", "direct-add", "queued-tunnel-add"} {
+		t.Run("receiver-"+path, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			inboundSvc := &InboundService{}
+			localSvc := &ClientService{}
+			receiverSvc := &ClientService{FromNodeSync: true}
+
+			// Seed receiver independently with an older canonical record and no membership on target inbound.
+			seedIb := mkInbound(t, 46201, model.VLESS, `{"clients":[]}`)
+			origUUID := uuid.NewString()
+			if _, err := localSvc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, ID: origUUID, SubID: subID, Enable: true, CreatedAt: olderReceiverTs},
+				InboundIds: []int{seedIb.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := localSvc.DetachByEmail(inboundSvc, seedIb.Id, email); err != nil {
+				t.Fatal(err)
+			}
+			if rec := lookupClientRecord(t, email); rec.CreatedAt != olderReceiverTs {
+				t.Fatalf("seeded receiver record CreatedAt = %d, want %d", rec.CreatedAt, olderReceiverTs)
+			}
+
+			var targetIb *model.Inbound
+			if path == "queued-tunnel-add" {
+				targetIb = mkInbound(t, 46202, model.WireGuard, `{"clients":[]}`)
+			} else {
+				targetIb = mkInbound(t, 46202, model.VLESS, `{"clients":[]}`)
+			}
+
+			switch path {
+			case "batched-create":
+				if _, err := receiverSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: email, ID: origUUID, SubID: subID, Enable: true, CreatedAt: upstreamMasterTs},
+					InboundIds: []int{targetIb.Id},
+				}); err != nil {
+					t.Fatalf("receiver batched CreateWithContext: %v", err)
+				}
+			case "direct-add":
+				raw := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"subId":%q,"enable":true,"created_at":%d}]}`,
+					origUUID, email, subID, upstreamMasterTs)
+				if _, err := receiverSvc.AddInboundClient(inboundSvc, &model.Inbound{Id: targetIb.Id, Settings: raw}); err != nil {
+					t.Fatalf("receiver AddInboundClient: %v", err)
+				}
+			case "queued-tunnel-add":
+				var q queuedClientCreate
+				raw := fmt.Sprintf(`{"clients":[{"email":%q,"subId":%q,"enable":true,"created_at":%d}]}`,
+					email, subID, upstreamMasterTs)
+				if _, err := receiverSvc.addInboundClient(inboundSvc, &model.Inbound{Id: targetIb.Id, Settings: raw}, false, &q, nil); err != nil {
+					t.Fatalf("receiver queued tunnel addInboundClient: %v", err)
+				}
+			}
+
+			// Receiver's new Settings membership retains upstream master timestamp; old canonical stays untouched.
+			saved, ok := settingsClient(t, targetIb.Id, email)
+			if !ok || saved.CreatedAt != upstreamMasterTs {
+				t.Fatalf("receiver %s settings = (%+v, ok=%t), want upstream CreatedAt=%d", path, saved, ok, upstreamMasterTs)
+			}
+			if rec := lookupClientRecord(t, email); rec.CreatedAt != olderReceiverTs {
+				t.Fatalf("receiver %s canonical CreatedAt = %d, want preserved older=%d", path, rec.CreatedAt, olderReceiverTs)
+			}
+
+			// Verify same-origin local re-add still reuses olderReceiverTs as intended.
+			localIb := mkInbound(t, 46203, model.VLESS, `{"clients":[]}`)
+			if _, err := localSvc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, SubID: subID, Enable: true},
+				InboundIds: []int{localIb.Id},
+			}); err != nil {
+				t.Fatalf("local same-origin re-add: %v", err)
+			}
+			if localSaved, ok := settingsClient(t, localIb.Id, email); !ok || localSaved.CreatedAt != olderReceiverTs {
+				t.Fatalf("local re-add settings = (%+v, ok=%t), want reused older=%d", localSaved, ok, olderReceiverTs)
+			}
+		})
+	}
+
+	// 2. Relay delivery (FromNodeSync=true -> downstream remote node) in JSON and Protobuf modes.
+	for _, tc := range []struct {
+		name string
+		caps string
+	}{
+		{"json", wirecodec.CapBoundClientDelete},
+		{"protobuf", wirecodec.CapBoundClientDelete + "," + wirecodec.CapProtobuf},
+	} {
+		t.Run("relay-"+tc.name, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			mgr := useTestRuntimeManager(t)
+			simDown, srvDown := newBoundPeerSimulator(t, tc.caps)
+			downNode := reconcileTestNode(t, srvDown, "relay-down-"+tc.name, "all", nil)
+			mgr.SetRuntimeOverride(downNode.Id, runtime.NewRemote(downNode, nil))
+
+			inboundSvc := &InboundService{}
+			localSvc := &ClientService{}
+			relaySvc := &ClientService{FromNodeSync: true}
+
+			// Seed relay with an older canonical record and no membership on the downstream inbound.
+			localSeed := mkInbound(t, 46211, model.VLESS, `{"clients":[]}`)
+			origUUID := uuid.NewString()
+			if _, err := localSvc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, ID: origUUID, SubID: subID, Enable: true, CreatedAt: olderReceiverTs},
+				InboundIds: []int{localSeed.Id},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := localSvc.DetachByEmail(inboundSvc, localSeed.Id, email); err != nil {
+				t.Fatal(err)
+			}
+
+			downIb := nodeInbound(t, downNode.Id, 46212, nil)
+			simDown.tags[downIb.Tag] = 501
+			if _, err := relaySvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: email, ID: origUUID, SubID: subID, Enable: true, CreatedAt: upstreamMasterTs},
+				InboundIds: []int{downIb.Id},
+			}); err != nil {
+				t.Fatalf("relay CreateWithContext: %v", err)
+			}
+
+			savedDown, ok := settingsClient(t, downIb.Id, email)
+			if !ok || savedDown.CreatedAt != upstreamMasterTs {
+				t.Fatalf("relay stored downstream settings CreatedAt = %d (ok=%t), want %d", savedDown.CreatedAt, ok, upstreamMasterTs)
+			}
+			if rec := lookupClientRecord(t, email); rec.CreatedAt != olderReceiverTs {
+				t.Fatalf("relay canonical CreatedAt = %d, want preserved older=%d", rec.CreatedAt, olderReceiverTs)
+			}
+			simDown.mu.Lock()
+			var sent ClientCreatePayload
+			if len(simDown.adds) > 0 {
+				sent = simDown.adds[len(simDown.adds)-1]
+			}
+			protoHits := simDown.protoAdds
+			recDown := simDown.records[strings.ToLower(email)]
+			simDown.mu.Unlock()
+			if strings.Contains(tc.caps, wirecodec.CapProtobuf) && protoHits == 0 {
+				t.Fatal("expected protobuf relay delivery")
+			}
+			if sent.Client.CreatedAt != upstreamMasterTs || recDown == nil || recDown.CreatedAt != upstreamMasterTs {
+				t.Fatalf("downstream received (%d, rec=%+v), want upstream=%d", sent.Client.CreatedAt, recDown, upstreamMasterTs)
+			}
+		})
+	}
+}

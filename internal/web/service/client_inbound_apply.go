@@ -535,7 +535,7 @@ func checkEmailsExistAgainstIdentities(clients []model.Client, existing map[stri
 		}
 		seen[key] = client.SubID
 		if rec, ok := existing[key]; ok {
-			if client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
+			if rec.Ambiguous || client.SubID == "" || rec.SubID == "" || rec.SubID != client.SubID {
 				return client.Email
 			}
 		}
@@ -551,12 +551,18 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 	return checkEmailsExistAgainstIdentities(clients, identities), nil
 }
 
-// normalizeReusedInboundAddClientsTx aligns reused existing clients' canonical email
-// and earliest CreatedAt across Settings JSON, normalized delta, and outgoing payload.
-func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, interfaceClients []any, addedClients []model.Client) (bool, error) {
+// normalizeReusedInboundAddClientsTx revalidates reuse inside tx and aligns
+// canonical email and CreatedAt across Settings JSON, delta, and wire payload.
+func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, interfaceClients []any, addedClients []model.Client, rawCreated []int64, nowTs int64) (bool, error) {
 	existingByEmail, err := loadExistingClientIdentities(tx, addedClients)
-	if err != nil || len(existingByEmail) == 0 {
+	if err != nil {
 		return false, err
+	}
+	if existEmail := checkEmailsExistAgainstIdentities(addedClients, existingByEmail); existEmail != "" {
+		return false, common.NewError("Duplicate email:", existEmail)
+	}
+	if len(existingByEmail) == 0 {
+		return false, nil
 	}
 	changed := false
 	for i := range addedClients {
@@ -564,10 +570,17 @@ func normalizeReusedInboundAddClientsTx(tx *gorm.DB, clients []model.Client, int
 			continue
 		}
 		rec, ok := existingByEmail[strings.ToLower(addedClients[i].Email)]
-		if !ok || rec.SubID == "" || rec.SubID != addedClients[i].SubID {
+		if !ok {
 			continue
 		}
-		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, addedClients[i].CreatedAt)
+		incomingTs := addedClients[i].CreatedAt
+		if i < len(rawCreated) && rawCreated[i] == 0 {
+			incomingTs = 0
+		}
+		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, incomingTs)
+		if nextCreated == 0 {
+			nextCreated = nowTs
+		}
 		emailChanged := rec.Email != addedClients[i].Email
 		createdChanged := nextCreated != addedClients[i].CreatedAt
 		if !emailChanged && !createdChanged {
@@ -613,11 +626,6 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 	if err := validateClientsRenewal(clients); err != nil {
 		return false, err
 	}
-	for i := range clients {
-		if clients[i].CreatedAt < 0 {
-			return false, common.NewError("invalid client created_at")
-		}
-	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {
 		return false, err
@@ -639,6 +647,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		return false, err
 	}
 
+	rawCreated := make([]int64, len(clients))
+	for i := range clients {
+		rawCreated[i] = clients[i].CreatedAt
+	}
 	interfaceClients := settings["clients"].([]any)
 	nowTs := time.Now().Unix() * 1000
 	for i := range interfaceClients {
@@ -704,6 +716,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		}
 		keptClients := make([]model.Client, 0, len(clients))
 		keptWire := make([]any, 0, len(interfaceClients))
+		keptRawCreated := make([]int64, 0, len(rawCreated))
 		for i, c := range clients {
 			if c.Email != "" {
 				if _, dup := existingEmails[strings.ToLower(c.Email)]; dup {
@@ -714,12 +727,16 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			if i < len(interfaceClients) {
 				keptWire = append(keptWire, interfaceClients[i])
 			}
+			if i < len(rawCreated) {
+				keptRawCreated = append(keptRawCreated, rawCreated[i])
+			}
 		}
 		if len(keptClients) == 0 {
 			return false, nil
 		}
 		clients = keptClients
 		interfaceClients = keptWire
+		rawCreated = keptRawCreated
 	}
 
 	var selfEmails map[string]struct{}
@@ -835,8 +852,8 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 				}
 			}
 		}
-		if bindings == nil {
-			normalized, nErr := normalizeReusedInboundAddClientsTx(tx, clients, interfaceClients, addedClients)
+		if bindings == nil && !s.FromNodeSync {
+			normalized, nErr := normalizeReusedInboundAddClientsTx(tx, clients, interfaceClients, addedClients, rawCreated, nowTs)
 			if nErr != nil {
 				return nErr
 			}
@@ -991,11 +1008,6 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	}
 	if err := validateClientsRenewal(clients); err != nil {
 		return false, err
-	}
-	for i := range clients {
-		if clients[i].CreatedAt < 0 {
-			return false, common.NewError("invalid client created_at")
-		}
 	}
 	oldInbound, err := inboundSvc.GetInbound(data.Id)
 	if err != nil {

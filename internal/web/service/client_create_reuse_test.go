@@ -68,25 +68,6 @@ func TestReaddCreatedAtRulesAcrossCreateAndBulkCreate(t *testing.T) {
 	const historicalTs = int64(1600000000000)
 	const newerTs = int64(1800000000000)
 
-	// Negative CreatedAt must be rejected by Create, BulkCreate, and AddInboundClient.
-	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
-		Client:     model.Client{Email: "neg@x", SubID: "sub-neg", Enable: true, CreatedAt: -1},
-		InboundIds: []int{ibA.Id},
-	}); err == nil {
-		t.Fatal("Create accepted negative CreatedAt")
-	}
-	if res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{{
-		Client:     model.Client{Email: "neg-bulk@x", SubID: "sub-neg-bulk", Enable: true, CreatedAt: -5},
-		InboundIds: []int{ibA.Id},
-	}}); err != nil || res.Created != 0 || len(res.Skipped) != 1 {
-		t.Fatalf("BulkCreate negative CreatedAt = created:%d skipped:%+v err:%v", res.Created, res.Skipped, err)
-	}
-	if _, err := svc.AddInboundClient(inboundSvc, &model.Inbound{
-		Id: ibA.Id, Settings: `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"neg-add@x","enable":true,"created_at":-1}]}`,
-	}); err == nil {
-		t.Fatal("AddInboundClient accepted negative CreatedAt")
-	}
-
 	// Seed client on ibA with known positive earlierTs.
 	const origUUID = "bbbbbbbb-1111-2222-3333-444444444444"
 	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
@@ -164,5 +145,72 @@ func TestReaddCreatedAtRulesAcrossCreateAndBulkCreate(t *testing.T) {
 	recLegacy := lookupClientRecord(t, "legacy-zero@x")
 	if !okA || !okB || cA.CreatedAt <= 0 || cA.CreatedAt != cB.CreatedAt || cA.CreatedAt != recLegacy.CreatedAt {
 		t.Fatalf("legacy zero fan-out diverged: ibA=%d ibB=%d rec=%d", cA.CreatedAt, cB.CreatedAt, recLegacy.CreatedAt)
+	}
+}
+
+func TestNegativeCreatedAtLegacyCompatibilityAndFailClosedIdentity(t *testing.T) {
+	setupBulkDB(t)
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+
+	// Helper must never convert a negative historical timestamp into a valid positive timestamp.
+	if got := reuseExistingClientCreatedAt(1700000000000, -5); got != -5 {
+		t.Fatalf("reuseExistingClientCreatedAt(positive, -5) = %d, want -5", got)
+	}
+
+	const negTs = int64(-12345)
+	const negEmail = "legacy-neg@x"
+	const negSub = "sub-legacy-neg"
+	const negUUID = "dddddddd-1111-2222-3333-444444444444"
+
+	ibLocal := mkInbound(t, 21021, model.VLESS, `{"clients":[]}`)
+	ibReceiver := mkInbound(t, 21022, model.VLESS, `{"clients":[]}`)
+
+	// Existing negative CreatedAt client must still allow creation, toggling, and updates.
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: negEmail, ID: negUUID, SubID: negSub, Enable: true, CreatedAt: negTs},
+		InboundIds: []int{ibLocal.Id},
+	}); err != nil {
+		t.Fatalf("Create negative historical CreatedAt: %v", err)
+	}
+	rec := lookupClientRecord(t, negEmail)
+	if rec.CreatedAt != negTs {
+		t.Fatalf("stored CreatedAt = %d, want %d", rec.CreatedAt, negTs)
+	}
+	if rec.ClientDeleteIdentity() != "" {
+		t.Fatalf("negative CreatedAt produced non-empty delete identity %q, want fail-closed empty", rec.ClientDeleteIdentity())
+	}
+
+	// Toggle enable and update quota/expiry by email (UpdateByEmailJSON -> updateInboundClient).
+	if _, err := svc.UpdateByEmailJSON(inboundSvc, negEmail, []byte(`{"enable":false,"totalGB":5000,"expiryTime":1900000000000}`)); err != nil {
+		t.Fatalf("UpdateByEmailJSON on negative CreatedAt client: %v", err)
+	}
+	// Direct UpdateInboundClient with stored negative created_at must also succeed.
+	if _, err := svc.UpdateInboundClient(inboundSvc, &model.Inbound{
+		Id:       ibLocal.Id,
+		Settings: `{"clients":[{"id":"` + negUUID + `","email":"` + negEmail + `","subId":"` + negSub + `","enable":true,"totalGB":6000,"created_at":-12345}]}`,
+	}, negEmail); err != nil {
+		t.Fatalf("UpdateInboundClient on negative CreatedAt client: %v", err)
+	}
+	if updated, ok := settingsClient(t, ibLocal.Id, negEmail); !ok || !updated.Enable || updated.TotalGB != 6000 || updated.CreatedAt != negTs {
+		t.Fatalf("updated negative client = (%+v, ok=%t), want enable=true total=6000 createdAt=%d", updated, ok, negTs)
+	}
+	if recAfter := lookupClientRecord(t, negEmail); recAfter.CreatedAt != negTs || recAfter.ClientDeleteIdentity() != "" {
+		t.Fatalf("record after update = (createdAt=%d, identity=%q), want (%d, empty)", recAfter.CreatedAt, recAfter.ClientDeleteIdentity(), negTs)
+	}
+
+	// Master push (FromNodeSync) for a negative CreatedAt client must succeed on receiver and stay fail-closed.
+	receiverSvc := &ClientService{FromNodeSync: true}
+	if _, err := receiverSvc.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: negEmail, ID: negUUID, SubID: negSub, Enable: true, CreatedAt: negTs},
+		InboundIds: []int{ibReceiver.Id},
+	}); err != nil {
+		t.Fatalf("FromNodeSync CreateWithContext negative CreatedAt: %v", err)
+	}
+	if cRecv, ok := settingsClient(t, ibReceiver.Id, negEmail); !ok || cRecv.CreatedAt != negTs {
+		t.Fatalf("receiver settings negative client = (%+v, ok=%t), want createdAt=%d", cRecv, ok, negTs)
+	}
+	if recRecv := lookupClientRecord(t, negEmail); recRecv.CreatedAt != negTs || recRecv.ClientDeleteIdentity() != "" {
+		t.Fatalf("receiver record = (createdAt=%d, identity=%q), want fail-closed", recRecv.CreatedAt, recRecv.ClientDeleteIdentity())
 	}
 }
