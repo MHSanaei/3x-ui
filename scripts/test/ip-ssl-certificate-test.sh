@@ -443,16 +443,38 @@ source_function() {
 export HOME="$TEMP/home"
 mkdir -p "$HOME/.acme.sh" "$TEMP/panel" "$TEMP/mockbin"
 cp "$acme" "$HOME/.acme.sh/acme.sh"
+cat > "$TEMP/mockbin/ss" <<'SS'
+#!/usr/bin/env bash
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port\n'
+for busy in ${MOCK_SS_BUSY_PORTS:-}; do
+    printf 'LISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n' "$busy"
+    printf 'LISTEN 0 128 [::]:%s [::]:*\n' "$busy"
+done
+SS
+cat > "$TEMP/mockbin/netstat" <<'NETSTAT'
+#!/usr/bin/env bash
+for busy in ${MOCK_NETSTAT_BUSY_PORTS:-}; do
+    printf 'tcp 0 0 0.0.0.0:%s 0.0.0.0:* LISTEN\n' "$busy"
+done
+NETSTAT
+cat > "$TEMP/mockbin/lsof" <<'LSOF'
+#!/usr/bin/env bash
+for busy in ${MOCK_LSOF_BUSY_PORTS:-}; do
+    [[ "$*" == *"-iTCP:$busy "* ]] && exit 0
+done
+exit 1
+LSOF
 cat > "$TEMP/panel/x-ui" <<'PANEL'
 #!/usr/bin/env bash
 if [[ "$1" == setting ]]; then printf 'webBasePath: /test/\nport: 2053\n'; else printf 'configured\n' >> "$RELOAD_LOG.panel"; fi
 PANEL
 cat > "$TEMP/mockbin/systemctl" <<'SERVICE'
 #!/usr/bin/env bash
-printf 'reloaded\n' >> "$RELOAD_LOG"
+printf 'systemctl %s\n' "$*" >> "$RELOAD_LOG"
 SERVICE
-chmod +x "$TEMP/panel/x-ui" "$TEMP/mockbin/systemctl"
+chmod +x "$TEMP/panel/x-ui" "$TEMP/mockbin/systemctl" "$TEMP/mockbin/ss" "$TEMP/mockbin/netstat" "$TEMP/mockbin/lsof"
 export PATH="$TEMP/mockbin:$PATH"
+export MOCK_SS_BUSY_PORTS="" MOCK_NETSTAT_BUSY_PORTS="" MOCK_LSOF_BUSY_PORTS=""
 export xui_folder="$TEMP/panel" release=ubuntu
 export red='' green='' yellow='' blue='' plain=''
 LOGI() { printf '%s\n' "$*"; }
@@ -467,6 +489,8 @@ ip() {
     printf '2: eth0 inet6 2001:4860::1/64 scope global valid_lft forever preferred_lft forever\n'
 }
 fixture new
+source_function "$ROOT/x-ui.sh" is_port_in_use
+declare -F is_port_in_use > /dev/null || fail 'x-ui is_port_in_use was not extracted'
 source_function "$ROOT/x-ui.sh" confirm
 source_function "$ROOT/x-ui.sh" ssl_cert_issue_for_ip
 if ! ssl_cert_issue_for_ip "$TEMP/menu-cert" <<< "$(printf 'y\ny\n%s\ny\n' "$port")" > "$TEMP/menu-output" 2>&1; then
@@ -474,6 +498,112 @@ if ! ssl_cert_issue_for_ip "$TEMP/menu-cert" <<< "$(printf 'y\ny\n%s\ny\n' "$por
 fi
 grep -Fq 'https://[2001:4860::1]:2053/test/' "$TEMP/menu-output" || fail 'IPv6 access URL is not bracketed'
 if ! grep -q configured "$RELOAD_LOG.panel" || ! grep -q restarted "$RELOAD_LOG.panel"; then fail 'menu did not configure and restart panel after consent'; fi
+printf 'PASS: real menu function installs both IP SANs and configures panel paths (existing fixture)\n'
+reset_menu_case() {
+    local cert_dir=$1
+    : > "$ACME_LOG"
+    : > "$RELOAD_LOG"
+    : > "$RELOAD_LOG.panel"
+    printf '13 0 * * * /unrelated-cron\n' > "$CRON_FILE"
+    export MOCK_SS_BUSY_PORTS=""
+    fixture new
+    rm -rf -- "$cert_dir"
+    mkdir -p -- "$cert_dir"
+}
+
+assert_menu_abort_state() {
+    local label=$1 cert_dir=$2
+    [[ ! -e "$cert_dir/.xui-ip-ssl" ]] || fail "$label created certificate transaction state"
+    [[ ! -s "$ACME_LOG" ]] || { cat "$ACME_LOG"; fail "$label contacted ACME"; }
+    [[ "$(cat "$CRON_FILE")" == '13 0 * * * /unrelated-cron' ]] || fail "$label changed renewal registration"
+    [[ ! -s "$RELOAD_LOG" && ! -s "$RELOAD_LOG.panel" ]] || fail "$label changed panel or service state"
+    [[ "$(cat "$cert_dir/fullchain.pem")" == 'existing-cert' &&
+        "$(cat "$cert_dir/privkey.pem")" == 'existing-key' ]] || fail "$label changed existing certificate files"
+}
+
+run_menu_abort() {
+    local label=$1 cert_dir=$2 input_file=$3 busy=$4
+    reset_menu_case "$cert_dir"
+    export MOCK_SS_BUSY_PORTS="$busy"
+    printf 'existing-cert\n' > "$cert_dir/fullchain.pem"
+    printf 'existing-key\n' > "$cert_dir/privkey.pem"
+    local status=0
+    if ssl_cert_issue_for_ip "$cert_dir" < "$input_file" > "$TEMP/menu-output" 2>&1; then
+        status=0
+    else
+        status=$?
+    fi
+    [[ "$status" != 0 ]] || { cat "$TEMP/menu-output"; fail "$label unexpectedly succeeded"; }
+    assert_menu_abort_state "$label" "$cert_dir"
+}
+
+run_menu_success() {
+    local label=$1 cert_dir=$2 input_file=$3 busy=$4
+    reset_menu_case "$cert_dir"
+    export MOCK_SS_BUSY_PORTS="$busy"
+    local status=0
+    if ssl_cert_issue_for_ip "$cert_dir" < "$input_file" > "$TEMP/menu-output" 2>&1; then
+        status=0
+    else
+        status=$?
+    fi
+    [[ "$status" == 0 ]] || { cat "$TEMP/menu-output"; fail "$label failed"; }
+}
+
+assert_menu_success_state() {
+    local label=$1 cert_dir=$2 final_port=$3
+    [[ -f "$cert_dir/fullchain.pem" && -f "$cert_dir/privkey.pem" ]] || fail "$label did not install certificate files"
+    cmp "$TEMP/new.pem" "$cert_dir/fullchain.pem" || fail "$label changed installed certificate"
+    cmp "$TEMP/new.key" "$cert_dir/privkey.pem" || fail "$label changed installed private key"
+    grep -Fq "Using port ${final_port} to issue certificate for IP: $ipv4" "$TEMP/menu-output" || fail "$label omitted final selected port"
+    grep -Fq "forward external port 80 to ${final_port} for validation" "$TEMP/menu-output" || fail "$label omitted final-port forwarding reminder"
+    grep -Fq 'https://[2001:4860::1]:2053/test/' "$TEMP/menu-output" || fail "$label lost IPv6 access URL"
+    grep -q configured "$RELOAD_LOG.panel" || fail "$label did not configure panel certificate paths"
+    grep -q restarted "$RELOAD_LOG.panel" || fail "$label did not restart panel after consent"
+    grep -Fq 'x-ui managed IP certificate' "$CRON_FILE" || fail "$label did not register renewal"
+    grep -Fq '/unrelated-cron' "$CRON_FILE" || fail "$label disturbed unrelated cron"
+}
+
+assert_menu_acme_port() {
+    local label=$1 want=$2 busy=$3 count busy_port
+    count=$(grep -Fxc 'arg=--httpport' "$ACME_LOG" || true)
+    [[ "$count" == 1 ]] || fail "$label issued $count httpport arguments, want 1"
+    [[ "$(awk 'prev == "arg=--httpport" {print; exit} {prev=$0}' "$ACME_LOG")" == "arg=$want" ]] ||
+        fail "$label ACME httpport did not receive final port $want"
+    for busy_port in $busy; do
+        if grep -Fqx "arg=$busy_port" "$ACME_LOG"; then fail "$label sent occupied port $busy_port to ACME"; fi
+    done
+}
+
+printf 'y\ny\n\n%s\ny\n' "$port" > "$TEMP/menu-input-80"
+run_menu_success 'default busy port 80' "$TEMP/menu-80" "$TEMP/menu-input-80" '80'
+grep -Fq 'Port 80 is currently in use.' "$TEMP/menu-output" || fail 'busy port 80 warning missing'
+assert_menu_acme_port 'default busy port 80' "$port" '80'
+assert_menu_success_state 'default busy port 80' "$TEMP/menu-80" "$port"
+
+printf 'y\ny\n\n8081\n8082\n%s\ny\n' "$port" > "$TEMP/menu-input-multi"
+run_menu_success 'multiple busy alternatives' "$TEMP/menu-multi" "$TEMP/menu-input-multi" '80 8081 8082'
+for busy_port in 80 8081 8082; do
+    grep -Fq "Port ${busy_port} is currently in use." "$TEMP/menu-output" || fail "busy warning missing for $busy_port"
+done
+assert_menu_acme_port 'multiple busy alternatives' "$port" '80 8081 8082'
+assert_menu_success_state 'multiple busy alternatives' "$TEMP/menu-multi" "$port"
+
+printf 'y\ny\n\n\n' > "$TEMP/menu-input-empty-alt"
+run_menu_abort 'empty alternative port' "$TEMP/menu-empty-alt" "$TEMP/menu-input-empty-alt" '80'
+grep -Fq 'Port 80 is busy; cannot proceed with issuance.' "$TEMP/menu-output" || fail 'empty alternative did not report busy abort'
+
+printf 'y\ny\n\n' > "$TEMP/menu-input-eof-alt"
+run_menu_abort 'EOF at alternative port' "$TEMP/menu-eof-alt" "$TEMP/menu-input-eof-alt" '80'
+grep -Fq 'Port 80 is busy; cannot proceed with issuance.' "$TEMP/menu-output" || fail 'EOF at alternative did not report busy abort'
+
+printf 'y\ny\n\nabc\n' > "$TEMP/menu-input-invalid-alt"
+run_menu_abort 'invalid alternative port' "$TEMP/menu-invalid-alt" "$TEMP/menu-input-invalid-alt" '80'
+grep -Fq 'Invalid port provided.' "$TEMP/menu-output" || fail 'invalid alternative did not report validation failure'
+
+export MOCK_SS_BUSY_PORTS=""
+source_function "$ROOT/install.sh" is_port_in_use
+declare -F is_port_in_use > /dev/null || fail 'install.sh is_port_in_use was not extracted'
 source_function "$ROOT/install.sh" prompt_or_default
 source_function "$ROOT/install.sh" setup_ip_certificate
 export NONINTERACTIVE=1 XUI_ACME_HTTP_PORT="$port" XUI_ACME_EMAIL=ssl-test@example.invalid
@@ -483,4 +613,52 @@ fi
 openssl verify -trusted "$TEMP/installer-cert/fullchain.pem" -partial_chain -verify_ip 2001:4860::1 "$TEMP/installer-cert/fullchain.pem" > /dev/null
 grep -qx 'arg=--upgrade' "$ACME_LOG" || fail 'auto-upgrade registration lost'
 grep -qx 'arg=--register-account' "$ACME_LOG" || fail 'configured account email ignored'
-printf 'PASS: real menu and installer functions install both IP SANs, configure panel paths and retain renewal setup\n'
+printf 'PASS: real installer function installs both IP SANs and retains renewal setup\n'
+
+installer_busy=18443
+export NONINTERACTIVE=1 XUI_ACME_HTTP_PORT="$installer_busy" MOCK_SS_BUSY_PORTS="$installer_busy"
+: > "$ACME_LOG"
+: > "$RELOAD_LOG"
+: > "$RELOAD_LOG.panel"
+printf '13 0 * * * /unrelated-cron\n' > "$CRON_FILE"
+installer_busy_dir="$TEMP/installer-busy-cert"
+rm -rf -- "$installer_busy_dir"
+mkdir -p -- "$installer_busy_dir"
+printf 'existing-cert\n' > "$installer_busy_dir/fullchain.pem"
+printf 'existing-key\n' > "$installer_busy_dir/privkey.pem"
+installer_busy_status=0
+if setup_ip_certificate 198.51.100.8 '2001:4860::1' "$installer_busy_dir" </dev/null > "$TEMP/installer-busy-output" 2>&1; then
+    installer_busy_status=0
+else
+    installer_busy_status=$?
+fi
+[[ "$installer_busy_status" != 0 ]] || { cat "$TEMP/installer-busy-output"; fail 'noninteractive busy installer issuance unexpectedly succeeded'; }
+grep -Fq "Port $installer_busy is in use." "$TEMP/installer-busy-output" || fail 'installer busy warning missing'
+grep -Fq 'cannot proceed in non-interactive mode' "$TEMP/installer-busy-output" || fail 'installer noninteractive refusal missing'
+! grep -Fq 'Enter another port' "$TEMP/installer-busy-output" || fail 'noninteractive installer prompted for a port'
+if grep -Fq 'arg=--issue' "$ACME_LOG"; then fail 'noninteractive busy installer contacted ACME'; fi
+[[ "$(cat "$CRON_FILE")" == '13 0 * * * /unrelated-cron' ]] || fail 'noninteractive busy installer changed renewal registration'
+[[ ! -s "$RELOAD_LOG" && ! -s "$RELOAD_LOG.panel" ]] || fail 'noninteractive busy installer changed panel or service state'
+[[ ! -e "$installer_busy_dir/.xui-ip-ssl" ]] || fail 'noninteractive busy installer created certificate transaction state'
+[[ "$(cat "$installer_busy_dir/fullchain.pem")" == 'existing-cert' &&
+    "$(cat "$installer_busy_dir/privkey.pem")" == 'existing-key' ]] || fail 'noninteractive busy installer changed existing certificate files'
+
+source_function "$ROOT/install.sh" prompt_and_setup_ssl
+: > "$ACME_LOG"
+: > "$RELOAD_LOG"
+: > "$RELOAD_LOG.panel"
+printf '13 0 * * * /unrelated-cron\n' > "$CRON_FILE"
+export XUI_SSL_MODE=ip XUI_SSL_IPV6="" XUI_ACME_HTTP_PORT="$installer_busy" MOCK_SS_BUSY_PORTS="$installer_busy"
+SSL_HOST=""
+if ! prompt_and_setup_ssl 2053 /test 198.51.100.8 </dev/null > "$TEMP/prompt-busy-output" 2>&1; then
+    cat "$TEMP/prompt-busy-output"; fail 'failed occupied-port IP certificate aborted installer recovery path'
+fi
+[[ "$SSL_HOST" == 198.51.100.8 ]] || fail 'failed occupied-port certificate lost installer access host'
+grep -Fq 'IP certificate setup failed' "$TEMP/prompt-busy-output" || fail 'failed occupied-port certificate was not reported'
+! grep -Fq 'Enter another port' "$TEMP/prompt-busy-output" || fail 'noninteractive prompt_and_setup_ssl prompted for a port'
+if grep -Fq 'arg=--issue' "$ACME_LOG"; then fail 'prompt_and_setup_ssl busy port contacted ACME'; fi
+[[ "$(cat "$CRON_FILE")" == '13 0 * * * /unrelated-cron' ]] || fail 'prompt_and_setup_ssl busy port changed renewal registration'
+[[ ! -s "$RELOAD_LOG.panel" ]] || fail 'prompt_and_setup_ssl busy port modified panel certificate paths'
+! grep -q restart "$RELOAD_LOG" || fail 'prompt_and_setup_ssl busy port restarted the panel service'
+export MOCK_SS_BUSY_PORTS=""
+printf 'PASS: occupied port issuance retries/aborts and noninteractive installer recovery remain safe\n'

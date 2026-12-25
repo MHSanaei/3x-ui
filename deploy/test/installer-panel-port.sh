@@ -9,13 +9,19 @@ trap 'rm -rf -- "$test_dir"' EXIT
 
 load_function() {
     local definition
-    definition=$(awk -v name="$1" '
+    local name=$1
+    local script=${2:-$installer}
+    definition=$(awk -v name="$name" '
         $0 == name "() {" {copy = 1}
         copy {print}
         copy && /^}$/ {exit}
-    ' "$installer")
-    [[ -n "$definition" ]] || { echo "Missing installer function: $1" >&2; return 1; }
+    ' "$script")
+    [[ -n "$definition" ]] || { echo "Missing installer function: $1 from $script" >&2; return 1; }
     eval "$definition"
+    declare -F "$name" > /dev/null || { echo "Extracted function did not load: $1 from $script" >&2; return 1; }
+    if [[ "$name" == is_port_in_use ]]; then
+        IS_PORT_HELPER_SOURCE=$script
+    fi
 }
 
 load_function is_port_in_use
@@ -61,28 +67,57 @@ shuf() {
 # shellcheck disable=SC2317,SC2329
 command() {
     if [[ "${1:-}" == -v && "${2:-}" =~ ^(ss|netstat|lsof)$ ]]; then
-        [[ "$2" == "${PORT_BACKEND:-ss}" ]]
+        if [[ "${AVAILABLE_TOOLS+x}" == x ]]; then
+            [[ " ${AVAILABLE_TOOLS} " == *" $2 "* ]]
+        else
+            [[ "$2" == "${PORT_BACKEND:-ss}" ]]
+        fi
     else
         builtin command "$@"
     fi
 }
 # shellcheck disable=SC2317,SC2329
 ss() {
-    printf 'State Recv-Q Send-Q Local\ Address:Port Peer\ Address:Port\n'
-    if [[ -n "${BUSY_PORT:-}" ]]; then
-        printf 'LISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n' "$BUSY_PORT"
-        printf 'LISTEN 0 128 [::]:%s [::]:*\n' "$BUSY_PORT"
+    if [[ "$#" != 1 || "$1" != "-ltn" ]]; then
+        [[ -z "${PROBE_FLAGS_LOG:-}" ]] || printf 'ss %s\n' "$*" >> "$PROBE_FLAGS_LOG"
+        echo "ss invoked with unexpected flags: $*" >&2
+        return 90
     fi
+    if [[ "${SS_LISTING+x}" == x ]]; then
+        [[ -z "$SS_LISTING" ]] || printf '%s\n' "$SS_LISTING"
+    else
+        printf 'State Recv-Q Send-Q Local\ Address:Port Peer\ Address:Port\n'
+        if [[ -n "${BUSY_PORT:-}" ]]; then
+            printf 'LISTEN 0 128 0.0.0.0:%s 0.0.0.0:*\n' "$BUSY_PORT"
+            printf 'LISTEN 0 128 [::]:%s [::]:*\n' "$BUSY_PORT"
+        fi
+    fi
+    return 0
 }
 # shellcheck disable=SC2317,SC2329
 netstat() {
-    if [[ -n "${BUSY_PORT:-}" ]]; then
+    if [[ "$#" != 1 || "$1" != "-lnt" ]]; then
+        [[ -z "${PROBE_FLAGS_LOG:-}" ]] || printf 'netstat %s\n' "$*" >> "$PROBE_FLAGS_LOG"
+        echo "netstat invoked with unexpected flags: $*" >&2
+        return 90
+    fi
+    if [[ "${NETSTAT_LISTING+x}" == x ]]; then
+        [[ -z "$NETSTAT_LISTING" ]] || printf '%s\n' "$NETSTAT_LISTING"
+    elif [[ -n "${BUSY_PORT:-}" ]]; then
         printf 'tcp 0 0 0.0.0.0:%s 0.0.0.0:* LISTEN\n' "$BUSY_PORT"
         printf 'tcp6 0 0 :::%s :::* LISTEN\n' "$BUSY_PORT"
     fi
+    return 0
 }
 # shellcheck disable=SC2317,SC2329
-lsof() { [[ -n "${BUSY_PORT:-}" && "$*" == *"-iTCP:$BUSY_PORT "* ]]; }
+lsof() {
+    if [[ "$#" != 3 || "$1" != "-nP" || "$2" != "-iTCP:${LSOF_QUERY_PORT:-${BUSY_PORT:-}}" || "$3" != "-sTCP:LISTEN" ]]; then
+        [[ -z "${PROBE_FLAGS_LOG:-}" ]] || printf 'lsof %s\n' "$*" >> "$PROBE_FLAGS_LOG"
+        echo "lsof invoked with unexpected flags: $*" >&2
+        return 90
+    fi
+    [[ -n "${LSOF_BUSY:-${BUSY_PORT:-}}" ]]
+}
 
 new_case() {
     CASE_DIR=$(mktemp -d "$test_dir/case.XXXXXXXX")
@@ -122,6 +157,7 @@ MOCK
     export red='' green='' blue='' yellow='' plain='' release=ubuntu
     export XUI_USERNAME=test-user XUI_PASSWORD=test-pass XUI_WEB_BASE_PATH=test-path
     unset XUI_PANEL_PORT SETTING_FAILURE BUSY_PORT RANDOM_NEXT SHUF_FAIL
+    unset AVAILABLE_TOOLS SS_LISTING NETSTAT_LISTING LSOF_BUSY LSOF_QUERY_PORT
     PORT_BACKEND=ss
     NONINTERACTIVE=0
 }
@@ -299,6 +335,94 @@ check 'noninteractive busy port fails' noninteractive_busy
 for failure in exit zero partial; do check "settings failure [$failure]" settings_failure "$failure"; done
 check 'EOF at confirmation' input_eof ''
 check 'EOF at custom port' input_eof $'y\n'
+
+port_probe() {
+    local script=$1 tools=$2 ss_listing=$3 netstat_listing=$4 lsof_busy=$5 port=$6 expected=$7
+    local flags_log status=0
+    flags_log=$(mktemp "$test_dir/flags.XXXXXX")
+    unset -f is_port_in_use
+    load_function is_port_in_use "$script"
+    declare -F is_port_in_use > /dev/null || return 1
+    export AVAILABLE_TOOLS="$tools"
+    export SS_LISTING="$ss_listing"
+    export NETSTAT_LISTING="$netstat_listing"
+    export LSOF_BUSY="$lsof_busy"
+    export LSOF_QUERY_PORT="$port"
+    export PROBE_FLAGS_LOG="$flags_log"
+    unset BUSY_PORT
+    if is_port_in_use "$port"; then
+        status=0
+    else
+        status=$?
+    fi
+    [[ ! -s "$flags_log" ]] || { cat "$flags_log" >&2; return 1; }
+    if [[ "$expected" == busy ]]; then
+        [[ "$status" == 0 ]] || { echo "port $port from $script: status $status, expected busy" >&2; return 1; }
+    else
+        [[ "$status" != 0 ]] || { echo "port $port from $script: status 0, expected free" >&2; return 1; }
+    fi
+}
+
+installer_helper_stays_scoped() {
+    declare -F is_port_in_use > /dev/null &&
+        [[ "${IS_PORT_HELPER_SOURCE:-}" == "$installer" ]]
+}
+
+ss_v4='LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*'
+ss_v6_bracketed='LISTEN 0 128 [2001:db8::1]:8443 [::]:*'
+ss_v6_unbracketed='LISTEN 0 128 2001:db8::1:8443 [::]:*'
+ss_v6_wildcard='LISTEN 0 128 [::]:9443 [::]:*'
+net_v4='tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN'
+net_v6_bracketed='tcp6 0 0 [2001:db8::1]:8443 [::]:* LISTEN'
+net_v6_unbracketed='tcp6 0 0 2001:db8::1:8443 [::]:* LISTEN'
+net_v6_wildcard='tcp6 0 0 :::9443 :::* LISTEN'
+ss_multi=$'LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\nLISTEN 0 128 [::]:9443 [::]:*'
+net_multi=$'tcp 0 0 127.0.0.1:8080 0.0.0.0:* LISTEN\ntcp6 0 0 :::9443 :::* LISTEN'
+ss_peer='LISTEN 0 128 10.0.0.1:8080 10.0.0.2:80'
+net_peer='tcp 0 0 10.0.0.1:8080 10.0.0.2:80 LISTEN'
+ss_80='LISTEN 0 128 0.0.0.0:80 0.0.0.0:*'
+net_80='tcp 0 0 0.0.0.0:80 0.0.0.0:* LISTEN'
+ss_high='LISTEN 0 128 0.0.0.0:65535 0.0.0.0:*'
+net_high='tcp 0 0 0.0.0.0:65535 0.0.0.0:* LISTEN'
+ss_header='State Recv-Q Send-Q Local Address:Port Peer Address:Port'
+net_header='Proto Recv-Q Send-Q Local Address Foreign Address State'
+
+for helper_script in "$repo_root/install.sh" "$repo_root/x-ui.sh"; do
+    helper_label=$(basename "$helper_script")
+    check "$helper_label ss reports occupied IPv4 TCP port" port_probe "$helper_script" ss "$ss_v4" "" "" 8080 busy
+    check "$helper_label netstat reports occupied IPv4 TCP port" port_probe "$helper_script" netstat "" "$net_v4" "" 8080 busy
+    check "$helper_label ss reports bracketed IPv6 listener" port_probe "$helper_script" ss "$ss_v6_bracketed" "" "" 8443 busy
+    check "$helper_label ss reports unbracketed IPv6 listener" port_probe "$helper_script" ss "$ss_v6_unbracketed" "" "" 8443 busy
+    check "$helper_label netstat reports bracketed IPv6 listener" port_probe "$helper_script" netstat "" "$net_v6_bracketed" "" 8443 busy
+    check "$helper_label netstat reports unbracketed IPv6 listener" port_probe "$helper_script" netstat "" "$net_v6_unbracketed" "" 8443 busy
+    check "$helper_label ss reports IPv6-only wildcard listener" port_probe "$helper_script" ss "$ss_v6_wildcard" "" "" 9443 busy
+    check "$helper_label netstat reports IPv6-only wildcard listener" port_probe "$helper_script" netstat "" "$net_v6_wildcard" "" 9443 busy
+    check "$helper_label ss scans multiple listeners" port_probe "$helper_script" ss "$ss_multi" "" "" 9443 busy
+    check "$helper_label netstat scans multiple listeners" port_probe "$helper_script" netstat "" "$net_multi" "" 9443 busy
+    check "$helper_label ss matches exact port 80 not 8080" port_probe "$helper_script" ss "$ss_v4" "" "" 80 free
+    check "$helper_label netstat matches exact port 80 not 8080" port_probe "$helper_script" netstat "" "$net_v4" "" 80 free
+    check "$helper_label ss detects occupied port 80" port_probe "$helper_script" ss "$ss_80" "" "" 80 busy
+    check "$helper_label netstat detects occupied port 80" port_probe "$helper_script" netstat "" "$net_80" "" 80 busy
+    check "$helper_label ss ignores peer address port" port_probe "$helper_script" ss "$ss_peer" "" "" 80 free
+    check "$helper_label netstat ignores peer address port" port_probe "$helper_script" netstat "" "$net_peer" "" 80 free
+    check "$helper_label ss detects local address port with peer 80" port_probe "$helper_script" ss "$ss_peer" "" "" 8080 busy
+    check "$helper_label netstat detects local address port with peer 80" port_probe "$helper_script" netstat "" "$net_peer" "" 8080 busy
+    check "$helper_label ss handles header-only listing" port_probe "$helper_script" ss "$ss_header" "" "" 8080 free
+    check "$helper_label netstat handles header-only listing" port_probe "$helper_script" netstat "" "$net_header" "" 8080 free
+    check "$helper_label ss handles empty listing" port_probe "$helper_script" ss "" "" "" 8080 free
+    check "$helper_label netstat handles empty listing" port_probe "$helper_script" netstat "" "" "" 8080 free
+    check "$helper_label ss detects high valid port" port_probe "$helper_script" ss "$ss_high" "" "" 65535 busy
+    check "$helper_label netstat detects high valid port" port_probe "$helper_script" netstat "" "$net_high" "" 65535 busy
+    check "$helper_label lsof detects occupied port" port_probe "$helper_script" lsof "" "" 1 8080 busy
+    check "$helper_label lsof reports free port" port_probe "$helper_script" lsof "" "" "" 8080 free
+    check "$helper_label prefers ss over netstat and lsof" port_probe "$helper_script" "ss netstat lsof" "" "$net_v4" 1 8080 free
+    check "$helper_label ss busy wins while netstat is free" port_probe "$helper_script" "ss netstat lsof" "$ss_v4" "" "" 8080 busy
+    check "$helper_label prefers netstat over lsof" port_probe "$helper_script" "netstat lsof" "" "$net_v4" "" 8080 busy
+    check "$helper_label netstat free skips lsof" port_probe "$helper_script" "netstat lsof" "" "" 1 8080 free
+    check "$helper_label falls back to lsof when ss/netstat absent" port_probe "$helper_script" "lsof" "$ss_v4" "$net_v4" 1 8080 busy
+    check "$helper_label reports free when no detection utility exists" port_probe "$helper_script" "" "$ss_v4" "$net_v4" 1 8080 free
+done
+check 'helper probes stay isolated from installer scope' installer_helper_stays_scoped
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [[ "$failed" == 0 ]]
