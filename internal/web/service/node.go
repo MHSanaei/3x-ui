@@ -762,6 +762,86 @@ func unmanagedTagPredicate(n *model.Node) func(string) bool {
 	}
 }
 
+// ErrAmbiguousNodeRename stops a poll that cannot tell which of several inbounds was renamed:
+// guessing would merge one inbound's clients into the other's row.
+var ErrAmbiguousNodeRename = errors.New("several inbounds outside the node's selection hold the port of a selected inbound it no longer reports")
+
+// ScopeNodeSnapshot leaves a "selected" node's snapshot with what the master manages there. The
+// stored rows say what the node serves under another tag: the runtime forgets it on a restart.
+func ScopeNodeSnapshot(ctx context.Context, n *model.Node, snap *runtime.TrafficSnapshot) error {
+	if n == nil || snap == nil || n.InboundSyncMode != "selected" {
+		return nil
+	}
+	renamed, err := renamedManagedInboundTags(database.GetDB().WithContext(ctx), n, snap)
+	if err != nil {
+		return err
+	}
+	for _, tag := range renamed {
+		if !slices.Contains(snap.ManagedAliases, tag) {
+			snap.ManagedAliases = append(snap.ManagedAliases, tag)
+		}
+	}
+	FilterNodeSnapshot(n, snap)
+	return nil
+}
+
+// renamedManagedInboundTags lists the node's tags outside the selection that sit on the listener
+// of a selected inbound the node no longer reports under its own tag.
+func renamedManagedInboundTags(db *gorm.DB, n *model.Node, snap *runtime.TrafficSnapshot) ([]string, error) {
+	selected := nodeSelectedTagSet(n)
+	prefix := nodeTagPrefix(&n.Id)
+	reported := make(map[string]struct{}, len(snap.Inbounds)*2)
+	var outside []*model.Inbound
+	for _, ib := range snap.Inbounds {
+		if ib == nil {
+			continue
+		}
+		reported[ib.Tag] = struct{}{}
+		if stripped, found := strings.CutPrefix(ib.Tag, prefix); found {
+			reported[stripped] = struct{}{}
+		} else {
+			reported[prefix+ib.Tag] = struct{}{}
+		}
+		if _, ok := selected[ib.Tag]; !ok {
+			outside = append(outside, ib)
+		}
+	}
+	if len(outside) == 0 {
+		return nil, nil
+	}
+	var managed []model.Inbound
+	if err := db.Model(model.Inbound{}).Select("tag", "port", "protocol", "listen", "origin_node_guid").
+		Where("node_id = ?", n.Id).Find(&managed).Error; err != nil {
+		return nil, err
+	}
+	vacated := make(map[nodeMoveListener]struct{}, len(managed))
+	for i := range managed {
+		row := &managed[i]
+		_, isSelected := selected[row.Tag]
+		_, isReported := reported[row.Tag]
+		// Without an origin the node has never reported the row: what holds its port is not it.
+		if isSelected && !isReported && row.OriginNodeGuid != "" {
+			vacated[nodeMoveListener{row.Port, row.Protocol, strings.TrimSpace(row.Listen)}] = struct{}{}
+		}
+	}
+	onListener := make(map[nodeMoveListener][]string, len(vacated))
+	for _, ib := range outside {
+		key := nodeMoveListener{ib.Port, ib.Protocol, strings.TrimSpace(ib.Listen)}
+		if _, ok := vacated[key]; ok {
+			onListener[key] = append(onListener[key], ib.Tag)
+		}
+	}
+	var renamed []string
+	for _, tags := range onListener {
+		if len(tags) > 1 {
+			return nil, fmt.Errorf("%w: %s", ErrAmbiguousNodeRename, strings.Join(tags, ", "))
+		}
+		renamed = append(renamed, tags[0])
+	}
+	slices.Sort(renamed)
+	return renamed, nil
+}
+
 func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 	if n == nil || snap == nil || n.InboundSyncMode != "selected" {
 		return
