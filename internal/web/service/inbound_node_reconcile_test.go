@@ -545,8 +545,8 @@ func TestReconcileNode_SelectedModeSweepsPrefixedSelectedTag(t *testing.T) {
 	}
 }
 
-// Saving the node form marks the node dirty in the same transaction that grows
-// its managed set, so reconcile would sweep a tag the panel has not imported yet.
+// A save that grows the managed set can meet a dirty node, so a reconcile before the next
+// import must not sweep a tag the panel has not imported yet.
 func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -613,120 +613,55 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 	}
 }
 
-// #7841: saving a strict expansion of the selected inbound set on an
-// unchanged, enabled enrollment rearms the sweep guard without a dirty
-// generation — the fresh tags adopt from the next clean snapshot instead of
-// queueing a full configuration push that unrelated inbounds must survive.
-func TestReconcileNode_PureSelectionGrowthSavesClean(t *testing.T) {
-	setupConflictDB(t)
-	ts, deletedIDs := fakeNodePanel(t, map[string]int{"keep": 1, "fresh": 2, "third": 3})
-	node := reconcileTestNode(t, ts, "grow-clean-node", "selected", []string{"keep", "fresh"})
-	seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-	seedInboundConflictNode(t, "fresh", "", 8443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-
-	err := (&NodeService{}).UpdateFromRequest(node.Id, &NodeMutationRequest{
-		Name:                node.Name,
-		Scheme:              node.Scheme,
-		Address:             node.Address,
-		Port:                node.Port,
-		BasePath:            node.BasePath,
-		Enable:              true,
-		AllowPrivateAddress: true,
-		InboundSyncMode:     "selected",
-		InboundTags:         []string{"keep", "fresh", "third"},
-	})
-	if err != nil {
-		t.Fatalf("UpdateFromRequest: %v", err)
-	}
-	saved := &model.Node{}
-	if err := database.GetDB().First(saved, node.Id).Error; err != nil {
-		t.Fatalf("reload node: %v", err)
-	}
-	if saved.ConfigDirty {
-		t.Fatalf("pure selection growth must not mark the node dirty")
-	}
-	if saved.InboundsAdoptedAt != 0 {
-		t.Fatalf("pure selection growth must rearm the sweep guard, inbounds_adopted_at = %d", saved.InboundsAdoptedAt)
-	}
-	if got := deletedIDs(); len(got) != 0 {
-		t.Fatalf("clean save deleted remote inbounds %v", got)
-	}
-}
-
-// #7841: edits other than a strict selected-set expansion keep the ordinary
-// dirty push.
-func TestReconcileNode_NonGrowthEditsStillDirty(t *testing.T) {
-	cases := []struct {
-		name   string
-		mutate func(req *NodeMutationRequest)
+// Only a save that does nothing but select more inbounds is clean (#7841), and it never settles
+// work that was already owed to the node.
+func TestNodeSaveQueuesPushUnlessItOnlySelectsMore(t *testing.T) {
+	token := "rotated"
+	for _, tc := range []struct {
+		name      string
+		dirtyAt   int64
+		edit      func(*NodeMutationRequest)
+		wantDirty bool
 	}{
-		{"selection removal", func(req *NodeMutationRequest) { req.InboundTags = []string{"keep"} }},
-		{"identity edit", func(req *NodeMutationRequest) { req.Port = req.Port + 1 }},
-		{"disable", func(req *NodeMutationRequest) { req.Enable = false }},
-	}
-	for _, tc := range cases {
+		{"nothing else", 0, func(*NodeMutationRequest) {}, false},
+		{"node already owed a push", 7, func(*NodeMutationRequest) {}, true},
+		{"a tag removed", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "third"} }, true},
+		{"no new tag", 0, func(r *NodeMutationRequest) { r.InboundTags = []string{"keep", "fresh"} }, true},
+		{"mode", 0, func(r *NodeMutationRequest) { r.InboundSyncMode = "all" }, true},
+		{"port", 0, func(r *NodeMutationRequest) { r.Port++ }, true},
+		{"token", 0, func(r *NodeMutationRequest) { r.ApiToken = &token }, true},
+		{"remark", 0, func(r *NodeMutationRequest) { r.Remark = "edited" }, true},
+		{"disabled", 0, func(r *NodeMutationRequest) { r.Enable = false }, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupConflictDB(t)
-			ts, _ := fakeNodePanel(t, map[string]int{"keep": 1, "fresh": 2})
-			node := reconcileTestNode(t, ts, "dirty-node", "selected", []string{"keep", "fresh"})
-			seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-
-			req := &NodeMutationRequest{
-				Name:                node.Name,
-				Scheme:              node.Scheme,
-				Address:             node.Address,
-				Port:                node.Port,
-				BasePath:            node.BasePath,
-				Enable:              true,
-				AllowPrivateAddress: true,
-				InboundSyncMode:     "selected",
-				InboundTags:         []string{"keep", "fresh"},
+			ts, _ := fakeNodePanel(t, nil)
+			node := reconcileTestNode(t, ts, "growing", "selected", []string{"keep", "fresh"})
+			if err := database.GetDB().Model(node).Updates(map[string]any{
+				"config_dirty": tc.dirtyAt != 0, "config_dirty_at": tc.dirtyAt,
+			}).Error; err != nil {
+				t.Fatal(err)
 			}
-			tc.mutate(req)
+			req := &NodeMutationRequest{
+				Name: node.Name, Scheme: node.Scheme, Address: node.Address, Port: node.Port, BasePath: node.BasePath,
+				TlsVerifyMode: node.TlsVerifyMode, Enable: true, AllowPrivateAddress: true,
+				InboundSyncMode: "selected", InboundTags: []string{"keep", "fresh", "third"},
+			}
+			tc.edit(req)
 			if err := (&NodeService{}).UpdateFromRequest(node.Id, req); err != nil {
-				t.Fatalf("UpdateFromRequest: %v", err)
+				t.Fatal(err)
 			}
 			saved := &model.Node{}
 			if err := database.GetDB().First(saved, node.Id).Error; err != nil {
-				t.Fatalf("reload node: %v", err)
+				t.Fatal(err)
 			}
-			if !saved.ConfigDirty {
-				t.Fatalf("%s must keep the dirty push", tc.name)
+			if saved.ConfigDirty != tc.wantDirty {
+				t.Fatalf("dirty = %t, want %t", saved.ConfigDirty, tc.wantDirty)
+			}
+			if tc.dirtyAt != 0 && saved.ConfigDirtyAt != tc.dirtyAt {
+				t.Fatalf("dirty generation moved from %d to %d", tc.dirtyAt, saved.ConfigDirtyAt)
 			}
 		})
-	}
-}
-
-// #7841: a concurrent edit between the caller's sample and the guarded update
-// falls back to the ordinary dirty push instead of a clean rearm.
-func TestReconcileNode_ConcurrentEditDuringPureGrowthDirties(t *testing.T) {
-	setupConflictDB(t)
-	ts, _ := fakeNodePanel(t, map[string]int{"keep": 1, "fresh": 2, "third": 3})
-	node := reconcileTestNode(t, ts, "race-node", "selected", []string{"keep", "fresh"})
-	seedInboundConflictNode(t, "keep", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
-
-	sampled := &model.Node{}
-	if err := database.GetDB().First(sampled, node.Id).Error; err != nil {
-		t.Fatalf("sample node: %v", err)
-	}
-	if err := database.GetDB().Model(model.Node{}).Where("id = ?", node.Id).
-		Update("remark", "edited elsewhere").Error; err != nil {
-		t.Fatalf("concurrent edit: %v", err)
-	}
-
-	updates := map[string]any{
-		"inbound_tags":        `["keep","fresh","third"]`,
-		"inbounds_adopted_at": int64(0),
-	}
-	if err := (&NodeService{}).saveNodeUpdate(database.GetDB(), node.Id, updates, true, sampled, true); err != nil {
-		t.Fatalf("saveNodeUpdate: %v", err)
-	}
-	saved := &model.Node{}
-	if err := database.GetDB().First(saved, node.Id).Error; err != nil {
-		t.Fatalf("reload node: %v", err)
-	}
-	if !saved.ConfigDirty {
-		t.Fatalf("a raced pure-growth save must fall back to the dirty push")
 	}
 }
 
