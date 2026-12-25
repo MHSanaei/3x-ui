@@ -633,12 +633,15 @@ func TestPreflightRefusalNamesMissingGeofiles(t *testing.T) {
 		routingIP string
 		sniffing  string
 		geodata   string
+		legacy    []string
 		core      string
 		onDisk    []string
 		want      string
 	}{
 		{name: "shipped and regional databases", routingIP: "!geoip:cn", sniffing: "geosite:ads", geodata: scheduledGeoipIR, core: "exit 23", want: lacks + "geoip.dat, geoip_IR.dat, geosite.dat"},
 		{name: "a custom database named twice", routingIP: "ext:operator-text.dat:corp", sniffing: "ext:operator-text.dat:ads", core: "exit 23", want: lacks + "custom files (1)"},
+		{name: "an asset an older core stats without a schedule", routingIP: "10.0.0.0/8", legacy: []string{"geoip_RU.dat"}, core: "exit 23", want: lacks + "geoip_RU.dat"},
+		{name: "a name that leaves the asset folder is not looked up", routingIP: "ext:../outside.dat:corp", core: "exit 23", want: rejected},
 		{name: "every database is there", routingIP: "geoip:private", core: "exit 23", onDisk: []string{"geoip.dat"}, want: rejected},
 		{name: "the core never gave a verdict", routingIP: "geoip:private", core: "kill -9 $$", want: "config refused: Xray was killed during the config test, which can mean the server is out of memory"},
 	} {
@@ -656,7 +659,7 @@ func TestPreflightRefusalNamesMissingGeofiles(t *testing.T) {
 			}
 			cfg := configNamingGeofiles(t, tc.routingIP, tc.sniffing)
 			cfg.Geodata = []byte(tc.geodata)
-			if got := preflightRefusal(xray.PreflightConfig(cfg), cfg); got != tc.want {
+			if got := preflightRefusal(xray.PreflightConfig(cfg), cfg, tc.legacy); got != tc.want {
 				t.Fatalf("refusal = %q, want %q", got, tc.want)
 			}
 		})

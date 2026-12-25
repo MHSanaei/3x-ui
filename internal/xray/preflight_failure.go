@@ -47,9 +47,8 @@ func (e *ConfigTestFailure) Error() string { return e.Category.String() }
 
 func (e *ConfigTestFailure) Unwrap() error { return e.err }
 
-// categorizeConfigTest explains the error the shared config-test engine returned. A core
-// killed at the deadline reports only the signal, and the engine hands the bare context
-// error back, so the deadline is asked before anything else.
+// categorizeConfigTest explains the error checkConfig returned. For a core killed at the deadline
+// that is the context error, so a signal alone means the system killed it.
 func categorizeConfigTest(err error) ConfigTestCategory {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -70,9 +69,8 @@ func categorizeConfigTest(err error) ConfigTestCategory {
 	return ConfigTestRejected
 }
 
-// isConfigTestStartFailure reports an error the operating system raised while starting the
-// core: a path lookup that found nothing, or a fork/exec the kernel refused. Writing the
-// candidate fails with the same errnos, so only the start syscall itself counts here.
+// isConfigTestStartFailure reports an error from starting the core. Writing the candidate out
+// fails with the same errnos, so only the lookup and the fork/exec count.
 func isConfigTestStartFailure(err error) bool {
 	var lookErr *exec.Error
 	if errors.As(err, &lookErr) || errors.Is(err, exec.ErrNotFound) {

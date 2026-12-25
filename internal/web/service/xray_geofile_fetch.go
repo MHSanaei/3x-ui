@@ -139,62 +139,6 @@ func fetchedOnDemand(name string) bool {
 	return geofilesInstallIntoCoreAssets() && !xrayAssetExists(name)
 }
 
-// missingGeofiles lists the databases cfg names that the panel has yet to download.
-func missingGeofiles(cfg *xray.Config) []string {
-	named := map[string]struct{}{}
-	// Plain "geoip:"/"geosite:" rules name databases every build ships; only ext: rules
-	// and the scheduled geodata name files the panel may still have to download.
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string, shipped bool) {
-		if !shipped {
-			named[name] = struct{}{}
-		}
-	})
-	visitScheduledGeofiles(cfg, func(name string) { named[name] = struct{}{} })
-	var missing []string
-	for name := range named {
-		if fetchedOnDemand(name) {
-			missing = append(missing, name)
-		}
-	}
-	slices.Sort(missing)
-	return missing
-}
-
-// visitNeededGeofiles names every database the core reads for cfg, shipped or not: the
-// preflight refusal reports absent ones even when a rebuild of the panel ships them.
-func visitNeededGeofiles(cfg *xray.Config, visit func(name string, shipped bool)) {
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, visit)
-	visitScheduledGeofiles(cfg, func(name string) { visit(name, false) })
-}
-
-// preflightRefusal explains a failed config test. A database the config uses and the core cannot
-// find is named only when the panel knows it: another file name is the operator's own text.
-func preflightRefusal(err error, cfg *xray.Config) string {
-	reason := "config refused: " + err.Error()
-	if failure, ok := errors.AsType[*xray.ConfigTestFailure](err); !ok || failure.Category != xray.ConfigTestRejected {
-		return reason
-	}
-	known, custom := map[string]struct{}{}, map[string]struct{}{}
-	visitNeededGeofiles(cfg, func(name string, _ bool) {
-		if xrayAssetExists(name) {
-			return
-		}
-		if _, listed := geofileAllowlist[name]; listed {
-			known[name] = struct{}{}
-		} else {
-			custom[name] = struct{}{}
-		}
-	})
-	missing := slices.Sorted(maps.Keys(known))
-	if len(custom) > 0 {
-		missing = append(missing, fmt.Sprintf("custom files (%d)", len(custom)))
-	}
-	if len(missing) == 0 {
-		return reason
-	}
-	return reason + "; the asset folder lacks geo databases it uses: " + strings.Join(missing, ", ")
-}
-
 func isSafeXrayAssetName(name string) bool {
 	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:")
 }
@@ -285,6 +229,60 @@ func classifyCandidateUnscheduledGeofiles(ctx context.Context, cfg *xray.Config,
 		}
 	}
 	return tracked, downloadable, snap, true
+}
+
+// preflightRefusal explains a failed config test. A database the config uses and the core cannot
+// find is named only when the panel knows it: another file name is the operator's own text.
+func preflightRefusal(err error, cfg *xray.Config, legacyUnscheduled []string) string {
+	reason := "config refused: " + err.Error()
+	if failure, ok := errors.AsType[*xray.ConfigTestFailure](err); !ok || failure.Category != xray.ConfigTestRejected {
+		return reason
+	}
+	known, custom := map[string]struct{}{}, map[string]struct{}{}
+	need := func(name string) {
+		if !isSafeXrayAssetName(name) || xrayAssetExists(name) {
+			return
+		}
+		if _, listed := geofileAllowlist[name]; listed {
+			known[name] = struct{}{}
+		} else {
+			custom[name] = struct{}{}
+		}
+	}
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string, _ bool) { need(name) })
+	visitScheduledGeofiles(cfg, need)
+	for _, name := range legacyUnscheduled {
+		need(name)
+	}
+	missing := slices.Sorted(maps.Keys(known))
+	if len(custom) > 0 {
+		missing = append(missing, fmt.Sprintf("custom files (%d)", len(custom)))
+	}
+	if len(missing) == 0 {
+		return reason
+	}
+	return reason + "; the asset folder lacks geo databases it uses: " + strings.Join(missing, ", ")
+}
+
+// missingGeofiles lists the databases cfg names that the panel has yet to download.
+func missingGeofiles(cfg *xray.Config) []string {
+	named := map[string]struct{}{}
+	add := func(name string) { named[name] = struct{}{} }
+	// Every build ships the two databases a geoip: or geosite: rule implies.
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string, shipped bool) {
+		if !shipped {
+			add(name)
+		}
+	})
+	visitScheduledGeofiles(cfg, add)
+	var missing []string
+	for name := range named {
+		if fetchedOnDemand(name) {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return missing
 }
 
 // downloadMissingGeofilesContext coalesces concurrent geofile downloads through

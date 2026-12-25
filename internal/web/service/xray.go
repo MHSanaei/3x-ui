@@ -2529,7 +2529,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return errors.New(reason)
 		}
 		if err := xray.PreflightConfig(xrayConfig); err != nil {
-			reason := preflightRefusal(err, xrayConfig)
+			reason := preflightRefusal(err, xrayConfig, trackedUnscheduled)
 			xrayState.setMismatchCause(reason)
 			event.Event, event.Reason = "config_rejected", "core_config_test"
 			return errors.New(reason)
