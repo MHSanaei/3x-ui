@@ -1463,6 +1463,8 @@
         "loadError": "فشل تحميل عمليات الحذف المعلقة.",
         "emptyTitle": "لا توجد عمليات حذف معلقة",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "لا توجد عمليات حذف معلّقة بعد هذه الصفحة",
+        "emptyLaterPageNote": "قد لا تزال الصفحات السابقة تحتوي على عمليات حذف معلّقة. استخدم السابق أو تحديث لإعادة الفحص.",
         "totalPending": "إجمالي المعلق",
         "quarantined": "في الحجر",
         "oldestQueued": "الأقدم في الانتظار",

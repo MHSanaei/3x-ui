@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Tidak ada penghapusan klien tertunda setelah halaman ini",
+        "emptyLaterPageNote": "Halaman sebelumnya mungkin masih memiliki penghapusan tertunda. Gunakan Sebelumnya atau Muat ulang untuk memeriksa lagi.",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",

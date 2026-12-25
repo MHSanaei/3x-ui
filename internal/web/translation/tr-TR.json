@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Bu sayfadan sonra bekleyen istemci silme işlemi yok",
+        "emptyLaterPageNote": "Önceki sayfalarda hâlâ bekleyen silme işlemleri olabilir. Tekrar kontrol etmek için Önceki veya Yenile düğmesini kullanın.",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",

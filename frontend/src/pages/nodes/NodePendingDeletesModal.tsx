@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Descriptions, Empty, Modal, Space, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, Descriptions, Empty, Modal, Space, Spin, Table, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { CopyOutlined, LeftOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 
@@ -11,7 +11,7 @@ import type {
   NodePendingDeletesSummary,
 } from '@/generated/zod';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { HttpUtil } from '@/utils';
+import { ClipboardManager, HttpUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
 import './NodePendingDeletesModal.css';
 
@@ -63,16 +63,11 @@ function stageI18nKey(stage: string): string {
   }
 }
 
-async function copyLiteralText(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+interface PendingDeletesRequest {
+  afterEmail: string;
+  includeSummary: boolean;
+  targetStack: string[];
+  nonce: number;
 }
 
 export default function NodePendingDeletesModal({ node, onClose }: NodePendingDeletesModalProps) {
@@ -86,7 +81,12 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
   const [page, setPage] = useState<NodePendingDeletesPage | null>(null);
   const [summary, setSummary] = useState<NodePendingDeletesSummary | null>(null);
   const [cursorStack, setCursorStack] = useState<string[]>(['']);
-  const [request, setRequest] = useState({ afterEmail: '', includeSummary: true, nonce: 0 });
+  const [request, setRequest] = useState<PendingDeletesRequest>({
+    afterEmail: '',
+    includeSummary: true,
+    targetStack: [''],
+    nonce: 0,
+  });
 
   if (nodeId !== shownId) {
     setShownId(nodeId);
@@ -95,7 +95,12 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
     setError(null);
     setCursorStack(['']);
     setLoading(nodeId !== undefined);
-    setRequest((prev) => ({ afterEmail: '', includeSummary: true, nonce: prev.nonce + 1 }));
+    setRequest((prev) => ({
+      afterEmail: '',
+      includeSummary: true,
+      targetStack: [''],
+      nonce: prev.nonce + 1,
+    }));
   }
 
   const requestSeqRef = useRef(0);
@@ -141,6 +146,7 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
         }
         setError(null);
         setPage(parsed.data);
+        setCursorStack(request.targetStack);
         if (parsed.data.summary) {
           setSummary(parsed.data.summary);
         }
@@ -162,21 +168,25 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
 
   const handleRefresh = () => {
     if (nodeId === undefined) return;
-    setCursorStack(['']);
     setError(null);
     setLoading(true);
-    setRequest((prev) => ({ afterEmail: '', includeSummary: true, nonce: prev.nonce + 1 }));
+    setRequest((prev) => ({
+      afterEmail: '',
+      includeSummary: true,
+      targetStack: [''],
+      nonce: prev.nonce + 1,
+    }));
   };
 
   const handleNext = () => {
     if (nodeId === undefined || !page?.hasMore || !page.nextCursor) return;
     const nextCursor = page.nextCursor;
-    setCursorStack((prev) => [...prev, nextCursor]);
     setError(null);
     setLoading(true);
     setRequest((prev) => ({
       afterEmail: nextCursor,
       includeSummary: false,
+      targetStack: [...cursorStack, nextCursor],
       nonce: prev.nonce + 1,
     }));
   };
@@ -185,19 +195,19 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
     if (nodeId === undefined || cursorStack.length <= 1) return;
     const nextStack = cursorStack.slice(0, -1);
     const prevCursor = nextStack[nextStack.length - 1] ?? '';
-    setCursorStack(nextStack);
     setError(null);
     setLoading(true);
     setRequest((prev) => ({
       afterEmail: prevCursor,
       includeSummary: prevCursor === '',
+      targetStack: nextStack,
       nonce: prev.nonce + 1,
     }));
   };
 
   const handleCopyEmail = useCallback(
     async (email: string) => {
-      const ok = await copyLiteralText(email);
+      const ok = await ClipboardManager.copyText(email);
       if (ok) {
         getMessage().success(t('pages.nodes.pendingDeletes.emailCopied'));
       } else {
@@ -371,7 +381,7 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
           />
         )}
 
-        {summary && (
+        {summary && (!error || (page?.items.length ?? 0) > 0) && (
           <Descriptions
             size="small"
             bordered
@@ -405,7 +415,7 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
           />
         )}
 
-        {reasonBadges.length > 0 && (
+        {reasonBadges.length > 0 && (!error || (page?.items.length ?? 0) > 0) && (
           <div className="node-pending-deletes-reasons">
             {reasonBadges.map((entry) => (
               <Tag key={entry.key} color={reasonColor(entry.key)}>
@@ -415,28 +425,51 @@ export default function NodePendingDeletesModal({ node, onClose }: NodePendingDe
           </div>
         )}
 
-        <Table<NodePendingDeleteItem>
-          size="small"
-          rowKey="email"
-          loading={loading}
-          pagination={false}
-          columns={columns}
-          dataSource={page?.items ?? []}
-          scroll={{ x: 'max-content' }}
-          locale={{
-            emptyText: (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  <div className="node-pending-deletes-empty">
-                    <div>{t('pages.nodes.pendingDeletes.emptyTitle')}</div>
-                    <small>{t('pages.nodes.pendingDeletes.emptyNote')}</small>
-                  </div>
-                }
-              />
-            ),
-          }}
-        />
+        {(page?.items.length ?? 0) > 0 ? (
+          <Table<NodePendingDeleteItem>
+            size="small"
+            rowKey="email"
+            loading={loading}
+            pagination={false}
+            columns={columns}
+            dataSource={page?.items}
+            scroll={{ x: 'max-content' }}
+          />
+        ) : loading ? (
+          <div className="node-pending-deletes-loading">
+            <Spin />
+          </div>
+        ) : !error && page !== null ? (
+          <Table<NodePendingDeleteItem>
+            size="small"
+            rowKey="email"
+            pagination={false}
+            columns={columns}
+            dataSource={[]}
+            scroll={{ x: 'max-content' }}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={
+                    <div className="node-pending-deletes-empty">
+                      <div>
+                        {cursorStack.length > 1
+                          ? t('pages.nodes.pendingDeletes.emptyLaterPageTitle')
+                          : t('pages.nodes.pendingDeletes.emptyTitle')}
+                      </div>
+                      <small>
+                        {cursorStack.length > 1
+                          ? t('pages.nodes.pendingDeletes.emptyLaterPageNote')
+                          : t('pages.nodes.pendingDeletes.emptyNote')}
+                      </small>
+                    </div>
+                  }
+                />
+              ),
+            }}
+          />
+        ) : null}
 
         <Alert
           type="info"

@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Після цієї сторінки немає відкладених видалень клієнтів",
+        "emptyLaterPageNote": "На попередніх сторінках усе ще можуть бути відкладені видалення. Скористайтеся «Назад» або «Оновити» для повторної перевірки.",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",

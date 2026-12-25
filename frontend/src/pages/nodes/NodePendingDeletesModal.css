@@ -31,6 +31,12 @@
   word-break: break-all;
 }
 
+.node-pending-deletes-loading {
+  display: flex;
+  justify-content: center;
+  padding: 32px 0;
+}
+
 .node-pending-deletes-empty small {
   display: block;
   margin-top: 4px;

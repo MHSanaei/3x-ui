@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "Không có lệnh xóa client đang chờ nào sau trang này",
+        "emptyLaterPageNote": "Các trang trước vẫn có thể còn lệnh xóa đang chờ. Hãy dùng Trước hoặc Làm mới để kiểm tra lại.",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",

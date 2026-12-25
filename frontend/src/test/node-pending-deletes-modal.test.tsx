@@ -9,6 +9,7 @@ import NodeList from '@/pages/nodes/NodeList';
 import NodePendingDeletesModal from '@/pages/nodes/NodePendingDeletesModal';
 import type { NodeRecord } from '@/schemas/node';
 import { HttpUtil, Msg } from '@/utils';
+import * as messageBus from '@/utils/messageBus';
 import { renderWithProviders } from './test-utils';
 
 const noop = () => {};
@@ -155,20 +156,51 @@ describe('NodePendingDeletesModal', () => {
 
   it('paginates with exact cursor, copies literal email, and ignores stale responses after node switch', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const origSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
       configurable: true,
     });
+    const successToast = vi.fn();
+    vi.spyOn(messageBus, 'getMessage').mockReturnValue({
+      success: successToast,
+      warning: vi.fn(),
+    } as unknown as ReturnType<typeof messageBus.getMessage>);
 
-    let resolveNodeA!: (msg: Msg<unknown>) => void;
-    const get = vi.spyOn(HttpUtil, 'get').mockImplementation((url, params) => {
-      if (url === '/panel/api/nodes/pendingDeletes/1') {
-        return new Promise((resolve) => {
-          resolveNodeA = resolve;
-        });
-      }
-      const p = params as { afterEmail?: string };
-      if (p?.afterEmail === 'first@example.test') {
+    try {
+      let resolveNodeA!: (msg: Msg<unknown>) => void;
+      const get = vi.spyOn(HttpUtil, 'get').mockImplementation((url, params) => {
+        if (url === '/panel/api/nodes/pendingDeletes/1') {
+          return new Promise((resolve) => {
+            resolveNodeA = resolve;
+          });
+        }
+        const p = params as { afterEmail?: string };
+        if (p?.afterEmail === 'first@example.test') {
+          return Promise.resolve(
+            new Msg(
+              true,
+              '',
+              samplePage(2, {
+                items: [
+                  {
+                    email: 'second@example.test',
+                    reason: 'bound_peer_required',
+                    bindingStage: 'verification_only',
+                    queuedAt: null,
+                    lastAttemptAt: null,
+                    nextRetryAfterAt: null,
+                  },
+                ],
+                nextCursor: 'second@example.test',
+                hasMore: false,
+                summary: null,
+              }),
+            ),
+          );
+        }
         return Promise.resolve(
           new Msg(
             true,
@@ -176,30 +208,249 @@ describe('NodePendingDeletesModal', () => {
             samplePage(2, {
               items: [
                 {
-                  email: 'second@example.test',
-                  reason: 'bound_peer_required',
-                  bindingStage: 'verification_only',
-                  queuedAt: null,
+                  email: 'first@example.test',
+                  reason: 'receiver_identity_mismatch',
+                  bindingStage: 'unbound',
+                  queuedAt: 1_700_000_000_000,
                   lastAttemptAt: null,
                   nextRetryAfterAt: null,
                 },
               ],
-              nextCursor: 'second@example.test',
-              hasMore: false,
-              summary: null,
+              nextCursor: 'first@example.test',
+              hasMore: true,
             }),
           ),
         );
-      }
-      return Promise.resolve(
+      });
+
+      const { rerender } = renderWithProviders(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <NodePendingDeletesModal node={{ id: 1, name: 'node-a' }} onClose={noop} />
+        </ConfigProvider>,
+      );
+      await waitFor(() =>
+        expect(get).toHaveBeenCalledWith(
+          '/panel/api/nodes/pendingDeletes/1',
+          { limit: 50, includeSummary: true },
+          expect.anything(),
+        ),
+      );
+
+      // Switch to node 2 before node 1 resolves; node 1's late response must be ignored.
+      rerender(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <NodePendingDeletesModal node={{ id: 2, name: 'node-b' }} onClose={noop} />
+        </ConfigProvider>,
+      );
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
+
+      resolveNodeA(
         new Msg(
           true,
           '',
-          samplePage(2, {
+          samplePage(1, {
+            items: [
+              {
+                email: 'stale-node-a@example.test',
+                reason: 'ordinary',
+                bindingStage: 'bound',
+                queuedAt: 1_700_000_000_000,
+                lastAttemptAt: 1_700_000_010_000,
+                nextRetryAfterAt: 1_700_000_040_000,
+              },
+            ],
+          }),
+        ),
+      );
+      await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
+      expect(dialog).not.toHaveTextContent('stale-node-a@example.test');
+
+      // Copy literal email.
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: /copy email: first@example\.test/i }),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.test'));
+      expect(successToast).toHaveBeenCalledWith('Client email copied');
+
+      // Next page passes exact afterEmail cursor with includeSummary=false.
+      fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+      await waitFor(() =>
+        expect(get).toHaveBeenCalledWith(
+          '/panel/api/nodes/pendingDeletes/2',
+          { limit: 50, includeSummary: false, afterEmail: 'first@example.test' },
+          expect.anything(),
+        ),
+      );
+      await waitFor(() => expect(dialog).toHaveTextContent('second@example.test'));
+
+      // Previous returns to page 1.
+      fireEvent.click(within(dialog).getByRole('button', { name: /previous/i }));
+      await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
+    } finally {
+      if (origSecure) Object.defineProperty(window, 'isSecureContext', origSecure);
+      if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
+    }
+  });
+
+  it('copies literal email over plain HTTP via legacy clipboard fallback', async () => {
+    const origSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const origExec = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+
+    let copiedSelection = '';
+    const execCommand = vi.fn((cmd: string) => {
+      if (cmd === 'copy') {
+        copiedSelection = window.getSelection()?.toString() ?? '';
+        return true;
+      }
+      return false;
+    });
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+
+    const successToast = vi.fn();
+    const warningToast = vi.fn();
+    vi.spyOn(messageBus, 'getMessage').mockReturnValue({
+      success: successToast,
+      warning: warningToast,
+    } as unknown as ReturnType<typeof messageBus.getMessage>);
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', samplePage(11)));
+
+    try {
+      renderWithProviders(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <NodePendingDeletesModal node={{ id: 11, name: 'plain-http-node' }} onClose={noop} />
+        </ConfigProvider>,
+      );
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() =>
+        expect(dialog).toHaveTextContent('<script>alert(1)</script>@example.test'),
+      );
+
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: /copy email: <script>alert\(1\)<\/script>@example\.test/i,
+        }),
+      );
+      await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'));
+      expect(copiedSelection).toBe('<script>alert(1)</script>@example.test');
+      expect(successToast).toHaveBeenCalledWith('Client email copied');
+      expect(warningToast).not.toHaveBeenCalled();
+    } finally {
+      if (origSecure) Object.defineProperty(window, 'isSecureContext', origSecure);
+      if (origClipboard) Object.defineProperty(navigator, 'clipboard', origClipboard);
+      if (origExec) {
+        Object.defineProperty(document, 'execCommand', origExec);
+      } else {
+        delete (document as unknown as Record<string, unknown>)['execCommand'];
+      }
+    }
+  });
+
+  it('preserves page number and cursor history when Next or Previous fails', async () => {
+    const mkPage = (email: string, hasMore: boolean) =>
+      new Msg(
+        true,
+        '',
+        samplePage(5, {
+          items: [
+            {
+              email,
+              reason: 'receiver_identity_mismatch',
+              bindingStage: 'unbound',
+              queuedAt: 1_700_000_000_000,
+              lastAttemptAt: null,
+              nextRetryAfterAt: null,
+            },
+          ],
+          nextCursor: hasMore ? email : '',
+          hasMore,
+          summary: email === 'p1@example.test' ? undefined : null,
+        }),
+      );
+
+    let failNextOnce = true;
+    let failPrevOnce = true;
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation((_url, params) => {
+      const after = (params as { afterEmail?: string })?.afterEmail ?? '';
+      if (after === '') return Promise.resolve(mkPage('p1@example.test', true));
+      if (after === 'p1@example.test') {
+        if (failNextOnce) {
+          failNextOnce = false;
+          return Promise.resolve(new Msg(false, 'temporary error', null));
+        }
+        if (failPrevOnce && get.mock.calls.length > 4) {
+          failPrevOnce = false;
+          return Promise.resolve(new Msg(false, 'prev failed', null));
+        }
+        return Promise.resolve(mkPage('p2@example.test', true));
+      }
+      if (after === 'p2@example.test') return Promise.resolve(mkPage('p3@example.test', true));
+      if (after === 'p3@example.test') return Promise.resolve(mkPage('p4@example.test', false));
+      return Promise.resolve(new Msg(false, 'unexpected cursor', null));
+    });
+
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <NodePendingDeletesModal node={{ id: 5, name: 'paged-node' }} onClose={noop} />
+      </ConfigProvider>,
+    );
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toHaveTextContent('p1@example.test'));
+    expect(dialog).toHaveTextContent('Page 1');
+
+    // Failing Next on page 1 must keep page 1 rows and label "Page 1".
+    fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('temporary error'));
+    expect(dialog).toHaveTextContent('p1@example.test');
+    expect(dialog).toHaveTextContent('Page 1');
+
+    // Retrying Next succeeds and lands on "Page 2" (never duplicating cursor into "Page 3").
+    fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('p2@example.test'));
+    expect(dialog).toHaveTextContent('Page 2');
+
+    // Advance to Page 3.
+    fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('p3@example.test'));
+    expect(dialog).toHaveTextContent('Page 3');
+
+    // Failing Previous on page 3 must keep "Page 3" and page 3 rows.
+    fireEvent.click(within(dialog).getByRole('button', { name: /previous/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('prev failed'));
+    expect(dialog).toHaveTextContent('p3@example.test');
+    expect(dialog).toHaveTextContent('Page 3');
+
+    // Clicking Next now loads Page 4 labelled "Page 4", and Previous returns to Page 3 without skipping it.
+    fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('p4@example.test'));
+    expect(dialog).toHaveTextContent('Page 4');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /previous/i }));
+    await waitFor(() => expect(dialog).toHaveTextContent('p3@example.test'));
+    expect(dialog).toHaveTextContent('Page 3');
+  });
+
+  it('never shows "No pending client deletes" while loading, after a failed first load, or on an emptied later page', async () => {
+    let resolveFirst!: (msg: Msg<unknown>) => void;
+    vi.spyOn(HttpUtil, 'get')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        new Msg(
+          true,
+          '',
+          samplePage(12, {
             items: [
               {
                 email: 'first@example.test',
-                reason: 'receiver_identity_mismatch',
+                reason: 'ordinary',
                 bindingStage: 'unbound',
                 queuedAt: 1_700_000_000_000,
                 lastAttemptAt: null,
@@ -210,72 +461,47 @@ describe('NodePendingDeletesModal', () => {
             hasMore: true,
           }),
         ),
+      )
+      .mockResolvedValueOnce(
+        new Msg(
+          true,
+          '',
+          samplePage(12, {
+            items: [],
+            nextCursor: '',
+            hasMore: false,
+            summary: null,
+          }),
+        ),
       );
-    });
 
-    const { rerender } = renderWithProviders(
+    renderWithProviders(
       <ConfigProvider theme={{ token: { motion: false } }}>
-        <NodePendingDeletesModal node={{ id: 1, name: 'node-a' }} onClose={noop} />
-      </ConfigProvider>,
-    );
-    await waitFor(() =>
-      expect(get).toHaveBeenCalledWith(
-        '/panel/api/nodes/pendingDeletes/1',
-        { limit: 50, includeSummary: true },
-        expect.anything(),
-      ),
-    );
-
-    // Switch to node 2 before node 1 resolves; node 1's late response must be ignored.
-    rerender(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <NodePendingDeletesModal node={{ id: 2, name: 'node-b' }} onClose={noop} />
+        <NodePendingDeletesModal node={{ id: 12, name: 'truthful-node' }} onClose={noop} />
       </ConfigProvider>,
     );
     const dialog = await screen.findByRole('dialog');
+
+    // 1. First load in progress: spinner only, never "No pending client deletes".
+    expect(dialog.querySelector('.ant-spin')).not.toBeNull();
+    expect(dialog).not.toHaveTextContent('No pending client deletes');
+
+    // 2. Failed first load: red error alert only, never "No pending client deletes".
+    resolveFirst(new Msg(false, 'node not found', null));
+    await waitFor(() => expect(dialog).toHaveTextContent('node not found'));
+    expect(dialog).not.toHaveTextContent('No pending client deletes');
+
+    // 3. Refresh loads Page 1 with items, then Next reaches an emptied Page 2.
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Refresh' })[0]);
     await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
 
-    resolveNodeA(
-      new Msg(
-        true,
-        '',
-        samplePage(1, {
-          items: [
-            {
-              email: 'stale-node-a@example.test',
-              reason: 'ordinary',
-              bindingStage: 'bound',
-              queuedAt: 1_700_000_000_000,
-              lastAttemptAt: 1_700_000_010_000,
-              nextRetryAfterAt: 1_700_000_040_000,
-            },
-          ],
-        }),
-      ),
-    );
-    await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
-    expect(dialog).not.toHaveTextContent('stale-node-a@example.test');
-
-    // Copy literal email.
-    fireEvent.click(
-      within(dialog).getByRole('button', { name: /copy email: first@example\.test/i }),
-    );
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('first@example.test'));
-
-    // Next page passes exact afterEmail cursor with includeSummary=false.
     fireEvent.click(within(dialog).getByRole('button', { name: /next/i }));
     await waitFor(() =>
-      expect(get).toHaveBeenCalledWith(
-        '/panel/api/nodes/pendingDeletes/2',
-        { limit: 50, includeSummary: false, afterEmail: 'first@example.test' },
-        expect.anything(),
-      ),
+      expect(dialog).toHaveTextContent('No pending client deletes after this page'),
     );
-    await waitFor(() => expect(dialog).toHaveTextContent('second@example.test'));
-
-    // Previous returns to page 1.
-    fireEvent.click(within(dialog).getByRole('button', { name: /previous/i }));
-    await waitFor(() => expect(dialog).toHaveTextContent('first@example.test'));
+    expect(dialog).toHaveTextContent('Page 2');
+    expect(dialog).not.toHaveTextContent('does not guarantee all other configuration sync work');
+    expect(within(dialog).getByRole('button', { name: /previous/i })).toBeEnabled();
   });
 
   it('renders empty state, sanitized error state, and RTL Persian i18n cleanly', async () => {
@@ -317,9 +543,10 @@ describe('NodePendingDeletesModal', () => {
     await waitFor(() => expect(dialog).toHaveTextContent('No pending client deletes'));
     expect(dialog).toHaveTextContent('does not guarantee all other configuration sync work');
 
-    // Refresh triggers error state.
+    // Refresh triggers error state and hides the stale "No pending client deletes" empty message.
     fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(dialog).toHaveTextContent('node not found'));
+    expect(dialog).not.toHaveTextContent('No pending client deletes');
 
     // Switching language updates visible labels without issuing an extra network request.
     i18n.addResourceBundle('fa-IR', 'translation', faIR, true, true);

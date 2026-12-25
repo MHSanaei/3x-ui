@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "このページ以降に保留中のクライアント削除はありません",
+        "emptyLaterPageNote": "前のページに保留中の削除が残っている可能性があります。「前へ」または「更新」で再確認してください。",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",

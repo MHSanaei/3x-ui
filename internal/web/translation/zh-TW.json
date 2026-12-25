@@ -1463,6 +1463,8 @@
         "loadError": "Failed to load pending client deletes.",
         "emptyTitle": "No pending client deletes",
         "emptyNote": "An empty delete queue does not guarantee all other configuration sync work is complete.",
+        "emptyLaterPageTitle": "此頁之後沒有待處理的用戶端刪除",
+        "emptyLaterPageNote": "先前的頁面可能仍有待處理的刪除。請使用「上一頁」或「重新整理」再次檢查。",
         "totalPending": "Total pending",
         "quarantined": "Quarantined",
         "oldestQueued": "Oldest queued",
