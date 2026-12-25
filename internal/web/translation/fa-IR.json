@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "آنلاین / فعال",
-      "transferCoverage": "تحت نظارت / قابل نظارت",
+      "transferMonitored": "تحت نظارت",
       "transferOther": "تلاش مجدد یا نامشخص",
       "cpu": "پردازنده",
       "swap": "سواپ",

@@ -13,8 +13,12 @@ const meta = {
   decorators: [
     (Story) => (
       <Layout className="index-page">
-        <MemoryRouter>
-          <Story />
+        <MemoryRouter basename="/demo/panel" initialEntries={['/demo/panel/']}>
+          <div className="ov-page">
+            <div className="ov-details">
+              <Story />
+            </div>
+          </div>
         </MemoryRouter>
       </Layout>
     ),
@@ -45,7 +49,7 @@ export const Mixed: Story = {
     nodes: [
       {
         id: 1,
-        name: 'Singapore',
+        name: 'Cedar',
         enable: true,
         status: 'online',
         trafficProbeTag: 'east',
@@ -53,7 +57,7 @@ export const Mixed: Story = {
       },
       {
         id: 2,
-        name: 'Amsterdam',
+        name: 'Birch',
         enable: true,
         status: 'online',
         trafficProbeTag: 'west',
@@ -61,7 +65,7 @@ export const Mixed: Story = {
       },
       {
         id: 3,
-        name: 'Helsinki',
+        name: 'Maple',
         enable: true,
         status: 'offline',
         trafficProbeTag: 'north',
@@ -87,16 +91,18 @@ export const Mixed: Story = {
     const canvas = within(canvasElement);
     const nodes = within(canvas.getByRole('region', { name: 'Nodes' }));
     const outbounds = within(canvas.getByRole('region', { name: 'Outbounds' }));
-    await expect(nodes.getByText('3 / 4')).toBeVisible();
-    await expect(nodes.getByRole('img', { name: 'Passed 1 / 3' })).toBeVisible();
-    await expect(outbounds.getByText('5 / 6')).toBeVisible();
-    await expect(outbounds.getByRole('img', { name: 'Passed 2 / 5' })).toBeVisible();
-    await expect(nodes.getByText('Helsinki').closest('li')).toHaveTextContent('Helsinki Offline');
-    await expect(outbounds.getByText('edge').closest('li')).toHaveTextContent('edge Retrying');
+    await expect(nodes.getByRole('link')).toHaveAttribute('href', '/demo/panel/nodes');
+    await expect(outbounds.getByRole('link')).toHaveAttribute('href', '/demo/panel/outbound');
+    await expect(nodes.getByText('Online')).toHaveTextContent('Online 3');
+    await expect(nodes.getByText('Transfer check')).toHaveTextContent('Transfer check 1 / 3');
+    await expect(outbounds.getByText('Monitored')).toHaveTextContent('Monitored 5');
+    await expect(outbounds.getByText('Passed')).toHaveTextContent('Passed 2');
+    await expect(nodes.getByText('Maple').closest('li')).toHaveTextContent('Maple (Offline)');
+    await expect(outbounds.getByText('edge').closest('li')).toHaveTextContent('edge (Retrying)');
     const more = outbounds.getByRole('button', { expanded: false });
     more.focus();
     await userEvent.keyboard('{Enter}');
-    await expect(outbounds.getByText('north').closest('li')).toHaveTextContent('north Unknown');
+    await expect(outbounds.getByText('north').closest('li')).toHaveTextContent('north (Unknown)');
     await userEvent.click(more);
     await expect(more).toHaveAttribute('aria-expanded', 'false');
   },
@@ -116,6 +122,8 @@ export const Narrow: Story = {
     await expect(outbounds.getBoundingClientRect().top).toBeGreaterThan(
       nodes.getBoundingClientRect().bottom,
     );
+    await userEvent.click(within(outbounds).getByRole('button', { expanded: false }));
+    await expect(within(outbounds).getByText('north')).toBeVisible();
     for (const card of [nodes, outbounds]) {
       await expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
     }
@@ -127,10 +135,9 @@ export const LargeFleet: Story = {
     outbounds: Array.from({ length: 128 }, (_, index) => outbound(`egress-${index}`, 'healthy')),
   },
   play: async ({ canvasElement }) => {
-    const ring = within(canvasElement).getByRole('img', { name: 'Passed 128 / 128' });
-    const value = document.createRange();
-    value.selectNodeContents(ring.querySelector('bdi')!);
-    const box = ring.getBoundingClientRect();
-    await expect(value.getBoundingClientRect().width).toBeLessThan(box.width * 0.78);
+    const outbounds = within(canvasElement).getByRole('region', { name: 'Outbounds' });
+    await expect(within(outbounds).getByText('Passed')).toHaveTextContent('Passed 128');
+    await expect(within(outbounds).queryByRole('list')).not.toBeInTheDocument();
+    await expect(outbounds.scrollWidth).toBeLessThanOrEqual(outbounds.clientWidth);
   },
 };

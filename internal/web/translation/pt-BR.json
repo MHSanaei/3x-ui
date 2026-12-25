@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Online / ativos",
-      "transferCoverage": "Monitoradas / compatíveis",
+      "transferMonitored": "Monitoradas",
       "transferOther": "Nova tentativa ou sem dados",
       "cpu": "CPU",
       "swap": "Swap",

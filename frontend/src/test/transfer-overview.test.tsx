@@ -51,11 +51,13 @@ it('separates enabled node availability from matching online transfer results', 
     />,
   );
   const card = within(screen.getByRole('region', { name: 'Nodes' }));
-  expect(card.getByText('Online / enabled')).toHaveTextContent('Online / enabled 5 / 6');
-  expect(card.getByRole('img', { name: 'Passed 1 / 4' })).toBeVisible();
-  expect(card.getByText('Passed').textContent).toBe('Passed 1');
-  expect(card.getByText('Failed', { selector: 'div' })).toHaveTextContent('Failed 1');
-  expect(card.getByText('Retrying or unknown')).toHaveTextContent('Retrying or unknown 2');
+  expect(card.getByText('Total')).toHaveTextContent('Total 7');
+  expect(card.getByText('Online')).toHaveTextContent('Online 5');
+  expect(card.getByText('Offline')).toHaveTextContent('Offline 1');
+  expect(card.getByText('Disabled')).toHaveTextContent('Disabled 1');
+  expect(card.getByText('Transfer check')).toHaveTextContent('Transfer check 1 / 4');
+  expect(card.getByText('Failed')).toHaveTextContent('Failed 1');
+  expect(card.getByText('Retrying or unknown')).toHaveTextContent('Retrying or unknown 1');
   expect(screen.queryByRole('region', { name: 'Outbounds' })).toBeNull();
 });
 
@@ -73,10 +75,10 @@ it('counts monitored outbounds including node-managed checks without inferring a
   );
   const card = within(screen.getByRole('region', { name: 'Outbounds' }));
   expect(card.queryByText(/Online/)).toBeNull();
-  expect(card.getByText('Monitored / eligible')).toHaveTextContent('Monitored / eligible 4 / 5');
-  expect(card.getByRole('img', { name: 'Passed 1 / 4' })).toBeVisible();
-  expect(card.getByText('Passed').textContent).toBe('Passed 1');
-  expect(card.getByText('Failed', { selector: 'div' })).toHaveTextContent('Failed 1');
+  expect(card.getByText('Total')).toHaveTextContent('Total 5');
+  expect(card.getByText('Monitored')).toHaveTextContent('Monitored 4');
+  expect(card.getByText('Passed')).toHaveTextContent('Passed 1');
+  expect(card.getByText('Failed')).toHaveTextContent('Failed 1');
   expect(card.getByText('Retrying or unknown')).toHaveTextContent('Retrying or unknown 2');
   expect(screen.queryByRole('region', { name: 'Nodes' })).toBeNull();
 });
@@ -89,7 +91,7 @@ it('shows monitoring off instead of a success rate when no checks are enabled', 
     />,
   );
   expect(screen.getByText('Monitor off')).toBeVisible();
-  expect(screen.getByText('0 / 1')).toBeVisible();
+  expect(screen.getByText('Monitored')).toHaveTextContent('Monitored 0');
   expect(screen.queryByText('Passed')).toBeNull();
   expect(screen.queryByRole('img')).toBeNull();
   expect(screen.queryByRole('region', { name: 'Nodes' })).toBeNull();
@@ -119,14 +121,19 @@ it('names failed routes and offline nodes first and discloses pending or missing
   );
   const nodes = within(screen.getByRole('region', { name: 'Nodes' }));
   const names = () => nodes.getAllByRole('listitem').map((row) => row.textContent);
-  expect(names()).toEqual(['West Failed', 'North Offline']);
-  expect(screen.getByText('relay-fail').closest('li')).toHaveTextContent('relay-fail Failed');
+  expect(names()).toEqual(['West (Failed)', 'North (Offline)']);
+  expect(screen.getByText('relay-fail').closest('li')).toHaveTextContent('relay-fail (Failed)');
   expect(screen.queryByText('relay-pass')).toBeNull();
   const toggle = nodes.getByRole('button', { expanded: false });
   fireEvent.click(toggle);
-  expect(names()).toEqual(['West Failed', 'North Offline', 'Rome Retrying', 'East Unknown']);
+  expect(names()).toEqual([
+    'West (Failed)',
+    'North (Offline)',
+    'Rome (Retrying)',
+    'East (Unknown)',
+  ]);
   fireEvent.click(toggle);
-  expect(names()).toEqual(['West Failed', 'North Offline']);
+  expect(names()).toEqual(['West (Failed)', 'North (Offline)']);
 });
 
 it('lists offline enabled nodes even when monitoring is off without counting a transfer failure', () => {
@@ -138,7 +145,27 @@ it('lists offline enabled nodes even when monitoring is off without counting a t
       ]}
     />,
   );
-  expect(screen.getByRole('listitem')).toHaveTextContent('Offline node Offline');
+  expect(screen.getByRole('listitem')).toHaveTextContent('Offline node (Offline)');
   expect(screen.getByText('Monitor off')).toBeVisible();
   expect(screen.queryByText('Failed')).toBeNull();
+});
+
+it('keeps healthy summaries compact and leaves inactive routes out of the issue list', () => {
+  renderOverview(
+    <TransferOverview
+      nodes={[node(1, 'healthy'), node(2, 'healthy')]}
+      outbounds={Array.from({ length: 8 }, (_, i) => ({
+        ...checked('route-' + i, i < 4 ? 'healthy' : 'failed'),
+        trafficCheckInterval: i < 4 ? 600 : 0,
+      }))}
+    />,
+  );
+  const card = within(screen.getByRole('region', { name: 'Outbounds' }));
+  expect(card.getByText('Total')).toHaveTextContent('Total 8');
+  expect(card.getByText('Monitored')).toHaveTextContent('Monitored 4');
+  expect(card.getByText('Passed')).toHaveTextContent('Passed 4');
+  expect(card.getByText('Failed')).toHaveTextContent('Failed 0');
+  expect(screen.queryByRole('list')).toBeNull();
+  expect(screen.queryByRole('img', { name: /^Passed/ })).toBeNull();
+  expect(screen.queryByText('Retrying or unknown')).toBeNull();
 });

@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Çevrimiçi / etkin",
-      "transferCoverage": "İzlenen / uygun",
+      "transferMonitored": "İzlenen",
       "transferOther": "Yeniden deneniyor veya bilinmiyor",
       "cpu": "CPU",
       "swap": "Takas",

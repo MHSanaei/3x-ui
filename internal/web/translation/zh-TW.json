@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "線上 / 已啟用",
-      "transferCoverage": "已監控 / 可監控",
+      "transferMonitored": "已監控",
       "transferOther": "重試中或未知",
       "cpu": "CPU",
       "swap": "交換空間",

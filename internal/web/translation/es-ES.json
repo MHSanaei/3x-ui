@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "En línea / habilitados",
-      "transferCoverage": "Supervisadas / compatibles",
+      "transferMonitored": "Supervisadas",
       "transferOther": "Reintento o sin datos",
       "cpu": "CPU",
       "swap": "Swap",

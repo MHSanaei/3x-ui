@@ -106,13 +106,20 @@ master can still test that path, even with an empty **Nodes** list.
    and 10 consecutive failures. Use the same notification switches as for
    node checks. Outbound events use `outbound.traffic.failed` and
    `outbound.traffic.recovered`.
-3. Check the result in the outbound row. The dashboard shows online nodes
-   among enabled nodes and monitored outbounds among eligible proxies. Each
-   ring shows how many checks passed. A quiet route can pass without clients.
-4. Look below the ring for failed transfers, offline nodes, retries and missing
-   results. Two names appear first. Hover over the additional count to preview
-   up to five more, or activate it to expand the full list. Select **Nodes** or
-   **Outbounds** in the card header to open the corresponding page.
+3. Check the result in the outbound row. A route can pass even when no
+   clients are connected. On the dashboard, select a summary title to open
+   the corresponding page.
+   - The **Nodes** summary shows the total, online, offline and disabled counts.
+     **Transfer check 2 / 3** means two of three monitored nodes passed.
+     The panel still counts an offline node as monitored while checks are paused.
+   - The **Outbounds** summary shows how many proxies are eligible, how many
+     are monitored and how many passed or failed. In both summaries,
+     **Retrying or unknown** includes routes awaiting a retry or missing a
+     recent result.
+4. Below the counts, look for node names and outbound tags with failed checks,
+   retries or missing results. Offline nodes also appear here. Each summary
+   shows up to two entries. Hover over the additional count or focus it with
+   the keyboard to preview up to five more. Select it to expand the full list.
 
 For a check managed by a node, the gear under **Outbounds** opens that node’s
 settings. The check still requires an online heartbeat. Turn off the existing

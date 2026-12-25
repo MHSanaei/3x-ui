@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Online / aktif",
-      "transferCoverage": "Dipantau / didukung",
+      "transferMonitored": "Dipantau",
       "transferOther": "Mencoba lagi atau tidak diketahui",
       "cpu": "CPU",
       "swap": "Swap",

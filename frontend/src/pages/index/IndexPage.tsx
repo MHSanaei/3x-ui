@@ -370,13 +370,14 @@ export default function IndexPage() {
                     />
                   </div>
 
-                  <LiveTransfers />
-
-                  <SystemStrip
-                    status={status}
-                    showIp={showIp}
-                    onToggleIp={() => setShowIp((v) => !v)}
-                  />
+                  <div className="ov-details">
+                    <LiveTransfers />
+                    <SystemStrip
+                      status={status}
+                      showIp={showIp}
+                      onToggleIp={() => setShowIp((v) => !v)}
+                    />
+                  </div>
                 </div>
               )}
             </Spin>

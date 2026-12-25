@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Online / povolené",
-      "transferCoverage": "Sledované / podporované",
+      "transferMonitored": "Sledované",
       "transferOther": "Opakovanie alebo neznámy stav",
       "cpu": "CPU",
       "swap": "Swap",

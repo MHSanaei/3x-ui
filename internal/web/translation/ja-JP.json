@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "オンライン / 有効",
-      "transferCoverage": "監視中 / 監視可能",
+      "transferMonitored": "監視中",
       "transferOther": "再試行中または不明",
       "cpu": "CPU",
       "swap": "スワップ",

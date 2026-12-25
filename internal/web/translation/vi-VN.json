@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Trực tuyến / đã bật",
-      "transferCoverage": "Đang giám sát / hỗ trợ",
+      "transferMonitored": "Đang giám sát",
       "transferOther": "Đang thử lại hoặc chưa rõ",
       "cpu": "CPU",
       "swap": "Swap",

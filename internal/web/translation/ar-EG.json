@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "متصل / مفعّل",
-      "transferCoverage": "قيد المراقبة / قابل للمراقبة",
+      "transferMonitored": "قيد المراقبة",
       "transferOther": "إعادة المحاولة أو حالة غير معروفة",
       "cpu": "المعالج",
       "swap": "التبديل",

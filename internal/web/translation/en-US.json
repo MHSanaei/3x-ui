@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "Online / enabled",
-      "transferCoverage": "Monitored / eligible",
+      "transferMonitored": "Monitored",
       "transferOther": "Retrying or unknown",
       "cpu": "CPU",
       "swap": "Swap",

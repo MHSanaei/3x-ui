@@ -47,8 +47,8 @@ function TransferIssues({ results }: { results: TransferResult[] }) {
     <div className="ov-transfer-issues">
       <ul id={id}>
         {(expanded ? issues : issues.slice(0, 2)).map(({ id: rowId, name, state }) => (
-          <li key={rowId}>
-            <bdi>{name}</bdi> <span data-state={state}>{labels[state]}</span>
+          <li key={rowId} data-state={state}>
+            <bdi>{name}</bdi> <span>({labels[state]})</span>
           </li>
         ))}
       </ul>
@@ -93,99 +93,84 @@ interface TransferCardProps {
 function TransferCard({ kind, total, online, results }: TransferCardProps) {
   const { t, i18n } = useTranslation();
   const format = new Intl.NumberFormat(i18n.language).format;
-  const ratio = (n: number, d: number) => (d ? `${format(n)} / ${format(d)}` : '—');
   const checks = results.filter((row) => row.monitored);
   const passed = checks.filter((row) => row.state === 'healthy').length;
   const failed = checks.filter((row) => row.state === 'failed').length;
   const monitored = checks.length;
-  const digits = format(passed).length + format(monitored).length;
-  const title = kind === 'nodes' ? t('menu.nodes') : t('menu.outbounds');
-  const parts = [
-    {
-      label: t('pages.nodes.trafficMonitor.healthy'),
-      count: passed,
-      start: 0,
-      color: 'var(--ant-color-success)',
-    },
-    {
-      label: t('pages.nodes.trafficMonitor.failed'),
-      count: failed,
-      start: passed,
-      color: 'var(--ant-color-error)',
-    },
-    {
-      label: t('pages.index.transferOther'),
-      count: monitored - passed - failed,
-      start: passed + failed,
-      color: 'var(--ant-color-text-quaternary)',
-    },
-  ];
+  const isNode = kind === 'nodes';
+  const title = isNode ? t('menu.nodes') : t('menu.outbounds');
+  const offline = results.filter((row) => row.state === 'offline').length;
+  const disabled = total - results.length;
+  const other = checks.filter((row) => row.state === 'pending' || row.state === 'unknown').length;
 
   return (
-    <Card role="region" aria-label={title} styles={{ body: { padding: 'var(--ov-pad)' } }}>
-      <div className="ov-transfer-head">
-        <Link className="ov-transfer-title" to={kind === 'nodes' ? '/nodes' : '/outbound'}>
-          {kind === 'nodes' ? <ClusterOutlined aria-hidden /> : <GlobalOutlined aria-hidden />}
+    <Card role="region" aria-label={title} styles={{ body: { padding: 0 } }}>
+      <div className="ov-transfer-summary">
+        <Link
+          className="ov-kicker ov-kicker-icon ov-transfer-title"
+          to={isNode ? '/nodes' : '/outbound'}
+        >
+          {isNode ? <ClusterOutlined aria-hidden /> : <GlobalOutlined aria-hidden />}
           {title}
         </Link>
-        <span className="ov-legend-label">
-          {kind === 'nodes' ? t('pages.index.transferOnline') : t('pages.index.transferCoverage')}{' '}
-          <bdi dir="ltr" className="ov-legend-num">
-            {ratio(online ?? monitored, total)}
-          </bdi>
-        </span>
-      </div>
-      {monitored === 0 ? (
-        <div className="ov-sub">{t('pages.nodes.trafficMonitor.off')}</div>
-      ) : (
-        <div className="ov-transfer-body">
-          <div
-            className="ov-transfer-ring"
-            role="img"
-            aria-label={`${parts[0].label} ${ratio(passed, monitored)}`}
-          >
-            <svg viewBox="0 0 100 100" aria-hidden>
-              {parts.map(({ label, count, start, color }) => {
-                if (!count) return null;
-                const length = (100 * count) / monitored;
-                const gap = count === monitored ? 0 : Math.min(1.2, length / 4);
-                return (
-                  <circle
-                    key={label}
-                    cx="50"
-                    cy="50"
-                    r="44"
-                    pathLength="100"
-                    transform="rotate(-90 50 50)"
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="10"
-                    strokeDasharray={`${length - gap} 100`}
-                    strokeDashoffset={-(100 * start) / monitored - gap / 2}
-                  />
-                );
-              })}
-            </svg>
-            <bdi
-              dir="ltr"
-              className="ov-transfer-fraction"
-              style={{ fontSize: `min(27cqi, ${100 / digits}cqi)` }}
-            >
-              {format(passed)} <span>/ {format(monitored)}</span>
-            </bdi>
-          </div>
-          <div className="ov-transfer-legend">
-            <div className="ov-kicker">{t('pages.nodes.trafficMonitor.title')}</div>
-            {parts.map(({ label, count, color }) => (
-              <div className="ov-transfer-line" key={label}>
-                <span aria-hidden className="ov-state-dot" style={{ background: color }} />
-                {label} <bdi className="ov-legend-num">{format(count)}</bdi>
-              </div>
-            ))}
-          </div>
+        <div className="ov-transfer-line">
+          <span>
+            {t('pages.hosts.summary.total')} <bdi>{format(total)}</bdi>
+          </span>
+          {isNode ? (
+            <>
+              <span>
+                {t('pages.nodes.onlineNodes')} <bdi data-state="healthy">{format(online ?? 0)}</bdi>
+              </span>
+              <span>
+                {t('pages.nodes.offlineNodes')} <bdi data-state="offline">{format(offline)}</bdi>
+              </span>
+              {disabled > 0 && (
+                <span>
+                  {t('disabled')} <bdi>{format(disabled)}</bdi>
+                </span>
+              )}
+            </>
+          ) : (
+            <span>
+              {t('pages.index.transferMonitored')} <bdi>{format(monitored)}</bdi>
+            </span>
+          )}
         </div>
-      )}
-      <TransferIssues results={results} />
+        <div className="ov-transfer-line">
+          {monitored === 0 ? (
+            <span>{t('pages.nodes.trafficMonitor.off')}</span>
+          ) : (
+            <>
+              {isNode ? (
+                <span>
+                  {t('pages.nodes.trafficMonitor.title')}{' '}
+                  <bdi dir="ltr" data-state={passed === monitored ? 'healthy' : undefined}>
+                    {format(passed)} / {format(monitored)}
+                  </bdi>
+                </span>
+              ) : (
+                <span>
+                  {t('pages.nodes.trafficMonitor.healthy')}{' '}
+                  <bdi data-state="healthy">{format(passed)}</bdi>
+                </span>
+              )}
+              {(!isNode || failed > 0) && (
+                <span>
+                  {t('pages.nodes.trafficMonitor.failed')}{' '}
+                  <bdi data-state="failed">{format(failed)}</bdi>
+                </span>
+              )}
+              {other > 0 && (
+                <span>
+                  {t('pages.index.transferOther')} <bdi data-state="pending">{format(other)}</bdi>
+                </span>
+              )}
+            </>
+          )}
+        </div>
+        <TransferIssues results={results} />
+      </div>
     </Card>
   );
 }
@@ -221,7 +206,7 @@ export default function TransferOverview({ nodes = [], outbounds = [] }: Transfe
       {nodes.length > 0 && (
         <TransferCard
           kind="nodes"
-          total={enabled.length}
+          total={nodes.length}
           online={enabled.filter((node) => node.status === 'online').length}
           results={nodeResults}
         />

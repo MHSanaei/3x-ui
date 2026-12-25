@@ -149,8 +149,7 @@
       }
     },
     "index": {
-      "transferOnline": "У мережі / увімкнено",
-      "transferCoverage": "Перевіряється / підходить",
+      "transferMonitored": "Перевіряється",
       "transferOther": "Повтор або немає даних",
       "cpu": "ЦП",
       "swap": "Підкачка",
