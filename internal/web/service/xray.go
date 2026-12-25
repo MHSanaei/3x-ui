@@ -2528,9 +2528,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return errors.New(reason)
 		}
 		if err := xray.PreflightConfig(xrayConfig); err != nil {
-			// Fixed, secret-free categories only; a missing named geodata asset is
-			// the one provable fact worth naming beyond the category.
-			reason := "config refused: " + xrayPreflightReason(err, xrayConfig)
+			reason := preflightRefusal(err, xrayConfig)
 			xrayState.setMismatchCause(reason)
 			event.Event, event.Reason = "config_rejected", "core_config_test"
 			return errors.New(reason)

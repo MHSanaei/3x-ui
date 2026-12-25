@@ -550,6 +550,7 @@ func TestMissingGeofiles(t *testing.T) {
 		name       string
 		routingIP  string
 		sniffing   string
+		dns        string
 		geodata    string
 		core       string
 		onDisk     []string
@@ -557,6 +558,8 @@ func TestMissingGeofiles(t *testing.T) {
 		want       []string
 	}{
 		{name: "a routing rule names a database nobody downloaded", routingIP: "ext:geoip_IR.dat:ir", sniffing: "example.com", want: []string{"geoip_IR.dat"}},
+		{name: "a DNS host names it in its key", dns: `{"hosts":{"ext:geosite_IR.dat:ir":"127.0.0.1"}}`, want: []string{"geosite_IR.dat"}},
+		{name: "the databases every build ships are not downloaded for a config", routingIP: "geoip:private", sniffing: "geosite:ads"},
 		{name: "a negated rule names it just the same", routingIP: "!ext:geoip_RU.dat:ru", sniffing: "example.com", want: []string{"geoip_RU.dat"}},
 		{name: "a sniffing exclusion names it", routingIP: "10.0.0.0/8", sniffing: "ext:geosite_IR.dat:ir", want: []string{"geosite_IR.dat"}},
 		{name: "the geodata schedule updates databases no rule names", routingIP: "ext:geosite_RU.dat:ru", sniffing: "example.com", geodata: `{"cron":"0 4 * * *","assets":[{"url":"https://example.com/a.dat","file":"geoip_IR.dat"},{"url":"https://example.com/b.dat","file":"geoip_RU.dat"}]}`, want: []string{"geoip_IR.dat", "geoip_RU.dat", "geosite_RU.dat"}},
@@ -596,9 +599,53 @@ func TestMissingGeofiles(t *testing.T) {
 
 			cfg := configNamingGeofiles(t, tc.routingIP, tc.sniffing)
 			cfg.Geodata = []byte(tc.geodata)
+			cfg.DNSConfig = []byte(tc.dns)
 			got := missingGeofiles(cfg, xray.GetBinaryPath())
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("missingGeofiles = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The panel cannot fill an asset folder the operator moved, so the refusal says what is absent
+// there. It never repeats a name it does not know.
+func TestPreflightRefusalNamesMissingGeofiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const rejected = "config refused: Xray rejected the candidate during its config test"
+	const lacks = rejected + "; the asset folder lacks geo databases it uses: "
+	for _, tc := range []struct {
+		name      string
+		routingIP string
+		sniffing  string
+		geodata   string
+		core      string
+		onDisk    []string
+		want      string
+	}{
+		{name: "shipped and regional databases", routingIP: "!geoip:cn", sniffing: "geosite:ads", geodata: scheduledGeoipIR, core: "exit 23", want: lacks + "geoip.dat, geoip_IR.dat, geosite.dat"},
+		{name: "a custom database named twice", routingIP: "ext:operator-text.dat:corp", sniffing: "ext:operator-text.dat:ads", core: "exit 23", want: lacks + "custom files (1)"},
+		{name: "every database is there", routingIP: "geoip:private", core: "exit 23", onDisk: []string{"geoip.dat"}, want: rejected},
+		{name: "the core never gave a verdict", routingIP: "geoip:private", core: "kill -9 $$", want: "config refused: Xray was killed during the config test, which can mean the server is out of memory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assets := t.TempDir()
+			t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+			t.Setenv("XRAY_LOCATION_ASSET", assets)
+			for _, name := range tc.onDisk {
+				if err := os.WriteFile(filepath.Join(assets, name), []byte("db"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(xray.GetBinaryPath(), []byte("#!/bin/sh\n"+tc.core+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cfg := configNamingGeofiles(t, tc.routingIP, tc.sniffing)
+			cfg.Geodata = []byte(tc.geodata)
+			if got := preflightRefusal(xray.PreflightConfig(cfg), cfg); got != tc.want {
+				t.Fatalf("refusal = %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -90,9 +90,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil, nil
 	}
 	if err := xray.PreflightConfig(prior); err != nil {
-		// The fixed category names the failure without authorizing the
-		// candidate or changing the recovery decision.
-		return nil, fmt.Errorf("Xray refused the recovery config: %s", xray.ConfigTestMessage(err))
+		return nil, fmt.Errorf("Xray refused the recovery config: %w", err)
 	}
 
 	startStopSeq := xrayState.currentStopSeq()

@@ -1198,60 +1198,70 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
-	return checkConfig(binaryPath, cfg, true)
+	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	defer cancel()
+	cmd, cleanup, err := configTestCommand(ctx, binaryPath, cfg)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
+	}
+	return nil
 }
 
 // PreflightConfig runs the installed core's config test without retaining
 // process diagnostics, which can include configuration or credential details.
 func PreflightConfig(cfg *Config) error {
-	return checkConfig(GetBinaryPath(), cfg, false)
+	return preflightConfig(GetBinaryPath(), cfg, xrayCheckTimeout)
 }
 
-func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
+func preflightConfig(binaryPath string, cfg *Config, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd, cleanup, err := configTestCommand(ctx, binaryPath, cfg)
+	if err != nil {
+		return &ConfigTestFailure{Category: ConfigTestPreparation, err: err}
+	}
+	defer cleanup()
+	if err := cmd.Run(); err != nil {
+		return &ConfigTestFailure{Category: categorizeConfigTest(ctx, cmd, err), err: err}
+	}
+	return nil
+}
+
+// configTestCommand prepares `run -test` of cfg; cleanup removes the file it was written to.
+func configTestCommand(ctx context.Context, binaryPath string, cfg *Config) (cmd *exec.Cmd, cleanup func(), err error) {
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
 	checked.OutboundConfigs, _ = ForceUserspaceWireGuardTun(cfg.OutboundConfigs)
 	data, err := json.Marshal(&checked)
 	if err != nil {
-		return newConfigTestFailure(ConfigTestPreparation, err)
+		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
-	defer cancel()
 	if cfg.OpenVPN != nil {
-		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
+		cmd = exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
 		cmd.Stdin = bytes.NewReader(data)
-		if !diagnostics {
-			return classifyConfigTest(ctx, cmd.Run())
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
-		}
-		return nil
+		return cmd, func() {}, nil
 	}
 	// CreateTemp creates the file as 0600; the config holds client credentials.
 	file, err := os.CreateTemp(filepath.Dir(binaryPath), ".config-check-*.json")
 	if err != nil {
-		return newConfigTestFailure(ConfigTestPreparation, err)
+		return nil, nil, err
 	}
-	defer os.Remove(file.Name())
+	cleanup = func() { _ = os.Remove(file.Name()) }
 	_, err = file.Write(data)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return newConfigTestFailure(ConfigTestPreparation, err)
+		cleanup()
+		return nil, nil, err
 	}
-	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
-	if !diagnostics {
-		return classifyConfigTest(ctx, cmd.Run())
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
-	}
-	return nil
+	return exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name()), cleanup, nil
 }
 
 // probeBinaryVersion runs the core at binaryPath with -version; "" means it gave no answer.

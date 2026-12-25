@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,21 +135,50 @@ func fetchedOnDemand(name string) bool {
 	return geofilesInstallIntoCoreAssets() && !xrayAssetExists(name)
 }
 
+// visitNeededGeofiles names the databases the core at coreBinary reads for cfg.
+func visitNeededGeofiles(cfg *xray.Config, coreBinary string, visit func(name string, shipped bool)) {
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, visit)
+	visitStartupGeofiles(cfg, coreBinary, func(name string) { visit(name, false) })
+}
+
+// preflightRefusal explains a failed config test. A database the config uses and the core cannot
+// find is named only when the panel knows it: another file name is the operator's own text.
+func preflightRefusal(err error, cfg *xray.Config) string {
+	reason := "config refused: " + err.Error()
+	if failure, ok := errors.AsType[*xray.ConfigTestFailure](err); !ok || failure.Category != xray.ConfigTestRejected {
+		return reason
+	}
+	known, custom := map[string]struct{}{}, map[string]struct{}{}
+	visitNeededGeofiles(cfg, xray.GetBinaryPath(), func(name string, _ bool) {
+		if xrayAssetExists(name) {
+			return
+		}
+		if _, listed := geofileAllowlist[name]; listed {
+			known[name] = struct{}{}
+		} else {
+			custom[name] = struct{}{}
+		}
+	})
+	missing := slices.Sorted(maps.Keys(known))
+	if len(custom) > 0 {
+		missing = append(missing, fmt.Sprintf("custom files (%d)", len(custom)))
+	}
+	if len(missing) == 0 {
+		return reason
+	}
+	return reason + "; the asset folder lacks geo databases it uses: " + strings.Join(missing, ", ")
+}
+
 // missingGeofiles lists the databases the core at coreBinary needs for cfg that the panel
 // has yet to download.
 func missingGeofiles(cfg *xray.Config, coreBinary string) []string {
-	named := map[string]struct{}{}
-	add := func(name string) { named[name] = struct{}{} }
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
-	visitStartupGeofiles(cfg, coreBinary, add)
-	var missing []string
-	for name := range named {
-		if fetchedOnDemand(name) {
-			missing = append(missing, name)
+	missing := map[string]struct{}{}
+	visitNeededGeofiles(cfg, coreBinary, func(name string, shipped bool) {
+		if !shipped && fetchedOnDemand(name) {
+			missing[name] = struct{}{}
 		}
-	}
-	slices.Sort(missing)
-	return missing
+	})
+	return slices.Sorted(maps.Keys(missing))
 }
 
 // downloadMissingGeofilesContext coalesces concurrent geofile downloads through
