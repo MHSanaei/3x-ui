@@ -16,7 +16,86 @@ beforeEach(() => {
   vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', {}));
   vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', null));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('sends preview and reserve as JSON bodies through the real HTTP client', async () => {
+  vi.mocked(HttpUtil.post).mockRestore();
+  const sent: { url: string; type: string | null; body: unknown }[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit) => {
+      const reply = (success: boolean, obj: unknown) =>
+        new Response(JSON.stringify({ success, msg: success ? '' : 'invalid move request', obj }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      if (url.endsWith('/csrf-token')) return reply(true, 'token');
+      let body: unknown;
+      try {
+        body = JSON.parse(String(init.body));
+      } catch {
+        return reply(false, null);
+      }
+      sent.push({ url, type: new Headers(init.headers).get('Content-Type'), body });
+      const outcome = {
+        operationId: 'op',
+        inboundId: 11,
+        phase: 'reserved',
+        sourceNodeId: 2,
+        targetNodeId: 0,
+        step: '',
+      };
+      if (url.endsWith('/preview')) {
+        return reply(true, {
+          ...outcome,
+          clientCount: 1,
+          port: 443,
+          wasEnabled: false,
+          sourceName: 'Edge',
+          targetName: 'Master',
+          snapshotDigest: 'digest-1',
+          sourceAddress: 'edge.example.test',
+          targetAddress: 'master.example.test',
+        });
+      }
+      return reply(true, outcome);
+    }),
+  );
+  const user = userEvent.setup();
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MoveInboundModal
+        record={new DBInbound({ id: 11, nodeId: 2, protocol: 'vless', port: 443 })}
+        nodes={[{ id: 2, name: 'Edge', enable: true } as NodeRecord]}
+        onClose={() => {}}
+        onMoved={async () => {}}
+      />
+    </ConfigProvider>,
+  );
+  await user.selectOptions(
+    await screen.findByRole('combobox', { name: 'Destination' }),
+    screen.getByRole('option', { name: 'Master' }),
+  );
+  await user.click(screen.getByRole('button', { name: 'Preview move' }));
+  await waitFor(() => expect(screen.getByText(/master\.example\.test:443/)).toBeVisible());
+  await user.click(screen.getByRole('button', { name: 'Reserve move' }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+
+  expect(sent).toEqual([
+    {
+      url: '/panel/api/inbounds/move/11/preview',
+      type: 'application/json',
+      body: { destinationId: 0 },
+    },
+    {
+      url: '/panel/api/inbounds/move/11/reserve',
+      type: 'application/json',
+      body: { destinationId: 0, snapshotDigest: 'digest-1' },
+    },
+  ]);
+});
 
 it('previews a move before reserving it and refreshes the inbound after completion', async () => {
   const endpoint = '/panel/api/inbounds/move/11';
@@ -97,7 +176,7 @@ it('previews a move before reserving it and refreshes the inbound after completi
     expect(post).toHaveBeenCalledWith(
       `${endpoint}/reserve`,
       { destinationId: 2, snapshotDigest: 'confirmed-preview' },
-      expect.anything(),
+      expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }),
     );
     await user.click(await screen.findByRole('button', { name: 'Start move' }));
     await waitFor(() => expect(screen.getByText(/Moved to Edge\./)).toBeVisible(), {
@@ -208,7 +287,7 @@ it.each([
       expect(post).toHaveBeenCalledWith(
         '/panel/api/inbounds/move/11/preview',
         { destinationId: target, snapshotDigest: undefined },
-        expect.anything(),
+        expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }),
       );
       expect(post).toHaveBeenCalledTimes(1);
     } finally {

@@ -27,6 +27,7 @@ import type { DBInbound } from '@/models/dbinbound';
 const PAGE_SIZE = 100;
 const CANDIDATES = '/panel/api/clients/detachCandidates';
 const DETACH = '/panel/api/clients/bulkDetach';
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 interface DetachClientsModalProps {
   open: boolean;
@@ -144,7 +145,7 @@ function DetachClientPicker({
       const response = await HttpUtil.post<FrozenSelection>(
         CANDIDATES + '/freeze',
         { inboundId: id },
-        { signal: operation.signal, silent: true },
+        { headers: JSON_HEADERS, signal: operation.signal, silent: true },
       );
       if (operation.signal.aborted) return;
       if (!response?.success || !response.obj?.scopeToken) {
@@ -180,7 +181,7 @@ function DetachClientPicker({
         const response = await HttpUtil.post<{ jobId: string }>(
           DETACH,
           { inboundIds: [id], selection, requestId: requestId.current },
-          { signal: operation.signal, silent: true },
+          { headers: JSON_HEADERS, signal: operation.signal, silent: true },
         );
         if (operation.signal.aborted) return;
         if (!response?.success || !response.obj?.jobId) {
