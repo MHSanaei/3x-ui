@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"encoding/json"
@@ -513,6 +514,48 @@ func (s *SettingService) saveSetting(key string, value string) error {
 // DisablePostgresAutoMaintenanceOn forces the activation switch off after a restore or migration.
 func DisablePostgresAutoMaintenanceOn(db *gorm.DB) error {
 	return saveSettingOn(db, pgmaintenance.EnabledSettingKey, "false")
+}
+
+// SetPostgresAutoMaintenanceEnabled updates only the maintenance enable switch,
+// preserving the configured schedule and all unrelated settings.
+func (s *SettingService) SetPostgresAutoMaintenanceEnabled(enabled bool) error {
+	return s.saveSetting(pgmaintenance.EnabledSettingKey, strconv.FormatBool(enabled))
+}
+
+// EnableVerifiedPostgresAutoMaintenance checks the switch before changing the single setting.
+func (s *SettingService) EnableVerifiedPostgresAutoMaintenance(ctx context.Context, expected *bool) error {
+	db := database.GetDB().WithContext(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("LOCK TABLE public.settings IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		const key = pgmaintenance.EnabledSettingKey
+		var rows []model.Setting
+		if err := tx.Table("public.settings").Where("key = ?", key).Limit(2).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) > 1 {
+			return errors.New("duplicate PostgreSQL maintenance settings")
+		}
+		enabled := len(rows) == 1 && rows[0].Value == "true"
+		if expected != nil && enabled != *expected {
+			return errors.New("PostgreSQL maintenance setting changed during setup")
+		}
+		if enabled {
+			return nil
+		}
+		if len(rows) == 0 {
+			return tx.Table("public.settings").Create(&model.Setting{Key: key, Value: "true"}).Error
+		}
+		return tx.Table("public.settings").Where("id = ?", rows[0].Id).UpdateColumn("value", "true").Error
+	})
+	if err == nil {
+		InvalidateSettingKey(pgmaintenance.EnabledSettingKey)
+	}
+	return err
 }
 
 func saveSettingOn(db *gorm.DB, key string, value string) error {

@@ -1,6 +1,7 @@
 [Unit]
 Description=Run the 3x-ui PostgreSQL maintenance scheduling check every minute
 ConditionPathExists=/etc/3x-ui/postgres-maintenance/enrollment.json
+ConditionPathExists=!/etc/3x-ui/postgres-maintenance/publication.in_progress
 
 [Timer]
 OnCalendar=*-*-* *:*:00

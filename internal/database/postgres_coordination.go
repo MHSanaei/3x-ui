@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 )
@@ -113,6 +114,67 @@ func (c *PostgresCoordination) Check(ctx context.Context) error {
 		return ErrMaintenanceUnavailable
 	}
 	return c.lease.CheckRuntimeConnection(ctx)
+}
+
+// PostgresCoordinationOwner identifies the live PostgreSQL backend holding exclusive coordination.
+type PostgresCoordinationOwner struct {
+	PID          int32
+	BackendStart int64
+}
+
+// ExclusiveOwner returns the live backend identity for an exclusively held coordination lease.
+func (c *PostgresCoordination) ExclusiveOwner(ctx context.Context) (PostgresCoordinationOwner, error) {
+	if c == nil || c.lease == nil || c.lock == nil {
+		return PostgresCoordinationOwner{}, ErrMaintenanceUnavailable
+	}
+	c.lock.mu.Lock()
+	held := c.lock.held && c.lock.exclusive
+	c.lock.mu.Unlock()
+	if !held {
+		return PostgresCoordinationOwner{}, ErrMaintenanceUnavailable
+	}
+	if err := c.Check(ctx); err != nil {
+		return PostgresCoordinationOwner{}, err
+	}
+	fence, err := c.lease.postgresFence(false)
+	if err != nil {
+		return PostgresCoordinationOwner{}, err
+	}
+	return PostgresCoordinationOwner{PID: fence.pid, BackendStart: fence.start}, nil
+}
+
+type sqlRowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// VerifyExclusivePostgresCoordination proves owner holds both advisory locks on q's database.
+func VerifyExclusivePostgresCoordination(ctx context.Context, q sqlRowQuerier, owner PostgresCoordinationOwner) error {
+	if owner.PID <= 0 || owner.BackendStart <= 0 {
+		return ErrMaintenanceUnavailable
+	}
+	var held bool
+	err := q.QueryRowContext(ctx, `SELECT
+		EXISTS (
+			SELECT 1 FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS s USING (pid)
+			WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted
+			  AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+			  AND l.classid = $1 AND l.objid = $2 AND l.objsubid = 1
+			  AND l.pid = $3 AND (extract(epoch FROM s.backend_start) * 1000000)::bigint = $4
+		) AND EXISTS (
+			SELECT 1 FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS s USING (pid)
+			WHERE l.locktype = 'advisory' AND l.mode = 'ExclusiveLock' AND l.granted
+			  AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+			  AND l.classid = $5 AND l.objid = $6 AND l.objsubid = 1
+			  AND l.pid = $3 AND (extract(epoch FROM s.backend_start) * 1000000)::bigint = $4
+		)`,
+		uint64(postgresMaintenanceKey)>>32, uint32(postgresMaintenanceKey&0xffffffff),
+		owner.PID, owner.BackendStart,
+		uint64(postgresBackupMaintenanceKey)>>32, uint32(postgresBackupMaintenanceKey&0xffffffff),
+	).Scan(&held)
+	if err != nil || !held {
+		return errors.Join(ErrMaintenanceUnavailable, err)
+	}
+	return nil
 }
 
 func (c *PostgresCoordination) Close() error {

@@ -287,19 +287,23 @@ func xrayAssetDirs() []string {
 func xrayBaseDependencyPaths() (map[string]struct{}, func(string)) {
 	paths := map[string]struct{}{xray.GetBinaryPath(): {}}
 	assetDirs := xrayAssetDirs()
-	asset := func(name string) {
-		if name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:") {
-			for _, directory := range assetDirs {
-				paths[filepath.Join(directory, name)] = struct{}{}
-			}
-		}
-	}
+	asset := xrayAssetPathAdder(paths, assetDirs)
 	asset("geoip.dat")
 	asset("geosite.dat")
 	return paths, asset
 }
 
-func hashDependencyPaths(paths map[string]struct{}) [32]byte {
+func xrayAssetPathAdder(paths map[string]struct{}, dirs []string) func(string) {
+	return func(name string) {
+		if name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:") {
+			for _, directory := range dirs {
+				paths[filepath.Join(directory, name)] = struct{}{}
+			}
+		}
+	}
+}
+
+func hashDependencyPaths(paths, scheduled map[string]struct{}) [32]byte {
 	sum := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		info, err := os.Stat(path)
@@ -309,6 +313,21 @@ func hashDependencyPaths(paths map[string]struct{}) [32]byte {
 			_, _ = fmt.Fprintf(sum, "%q %d %d %d\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 		}
 	}
+	// A schedule-only refresh replaces regular files without changing startup eligibility.
+	for _, path := range slices.Sorted(maps.Keys(scheduled)) {
+		if _, ordinary := paths[path]; ordinary {
+			continue
+		}
+		info, err := os.Stat(path)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(sum, "%q unavailable\n", path)
+		case info.Mode().IsRegular():
+			_, _ = fmt.Fprintf(sum, "%q regular\n", path)
+		default:
+			_, _ = fmt.Fprintf(sum, "%q nonregular\n", path)
+		}
+	}
 	var digest [32]byte
 	sum.Sum(digest[:0])
 	return digest
@@ -316,7 +335,7 @@ func hashDependencyPaths(paths map[string]struct{}) [32]byte {
 
 func xrayBaseDependencies() [32]byte {
 	paths, _ := xrayBaseDependencyPaths()
-	return hashDependencyPaths(paths)
+	return hashDependencyPaths(paths, nil)
 }
 
 // File installation and TLS renewal can fix an unchanged database config.
@@ -324,11 +343,12 @@ func xrayBaseDependencies() [32]byte {
 func xrayCandidateDependencies(config *xray.Config) [32]byte {
 	paths, asset := xrayBaseDependencyPaths()
 	scanXrayConfigFiles(config, paths, asset)
-	return hashDependencyPaths(paths)
+	scheduled := map[string]struct{}{}
+	visitScheduledGeofiles(config, xrayAssetPathAdder(scheduled, xrayAssetDirs()))
+	return hashDependencyPaths(paths, scheduled)
 }
 
-// scanXrayConfigFiles walks every section of a config that can name a file on disk:
-// certificates go to paths, and each geo database a rule names goes to asset.
+// scanXrayConfigFiles finds ordinary certificate and geo database dependencies.
 func scanXrayConfigFiles(config *xray.Config, paths map[string]struct{}, asset func(string)) {
 	if config == nil {
 		return

@@ -629,7 +629,7 @@ func loadServiceEnvFile() {
 // main is the entry point of the 3x-ui application.
 // It parses command-line arguments to run the web server, migrate database, or update settings.
 func main() {
-	if len(os.Args) < 2 || (os.Args[1] != "pg-maint" && os.Args[1] != "pg-maint-enroll" && os.Args[1] != "pg-maint-recover") {
+	if len(os.Args) < 2 || !strings.HasPrefix(os.Args[1], "pg-maint") {
 		loadServiceEnvFile()
 	}
 
@@ -668,6 +668,7 @@ func main() {
 	var tgbotchatid string
 	var enabletgbot bool
 	var tgbotRuntime string
+	var enablePgMaint bool
 	var reset bool
 	var show bool
 	var getCert bool
@@ -694,6 +695,7 @@ func main() {
 	settingCmd.StringVar(&tgbotRuntime, "tgbotRuntime", "", "Set cron time for Telegram bot notifications")
 	settingCmd.StringVar(&tgbotchatid, "tgbotchatid", "", "Set chat ID for Telegram bot notifications")
 	settingCmd.BoolVar(&enabletgbot, "enabletgbot", false, "Enable notifications via Telegram bot")
+	settingCmd.BoolVar(&enablePgMaint, "enablePostgresAutoMaintenance", false, "Enable automatic PostgreSQL clients maintenance (preserves schedule and other settings)")
 
 	oldUsage := flag.Usage
 	flag.Usage = func() {
@@ -724,9 +726,15 @@ func main() {
 	case "pg-maint":
 		runPostgresMaintenance()
 	case "pg-maint-enroll":
-		enrollPostgresMaintenance()
+		enrollPostgresMaintenance(os.Args[2:])
 	case "pg-maint-recover":
 		recoverPostgresMaintenance()
+	case "pg-maint-setup":
+		runPostgresMaintenanceSetup(os.Args[2:])
+	case "pg-maint-admin":
+		runPostgresMaintenanceAdmin(os.Args[2:])
+	case "pg-maint-status":
+		runPostgresMaintenanceStatus(os.Args[2:])
 	case "migrate-db":
 		if err := migrateDbCmd.Parse(os.Args[2:]); err != nil {
 			fmt.Println(err)
@@ -772,6 +780,11 @@ func main() {
 		if rest := settingCmd.Args(); len(rest) > 0 {
 			fmt.Printf("warning: ignored %q and any flags after it; put flags before positional arguments\n", strings.Join(rest, " "))
 		}
+		if enablePgMaint {
+			runPostgresMaintenanceSetup([]string{"--phase=enable"})
+			return
+		}
+
 		err = withCLIWorkingDatabase(func() error {
 			if reset {
 				if err := resetSetting(); err != nil {
@@ -801,6 +814,7 @@ func main() {
 			if enabletgbot {
 				updateTgbotEnableSts(enabletgbot)
 			}
+
 			return nil
 		})
 		if err != nil {
@@ -852,21 +866,8 @@ func runPostgresMaintenance() {
 	}
 }
 
-func enrollPostgresMaintenance() {
-	cfg, err := pgmaintenance.LoadRunnerConfig()
-	if err != nil {
-		log.Printf("postgres maintenance enroll: %s", pgmaintenance.SanitizeError(err))
-		os.Exit(1)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	enrollment, _, err := pgmaintenance.Enroll(ctx, cfg)
-	if err != nil {
-		log.Printf("postgres maintenance enroll: %s", pgmaintenance.SanitizeError(err))
-		os.Exit(1)
-	}
-	log.Printf("postgres maintenance enrolled database=%s host=%s port=%d pg_repack=%s pgstattuple=%s",
-		enrollment.Database, enrollment.Host, enrollment.Port, enrollment.PgRepackVersion, enrollment.PgstattupleVersion)
+func enrollPostgresMaintenance(args []string) {
+	runPostgresMaintenanceEnroll(args)
 }
 
 func recoverPostgresMaintenance() {
@@ -897,6 +898,8 @@ Commands:
                    verify host prerequisites and write protected runner enrollment
     pg-maint-recover
                    verify cleanup and clear Recovery required state explicitly
+    pg-maint-status
+                   report host PostgreSQL maintenance setup and readiness status
     setting        set settings
     install-awg-kernel
                    build and install the AmneziaWG kernel module (required for

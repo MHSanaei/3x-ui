@@ -449,7 +449,13 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
               <SettingListItem
                 paddings="small"
                 title={t('pages.settings.postgresMaintenance.title')}
-                description={t('pages.settings.postgresMaintenance.descriptionText')}
+                description={
+                  allSetting.postgresAutoMaintenanceStatus === 'not_configured' ||
+                  (allSetting.postgresAutoMaintenanceEnabled &&
+                    allSetting.postgresAutoMaintenanceStatus === 'disabled')
+                    ? `${t('pages.settings.postgresMaintenance.descriptionText')} ${t('pages.settings.postgresMaintenance.setupHint')}`
+                    : t('pages.settings.postgresMaintenance.descriptionText')
+                }
                 badge={
                   <Tag
                     color={

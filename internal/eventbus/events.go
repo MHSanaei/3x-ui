@@ -85,15 +85,21 @@ type ClientTrafficUsage struct {
 	Bytes int64
 }
 
-// SubLeakData reports one subscription fetched from too many distinct client addresses.
+// SubLeakData reports subscriptions one check found fetched from more than LimitIPs distinct
+// addresses within WindowHours. What does not fit one alert follows in the next.
 type SubLeakData struct {
-	Fingerprint           string
+	Subscriptions []SubLeak
+	LimitIPs      int
+	WindowHours   int
+}
+
+// SubLeak is one such subscription. Label stands for it without being its bearer id.
+type SubLeak struct {
+	Label                 string
 	Emails                []string
 	MoreEmails            int
 	MoreEmailsApprox      bool
 	DistinctIPs           int
 	DistinctIPsLowerBound bool
-	LimitIPs              int
-	WindowHours           int
 	SampleIPs             []string
 }
