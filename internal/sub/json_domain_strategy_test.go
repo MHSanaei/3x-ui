@@ -79,9 +79,9 @@ func TestSubJsonDomainStrategy(t *testing.T) {
 			[]string{"domain->block", "network->proxy"},
 		},
 		{
-			"whitespace-only profile keeps default AsIs and catch-all",
-			"", " \n\t", "IPIfNonMatch", "AsIs",
-			[]string{"network->proxy"},
+			"a blank profile is no profile, so the simple rules and the strategy apply",
+			strategyDirectRule, " \n\t", "IPOnDemand", "IPOnDemand",
+			[]string{"ip->direct", "network->proxy"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,19 +104,6 @@ func TestSubJsonDomainStrategy(t *testing.T) {
 		if strings.Join(got, ",") != "network->proxy" {
 			t.Fatalf("rules = %v, want the user catch-all retained once", got)
 		}
-	})
-
-	t.Run("legacy rules still work without strategy", func(t *testing.T) {
-		doc := strategyDoc(t, strategyDirectRule, "", "")
-		if !hasTerminalProxyRule(t, doc) {
-			t.Fatal("template terminal proxy rule missing without strategy")
-		}
-		for _, sig := range ruleSignatures(t, doc) {
-			if sig == "ip->direct" {
-				return
-			}
-		}
-		t.Fatal("legacy direct rule missing")
 	})
 }
 

@@ -20,6 +20,7 @@ import type { ColumnsType } from 'antd/es/table';
 
 import { SizeFormatter } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
+import { isOutboundDisabled } from '@/lib/xray/outbound-availability';
 import { isOutboundProtocol, OutboundProtocols as Protocols } from '@/schemas/primitives';
 import type {
   OutboundTestMode,
@@ -187,7 +188,7 @@ export function useOutboundColumns({
               <Switch
                 size="small"
                 aria-label={`${t('enable')} ${record.tag ?? ''}`.trim()}
-                checked={record.enabled !== false}
+                checked={!isOutboundDisabled(record)}
                 onChange={(checked) => toggleOutbound(index, checked)}
               />
               <Tooltip title={record.tag}>

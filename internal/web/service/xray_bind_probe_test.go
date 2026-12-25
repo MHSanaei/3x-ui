@@ -600,7 +600,7 @@ func TestV6OnlyPairConflictsAgainstTheRunningCore(t *testing.T) {
 	)
 	for _, tc := range []struct{ name, wanted, running, refusal string }{
 		{"already served without v6only", strings.Replace(lost, `"network":"tcp"`, `"network":"ws"`, 1), lost, ""},
-		{"served with v6only until now", lost, applied, "sockopt.v6only is not effective"},
+		{"served with v6only until now", lost, applied, `sockopt.v6only is not effective on "v6", so it cannot share the port with "v4"`},
 		{
 			"unreadable old options cannot establish IPv4 coverage",
 			lost, strings.Replace(applied, `"V6Only"`, `"customSockopt":[null],"V6Only"`, 1), "sockopt.v6only is not effective",

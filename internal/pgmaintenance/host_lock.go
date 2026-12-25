@@ -36,6 +36,33 @@ func provisionHostLock(e Enrollment) error {
 	return errors.Join(f.Chmod(0o644), f.Close())
 }
 
+// createHostLockExclusive creates and exclusively locks a brand-new host lock inode.
+// It fails if the file already exists so a failed first enrollment never unlinks an existing inode.
+func createHostLockExclusive(ctx context.Context, e Enrollment, uid, gid int) (*os.File, error) {
+	path := hostLockPath(e.Host, e.Port, e.Database)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if uid >= 0 && gid >= 0 {
+		if chownErr := f.Chown(uid, gid); chownErr != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return nil, chownErr
+		}
+	}
+	if err := errors.Join(f.Chmod(0o644), f.Close()); err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	lock, err := acquireHostLock(ctx, path, true)
+	if err != nil {
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return lock, nil
+}
+
 func acquireHostLock(ctx context.Context, path string, exclusive bool) (*os.File, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

@@ -217,7 +217,7 @@ type RemoteInboundOption struct {
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 	generation := database.ConnectionGeneration()
 	return &Remote{
-		node:                      cloneRemoteNode(n),
+		node:                      cloneRemoteNode(withOpenToken(n)),
 		dbGeneration:              generation,
 		maxResponseBytes:          maxRemoteResponseBytes,
 		maxSnapshotAggregateBytes: maxSnapshotAggregateBytes,
@@ -232,6 +232,10 @@ func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 
 // MatchesDeliveryEnrollment checks the immutable peer selected for dispatch.
 func (r *Remote) MatchesDeliveryEnrollment(node *model.Node) bool {
+	if node == nil {
+		return false
+	}
+	node = withOpenToken(node)
 	return r.dbGeneration == database.ConnectionGeneration() &&
 		SameNodeEnrollment(r.node, node) && r.node.Guid == node.Guid
 }
@@ -1622,16 +1626,24 @@ func (r *Remote) RestartPanel(ctx context.Context) error {
 }
 
 // UpdatePanel asks the node to run its own official self-updater (update.sh)
-// and restart onto the latest release. The node returns as soon as the job is
-// launched; the new version surfaces on the next heartbeat. When dev is true the
-// node is moved to the rolling dev channel instead of the latest stable release.
+// and restart onto the latest release. When dev is true it sends an explicit
+// dev override; when false it preserves legacy omission (node uses its setting).
 func (r *Remote) UpdatePanel(ctx context.Context, dev bool) error {
-	var body any
 	if dev {
+		return r.UpdatePanelWithChannel(ctx, ptrBool(true))
+	}
+	return r.UpdatePanelWithChannel(ctx, nil)
+}
+
+// UpdatePanelWithChannel triggers the node's self-updater with an optional explicit dev flag.
+// A nil dev omits the field; non-nil sends explicit true or false via protobuf or form fallback.
+func (r *Remote) UpdatePanelWithChannel(ctx context.Context, dev *bool) error {
+	var body any
+	if dev != nil {
 		if r.nodeSupportsProtobuf() {
-			body = &nodepb.UpdatePanelRequest{Dev: ptrBool(true)}
+			body = &nodepb.UpdatePanelRequest{Dev: dev}
 		} else {
-			body = url.Values{"dev": {"true"}}
+			body = url.Values{"dev": {strconv.FormatBool(*dev)}}
 		}
 	}
 	_, err := r.do(ctx, http.MethodPost, "panel/api/server/updatePanel", body)

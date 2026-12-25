@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -35,8 +36,8 @@ func TestRealityWatchSaveRefusesAnUnreadableConfig(t *testing.T) {
 	stubRealityWatch(t, nil, nil)
 	ib := realityInbound(t, 4449, "a.example:443", "a.example")
 	breakRealityWatchConfig(t)
-	if _, err := (&RealityWatchService{}).SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); err == nil {
-		t.Error("SaveConfig succeeded over a config it could not read")
+	if _, err := (&RealityWatchService{}).SaveConfig(ib.Id, RealityWatchEntry{Auto: true, Spares: []string{"b.example:443"}}); !errors.Is(err, errRealityWatchConfig) {
+		t.Errorf("SaveConfig over a config it could not read = %v, want %v", err, errRealityWatchConfig)
 	}
 	requireBrokenRealityWatchConfigKept(t)
 }
@@ -49,8 +50,8 @@ func TestRealityWatchSwitchRefusesAnUnreadableConfig(t *testing.T) {
 		run  func(t *testing.T, s *RealityWatchService, id int)
 	}{
 		{"manual", func(t *testing.T, s *RealityWatchService, id int) {
-			if _, err := s.SwitchTo(context.Background(), id, "b.example:443"); err == nil {
-				t.Error("SwitchTo succeeded over a config it could not read")
+			if _, err := s.SwitchTo(context.Background(), id, "b.example:443"); !errors.Is(err, errRealityWatchConfig) {
+				t.Errorf("SwitchTo over a config it could not read = %v, want %v", err, errRealityWatchConfig)
 			}
 		}},
 		{"automatic", func(t *testing.T, s *RealityWatchService, _ int) {

@@ -134,10 +134,13 @@ func fetchedOnDemand(name string) bool {
 	return geofilesInstallIntoCoreAssets() && !xrayAssetExists(name)
 }
 
-// missingGeofiles lists the databases cfg names that the panel has yet to download.
-func missingGeofiles(cfg *xray.Config) []string {
+// missingGeofiles lists the databases the core at coreBinary needs for cfg that the panel
+// has yet to download.
+func missingGeofiles(cfg *xray.Config, coreBinary string) []string {
 	named := map[string]struct{}{}
-	scanXrayConfigFiles(cfg, map[string]struct{}{}, func(name string) { named[name] = struct{}{} })
+	add := func(name string) { named[name] = struct{}{} }
+	scanXrayConfigFiles(cfg, map[string]struct{}{}, add)
+	visitStartupGeofiles(cfg, coreBinary, add)
 	var missing []string
 	for name := range named {
 		if fetchedOnDemand(name) {
@@ -150,11 +153,11 @@ func missingGeofiles(cfg *xray.Config) []string {
 
 // downloadMissingGeofilesContext coalesces concurrent geofile downloads through
 // xrayGeofileFetches and stops waiting if ctx is canceled.
-func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config) error {
+func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config, coreBinary string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	missing := missingGeofiles(cfg)
+	missing := missingGeofiles(cfg, coreBinary)
 	if len(missing) == 0 {
 		return nil
 	}
@@ -190,7 +193,7 @@ func downloadMissingGeofilesContext(ctx context.Context, cfg *xray.Config) error
 // awaitGeofiles refuses a config whose databases are still missing and downloads them in
 // the background: the caller holds the Xray lifecycle lock, and one database is 87 MB.
 func (s *XrayService) awaitGeofiles(cfg *xray.Config) error {
-	missing := missingGeofiles(cfg)
+	missing := missingGeofiles(cfg, xray.GetBinaryPath())
 	if len(missing) == 0 {
 		return nil
 	}

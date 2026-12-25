@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -26,6 +27,18 @@ func isTrustedForwardedRequest(c *gin.Context) bool {
 	return ok && clientip.Trusted(remoteIP, trustedProxyCIDRs())
 }
 
+func isTrustedForwardedRequestWithContext(c *gin.Context, ctx context.Context) bool {
+	remoteIP, ok := clientip.Parse(c.Request.RemoteAddr)
+	if !ok {
+		return false
+	}
+	trusted, err := trustedProxyCIDRsWithContext(ctx)
+	if err != nil {
+		return false
+	}
+	return clientip.Trusted(remoteIP, trusted)
+}
+
 func trustedProxyCIDRs() (trusted string) {
 	trusted = service.DefaultTrustedProxyCIDRs
 	defer func() {
@@ -36,6 +49,21 @@ func trustedProxyCIDRs() (trusted string) {
 		trusted = value
 	}
 	return trusted
+}
+
+func trustedProxyCIDRsWithContext(ctx context.Context) (string, error) {
+	if ctx == nil {
+		return trustedProxyCIDRs(), nil
+	}
+	settingService := service.SettingService{}
+	value, err := settingService.GetTrustedProxyCIDRsWithContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(value) != "" {
+		return value, nil
+	}
+	return service.DefaultTrustedProxyCIDRs, nil
 }
 
 // jsonMsg sends a JSON response with a message and error status.

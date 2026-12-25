@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	TargetTable = "public.clients"
+	TargetSchema = "public"
+	TargetTable  = TargetSchema + ".clients"
 
 	DetectorMinRelationBytes = int64(128 << 20)
 	DetectorMinFreePercent   = 70.0
@@ -83,8 +84,27 @@ type BloatApprox struct {
 	FreePercent  float64
 }
 
+// ClientsSchema names the schema an unqualified "clients" resolves to on q, which is how the
+// panel's own queries find the table: a DSN with a search_path keeps it outside public.
+func ClientsSchema(ctx context.Context, q QueryRower) (string, bool, error) {
+	var schema string
+	err := q.QueryRowContext(ctx, `SELECT n.nspname
+	FROM pg_catalog.pg_class c
+	JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.oid = pg_catalog.to_regclass('clients')`).Scan(&schema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return schema, err == nil, err
+}
+
 // InspectBloatStats reads cheap catalog/statistics information without scanning the table.
 func InspectBloatStats(ctx context.Context, q QueryRower) (BloatStats, bool, error) {
+	return InspectBloatStatsIn(ctx, q, TargetSchema)
+}
+
+// InspectBloatStatsIn is InspectBloatStats for the clients table of another schema.
+func InspectBloatStatsIn(ctx context.Context, q QueryRower, schema string) (BloatStats, bool, error) {
 	var stats BloatStats
 	var statsReset sql.NullTime
 	err := q.QueryRowContext(ctx, `SELECT
@@ -101,7 +121,7 @@ func InspectBloatStats(ctx context.Context, q QueryRower) (BloatStats, bool, err
 	FROM pg_class c
 	JOIN pg_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
-	WHERE n.nspname = 'public' AND c.relname = 'clients'`).Scan(
+	WHERE n.nspname = $1 AND c.relname = 'clients'`, schema).Scan(
 		&stats.Relkind,
 		&stats.RelationBytes,
 		&stats.HeapBytes,
@@ -126,15 +146,20 @@ func InspectBloatStats(ctx context.Context, q QueryRower) (BloatStats, bool, err
 // InspectBloatApprox verifies the extension-owned pgstattuple_approx function
 // and reads its approximate metrics. It never falls back to exact pgstattuple scans.
 func InspectBloatApprox(ctx context.Context, q QueryRower) (BloatApprox, string, error) {
-	schema, reason, err := inspectPgstattupleFunction(ctx, q)
+	return InspectBloatApproxIn(ctx, q, TargetSchema)
+}
+
+// InspectBloatApproxIn is InspectBloatApprox for the clients table of another schema.
+func InspectBloatApproxIn(ctx context.Context, q QueryRower, schema string) (BloatApprox, string, error) {
+	extension, reason, err := inspectPgstattupleFunction(ctx, q)
 	if err != nil || reason != "" {
 		return BloatApprox{}, reason, err
 	}
 
 	var out BloatApprox
 	query := fmt.Sprintf("SELECT table_len, approx_tuple_percent, approx_free_space, approx_free_percent FROM %s.pgstattuple_approx(pg_catalog.to_regclass($1))",
-		pgx.Identifier{schema}.Sanitize())
-	if err := q.QueryRowContext(ctx, query, TargetTable).Scan(
+		pgx.Identifier{extension}.Sanitize())
+	if err := q.QueryRowContext(ctx, query, pgx.Identifier{schema, "clients"}.Sanitize()).Scan(
 		&out.TableBytes, &out.TuplePercent, &out.FreeBytes, &out.FreePercent,
 	); err != nil {
 		return BloatApprox{}, "", err

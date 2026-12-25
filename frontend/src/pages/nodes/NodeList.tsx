@@ -48,14 +48,18 @@ import { routingRefusalText } from './sharedRouting';
 import type { NodeTelemetry } from '@/generated/types';
 import { SizeFormatter } from '@/utils';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { isPanelUpdateAvailable } from '@/lib/panel-version';
+import {
+  isNodePanelUpdateAvailable,
+  supportsExplicitUpdateChannel,
+  type ChannelLatestVersions,
+} from '@/lib/panel-version';
 import './NodeList.css';
 
 interface NodeListProps {
   nodes: NodeRecord[];
   nodesUpdatedAt?: number;
   loading?: boolean;
-  latestVersion?: string;
+  latestVersions?: ChannelLatestVersions;
   selectedIds: number[];
   onSelectionChange: (ids: number[]) => void;
   onAdd: () => void;
@@ -74,7 +78,7 @@ interface NodeListProps {
 const noRestarts: ReadonlySet<number> = new Set();
 
 function isUpdateEligible(n: NodeRecord): boolean {
-  return !!n.enable && n.status === 'online';
+  return !!n.enable && n.status === 'online' && supportsExplicitUpdateChannel(n.panelVersion);
 }
 
 // A node also serves clients on inbounds this panel does not sync; when it reports
@@ -118,18 +122,19 @@ function hasXrayProblem(status?: string, xrayState?: string, xrayError?: string)
 }
 
 // Frozen errors of a disabled row are excluded from problem display: heartbeat stops
-// probing it. Otherwise both errors join with " · "; icon color prefers the probe error.
+// probing it. The icon color prefers the probe error.
 function statusIssue(
   status: string | undefined,
   record: Pick<NodeRecord, 'xrayState' | 'xrayError' | 'lastError'>,
 ) {
-  if (status === 'disabled') return { tip: '', iconColor: 'var(--ant-color-warning)' };
+  if (status === 'disabled') return { errors: [], iconColor: 'var(--ant-color-warning)' };
   const xrayTip = hasXrayProblem(status, record.xrayState, record.xrayError)
     ? record.xrayError || ''
     : '';
-  const tip = [record.lastError, xrayTip].filter(Boolean).join(' · ');
+  const errors = [record.lastError?.trim(), xrayTip.trim()].filter(Boolean);
+  const distinctErrors = [...new Set(errors)];
   const iconColor = !record.lastError && xrayTip ? XRAY_ERROR_COLOR : 'var(--ant-color-warning)';
-  return { tip, iconColor };
+  return { errors: distinctErrors, iconColor };
 }
 
 function StatusDot({ status, xrayState, xrayError }: HealthProps) {
@@ -299,67 +304,97 @@ function HealthStatus({
     | 'lastError'
     | 'lastHeartbeat'
     | 'latencyMs'
+    | 'configDirty'
   >;
   relativeTime: (ts?: number) => string;
 }) {
   const { t } = useTranslation();
   const status = effectiveStatus(node);
-  const { tip, iconColor } = statusIssue(status, node);
+  const { errors, iconColor } = statusIssue(status, node);
+  const descriptionId = useId();
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const config = deriveConfigStatus(node);
+  const configTitle = t('pages.nodes.configState.title');
+  const configLabels = [t(config.labelKey)];
+  if (config.showSimultaneousPending) configLabels.push(t('pages.nodes.configSyncPending'));
+  const configDetails = config.details.map((detail) =>
+    detail.kind === 'reason' ? detail.value : `${t(detail.key)}${detail.suffix ?? ''}`,
+  );
+  const reportReason = config.details.find((detail) => detail.kind === 'reason')?.value;
+  const connectionError = errors.filter((error) => error !== reportReason).join(' · ');
+
   return (
-    <Tooltip
-      trigger={['hover', 'focus', 'click']}
-      title={
-        <div className="node-status-tooltip">
-          <h3>{t('pages.nodes.fleet.connectionDetails')}</h3>
-          {!node.transitive && (
-            <dl>
+    <>
+      <span id={descriptionId} hidden>
+        {[connectionError, configTitle, ...configLabels, ...configDetails]
+          .filter(Boolean)
+          .join(' ')}
+      </span>
+      <Tooltip
+        id={`${descriptionId}-tooltip`}
+        open={tooltipOpen}
+        onOpenChange={setTooltipOpen}
+        trigger={['hover', 'focus', 'click']}
+        title={
+          <div className="node-status-tooltip">
+            <h3>{t('pages.nodes.fleet.connectionDetails')}</h3>
+            {!node.transitive && (
+              <dl>
+                <div>
+                  <dt>{t('pages.nodes.latency')}</dt>
+                  <dd>{node.latencyMs ? node.latencyMs + ' ms' : '—'}</dd>
+                </div>
+                <div>
+                  <dt>{t('pages.nodes.lastHeartbeat')}</dt>
+                  <dd>{relativeTime(node.lastHeartbeat)}</dd>
+                </div>
+              </dl>
+            )}
+            {status === 'online' && node.xrayVersion && (
               <div>
-                <dt>{t('pages.nodes.latency')}</dt>
-                <dd>{node.latencyMs ? node.latencyMs + ' ms' : '—'}</dd>
+                {t('pages.nodes.xrayVersion')} · {node.xrayVersion}
               </div>
+            )}
+            {status === 'online' && node.xrayState && (
               <div>
-                <dt>{t('pages.nodes.lastHeartbeat')}</dt>
-                <dd>{relativeTime(node.lastHeartbeat)}</dd>
+                {t('pages.index.xrayStatus')} · {node.xrayState}
               </div>
-            </dl>
-          )}
-          {status === 'online' && node.xrayVersion && (
-            <div>
-              {t('pages.nodes.xrayVersion')} · {node.xrayVersion}
+            )}
+            {connectionError && <div>{connectionError}</div>}
+            <div className="node-status-configuration">
+              <h4>{configTitle}</h4>
+              {configLabels.map((label) => (
+                <div key={label}>{label}</div>
+              ))}
+              {configDetails.map((detail) => (
+                <div key={detail}>{detail}</div>
+              ))}
             </div>
-          )}
-          {status === 'online' && node.xrayState && (
-            <div>
-              {t('pages.index.xrayStatus')} · {node.xrayState}
-            </div>
-          )}
-          {tip && <div>{tip}</div>}
-        </div>
-      }
-    >
-      <button
-        type="button"
-        className={
-          'node-status-button' +
-          (status === 'online' && !hasXrayProblem(status, node.xrayState, node.xrayError)
-            ? ' node-status-healthy'
-            : '')
-        }
-        data-status={status}
-        aria-label={
-          status === 'online' && !hasXrayProblem(status, node.xrayState, node.xrayError)
-            ? t('pages.nodes.statusValues.online')
-            : undefined
+          </div>
         }
       >
-        <StatusText node={node} />
-        {tip ? (
-          <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />
-        ) : (
-          <InfoCircleOutlined className="node-status-info" aria-hidden />
-        )}
-      </button>
-    </Tooltip>
+        <button
+          type="button"
+          className={
+            'node-status-button' +
+            (status === 'online' && !hasXrayProblem(status, node.xrayState, node.xrayError)
+              ? ' node-status-healthy'
+              : '')
+          }
+          data-status={status}
+          aria-describedby={tooltipOpen ? undefined : descriptionId}
+        >
+          <StatusText node={node} />
+          {errors.length > 0 ? (
+            <ExclamationCircleOutlined style={{ color: iconColor }} aria-hidden />
+          ) : config.syncAttention ? (
+            <ClockCircleOutlined className="node-status-sync" aria-hidden />
+          ) : (
+            <InfoCircleOutlined className="node-status-info" aria-hidden />
+          )}
+        </button>
+      </Tooltip>
+    </>
   );
 }
 
@@ -374,9 +409,9 @@ type ConfigStatusDetail =
 
 interface ConfigStatusDerivation {
   labelKey: string;
-  color: string | undefined;
   details: ConfigStatusDetail[];
-  showSimultaneousPendingTag: boolean;
+  syncAttention?: boolean;
+  showSimultaneousPending?: boolean;
 }
 
 // One derivation feeds every render fact; paused/report outrank pending.
@@ -402,9 +437,8 @@ function deriveConfigStatus(node: ConfigStatusFields): ConfigStatusDerivation {
   if (!node.transitive && node.enable === false && node.configDirty) {
     return {
       labelKey: 'pages.nodes.configSyncPaused',
-      color: undefined,
+      syncAttention: true,
       details: [{ kind: 'key', key: 'pages.nodes.configState.pendingTip' }],
-      showSimultaneousPendingTag: false,
     };
   }
   if (hasReport) {
@@ -416,107 +450,50 @@ function deriveConfigStatus(node: ConfigStatusFields): ConfigStatusDerivation {
     }
     return {
       labelKey: 'pages.nodes.configState.xrayReport',
-      color: 'error',
       details,
-      showSimultaneousPendingTag: !node.transitive && node.enable !== false && !!node.configDirty,
+      showSimultaneousPending: !node.transitive && node.enable !== false && !!node.configDirty,
     };
   }
   if (!node.transitive && node.configDirty) {
     return {
       labelKey: 'pages.nodes.configSyncPending',
-      color: 'warning',
+      syncAttention: true,
       details: [{ kind: 'key', key: 'pages.nodes.configState.pendingTip' }],
-      showSimultaneousPendingTag: false,
     };
   }
   if (status !== 'online') {
     return {
       labelKey: unknown,
-      color: undefined,
       details: [{ kind: 'key', key: notOnlineTipKey }],
-      showSimultaneousPendingTag: false,
     };
   }
   if (xs === 'stop') {
     return {
       labelKey: unknown,
-      color: undefined,
       details: [stoppedDetail],
-      showSimultaneousPendingTag: false,
     };
   }
   if (node.transitive) {
     return {
       labelKey: unknown,
-      color: undefined,
       details: [{ kind: 'key', key: 'pages.nodes.configState.subNodeTip' }],
-      showSimultaneousPendingTag: false,
     };
   }
   if (node.configDirty === false) {
     return {
       labelKey: 'pages.nodes.configState.masterSyncClear',
-      color: undefined,
       details: [{ kind: 'key', key: 'pages.nodes.configState.masterSyncClearTip' }],
-      showSimultaneousPendingTag: false,
     };
   }
   return {
     labelKey: unknown,
-    color: undefined,
     details: [
       {
         kind: 'key',
         key: xs ? 'pages.nodes.configState.noSyncStateTip' : 'pages.nodes.configState.noStateTip',
       },
     ],
-    showSimultaneousPendingTag: false,
   };
-}
-
-function ConfigStatus({ node }: { node: ConfigStatusFields }) {
-  const { t } = useTranslation();
-  const descriptionId = useId();
-  const [tooltipOpen, setTooltipOpen] = useState(false);
-  const derivation = deriveConfigStatus(node);
-  const label = t(derivation.labelKey);
-  const details = derivation.details.map((detail) =>
-    detail.kind === 'reason' ? detail.value : `${t(detail.key)}${detail.suffix ?? ''}`,
-  );
-
-  return (
-    <div className="node-config-status">
-      <span id={descriptionId} hidden>
-        {details.join(' ')}
-      </span>
-      <Tooltip
-        id={`${descriptionId}-tooltip`}
-        trigger={['hover', 'focus', 'click']}
-        open={tooltipOpen}
-        onOpenChange={setTooltipOpen}
-        title={
-          <div>
-            {details.map((detail) => (
-              <div key={detail}>{detail}</div>
-            ))}
-          </div>
-        }
-      >
-        <Tag
-          color={derivation.color}
-          tabIndex={0}
-          role="img"
-          aria-label={label}
-          aria-describedby={tooltipOpen ? undefined : descriptionId}
-        >
-          {label}
-        </Tag>
-      </Tooltip>
-      {derivation.showSimultaneousPendingTag && (
-        <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
-      )}
-    </div>
-  );
 }
 
 function CpuCell({ sample }: { sample?: NodeTelemetry }) {
@@ -654,8 +631,7 @@ function RowAction({
 
 const canSelect = (row: NodeRow) => !row.node.transitive && isUpdateEligible(row.node);
 
-// Fifteen content-sized columns have to fit beside the pinned sidebar at 1920px in every platform
-// font, so each cell gives up 2px a side: the one-line configuration badge (#7717) took the slack.
+// Keep content-sized columns compact beside the pinned sidebar across platform fonts.
 const NODE_TABLE_THEME: ThemeConfig = { components: { Table: { cellPaddingInlineSM: 6 } } };
 
 const managedNode = (row: NodeRow) => (row.node.transitive ? undefined : row.node);
@@ -667,7 +643,7 @@ export default function NodeList({
   nodes,
   nodesUpdatedAt,
   loading = false,
-  latestVersion = '',
+  latestVersions,
   selectedIds,
   onSelectionChange,
   onAdd,
@@ -789,7 +765,13 @@ export default function NodeList({
                   onClick={() => onProbe(managed)}
                 />
                 <RowAction
-                  label={t('pages.nodes.updatePanel')}
+                  label={
+                    managed.enable &&
+                    managed.status === 'online' &&
+                    !supportsExplicitUpdateChannel(managed.panelVersion)
+                      ? t('pages.nodes.updateUnsupportedVersion')
+                      : t('pages.nodes.updatePanel')
+                  }
                   icon={<CloudDownloadOutlined aria-hidden />}
                   disabled={!isUpdateEligible(managed)}
                   onClick={() => onUpdateNode(managed)}
@@ -929,12 +911,6 @@ export default function NodeList({
         render: (_value, row) => <HealthStatus node={row.node} relativeTime={relativeTime} />,
       },
       {
-        key: 'config',
-        title: t('pages.nodes.configState.title'),
-        onCell: labelled(t('pages.nodes.configState.title')),
-        render: (_value, row) => <ConfigStatus node={row.node} />,
-      },
-      {
         key: 'cpu',
         title: t('pages.nodes.cpu'),
         onCell: labelled(t('pages.nodes.cpu')),
@@ -997,7 +973,7 @@ export default function NodeList({
               <bdi>{row.node.panelVersion || '—'}</bdi>
               {managed &&
                 isUpdateEligible(managed) &&
-                isPanelUpdateAvailable(latestVersion, managed.panelVersion || '') && (
+                isNodePanelUpdateAvailable(latestVersions, managed.panelVersion) && (
                   <RowAction
                     label={t('pages.nodes.updateAvailable')}
                     icon={<CloudDownloadOutlined aria-hidden />}
@@ -1045,7 +1021,7 @@ export default function NodeList({
   }, [
     formatUptime,
     i18n.language,
-    latestVersion,
+    latestVersions,
     nameByGuid,
     onDelete,
     onEdit,

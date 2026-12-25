@@ -5076,6 +5076,26 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundSummaryFallbackDefaults": {
+    "description": "InboundSummaryFallbackDefaults provides the match fields used when selecting a child.",
+    "properties": {
+      "alpn": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "alpn",
+      "name",
+      "path"
+    ],
+    "type": "object"
+  },
   "InboundSummaryRow": {
     "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
     "properties": {
@@ -5095,6 +5115,20 @@ export const SCHEMAS: Record<string, unknown> = {
       "expiryTime": {
         "format": "int64",
         "type": "integer"
+      },
+      "fallbackDefaults": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/InboundSummaryFallbackDefaults"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
       },
       "fallbackParent": {
         "anyOf": [
@@ -5116,6 +5150,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "lastTrafficResetTime": {
         "format": "int64",
+        "type": "integer"
+      },
+      "legacyFallbackMasterId": {
         "type": "integer"
       },
       "listen": {
@@ -8135,6 +8172,19 @@ export const SCHEMAS: Record<string, unknown> = {
       "name",
       "privateKey",
       "publicKey"
+    ],
+    "type": "object"
+  },
+  "subscriptionPayload": {
+    "description": "subscriptionPayload carries the rendered body back to the browser.",
+    "properties": {
+      "content": {
+        "example": "c3Vic2NyaXB0aW9u",
+        "type": "string"
+      }
+    },
+    "required": [
+      "content"
     ],
     "type": "object"
   }

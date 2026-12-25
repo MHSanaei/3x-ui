@@ -2,6 +2,7 @@ package sub
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -25,8 +26,10 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/subleak"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const (
@@ -103,9 +106,9 @@ type SUBController struct {
 	releaseSettingsCache func()
 
 	rateLimiter       *subRateLimiter
-	leakDetector      *subLeakDetector
-	leakPublish       func(eventbus.Event)
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
+	maxDownloadBytes  int
 }
 
 type subControllerConfig struct {
@@ -152,8 +155,7 @@ type subControllerConfig struct {
 	subIncyRoutingRules  string
 
 	rateLimiter       *subRateLimiter
-	leakDetector      *subLeakDetector
-	leakPublish       func(eventbus.Event)
+	leakObserve       SubLeakObserver
 	trustedProxyCIDRs string
 }
 
@@ -168,11 +170,16 @@ func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBCont
 	}
 }
 
-// WithSUBLeakDetector installs the per-subscription distinct-IP leak alert detector.
-func WithSUBLeakDetector(detector *subLeakDetector, trustedProxyCIDRs string, publish func(eventbus.Event)) SUBControllerOption {
+// SubLeakObserver records one successful fetch for the sharing alert; it must not block.
+type SubLeakObserver func(key subleak.Key, clientIP string, labels func() subleak.Labels)
+
+// subLeakEmailCap is how many clients of one subscription an alert names.
+const subLeakEmailCap = 5
+
+// WithSUBLeakObserver feeds successful fetches to the sharing alert.
+func WithSUBLeakObserver(observe SubLeakObserver, trustedProxyCIDRs string) SUBControllerOption {
 	return func(c *subControllerConfig) {
-		c.leakDetector = detector
-		c.leakPublish = publish
+		c.leakObserve = observe
 		if trustedProxyCIDRs != "" {
 			c.trustedProxyCIDRs = trustedProxyCIDRs
 		}
@@ -393,9 +400,9 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		releaseSettingsCache: releaseSettingsCache,
 
 		rateLimiter:       config.rateLimiter,
-		leakDetector:      config.leakDetector,
-		leakPublish:       config.leakPublish,
+		leakObserve:       config.leakObserve,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
+		maxDownloadBytes:  MaxSubscriptionDownloadBytes,
 	}
 	a.initRouter(g)
 	return a
@@ -478,7 +485,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	}
 	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
-	if a.leakDetector != nil && a.leakPublish != nil && len(page.Result) > 0 {
+	if a.leakObserve != nil && len(page.Result) > 0 {
 		a.checkSubscriptionLeakFor(c, subscriptionFetchKey(c.Param("subid")), func() []string { return page.Emails }, 0)
 	}
 	return true
@@ -614,25 +621,13 @@ func (a *SUBController) subs(c *gin.Context) {
 	}
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	subReq := a.subService.ForRequest(host)
-	subReq.fetchObservation = a.fetchCursors.observe(subId)
-	subReq.wireguardDevice = c.Query("wgDevice")
-	subReq.subscriptionBody = true
-	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
-	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
-	subs, _, _, traffic, err := subReq.getSubs(subId)
-	if err != nil || subs == nil {
+	observation := a.fetchCursors.observe(subId)
+	rawBody, subReq, traffic, found, err := a.renderStandardBody(c.Request.Context(), subId, host, "", userAgent, c.Query("wgDevice"), loon, observation, false)
+	if err != nil || !found {
 		writeSubError(c, err)
 	} else {
 		var result strings.Builder
-		if loon {
-			result.WriteString(loonSubscription(subs))
-		} else {
-			for _, sub := range subs {
-				result.WriteString(sub)
-				result.WriteByte('\n')
-			}
-		}
+		result.WriteString(rawBody)
 
 		// Add headers
 		header := subReq.subscriptionUserinfo(traffic)
@@ -651,13 +646,46 @@ func (a *SUBController) subs(c *gin.Context) {
 			}
 		}
 
-		if a.subEncrypt {
-			c.String(200, base64.StdEncoding.EncodeToString([]byte(result.String())))
-		} else {
-			c.String(200, result.String())
-		}
+		c.String(200, a.encodeStandardBody(result.String()))
 		a.recordSubscriptionFetch(c, subReq.fetchObservation)
 	}
+}
+
+func (a *SUBController) renderStandardBody(ctx context.Context, subId, host, advertisedHost, userAgent, wgDevice string, loon bool, observation *subscriptionFetchObservation, strictDownload bool) (string, *SubService, xray.ClientTraffic, bool, error) {
+	var traffic xray.ClientTraffic
+	subReq, err := a.subService.withAdvertisedHost(advertisedHost).ForRequestContext(ctx, host, strictDownload)
+	if err != nil {
+		return "", nil, traffic, false, err
+	}
+	subReq.fetchObservation = observation
+	subReq.wireguardDevice = wgDevice
+	subReq.subscriptionBody = true
+	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
+	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
+	subs, _, _, traffic, err := subReq.getSubs(subId)
+	if err != nil || subs == nil {
+		return "", subReq, traffic, false, err
+	}
+	if err := subReq.requestErr(); err != nil {
+		return "", subReq, traffic, false, err
+	}
+	var result strings.Builder
+	if loon {
+		result.WriteString(loonSubscription(subs))
+	} else {
+		for _, sub := range subs {
+			result.WriteString(sub)
+			result.WriteByte('\n')
+		}
+	}
+	return result.String(), subReq, traffic, true, nil
+}
+
+func (a *SUBController) encodeStandardBody(raw string) string {
+	if a.subEncrypt {
+		return base64.StdEncoding.EncodeToString([]byte(raw))
+	}
+	return raw
 }
 
 func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *subscriptionFetchObservation) {
@@ -672,7 +700,7 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 }
 
 func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subscriptionFetchObservation) {
-	if a.leakDetector == nil || a.leakPublish == nil || observation == nil {
+	if a.leakObserve == nil || observation == nil {
 		return
 	}
 	a.checkSubscriptionLeakFor(c, observation.key, func() []string {
@@ -685,31 +713,14 @@ func (a *SUBController) checkSubscriptionLeak(c *gin.Context, observation *subsc
 }
 
 func (a *SUBController) checkSubscriptionLeakFor(c *gin.Context, key [sha256.Size]byte, emails func() []string, omitted int) {
-	if a.leakDetector == nil || a.leakPublish == nil || c.Request == nil ||
+	if a.leakObserve == nil || c.Request == nil ||
 		c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
 	ip := clientip.Resolve(c.Request.RemoteAddr, c.GetHeader("X-Real-IP"), c.GetHeader("X-Forwarded-For"), a.trustedProxyCIDRs)
-	report, hit := a.leakDetector.observe(key, ip)
-	if !hit {
-		return
-	}
-	cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
-	fingerprint := a.leakDetector.fingerprint(key)
-	a.leakPublish(eventbus.Event{
-		Type:   eventbus.EventSubLeakDetected,
-		Source: fingerprint,
-		Data: &eventbus.SubLeakData{
-			Fingerprint:           fingerprint,
-			Emails:                cleaned,
-			MoreEmails:            more + omitted,
-			MoreEmailsApprox:      omitted > 0,
-			DistinctIPs:           report.distinctIPs,
-			DistinctIPsLowerBound: report.lowerBound,
-			LimitIPs:              a.leakDetector.limitIPs,
-			WindowHours:           a.leakDetector.windowHours(),
-			SampleIPs:             report.sampleIPs,
-		},
+	a.leakObserve(key, ip, func() subleak.Labels {
+		cleaned, more := uniqueCappedEmails(emails(), subLeakEmailCap)
+		return subleak.Labels{Emails: cleaned, More: more + omitted, MoreApprox: omitted > 0}
 	})
 }
 
@@ -1026,12 +1037,12 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	observation := a.fetchCursors.observe(subId)
-	jsonSub, header, err := a.subJsonService.getJSON(subId, host, alwaysReturnArray, observation, c.Query("wgDevice"))
+	jsonSub, header, found, err := a.renderJsonBody(c.Request.Context(), subId, host, "", c.Query("wgDevice"), alwaysReturnArray, observation, false)
 	if err != nil {
 		writeSubError(c, err)
 		return true
 	}
-	if len(jsonSub) == 0 && header == "" {
+	if !found {
 		return false
 	}
 	var subReq *SubService
@@ -1049,6 +1060,17 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 	c.Data(200, contentType, []byte(jsonSub))
 	a.recordSubscriptionFetch(c, observation)
 	return true
+}
+
+func (a *SUBController) renderJsonBody(ctx context.Context, subId, host, advertisedHost, wgDevice string, alwaysReturnArray bool, observation *subscriptionFetchObservation, strictDownload bool) (string, string, bool, error) {
+	jsonSub, header, err := a.subJsonService.getJSONForRequest(ctx, subId, host, advertisedHost, alwaysReturnArray, observation, strictDownload, wgDevice)
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(jsonSub) == 0 && header == "" {
+		return "", "", false, nil
+	}
+	return jsonSub, header, true, nil
 }
 
 func (a *SUBController) subClashs(c *gin.Context) {
@@ -1084,9 +1106,7 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	observation := a.fetchCursors.observe(subId)
-	clashService := *a.subClashService
-	clashService.SubService = a.subClashService.SubService.ForWireguardDevice(c.Query("wgDevice"))
-	clashSub, header, err := clashService.getClash(subId, host, legacy, observation)
+	clashSub, header, found, err := a.renderClashBody(c.Request.Context(), subId, host, "", c.Query("wgDevice"), legacy, observation, false)
 	if err != nil {
 		if errors.Is(err, errNoLegacyClashProxies) {
 			c.String(http.StatusUnprocessableEntity, err.Error())
@@ -1095,7 +1115,7 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 		writeSubError(c, err)
 		return true
 	}
-	if len(clashSub) == 0 && header == "" {
+	if !found {
 		return false
 	}
 	var subReq *SubService
@@ -1115,6 +1135,133 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 	c.Data(200, "application/yaml; charset=utf-8", []byte(clashSub))
 	a.recordSubscriptionFetch(c, observation)
 	return true
+}
+
+func (a *SUBController) renderClashBody(ctx context.Context, subId, host, advertisedHost, wgDevice string, legacy bool, observation *subscriptionFetchObservation, strictDownload bool) (string, string, bool, error) {
+	clashSub, header, err := a.subClashService.getClashForRequest(ctx, subId, host, advertisedHost, legacy, observation, strictDownload, wgDevice)
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(clashSub) == 0 && header == "" {
+		return "", "", false, nil
+	}
+	return clashSub, header, true, nil
+}
+
+// renderSubscriptionDownload renders one explicit format for panel downloads without
+// User-Agent auto-detection, public rate limiting, or subscriber fetch accounting.
+func (a *SUBController) renderSubscriptionDownload(ctx context.Context, subID, format string, target SubscriptionDownloadTarget) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !service.SubIDValid(subID) {
+		return "", ErrSubscriptionInvalidID
+	}
+	switch format {
+	case "standard":
+	case "json":
+		if !a.jsonEnabled {
+			return "", ErrSubscriptionJSONDisabled
+		}
+	case "clash":
+		if !a.clashEnabled {
+			return "", ErrSubscriptionClashDisabled
+		}
+	default:
+		return "", ErrSubscriptionInvalidFormat
+	}
+
+	var advertisedHost string
+	requestHost := target.RequestHost
+	if strings.TrimSpace(target.ConfiguredURI) != "" {
+		var err error
+		advertisedHost, err = parseDownloadOriginHost(target.ConfiguredURI)
+		if err != nil {
+			return "", ErrSubscriptionInvalidOrigin
+		}
+	}
+	if requestHost == "" {
+		requestHost = advertisedHost
+	}
+
+	// Enforce HWID policy without inventing a device id or returning a dummy replacement body.
+	gate, err := a.clientService.EnforceHwidForSubIDWithContext(ctx, subID, service.HwidRequest{})
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", err
+	}
+	if !gate.Allowed {
+		return "", hwidDownloadError(gate)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	var (
+		body  string
+		found bool
+	)
+	switch format {
+	case "standard":
+		var raw string
+		var subReq *SubService
+		raw, subReq, _, found, err = a.renderStandardBody(ctx, subID, requestHost, advertisedHost, "", "", false, nil, true)
+		if err == nil && found && subReq != nil {
+			err = subReq.requestErr()
+		}
+		if err == nil && found {
+			body = a.encodeStandardBody(raw)
+		}
+	case "json":
+		body, _, found, err = a.renderJsonBody(ctx, subID, requestHost, advertisedHost, "", a.jsonAlwaysArray, nil, true)
+	case "clash":
+		body, _, found, err = a.renderClashBody(ctx, subID, requestHost, advertisedHost, "", false, nil, true)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !found {
+		return "", ErrSubscriptionNotFound
+	}
+
+	limit := a.maxDownloadBytes
+	if limit <= 0 {
+		limit = MaxSubscriptionDownloadBytes
+	}
+	if len(body) > limit {
+		return "", fmt.Errorf("%w (%d bytes)", ErrSubscriptionPayloadTooLarge, limit)
+	}
+	return body, nil
+}
+
+func parseDownloadOriginHost(publicOrigin string) (string, error) {
+	trimmed := strings.TrimSpace(publicOrigin)
+	if trimmed == "" {
+		return "", ErrSubscriptionInvalidOrigin
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return "", ErrSubscriptionInvalidOrigin
+	}
+	return parsed.Hostname(), nil
+}
+
+func hwidDownloadError(result service.HwidGateResult) error {
+	switch {
+	case result.Blocked:
+		return ErrSubscriptionHWIDBlocked
+	case result.NotSupported:
+		return ErrSubscriptionHWIDRequired
+	case result.MaxDevicesReached || result.LimitReached:
+		return ErrSubscriptionHWIDLimit
+	default:
+		return ErrSubscriptionHWIDDenied
+	}
 }
 
 func builtinProfileURL(c *gin.Context, scheme, hostWithPort string) string {

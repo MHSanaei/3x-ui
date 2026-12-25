@@ -203,16 +203,68 @@ func checkTemplateLuaScripts(cfg *xray.Config) error {
 	return nil
 }
 
+type xrayGeodataSection struct {
+	Cron   *string `json:"cron"`
+	Assets []struct {
+		File string `json:"file"`
+	} `json:"assets"`
+}
+
+func parseGeodataSection(raw []byte) (xrayGeodataSection, bool) {
+	var geodata xrayGeodataSection
+	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil {
+		return xrayGeodataSection{}, false
+	}
+	return geodata, true
+}
+
+// schedule is the cron spec that starts the core's geodata updater, "" when it never runs.
+func (g xrayGeodataSection) schedule() string {
+	if g.Cron == nil {
+		return ""
+	}
+	return *g.Cron
+}
+
+// unscheduledGeodataOptionalVersion is the first core release that starts without the files
+// of a geodata section that has no cron; every release before it stats each listed asset.
+const unscheduledGeodataOptionalVersion = "26.10.31"
+
+// visitStartupGeofiles names the geodata assets the core at coreBinary must find on disk to
+// start: the scheduled ones, and on a core before 26.10.31 the unscheduled ones as well.
+func visitStartupGeofiles(config *xray.Config, coreBinary string, visit func(string)) {
+	if config == nil {
+		return
+	}
+	geodata, ok := parseGeodataSection(config.Geodata)
+	if !ok || len(geodata.Assets) == 0 {
+		return
+	}
+	if geodata.schedule() == "" {
+		// Every core refuses an explicit empty cron before it looks at a file.
+		if geodata.Cron != nil || !coreStatsUnscheduledGeodata(coreBinary) {
+			return
+		}
+	}
+	for _, asset := range geodata.Assets {
+		if asset.File != "" {
+			visit(asset.File)
+		}
+	}
+}
+
+// coreStatsUnscheduledGeodata asks the binary for its version; a core that reports none
+// is treated as a current one.
+func coreStatsUnscheduledGeodata(coreBinary string) bool {
+	comparison, ok := compareXrayCoreVersions(xray.BinaryVersion(coreBinary), unscheduledGeodataOptionalVersion)
+	return ok && comparison < 0
+}
+
 // checkTemplateGeodata applies the checks xray-core 26.10.29 (#7267) runs on a scheduled geodata
 // section only when the core starts, where a refusal stops every inbound.
 func checkTemplateGeodata(raw []byte) error {
-	var geodata struct {
-		Cron   string `json:"cron"`
-		Assets []struct {
-			File string `json:"file"`
-		} `json:"assets"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &geodata) != nil || geodata.Cron == "" {
+	geodata, ok := parseGeodataSection(raw)
+	if !ok || geodata.schedule() == "" {
 		return nil
 	}
 	if len(geodata.Assets) > 100 {
@@ -223,7 +275,7 @@ func checkTemplateGeodata(raw []byte) error {
 			return common.NewError(`xray template geodata: file extension must be .dat, not "` + asset.File + `".`)
 		}
 	}
-	schedule, err := cron.ParseStandard(geodata.Cron)
+	schedule, err := cron.ParseStandard(geodata.schedule())
 	if err != nil {
 		return common.NewError("xray template geodata: invalid geodata cron:", err)
 	}

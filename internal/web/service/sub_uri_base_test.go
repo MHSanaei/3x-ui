@@ -1,7 +1,6 @@
 package service
 
 import (
-	"net/url"
 	"testing"
 )
 
@@ -60,17 +59,6 @@ func TestBuildSubURIBase(t *testing.T) {
 			got := s.BuildSubURIBase(c.host)
 			if got != c.want {
 				t.Fatalf("BuildSubURIBase(%q) = %q, want %q", c.host, got, c.want)
-			}
-			gotURL, err := url.Parse(got)
-			if err != nil {
-				t.Fatalf("url.Parse(%q): %v", got, err)
-			}
-			wantURL, err := url.Parse(c.want)
-			if err != nil {
-				t.Fatalf("url.Parse(%q): %v", c.want, err)
-			}
-			if gotURL.Scheme != wantURL.Scheme || gotURL.Hostname() != wantURL.Hostname() || gotURL.Port() != wantURL.Port() || gotURL.Path != wantURL.Path {
-				t.Fatalf("parsed %q = scheme=%q host=%q port=%q path=%q, want %q", got, gotURL.Scheme, gotURL.Hostname(), gotURL.Port(), gotURL.Path, c.want)
 			}
 		})
 	}

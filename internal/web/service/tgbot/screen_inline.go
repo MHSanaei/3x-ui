@@ -399,23 +399,19 @@ func (t *Tgbot) clientCardLines(remark string, used, limit, expiry int64, enable
 	expiryText := t.I18nBot("tgbot.unlimited")
 	switch {
 	case expiry < 0:
-		// A negative term is days counted from first use, not a date.
-		expiryText = t.durationText(-expiry*86400000, true)
+		// A negative term is a period counted from first use, not a date.
+		expiryText = fmt.Sprintf("%s %s (%s)", common.FirstUseDays(expiry), t.I18nBot("tgbot.days"),
+			t.I18nBot("tgbot.inline.fromFirstUse"))
 	case expiry > 0:
-		expiryText = t.durationText(expiry-time.Now().UnixMilli(), false)
+		expiryText = t.durationText(expiry - time.Now().UnixMilli())
 	}
 	return head + "\n🚦 " + traffic + "\n📅 " + expiryText
 }
 
 // durationText is a compact, localized span: "12 Minutes", "5 Hours", "30 Days".
-// fromFirstUse names the not-yet-started case, whose clock has not begun.
-func (t *Tgbot) durationText(ms int64, fromFirstUse bool) string {
+func (t *Tgbot) durationText(ms int64) string {
 	if ms <= 0 {
 		return t.I18nBot("tgbot.inline.expired")
-	}
-	if fromFirstUse {
-		return fmt.Sprintf("%d %s (%s)", ms/86400000, t.I18nBot("tgbot.days"),
-			t.I18nBot("tgbot.inline.fromFirstUse"))
 	}
 	switch {
 	case ms >= 30*86400000:

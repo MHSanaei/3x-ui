@@ -364,6 +364,10 @@ jobs:
             TestNodeActivationRepairsExpiryWithoutClientReconciliationPostgres
             TestNodeFirstUseReachesLinkedInboundsPostgres
             TestRepairClientActivationExpiriesLiftsInboundSettingsPostgres
+            TestAdjustTrafficsScopedBystanderIsolationPostgres
+            TestAdjustTrafficsConcurrentActivationKeepsWinningDeadlinePostgres
+            TestAdjustTrafficsMovePhaseAndStalePositivePostgres
+            TestAdjustTrafficsMalformedSettingsDegradesSafelyAndPreservesLivenessPostgres
             TestNodeRenewalReachesLinkedInboundsPostgres
             TestNodeCutOffReachesLinkedInboundsPostgres
             TestClientCutOffByNodeUsageComesBackPostgres
@@ -486,6 +490,8 @@ jobs:
             TestPostgresClientsBloatMissingExtensionAndPermissionDenied
             TestPostgresClientsBloatThresholdsAndReadOnlyNoMutation
             TestPostgresClientsBloatMaintenanceAdmissionAndCancellation
+            TestPostgresClientsBloatFollowsThePanelSearchPath
+            TestPostgresClientsBloatFailureNamesItsCause
             TestPostgresClientsBloatSQLiteNoOp
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
@@ -858,6 +864,9 @@ jobs:
             TestRunnerRefusesUntrustedSettingsShape
             TestEnrollRejectsUnsupportedClientSchema
             TestMaintenanceRepresentativeWorkload
+            TestPreflightAndProvisionRestrictedOwner
+            TestPreflightRejectsPrivilegedCustomSchemaAndUnexpectedObjects
+            TestProvisionAndEnrollCoordinateWithActiveOperations
           )
           for test in "${tests[@]}"; do
             grep -q -- "^--- PASS: ${test} " /tmp/postgres-maintenance-pg.log
@@ -888,17 +897,23 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/usr/lib/postgresql/${{ matrix.pg }}/bin:${PATH}"
-          go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestPostgresPanelStartupWaitsForCompactionLease|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
+          go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestPostgresPanelStartupWaitsForCompactionLease|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker|TestCLISettingEnablePostgresAutoMaintenance)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestPostgresPendingRestoreRetriesBeforeServing ' /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestPostgresPanelStartupWaitsForCompactionLease ' /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker ' /tmp/postgres-maintenance-restore.log
+          grep -q '^--- PASS: TestCLISettingEnablePostgresAutoMaintenance ' /tmp/postgres-maintenance-restore.log
       - name: Stop disposable PostgreSQL ${{ matrix.pg }} cluster
         if: always()
         run: |
           "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_ctl" -D "${RUNNER_TEMP}/pgdata-${{ matrix.pg }}" stop -m fast || true
 
   postgres-maintenance-systemd:
+    name: postgres-maintenance-systemd-pg${{ matrix.pg }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [16, 18]
     env:
       GO_CACHE: test
     steps:
@@ -907,21 +922,26 @@ jobs:
       - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
-      - name: Install PostgreSQL 16 and stage panel binary
+      - name: Install PostgreSQL ${{ matrix.pg }} and stage panel binary
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ca-certificates curl gnupg postgresql-common acl
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 postgresql-client-16 postgresql-16-repack
-          sudo update-alternatives --set pg_repack /usr/lib/postgresql/16/bin/pg_repack
-          sudo systemctl enable --now postgresql
+          sudo apt-get install -y "postgresql-${{ matrix.pg }}" "postgresql-client-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-repack"
+          sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${{ matrix.pg }}/bin/pg_repack"
+          if ! sudo pg_createcluster --port 55432 --start "${{ matrix.pg }}" xuimaint; then
+            sudo pg_lsclusters || true
+            sudo systemctl status "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager || true
+            sudo journalctl -u "postgresql@${{ matrix.pg }}-xuimaint.service" --no-pager -n 40 || true
+            exit 1
+          fi
           go build -o "${RUNNER_TEMP}/x-ui-pg-maintenance-test" .
           sudo install -d -m 0755 /usr/local/x-ui
           sudo install -m 0755 "${RUNNER_TEMP}/x-ui-pg-maintenance-test" /usr/local/x-ui/x-ui
-      - name: Systemd enrollment, timer and sandbox integration test
-        run: sudo bash scripts/test/postgres-maintenance-systemd.sh
+      - name: Systemd enrollment, provisioning, timer and sandbox integration test
+        run: sudo XUI_TEST_REMOVE_REPACK_BEFORE_PROVISION=1 bash scripts/test/postgres-maintenance-systemd.sh "${{ matrix.pg }}" 55432
 
   codegen:
     runs-on: ubuntu-latest
@@ -1433,11 +1453,14 @@ jobs:
         run: |
           shellcheck --severity=style DockerInit.sh DockerEntrypoint.sh deploy/test/smoke-noninteractive.sh deploy/test/installer-panel-port.sh
           shellcheck --severity=error install.sh update.sh x-ui.sh
-          shellcheck --severity=style -e SC1091 scripts/lib/ip-ssl.sh scripts/sync-ip-ssl-helpers.sh scripts/test/ip-ssl-*.sh scripts/install-postgres-maintenance.sh scripts/test/postgres-maintenance-systemd.sh
-      - name: IP certificate regressions (no ACME orders)
+          shellcheck --severity=style -e SC1091 scripts/lib/ip-ssl.sh scripts/sync-ip-ssl-helpers.sh scripts/test/ip-ssl-*.sh scripts/install-postgres-maintenance.sh scripts/test/postgres-maintenance-systemd.sh scripts/test/postgres-maintenance-menu-test.sh
+      - name: IP certificate and PostgreSQL maintenance shell regressions
         run: |
           bash -n install.sh
           bash -n x-ui.sh
+          bash -n scripts/install-postgres-maintenance.sh
+          bash -n scripts/test/postgres-maintenance-systemd.sh
+          bash scripts/test/postgres-maintenance-menu-test.sh
           bash scripts/sync-ip-ssl-helpers.sh --check
           bash scripts/test/ip-ssl-test.sh
           bash scripts/test/ip-ssl-entrypoint-test.sh

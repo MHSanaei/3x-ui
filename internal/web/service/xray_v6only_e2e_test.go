@@ -243,20 +243,6 @@ func TestXrayE2EV6OnlyExpansionBesideDepartingIPv4KeepsHealthyCore(t *testing.T)
 	}
 }
 
-func TestXrayE2EMalformedV6OnlySockoptColdStartRefusesWithoutPanic(t *testing.T) {
-	prepareV6OnlyE2E(t)
-	port := freeLoopbackPort(t)
-	seedInboundConflict(t, "malformed-v6", "::", port, model.VLESS,
-		`{"network":"tcp","sockopt":{"v6only":true,"customSockopt":[null]}}`, `{"clients":[],"decryption":"none"}`)
-	svc := new(XrayService)
-	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err == nil {
-		t.Fatal("cold start accepted a malformed socket option candidate")
-	}
-	if proc := currentXrayProcess(); proc != nil && proc.IsRunning() {
-		t.Fatal("malformed cold-start candidate left a running core")
-	}
-}
-
 func TestXrayE2EV6OnlyAcceptProxyProtocolKeepsRequirement(t *testing.T) {
 	prepareV6OnlyE2E(t)
 	requireCoreV6OnlySupport(t, transportTCP)

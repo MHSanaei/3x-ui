@@ -50,11 +50,11 @@ describe('SubscriptionFormatsTab routing profile precedence', () => {
     expect(screen.getByTestId('strategy').textContent).toBe('IPOnDemand');
   });
 
-  it('keeps a whitespace-only profile disabled and re-enables after clearing without losing the selection', () => {
+  it('re-enables after the profile is cleared, or left blank, without losing the selection', () => {
     renderWithProviders(
       <Harness
         initial={{
-          subJsonRoutingRules: ' \n\t ',
+          subJsonRoutingRules: 'https://example.test/routing.json',
           subJsonDomainStrategy: 'IPOnDemand',
         }}
       />,
@@ -62,13 +62,12 @@ describe('SubscriptionFormatsTab routing profile precedence', () => {
     const select = () =>
       document.getElementById('sub-json-domain-strategy')?.closest('.ant-select');
     expect(select()?.classList.contains('ant-select-disabled')).toBe(true);
-    expect(screen.getByTestId('strategy').textContent).toBe('IPOnDemand');
 
     fireEvent.change(
       screen.getByPlaceholderText(
         'happ://routing/onadd/... , routing JSON, or https://.../DEFAULT.JSON',
       ),
-      { target: { value: '' } },
+      { target: { value: ' \n\t ' } },
     );
 
     expect(select()?.classList.contains('ant-select-disabled')).toBe(false);

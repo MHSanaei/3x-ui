@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,6 +39,7 @@ type PanelUpdateInfo struct {
 	CurrentCommit   string `json:"currentCommit,omitempty"`
 	LatestCommit    string `json:"latestCommit,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
+	DockerImage     bool   `json:"dockerImage"`
 }
 
 const (
@@ -67,6 +69,19 @@ type PanelUpdateStatus struct {
 	ExitCode   int    `json:"exitCode" example:"0"`
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
+
+// isDockerImage reports whether the panel explicitly runs from the official Docker image.
+func isDockerImage() bool {
+	return os.Getenv("XUI_IN_DOCKER") == "true"
+}
+
+var (
+	githubReleaseBaseURL   = "https://api.github.com/repos/MHSanaei/3x-ui/releases"
+	downloadPanelUpdaterFn = downloadPanelUpdater
+)
+
+// errDockerImageUpdate refuses an in-place update of files the image owns; masters show it for a Docker node.
+var errDockerImageUpdate = errors.New("this panel runs from a Docker image and cannot update itself: update the image and recreate the container on the host, with 'docker compose pull && docker compose up -d', or 'git pull && docker compose up -d --build' if you build it from the repository")
 
 var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 
@@ -132,9 +147,41 @@ func (s *PanelService) RestartPanel(delay time.Duration) error {
 // otherwise it compares versions against the latest stable tag.
 func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
 	if devChannelActive() {
-		return getDevUpdateInfo()
+		return getDevUpdateInfo(context.Background())
 	}
-	latest, err := fetchLatestPanelVersion()
+	return getStableUpdateInfo(context.Background())
+}
+
+// GetUpdateInfoForChannel returns fresh release metadata for an explicit stable or dev channel.
+func (s *PanelService) GetUpdateInfoForChannel(channel version.PanelChannel) (*PanelUpdateInfo, error) {
+	switch channel {
+	case version.ChannelStable:
+		return getStableUpdateInfo(context.Background())
+	case version.ChannelDev:
+		return getDevUpdateInfo(context.Background())
+	default:
+		return nil, fmt.Errorf("unsupported update channel %q", channel)
+	}
+}
+
+// LatestPublishedVersion resolves fresh release metadata for a channel within ctx.
+func (s *PanelService) LatestPublishedVersion(ctx context.Context, channel version.PanelChannel) (string, error) {
+	switch channel {
+	case version.ChannelStable:
+		return latestStableVersion(ctx)
+	case version.ChannelDev:
+		commit, err := latestDevCommit(ctx)
+		if err != nil {
+			return "", err
+		}
+		return "dev+" + shortCommit(commit), nil
+	default:
+		return "", fmt.Errorf("unsupported update channel %q", channel)
+	}
+}
+
+func getStableUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latest, err := latestStableVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +191,7 @@ func (s *PanelService) GetUpdateInfo() (*PanelUpdateInfo, error) {
 		CurrentVersion:  current,
 		LatestVersion:   latest,
 		UpdateAvailable: isNewerVersion(latest, current),
+		DockerImage:     isDockerImage(),
 	}, nil
 }
 
@@ -159,14 +207,10 @@ func devChannelActive() bool {
 
 // getDevUpdateInfo compares the running commit against the commit recorded in the
 // rolling dev release.
-func getDevUpdateInfo() (*PanelUpdateInfo, error) {
-	release, err := fetchPanelRelease(devReleaseTag)
+func getDevUpdateInfo(ctx context.Context) (*PanelUpdateInfo, error) {
+	latestCommit, err := latestDevCommit(ctx)
 	if err != nil {
 		return nil, err
-	}
-	latestCommit := extractReleaseCommit(release)
-	if latestCommit == "" {
-		return nil, fmt.Errorf("dev release commit is unknown")
 	}
 	currentCommit := config.GetBuildCommit()
 	return &PanelUpdateInfo{
@@ -176,7 +220,31 @@ func getDevUpdateInfo() (*PanelUpdateInfo, error) {
 		LatestCommit:    shortCommit(latestCommit),
 		LatestVersion:   "dev+" + shortCommit(latestCommit),
 		UpdateAvailable: !commitsEqual(currentCommit, latestCommit),
+		DockerImage:     isDockerImage(),
 	}, nil
+}
+
+func latestStableVersion(ctx context.Context) (string, error) {
+	latest, err := fetchLatestPanelVersion(ctx)
+	if err != nil {
+		return "", err
+	}
+	if ch, _ := version.ClassifyPanelVersion(latest); ch != version.ChannelStable {
+		return "", fmt.Errorf("latest panel release tag %q is not a stable version", latest)
+	}
+	return latest, nil
+}
+
+func latestDevCommit(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, devReleaseTag)
+	if err != nil {
+		return "", err
+	}
+	commit := extractReleaseCommit(release)
+	if commit == "" {
+		return "", fmt.Errorf("dev release commit is unknown")
+	}
+	return commit, nil
 }
 
 // StartUpdate starts the official updater using this panel's own channel
@@ -215,6 +283,9 @@ func (s *PanelService) GetUpdateStatus() *PanelUpdateStatus {
 }
 
 func (s *PanelService) startUpdate(useDev bool) (int64, error) {
+	if isDockerImage() {
+		return 0, errDockerImageUpdate
+	}
 	runID := time.Now().UnixNano()
 	if !acquireUpdateSlot(runID) {
 		return 0, fmt.Errorf("a panel update is already in progress")
@@ -239,7 +310,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	scriptPath, err := downloadPanelUpdater()
+	scriptPath, err := downloadPanelUpdaterFn()
 	if err != nil {
 		return 0, err
 	}
@@ -300,18 +371,29 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		statusFileEnv,
 		egressEnv,
 	)
-	setDetachedProcess(cmd)
-	if err := cmd.Start(); err != nil {
+	if _, err := startDetachedUpdate(cmd, runID); err != nil {
 		_ = os.Remove(scriptPath)
 		return 0, fmt.Errorf("failed to start panel update job: %w", err)
 	}
-	if err := cmd.Process.Release(); err != nil {
-		logger.Warning("failed to release panel update process:", err)
-	}
-	logger.Infof("started panel update job with pid %d", cmd.Process.Pid)
-	recordUpdatePID(cmd.Process.Pid)
 	launched = true
 	return runID, nil
+}
+
+// startDetachedUpdate starts cmd detached, records its PID, and reaps it via
+// Wait so an exited updater cannot linger as a zombie looking alive to kill(0).
+func startDetachedUpdate(cmd *exec.Cmd, runID int64) (int, error) {
+	setDetachedProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	pid := cmd.Process.Pid
+	logger.Infof("started panel update job with pid %d", pid)
+	recordUpdatePID(pid)
+	go func() {
+		_ = cmd.Wait()
+		clearUpdatePID(runID, pid)
+	}()
+	return pid, nil
 }
 
 // updateProxyEnvVars forwards ambient proxy env vars to systemd-run's child,
@@ -365,6 +447,14 @@ func acquireUpdateSlot(runID int64) bool {
 func recordUpdatePID(pid int) {
 	updateMu.Lock()
 	updatePID = pid
+	updateMu.Unlock()
+}
+
+func clearUpdatePID(runID int64, pid int) {
+	updateMu.Lock()
+	if updateRunID == runID && updatePID == pid {
+		updatePID = 0
+	}
 	updateMu.Unlock()
 }
 
@@ -427,8 +517,8 @@ func downloadPanelUpdater() (string, error) {
 	return path, nil
 }
 
-func fetchLatestPanelVersion() (string, error) {
-	release, err := fetchPanelRelease("")
+func fetchLatestPanelVersion(ctx context.Context) (string, error) {
+	release, err := fetchPanelRelease(ctx, "")
 	if err != nil {
 		return "", err
 	}
@@ -440,13 +530,16 @@ func fetchLatestPanelVersion() (string, error) {
 
 // fetchPanelRelease fetches a release from GitHub. An empty tag resolves the
 // latest stable release; a non-empty tag (e.g. dev-latest) resolves that tag.
-func fetchPanelRelease(tag string) (*service.Release, error) {
-	url := "https://api.github.com/repos/MHSanaei/3x-ui/releases/latest"
+func fetchPanelRelease(ctx context.Context, tag string) (*service.Release, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	url := githubReleaseBaseURL + "/latest"
 	if tag != "" {
-		url = "https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/" + tag
+		url = githubReleaseBaseURL + "/tags/" + tag
 	}
 	client := (&service.SettingService{}).NewProxiedHTTPClient(10 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if reqErr != nil {
 		return nil, reqErr
 	}
@@ -480,16 +573,7 @@ func extractReleaseCommit(release *service.Release) string {
 }
 
 func isCommitSHA(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) < 7 || len(s) > 40 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
-			return false
-		}
-	}
-	return true
+	return version.IsCommitSHA(s)
 }
 
 func shortCommit(sha string) string {
@@ -503,15 +587,7 @@ func shortCommit(sha string) string {
 // commitsEqual compares a short (injected) commit against a full release commit
 // by prefix, so an 8-char build stamp matches the 40-char release SHA.
 func commitsEqual(a, b string) bool {
-	a = strings.ToLower(strings.TrimSpace(a))
-	b = strings.ToLower(strings.TrimSpace(b))
-	if a == "" || b == "" {
-		return false
-	}
-	if len(a) > len(b) {
-		a, b = b, a
-	}
-	return strings.HasPrefix(b, a)
+	return version.CommitsEqual(a, b)
 }
 
 func resolveUpdateFolders() (string, string) {

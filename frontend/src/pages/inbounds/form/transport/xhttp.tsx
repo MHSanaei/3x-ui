@@ -9,8 +9,6 @@ import { HeaderMapEditor } from '@/components/form';
 import { FormField, RegeneratableInputField, rhfZodValidate } from '@/components/form/rhf';
 import { RandomUtil } from '@/utils';
 import {
-  H2_FRAME_SIZE_MAX,
-  H2_FRAME_SIZE_MIN,
   H2MaxFrameSizeSchema,
   XHttpChunkSizeSchema,
   isPacketUpOnlyPlacement,
@@ -153,13 +151,8 @@ export default function XhttpForm() {
         tooltip={t('pages.inbounds.form.h2MaxFrameSizeHelp')}
         rules={{ validate: rhfZodValidate(H2MaxFrameSizeSchema) }}
       >
-        <InputNumber
-          min={H2_FRAME_SIZE_MIN}
-          max={H2_FRAME_SIZE_MAX}
-          precision={0}
-          placeholder="1048576 (default)"
-          style={{ width: '50%' }}
-        />
+        {/* No min, max or precision: they rewrite a stored value on blur, and the rule must refuse it. */}
+        <InputNumber placeholder="1048576 (default)" style={{ width: '50%' }} />
       </FormField>
       <FormField
         name={['streamSettings', 'xhttpSettings', 'xPaddingBytes']}
