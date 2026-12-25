@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,5 +281,120 @@ func TestDisabledDirtyNodeConfigIsNotDispatched(t *testing.T) {
 	}
 	if !stored.ConfigDirty || stored.ConfigDirtyAt != 7 {
 		t.Fatalf("disabled dispatch changed the dirty generation: %#v", stored)
+	}
+}
+
+// Adding a tag to a clean node's selection has nothing to push (#7841): the new inbound arrives
+// without a write, and the runtime keeps the tag it learned for one served under another name.
+func TestNodeSelectionGrowthImportsWithoutPushing(t *testing.T) {
+	for _, tc := range []struct{ name, caps string }{
+		{"legacy snapshot", ""},
+		{"compact snapshot", wirecodec.CapTrafficSnapshot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initNodeConfigSyncTestDB(t)
+			db := database.GetDB()
+			service.StartTrafficWriter()
+			t.Cleanup(service.StopTrafficWriter)
+			mgr := runtime.NewManager(runtime.LocalDeps{})
+			runtime.SetManager(mgr)
+			t.Cleanup(func() { runtime.SetManager(nil) })
+
+			served := []*model.Inbound{
+				{Id: 41, Tag: "deployed-alias", Port: 18443, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`},
+				{Id: 42, Tag: "fresh", Port: 18444, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`},
+			}
+			var writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(wirecodec.CapsHeader, tc.caps)
+				var obj any = []any{}
+				switch {
+				case r.URL.Path == "/panel/api/inbounds/catalog", r.URL.Path == "/panel/api/inbounds/list":
+					obj = served
+				case r.URL.Path == "/panel/api/inbounds/trafficSnapshot":
+					if tc.caps == "" {
+						http.NotFound(w, r)
+						return
+					}
+					wire := runtime.NodeTrafficSnapshotV1{Version: 1, Revision: "served", Clients: []runtime.NodeClientTraffic{}}
+					if r.URL.Query().Get("revision") == "" {
+						wire.Structure = &runtime.NodeSnapshotStructure{Inbounds: served, Attachments: []runtime.NodeSnapshotAttachment{}}
+					}
+					for _, ib := range served {
+						wire.InboundTraffic = append(wire.InboundTraffic, runtime.NodeInboundTraffic{ID: ib.Id})
+					}
+					obj = wire
+				case strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/") && r.Method == http.MethodPost:
+					writes.Add(1)
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": obj}); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			addr := server.Listener.Addr().(*net.TCPAddr)
+			node := &model.Node{
+				Name: "growing", Guid: "growing-guid", Scheme: "http", Address: addr.IP.String(), Port: addr.Port,
+				BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true, Enable: true, TlsVerifyMode: "verify",
+				Status: "online", ConfigDirty: true, ConfigDirtyAt: 1, InboundsAdoptedAt: 1,
+				InboundSyncMode: "selected", InboundTags: []string{"desired"},
+			}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.Inbound{
+				UserId: 1, NodeID: &node.Id, OriginNodeGuid: node.Guid, Tag: "desired", Port: 18443,
+				Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			job := NewNodeTrafficSyncJob()
+			t.Cleanup(job.Close)
+			fence, polls := &service.NodeConfigFence{}, &nodePollState{}
+			poll := func(times int) {
+				t.Helper()
+				for range times {
+					if err := db.First(node, node.Id).Error; err != nil {
+						t.Fatal(err)
+					}
+					job.syncOne(t.Context(), mgr, node, false, false, 5*time.Second,
+						job.inboundService.BeginNodeOnlinePoll(node.Id), polls, 0, fence)
+				}
+			}
+			managed := func() (tags []string) {
+				t.Helper()
+				if err := db.Model(&model.Inbound{}).Where("node_id = ?", node.Id).Order("port").Pluck("tag", &tags).Error; err != nil {
+					t.Fatal(err)
+				}
+				return tags
+			}
+
+			job.syncConfig(t.Context(), mgr, node, &nodeConfigPollState{}, fence)
+			poll(2)
+			remote, err := mgr.RemoteFor(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aliases := remote.AdoptedInboundAliases()
+			if got := managed(); node.ConfigDirty || !slices.Equal(got, []string{"desired"}) || !slices.Equal(aliases, []string{"deployed-alias"}) {
+				t.Fatalf("before the save: dirty=%t inbounds=%v aliases=%v", node.ConfigDirty, got, aliases)
+			}
+
+			if err := (&service.NodeService{}).UpdateFromRequest(node.Id, &service.NodeMutationRequest{
+				Name: node.Name, Scheme: node.Scheme, Address: node.Address, Port: node.Port, BasePath: node.BasePath,
+				Enable: true, AllowPrivateAddress: true, TlsVerifyMode: node.TlsVerifyMode,
+				InboundSyncMode: "selected", InboundTags: []string{"desired", "fresh"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			poll(2)
+			if got := managed(); node.ConfigDirty || !slices.Equal(got, []string{"desired", "fresh"}) {
+				t.Fatalf("after the save: dirty=%t inbounds=%v, want both without a push", node.ConfigDirty, got)
+			}
+			if node.InboundsAdoptedAt == 0 || writes.Load() != 0 {
+				t.Fatalf("adopted_at=%d, inbound writes=%d, want adopted without a write", node.InboundsAdoptedAt, writes.Load())
+			}
+		})
 	}
 }
