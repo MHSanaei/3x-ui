@@ -400,6 +400,72 @@ func nodeSelectionGrew(existing, in *model.Node) bool {
 	return false
 }
 
+// nodeSaveIsPureSelectionGrowth reports a save of an enabled, unchanged
+// enrollment whose only delta is a strict expansion of the selected inbound
+// set. Such a save rearms the sweep guard without a configuration push: the
+// newly selected tags are adopted from the next clean snapshot, so a dirty
+// generation (and the full push it triggers) would only put unrelated
+// inbounds back into the apply path (#7841).
+func nodeSaveIsPureSelectionGrowth(existing, in *model.Node) bool {
+	if !existing.Enable || !in.Enable {
+		return false
+	}
+	if existing.InboundSyncMode != "selected" || in.InboundSyncMode != "selected" {
+		return false
+	}
+	if existing.Name != in.Name || existing.Remark != in.Remark ||
+		existing.Scheme != in.Scheme || existing.Address != in.Address ||
+		existing.Port != in.Port || existing.BasePath != in.BasePath ||
+		existing.AllowPrivateAddress != in.AllowPrivateAddress ||
+		existing.TlsVerifyMode != in.TlsVerifyMode ||
+		existing.PinnedCertSha256 != in.PinnedCertSha256 ||
+		existing.OutboundTag != in.OutboundTag {
+		return false
+	}
+	old := make(map[string]struct{}, len(existing.InboundTags))
+	for _, tag := range existing.InboundTags {
+		old[tag] = struct{}{}
+	}
+	fresh := make(map[string]struct{}, len(in.InboundTags))
+	for _, tag := range in.InboundTags {
+		fresh[tag] = struct{}{}
+	}
+	// Strict superset: every stored tag stays selected and at least one joins.
+	if len(fresh) <= len(old) {
+		return false
+	}
+	for _, tag := range existing.InboundTags {
+		if _, ok := fresh[tag]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// nodeSaveSampleMatches reports whether the guarded transaction's current row
+// still matches the row the caller sampled when it decided a save is a pure
+// selection growth. A concurrent edit between the sample and the guarded
+// update falls back to the ordinary dirty push.
+func nodeSaveSampleMatches(current, sampled *model.Node) bool {
+	if current == nil || sampled == nil {
+		return false
+	}
+	if current.Enable != sampled.Enable || !current.Enable {
+		return false
+	}
+	if current.InboundSyncMode != sampled.InboundSyncMode || !slices.Equal(current.InboundTags, sampled.InboundTags) {
+		return false
+	}
+	return current.Name == sampled.Name && current.Remark == sampled.Remark &&
+		current.Scheme == sampled.Scheme && current.Address == sampled.Address &&
+		current.Port == sampled.Port && current.BasePath == sampled.BasePath &&
+		current.ApiToken == sampled.ApiToken &&
+		current.AllowPrivateAddress == sampled.AllowPrivateAddress &&
+		current.TlsVerifyMode == sampled.TlsVerifyMode &&
+		current.PinnedCertSha256 == sampled.PinnedCertSha256 &&
+		current.OutboundTag == sampled.OutboundTag
+}
+
 func (s *NodeService) Update(id int, in *model.Node) error {
 	if err := s.normalize(in); err != nil {
 		return err
@@ -440,7 +506,8 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+	pure := nodeSaveIsPureSelectionGrowth(existing, in) && apiToken == existing.ApiToken
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable, existing, pure); err != nil {
 		return err
 	}
 	if nodeEgressChanged(existing, in) {
@@ -501,7 +568,8 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
-	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+	pure := nodeSaveIsPureSelectionGrowth(existing, in) && apiToken == existing.ApiToken
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable, existing, pure); err != nil {
 		return err
 	}
 	if nodeEgressChanged(existing, in) {
@@ -513,11 +581,22 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	return nil
 }
 
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool) error {
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool, sampled *model.Node, pureSelectionGrowth bool) error {
 	var enabledChanged bool
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
+		}
+		markDirty := true
+		if pureSelectionGrowth {
+			// A concurrent save between the caller's sample and this guarded
+			// update would make the clean rearm unsafe; compare against the
+			// current row inside the guard and fall back to a dirty push.
+			current := &model.Node{}
+			if err := tx.Where("id = ?", id).First(current).Error; err != nil {
+				return err
+			}
+			markDirty = !nodeSaveSampleMatches(current, sampled)
 		}
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
@@ -527,7 +606,10 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any
 			return err
 		}
 		enabledChanged = changed
-		return s.MarkNodeDirtyTx(tx, id)
+		if markDirty {
+			return s.MarkNodeDirtyTx(tx, id)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
