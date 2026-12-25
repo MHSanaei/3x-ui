@@ -471,10 +471,14 @@ func testInboundSummaryIgnoresTrafficWithoutEmail(t *testing.T) {
 	const owner = 92
 	const meteredEmail = "legacy-null-metered"
 	inbounds := []model.Inbound{
-		{UserId: owner, Tag: "nullable-counter", Protocol: model.VLESS, Enable: true,
-			Settings: `{"clients":[{"email":"` + meteredEmail + `","enable":true}]}`},
-		{UserId: owner, Tag: "null-only-counter", Protocol: model.VLESS, Enable: true,
-			Settings: `{"clients":[{"email":"unmetered","enable":true}]}`},
+		{
+			UserId: owner, Tag: "nullable-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"` + meteredEmail + `","enable":true}]}`,
+		},
+		{
+			UserId: owner, Tag: "null-only-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"unmetered","enable":true}]}`,
+		},
 	}
 	if err := db.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
