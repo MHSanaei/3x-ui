@@ -674,9 +674,13 @@ const (
 	infoNodeDepleted
 )
 
-func (s *SubService) resolveInfoNodeRemark(subId string, uniqueEmails []string, traffic xray.ClientTraffic, hasEntries bool) (infoNodeMode, string) {
+// resolveInfoNodeRemarks resolves the dummy info node remarks for one
+// subscription. The active mode renders the remark template; a multi-line
+// template yields one info node per non-empty line (#7860), so traffic,
+// days and expiry can sit on separate entries instead of one crowded line.
+func (s *SubService) resolveInfoNodeRemarks(subId string, uniqueEmails []string, traffic xray.ClientTraffic, hasEntries bool) (infoNodeMode, []string) {
 	if !s.subInfoNodeEnable || !s.subscriptionBody {
-		return infoNodeNone, ""
+		return infoNodeNone, nil
 	}
 	nowSec := time.Now().Unix()
 	isExpired := traffic.ExpiryTime > 0 && traffic.ExpiryTime/1000 <= nowSec
@@ -700,7 +704,7 @@ func (s *SubService) resolveInfoNodeRemark(subId string, uniqueEmails []string, 
 		if strings.TrimSpace(remark) == "" {
 			remark = "Expired"
 		}
-		return infoNodeExpired, remark
+		return infoNodeExpired, []string{remark}
 	}
 
 	if isDepleted {
@@ -712,7 +716,7 @@ func (s *SubService) resolveInfoNodeRemark(subId string, uniqueEmails []string, 
 		if strings.TrimSpace(remark) == "" {
 			remark = "Traffic Depleted"
 		}
-		return infoNodeDepleted, remark
+		return infoNodeDepleted, []string{remark}
 	}
 
 	if hasEntries {
@@ -720,13 +724,28 @@ func (s *SubService) resolveInfoNodeRemark(subId string, uniqueEmails []string, 
 		if tmpl == "" {
 			tmpl = service.DefaultRemarkTemplate
 		}
-		remark := expandRemarkVars(tmpl, ctx)
-		if strings.TrimSpace(remark) != "" {
-			return infoNodeActive, remark
+		remarks := expandInfoNodeRemarks(tmpl, ctx)
+		if len(remarks) > 0 {
+			return infoNodeActive, remarks
 		}
 	}
 
-	return infoNodeNone, ""
+	return infoNodeNone, nil
+}
+
+// expandInfoNodeRemarks renders every non-empty line of a remark template with
+// the subscription variables. Literal \n sequences count as line breaks too,
+// so templates stored through the API keep working.
+func expandInfoNodeRemarks(tmpl string, ctx remarkContext) []string {
+	var remarks []string
+	for _, line := range strings.Split(strings.ReplaceAll(tmpl, `\n`, "\n"), "\n") {
+		remark := expandRemarkVars(line, ctx)
+		if strings.TrimSpace(remark) == "" {
+			continue
+		}
+		remarks = append(remarks, remark)
+	}
+	return remarks
 }
 
 func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.ClientTraffic, error) {
@@ -909,12 +928,15 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 	}
 	traffic.Enable = hasEnabledClient
 
-	if mode, remark := s.resolveInfoNodeRemark(subId, uniqueEmails, traffic, len(result) > 0); mode != infoNodeNone {
-		dummyLink := (statusNode{remark: remark}).link()
-		if mode == infoNodeExpired || mode == infoNodeDepleted {
-			return []string{dummyLink}, emails, lastOnline, traffic, nil
+	if mode, remarks := s.resolveInfoNodeRemarks(subId, uniqueEmails, traffic, len(result) > 0); mode != infoNodeNone {
+		dummyLinks := make([]string, 0, len(remarks))
+		for _, remark := range remarks {
+			dummyLinks = append(dummyLinks, (statusNode{remark: remark}).link())
 		}
-		result = append([]string{dummyLink}, result...)
+		if mode == infoNodeExpired || mode == infoNodeDepleted {
+			return dummyLinks, emails, lastOnline, traffic, nil
+		}
+		result = append(dummyLinks, result...)
 	}
 
 	return result, emails, lastOnline, traffic, nil

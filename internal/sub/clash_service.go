@@ -234,12 +234,15 @@ func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, a
 	traffic.Enable = hasEnabledClient
 	header := subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(proxies) > 0); mode != infoNodeNone {
-		dummyProxy := (statusNode{remark: remark}).clashProxy()
+	if mode, remarks := subReq.resolveInfoNodeRemarks(subId, emails, traffic, len(proxies) > 0); mode != infoNodeNone {
+		dummyProxies := make([]map[string]any, 0, len(remarks))
+		for _, remark := range remarks {
+			dummyProxies = append(dummyProxies, (statusNode{remark: remark}).clashProxy())
+		}
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
-			proxies = []map[string]any{dummyProxy}
+			proxies = dummyProxies
 		} else {
-			proxies = append([]map[string]any{dummyProxy}, proxies...)
+			proxies = append(dummyProxies, proxies...)
 		}
 	}
 
