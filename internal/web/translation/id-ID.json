@@ -465,6 +465,9 @@
       "vlessAuthSelected": "Dipilih: {auth}",
       "vlessAuthGenerate": "Buat kunci",
       "vlessAuthGenerateButton": "Buat",
+      "vlessRttLabel": "Mode RTT klien",
+      "vlessRtt0": "0-RTT (gunakan ulang tiket)",
+      "vlessRtt1": "1-RTT (handshake penuh)",
       "advanced": {
         "title": "Bagian JSON inbound",
         "subtitle": "JSON inbound lengkap dan editor fokus untuk settings, sniffing, dan streamSettings.",

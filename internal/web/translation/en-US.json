@@ -465,6 +465,9 @@
       "vlessAuthSelected": "Selected: {auth}",
       "vlessAuthGenerate": "Generate keys",
       "vlessAuthGenerateButton": "Generate",
+      "vlessRttLabel": "Client RTT mode",
+      "vlessRtt0": "0-RTT (ticket reuse)",
+      "vlessRtt1": "1-RTT (full handshake)",
       "advanced": {
         "title": "Inbound JSON sections",
         "subtitle": "Full inbound JSON and focused editors for settings, sniffing, and streamSettings.",

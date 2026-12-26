@@ -465,6 +465,9 @@
       "vlessAuthSelected": "انتخاب‌شده: {auth}",
       "vlessAuthGenerate": "تولید کلیدها",
       "vlessAuthGenerateButton": "تولید",
+      "vlessRttLabel": "حالت RTT کلاینت",
+      "vlessRtt0": "0-RTT (استفاده مجدد از تیکت)",
+      "vlessRtt1": "1-RTT (هندشیک کامل)",
       "advanced": {
         "title": "بخش‌های JSON اینباند",
         "subtitle": "JSON کامل اینباند و ویرایشگرهای جداگانه برای settings، sniffing و streamSettings.",

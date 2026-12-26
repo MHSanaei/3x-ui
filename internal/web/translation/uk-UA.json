@@ -465,6 +465,9 @@
       "vlessAuthSelected": "Вибрано: {auth}",
       "vlessAuthGenerate": "Генерація ключів",
       "vlessAuthGenerateButton": "Згенерувати",
+      "vlessRttLabel": "Режим RTT клієнта",
+      "vlessRtt0": "0-RTT (повтор тикета)",
+      "vlessRtt1": "1-RTT (повне рукостискання)",
       "advanced": {
         "title": "Розділи JSON вхідного",
         "subtitle": "Повний JSON вхідного та окремі редактори для settings, sniffing і streamSettings.",

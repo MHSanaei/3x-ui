@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 
-import { vlessEncryptionAuthKind } from '@/lib/xray/vless-encryption';
+import {
+  setVlessEncryptionRttMode,
+  vlessEncryptionAuthKind,
+  vlessEncryptionRttMode,
+} from '@/lib/xray/vless-encryption';
 
 const x25519Key = 'kO9pIKKPtoUCzo3ZWfWfp0lQoWCyJC1TqL8oz1hpsFM';
 const mlkem768Key = 'A'.repeat(1590);
@@ -56,4 +60,41 @@ describe('vlessEncryptionAuthKind', () => {
       expect(vlessEncryptionAuthKind(c.encryption)).toBe(c.want);
     });
   }
+});
+
+describe('vlessEncryptionRttMode', () => {
+  it('returns null for empty, none, and server lifetime strings', () => {
+    expect(vlessEncryptionRttMode('')).toBeNull();
+    expect(vlessEncryptionRttMode('none')).toBeNull();
+    expect(vlessEncryptionRttMode(`mlkem768x25519plus.native.600s.${x25519Key}`)).toBeNull();
+    expect(vlessEncryptionRttMode(`mlkem768x25519plus.${x25519Key}`)).toBeNull();
+  });
+
+  it('detects 0rtt and 1rtt in the third dot segment', () => {
+    expect(vlessEncryptionRttMode(`mlkem768x25519plus.native.0rtt.${x25519Key}`)).toBe('0rtt');
+    expect(vlessEncryptionRttMode(`mlkem768x25519plus.xorpub.1rtt.${mlkem768Key}`)).toBe('1rtt');
+    expect(vlessEncryptionRttMode(`mlkem768x25519plus.random.1rtt.100-200-100.${x25519Key}`)).toBe(
+      '1rtt',
+    );
+  });
+});
+
+describe('setVlessEncryptionRttMode', () => {
+  it('rewrites only the third dot segment between 0rtt and 1rtt', () => {
+    const base = `mlkem768x25519plus.xorpub.0rtt.100-200-100.${mlkem768Key}`;
+    const oneRtt = setVlessEncryptionRttMode(base, '1rtt');
+    expect(oneRtt).toBe(`mlkem768x25519plus.xorpub.1rtt.100-200-100.${mlkem768Key}`);
+    expect(setVlessEncryptionRttMode(oneRtt, '0rtt')).toBe(base);
+    expect(setVlessEncryptionRttMode(oneRtt, '1rtt')).toBe(oneRtt);
+  });
+
+  it('leaves decryption lifetime strings, none, empty, and malformed values unchanged', () => {
+    const decryption = `mlkem768x25519plus.native.600s.${x25519Key}`;
+    expect(setVlessEncryptionRttMode(decryption, '1rtt')).toBe(decryption);
+    expect(setVlessEncryptionRttMode('none', '1rtt')).toBe('none');
+    expect(setVlessEncryptionRttMode('', '1rtt')).toBe('');
+    expect(setVlessEncryptionRttMode('mlkem768x25519plus.native.0rtt', '1rtt')).toBe(
+      'mlkem768x25519plus.native.0rtt',
+    );
+  });
 });

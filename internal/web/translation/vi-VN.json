@@ -465,6 +465,9 @@
       "vlessAuthSelected": "Đã chọn: {auth}",
       "vlessAuthGenerate": "Tạo khóa",
       "vlessAuthGenerateButton": "Tạo",
+      "vlessRttLabel": "Chế độ RTT phía client",
+      "vlessRtt0": "0-RTT (tái sử dụng ticket)",
+      "vlessRtt1": "1-RTT (handshake đầy đủ)",
       "advanced": {
         "title": "Các phần JSON của inbound",
         "subtitle": "JSON inbound đầy đủ và các trình chỉnh sửa riêng cho settings, sniffing và streamSettings.",
