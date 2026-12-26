@@ -913,3 +913,105 @@ func TestParseLinkRejectsDeeplyNestedJSON(t *testing.T) {
 		t.Fatalf("a real download stream with a finalmask was refused: %v", err)
 	}
 }
+
+// A provider distributing native Xray JSON carries settings share links cannot
+// round-trip; the parser must read the proxy outbounds and leave every local
+// section (inbounds, routing, DNS, API) and built-in outbound behind (#7494).
+func TestParseSubscriptionBody_XrayJSON(t *testing.T) {
+	vlessOutbound := `{"protocol":"vless","tag":"from-config","settings":{"address":"a.example.com","port":443,"id":"11111111-2222-3333-4444-555555555555","encryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"s.example.com","fingerprint":"chrome","publicKey":"pub-key","shortId":"01ab"}},"sockopt":{"dialerProxy":"proxy"}}`
+	config := `{"log":{"loglevel":"warning"},"inbounds":[{"protocol":"dokodemo-door","tag":"in"}],"outbounds":[` +
+		vlessOutbound + `,{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"block"},{"protocol":"dns","tag":"dns-out"}],"routing":{"rules":[]},"api":{"tag":"api"},"dns":{}}`
+
+	t.Run("single config object keeps proxy settings and drops built-ins", func(t *testing.T) {
+		obs, ids, err := ParseSubscriptionBody([]byte(config))
+		if err != nil {
+			t.Fatalf("parse json config: %v", err)
+		}
+		if len(obs) != 1 {
+			t.Fatalf("expected 1 proxy outbound, got %d: %v", len(obs), obs)
+		}
+		if obs[0]["protocol"] != "vless" {
+			t.Fatalf("protocol = %v, want vless", obs[0]["protocol"])
+		}
+		// Advanced settings must survive verbatim.
+		if _, err := json.Marshal(obs[0]["sockopt"]); err != nil {
+			t.Fatalf("sockopt lost: %v", err)
+		}
+		stream, _ := obs[0]["streamSettings"].(map[string]any)
+		reality, _ := stream["realitySettings"].(map[string]any)
+		if reality == nil || reality["serverName"] != "s.example.com" {
+			t.Fatalf("realitySettings = %v, want the original", stream)
+		}
+		if len(ids) != 1 || !strings.HasPrefix(ids[0], "xray-json:") {
+			t.Fatalf("identities = %v, want one xray-json: fingerprint", ids)
+		}
+	})
+
+	t.Run("array of config objects concatenates their outbounds", func(t *testing.T) {
+		second := strings.Replace(vlessOutbound, "a.example.com", "b.example.com", 1)
+		second = strings.Replace(second, `"tag":"from-config"`, `"tag":"second"`, 1)
+		body := `[{"outbounds":[` + vlessOutbound + `]},{"outbounds":[` + second + `,{"protocol":"blackhole","tag":"block"}]}]`
+		obs, ids, err := ParseSubscriptionBody([]byte(body))
+		if err != nil {
+			t.Fatalf("parse json array: %v", err)
+		}
+		if len(obs) != 2 {
+			t.Fatalf("expected 2 proxy outbounds, got %d", len(obs))
+		}
+		if !strings.HasPrefix(ids[0], "xray-json:") || strings.HasSuffix(ids[1], "#1") {
+			t.Fatalf("identities = %v, want distinct stable fingerprints", ids)
+		}
+		if ids[0] == ids[1] {
+			t.Fatalf("different servers share one identity: %v", ids)
+		}
+	})
+
+	t.Run("array of bare outbound objects", func(t *testing.T) {
+		body := `[` + vlessOutbound + `,{"protocol":"vmess","tag":"vm","settings":{"address":"c.example.com","port":8443,"id":"22222222-3333-4444-5555-666666666666"}}]`
+		obs, _, err := ParseSubscriptionBody([]byte(body))
+		if err != nil {
+			t.Fatalf("parse bare array: %v", err)
+		}
+		if len(obs) != 2 || obs[0]["protocol"] != "vless" || obs[1]["protocol"] != "vmess" {
+			t.Fatalf("outbounds = %v", obs)
+		}
+	})
+
+	t.Run("identities are stable across refreshes and ignore the tag", func(t *testing.T) {
+		obs1, ids1, _ := ParseSubscriptionBody([]byte(config))
+		renamed := strings.Replace(config, `"tag":"from-config"`, `"tag":"renamed"`, 1)
+		obs2, ids2, _ := ParseSubscriptionBody([]byte(renamed))
+		if ids1[0] != ids2[0] {
+			t.Fatalf("a tag rename minted a new identity: %s vs %s", ids1[0], ids2[0])
+		}
+		if obs1[0]["tag"] != "from-config" || obs2[0]["tag"] != "renamed" {
+			t.Fatalf("tags = %v / %v, want the originals kept", obs1[0]["tag"], obs2[0]["tag"])
+		}
+		changed := strings.Replace(config, `"dialerProxy":"proxy"`, `"dialerProxy":"other"`, 1)
+		_, ids3, _ := ParseSubscriptionBody([]byte(changed))
+		if ids3[0] == ids1[0] {
+			t.Fatalf("a settings change kept the same identity; want a new tag")
+		}
+	})
+
+	t.Run("base64-wrapped json works", func(t *testing.T) {
+		obs, _, err := ParseSubscriptionBody([]byte(base64.StdEncoding.EncodeToString([]byte(config))))
+		if err != nil {
+			t.Fatalf("parse wrapped json: %v", err)
+		}
+		if len(obs) != 1 || obs[0]["protocol"] != "vless" {
+			t.Fatalf("outbounds = %v, want the single vless outbound", obs)
+		}
+	})
+
+	t.Run("not json falls through to the link parser", func(t *testing.T) {
+		body := "{not json but also not a link\nvless://u@a.example.com:443?type=tcp#A"
+		obs, ids, err := ParseSubscriptionBody([]byte(body))
+		if err != nil {
+			t.Fatalf("parse mixed body: %v", err)
+		}
+		if len(obs) != 1 || !strings.HasPrefix(ids[0], "vless:") {
+			t.Fatalf("outbounds = %v ids = %v, want the vless link parsed", obs, ids)
+		}
+	})
+}
