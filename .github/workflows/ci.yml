@@ -778,6 +778,18 @@ jobs:
             echo "expected at least 5 passing PostgreSQL migration tests, got $passed" >&2
             exit 1
           fi
+      - name: PostgreSQL passkey transactions and migration round trip
+        run: |
+          set -o pipefail
+          go test ./internal/web/service/panel -run '^TestPasskeyCredentialTransactions$' -count=1 -v | tee /tmp/postgres-passkeys.log
+          grep -q '^    --- PASS: TestPasskeyCredentialTransactions/postgres ' /tmp/postgres-passkeys.log
+          for scenario in enroll_before_reset reset_before_enroll enroll_before_ui_reset ui_reset_before_enroll concurrent_limit reset_rollback; do
+            grep -q "^        --- PASS: TestPasskeyCredentialTransactions/postgres/$scenario " /tmp/postgres-passkeys.log
+          done
+          go test ./internal/database -run '^TestMigrateData_PasskeysRoundTrip$' -count=1 -v | tee /tmp/postgres-passkey-migration.log
+          for source in populated legacy; do
+            grep -q "^    --- PASS: TestMigrateData_PasskeysRoundTrip/$source " /tmp/postgres-passkey-migration.log
+          done
       - name: PostgreSQL inbound move migration round trip
         run: |
           set -o pipefail

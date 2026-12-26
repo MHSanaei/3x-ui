@@ -10,6 +10,30 @@ _openapi:
     - ./public/openapi.json
   toc:
     - depth: 2
+      title: Begin a discoverable WebAuthn assertion. Requires the session CSRF
+        header.
+      url: '#begin-a-discoverable-webauthn-assertion-requires-the-session-csrf-header'
+    - depth: 2
+      title: Start a session with a user-verified passkey without a password or TOTP.
+        Requires the session CSRF header.
+      url: '#start-a-session-with-a-user-verified-passkey-without-a-password-or-totp-requires-the-session-csrf-header'
+    - depth: 2
+      title: List the signed-in administrator’s registered passkeys. Requires the
+        session CSRF header.
+      url: '#list-the-signed-in-administrators-registered-passkeys-requires-the-session-csrf-header'
+    - depth: 2
+      title: Confirm the local password and TOTP (if enabled) to get WebAuthn creation
+        options. Requires the session CSRF header.
+      url: '#confirm-the-local-password-and-totp-if-enabled-to-get-webauthn-creation-options-requires-the-session-csrf-header'
+    - depth: 2
+      title: Save the attested public key in the current account. Requires the session
+        CSRF header.
+      url: '#save-the-attested-public-key-in-the-current-account-requires-the-session-csrf-header'
+    - depth: 2
+      title: Revoke a passkey with the local password and TOTP (if enabled). Existing
+        sessions stay active. Requires the session CSRF header.
+      url: '#revoke-a-passkey-with-the-local-password-and-totp-if-enabled-existing-sessions-stay-active-requires-the-session-csrf-header'
+    - depth: 2
       title: Authenticate with username + password and receive a session cookie.
         Required before any cookie-based API call.
       url: '#authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call'
@@ -34,6 +58,24 @@ _openapi:
       url: '#returns-whether-2fa-is-enabled-on-the-panel--used-by-the-login-page-to-decide-whether-to-show-the-otp-field'
   structuredData:
     headings:
+      - content: Begin a discoverable WebAuthn assertion. Requires the session CSRF
+          header.
+        id: begin-a-discoverable-webauthn-assertion-requires-the-session-csrf-header
+      - content: Start a session with a user-verified passkey without a password or
+          TOTP. Requires the session CSRF header.
+        id: start-a-session-with-a-user-verified-passkey-without-a-password-or-totp-requires-the-session-csrf-header
+      - content: List the signed-in administrator’s registered passkeys. Requires the
+          session CSRF header.
+        id: list-the-signed-in-administrators-registered-passkeys-requires-the-session-csrf-header
+      - content: Confirm the local password and TOTP (if enabled) to get WebAuthn
+          creation options. Requires the session CSRF header.
+        id: confirm-the-local-password-and-totp-if-enabled-to-get-webauthn-creation-options-requires-the-session-csrf-header
+      - content: Save the attested public key in the current account. Requires the
+          session CSRF header.
+        id: save-the-attested-public-key-in-the-current-account-requires-the-session-csrf-header
+      - content: Revoke a passkey with the local password and TOTP (if enabled).
+          Existing sessions stay active. Requires the session CSRF header.
+        id: revoke-a-passkey-with-the-local-password-and-totp-if-enabled-existing-sessions-stay-active-requires-the-session-csrf-header
       - content: Authenticate with username + password and receive a session cookie.
           Required before any cookie-based API call.
         id: authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call
@@ -63,7 +105,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/login","method":"post"},{"path":"/logout","method":"post"},{"path":"/csrf-token","method":"get"},{"path":"/sponsors","method":"get"},{"path":"/getTwoFactorEnable","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/passkeys/login","method":"post"},{"path":"/passkeys/verify","method":"post"},{"path":"/passkeys/list","method":"post"},{"path":"/passkeys/register","method":"post"},{"path":"/passkeys/save","method":"post"},{"path":"/passkeys/revoke","method":"post"},{"path":"/login","method":"post"},{"path":"/logout","method":"post"},{"path":"/csrf-token","method":"get"},{"path":"/sponsors","method":"get"},{"path":"/getTwoFactorEnable","method":"post"}]} showTitle />
     </>
   );
 }

@@ -65,9 +65,9 @@ two-factor auth was on, disables it.
 ## Two-factor authentication (2FA)
 
 3x-ui supports TOTP two-factor auth (compatible with Google Authenticator, Aegis,
-etc.). Enable it in **Panel Settings** — once enabled, the login page asks for a
-6-digit code in addition to your password, and turning it on forces everyone to
-log in again. You can disable it from the menu's **Reset Username & Password**
+etc.). Enable it in **Panel Settings** — enabling it signs everyone out. Password
+sign-in then requires a six-digit code. Existing [passkeys](#passkeys) keep working
+with device verification alone. You can disable it from the menu's **Reset Username & Password**
 step or with `x-ui setting -resetTwoFactor`.
 
 ## Built-in login protection
@@ -122,3 +122,34 @@ Open only the ports you actually need, and consider limiting panel access by IP.
   [Reverse proxy](/docs/operations/reverse-proxy). For deeper hardening, see
   [Security](/docs/operations/security).
 </Callout>
+
+## Passkeys
+
+In **Settings → Security → Administrator credentials**, choose **Add passkey**.
+Name the key and confirm with your current local password and, if enabled, your
+authenticator code. Follow the device prompt. You can register up to 32 keys.
+
+Choose **Sign in with a passkey** and verify with your fingerprint, face or device
+PIN. This signs you in without a password or a one-time code, even if you enabled
+TOTP after adding the key. If your policy requires a separate code on every sign-in,
+remove all passkeys and use password sign-in.
+
+- Use the same HTTPS hostname and port for enrollment and sign-in. HTTP works only
+  on localhost for development. The panel base path can be customized.
+- If a proxy terminates TLS, preserve the original `Host`, including any non-default
+  port. Forwarded headers cannot override the WebAuthn origin. Finish each operation
+  within three minutes on the same panel process.
+- Browsers without the WebAuthn JSON methods hide the passkey sign-in button.
+  Use your password and, if enabled, the authenticator code.
+
+### Revocation and rollback
+
+Revoke a lost key in the same settings with your local password and, if enabled,
+your authenticator code. Revocation prevents future sign-ins with that key.
+Existing sessions stay active. Changing the administrator credentials, including
+a CLI password reset, removes registered keys and invalidates sessions.
+
+Before downgrading to a version without passkey support, revoke all keys.
+Older versions can reset a password without deleting keys. If you skipped
+revocation, keep the panel offline after upgrading again and reset the password
+with the passkey-aware CLI before allowing access. Register fresh keys afterward.

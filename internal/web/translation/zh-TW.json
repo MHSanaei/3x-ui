@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "通行密鑰",
+    "hint": "使用指紋、臉部辨識或裝置 PIN 碼登入。",
+    "add": "新增通行密鑰",
+    "name": "密鑰名稱",
+    "revoke": "撤銷密鑰",
+    "login": "使用通行密鑰登入",
+    "failed": "無法驗證密鑰，請重試。",
+    "unsupported": "請使用 HTTPS 和支援通行密鑰的瀏覽器。"
+  },
   "username": "使用者名稱",
   "password": "密碼",
   "login": "登入",
@@ -1777,7 +1787,7 @@
         "admin": "管理員憑證",
         "twoFactor": "雙重驗證",
         "twoFactorEnable": "啟用 2FA",
-        "twoFactorEnableDesc": "增加額外的驗證層以提高安全性。",
+        "twoFactorEnableDesc": "使用密碼登入、新增或撤銷通行密鑰時需要驗證碼。使用通行密鑰登入時，只需在裝置上驗證身分。",
         "mcpEnable": "MCP 伺服器",
         "mcpEnableDesc": "允許 AI 代理使用 API 權杖透過 /panel/api/mcp 管理此面板。代理可以執行其權杖允許的所有操作，不使用時請保持關閉。",
         "mcpEndpoint": "MCP 端點",

@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Chaves de acesso",
+    "hint": "Entre com a digital, o rosto ou o PIN do dispositivo.",
+    "add": "Adicionar chave",
+    "name": "Nome da chave",
+    "revoke": "Revogar chave",
+    "login": "Entrar com chave de acesso",
+    "failed": "Não foi possível verificar a chave. Tente novamente.",
+    "unsupported": "Use HTTPS e um navegador compatível com chaves de acesso."
+  },
   "username": "Nome de Usuário",
   "password": "Senha",
   "login": "Entrar",
@@ -1777,7 +1787,7 @@
         "admin": "Credenciais de administrador",
         "twoFactor": "Autenticação de dois fatores",
         "twoFactorEnable": "Ativar 2FA",
-        "twoFactorEnableDesc": "Adiciona uma camada extra de autenticação para mais segurança.",
+        "twoFactorEnableDesc": "Exige um código para entrar com senha e para adicionar ou revogar chaves de acesso. Para entrar com uma chave de acesso, basta a verificação no dispositivo.",
         "mcpEnable": "Servidor MCP",
         "mcpEnableDesc": "Permite que agentes de IA gerenciem este painel por /panel/api/mcp com um token de API. Um agente pode fazer tudo o que o token permite; mantenha desativado se não for usar.",
         "mcpEndpoint": "Endpoint MCP",

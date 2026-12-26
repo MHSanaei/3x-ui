@@ -22,6 +22,7 @@ import { SettingListItem } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
+import Passkeys from './Passkeys';
 import TwoFactorModal from './TwoFactorModal';
 import './SecurityTab.css';
 
@@ -352,6 +353,7 @@ export default function SecurityTab({
             ),
             children: (
               <>
+                <Passkeys twoFactor={allSetting.twoFactorEnable} />
                 <SettingListItem paddings="small" title={t('pages.settings.oldUsername')}>
                   <Input
                     value={user.oldUsername}

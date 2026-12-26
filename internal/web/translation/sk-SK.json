@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Prístupové kľúče",
+    "hint": "Prihláste sa odtlačkom prsta, tvárou alebo kódom PIN zariadenia.",
+    "add": "Pridať kľúč",
+    "name": "Názov kľúča",
+    "revoke": "Odvolať kľúč",
+    "login": "Prihlásiť sa kľúčom",
+    "failed": "Kľúč sa nepodarilo overiť. Skúste to znova.",
+    "unsupported": "Použite HTTPS a prehliadač s podporou prístupových kľúčov."
+  },
   "username": "Používateľské meno",
   "password": "Heslo",
   "login": "Prihlásiť sa",
@@ -1911,7 +1921,7 @@
         "admin": "Prihlasovacie údaje správcu",
         "twoFactor": "Dvojfaktorové overenie",
         "twoFactorEnable": "Zapnúť 2FA",
-        "twoFactorEnableDesc": "Pridá ďalší krok overenia a zvýši bezpečnosť prihlásenia.",
+        "twoFactorEnableDesc": "Vyžadovať kód pri prihlásení heslom a pri pridávaní alebo rušení prístupových kľúčov. Na prihlásenie prístupovým kľúčom stačí overenie na zariadení.",
         "mcpEnable": "Server MCP",
         "mcpEnableDesc": "Umožní agentom AI spravovať tento panel cez /panel/api/mcp pomocou API tokenu. Agent môže všetko, čo dovoľuje jeho token, preto ho nechajte vypnutý, ak ho nepoužívate.",
         "mcpEndpoint": "Adresa MCP",

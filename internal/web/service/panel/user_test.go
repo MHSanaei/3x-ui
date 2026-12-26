@@ -35,6 +35,10 @@ func TestUpdateUserWithEpochRollsBackOnTwoFactorWriteFailure(t *testing.T) {
 	}
 	fail := errors.New("injected 2FA token write failure")
 	db := database.GetDB()
+	key := model.Passkey{UserID: user.Id, CredentialID: "rollback"}
+	if err := db.Create(&key).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Callback().Update().Before("gorm:update").Register("test:fail_two_factor_token", func(tx *gorm.DB) {
 		if setting, ok := tx.Statement.Dest.(*model.Setting); ok && setting.Key == "twoFactorToken" {
 			_ = tx.AddError(fail)
@@ -52,6 +56,9 @@ func TestUpdateUserWithEpochRollsBackOnTwoFactorWriteFailure(t *testing.T) {
 	}
 	if after.LoginEpoch != user.LoginEpoch || after.Username != user.Username || after.Password != user.Password {
 		t.Fatal("failed 2FA write committed credential changes")
+	}
+	if keys, err := svc.Passkeys(user.Id); err != nil || len(keys) != 1 || keys[0] != key {
+		t.Fatalf("failed 2FA write changed passkeys: %v", err)
 	}
 	if enabled, err := svc.settingService.GetTwoFactorEnable(); err != nil || !enabled {
 		t.Fatalf("failed 2FA write disabled 2FA: %v (%v)", enabled, err)

@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Kunci sandi",
+    "hint": "Masuk dengan sidik jari, wajah, atau PIN perangkat.",
+    "add": "Tambah kunci",
+    "name": "Nama kunci",
+    "revoke": "Cabut kunci",
+    "login": "Masuk dengan kunci sandi",
+    "failed": "Kunci tidak dapat diverifikasi. Coba lagi.",
+    "unsupported": "Gunakan HTTPS dan peramban yang mendukung kunci sandi."
+  },
   "username": "Nama Pengguna",
   "password": "Kata Sandi",
   "login": "Masuk",
@@ -1777,7 +1787,7 @@
         "admin": "Kredensial admin",
         "twoFactor": "Autentikasi dua faktor",
         "twoFactorEnable": "Aktifkan 2FA",
-        "twoFactorEnableDesc": "Menambahkan lapisan autentikasi tambahan untuk keamanan lebih.",
+        "twoFactorEnableDesc": "Minta kode saat masuk dengan kata sandi serta saat menambahkan atau mencabut kunci sandi. Masuk dengan kunci sandi cukup dengan verifikasi perangkat.",
         "mcpEnable": "Server MCP",
         "mcpEnableDesc": "Mengizinkan agen AI mengelola panel ini melalui /panel/api/mcp dengan token API. Agen dapat melakukan semua yang diizinkan tokennya; biarkan nonaktif jika tidak digunakan.",
         "mcpEndpoint": "Endpoint MCP",

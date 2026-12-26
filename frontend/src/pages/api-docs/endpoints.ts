@@ -224,6 +224,61 @@ export const sections: readonly Section[] = [
     endpoints: [
       {
         method: 'POST',
+        path: '/passkeys/login',
+        summary: 'Begin a discoverable WebAuthn assertion. Requires the session CSRF header.',
+        security: [],
+      },
+      {
+        method: 'POST',
+        path: '/passkeys/verify',
+        summary:
+          'Start a session with a user-verified passkey without a password or TOTP. Requires the session CSRF header.',
+        requestSchema: {
+          type: 'object',
+          description: 'PublicKeyCredential JSON from the browser.',
+        },
+        security: [],
+      },
+      {
+        method: 'POST',
+        path: '/passkeys/list',
+        summary:
+          'List the signed-in administrator’s registered passkeys. Requires the session CSRF header.',
+      },
+      {
+        method: 'POST',
+        path: '/passkeys/register',
+        summary:
+          'Confirm the local password and TOTP (if enabled) to get WebAuthn creation options. Requires the session CSRF header.',
+        params: [
+          { name: 'name', in: 'body', type: 'string' },
+          { name: 'password', in: 'body', type: 'string' },
+          { name: 'twoFactorCode', in: 'body', type: 'string', optional: true },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/passkeys/save',
+        summary:
+          'Save the attested public key in the current account. Requires the session CSRF header.',
+        requestSchema: {
+          type: 'object',
+          description: 'PublicKeyCredential JSON from the browser.',
+        },
+      },
+      {
+        method: 'POST',
+        path: '/passkeys/revoke',
+        summary:
+          'Revoke a passkey with the local password and TOTP (if enabled). Existing sessions stay active. Requires the session CSRF header.',
+        params: [
+          { name: 'id', in: 'body', type: 'integer' },
+          { name: 'password', in: 'body', type: 'string' },
+          { name: 'twoFactorCode', in: 'body', type: 'string', optional: true },
+        ],
+      },
+      {
+        method: 'POST',
         path: '/login',
         summary:
           'Authenticate with username + password and receive a session cookie. Required before any cookie-based API call.',
