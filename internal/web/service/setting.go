@@ -50,6 +50,7 @@ const (
 	maxRegexLength                    = 2048
 	subPageEnableKey                  = "subPageEnable"
 	subJsonDomainStrategyKey          = "subJsonDomainStrategy"
+	subShowUsageOnAllLinksKey         = "subShowUsageOnAllLinks"
 )
 
 // Built-in profile links expose the subscription URL and require an explicit opt-in.
@@ -96,6 +97,7 @@ var defaultValueMap = map[string]string{
 	"trafficDiff":                 "0",
 	"remarkTemplate":              DefaultRemarkTemplate,
 	"subShowIdentityOnAllLinks":   "false",
+	subShowUsageOnAllLinksKey:     "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
 	"subHwidManualImportOnPage":   "false",
@@ -414,6 +416,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	}
 	if allSetting.SubPageEnable == nil {
 		allSetting.SubPageEnable = new(true)
+	}
+	if allSetting.SubShowUsageOnAllLinks == nil {
+		allSetting.SubShowUsageOnAllLinks = new(false)
 	}
 	if allSetting.PostgresAutoMaintenanceEnabled == nil {
 		allSetting.PostgresAutoMaintenanceEnabled = new(false)
@@ -1044,6 +1049,10 @@ func (s *SettingService) GetRemarkTemplate() (string, error) {
 
 func (s *SettingService) GetSubShowIdentityOnAllLinks() (bool, error) {
 	return s.getBool("subShowIdentityOnAllLinks")
+}
+
+func (s *SettingService) GetSubShowUsageOnAllLinks() (bool, error) {
+	return s.getBool(subShowUsageOnAllLinksKey)
 }
 
 func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {
@@ -2196,6 +2205,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				(key == subJsonDomainStrategyKey && allSetting.SubJsonDomainStrategy == "") ||
 				(key == "subLeakAlertMaxIPs" && allSetting.SubLeakAlertMaxIPs == 0) ||
 				(key == "subLeakAlertWindowHours" && allSetting.SubLeakAlertWindowHours == 0) ||
+				(key == subShowUsageOnAllLinksKey && allSetting.SubShowUsageOnAllLinks == nil) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
@@ -2206,7 +2216,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				}
 				fieldV = fieldV.Elem()
 			}
-			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" {
+			if key == restartOnDepletedKey || key == subPageEnableKey || key == "subLeakAlertEnable" || key == subShowUsageOnAllLinksKey {
 				fieldV = fieldV.Elem()
 			}
 			value := fmt.Sprint(fieldV.Interface())

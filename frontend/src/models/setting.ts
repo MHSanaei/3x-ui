@@ -31,6 +31,7 @@ export class AllSetting {
   trafficDiff = 0;
   remarkTemplate = '{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D';
   subShowIdentityOnAllLinks = false;
+  subShowUsageOnAllLinks = false;
   subInfoNodeEnable = false;
   subHwidRejectWithConfig = false;
   subHwidManualImportOnPage = false;

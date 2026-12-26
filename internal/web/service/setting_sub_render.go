@@ -13,6 +13,7 @@ type SubscriptionRenderSettings struct {
 	HostSortMode            string
 	Datepicker              string
 	ShowIdentityOnAllLinks  bool
+	ShowUsageOnAllLinks     bool
 	InfoNodeEnabled         bool
 	ExpiredTemplate         string
 	TrafficDepletedTemplate string
@@ -51,7 +52,7 @@ func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context, useC
 		}
 	}
 	keys := []string{
-		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
+		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subShowUsageOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
 		"subDomain", "webDomain",
 	}
@@ -99,6 +100,7 @@ func (s *SettingService) getSubscriptionRenderSettings(ctx context.Context, useC
 	settings.HostSortMode, _ = get("subHostSortMode")
 	settings.Datepicker, _ = get("datepicker")
 	settings.ShowIdentityOnAllLinks = getBool("subShowIdentityOnAllLinks")
+	settings.ShowUsageOnAllLinks = getBool("subShowUsageOnAllLinks")
 	settings.InfoNodeEnabled = getBool("subInfoNodeEnable")
 	settings.ExpiredTemplate, _ = get("subExpiredTemplate")
 	settings.TrafficDepletedTemplate, _ = get("subTrafficDepletedTemplate")

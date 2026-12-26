@@ -53,6 +53,7 @@ type AllSetting struct {
 	TrafficDiff                int    `json:"trafficDiff" form:"trafficDiff" validate:"gte=0,lte=100"`
 	RemarkTemplate             string `json:"remarkTemplate" form:"remarkTemplate"`
 	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
+	SubShowUsageOnAllLinks     *bool  `json:"subShowUsageOnAllLinks,omitempty" form:"subShowUsageOnAllLinks"`
 	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
 	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
 	SubHwidManualImportOnPage  bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`

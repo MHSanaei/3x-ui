@@ -612,6 +612,10 @@
           "subShowIdentityOnAllLinks": {
             "type": "boolean"
           },
+          "subShowUsageOnAllLinks": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "subSupportUrl": {
             "type": "string"
           },
@@ -1576,6 +1580,10 @@
             "type": "string"
           },
           "subShowIdentityOnAllLinks": {
+            "type": "boolean"
+          },
+          "subShowUsageOnAllLinks": {
+            "nullable": true,
             "type": "boolean"
           },
           "subSupportUrl": {

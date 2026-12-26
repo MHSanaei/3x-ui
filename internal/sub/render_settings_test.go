@@ -35,7 +35,7 @@ func isRenderSettingQuery(db *gorm.DB) bool {
 	}
 	for _, arg := range db.Statement.Vars {
 		switch arg {
-		case "subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
+		case "subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subShowUsageOnAllLinks", "subInfoNodeEnable",
 			"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation":
 			return true
 		}
@@ -97,7 +97,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	base := NewSubService("")
 	checkDefaults := func(req *SubService) {
 		t.Helper()
-		if req.hostsFirst || req.datepicker != "gregorian" || req.showIdentityOnAllLinks || req.subInfoNodeEnable ||
+		if req.hostsFirst || req.datepicker != "gregorian" || req.showIdentityOnAllLinks || req.showUsageOnAllLinks || req.subInfoNodeEnable ||
 			req.subExpiredTemplate != service.DefaultSubExpiredTemplate ||
 			req.subTrafficDepletedTemplate != service.DefaultSubTrafficDepletedTemplate ||
 			req.subCalendarExpireInclusive || req.calendarExpireLocation != nil {
@@ -114,6 +114,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 		model.Setting{Key: "datepicker", Value: ""},
 		model.Setting{Key: "datepicker", Value: "jalali"},
 		model.Setting{Key: "subShowIdentityOnAllLinks", Value: "TRUE"},
+		model.Setting{Key: "subShowUsageOnAllLinks", Value: "true"},
 		model.Setting{Key: "subInfoNodeEnable", Value: "invalid"},
 		model.Setting{Key: "subExpiredTemplate", Value: ""},
 		model.Setting{Key: "subTrafficDepletedTemplate", Value: "out-of-quota"},
@@ -123,7 +124,7 @@ func TestSubscriptionRenderSettingsValues(t *testing.T) {
 	base.datepicker = "jalali"
 	base.subExpiredTemplate = "custom-expired"
 	first := base.ForRequest("sub.example.com")
-	if !first.hostsFirst || first.datepicker != "jalali" || !first.showIdentityOnAllLinks || first.subInfoNodeEnable ||
+	if !first.hostsFirst || first.datepicker != "jalali" || !first.showIdentityOnAllLinks || !first.showUsageOnAllLinks || first.subInfoNodeEnable ||
 		first.subExpiredTemplate != "custom-expired" || first.subTrafficDepletedTemplate != "out-of-quota" ||
 		!first.subCalendarExpireInclusive || first.calendarExpireLocation != time.Local {
 		t.Fatalf("legacy values were not preserved: date=%q expired=%q depleted=%q hosts=%v identity=%v info=%v inclusive=%v tz=%v",
@@ -243,5 +244,36 @@ func TestSubscriptionRequestReadsSettingsOncePerRequest(t *testing.T) {
 				t.Fatalf("settings queries = %d, want 1", got)
 			}
 		})
+	}
+}
+
+// The base service is shared; each request reads the flag afresh, so flipping the
+// stored value takes effect on the next request without a restart or a mutated base.
+func TestSubscriptionRenderSettingsUsageFlagFollowsTheDatabase(t *testing.T) {
+	seedSubDB(t)
+	logger.InitLogger(logging.ERROR)
+	base := NewSubService("")
+	if base.ForRequest("sub.example.com").showUsageOnAllLinks {
+		t.Fatal("the flag must read false with no stored value")
+	}
+
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "subShowUsageOnAllLinks", Value: "false"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		stored string
+		want   bool
+	}{{"true", true}, {"false", false}, {"true", true}} {
+		if err := db.Model(&model.Setting{}).Where("key = ?", "subShowUsageOnAllLinks").Update("value", step.stored).Error; err != nil {
+			t.Fatal(err)
+		}
+		service.InvalidateSettingsCache()
+		if got := base.ForRequest("sub.example.com").showUsageOnAllLinks; got != step.want {
+			t.Fatalf("stored %q: showUsageOnAllLinks = %t, want %t", step.stored, got, step.want)
+		}
+		if base.showUsageOnAllLinks {
+			t.Fatal("a request mutated the shared base service")
+		}
 	}
 }

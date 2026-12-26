@@ -586,6 +586,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "subShowIdentityOnAllLinks": {
         "type": "boolean"
       },
+      "subShowUsageOnAllLinks": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "subSupportUrl": {
         "type": "string"
       },
@@ -1550,6 +1554,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "subShowIdentityOnAllLinks": {
+        "type": "boolean"
+      },
+      "subShowUsageOnAllLinks": {
+        "nullable": true,
         "type": "boolean"
       },
       "subSupportUrl": {

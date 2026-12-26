@@ -1900,7 +1900,9 @@
       "remarkTemplate": "备注模板",
       "remarkTemplateDesc": "设置后，将替换每个订阅链接的备注模型 — 使用变量标记编写您自己的格式（用按钮插入它们）。留空则使用上方的模型。",
       "subShowIdentityOnAllLinks": "在每个链接上显示身份",
-      "subShowIdentityOnAllLinksDesc": "启用后，{{EMAIL}} 和 {{USERNAME}} 会保留在每条订阅正文备注中。用量相关变量仍仅出现在第一条链接。",
+      "subShowIdentityOnAllLinksDesc": "启用后，{{EMAIL}} 和 {{USERNAME}} 会保留在每条订阅正文备注中。",
+      "subShowUsageOnAllLinks": "在每个链接上显示用量",
+      "subShowUsageOnAllLinksDesc": "启用后，{{TRAFFIC_LEFT}}、{{DAYS_LEFT}} 等用量变量会保留在每条订阅正文备注中，而不只是第一条。备注模板必须包含这些变量；实际用量统计和 Subscription-Userinfo 不变。启用信息节点时无效。",
       "validation": {
         "pathLeadingSlash": "路径必须以 / 开头"
       },
