@@ -8,8 +8,10 @@ import { useTranslation } from 'react-i18next';
 import {
   hasRemarkTokens,
   previewRemark,
+  REMARK_VARIABLES,
   SUBSCRIPTION_METADATA_VARIABLES,
   wrapToken,
+  type RemarkVar,
 } from '@/lib/remark/remarkVariables';
 import RemarkVarPicker from './RemarkVarPicker';
 
@@ -22,6 +24,9 @@ interface RemarkTemplateFieldProps {
   multiline?: boolean;
   rows?: number;
   metadataOnly?: boolean;
+  variables?: RemarkVar[];
+  /** Preview and detect {TOKEN} single-brace aliases (Host remarks). */
+  singleBraceAliases?: boolean;
   id?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
@@ -40,6 +45,8 @@ export default function RemarkTemplateField({
   multiline = false,
   rows,
   metadataOnly = false,
+  variables: customVariables,
+  singleBraceAliases = false,
   id,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
@@ -47,7 +54,10 @@ export default function RemarkTemplateField({
   const { t } = useTranslation();
   const inputRef = useRef<InputRef>(null);
   const textAreaRef = useRef<TextAreaRef>(null);
-  const variables = metadataOnly ? SUBSCRIPTION_METADATA_VARIABLES : undefined;
+  const pickerVariables =
+    customVariables ?? (metadataOnly ? SUBSCRIPTION_METADATA_VARIABLES : undefined);
+  const previewVariables =
+    customVariables ?? (metadataOnly ? SUBSCRIPTION_METADATA_VARIABLES : REMARK_VARIABLES);
 
   function getTextElement() {
     if (multiline) {
@@ -73,7 +83,7 @@ export default function RemarkTemplateField({
 
   const pickerButton = (
     <Popover
-      content={<RemarkVarPicker onPick={insertToken} variables={variables} />}
+      content={<RemarkVarPicker onPick={insertToken} variables={pickerVariables} />}
       trigger="click"
       placement="bottomRight"
       title={t('pages.hosts.remarkVars.title')}
@@ -120,11 +130,11 @@ export default function RemarkTemplateField({
           suffix={pickerButton}
         />
       )}
-      {hasRemarkTokens(value) && (
+      {hasRemarkTokens(value, singleBraceAliases) && (
         <div style={{ fontSize: 12, marginTop: 4, opacity: 0.7 }}>
           {t('pages.hosts.remarkVars.preview')}:{' '}
           <span style={{ fontFamily: 'monospace' }}>
-            {previewRemark(value, variables, metadataOnly) || '—'}
+            {previewRemark(value, previewVariables, metadataOnly, singleBraceAliases) || '—'}
           </span>
         </div>
       )}

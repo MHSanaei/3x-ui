@@ -1354,7 +1354,7 @@
         "allowInsecure": "Skip TLS certificate verification (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Single VLESS route value (0-65535) baked into the UUID, e.g. 443. Leave blank for none.",
         "mihomoX25519": "Mihomo only: use a plain X25519 REALITY hello without ML-KEM (support-x25519mlkem768: false). For servers on Xray-core older than 26.9.8, which do not require ML-KEM.",
-        "remark": "A plain label for this host. Insert {{HOST}} in the Remark Template to include it in configuration names.",
+        "remark": "A plain label for this host, or a template with per-client variables like {{EMAIL}}, {{DAYS_LEFT}} and {{TRAFFIC_LEFT}} — click the code button to insert them. With no global Remark Template, a remark containing variables becomes the config name; a plain label keeps the inbound-host-email name. With a template, place it using {{HOST}}.",
         "pinFetchUnavailable": "Automatic fetch requires a single unambiguous TCP/TLS target and observes the presented leaf certificate without verifying identity across all client/CDN paths. Manual entry remains enabled."
       },
       "remarkVars": {

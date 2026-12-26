@@ -381,14 +381,16 @@ function InboundsPageView({
         openText({ title, content: '', fileName });
         return;
       }
+      const hostEndpoints = withHostEndpoints(
+        baseInbound,
+        dbInbound.id,
+        hosts,
+        hostOverride,
+        fallbackHostname,
+      );
       const genInput = {
-        inbound: withHostEndpoints(
-          baseInbound,
-          dbInbound.id,
-          hosts,
-          hostOverride,
-          fallbackHostname,
-        ),
+        inbound: hostEndpoints.inbound,
+        managedHostEndpoints: hostEndpoints.managedHostEndpoints,
         remark: dbInbound.remark,
         hostOverride,
         fallbackHostname,

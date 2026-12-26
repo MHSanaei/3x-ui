@@ -72,9 +72,12 @@ export function wrapToken(token: string): string {
   return `{{${token}}}`;
 }
 
-/** Whether a remark string uses any {{VAR}} token at all. */
-export function hasRemarkTokens(template: string): boolean {
-  return template.includes('{{');
+/** Whether a remark uses any {{VAR}} token; single-brace aliases count only
+ * when the field accepts them (opt-in, e.g. Host remarks). */
+export function hasRemarkTokens(template: string, singleBraceAliases = false): boolean {
+  return singleBraceAliases
+    ? tokenSpans(translateSingleBrace(template)).length > 0
+    : template.includes('{{');
 }
 
 /**
@@ -87,11 +90,230 @@ export function previewRemark(
   template: string,
   variables: RemarkVar[] = REMARK_VARIABLES,
   keepUnknown = false,
+  singleBraceAliases = false,
 ): string {
-  if (!hasRemarkTokens(template)) return template;
+  const normalized = singleBraceAliases ? translateSingleBrace(template) : template;
+  if (!hasRemarkTokens(normalized)) return template;
   const allowed = new Set(variables.map((v) => v.token));
-  return template.replace(TOKEN_RE, (match, tok: string) => {
+  return normalized.replace(TOKEN_RE, (match, tok: string) => {
     if (!allowed.has(tok)) return keepUnknown ? match : '';
     return SAMPLE_BY_TOKEN[tok] ?? '';
   });
+}
+
+export interface HostRemarkDisplayContext {
+  email?: string;
+  subId?: string;
+  uuid?: string;
+  comment?: string;
+  tgId?: number | string;
+  reset?: number;
+  resetDay?: number;
+  createdAt?: number;
+}
+
+const UI_SINGLE_BRACE: Record<string, string> = {
+  EMAIL: 'EMAIL',
+  DATA_USAGE: 'TRAFFIC_USED',
+  DATA_LEFT: 'TRAFFIC_LEFT',
+  DATA_LIMIT: 'TRAFFIC_TOTAL',
+  DAYS_LEFT: 'DAYS_LEFT',
+  EXPIRE_DATE: 'EXPIRE_DATE',
+  JALALI_EXPIRE_DATE: 'JALALI_EXPIRE_DATE',
+  TIME_LEFT: 'TIME_LEFT',
+  STATUS_EMOJI: 'STATUS_EMOJI',
+  USAGE_PERCENTAGE: 'USAGE_PERCENTAGE',
+  PROTOCOL: 'PROTOCOL',
+  TRANSPORT: 'TRANSPORT',
+  SECURITY: 'SECURITY',
+};
+
+// Matches Go displayRemoveTokens: usage/status/connection tokens never reach panel views.
+const DISPLAY_REMOVE: ReadonlySet<string> = new Set([
+  'TRAFFIC_USED',
+  'TRAFFIC_LEFT',
+  'TRAFFIC_TOTAL',
+  'TRAFFIC_USED_BYTES',
+  'TRAFFIC_LEFT_BYTES',
+  'TRAFFIC_TOTAL_BYTES',
+  'UP',
+  'DOWN',
+  'DAYS_LEFT',
+  'EXPIRE_DATE',
+  'EXPIRE_UNIX',
+  'STATUS',
+  'STATUS_EMOJI',
+  'USAGE_PERCENTAGE',
+  'TIME_LEFT',
+  'JALALI_EXPIRE_DATE',
+  'PROTOCOL',
+  'TRANSPORT',
+  'SECURITY',
+]);
+
+function translateSingleBrace(template: string): string {
+  let out = '';
+  for (let i = 0; i < template.length; i++) {
+    if (template[i] === '{' && (i === 0 || template[i - 1] !== '{')) {
+      const j = template.indexOf('}', i + 1);
+      if (j !== -1) {
+        // hasOwn gate: {constructor}/{__proto__} stay literal, like the Go map.
+        const key = template.slice(i + 1, j);
+        const mapped = Object.hasOwn(UI_SINGLE_BRACE, key) ? UI_SINGLE_BRACE[key] : undefined;
+        if (mapped) {
+          out += `{{${mapped}}}`;
+          i = j;
+          continue;
+        }
+      }
+    }
+    out += template[i];
+  }
+  return out;
+}
+
+interface RemarkTokenSpan {
+  name: string;
+  start: number;
+  end: number;
+}
+
+function tokenSpans(seg: string): RemarkTokenSpan[] {
+  const out: RemarkTokenSpan[] = [];
+  for (const m of seg.matchAll(/\{\{([A-Z_]+)\}\}/g)) {
+    const start = m.index ?? 0;
+    out.push({ name: m[1] ?? '', start, end: start + m[0].length });
+  }
+  return out;
+}
+
+function appendKeptRun(
+  runs: string[],
+  run: string,
+  leftRemoved: boolean,
+  rightRemoved: boolean,
+): void {
+  const tokens = tokenSpans(run);
+  const first = tokens[0];
+  const last = tokens[tokens.length - 1];
+  if (!first || !last) return;
+  const start = leftRemoved ? first.start : 0;
+  const end = rightRemoved ? last.end : run.length;
+  const frag = run.slice(start, end).trim();
+  if (frag) runs.push(frag);
+}
+
+function filterDisplaySegment(seg: string, remove: ReadonlySet<string>): string {
+  const tokens = tokenSpans(seg);
+  if (!tokens.some((t) => remove.has(t.name))) return seg.trim();
+  const runs: string[] = [];
+  let runStart = 0;
+  let leftRemoved = false;
+  for (const tok of tokens) {
+    if (!remove.has(tok.name)) continue;
+    appendKeptRun(runs, seg.slice(runStart, tok.start), leftRemoved, true);
+    runStart = tok.end;
+    leftRemoved = true;
+  }
+  appendKeptRun(runs, seg.slice(runStart), leftRemoved, false);
+  return runs.join(' ');
+}
+
+function displayTokenValue(
+  name: string,
+  ctx: HostRemarkDisplayContext,
+  inboundRemark: string,
+): string {
+  switch (name) {
+    case 'EMAIL':
+    case 'USERNAME':
+      return ctx.email ?? '';
+    case 'INBOUND':
+      return inboundRemark;
+    case 'HOST':
+      return '';
+    case 'ID':
+      return ctx.uuid ?? '';
+    case 'SHORT_ID': {
+      const id = ctx.uuid ?? '';
+      return id.length >= 8 ? id.slice(0, 8) : id;
+    }
+    case 'TELEGRAM_ID': {
+      const tg = Number(ctx.tgId ?? 0);
+      return tg !== 0 ? String(tg) : '';
+    }
+    case 'SUB_ID':
+      return ctx.subId ?? '';
+    case 'COMMENT':
+      return ctx.comment ?? '';
+    case 'RESET_DAYS':
+      return (ctx.reset ?? 0) > 0 ? String(ctx.reset) : '';
+    case 'RESET_DAY':
+      return (ctx.resetDay ?? 0) > 0 ? String(ctx.resetDay) : '';
+    case 'CREATED_UNIX':
+      return ctx.createdAt ? String(Math.trunc(ctx.createdAt / 1000)) : '';
+    default:
+      return '';
+  }
+}
+
+function expandDisplaySegment(
+  seg: string,
+  ctx: HostRemarkDisplayContext,
+  inboundRemark: string,
+): string | null {
+  const tokens = tokenSpans(seg);
+  if (tokens.length === 0) return seg;
+  const values = tokens.map((t) => displayTokenValue(t.name, ctx, inboundRemark));
+  if (!values.some((v) => v !== '')) return null;
+  let out = '';
+  let start = 0;
+  let wroteValue = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    out += seg.slice(start, tok.start) + (values[i] ?? '');
+    wroteValue = wroteValue || (values[i] ?? '') !== '';
+    start = tok.end;
+    const next = tokens[i + 1];
+    if (next) {
+      const between = seg.slice(start, next.start);
+      if (between.trim() === '-' && (!wroteValue || (values[i + 1] ?? '') === '')) {
+        start = next.start;
+      }
+    }
+  }
+  out += seg.slice(start);
+  return out;
+}
+
+/** Expands a host remark the way the Go display path does for a panel preview. */
+export function expandHostRemarkDisplay(
+  remark: string,
+  ctx: HostRemarkDisplayContext,
+  inboundRemark = '',
+): string {
+  const normalized = translateSingleBrace(remark);
+  if (tokenSpans(normalized).length === 0) return remark;
+  const filtered = normalized
+    .split('|')
+    .map((seg) => filterDisplaySegment(seg, DISPLAY_REMOVE))
+    .filter((seg) => seg !== '')
+    .join('|');
+  return filtered
+    .split('|')
+    .map((seg) => expandDisplaySegment(seg, ctx, inboundRemark))
+    .filter((seg): seg is string => seg !== null)
+    .join('|');
+}
+
+/** Managed Host endpoint remark for panel config names: empty without a Host
+ * endpoint, otherwise expanded per client under the display policy. */
+export function managedHostEndpointRemark(
+  endpointRemark: string | undefined,
+  client: HostRemarkDisplayContext,
+  inboundRemark?: string,
+): string {
+  if (!endpointRemark) return '';
+  return expandHostRemarkDisplay(endpointRemark, client, inboundRemark ?? '');
 }

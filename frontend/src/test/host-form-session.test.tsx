@@ -140,4 +140,12 @@ describe('Host form sessions', () => {
       'Second host',
     );
   });
+
+  it('offers template variables in the host remark field', async () => {
+    renderWithProviders(<Sessions save={vi.fn()} />);
+    const remark = await openSession();
+    fireEvent.click(screen.getByRole('button', { name: 'Template Variables' }));
+    fireEvent.click(await screen.findByText('{{EMAIL}}'));
+    expect(remark.value).toBe('{{EMAIL}}');
+  });
 });

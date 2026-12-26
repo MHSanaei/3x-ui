@@ -30,10 +30,11 @@ describe('withHostEndpoints', () => {
       '',
       'panel.example.com',
     );
-    expect(got.streamSettings?.externalProxy).toEqual([
+    expect(got.inbound.streamSettings?.externalProxy).toEqual([
       { forceTls: 'same', dest: 'proxy.example.com', port: 443, remark: 'public' },
       { forceTls: 'same', dest: '2001:db8::1', port: 4060, remark: 'public' },
     ]);
+    expect(got.managedHostEndpoints).toBe(true);
   });
 
   it('inherits the inbound address for a port-only Host', () => {
@@ -44,7 +45,7 @@ describe('withHostEndpoints', () => {
       '',
       'panel.example.com',
     );
-    expect(got.streamSettings?.externalProxy).toEqual([
+    expect(got.inbound.streamSettings?.externalProxy).toEqual([
       { forceTls: 'same', dest: 'panel.example.com', port: 8443, remark: '' },
     ]);
   });
@@ -67,7 +68,7 @@ describe('withHostEndpoints', () => {
       '',
       'panel.example.com',
     );
-    expect(got.streamSettings?.externalProxy).toEqual([
+    expect(got.inbound.streamSettings?.externalProxy).toEqual([
       { forceTls: 'same', dest: 'd.example.com', port: 443, remark: '' },
     ]);
   });
@@ -83,7 +84,8 @@ describe('withHostEndpoints', () => {
       '',
       'panel.example.com',
     );
-    expect(got).toBe(inbound);
+    expect(got.inbound).toBe(inbound);
+    expect(got.managedHostEndpoints).toBe(false);
   });
 });
 

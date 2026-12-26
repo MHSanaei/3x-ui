@@ -2974,7 +2974,9 @@ func cloneStringMap(source map[string]string) map[string]string {
 // remark, extra and email joined by "-".
 func (s *SubService) genRemark(inbound *model.Inbound, email string, extra string, transport string) string {
 	if s.remarkTemplate != "" {
-		return s.genTemplatedRemark(inbound, s.lookupClient(inbound, email), extra, transport)
+		// extra is a legacy externalProxy label: stored data, not a template —
+		// only a managed Host's remark opts into expansion.
+		return s.genTemplatedRemark(inbound, s.lookupClient(inbound, email), extra, transport, false)
 	}
 	return fallbackRemark(inbound.Remark, extra, email)
 }

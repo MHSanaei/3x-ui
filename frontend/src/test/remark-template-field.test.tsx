@@ -2,7 +2,13 @@ import { describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import RemarkTemplateField from '@/components/form/RemarkTemplateField';
-import { previewRemark, SUBSCRIPTION_METADATA_VARIABLES } from '@/lib/remark/remarkVariables';
+import {
+  previewRemark,
+  REMARK_VARIABLES,
+  SUBSCRIPTION_METADATA_VARIABLES,
+} from '@/lib/remark/remarkVariables';
+
+const HOST_REMARK_VARIABLES = REMARK_VARIABLES.filter((v) => v.token !== 'HOST');
 
 describe('RemarkTemplateField', () => {
   it('inserts a {{TOKEN}} when a variable chip is clicked', async () => {
@@ -53,5 +59,47 @@ describe('RemarkTemplateField', () => {
     expect(previewRemark('{{EMAIL}}/{{TRAFFIC_LEFT}}', SUBSCRIPTION_METADATA_VARIABLES, true)).toBe(
       'john/{{TRAFFIC_LEFT}}',
     );
+  });
+
+  it('previews single-brace aliases in host remark fields', () => {
+    render(
+      <RemarkTemplateField
+        value="{EMAIL}"
+        onChange={() => {}}
+        variables={HOST_REMARK_VARIABLES}
+        singleBraceAliases
+      />,
+    );
+    expect(screen.getByText('john')).toBeTruthy();
+  });
+
+  it('previews the HOST self-reference empty but keeps {HOST} literal', () => {
+    const { rerender } = render(
+      <RemarkTemplateField
+        value="{{HOST}}"
+        onChange={() => {}}
+        variables={HOST_REMARK_VARIABLES}
+        singleBraceAliases
+      />,
+    );
+    // {{HOST}} resolves to an empty sample in host remarks — the field shows "—".
+    expect(screen.getByText('—')).toBeTruthy();
+
+    rerender(
+      <RemarkTemplateField
+        value="A{HOST}B"
+        onChange={() => {}}
+        variables={HOST_REMARK_VARIABLES}
+        singleBraceAliases
+      />,
+    );
+    // {HOST} is not a token the backend translates, so no preview renders at all.
+    expect(screen.queryByText('—')).toBeNull();
+    expect(screen.queryByText('john')).toBeNull();
+  });
+
+  it('keeps alias previews off for fields that did not opt in', () => {
+    render(<RemarkTemplateField value="{EMAIL}" onChange={() => {}} />);
+    expect(screen.queryByText('john')).toBeNull();
   });
 });

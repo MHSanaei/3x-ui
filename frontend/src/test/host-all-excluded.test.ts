@@ -82,7 +82,7 @@ describe('hostLinksClosed', () => {
     // the open case must keep producing the host endpoints it did before
     const open = [hostRecord({})];
     expect(hostLinksClosed(wireguard, 7, open)).toBe(false);
-    expect(withHostEndpoints(wireguard, 7, open, '', PANEL).streamSettings).toMatchObject({
+    expect(withHostEndpoints(wireguard, 7, open, '', PANEL).inbound.streamSettings).toMatchObject({
       externalProxy: [{ dest: 'edge.example.com', port: 443 }],
     });
   });
