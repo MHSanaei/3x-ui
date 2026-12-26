@@ -443,12 +443,15 @@ func (s *SubJsonService) getJSONForRequest(ctx context.Context, subId, host, adv
 	traffic.Enable = hasEnabledClient
 	header = subReq.subscriptionUserinfo(traffic)
 
-	if mode, remark := subReq.resolveInfoNodeRemark(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
-		dummyConfig := s.genStatusNodeConfig(statusNode{remark: remark})
+	if mode, remarks := subReq.resolveInfoNodeRemarks(subId, emails, traffic, len(configArray) > 0); mode != infoNodeNone {
+		dummyConfigs := make([]json_util.RawMessage, 0, len(remarks))
+		for _, remark := range remarks {
+			dummyConfigs = append(dummyConfigs, s.genStatusNodeConfig(statusNode{remark: remark}))
+		}
 		if mode == infoNodeExpired || mode == infoNodeDepleted {
-			configArray = []json_util.RawMessage{dummyConfig}
+			configArray = dummyConfigs
 		} else {
-			configArray = append([]json_util.RawMessage{dummyConfig}, configArray...)
+			configArray = append(dummyConfigs, configArray...)
 		}
 	}
 
