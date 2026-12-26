@@ -47,6 +47,8 @@ const MaxSubscriptionOutbounds = 2000
 // ParseSubscriptionBody accepts the raw body returned by a subscription URL.
 // It handles the common case where the body is a base64-encoded blob of
 // newline-separated links, and also tolerates an already-decoded text body.
+// It also accepts native Xray JSON documents: a single config object, an array
+// of config objects, or an array of outbound objects (#7494).
 // It returns the list of successfully parsed outbounds (in order) and their
 // corresponding identities.
 func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
@@ -58,6 +60,13 @@ func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
 	// Try base64 decode first (standard and URL-safe variants).
 	if decoded, ok := tryBase64(text); ok {
 		text = strings.TrimSpace(decoded)
+	}
+
+	// Native Xray JSON: a provider distributing real configs carries settings that
+	// share links cannot round-trip (sockopt, mux, FinalMask, ...). Only outbounds
+	// are read — inbounds, DNS, routing and API blocks never leave the document.
+	if outbounds, identities, ok := parseXrayJSONSubscription(text); ok {
+		return outbounds, identities, nil
 	}
 
 	lines := splitLines(text)
@@ -89,6 +98,101 @@ func ParseSubscriptionBody(body []byte) ([]Outbound, []string, error) {
 		identities = append(identities, identity)
 	}
 	return outbounds, identities, nil
+}
+
+// xrayJSONBuiltinProtocols are the outbound protocols every local config defines on
+// its own: they route or drop traffic locally and are never a subscription's payload.
+// Everything else with a valid protocol is treated as a proxy outbound; the service
+// still applies its core-rejection and private-target filters to each one.
+var xrayJSONBuiltinProtocols = map[string]bool{
+	"freedom":       true,
+	"blackhole":     true,
+	"dns":           true,
+	"loopback":      true,
+	"dokodemo-door": true,
+}
+
+// parseXrayJSONSubscription extracts proxy outbounds from a native Xray JSON
+// subscription. Accepted shapes: a single config object with "outbounds", an
+// array of such configs, or a plain array of outbound objects. ok is false when
+// the body is not JSON at all, so the share-link parser still gets its chance.
+func parseXrayJSONSubscription(text string) ([]Outbound, []string, bool) {
+	if text == "" || (text[0] != '{' && text[0] != '[') {
+		return nil, nil, false
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(text), &doc); err != nil {
+		return nil, nil, false
+	}
+
+	var raw []any
+	switch v := doc.(type) {
+	case map[string]any:
+		if list, ok := v["outbounds"].([]any); ok {
+			raw = list
+		} else {
+			// A JSON object without outbounds is not a subscription.
+			return nil, nil, false
+		}
+	case []any:
+		// Mixed array: config objects contribute their outbounds, bare outbound
+		// objects contribute themselves.
+		for _, item := range v {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if list, ok := m["outbounds"].([]any); ok {
+				raw = append(raw, list...)
+				continue
+			}
+			raw = append(raw, m)
+		}
+	default:
+		return nil, nil, false
+	}
+
+	var outbounds []Outbound
+	var identities []string
+	seen := map[string]int{}
+	for _, item := range raw {
+		if len(outbounds) >= MaxSubscriptionOutbounds {
+			break
+		}
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		protocol, _ := m["protocol"].(string)
+		if protocol == "" || xrayJSONBuiltinProtocols[protocol] {
+			continue
+		}
+		ob := Outbound(m)
+		identity := xrayJSONIdentity(ob)
+		// Same rule as the link path: a repeated identity would share one stored tag.
+		if n := seen[identity]; n > 0 {
+			identity = fmt.Sprintf("%s#%d", identity, n)
+		}
+		seen[identity]++
+		outbounds = append(outbounds, ob)
+		identities = append(identities, identity)
+	}
+	return outbounds, identities, true
+}
+
+// xrayJSONIdentity fingerprints a raw JSON outbound for stable tags across refreshes,
+// the way vmessIdentity hashes the link's JSON without its remark: everything but the
+// tag counts, so any settings change mints a new tag while an untouched outbound keeps its own.
+func xrayJSONIdentity(ob Outbound) string {
+	core := make(Outbound, len(ob))
+	for k, v := range ob {
+		if k == "tag" {
+			continue
+		}
+		core[k] = v
+	}
+	b, _ := json.Marshal(core)
+	return "xray-json:" + string(b)
 }
 
 func tryBase64(s string) (string, bool) {
