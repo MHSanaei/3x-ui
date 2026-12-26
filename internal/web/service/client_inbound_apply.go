@@ -1508,7 +1508,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
 }
 
-func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
+func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget, proven ...nodeDeleteProvenMap) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1663,7 +1663,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 			return err
 		}
 		if fullDelete {
-			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email})
+			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email}, proven...)
 			return err
 		}
 		return nil

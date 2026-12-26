@@ -143,6 +143,15 @@ func migrateInboundPreserveClientTrafficColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.Inbound{}, "PreserveClientTraffic")
 }
 
+// The column is NOT NULL with an empty default, so rows from before it hold no fallback identity.
+func migrateNodePendingClientDeleteFallbackIdentityColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.NodePendingClientDelete{}) || migrator.HasColumn(&model.NodePendingClientDelete{}, "fallback_identity") {
+		return nil
+	}
+	return migrator.AddColumn(&model.NodePendingClientDelete{}, "FallbackIdentity")
+}
+
 // The column is NOT NULL with an empty default, so rows from before it hold no delivered baseline.
 func migrateInboundNodeDeliveredFpColumn(tx *gorm.DB) error {
 	migrator := tx.Migrator()
@@ -222,6 +231,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateInboundNodeDeliveredFpColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodePendingClientDeleteFallbackIdentityColumn(db); err != nil {
 		return err
 	}
 	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {

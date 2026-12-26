@@ -2107,6 +2107,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	if existing.Email != "" && len(inboundIds) > 0 {
 		nodeByID := make(map[int]*int, len(inboundIds))
 		existsByID := make(map[int]struct{}, len(inboundIds))
+		var remoteInboundIDs []int
 		for _, batch := range chunkInts(uniqueInts(inboundIds), sqlInChunk) {
 			var rows []struct {
 				Id     int
@@ -2119,6 +2120,27 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			for _, r := range rows {
 				existsByID[r.Id] = struct{}{}
 				nodeByID[r.Id] = r.NodeID
+				if r.NodeID != nil {
+					remoteInboundIDs = append(remoteInboundIDs, r.Id)
+				}
+			}
+		}
+		var proven nodeDeleteProvenMap
+		if len(remoteInboundIDs) > 0 {
+			end, allowed := BeginDatabaseWork()
+			if !allowed {
+				withdrawClientTombstones(existing.Email)
+				return false, ErrDatabaseRestoring
+			}
+			var pErr error
+			proven, pErr = captureNodeDeleteProvenIdentities(
+				database.GetDB().WithContext(ctx), inboundSvc,
+				map[string]*model.ClientRecord{existing.Email: existing}, remoteInboundIDs,
+			)
+			end()
+			if pErr != nil {
+				withdrawClientTombstones(existing.Email)
+				return false, pErr
 			}
 		}
 		for _, ibId := range inboundIds {
@@ -2128,7 +2150,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			// Delete by email, the stable identity: it removes every matching entry even when
 			// the stored credential drifted from the inbound JSON or the email is duplicated.
 			applies = append(applies, inboundApply{id: ibId, nodeID: nodeByID[ibId], run: func() (bool, error) {
-				nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target)
+				nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target, proven)
 				// The client is already absent from this inbound (data drift or a
 				// retried delete). Skip it — deletion stays idempotent.
 				if errors.Is(delErr, ErrClientNotInInbound) {
