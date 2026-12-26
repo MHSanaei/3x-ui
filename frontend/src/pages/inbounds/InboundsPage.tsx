@@ -38,6 +38,7 @@ import { Protocols } from '@/schemas/primitives';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { fetchInboundDetail } from '@/api/inboundInfo';
 import { fetchInboundLinks } from '@/api/shareLinks';
@@ -118,6 +119,7 @@ function InboundsPageView({
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { isMobile } = useMediaQuery();
+  const formatSpeed = useSpeedFormatter();
 
   const {
     fetched,
@@ -829,6 +831,23 @@ function InboundsPageView({
     ],
   );
 
+  const summaryStats = useMemo(() => {
+    let activeCount = 0;
+    let disabledCount = 0;
+    let upSpeed = 0;
+    let downSpeed = 0;
+    for (const ib of dbInbounds) {
+      if (ib.enable) activeCount += 1;
+      else disabledCount += 1;
+      const speed = inboundSpeed[ib.id];
+      if (speed) {
+        upSpeed += speed.up;
+        downSpeed += speed.down;
+      }
+    }
+    return { activeCount, disabledCount, upSpeed, downSpeed };
+  }, [dbInbounds, inboundSpeed]);
+
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
@@ -887,18 +906,18 @@ function InboundsPageView({
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>
-                        <Col xs={12} sm={12} md={8}>
+                        <Col xs={24} sm={12} md={6}>
                           <Statistic
                             title={t('pages.inbounds.totalDownUp')}
                             value={0}
                             formatter={() => (
-                              <span>
-                                <span className="nowrap">
+                              <span className="summary-pair">
+                                <span className="nowrap inbound-speed-up">
                                   <ArrowUpOutlined aria-hidden />{' '}
                                   {SizeFormatter.sizeFormat(totals.up)}
                                 </span>
                                 {' / '}
-                                <span className="nowrap">
+                                <span className="nowrap inbound-speed-down">
                                   <ArrowDownOutlined aria-hidden />{' '}
                                   {SizeFormatter.sizeFormat(totals.down)}
                                 </span>
@@ -906,18 +925,53 @@ function InboundsPageView({
                             )}
                           />
                         </Col>
-                        <Col xs={12} sm={12} md={8}>
+                        <Col xs={12} sm={12} md={4}>
                           <Statistic
                             title={t('pages.inbounds.totalUsage')}
                             value={SizeFormatter.sizeFormat(totals.up + totals.down)}
                             prefix={<PieChartOutlined aria-hidden />}
                           />
                         </Col>
-                        <Col xs={24} sm={24} md={8}>
+                        <Col xs={24} sm={12} md={5}>
+                          <Statistic
+                            title={t('pages.inbounds.speed')}
+                            value={0}
+                            formatter={() =>
+                              summaryStats.upSpeed > 0 || summaryStats.downSpeed > 0 ? (
+                                <span className="summary-pair">
+                                  <span className="nowrap inbound-speed-up">
+                                    ↑ {formatSpeed(summaryStats.upSpeed)}
+                                  </span>
+                                  {' / '}
+                                  <span className="nowrap inbound-speed-down">
+                                    ↓ {formatSpeed(summaryStats.downSpeed)}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="inbound-speed-idle">—</span>
+                              )
+                            }
+                          />
+                        </Col>
+                        <Col xs={8} sm={4} md={3}>
                           <Statistic
                             title={t('pages.inbounds.inboundCount')}
                             value={String(dbInbounds.length)}
                             prefix={<BarsOutlined aria-hidden />}
+                          />
+                        </Col>
+                        <Col xs={8} sm={4} md={3}>
+                          <Statistic
+                            title={t('subscription.active')}
+                            value={String(summaryStats.activeCount)}
+                            prefix={<span className="dot dot-green" />}
+                          />
+                        </Col>
+                        <Col xs={8} sm={4} md={3}>
+                          <Statistic
+                            title={t('disabled')}
+                            value={String(summaryStats.disabledCount)}
+                            prefix={<span className="dot dot-gray" />}
                           />
                         </Col>
                       </Row>

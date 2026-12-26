@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState, type HTMLAttributes, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
-import { Pagination, Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
+import { Pagination, Popover, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -11,17 +11,14 @@ import { SizeFormatter, IntlUtil, ColorUtils, HttpUtil } from '@/utils';
 import { SUMMARY_REFRESH_INTERVAL_MS } from '../summaryQuery';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
 import type { InboundSortState } from './sortState';
-import {
-  SPEED_COLUMN_WIDTH,
-  SPEED_TAG_CLASS_NAME,
-  SPEED_TAG_STYLE,
-} from '@/components/utility/speedTagStyle';
-import { InboundSpeedTag, isActiveSpeed } from './InboundSpeedTag';
+import { isActiveSpeed } from './InboundSpeedTag';
+import type { InboundColumnKey } from './useInboundColumnWidths';
 import {
   readStreamHints,
   networkLabel,
@@ -179,6 +176,8 @@ interface UseInboundColumnsParams {
   expireDiff: number;
   trafficDiff: number;
   sortState: InboundSortState | null;
+  widthFor: (key: InboundColumnKey) => number | undefined;
+  headerCellFor: (key: InboundColumnKey, label: string) => () => HTMLAttributes<HTMLElement>;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
@@ -196,11 +195,14 @@ export function useInboundColumns({
   expireDiff,
   trafficDiff,
   sortState,
+  widthFor,
+  headerCellFor,
   onRowAction,
   onSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
   const { t } = useTranslation();
   const { datepicker } = useDatepicker();
+  const formatSpeed = useSpeedFormatter();
 
   return useMemo(() => {
     const compareText = (a: string | undefined | null, b: string | undefined | null) =>
@@ -246,62 +248,123 @@ export function useInboundColumns({
       };
     };
 
+    const actionsLabel = t('pages.clients.actionsAndEnabled');
+    const subOrderLabel = t('pages.inbounds.subSortIndex');
+    const nodeLabel = t('pages.inbounds.node');
+    const portLabel = t('pages.inbounds.port');
+    const remarkLabel = t('pages.inbounds.remark');
+    const protocolLabel = t('pages.inbounds.protocol');
+    const clientsLabel = t('clients');
+    const trafficLabel = t('pages.inbounds.traffic');
+    const speedLabel = t('pages.inbounds.speed');
+    const expiresLabel = t('pages.clients.expires');
+
     const cols: TableColumnType<DBInboundRecord>[] = [
       {
         title: 'ID',
         dataIndex: 'id',
         key: 'id',
-        align: 'right',
-        width: 60,
+        align: 'left',
+        width: widthFor('id'),
+        onHeaderCell: headerCellFor('id', 'ID'),
         sorter: (a, b) => a.id - b.id,
-      },
-      {
-        title: t('pages.inbounds.operate'),
-        key: 'action',
-        align: 'center',
-        width: 70,
-        render: (_, record) => (
-          <RowActionsCell
-            record={record}
-            subEnable={subEnable}
-            canMove={nodesById.size > 0}
-            hasClients={(clientCount[record.id]?.clients || 0) > 0}
-            onClick={(key) => onRowAction({ key, dbInbound: record })}
-          />
-        ),
-      },
-      {
-        title: t('pages.inbounds.enable'),
-        key: 'enable',
-        align: 'center',
-        width: 80,
-        render: (_, record) => (
-          <Switch
-            aria-label={t('pages.inbounds.enable')}
-            checked={record.enable}
-            onChange={(next) => onSwitchEnable(record, next)}
-          />
-        ),
       },
     ];
 
+    if (hasAnySubSortIndex) {
+      cols.push({
+        title: <Tooltip title={t('pages.inbounds.form.subSortIndex')}>{subOrderLabel}</Tooltip>,
+        dataIndex: 'subSortIndex',
+        key: 'subSortIndex',
+        align: 'left',
+        className: 'inbound-wrap-header',
+        width: widthFor('subSortIndex'),
+        onHeaderCell: headerCellFor('subSortIndex', subOrderLabel),
+        sorter: (a, b) => (a.subSortIndex ?? 1) - (b.subSortIndex ?? 1),
+      });
+    }
+
+    cols.push({
+      title: actionsLabel,
+      key: 'action',
+      align: 'center',
+      width: widthFor('action'),
+      onHeaderCell: headerCellFor('action', actionsLabel),
+      render: (_, record) => (
+        <RowActionsCell
+          record={record}
+          subEnable={subEnable}
+          canMove={nodesById.size > 0}
+          hasClients={(clientCount[record.id]?.clients || 0) > 0}
+          onClick={(key) => onRowAction({ key, dbInbound: record })}
+          onToggleEnable={(next) => onSwitchEnable(record, next)}
+        />
+      ),
+    });
+
+    if (hasActiveNode) {
+      cols.push({
+        title: nodeLabel,
+        key: 'node',
+        align: 'left',
+        width: widthFor('node'),
+        onHeaderCell: headerCellFor('node', nodeLabel),
+        sorter: (a, b) => compareText(nodeName(a), nodeName(b)),
+        render: (_, record) => {
+          if (record.nodeId == null) {
+            const label = t('pages.inbounds.localPanel');
+            return (
+              <Tag color="default" className="inbound-node-tag" title={label}>
+                {label}
+              </Tag>
+            );
+          }
+          const node = nodesById.get(record.nodeId);
+          if (!node) {
+            const label = `node #${record.nodeId}`;
+            return (
+              <Tag color="orange" className="inbound-node-tag" title={label}>
+                {label}
+              </Tag>
+            );
+          }
+          return (
+            <Tag
+              color={node.status === 'online' ? 'blue' : 'red'}
+              className="inbound-node-tag"
+              title={node.name}
+            >
+              {node.name}
+            </Tag>
+          );
+        },
+      });
+    }
+
     if (hasAnyRemark) {
       cols.push({
-        title: t('pages.inbounds.remark'),
+        title: remarkLabel,
         dataIndex: 'remark',
         key: 'remark',
-        align: 'center',
-        width: 140,
+        align: 'left',
+        width: widthFor('remark'),
+        onHeaderCell: headerCellFor('remark', remarkLabel),
         sorter: (a, b) => compareText(a.remark, b.remark),
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
-            return record.remark || null;
+            return (
+              <div className="inbound-remark" title={record.remark || undefined}>
+                {record.remark || null}
+              </div>
+            );
           }
           const { display, full } = formatHostRemarksLabel(hostRemarks);
           return (
             <div className="inbound-remark-cell">
-              <div className="inbound-remark">{record.remark}</div>
+              <div className="inbound-remark" title={record.remark || undefined}>
+                {record.remark}
+              </div>
               <Tooltip title={full}>
                 <div className="inbound-host-remarks">({display})</div>
               </Tooltip>
@@ -311,55 +374,13 @@ export function useInboundColumns({
       });
     }
 
-    if (hasActiveNode) {
-      cols.push({
-        title: t('pages.inbounds.node'),
-        key: 'node',
-        align: 'center',
-        width: 130,
-        sorter: (a, b) => compareText(nodeName(a), nodeName(b)),
-        render: (_, record) => {
-          if (record.nodeId == null) {
-            return <Tag color="default">{t('pages.inbounds.localPanel')}</Tag>;
-          }
-          const node = nodesById.get(record.nodeId);
-          if (!node) {
-            return <Tag color="orange">node #{record.nodeId}</Tag>;
-          }
-          return <Tag color={node.status === 'online' ? 'blue' : 'red'}>{node.name}</Tag>;
-        },
-      });
-    }
-
-    if (hasAnySubSortIndex) {
-      cols.push({
-        title: (
-          <Tooltip title={t('pages.inbounds.form.subSortIndex')}>
-            {t('pages.inbounds.subSortIndex')}
-          </Tooltip>
-        ),
-        dataIndex: 'subSortIndex',
-        key: 'subSortIndex',
-        align: 'right',
-        width: 90,
-        sorter: (a, b) => (a.subSortIndex ?? 1) - (b.subSortIndex ?? 1),
-      });
-    }
-
     cols.push(
       {
-        title: t('pages.inbounds.port'),
-        dataIndex: 'port',
-        key: 'port',
-        align: 'center',
-        width: 80,
-        sorter: (a, b) => a.port - b.port,
-      },
-      {
-        title: t('pages.inbounds.protocol'),
+        title: protocolLabel,
         key: 'protocol',
         align: 'left',
-        width: 190,
+        width: widthFor('protocol'),
+        onHeaderCell: headerCellFor('protocol', protocolLabel),
         sorter: (a, b) => compareText(a.protocol, b.protocol),
         render: (_, record) => {
           const tags: ReactElement[] = [
@@ -436,10 +457,21 @@ export function useInboundColumns({
         },
       },
       {
-        title: t('clients'),
+        title: portLabel,
+        dataIndex: 'port',
+        key: 'port',
+        align: 'left',
+        width: widthFor('port'),
+        onHeaderCell: headerCellFor('port', portLabel),
+        sorter: (a, b) => a.port - b.port,
+        render: (port: number) => <span className="inbound-port-badge">{port}</span>,
+      },
+      {
+        title: clientsLabel,
         key: 'clients',
         align: 'left',
-        width: 200,
+        width: widthFor('clients'),
+        onHeaderCell: headerCellFor('clients', clientsLabel),
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
           if (clientCountsPending) return t('loading');
@@ -451,7 +483,7 @@ export function useInboundColumns({
           const depleted = cc.summary?.depleted ?? cc.depleted.length;
           const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
-            <>
+            <div className="inbound-clients-cell">
               <Tag
                 className="client-count-tag"
                 style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
@@ -505,15 +537,16 @@ export function useInboundColumns({
                   suffix={onlineScope}
                 />
               )}
-            </>
+            </div>
           );
         },
       },
       {
-        title: t('pages.inbounds.traffic'),
+        title: trafficLabel,
         key: 'traffic',
-        align: 'center',
-        width: 140,
+        align: 'left',
+        width: widthFor('traffic'),
+        onHeaderCell: headerCellFor('traffic', trafficLabel),
         sorter: (a, b) => a.up + a.down - (b.up + b.down),
         render: (_, record) => (
           <Popover
@@ -534,7 +567,10 @@ export function useInboundColumns({
               </table>
             }
           >
-            <Tag color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}>
+            <Tag
+              color={ColorUtils.usageColor(record.up + record.down, trafficDiff, record.total)}
+              className="inbound-traffic-tag"
+            >
               {SizeFormatter.sizeFormat(record.up + record.down)} /{' '}
               {record.total > 0 ? SizeFormatter.sizeFormat(record.total) : <InfinityIcon />}
             </Tag>
@@ -542,28 +578,45 @@ export function useInboundColumns({
         ),
       },
       {
-        title: t('pages.inbounds.speed'),
+        title: speedLabel,
         key: 'speed',
-        align: 'center',
-        width: SPEED_COLUMN_WIDTH,
+        align: 'right',
+        width: widthFor('speed'),
+        onHeaderCell: headerCellFor('speed', speedLabel),
         sorter: (a, b) => speedTotal(a) - speedTotal(b),
         render: (_, record) => {
           const speed = inboundSpeed[record.id];
           if (!isActiveSpeed(speed)) {
-            return (
-              <Tag color="default" className={SPEED_TAG_CLASS_NAME} style={SPEED_TAG_STYLE}>
-                —
-              </Tag>
-            );
+            return <span className="inbound-speed-idle">—</span>;
           }
-          return <InboundSpeedTag speed={speed} withTooltip tableCell />;
+          return (
+            <Tooltip
+              title={
+                <div>
+                  <div>↑ {formatSpeed(speed.up)}</div>
+                  <div>↓ {formatSpeed(speed.down)}</div>
+                </div>
+              }
+            >
+              <div className="inbound-speed-stack">
+                <span className="inbound-speed-line inbound-speed-up">
+                  ↑ {formatSpeed(speed.up)}
+                </span>
+                <span className="inbound-speed-line inbound-speed-down">
+                  ↓ {formatSpeed(speed.down)}
+                </span>
+              </div>
+            </Tooltip>
+          );
         },
       },
       {
-        title: t('pages.inbounds.expireDate'),
+        title: expiresLabel,
         key: 'expiryTime',
         align: 'center',
-        width: 100,
+        width: widthFor('expiryTime'),
+        onHeaderCell: headerCellFor('expiryTime', expiresLabel),
+        className: 'inbound-nowrap-col',
         sorter: (a, b) => expirySortValue(a) - expirySortValue(b),
         render: (_, record) => {
           if (record.expiryTime > 0) {
@@ -571,7 +624,7 @@ export function useInboundColumns({
               <Popover content={IntlUtil.formatDate(record.expiryTime, datepicker)}>
                 <Tag
                   color={ColorUtils.usageColor(Date.now(), expireDiff, record._expiryTime)}
-                  style={{ minWidth: 50 }}
+                  className="inbound-inline-tag"
                 >
                   {IntlUtil.formatRelativeTime(record.expiryTime)}
                 </Tag>
@@ -579,7 +632,7 @@ export function useInboundColumns({
             );
           }
           return (
-            <Tag color="purple">
+            <Tag color="purple" className="inbound-inline-tag">
               <InfinityIcon />
             </Tag>
           );
@@ -611,7 +664,10 @@ export function useInboundColumns({
     expireDiff,
     trafficDiff,
     datepicker,
+    formatSpeed,
     sortState,
+    widthFor,
+    headerCellFor,
     onRowAction,
     onSwitchEnable,
   ]);

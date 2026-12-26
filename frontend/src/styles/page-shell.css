@@ -151,3 +151,9 @@ body.dark .ant-dropdown-menu-item-divider {
     padding: 8px;
   }
 }
+
+body.is-col-resizing,
+body.is-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
