@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,156 @@ var ErrNodeReconcileSuperseded = errors.New("node configuration changed during r
 type NodeConfigFence struct {
 	phase  atomic.Pointer[nodeConfigPhase]
 	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
+}
+
+type sharedNodeConfigFence struct {
+	fence        *NodeConfigFence
+	generation   uint64
+	enrollment   model.Node
+	leases       int
+	prunePending bool
+}
+
+var (
+	nodeConfigFencesMu sync.Mutex
+	nodeConfigFences   = make(map[int][]*sharedNodeConfigFence)
+)
+
+func sameSharedFenceEnrollment(stored, current *model.Node) bool {
+	if stored == nil || current == nil || !runtime.SameNodeBinding(stored, current) {
+		return false
+	}
+	return stored.Guid == "" || current.Guid == "" || stored.Guid == current.Guid
+}
+
+// Caller holds nodeConfigFencesMu. Prefers exact GUID match over unknown-GUID wildcard.
+func findSharedFenceEntry(bucket []*sharedNodeConfigFence, gen uint64, node *model.Node) *sharedNodeConfigFence {
+	var wildcard *sharedNodeConfigFence
+	wildcards := 0
+	for _, entry := range bucket {
+		if entry.generation != gen || !sameSharedFenceEnrollment(&entry.enrollment, node) {
+			continue
+		}
+		if entry.enrollment.Guid == node.Guid {
+			return entry
+		}
+		wildcard = entry
+		wildcards++
+	}
+	if wildcards == 1 {
+		return wildcard
+	}
+	return nil
+}
+
+// Caller holds nodeConfigFencesMu.
+func removeSharedFenceEntry(nodeID int, target *sharedNodeConfigFence) {
+	bucket := nodeConfigFences[nodeID]
+	next := bucket[:0]
+	for _, entry := range bucket {
+		if entry != target {
+			next = append(next, entry)
+		}
+	}
+	if len(next) == 0 {
+		delete(nodeConfigFences, nodeID)
+		return
+	}
+	nodeConfigFences[nodeID] = next
+}
+
+// AcquireNodeConfigFence returns the shared fence for an active enrolled node incarnation
+// and holds a lease until the returned release callback runs. Never overwrites another
+// incarnation's live fence when an older sample arrives concurrently.
+func AcquireNodeConfigFence(node *model.Node) (*NodeConfigFence, func()) {
+	if node == nil || node.Id <= 0 {
+		return &NodeConfigFence{}, func() {}
+	}
+	gen := database.ConnectionGeneration()
+	nodeConfigFencesMu.Lock()
+	entry := findSharedFenceEntry(nodeConfigFences[node.Id], gen, node)
+	if entry == nil {
+		entry = &sharedNodeConfigFence{
+			fence:      &NodeConfigFence{},
+			generation: gen,
+			enrollment: *node,
+		}
+		nodeConfigFences[node.Id] = append(nodeConfigFences[node.Id], entry)
+	} else {
+		if entry.enrollment.Guid == "" && node.Guid != "" {
+			entry.enrollment.Guid = node.Guid
+		}
+		entry.prunePending = false
+	}
+	entry.leases++
+	fence := entry.fence
+	nodeID := node.Id
+	nodeConfigFencesMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			nodeConfigFencesMu.Lock()
+			defer nodeConfigFencesMu.Unlock()
+			entry.leases--
+			if entry.leases <= 0 && entry.prunePending {
+				removeSharedFenceEntry(nodeID, entry)
+			}
+		})
+	}
+	return fence, release
+}
+
+// ExistingNodeConfigFence returns the shared fence for node if it matches the active
+// DB generation and node enrollment, without allocating a new entry.
+func ExistingNodeConfigFence(node *model.Node) *NodeConfigFence {
+	if node == nil || node.Id <= 0 {
+		return nil
+	}
+	gen := database.ConnectionGeneration()
+	nodeConfigFencesMu.Lock()
+	defer nodeConfigFencesMu.Unlock()
+	entry := findSharedFenceEntry(nodeConfigFences[node.Id], gen, node)
+	if entry == nil {
+		return nil
+	}
+	return entry.fence
+}
+
+// PruneSharedNodeConfigFences removes entries for deleted, disabled, restored, or
+// obsolete incarnations once no active job worker or scoped import holds a lease.
+func PruneSharedNodeConfigFences(active map[int]*model.Node) {
+	gen := database.ConnectionGeneration()
+	nodeConfigFencesMu.Lock()
+	defer nodeConfigFencesMu.Unlock()
+	for id, bucket := range nodeConfigFences {
+		current, ok := active[id]
+		var matched *sharedNodeConfigFence
+		if ok && current != nil {
+			matched = findSharedFenceEntry(bucket, gen, current)
+		}
+		next := bucket[:0]
+		for _, entry := range bucket {
+			keep := ok && entry.generation == gen && (current == nil || entry == matched)
+			if keep {
+				if current != nil && entry.enrollment.Guid == "" && current.Guid != "" {
+					entry.enrollment.Guid = current.Guid
+				}
+				entry.prunePending = false
+				next = append(next, entry)
+				continue
+			}
+			if entry.leases > 0 {
+				entry.prunePending = true
+				next = append(next, entry)
+			}
+		}
+		if len(next) == 0 {
+			delete(nodeConfigFences, id)
+		} else {
+			nodeConfigFences[id] = next
+		}
+	}
 }
 
 type nodeConfigPhase struct {

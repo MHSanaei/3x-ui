@@ -1047,6 +1047,36 @@ func adoptedWireInbound(c, snapIb *model.Inbound, adoptedSettings string) *model
 	return &a
 }
 
+// buildAdoptedInboundRow maps a remote snapshot inbound onto a fresh central row.
+func buildAdoptedInboundRow(userID, nodeID int, originGuid, chosenTag string, snapIb *model.Inbound) model.Inbound {
+	return model.Inbound{
+		UserId:                userID,
+		NodeID:                &nodeID,
+		OriginNodeGuid:        originGuid,
+		Tag:                   chosenTag,
+		Listen:                snapIb.Listen,
+		Port:                  snapIb.Port,
+		Protocol:              snapIb.Protocol,
+		Settings:              snapIb.Settings,
+		StreamSettings:        snapIb.StreamSettings,
+		Sniffing:              snapIb.Sniffing,
+		TrafficReset:          snapIb.TrafficReset,
+		TrafficResetDay:       normalizeTrafficResetDay(snapIb.TrafficResetDay),
+		LastTrafficResetTime:  snapIb.LastTrafficResetTime,
+		Enable:                snapIb.Enable,
+		Remark:                snapIb.Remark,
+		SubSortIndex:          normalizeSubSortIndex(snapIb.SubSortIndex),
+		ExcludeFromSub:        snapIb.ExcludeFromSub,
+		Total:                 snapIb.Total,
+		ExpiryTime:            snapIb.ExpiryTime,
+		Up:                    snapIb.Up,
+		Down:                  snapIb.Down,
+		ShareAddrStrategy:     "node",
+		DisableFlow:           snapIb.DisableFlow,
+		PreserveClientTraffic: snapIb.PreserveClientTraffic,
+	}
+}
+
 // adoptedWireInboundForRow matches the persisted row after adoption, including
 // GORM's traffic_reset default on newly inserted inbounds.
 func adoptedWireInboundForRow(c, snapIb *model.Inbound, adoptedSettings string, isNew bool) *model.Inbound {
@@ -1643,32 +1673,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 					continue
 				}
 				resolvedTags = append(resolvedTags, snapIb.Tag)
-				newIb := model.Inbound{
-					UserId:                defaultUserId,
-					NodeID:                &nodeID,
-					OriginNodeGuid:        originGuidFor(snapIb),
-					Tag:                   chosenTag,
-					Listen:                snapIb.Listen,
-					Port:                  snapIb.Port,
-					Protocol:              snapIb.Protocol,
-					Settings:              snapIb.Settings,
-					StreamSettings:        snapIb.StreamSettings,
-					Sniffing:              snapIb.Sniffing,
-					TrafficReset:          snapIb.TrafficReset,
-					TrafficResetDay:       normalizeTrafficResetDay(snapIb.TrafficResetDay),
-					LastTrafficResetTime:  snapIb.LastTrafficResetTime,
-					Enable:                snapIb.Enable,
-					Remark:                snapIb.Remark,
-					SubSortIndex:          normalizeSubSortIndex(snapIb.SubSortIndex),
-					ExcludeFromSub:        snapIb.ExcludeFromSub,
-					Total:                 snapIb.Total,
-					ExpiryTime:            snapIb.ExpiryTime,
-					Up:                    snapIb.Up,
-					Down:                  snapIb.Down,
-					ShareAddrStrategy:     "node",
-					DisableFlow:           snapIb.DisableFlow,
-					PreserveClientTraffic: snapIb.PreserveClientTraffic,
-				}
+				newIb := buildAdoptedInboundRow(defaultUserId, nodeID, originGuidFor(snapIb), chosenTag, snapIb)
 				if err := tx.Create(&newIb).Error; err != nil {
 					if isNodeSerializationFailure(err) {
 						return false, err

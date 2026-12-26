@@ -15,17 +15,21 @@ import {
   Switch,
   message,
 } from 'antd';
+import { useQueryClient } from '@tanstack/react-query';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { selectTagRender } from '@/components/form';
+import { keys } from '@/api/queryKeys';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { RemoteInboundOption } from '@/api/queries/useNodeMutations';
-import type { Msg } from '@/utils';
+import { NodeScopedInboundImportResultSchema } from '@/generated/zod';
+import { HttpUtil, type Msg } from '@/utils';
 import { NodeFormSchema, type NodeFormValues, type ProbeResult } from '@/schemas/node';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useOutboundTagGroups } from '@/api/queries/useOutboundTags';
 import './NodeFormModal.css';
 
 type Mode = 'add' | 'edit';
+const EMPTY_TAGS: string[] = [];
 
 interface NodeFormModalProps {
   open: boolean;
@@ -140,15 +144,45 @@ function NodeFormSession({
   const [testing, setTesting] = useState(false);
   const [fetchingPin, setFetchingPin] = useState(false);
   const [fetchingInbounds, setFetchingInbounds] = useState(false);
+  const [importingTag, setImportingTag] = useState<string | null>(null);
+  const [importOutcome, setImportOutcome] = useState<{
+    outcome: 'imported' | 'already_present' | 'deferred' | 'conflict' | 'error';
+    tag: string;
+    reason?: string;
+    clientCount?: number;
+  } | null>(null);
   const [inboundOptions, setInboundOptions] = useState<RemoteInboundOption[]>(() =>
     initialValues.inboundTags.map((tag) => ({ tag })),
   );
   const [testResult, setTestResult] = useState<ProbeResult | null>(null);
   const [replacingToken, setReplacingToken] = useState(false);
+  const queryClient = useQueryClient();
   const scheme = useWatch({ control: methods.control, name: 'scheme' }) ?? 'https';
   const tlsVerifyMode = useWatch({ control: methods.control, name: 'tlsVerifyMode' }) ?? 'verify';
   const inboundSyncMode = useWatch({ control: methods.control, name: 'inboundSyncMode' }) ?? 'all';
+  const selectedInboundTags =
+    useWatch({ control: methods.control, name: 'inboundTags' }) ?? EMPTY_TAGS;
   const { data: outboundGroups } = useOutboundTagGroups({ excludeBlackhole: true });
+
+  const savedInboundTagSet = useMemo(
+    () => new Set(initialValues.inboundTags),
+    [initialValues.inboundTags],
+  );
+  const importableInbounds = useMemo(
+    () =>
+      inboundOptions.filter(
+        (opt): opt is RemoteInboundOption & { id: number } =>
+          typeof opt.id === 'number' &&
+          opt.id > 0 &&
+          savedInboundTagSet.has(opt.tag) &&
+          selectedInboundTags.includes(opt.tag),
+      ),
+    [inboundOptions, savedInboundTagSet, selectedInboundTags],
+  );
+  const hasUnsavedSelectedTags = useMemo(
+    () => selectedInboundTags.some((tag) => !savedInboundTagSet.has(tag)),
+    [savedInboundTagSet, selectedInboundTags],
+  );
 
   // Outbounds and balancers share one picker (like the panel-outbound selector);
   // when balancers exist they get a labeled group so it's clear the selection
@@ -249,6 +283,124 @@ function NodeFormSession({
       }
     } finally {
       setFetchingInbounds(false);
+    }
+  }
+
+  async function onImportSelectedInbound(option: RemoteInboundOption & { id: number }) {
+    if (mode !== 'edit' || !node?.id || node.id <= 0) return;
+    setImportingTag(option.tag);
+    setImportOutcome(null);
+    try {
+      const msg = await HttpUtil.post(
+        `/panel/api/nodes/importSelectedInbound/${node.id}`,
+        { remoteInboundId: option.id, tag: option.tag },
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
+      );
+      if (!active.current) return;
+      if (!msg.success || msg.obj == null) {
+        setImportOutcome({ outcome: 'error', tag: option.tag });
+        return;
+      }
+      const parsed = NodeScopedInboundImportResultSchema.safeParse(msg.obj);
+      if (!parsed.success) {
+        setImportOutcome({ outcome: 'error', tag: option.tag });
+        return;
+      }
+      const outcome = parsed.data.outcome;
+      if (
+        outcome !== 'imported' &&
+        outcome !== 'already_present' &&
+        outcome !== 'deferred' &&
+        outcome !== 'conflict'
+      ) {
+        setImportOutcome({ outcome: 'error', tag: option.tag });
+        return;
+      }
+      setImportOutcome({
+        outcome,
+        tag: parsed.data.tag,
+        reason: parsed.data.reason,
+        clientCount: parsed.data.clientCount,
+      });
+      if (outcome === 'imported') {
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: keys.inbounds.root() }),
+          queryClient.invalidateQueries({ queryKey: keys.nodes.root() }),
+          queryClient.invalidateQueries({ queryKey: keys.clients.root() }),
+        ]);
+      }
+    } catch {
+      if (active.current) {
+        setImportOutcome({ outcome: 'error', tag: option.tag });
+      }
+    } finally {
+      if (active.current) {
+        setImportingTag(null);
+      }
+    }
+  }
+
+  function renderImportOutcomeAlert() {
+    if (!importOutcome) return null;
+    const reasonText = importOutcome.reason
+      ? t(`pages.nodes.scopedImport.reasons.${importOutcome.reason}`, {
+          defaultValue: t('pages.nodes.scopedImport.reasons.unknownReason'),
+        })
+      : t('pages.nodes.scopedImport.reasons.unknownReason');
+    switch (importOutcome.outcome) {
+      case 'imported':
+        return (
+          <Alert
+            type="success"
+            showIcon
+            title={t('pages.nodes.scopedImport.outcomes.imported', {
+              tag: importOutcome.tag,
+              count: importOutcome.clientCount ?? 0,
+            })}
+          />
+        );
+      case 'already_present':
+        return (
+          <Alert
+            type="info"
+            showIcon
+            title={t('pages.nodes.scopedImport.outcomes.alreadyPresent', {
+              tag: importOutcome.tag,
+            })}
+          />
+        );
+      case 'deferred':
+        return (
+          <Alert
+            type="warning"
+            showIcon
+            title={t('pages.nodes.scopedImport.outcomes.deferred', {
+              tag: importOutcome.tag,
+              reason: reasonText,
+            })}
+          />
+        );
+      case 'conflict':
+        return (
+          <Alert
+            type="error"
+            showIcon
+            title={t('pages.nodes.scopedImport.outcomes.conflict', {
+              tag: importOutcome.tag,
+              reason: reasonText,
+            })}
+          />
+        );
+      default:
+        return (
+          <Alert
+            type="error"
+            showIcon
+            title={t('pages.nodes.scopedImport.outcomes.requestFailed', {
+              tag: importOutcome.tag,
+            })}
+          />
+        );
     }
   }
 
@@ -478,36 +630,90 @@ function NodeFormSession({
             </FormField>
 
             {inboundSyncMode === 'selected' && (
-              <FormField
-                label={t('pages.nodes.inboundTags')}
-                name="inboundTags"
-                tooltip={t('pages.nodes.inboundTagsHint')}
-              >
-                <Select
-                  mode="multiple"
-                  tagRender={selectTagRender}
-                  allowClear
-                  loading={fetchingInbounds}
-                  placeholder={t('pages.nodes.inboundTagsPlaceholder')}
-                  popupRender={(menu) => (
-                    <>
+              <>
+                <FormField
+                  label={t('pages.nodes.inboundTags')}
+                  name="inboundTags"
+                  tooltip={t('pages.nodes.inboundTagsHint')}
+                >
+                  <Select
+                    mode="multiple"
+                    tagRender={selectTagRender}
+                    allowClear
+                    loading={fetchingInbounds}
+                    placeholder={t('pages.nodes.inboundTagsPlaceholder')}
+                    popupRender={(menu) => (
+                      <>
+                        <Button
+                          type="text"
+                          block
+                          loading={fetchingInbounds}
+                          onClick={onFetchInbounds}
+                        >
+                          {t('pages.nodes.loadInbounds')}
+                        </Button>
+                        {menu}
+                      </>
+                    )}
+                    options={inboundOptions.map((inbound) => ({
+                      value: inbound.tag,
+                      label: `${inbound.remark || inbound.tag}${inbound.protocol ? ` (${inbound.protocol}:${inbound.port || 0})` : ''}`,
+                    }))}
+                  />
+                </FormField>
+
+                {mode === 'edit' && node && node.id > 0 && initialValues.inboundTags.length > 0 && (
+                  <div className="scoped-import-box">
+                    <div className="scoped-import-header">
+                      <span>{t('pages.nodes.scopedImport.sectionTitle')}</span>
                       <Button
-                        type="text"
-                        block
+                        size="small"
+                        type="link"
                         loading={fetchingInbounds}
                         onClick={onFetchInbounds}
                       >
                         {t('pages.nodes.loadInbounds')}
                       </Button>
-                      {menu}
-                    </>
-                  )}
-                  options={inboundOptions.map((inbound) => ({
-                    value: inbound.tag,
-                    label: `${inbound.remark || inbound.tag}${inbound.protocol ? ` (${inbound.protocol}:${inbound.port || 0})` : ''}`,
-                  }))}
-                />
-              </FormField>
+                    </div>
+                    <div className="hint">{t('pages.nodes.scopedImport.sectionHint')}</div>
+                    {hasUnsavedSelectedTags && (
+                      <div className="hint">{t('pages.nodes.scopedImport.unsavedHint')}</div>
+                    )}
+                    {importableInbounds.length === 0 ? (
+                      <div className="hint">{t('pages.nodes.scopedImport.loadFirstHint')}</div>
+                    ) : (
+                      <div className="scoped-import-list">
+                        {importableInbounds.map((opt) => (
+                          <div key={`${opt.id}:${opt.tag}`} className="scoped-import-row">
+                            <span className="scoped-import-label">
+                              <bdi>{opt.remark || opt.tag}</bdi>
+                              <code className="scoped-import-tag">
+                                <bdi>{opt.tag}</bdi>
+                              </code>
+                              {opt.protocol ? (
+                                <span className="scoped-import-meta">
+                                  ({opt.protocol}:{opt.port || 0})
+                                </span>
+                              ) : null}
+                            </span>
+                            <Button
+                              size="small"
+                              loading={importingTag === opt.tag}
+                              disabled={
+                                submitting || (importingTag !== null && importingTag !== opt.tag)
+                              }
+                              onClick={() => void onImportSelectedInbound(opt)}
+                            >
+                              {t('pages.nodes.scopedImport.importNow')}
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {renderImportOutcomeAlert()}
+                  </div>
+                )}
+              </>
             )}
 
             <div className="test-row">

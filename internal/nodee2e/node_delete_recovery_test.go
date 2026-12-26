@@ -221,6 +221,9 @@ func TestNodePermittedReaddIdentityConvergesAndDeletes(t *testing.T) {
 	t.Run("quarantined_delete_diagnostics_and_safe_recovery", func(t *testing.T) {
 		testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t, bin)
 	})
+	t.Run("scoped_selected_inbound_import_while_quarantined", func(t *testing.T) {
+		testNodeScopedSelectedInboundImportWhileQuarantined(t, bin)
+	})
 }
 
 func testNodePermittedReaddConvergesAndDeletes(t *testing.T, bin string) {
@@ -767,4 +770,228 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 	if !ok || ibPeerA.client(keepEmail) == nil || ibPeerA.client(origEmail) != nil {
 		t.Fatalf("peer A final state wrong: ok=%t keep=%v orig=%v", ok, ibPeerA.client(keepEmail), ibPeerA.client(origEmail))
 	}
+}
+
+func testNodeScopedSelectedInboundImportWhileQuarantined(t *testing.T, bin string) {
+	master := newPanel(t, bin, "scoped-master")
+	peerA := newPanel(t, bin, "scoped-peer-a")
+	peerB := newPanel(t, bin, "scoped-peer-b")
+	tokenA := peerA.mintToken("scoped-a", "node-sync")
+	tokenB := peerB.mintToken("scoped-b", "node-sync")
+	peerA.start()
+	peerB.start()
+	master.start()
+
+	// Seed peer A locally with inbound A, disjoint populated inbound C, and conflicted inbound D.
+	portA, portC, portD := freePort(t), freePort(t), freePort(t)
+	var ibARemote, ibCRemote, ibDRemote inboundView
+	if err := json.Unmarshal(peerA.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("scoped-a-in", portA, nil)), &ibARemote); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(peerA.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("scoped-c-in", portC, nil)), &ibCRemote); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(peerA.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("scoped-d-in", portD, nil)), &ibDRemote); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		qEmail        = "scoped-quarantined@example.test"
+		disjointEmail = "scoped-disjoint-c@example.test"
+		olderTs       = int64(1600000000000)
+		masterTs      = int64(1750000000000)
+	)
+	// Seed qEmail with older timestamp on peer A (detached from A, attached to D) and disjointEmail on C with nonzero traffic.
+	cDisjoint := vlessClient(disjointEmail)
+	cDisjoint["subId"] = "sub-scoped-c"
+	peerA.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": cDisjoint, "inboundIds": []int{ibCRemote.Id}})
+	{
+		dbA, closeA := peerA.openDB(false)
+		if err := dbA.Model(&xray.ClientTraffic{}).Where("email = ?", disjointEmail).
+			Updates(map[string]any{"up": int64(4096), "down": int64(8192)}).Error; err != nil {
+			closeA()
+			t.Fatal(err)
+		}
+		if err := dbA.Model(&model.Inbound{}).Where("id = ?", ibCRemote.Id).
+			Updates(map[string]any{"up": int64(4096), "down": int64(8192)}).Error; err != nil {
+			closeA()
+			t.Fatal(err)
+		}
+		closeA()
+	}
+
+	cQuar := vlessClient(qEmail)
+	cQuar["subId"] = "sub-scoped-q"
+	cQuar["created_at"] = olderTs
+	peerA.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": cQuar, "inboundIds": []int{ibDRemote.Id}})
+
+	// Enroll peer A in selected mode with only scoped-a-in, plus healthy peer B in all mode.
+	addNode := func(name string, peer *panel, token, mode string, tags []string) int {
+		t.Helper()
+		raw := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+			"name": name, "scheme": "http", "address": "127.0.0.1", "port": peer.port,
+			"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
+			"inboundSyncMode": mode, "inboundTags": tags,
+		})
+		var created struct {
+			Id int `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &created); err != nil || created.Id <= 0 {
+			t.Fatalf("add node %s: err=%v raw=%s", name, err, raw)
+		}
+		return created.Id
+	}
+	nodeAID := addNode("scoped-peer-a", peerA, tokenA, "selected", []string{ibARemote.Tag})
+	nodeBID := addNode("scoped-peer-b", peerB, tokenB, "all", []string{})
+
+	// Wait for clean adoption of scoped-a-in on master and healthy peer B.
+	var ibAMaster inboundView
+	eventually(t, settleTimeout, "master adopts selected scoped-a-in cleanly", func() (bool, string) {
+		ib, ok := master.inboundOnPort(portA)
+		if ok {
+			ibAMaster = ib
+		}
+		return ok && nodeBID > 0, fmt.Sprintf("ibA=%t", ok)
+	})
+
+	// Add qEmail with newer timestamp to master's scoped-a-in, then delete it so peer A quarantines it.
+	cMaster := vlessClient(qEmail)
+	cMaster["subId"] = "sub-scoped-q"
+	cMaster["created_at"] = masterTs
+	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": cMaster, "inboundIds": []int{ibAMaster.Id}})
+	eventually(t, settleTimeout, "peer A receives master client on scoped-a-in", func() (bool, string) {
+		ib, ok := peerA.inboundOnPort(portA)
+		return ok && ib.client(qEmail) != nil, fmt.Sprintf("ok=%t", ok)
+	})
+	master.call(http.MethodPost, "/panel/api/clients/del/"+qEmail, nil)
+
+	eventually(t, 2*settleTimeout, "peer A enters quarantined pending delete state", func() (bool, string) {
+		raw := master.call(http.MethodPost, "/panel/api/nodes/pendingDeletes/"+strconv.Itoa(nodeAID), map[string]any{})
+		var p struct {
+			Summary *struct {
+				TotalPending   int64 `json:"totalPending"`
+				CountsByReason struct {
+					ReceiverIdentityMismatch int64 `json:"receiverIdentityMismatch"`
+				} `json:"countsByReason"`
+			} `json:"summary"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.Summary == nil {
+			return false, string(raw)
+		}
+		return p.Summary.TotalPending == 1 && p.Summary.CountsByReason.ReceiverIdentityMismatch == 1, string(raw)
+	})
+
+	// Strict-growth selection save adding scoped-c-in and scoped-d-in while node is dirty.
+	master.call(http.MethodPost, "/panel/api/nodes/update/"+strconv.Itoa(nodeAID), map[string]any{
+		"id": nodeAID, "name": "scoped-peer-a", "scheme": "http", "address": "127.0.0.1", "port": peerA.port,
+		"basePath": "/", "enable": true, "allowPrivateAddress": true,
+		"inboundSyncMode": "selected", "inboundTags": []string{ibARemote.Tag, ibCRemote.Tag, ibDRemote.Tag},
+	})
+
+	// Verify C and D remain unadopted passively while dirty.
+	if _, ok := master.inboundOnPort(portC); ok {
+		t.Fatal("dirty node passively adopted scoped-c-in before explicit scoped import")
+	}
+
+	type importResp struct {
+		Outcome          string `json:"outcome"`
+		Reason           string `json:"reason"`
+		CentralInboundId int    `json:"centralInboundId"`
+		ClientCount      int    `json:"clientCount"`
+	}
+	doImport := func(remoteID int, tag string) importResp {
+		t.Helper()
+		raw := master.call(http.MethodPost, "/panel/api/nodes/importSelectedInbound/"+strconv.Itoa(nodeAID), map[string]any{
+			"remoteInboundId": remoteID,
+			"tag":             tag,
+		})
+		var res importResp
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("decode importSelectedInbound(%s): err=%v raw=%s", tag, err, raw)
+		}
+		return res
+	}
+
+	// Conflicted inbound D (carries quarantined qEmail) must be blocked and not imported.
+	resD := doImport(ibDRemote.Id, ibDRemote.Tag)
+	if resD.Outcome != "conflict" {
+		t.Fatalf("import conflicted D = %+v, want conflict", resD)
+	}
+	if _, ok := master.inboundOnPort(portD); ok {
+		t.Fatal("conflicted inbound D was unexpectedly imported")
+	}
+
+	// Disjoint populated inbound C must import durably on first call and return already_present on repeat.
+	resC := doImport(ibCRemote.Id, ibCRemote.Tag)
+	if resC.Outcome != "imported" || resC.CentralInboundId <= 0 || resC.ClientCount != 1 {
+		t.Fatalf("import disjoint C = %+v, want imported with 1 client", resC)
+	}
+	resC2 := doImport(ibCRemote.Id, ibCRemote.Tag)
+	if resC2.Outcome != "already_present" || resC2.CentralInboundId != resC.CentralInboundId {
+		t.Fatalf("repeat import C = %+v, want already_present id=%d", resC2, resC.CentralInboundId)
+	}
+
+	// Verify C is durably visible with exact nonzero traffic, delivered fingerprint, while dirty/adoptedAt=0/quarantine remain intact.
+	{
+		dbM, closeM := master.openDB(true)
+		var nodeRow model.Node
+		if err := dbM.Where("id = ?", nodeAID).First(&nodeRow).Error; err != nil {
+			closeM()
+			t.Fatal(err)
+		}
+		if !nodeRow.ConfigDirty || nodeRow.InboundsAdoptedAt != 0 {
+			closeM()
+			t.Fatalf("node state altered after scoped import: dirty=%t adoptedAt=%d", nodeRow.ConfigDirty, nodeRow.InboundsAdoptedAt)
+		}
+		var ibRow model.Inbound
+		if err := dbM.Where("id = ?", resC.CentralInboundId).First(&ibRow).Error; err != nil || ibRow.NodeDeliveredFp == "" {
+			closeM()
+			t.Fatalf("adopted inbound C missing delivered fingerprint: %+v err=%v", ibRow, err)
+		}
+		var tr xray.ClientTraffic
+		if err := dbM.Where("email = ?", disjointEmail).First(&tr).Error; err != nil || tr.Up != 4096 || tr.Down != 8192 {
+			closeM()
+			t.Fatalf("adopted client traffic = %+v err=%v, want 4096/8192", tr, err)
+		}
+		var pendingCnt int64
+		if err := dbM.Model(&model.NodePendingClientDelete{}).Where("node_id = ? AND email = ?", nodeAID, qEmail).Count(&pendingCnt).Error; err != nil || pendingCnt != 1 {
+			closeM()
+			t.Fatalf("quarantined ticket missing after scoped import: cnt=%d err=%v", pendingCnt, err)
+		}
+		closeM()
+	}
+
+	// Settle quarantined qEmail on peer A and deselect D (keeping A and C), then verify clean convergence without duplicate C or doubled traffic.
+	peerA.call(http.MethodPost, "/panel/api/clients/del/"+qEmail, nil)
+	master.call(http.MethodPost, "/panel/api/nodes/update/"+strconv.Itoa(nodeAID), map[string]any{
+		"id": nodeAID, "name": "scoped-peer-a", "scheme": "http", "address": "127.0.0.1", "port": peerA.port,
+		"basePath": "/", "enable": true, "allowPrivateAddress": true,
+		"inboundSyncMode": "selected", "inboundTags": []string{ibARemote.Tag, ibCRemote.Tag},
+	})
+	{
+		dbM, closeM := master.openDB(false)
+		if err := dbM.Model(&model.NodePendingClientDelete{}).
+			Where("node_id = ? AND email = ?", nodeAID, qEmail).
+			Update("last_attempt_at", 0).Error; err != nil {
+			closeM()
+			t.Fatal(err)
+		}
+		closeM()
+	}
+	eventually(t, 2*settleTimeout, "after settlement peer A turns clean with single C and exact traffic", func() (bool, string) {
+		dbM, closeM := master.openDB(true)
+		defer closeM()
+		var n model.Node
+		if err := dbM.Where("id = ?", nodeAID).First(&n).Error; err != nil {
+			return false, err.Error()
+		}
+		var pending int64
+		_ = dbM.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeAID).Count(&pending).Error
+		var cCount int64
+		_ = dbM.Model(&model.Inbound{}).Where("node_id = ? AND port = ?", nodeAID, portC).Count(&cCount).Error
+		var tr xray.ClientTraffic
+		_ = dbM.Where("email = ?", disjointEmail).First(&tr).Error
+		return !n.ConfigDirty && n.InboundsAdoptedAt > 0 && pending == 0 && cCount == 1 && tr.Up == 4096 && tr.Down == 8192,
+			fmt.Sprintf("dirty=%t adoptedAt=%d pending=%d cCount=%d up=%d down=%d", n.ConfigDirty, n.InboundsAdoptedAt, pending, cCount, tr.Up, tr.Down)
+	})
 }

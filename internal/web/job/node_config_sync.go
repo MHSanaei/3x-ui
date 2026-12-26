@@ -24,12 +24,31 @@ func sameActiveNode(sample, current *model.Node) bool {
 		runtime.SameNodeEnrollment(sample, current) && runtime.SameNodeSnapshotScope(sample, current)
 }
 
+// UseSharedConfigFences binds this job to the process-wide per-node fences so
+// request-scoped imports coordinate directly with scheduled config reconciliation.
+func (j *NodeTrafficSyncJob) UseSharedConfigFences() {
+	j.dispatch.Lock()
+	j.sharedFences = true
+	j.dispatch.Unlock()
+}
+
 // Caller holds dispatch.
-func (j *NodeTrafficSyncJob) configFence(id int) *service.NodeConfigFence {
-	if j.fences[id] == nil {
-		j.fences[id] = &service.NodeConfigFence{}
+func (j *NodeTrafficSyncJob) acquireConfigFence(node *model.Node) (*service.NodeConfigFence, func()) {
+	if j.sharedFences {
+		return service.AcquireNodeConfigFence(node)
 	}
-	return j.fences[id]
+	if j.fences[node.Id] == nil {
+		j.fences[node.Id] = &service.NodeConfigFence{}
+	}
+	return j.fences[node.Id], func() {}
+}
+
+// Caller holds dispatch.
+func (j *NodeTrafficSyncJob) existingConfigFence(node *model.Node) *service.NodeConfigFence {
+	if j.sharedFences {
+		return service.ExistingNodeConfigFence(node)
+	}
+	return j.fences[node.Id]
 }
 
 func (j *NodeTrafficSyncJob) dispatchConfig(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
@@ -51,9 +70,10 @@ func (j *NodeTrafficSyncJob) dispatchConfig(mgr *runtime.Manager, nodes []*model
 		ctx, cancel := context.WithCancel(j.ctx)
 		config.busy, config.cancel, config.node = true, cancel, node
 		j.configInFlight++
-		fence := j.configFence(node.Id)
+		fence, releaseFence := j.acquireConfigFence(node)
 		j.startWorker("node-config-sync:"+node.Name, func() {
 			defer func() {
+				releaseFence()
 				cancel()
 				j.dispatch.Lock()
 				config.busy, config.cancel = false, nil
@@ -114,7 +134,7 @@ func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, no
 		if cfg := j.configs[node.Id]; cfg != nil && cfg.busy {
 			continue
 		}
-		if fence := j.fences[node.Id]; fence != nil && !fence.IsObservedClean() {
+		if fence := j.existingConfigFence(node); fence != nil && !fence.IsObservedClean() {
 			continue
 		}
 		state := j.retirements[node.Id]

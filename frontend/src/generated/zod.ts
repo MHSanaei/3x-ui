@@ -1608,6 +1608,23 @@ export const NodePendingDeletesSummarySchema = z.object({
 });
 export type NodePendingDeletesSummary = z.infer<typeof NodePendingDeletesSummarySchema>;
 
+export const NodeScopedInboundImportRequestSchema = z.object({
+  remoteInboundId: z.number().int(),
+  tag: z.string(),
+});
+export type NodeScopedInboundImportRequest = z.infer<typeof NodeScopedInboundImportRequestSchema>;
+
+export const NodeScopedInboundImportResultSchema = z.object({
+  centralInboundId: z.number().int().optional(),
+  clientCount: z.number().int(),
+  nodeId: z.number().int(),
+  outcome: z.string(),
+  reason: z.string().optional(),
+  remoteInboundId: z.number().int(),
+  tag: z.string(),
+});
+export type NodeScopedInboundImportResult = z.infer<typeof NodeScopedInboundImportResultSchema>;
+
 export const NodeSnapshotAttachmentSchema = z.object({
   email: z.string(),
   inboundId: z.number().int(),
@@ -1856,6 +1873,33 @@ export const RemoteInboundOptionSchema = z.object({
   tag: z.string(),
 });
 export type RemoteInboundOption = z.infer<typeof RemoteInboundOptionSchema>;
+
+export const ScopedImportProofClientSchema = z.object({
+  createdAt: z.number().int(),
+  email: z.string(),
+  subId: z.string(),
+});
+export type ScopedImportProofClient = z.infer<typeof ScopedImportProofClientSchema>;
+
+export const ScopedInboundImportProofSchema = z.object({
+  clientCount: z.number().int(),
+  clients: z.array(z.lazy(() => ScopedImportProofClientSchema)).optional(),
+  eligible: z.boolean(),
+  hostCount: z.number().int(),
+  inboundId: z.number().int(),
+  membershipDigest: z.string().optional(),
+  reason: z.string().optional(),
+  receiverGuid: z.string().optional(),
+  snapshotRevision: z.string().optional(),
+  tag: z.string(),
+});
+export type ScopedInboundImportProof = z.infer<typeof ScopedInboundImportProofSchema>;
+
+export const ScopedInboundImportProofRequestSchema = z.object({
+  snapshotRevision: z.string(),
+  tag: z.string(),
+});
+export type ScopedInboundImportProofRequest = z.infer<typeof ScopedInboundImportProofRequestSchema>;
 
 export const ServerSettingsSchema = z.object({
   clientAllowedIPs: z.string().optional(),

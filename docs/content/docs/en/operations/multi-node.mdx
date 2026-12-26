@@ -257,6 +257,50 @@ that evidence is gone and the node still has a record, the generation stays
 queued as `original_identity_unavailable` until verified or resolved through the
 paths above.
 
+### Importing an independent selected inbound while deletes are quarantined
+
+When a node in **Selected inbounds** mode is already dirty because unrelated
+client deletions remain quarantined, automatic dirty-snapshot adoption stays
+blocked to protect the queued deletions. If you need to bring a newly selected
+and provably independent remote inbound onto the master without waiting for
+those unrelated tickets to settle (and without re-enrolling the node or running
+manual SQL), open **Nodes → Edit Node → Selected inbounds**, load the node's
+inbounds, save the tag selection if needed, and click **Import now** for that
+exact selected inbound (or call admin-only
+`POST /panel/api/nodes/importSelectedInbound/:id` with JSON
+`{"remoteInboundId", "tag"}`).
+
+The scoped import fails closed unless a fresh compact snapshot and the
+receiver's read-only proof (`POST /panel/api/inbounds/:id/scopedImportProof`)
+establish all of the following atomically:
+
+- The target is a unique, local-hosted, non-fallback inbound on the enabled
+  online receiver with no active inbound move.
+- Raw `Settings`, normalized `client_inbounds`, and `client_traffics` match
+  1-to-1 with provable local/import provenance and zero sibling/unselected
+  memberships on the receiver. Clients created before v3.13.0 carry empty
+  provenance (unverified legacy origin) and permanently make an inbound
+  ineligible for scoped import until pending deletes settle and normal
+  convergence completes.
+- None of the candidate's clients, case/Unicode email spellings, `subId`s, or
+  semantic protocol credentials (including case-insensitive VLESS/VMess UUIDs)
+  collide with existing master records, baselines, tombstones, moves, or
+  pending delete/reset/depletion/retirement queues, and adopted host content
+  matches the proof without colliding with an existing master host group ID.
+- Built push wire payload matches the observed receiver wire payload so a
+  delivered fingerprint can be recorded without rewriting the inbound later.
+
+This workflow uses a point-in-time receiver proof (not a distributed atomic
+transaction across peers; no network RPCs run while holding the master traffic
+writer): any observed change before the proof or write transaction causes the
+import to fail closed, while ordinary post-import reconciliation and accounting
+safeguards remain active afterward. Each attempt returns a typed outcome
+(`imported`, `already_present`, `deferred`, or `conflict`) and never modifies
+`configDirty`, `inboundsAdoptedAt`, queued deletes, or existing inbounds/clients.
+Because the action is explicitly request-scoped, retrying after an interruption
+or receiver upgrade is safe and idempotent; once the unrelated deletes settle,
+normal reconciliation and clean adoption proceed without duplicates.
+
 A bound delete can also remove a runtime-only VLESS user whose live handler
 reports the bound email and UUID while the original receiver row still exists.
 The receiver rechecks the binding and desired attachments before touching the

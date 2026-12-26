@@ -759,6 +759,30 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Scoped selected-inbound import advertises capability, fetches compact snapshot, and verifies receiver proof", []string{"SupportsScopedInboundImportProof", "FetchTrafficSnapshotForScopedImport", "FetchScopedInboundImportProof"}, func() error {
+					if supported, err := master.SupportsScopedInboundImportProof(ctx); err != nil || !supported {
+						return fmt.Errorf("receiver did not advertise scoped inbound import proof: supported=%t err=%w", supported, err)
+					}
+					scopedSnap, err := master.FetchTrafficSnapshotForScopedImport(ctx)
+					if err != nil {
+						return fmt.Errorf("fetch scoped import snapshot: %w", err)
+					}
+					if scopedSnap == nil || scopedSnap.Revision == "" {
+						return fmt.Errorf("scoped import snapshot missing revision: %+v", scopedSnap)
+					}
+					inbound, ok := nodeRow(t, contractTag)
+					if !ok {
+						return fmt.Errorf("contract inbound %q missing on node", contractTag)
+					}
+					proof, err := master.FetchScopedInboundImportProof(ctx, inbound.Id, inbound.Tag, scopedSnap.Revision)
+					if err != nil {
+						return fmt.Errorf("fetch scoped import proof: %w", err)
+					}
+					if proof == nil || proof.InboundID != inbound.Id || proof.Tag != inbound.Tag {
+						return fmt.Errorf("unexpected scoped import proof response: %+v", proof)
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {

@@ -158,6 +158,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/:id/clients", a.getInboundBadgeClients)
 	g.GET("/:id/mixedLinks", a.getMixedProxyLinks)
 	g.POST("/:id/guardedRemark", a.reconcileInboundRemark)
+	g.POST("/:id/scopedImportProof", a.scopedImportProof)
 	g.GET(inboundPeerExportRoute, a.exportInboundPeers)
 	g.GET("/:id/fallbacks", a.getFallbacks)
 	g.GET("/amneziawgKernelReadiness", a.getAmneziaWGKernelReadiness)
@@ -226,6 +227,35 @@ func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), err)
+}
+
+func (a *InboundController) scopedImportProof(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if c.GetHeader(wirecodec.MasterPushHeader) != "1" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	var req runtime.ScopedInboundImportProofRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Tag == "" || req.SnapshotRevision == "" {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	user := session.GetLoginUser(c)
+	if user == nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	proof, err := a.inboundService.GetScopedInboundImportProof(c.Request.Context(), user.Id, id, req.Tag, req.SnapshotRevision)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), errors.New("failed to verify scoped inbound proof"))
+		return
+	}
+	jsonObj(c, proof, nil)
 }
 
 // getInbounds retrieves the list of inbounds for the logged-in user.
