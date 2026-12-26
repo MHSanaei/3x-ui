@@ -652,11 +652,17 @@ func validateScopedSnapshotMembership(
 			return nil, nil, ScopedImportOutcomeConflict, "shared_credential"
 		}
 		seenCreds[cred] = struct{}{}
-		if sub := strings.TrimSpace(sc.SubID); sub != "" {
-			if _, dup := seenSubs[sub]; dup {
+		if sc.SubID != strings.TrimSpace(sc.SubID) {
+			return nil, nil, ScopedImportOutcomeDeferred, "malformed_settings"
+		}
+		if len(model.EffectiveClientHostRuleIds(sc)) > 0 {
+			return nil, nil, ScopedImportOutcomeConflict, "malformed_hosts"
+		}
+		if sc.SubID != "" {
+			if _, dup := seenSubs[sc.SubID]; dup {
 				return nil, nil, ScopedImportOutcomeConflict, "shared_sub_id"
 			}
-			seenSubs[sub] = struct{}{}
+			seenSubs[sc.SubID] = struct{}{}
 		}
 		byExact[sc.Email] = sc
 		byLower[lower] = struct{}{}
@@ -727,8 +733,8 @@ func validateScopedSnapshotMembership(
 				if _, hit := byLower[strings.ToLower(strings.TrimSpace(oc.Email))]; hit {
 					return nil, nil, ScopedImportOutcomeConflict, "sibling_membership"
 				}
-				if sub := strings.TrimSpace(oc.SubID); sub != "" {
-					if _, hit := seenSubs[sub]; hit {
+				if oc.SubID != "" {
+					if _, hit := seenSubs[oc.SubID]; hit {
 						return nil, nil, ScopedImportOutcomeConflict, "shared_sub_id"
 					}
 				}
@@ -864,8 +870,8 @@ func scanMasterLegacySettingsForScopedImport(
 	credSet := make(map[string]struct{}, len(clients))
 	for _, c := range clients {
 		lowerSet[strings.ToLower(c.Email)] = struct{}{}
-		if sub := strings.TrimSpace(c.SubID); sub != "" {
-			subSet[sub] = struct{}{}
+		if c.SubID != "" {
+			subSet[c.SubID] = struct{}{}
 		}
 		if cred, ok := scopedImportCandidateCredential(protocol, c); ok {
 			credSet[cred] = struct{}{}
@@ -907,8 +913,8 @@ func scanMasterLegacySettingsForScopedImport(
 					scan.conflictReason = "legacy_settings_conflict"
 					break
 				}
-				if sub := strings.TrimSpace(pc.SubID); sub != "" {
-					if _, hit := subSet[sub]; hit {
+				if pc.SubID != "" {
+					if _, hit := subSet[pc.SubID]; hit {
 						scan.conflictReason = "sub_id_conflict"
 						break
 					}
@@ -955,8 +961,8 @@ func checkScopedImportMasterConflicts(
 		if _, moving := movingEmails[strings.ToLower(c.Email)]; moving {
 			return ScopedImportOutcomeDeferred, "move_in_progress", nil
 		}
-		if sub := strings.TrimSpace(c.SubID); sub != "" {
-			subIDs = append(subIDs, sub)
+		if c.SubID != "" {
+			subIDs = append(subIDs, c.SubID)
 		}
 		if cred, ok := scopedImportCandidateCredential(protocol, c); ok {
 			creds = append(creds, cred)

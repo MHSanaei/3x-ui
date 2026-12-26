@@ -199,6 +199,23 @@ func TestNodeReplicaRetirementSharedFenceWaitsForCleanObservation(t *testing.T) 
 	}
 
 	// Production shared-fence mode must keep replica retirement gated until observed clean.
+	// An old-enrollment sample acquiring/releasing for the same numeric node ID must not
+	// detach or replace the live zero-lease awaitingObservation fence.
+	staleSample := *node
+	staleSample.CreatedAt = node.CreatedAt - 5000
+	staleSample.Guid = "job-old-incarnation-guid"
+	staleFence, staleRelease := service.AcquireNodeConfigFence(&staleSample)
+	if staleFence == fence {
+		t.Fatalf("stale enrollment sample unexpectedly shared the current enrollment's fence")
+	}
+	staleRelease()
+	service.PruneSharedNodeConfigFences(map[int]*model.Node{node.Id: node})
+	if cur := service.ExistingNodeConfigFence(node); cur != fence || cur.IsObservedClean() {
+		t.Fatalf("live zero-lease awaitingObservation fence was detached after stale sample acquire/prune")
+	}
+	if service.ExistingNodeConfigFence(&staleSample) != nil {
+		t.Fatalf("obsolete enrollment fence was not pruned after release")
+	}
 	job.dispatch.Lock()
 	job.dispatchReplicaRetirements(mgr, []*model.Node{node}, time.Now())
 	job.dispatch.Unlock()

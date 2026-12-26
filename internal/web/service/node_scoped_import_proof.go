@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	googleuuid "github.com/google/uuid"
@@ -45,22 +46,24 @@ func scopedImportIsStandardUUID(s string) bool {
 
 // scopedImportCandidateCredential validates and canonicalizes a candidate client's
 // credential for scoped v1 without rewriting stored values. VLESS/VMess require
-// canonical standard RFC-4122 UUIDs; Trojan/Shadowsocks passwords stay exact.
+// canonical standard RFC-4122 UUIDs; Trojan/Shadowsocks passwords preserve exact
+// literal bytes and reject unprovable leading/trailing whitespace.
 func scopedImportCandidateCredential(protocol model.Protocol, c model.Client) (string, bool) {
 	switch protocol {
 	case model.VLESS, model.VMESS:
-		raw := strings.TrimSpace(c.ID)
-		if !scopedImportIsStandardUUID(raw) {
+		if !scopedImportIsStandardUUID(c.ID) {
 			return "", false
 		}
-		u, err := googleuuid.Parse(raw)
+		u, err := googleuuid.Parse(c.ID)
 		if err != nil {
 			return "", false
 		}
 		return u.String(), true
 	case model.Trojan, model.Shadowsocks:
-		raw := strings.TrimSpace(c.Password)
-		return raw, raw != ""
+		if c.Password == "" || c.Password != strings.TrimSpace(c.Password) {
+			return "", false
+		}
+		return c.Password, true
 	default:
 		return "", false
 	}
@@ -72,20 +75,20 @@ func scopedImportRecordCredentialCanonical(protocol model.Protocol, rec model.Cl
 
 // scopedImportSemanticCredential maps an existing stored credential into Xray's
 // effective credential identity without rewriting it (UUIDv5/case-insensitive UUID
-// for VLESS/VMess; exact case-sensitive password for Trojan/Shadowsocks).
+// for VLESS/VMess; exact literal bytes for Trojan/Shadowsocks passwords).
 func scopedImportSemanticCredential(protocol model.Protocol, raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
 	switch protocol {
 	case model.VLESS, model.VMESS:
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return ""
+		}
 		if u, err := xrayuuid.ParseString(s); err == nil {
 			return u.String()
 		}
 		return strings.ToLower(s)
 	case model.Trojan, model.Shadowsocks:
-		return s
+		return raw
 	default:
 		return ""
 	}
@@ -342,13 +345,21 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 			seenCreds[cred] = struct{}{}
 			creds = append(creds, cred)
-			if sub := strings.TrimSpace(sc.SubID); sub != "" {
-				if _, dup := seenSubIDs[sub]; dup {
+			if sc.SubID != strings.TrimSpace(sc.SubID) {
+				result = denied("malformed_settings")
+				return nil
+			}
+			if len(model.EffectiveClientHostRuleIds(sc)) > 0 {
+				result = denied("malformed_hosts")
+				return nil
+			}
+			if sc.SubID != "" {
+				if _, dup := seenSubIDs[sc.SubID]; dup {
 					result = denied("shared_sub_id")
 					return nil
 				}
-				seenSubIDs[sub] = struct{}{}
-				subIDs = append(subIDs, sub)
+				seenSubIDs[sc.SubID] = struct{}{}
+				subIDs = append(subIDs, sc.SubID)
 			}
 			byExactEmail[sc.Email] = sc
 			byLowerEmail[lower] = struct{}{}
@@ -358,7 +369,7 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 		// Verify 1-to-1 normalized membership parity and strict local/import provenance.
 		var normRows []model.ClientRecord
 		if err := tx.Table("client_inbounds ci").
-			Select("c.id, c.email, c.uuid, c.password, c.auth, c.secret, c.sub_id, c.created_at, c.replica_owner_guid, c.replica_provenance").
+			Select("c.id, c.email, c.uuid, c.password, c.auth, c.secret, c.sub_id, c.created_at, c.replica_owner_guid, c.replica_provenance, c.client_host_rule_ids").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Where("ci.inbound_id = ?", ib.Id).
 			Order("c.id").
@@ -383,10 +394,13 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 				result = denied("unprovable_or_foreign_provenance")
 				return nil
 			}
+			if len(model.NormalizeClientHostRuleIds(rec.ClientHostRuleIds)) > 0 {
+				result = denied("malformed_hosts")
+				return nil
+			}
 			recCred, recCredOK := scopedImportRecordCredentialCanonical(ib.Protocol, rec)
 			scCred, scCredOK := scopedImportCandidateCredential(ib.Protocol, sc)
-			if !recCredOK || !scCredOK || recCred != scCred ||
-				strings.TrimSpace(rec.SubID) != strings.TrimSpace(sc.SubID) {
+			if !recCredOK || !scCredOK || recCred != scCred || rec.SubID != sc.SubID {
 				result = denied("divergent_client_record")
 				return nil
 			}
@@ -448,8 +462,8 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 						result = denied("sibling_membership")
 						return nil
 					}
-					if sub := strings.TrimSpace(oc.SubID); sub != "" {
-						if _, hit := seenSubIDs[sub]; hit {
+					if oc.SubID != "" {
+						if _, hit := seenSubIDs[oc.SubID]; hit {
 							result = denied("shared_sub_id")
 							return nil
 						}
@@ -534,12 +548,14 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 		}
 
-		// Project target inbound's adoptable host rows in the same read snapshot and bind exact content digest.
+		// Project target inbound's adoptable host rows in the same read snapshot, verify
+		// lossless representability against target's actual persisted rows, and bind digest.
 		var targetHosts []*model.Host
 		if err := tx.Where("inbound_id = ?", ib.Id).Order("sort_order asc, id asc").Find(&targetHosts).Error; err != nil {
 			return err
 		}
 		var projectedHosts []*model.Host
+		var hostDigest string
 		if len(targetHosts) > 0 {
 			groupIDs := make([]string, 0, len(targetHosts))
 			for _, h := range targetHosts {
@@ -549,6 +565,19 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 			}
 			relevantHosts := targetHosts
 			if uniqGroups := uniqueNonEmptyStrings(groupIDs); len(uniqGroups) > 0 {
+				// Receiver-only client-group host bindings are not migrated by inbound host adoption.
+				for _, batch := range chunkStrings(uniqGroups, sqlInChunk) {
+					var boundCount int64
+					if err := tx.Model(&model.HostGroupClientGroup{}).
+						Where("host_group_id IN ?", batch).
+						Count(&boundCount).Error; err != nil {
+						return err
+					}
+					if boundCount > 0 {
+						result = denied("malformed_hosts")
+						return nil
+					}
+				}
 				var expanded []*model.Host
 				if err := tx.Where("inbound_id = ? OR group_id IN ?", ib.Id, uniqGroups).
 					Order("inbound_id asc, sort_order asc, id asc").
@@ -578,8 +607,33 @@ func (s *InboundService) GetScopedInboundImportProof(ctx context.Context, userID
 				result = denied("host_budget_exceeded")
 				return nil
 			}
+			// Require exact lossless parity between target's persisted rows and the adoptable projection.
+			normalizedRaw := make([]*model.Host, 0, len(targetHosts))
+			for _, h := range targetHosts {
+				if h == nil {
+					continue
+				}
+				norm := *h
+				if norm.GroupId == "" {
+					norm.GroupId = "fallback_" + strconv.Itoa(h.Id)
+				}
+				snis := hostSniPool(norm.Sni, norm.Snis)
+				norm.Sni = ""
+				if len(snis) > 0 {
+					norm.Sni = snis[0]
+				}
+				norm.Snis = snis
+				norm.SniSharedRandom = norm.SniSharedRandom && len(snis) > 1
+				norm.RandomCount = clampRandomCount(norm.RandomCount)
+				normalizedRaw = append(normalizedRaw, &norm)
+			}
+			hostDigest = runtime.ComputeScopedImportHostProjectionDigest(projectedHosts)
+			rawHostDigest := runtime.ComputeScopedImportHostProjectionDigest(normalizedRaw)
+			if len(projectedHosts) != len(normalizedRaw) || hostDigest != rawHostDigest {
+				result = denied("malformed_hosts")
+				return nil
+			}
 		}
-		hostDigest := runtime.ComputeScopedImportHostProjectionDigest(projectedHosts)
 
 		proofClients := make([]runtime.ScopedImportProofClient, 0, len(normRows))
 		digestClients := make([]runtime.ScopedImportProofDigestClient, 0, len(normRows))

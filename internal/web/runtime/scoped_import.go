@@ -114,6 +114,8 @@ func ComputeScopedImportHostProjectionDigest(rows []*model.Host) string {
 		norm := *row
 		norm.Id = 0
 		norm.InboundId = 0
+		norm.CreatedAt = 0
+		norm.UpdatedAt = 0
 		if norm.Tags == nil {
 			norm.Tags = []string{}
 		}

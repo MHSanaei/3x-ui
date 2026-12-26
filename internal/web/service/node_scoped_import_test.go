@@ -1103,6 +1103,157 @@ func TestScopedSelectedInboundImportHostContentProofAndCollisions(t *testing.T) 
 	if err := db.Model(&model.Host{}).Where("group_id = ?", "hg-multi-ok").Count(&multiCount).Error; err != nil || multiCount != 2 {
 		t.Fatalf("existing master host group altered on collision: count=%d err=%v", multiCount, err)
 	}
+
+	// 5. Real DB GetScopedInboundImportProof host representability checks (not fake digest producer):
+	// complete shared group accepted; sparse shared group, same-count differing metadata,
+	// client-group host binding, and per-client host rules rejected with zero writes/queue/FP changes.
+	if err := db.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Setting{Key: "panelGuid", Value: "recv-guid-host-real"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	realEmail := "real-host-user@example.test"
+	realUID := "61000000-0000-4000-8000-000000000001"
+	realSettings := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"enable":true,"subId":"sub-rh-1","created_at":1710000001000}],"decryption":"none","fallbacks":[]}`, realUID, realEmail)
+	realTarget := model.Inbound{
+		UserId: 1, Tag: "real-host-target", Remark: "Real Target", Enable: true, Listen: "0.0.0.0", Port: 48201,
+		Protocol: model.VLESS, Settings: realSettings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+	realSibling := model.Inbound{
+		UserId: 1, Tag: "real-host-sibling", Remark: "Real Sibling", Enable: true, Listen: "0.0.0.0", Port: 48202,
+		Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+	if err := db.Create(&realTarget).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&realSibling).Error; err != nil {
+		t.Fatal(err)
+	}
+	realRec := model.ClientRecord{
+		Email: realEmail, UUID: realUID, SubID: "sub-rh-1", CreatedAt: 1710000001000, ReplicaProvenance: model.ClientReplicaProvenanceLocal,
+	}
+	if err := db.Create(&realRec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: realRec.Id, InboundId: realTarget.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: realTarget.Id, Email: realEmail, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	realRev := func(t *testing.T) string {
+		t.Helper()
+		snap, sErr := svc.GetNodeTrafficSnapshot(t.Context(), 1, "", "0", true)
+		if sErr != nil || snap == nil || snap.Revision == "" {
+			t.Fatalf("real snapshot: %+v err=%v", snap, sErr)
+		}
+		return snap.Revision
+	}
+
+	// 5a. Complete consistent shared group (target A+B, sibling A+B, identical metadata) -> accepted.
+	for _, h := range []*model.Host{
+		{GroupId: "hg-shared-ok", InboundId: realTarget.Id, Remark: "Shared", Address: "a.example.test", Port: 443, Security: "tls", Sni: "s.example.test", RandomCount: 1},
+		{GroupId: "hg-shared-ok", InboundId: realTarget.Id, Remark: "Shared", Address: "b.example.test", Port: 8443, Security: "tls", Sni: "s.example.test", RandomCount: 1},
+		{GroupId: "hg-shared-ok", InboundId: realSibling.Id, Remark: "Shared", Address: "a.example.test", Port: 443, Security: "tls", Sni: "s.example.test", RandomCount: 1},
+		{GroupId: "hg-shared-ok", InboundId: realSibling.Id, Remark: "Shared", Address: "b.example.test", Port: 8443, Security: "tls", Sni: "s.example.test", RandomCount: 1},
+	} {
+		if err := db.Create(h).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	pSharedOK, err := svc.GetScopedInboundImportProof(t.Context(), 1, realTarget.Id, realTarget.Tag, realRev(t))
+	if err != nil || !pSharedOK.Eligible || pSharedOK.HostCount != 2 {
+		t.Fatalf("complete consistent shared group proof = (%+v, %v), want eligible HostCount=2", pSharedOK, err)
+	}
+
+	// 5b. Sparse shared group (target has only A, sibling has B) -> rejected as malformed_hosts (no extra endpoint).
+	if err := db.Where("group_id = ?", "hg-shared-ok").Delete(&model.Host{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*model.Host{
+		{GroupId: "hg-sparse", InboundId: realTarget.Id, Remark: "Sparse", Address: "a.example.test", Port: 443, Security: "tls", RandomCount: 1},
+		{GroupId: "hg-sparse", InboundId: realSibling.Id, Remark: "Sparse", Address: "b.example.test", Port: 443, Security: "tls", RandomCount: 1},
+	} {
+		if err := db.Create(h).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	pSparse, err := svc.GetScopedInboundImportProof(t.Context(), 1, realTarget.Id, realTarget.Tag, realRev(t))
+	if err != nil || pSparse.Eligible || pSparse.Reason != "malformed_hosts" {
+		t.Fatalf("sparse shared group proof = (%+v, %v), want malformed_hosts", pSparse, err)
+	}
+
+	// 5c. Same-count differing row metadata in one group (tls vs none / IsHidden) -> rejected as malformed_hosts.
+	if err := db.Where("group_id = ?", "hg-sparse").Delete(&model.Host{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*model.Host{
+		{GroupId: "hg-diff-meta", InboundId: realTarget.Id, Remark: "Diff", Address: "a.example.test", Port: 443, Security: "tls", IsHidden: false, RandomCount: 1},
+		{GroupId: "hg-diff-meta", InboundId: realTarget.Id, Remark: "Diff", Address: "b.example.test", Port: 443, Security: "none", IsHidden: true, RandomCount: 1},
+	} {
+		if err := db.Create(h).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	pDiffMeta, err := svc.GetScopedInboundImportProof(t.Context(), 1, realTarget.Id, realTarget.Tag, realRev(t))
+	if err != nil || pDiffMeta.Eligible || pDiffMeta.Reason != "malformed_hosts" {
+		t.Fatalf("same-count differing metadata proof = (%+v, %v), want malformed_hosts", pDiffMeta, err)
+	}
+
+	// Feed the real lossy receiver proof into master ImportSelectedNodeInboundWithFence -> rejected with zero mutations.
+	peerLossy := &fakeScopedImportPeer{
+		guid:        "recv-guid-host-real",
+		caps:        wirecodec.NodeCaps,
+		revision:    realRev(t),
+		inbounds:    []*model.Inbound{&realTarget},
+		attachments: []runtime.NodeSnapshotAttachment{{InboundID: realTarget.Id, Email: realEmail}},
+		clients:     []runtime.NodeClientTraffic{{ID: 8201, InboundID: realTarget.Id, Email: realEmail, Enable: true}},
+	}
+	peerLossy.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+		return *pDiffMeta
+	}
+	srvLossy := peerLossy.server(t)
+	nodeLossy := makeScopedImportNode(t, db, srvLossy, "node-lossy-host", peerLossy.guid, []string{realTarget.Tag}, 1700000000000)
+	if err := db.Create(&model.NodePendingClientDelete{NodeId: nodeLossy.Id, Email: "lossy-q@example.test", Generation: "g-lossy", Identity: strings.Repeat("8", 64), QueuedAt: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resLossy, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeLossy.Id, NodeScopedInboundImportRequest{RemoteInboundID: realTarget.Id, Tag: realTarget.Tag}, &NodeConfigFence{})
+	if err != nil || resLossy.Outcome != ScopedImportOutcomeConflict || resLossy.Reason != "malformed_hosts" {
+		t.Fatalf("master lossy host rejection = (%+v, %v), want (conflict, malformed_hosts)", resLossy, err)
+	}
+	var lossyAdopted, lossyQueues int64
+	_ = db.Model(&model.Inbound{}).Where("node_id = ?", nodeLossy.Id).Count(&lossyAdopted).Error
+	_ = db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeLossy.Id).Count(&lossyQueues).Error
+	if lossyAdopted != 0 || lossyQueues != 1 {
+		t.Fatalf("lossy host rejection mutated state: adopted=%d queues=%d", lossyAdopted, lossyQueues)
+	}
+
+	// 5d. Receiver-only client-group host binding and per-client ClientHostRuleIds -> rejected as malformed_hosts.
+	if err := db.Where("group_id = ?", "hg-diff-meta").Delete(&model.Host{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Host{GroupId: "hg-cg-bound", InboundId: realTarget.Id, Remark: "CG", Address: "cg.example.test", Port: 443, Security: "tls", RandomCount: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.HostGroupClientGroup{HostGroupId: "hg-cg-bound", ClientGroupId: 42}).Error; err != nil {
+		t.Fatal(err)
+	}
+	pCG, err := svc.GetScopedInboundImportProof(t.Context(), 1, realTarget.Id, realTarget.Tag, realRev(t))
+	if err != nil || pCG.Eligible || pCG.Reason != "malformed_hosts" {
+		t.Fatalf("client-group host binding proof = (%+v, %v), want malformed_hosts", pCG, err)
+	}
+	if err := db.Where("host_group_id = ?", "hg-cg-bound").Delete(&model.HostGroupClientGroup{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&realRec).Update("client_host_rule_ids", model.EncodeClientHostRuleIds([]int{7})).Error; err != nil {
+		t.Fatal(err)
+	}
+	pRule, err := svc.GetScopedInboundImportProof(t.Context(), 1, realTarget.Id, realTarget.Tag, realRev(t))
+	if err != nil || pRule.Eligible || pRule.Reason != "malformed_hosts" {
+		t.Fatalf("per-client host rule proof = (%+v, %v), want malformed_hosts", pRule, err)
+	}
 }
 
 func TestScopedSelectedInboundImportSemanticCredentialsAndMalformedRoster(t *testing.T) {
@@ -1234,7 +1385,53 @@ func TestScopedSelectedInboundImportSemanticCredentialsAndMalformedRoster(t *tes
 		t.Fatalf("receiver case-variant UUID collision = (%+v, %v), want shared_credential", proofResp, err)
 	}
 
-	// 7. Shared fence lifecycle: invalid/nonexistent ID never allocates; DB generation change cannot inherit phase.
+	// 6b. Exact literal password semantics (no TrimSpace bypass or false parity on Trojan credentials).
+	if err := db.Create(&model.ClientRecord{Email: "orphan-tr-exact@example.test", Password: "trojan-exact-pass", SubID: "sub-tr-ex"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientRecord{Email: "orphan-tr-padded@example.test", Password: " trojan-padded ", SubID: "sub-tr-pad"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	makeTrojan := func(t *testing.T, id int, tag string, port int, email, pass, sub string) (model.Node, *runtime.Manager) {
+		t.Helper()
+		settings := fmt.Sprintf(`{"clients":[{"password":%q,"email":%q,"enable":true,"subId":%q,"created_at":1710000001000}],"fallbacks":[]}`, pass, email, sub)
+		ib := &model.Inbound{
+			Id: id, Tag: tag, Remark: tag, Enable: true, Listen: "0.0.0.0", Port: port, Protocol: model.Trojan,
+			Up: 10, Down: 20, Settings: settings, StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+		}
+		peer := &fakeScopedImportPeer{
+			guid:        "guid-tr-" + tag,
+			caps:        wirecodec.NodeCaps,
+			revision:    strings.Repeat("5", 64),
+			inbounds:    []*model.Inbound{ib},
+			attachments: []runtime.NodeSnapshotAttachment{{InboundID: id, Email: email}},
+			clients:     []runtime.NodeClientTraffic{{ID: id * 10, InboundID: id, Email: email, Enable: true, Up: 10, Down: 20}},
+		}
+		peer.proofFn = func(_ int, _ runtime.ScopedInboundImportProofRequest) runtime.ScopedInboundImportProof {
+			return makeValidScopedProof(peer, ib, []runtime.ScopedImportProofClient{{Email: email, CreatedAt: 1710000001000, SubID: sub}}, 0)
+		}
+		srv := peer.server(t)
+		return makeScopedImportNode(t, db, srv, "tr-"+tag, peer.guid, []string{tag}, 1700000000000), runtime.NewManager(runtime.LocalDeps{})
+	}
+	nTrExact, mTrExact := makeTrojan(t, 96, "tr-exact", 49110, "tr-new-exact@example.test", "trojan-exact-pass", "sub-tr-new1")
+	resTrExact, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mTrExact, nTrExact.Id, NodeScopedInboundImportRequest{RemoteInboundID: 96, Tag: "tr-exact"}, &NodeConfigFence{})
+	if err != nil || resTrExact.Outcome != ScopedImportOutcomeConflict || resTrExact.Reason != "credential_conflict" {
+		t.Fatalf("literal Trojan password collision = (%+v, %v), want (conflict, credential_conflict)", resTrExact, err)
+	}
+	nTrSpace, mTrSpace := makeTrojan(t, 97, "tr-space", 49111, "tr-new-space@example.test", " trojan-exact-pass ", "sub-tr-new2")
+	resTrSpace, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mTrSpace, nTrSpace.Id, NodeScopedInboundImportRequest{RemoteInboundID: 97, Tag: "tr-space"}, &NodeConfigFence{})
+	if err != nil || resTrSpace.Outcome != ScopedImportOutcomeDeferred || resTrSpace.Reason != "malformed_settings" {
+		t.Fatalf("whitespace-bearing Trojan candidate password = (%+v, %v), want (deferred, malformed_settings)", resTrSpace, err)
+	}
+	nTrClean, mTrClean := makeTrojan(t, 98, "tr-clean", 49112, "tr-new-clean@example.test", "trojan-padded", "sub-tr-new3")
+	resTrClean, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), mTrClean, nTrClean.Id, NodeScopedInboundImportRequest{RemoteInboundID: 98, Tag: "tr-clean"}, &NodeConfigFence{})
+	if err != nil || resTrClean.Outcome != ScopedImportOutcomeImported {
+		t.Fatalf("distinct literal Trojan password vs padded orphan = (%+v, %v), want imported", resTrClean, err)
+	}
+
+	// 7. Shared fence lifecycle & deterministic old-sample / new-binding interleaving (no sleeps):
+	// invalid/nonexistent ID never allocates; stale sample cannot replace live applying or
+	// zero-lease awaitingObservation fence; DB generation change cannot inherit phase or domains.
 	_, errInvalid := svc.ImportSelectedNodeInbound(t.Context(), 999991, NodeScopedInboundImportRequest{RemoteInboundID: 1, Tag: "no-node"})
 	if !errors.Is(errInvalid, ErrNodeNotFound) {
 		t.Fatalf("nonexistent node err = %v, want ErrNodeNotFound", errInvalid)
@@ -1242,26 +1439,55 @@ func TestScopedSelectedInboundImportSemanticCredentialsAndMalformedRoster(t *tes
 	if ExistingNodeConfigFence(&model.Node{Id: 999991}) != nil {
 		t.Fatalf("nonexistent node request allocated a shared fence entry")
 	}
-	nodeA := &model.Node{Id: 888, CreatedAt: 1000, Enable: true, Guid: "g-old", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
-	fOld, relOld := AcquireNodeConfigFence(nodeA)
-	fOld.phase.Store(&nodeConfigPhase{awaitingObservation: true})
-	fOld.legacy = &legacyCounterObservation{node: *nodeA, domains: map[string]legacyCounterDomain{"x@example.test": {copies: 1}}}
-	relOld()
-	nodeReenrolled := &model.Node{Id: 888, CreatedAt: 2000, Enable: true, Guid: "g-new", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
-	fNew, relNew := AcquireNodeConfigFence(nodeReenrolled)
-	if fNew == fOld || !fNew.IsObservedClean() || fNew.legacy != nil {
-		t.Fatalf("re-enrolled node with reused ID inherited old fence, phase, or legacy domains")
+	nodeOld := &model.Node{Id: 888, CreatedAt: 1000, Enable: true, Guid: "g-old", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
+	nodeNew := &model.Node{Id: 888, CreatedAt: 2000, Enable: true, Guid: "g-new", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/"}
+	fNew, relNew := AcquireNodeConfigFence(nodeNew)
+	fNew.phase.Store(&nodeConfigPhase{applying: true})
+
+	// Stale sample acquires while new binding is applying: must NOT overwrite or detach fNew.
+	fOld, relOld := AcquireNodeConfigFence(nodeOld)
+	if fOld == fNew || ExistingNodeConfigFence(nodeNew) != fNew || fNew.IsObservedClean() {
+		t.Fatalf("stale sample replaced live applying fence for new enrollment")
 	}
+	// Transition new binding to zero-lease awaitingObservation; stale sample releases and prunes.
 	fNew.phase.Store(&nodeConfigPhase{awaitingObservation: true})
-	fNew.legacy = &legacyCounterObservation{node: *nodeReenrolled, domains: map[string]legacyCounterDomain{"y@example.test": {copies: 1}}}
+	fNew.legacy = &legacyCounterObservation{node: *nodeNew, domains: map[string]legacyCounterDomain{"y@example.test": {copies: 1}}}
 	relNew()
+	relOld()
+	PruneSharedNodeConfigFences(map[int]*model.Node{nodeNew.Id: nodeNew})
+	if ExistingNodeConfigFence(nodeOld) != nil {
+		t.Fatalf("stale enrollment entry survived prune after release")
+	}
+	fNewAgain, relNewAgain := AcquireNodeConfigFence(nodeNew)
+	if fNewAgain != fNew || fNewAgain.IsObservedClean() || fNewAgain.legacy == nil {
+		t.Fatalf("new enrollment lost original pointer, awaitingObservation phase, or legacy domain after stale interleaving")
+	}
+	relNewAgain()
+
+	// Scoped import must also stay blocked while the current binding's shared fence is applying.
+	fNew.phase.Store(&nodeConfigPhase{applying: true})
+	nodeLiveApplying := model.Node{
+		Name: "live-applying-node", Guid: "g-apply-live", Scheme: "http", Address: "127.0.0.1", Port: 2053, BasePath: "/",
+		ApiToken: "tok-apply", Enable: true, Status: "online", AllowPrivateAddress: true, InboundSyncMode: "selected", InboundTags: []string{"in-c"},
+		CreatedAt: 3000,
+	}
+	if err := db.Create(&nodeLiveApplying).Error; err != nil {
+		t.Fatal(err)
+	}
+	fApply, relApply := AcquireNodeConfigFence(&nodeLiveApplying)
+	fApply.phase.Store(&nodeConfigPhase{applying: true})
+	resApply, err := svc.ImportSelectedNodeInboundWithFence(t.Context(), runtime.NewManager(runtime.LocalDeps{}), nodeLiveApplying.Id, NodeScopedInboundImportRequest{RemoteInboundID: 1, Tag: "in-c"}, nil)
+	relApply()
+	if err != nil || resApply.Outcome != ScopedImportOutcomeDeferred || resApply.Reason != "config_apply_in_progress" {
+		t.Fatalf("scoped import while applying = (%+v, %v), want (deferred, config_apply_in_progress)", resApply, err)
+	}
 
 	// DB restore bumps ConnectionGeneration: same numeric ID and enrollment cannot inherit phase or domains.
 	setupClientNodeOrderDB(t)
-	if ExistingNodeConfigFence(nodeReenrolled) != nil {
+	if ExistingNodeConfigFence(nodeNew) != nil {
 		t.Fatalf("restored DB generation exposed stale shared fence via ExistingNodeConfigFence")
 	}
-	fRestored, relRestored := AcquireNodeConfigFence(nodeReenrolled)
+	fRestored, relRestored := AcquireNodeConfigFence(nodeNew)
 	defer relRestored()
 	if fRestored == fNew || !fRestored.IsObservedClean() || fRestored.legacy != nil {
 		t.Fatalf("restored DB generation inherited old fence, phase, or legacy domains")
@@ -1313,7 +1539,7 @@ func TestScopedSelectedInboundImportScaleQualification(t *testing.T) {
 	srv := peer.server(t)
 	dirtyAt := time.Now().UnixMilli()
 	node1 := makeScopedImportNode(t, db, srv, "scale-node-1", peer.guid, []string{"in-scale-1k"}, dirtyAt)
-	node2 := makeScopedImportNode(t, db, srv, "scale-node-2", "guid-scale-2", []string{"other"}, dirtyAt)
+	node2 := makeScopedImportNode(t, db, srv, "scale-node-2", "guid-scale-2", []string{"n2-existing"}, dirtyAt)
 
 	// Seed the 482-ticket quarantine fixture (211 on node1 + 271 on node2).
 	tickets := make([]model.NodePendingClientDelete, 0, 482)
@@ -1333,6 +1559,67 @@ func TestScopedSelectedInboundImportScaleQualification(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Seed a pre-existing 2-node roster alongside the 482 quarantine tickets so concurrent
+	// other-node accounting progress and writer contention are measured realistically.
+	n2Email := "node2-live@example.test"
+	n2UID := "81000000-0000-4000-8000-000000000001"
+	n2Settings := fmt.Sprintf(`{"clients":[{"id":%q,"email":%q,"enable":true,"subId":"sub-n2-live","created_at":1710000000000}],"decryption":"none"}`, n2UID, n2Email)
+	n2Ib := model.Inbound{
+		UserId: 1, NodeID: &node2.Id, OriginNodeGuid: node2.Guid, Tag: "n2-existing", Remark: "N2 Live",
+		Enable: true, Listen: "0.0.0.0", Port: 49201, Protocol: model.VLESS, Settings: n2Settings,
+		StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":true}`, TrafficReset: "never",
+	}
+	if err := db.Create(&n2Ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	n2Rec := model.ClientRecord{Email: n2Email, UUID: n2UID, SubID: "sub-n2-live", CreatedAt: 1710000000000}
+	if err := db.Create(&n2Rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: n2Rec.Id, InboundId: n2Ib.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: n2Ib.Id, Email: n2Email, Enable: true, Up: 100, Down: 200}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.NodeClientTraffic{NodeId: node2.Id, Email: n2Email, Up: 100, Down: 200}).Error; err != nil {
+		t.Fatal(err)
+	}
+	n2Fence := &NodeConfigFence{}
+	n2Auth, err := n2Fence.Capture(t.Context(), &node2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2Move, err := ReadNodeMovePollStamp(t.Context(), node2.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2Snap := &runtime.TrafficSnapshot{
+		StructuralRevision: strings.Repeat("9", 64),
+		Inbounds: []*model.Inbound{{
+			Id: 201, Tag: "n2-existing", OriginNodeGuid: node2.Guid, Protocol: model.VLESS, Listen: "0.0.0.0", Port: 49201,
+			Settings: n2Settings, ClientStats: []xray.ClientTraffic{{InboundId: 201, Email: n2Email, Enable: true, Up: 600, Down: 900}},
+		}},
+	}
+
+	// Trigger concurrent node2 accounting right as node1's proof returns (entering the writer).
+	proofEntered := make(chan struct{})
+	var proofOnce sync.Once
+	peer.onProofCall = func() {
+		proofOnce.Do(func() { close(proofEntered) })
+	}
+	type n2Result struct {
+		wait time.Duration
+		err  error
+	}
+	n2Done := make(chan n2Result, 1)
+	go func() {
+		<-proofEntered
+		probeStart := time.Now()
+		_, mergeErr := svc.MergeScheduledNodeTraffic(t.Context(), &node2, n2Snap, xray.NodeOnlinePoll{}, time.Now(), n2Move, n2Auth, false, nil)
+		n2Done <- n2Result{wait: time.Since(probeStart), err: mergeErr}
+	}()
+
 	var memBefore, memAfter goruntime.MemStats
 	goruntime.ReadMemStats(&memBefore)
 	started := time.Now()
@@ -1341,17 +1628,18 @@ func TestScopedSelectedInboundImportScaleQualification(t *testing.T) {
 		RemoteInboundID: 120, Tag: "in-scale-1k",
 	}, fence)
 	elapsed := time.Since(started)
+	n2Res := <-n2Done
 	goruntime.ReadMemStats(&memAfter)
 	if err != nil || res.Outcome != ScopedImportOutcomeImported || res.ClientCount != clientCount {
 		t.Fatalf("1k-client import = (%+v, %v), want imported %d clients", res, err, clientCount)
 	}
-
-	// Verify writer admission stays responsive immediately after import and all 482 tickets remain intact.
-	writerWaitStart := time.Now()
-	if err := submitTrafficWriteContext(t.Context(), func() error { return nil }, true); err != nil {
-		t.Fatalf("post-import writer admission: %v", err)
+	if n2Res.err != nil {
+		t.Fatalf("concurrent node2 accounting failed: %v", n2Res.err)
 	}
-	writerWait := time.Since(writerWaitStart)
+	var n2Traffic xray.ClientTraffic
+	if err := db.Where("email = ?", n2Email).First(&n2Traffic).Error; err != nil || n2Traffic.Up != 600 || n2Traffic.Down != 900 {
+		t.Fatalf("concurrent node2 accounting did not progress: %+v err=%v", n2Traffic, err)
+	}
 
 	var gotLinks, gotTraffics, gotBaselines, gotTickets int64
 	_ = db.Table("client_inbounds").Where("inbound_id = ?", res.CentralInboundId).Count(&gotLinks).Error
@@ -1362,5 +1650,7 @@ func TestScopedSelectedInboundImportScaleQualification(t *testing.T) {
 		t.Fatalf("scale state mismatch: links=%d traffics=%d baselines=%d tickets=%d", gotLinks, gotTraffics, gotBaselines, gotTickets)
 	}
 	allocDeltaKB := int64(memAfter.TotalAlloc-memBefore.TotalAlloc) / 1024
-	t.Logf("1k-client + 482-ticket scoped import (%s): elapsed=%v post_writer_wait=%v total_alloc_kb=%d", db.Name(), elapsed, writerWait, allocDeltaKB)
+	heapInuseKB := int64(memAfter.HeapInuse) / 1024
+	t.Logf("fixture=1k-disjoint+482-tickets+2-node-roster (%s): elapsed=%v concurrent_other_node_wait=%v heap_inuse_kb=%d total_alloc_kb=%d",
+		db.Name(), elapsed, n2Res.wait, heapInuseKB, allocDeltaKB)
 }

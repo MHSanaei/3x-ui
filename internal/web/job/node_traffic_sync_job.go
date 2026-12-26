@@ -198,7 +198,9 @@ func (j *NodeTrafficSyncJob) Run() {
 	if j.sharedFences {
 		active := make(map[int]*model.Node, len(present))
 		for id, node := range present {
-			active[id] = node
+			if node != nil && node.Enable {
+				active[id] = node
+			}
 		}
 		for id, poll := range j.polls {
 			if _, ok := active[id]; !ok {
