@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,12 +13,283 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.NodePendingClientDelete, error) {
+type nodeDeleteIdentityKey struct {
+	nodeID int
+	email  string
+}
+
+// nodeDeleteProvenIdentity binds a pre-detach receiver-proven delete identity
+// to the exact canonical record and node enrollment observed before detachment.
+type nodeDeleteProvenIdentity struct {
+	clientID      int
+	canonicalTS   int64
+	canonicalSub  string
+	nodeGuid      string
+	nodeCreatedAt int64
+	identity      string
+}
+
+type nodeDeleteProvenMap map[nodeDeleteIdentityKey]nodeDeleteProvenIdentity
+
+type provenSettingsEntry struct {
+	Email     string `json:"email"`
+	SubID     string `json:"subId"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// captureNodeDeleteProvenIdentities derives per-node receiver delete identities
+// before detachment from inbounds whose current wire payload matches NodeDeliveredFp.
+func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, records map[string]*model.ClientRecord, inboundIDs []int) (nodeDeleteProvenMap, error) {
+	if len(records) == 0 || len(inboundIDs) == 0 {
+		return nil, nil
+	}
+	if inboundSvc == nil {
+		inboundSvc = &InboundService{}
+	}
+	byID := make(map[int]*model.ClientRecord, len(records))
+	clientIDs := make([]int, 0, len(records))
+	for _, rec := range records {
+		if rec == nil || rec.Id <= 0 || rec.Email == "" || rec.CreatedAt <= 0 {
+			continue
+		}
+		if _, seen := byID[rec.Id]; !seen {
+			byID[rec.Id] = rec
+			clientIDs = append(clientIDs, rec.Id)
+		}
+	}
+	if len(clientIDs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(clientIDs)
+
+	var remoteNodeIDs []int
+	for _, batch := range chunkInts(uniqueInts(inboundIDs), sqlInChunk) {
+		var ids []int
+		if err := tx.Model(&model.Inbound{}).
+			Where("id IN ? AND node_id IS NOT NULL", batch).
+			Distinct().Pluck("node_id", &ids).Error; err != nil {
+			return nil, err
+		}
+		remoteNodeIDs = append(remoteNodeIDs, ids...)
+	}
+	remoteNodeIDs = uniqueInts(remoteNodeIDs)
+	if len(remoteNodeIDs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(remoteNodeIDs)
+
+	type clientInboundLink struct {
+		ClientID  int
+		InboundID int
+	}
+	var links []clientInboundLink
+	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
+		var rows []clientInboundLink
+		if err := tx.Table("client_inbounds").
+			Select("client_inbounds.client_id, client_inbounds.inbound_id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("client_inbounds.client_id IN ? AND inbounds.node_id IN ?", batch, remoteNodeIDs).
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		links = append(links, rows...)
+	}
+	if len(links) == 0 {
+		return nil, nil
+	}
+
+	linkedInboundSet := make(map[int]struct{}, len(links))
+	for _, link := range links {
+		linkedInboundSet[link.InboundID] = struct{}{}
+	}
+	linkedInboundIDs := slices.Sorted(maps.Keys(linkedInboundSet))
+
+	inboundsByID := make(map[int]model.Inbound, len(linkedInboundIDs))
+	for _, batch := range chunkInts(linkedInboundIDs, sqlInChunk) {
+		var rows []model.Inbound
+		if err := tx.Where("id IN ? AND node_id IS NOT NULL", batch).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			inboundsByID[row.Id] = row
+		}
+	}
+	if len(inboundsByID) == 0 {
+		return nil, nil
+	}
+
+	nodesByID := make(map[int]model.Node, len(remoteNodeIDs))
+	for _, batch := range chunkInts(remoteNodeIDs, sqlInChunk) {
+		var rows []model.Node
+		if err := tx.Select("id", "guid", "created_at").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			nodesByID[row.Id] = row
+		}
+	}
+
+	type parsedNodeInbound struct {
+		exact   bool
+		byEmail map[string][]provenSettingsEntry
+	}
+	ctx := tx.Statement.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deliveredInbounds := make(map[int]parsedNodeInbound, len(inboundsByID))
+	for ibID, ib := range inboundsByID {
+		if ib.NodeID == nil || ib.NodeDeliveredFp == "" {
+			continue
+		}
+		if err := inboundmove.CheckInboundFence(ctx, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		exact := false
+		if built, err := inboundSvc.buildInboundForNodePush(tx, &ib); err == nil {
+			exact = runtime.InboundWireFingerprint(built, *ib.NodeID) == ib.NodeDeliveredFp
+		}
+		var doc struct {
+			Clients []provenSettingsEntry `json:"clients"`
+		}
+		if err := json.Unmarshal([]byte(ib.Settings), &doc); err != nil {
+			continue
+		}
+		byEmail := make(map[string][]provenSettingsEntry, len(doc.Clients))
+		for _, entry := range doc.Clients {
+			if entry.Email != "" {
+				byEmail[entry.Email] = append(byEmail[entry.Email], entry)
+			}
+		}
+		deliveredInbounds[ibID] = parsedNodeInbound{exact: exact, byEmail: byEmail}
+	}
+	if len(deliveredInbounds) == 0 {
+		return nil, nil
+	}
+
+	type nodeClientProjection struct {
+		rec               *model.ClientRecord
+		exactMinCreatedAt int64
+		dirtyMinCreatedAt int64
+		exactSub          string
+		exactSubAmbiguous bool
+		dirtySubMismatch  bool
+		invalidTS         bool
+		hasNonExact       bool
+	}
+	projections := make(map[nodeDeleteIdentityKey]*nodeClientProjection)
+	for _, link := range links {
+		rec := byID[link.ClientID]
+		ib, ok := inboundsByID[link.InboundID]
+		if rec == nil || !ok || ib.NodeID == nil {
+			continue
+		}
+		key := nodeDeleteIdentityKey{nodeID: *ib.NodeID, email: rec.Email}
+		proj := projections[key]
+		if proj == nil {
+			proj = &nodeClientProjection{rec: rec}
+			projections[key] = proj
+		}
+		parsed, delivered := deliveredInbounds[ib.Id]
+		if !delivered {
+			proj.hasNonExact = true
+			continue
+		}
+		entries := parsed.byEmail[rec.Email]
+		if len(entries) == 0 {
+			proj.hasNonExact = true
+			continue
+		}
+		if !parsed.exact {
+			proj.hasNonExact = true
+		}
+		for _, entry := range entries {
+			if parsed.exact {
+				if entry.SubID == "" {
+					proj.exactSubAmbiguous = true
+				} else if proj.exactSub == "" {
+					proj.exactSub = entry.SubID
+				} else if proj.exactSub != entry.SubID {
+					proj.exactSubAmbiguous = true
+				}
+			} else if entry.SubID != rec.SubID {
+				proj.dirtySubMismatch = true
+			}
+			if entry.CreatedAt <= 0 {
+				continue
+			}
+			if entry.CreatedAt < rec.CreatedAt {
+				proj.invalidTS = true
+				continue
+			}
+			if parsed.exact {
+				if proj.exactMinCreatedAt == 0 || entry.CreatedAt < proj.exactMinCreatedAt {
+					proj.exactMinCreatedAt = entry.CreatedAt
+				}
+			} else {
+				if proj.dirtyMinCreatedAt == 0 || entry.CreatedAt < proj.dirtyMinCreatedAt {
+					proj.dirtyMinCreatedAt = entry.CreatedAt
+				}
+			}
+		}
+	}
+
+	var out nodeDeleteProvenMap
+	for key, proj := range projections {
+		if proj.invalidTS {
+			continue
+		}
+		node, ok := nodesByID[key.nodeID]
+		if !ok {
+			continue
+		}
+		var provenTS int64
+		var provenSub string
+		switch {
+		case proj.exactMinCreatedAt > 0 && !proj.exactSubAmbiguous && proj.exactSub == proj.rec.SubID:
+			provenTS = proj.exactMinCreatedAt
+			provenSub = proj.rec.SubID
+		case proj.exactMinCreatedAt > 0 && !proj.exactSubAmbiguous && !proj.hasNonExact && proj.exactSub != "":
+			provenTS = proj.exactMinCreatedAt
+			provenSub = proj.exactSub
+		case proj.exactMinCreatedAt == 0 && proj.dirtyMinCreatedAt > proj.rec.CreatedAt && !proj.dirtySubMismatch:
+			provenTS = proj.dirtyMinCreatedAt
+			provenSub = proj.rec.SubID
+		default:
+			continue
+		}
+		provenID := (&model.ClientRecord{
+			Email:     proj.rec.Email,
+			CreatedAt: provenTS,
+			SubID:     provenSub,
+		}).ClientDeleteIdentity()
+		if provenID == "" || provenID == proj.rec.ClientDeleteIdentity() {
+			continue
+		}
+		if out == nil {
+			out = make(nodeDeleteProvenMap)
+		}
+		out[key] = nodeDeleteProvenIdentity{
+			clientID:      proj.rec.Id,
+			canonicalTS:   proj.rec.CreatedAt,
+			canonicalSub:  proj.rec.SubID,
+			nodeGuid:      node.Guid,
+			nodeCreatedAt: node.CreatedAt,
+			identity:      provenID,
+		}
+	}
+	return out, nil
+}
+
+func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string, proven ...nodeDeleteProvenMap) ([]model.NodePendingClientDelete, error) {
 	if nodeID == nil || len(emails) == 0 {
 		return nil, nil
 	}
@@ -30,13 +304,38 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.
 			clients[record.Email] = record
 		}
 	}
+	var provenMap nodeDeleteProvenMap
+	if len(proven) > 0 {
+		provenMap = proven[0]
+	}
+	var node model.Node
+	nodeOK := false
+	if len(provenMap) > 0 {
+		err := tx.Select("id", "guid", "created_at").Where("id = ?", *nodeID).Take(&node).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		nodeOK = err == nil
+	}
 	generation := uuid.NewString()
 	queuedAt := time.Now().UnixMilli()
 	rows := make([]model.NodePendingClientDelete, 0, len(emails))
 	for _, email := range emails {
 		client := clients[email]
+		identity := client.ClientDeleteIdentity()
+		if nodeOK {
+			if p, ok := provenMap[nodeDeleteIdentityKey{nodeID: *nodeID, email: email}]; ok &&
+				p.identity != "" &&
+				client.Id == p.clientID &&
+				client.CreatedAt == p.canonicalTS &&
+				client.SubID == p.canonicalSub &&
+				node.Guid == p.nodeGuid &&
+				node.CreatedAt == p.nodeCreatedAt {
+				identity = p.identity
+			}
+		}
 		rows = append(rows, model.NodePendingClientDelete{
-			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation, Identity: client.ClientDeleteIdentity(), QueuedAt: queuedAt,
+			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation, Identity: identity, QueuedAt: queuedAt,
 		})
 	}
 	err := tx.Clauses(clause.OnConflict{

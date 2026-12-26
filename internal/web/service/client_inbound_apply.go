@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -1508,7 +1509,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
 }
 
-func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
+func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget, proven ...nodeDeleteProvenMap) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1656,6 +1657,20 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				return e
 			}
 		}
+		var txProven nodeDeleteProvenMap
+		if len(proven) > 0 {
+			txProven = proven[0]
+		} else if fullDelete && oldInbound.NodeID != nil && email != "" {
+			var rec model.ClientRecord
+			if rErr := tx.Select("id", "email", "created_at", "sub_id").Where("email = ?", email).Take(&rec).Error; rErr == nil {
+				txProven, err = captureNodeDeleteProvenIdentities(tx, inboundSvc, map[string]*model.ClientRecord{rec.Email: &rec}, []int{oldInbound.Id})
+				if err != nil {
+					return err
+				}
+			} else if !errors.Is(rErr, gorm.ErrRecordNotFound) {
+				return rErr
+			}
+		}
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
@@ -1663,7 +1678,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 			return err
 		}
 		if fullDelete {
-			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email})
+			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email}, txProven)
 			return err
 		}
 		return nil

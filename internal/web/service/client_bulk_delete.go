@@ -47,6 +47,7 @@ type bulkDeletePlan struct {
 	// Only the serialized writer advances revisions, after this request's own commits.
 	targets map[string]clientRecordVersion
 	links   map[int]map[string]string
+	proven  nodeDeleteProvenMap
 }
 
 func (p *bulkDeletePlan) staleReason() string {
@@ -108,12 +109,13 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 		if plan.generation != database.ConnectionGeneration() || scope != nil && scope.deleteGeneration != plan.generation {
 			return ErrDatabaseRestoring
 		}
-		identity := tx.Select("id", "email", "snapshot_revision", "group_name").Session(&gorm.Session{})
+		identity := tx.Select("id", "email", "snapshot_revision", "group_name", "created_at", "sub_id").Session(&gorm.Session{})
 		records, err := scope.records(identity, emails, false)
 		if err != nil {
 			return err
 		}
 		byID := make(map[int]string, len(records))
+		matched := make(map[string]*model.ClientRecord, len(records))
 		ids := make([]int, 0, len(records))
 		for _, email := range emails {
 			row := records[email]
@@ -125,6 +127,7 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 			default:
 				ids = append(ids, row.Id)
 				byID[row.Id] = email
+				matched[email] = row
 				plan.targets[email] = bulkDeleteVersion(row)
 			}
 		}
@@ -140,6 +143,12 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 				}
 				plan.links[link.InboundId][email] = link.Incarnation
 				emailsByInbound[link.InboundId] = append(emailsByInbound[link.InboundId], email)
+			}
+		}
+		if len(emailsByInbound) > 0 {
+			plan.proven, err = captureNodeDeleteProvenIdentities(tx, inboundSvc, matched, sortedInboundIds(emailsByInbound))
+			if err != nil {
+				return err
 			}
 		}
 		return nil
@@ -368,7 +377,7 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 			return err
 		}
 		slices.Sort(detach)
-		pending, err = queueNodeClientDeletes(tx, inbound.NodeID, detach)
+		pending, err = queueNodeClientDeletes(tx, inbound.NodeID, detach, plan.proven)
 		if err != nil {
 			return err
 		}
