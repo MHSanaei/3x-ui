@@ -2127,18 +2127,18 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		}
 		var proven nodeDeleteProvenMap
 		if len(remoteInboundIDs) > 0 {
-			if pErr := runSerializedTx(func(tx *gorm.DB) error {
-				var rec model.ClientRecord
-				if rErr := tx.Select("id", "email", "created_at", "sub_id").Where("id = ?", id).Take(&rec).Error; rErr != nil {
-					if errors.Is(rErr, gorm.ErrRecordNotFound) {
-						return nil
-					}
-					return rErr
-				}
-				var cErr error
-				proven, cErr = captureNodeDeleteProvenIdentities(tx, inboundSvc, map[string]*model.ClientRecord{rec.Email: &rec}, remoteInboundIDs)
-				return cErr
-			}); pErr != nil {
+			end, allowed := BeginDatabaseWork()
+			if !allowed {
+				withdrawClientTombstones(existing.Email)
+				return false, ErrDatabaseRestoring
+			}
+			var pErr error
+			proven, pErr = captureNodeDeleteProvenIdentities(
+				database.GetDB().WithContext(ctx), inboundSvc,
+				map[string]*model.ClientRecord{existing.Email: existing}, remoteInboundIDs,
+			)
+			end()
+			if pErr != nil {
 				withdrawClientTombstones(existing.Email)
 				return false, pErr
 			}

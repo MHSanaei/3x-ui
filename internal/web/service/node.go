@@ -549,11 +549,6 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, update
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		if current.Scheme != next.Scheme || current.Address != next.Address || current.Port != next.Port || current.BasePath != next.BasePath {
-			if err := clearNodeDeliveredFingerprintsTx(tx, id); err != nil {
-				return err
-			}
-		}
 		changed, err := updateNodeEnable(tx, id, in.Enable)
 		if err != nil {
 			return err

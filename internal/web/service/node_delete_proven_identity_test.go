@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -50,7 +51,7 @@ func seedOfflineNode(t *testing.T, name, guid string) *model.Node {
 	return node
 }
 
-func requirePendingDeleteIdentity(t *testing.T, nodeID int, email, wantIdentity string) model.NodePendingClientDelete {
+func requirePendingDeleteIdentities(t *testing.T, nodeID int, email, wantIdentity, wantFallback string) model.NodePendingClientDelete {
 	t.Helper()
 	var row model.NodePendingClientDelete
 	if err := database.GetDB().Where("node_id = ? AND email = ?", nodeID, email).Take(&row).Error; err != nil {
@@ -59,11 +60,22 @@ func requirePendingDeleteIdentity(t *testing.T, nodeID int, email, wantIdentity 
 	if row.Identity != wantIdentity {
 		t.Fatalf("pending delete node=%d email=%q identity=%q, want %q", nodeID, email, row.Identity, wantIdentity)
 	}
+	if row.FallbackIdentity != wantFallback {
+		t.Fatalf("pending delete node=%d email=%q fallback_identity=%q, want %q", nodeID, email, row.FallbackIdentity, wantFallback)
+	}
 	return row
 }
 
-func startBoundDeleteStubPeer(t *testing.T, stored map[string]model.ClientRecord) (*httptest.Server, *model.Node, *runtime.Remote) {
+type boundDeleteStubPeer struct {
+	srv       *httptest.Server
+	node      *model.Node
+	remote    *runtime.Remote
+	bindCalls atomic.Int32
+}
+
+func startBoundDeleteStubPeer(t *testing.T, stored map[string]model.ClientRecord) *boundDeleteStubPeer {
 	t.Helper()
+	peer := &boundDeleteStubPeer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapBoundClientDelete+","+wirecodec.CapClientDeleteOutcome)
@@ -72,6 +84,7 @@ func startBoundDeleteStubPeer(t *testing.T, stored map[string]model.ClientRecord
 		case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/catalog") || strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/list") || strings.HasPrefix(r.URL.Path, "/panel/api/server/status")):
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": []any{}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/panel/api/clients/get"):
+			peer.bindCalls.Add(1)
 			wantID := r.URL.Query().Get("deleteBinding")
 			rec, ok := stored[email]
 			if !ok {
@@ -126,7 +139,10 @@ func startBoundDeleteStubPeer(t *testing.T, stored map[string]model.ClientRecord
 	if err := database.GetDB().Create(node).Error; err != nil {
 		t.Fatalf("create stub node: %v", err)
 	}
-	return srv, node, runtime.NewRemote(node, nil)
+	peer.srv = srv
+	peer.node = node
+	peer.remote = runtime.NewRemote(node, nil)
+	return peer
 }
 
 func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
@@ -136,7 +152,7 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 		newerTS   = int64(1760000000000)
 	)
 
-	t.Run("single_and_bulk_delete_use_confirmed_node_timestamp", func(t *testing.T) {
+	t.Run("single_and_bulk_delete_use_confirmed_node_fallback_and_deliver", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
@@ -147,7 +163,7 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 			"drift-upd-ib@x":  {Id: 104, Email: "drift-upd-ib@x", CreatedAt: laterTS, SubID: "sub-updib", UUID: "44444444-4444-4444-8444-444444444444"},
 			"drift-bulkdel@x": {Id: 105, Email: "drift-bulkdel@x", CreatedAt: laterTS, SubID: "sub-bulkdel", UUID: "55555555-5555-4555-8555-555555555555"},
 		}
-		_, nodeA, remoteA := startBoundDeleteStubPeer(t, peerAStored)
+		peerA := startBoundDeleteStubPeer(t, peerAStored)
 		nodeB := seedOfflineNode(t, "drift-node-b", "guid-drift-b")
 
 		seedA := make([]model.Client, 0, len(peerAStored))
@@ -156,7 +172,7 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 				ID: rec.UUID, Email: rec.Email, SubID: rec.SubID, Enable: true, CreatedAt: laterTS,
 			})
 		}
-		seedConfirmedRemoteInbound(t, nodeA.Id, 34101, seedA)
+		seedConfirmedRemoteInbound(t, peerA.node.Id, 34101, seedA)
 		ibB := seedConfirmedRemoteInbound(t, nodeB.Id, 34102, nil)
 
 		cs := &ClientService{}
@@ -225,7 +241,6 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 			}
 		}
 
-		// Single delete across producers 1..4, and BulkDelete for drift-bulkdel@x.
 		for _, email := range []string{"drift-import@x", "drift-readd@x", "drift-bulk@x", "drift-upd-ib@x"} {
 			if _, err := cs.DeleteByEmail(is, email, false); err != nil {
 				t.Fatalf("DeleteByEmail %s: %v", email, err)
@@ -237,13 +252,13 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 		}
 
 		for email, peerRec := range peerAStored {
-			wantNodeA := peerRec.ClientDeleteIdentity()
-			wantNodeB := (&model.ClientRecord{Email: email, CreatedAt: earlierTS, SubID: peerRec.SubID}).ClientDeleteIdentity()
-			requirePendingDeleteIdentity(t, nodeA.Id, email, wantNodeA)
-			requirePendingDeleteIdentity(t, nodeB.Id, email, wantNodeB)
+			wantCanonical := (&model.ClientRecord{Email: email, CreatedAt: earlierTS, SubID: peerRec.SubID}).ClientDeleteIdentity()
+			wantFallbackA := peerRec.ClientDeleteIdentity()
+			requirePendingDeleteIdentities(t, peerA.node.Id, email, wantCanonical, wantFallbackA)
+			requirePendingDeleteIdentities(t, nodeB.Id, email, wantCanonical, "")
 		}
 
-		if err := deliverNodeClientDeletes(t.Context(), nodeA.Id, remoteA, nodeMoveFences{}); err != nil {
+		if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err != nil {
 			t.Fatalf("deliverNodeClientDeletes nodeA: %v", err)
 		}
 		if len(peerAStored) != 0 {
@@ -251,53 +266,124 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 		}
 	})
 
-	t.Run("multi_inbound_same_node_uses_earliest_confirmed_timestamp_before_first_detach", func(t *testing.T) {
+	t.Run("detached_sibling_that_lowered_receiver_still_deletes_on_primary_canonical_identity", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
-		nodeA := seedOfflineNode(t, "multi-a", "guid-multi-a")
-		nodeB := seedOfflineNode(t, "multi-b", "guid-multi-b")
+		// Receiver A already lowered its ClientRecord to earlierTS via inbound X before X was detached.
+		peerAStored := map[string]model.ClientRecord{
+			"detached-x@x": {Id: 110, Email: "detached-x@x", CreatedAt: earlierTS, SubID: "sub-detx", UUID: "10101010-1010-4010-8010-101010101010"},
+		}
+		peerA := startBoundDeleteStubPeer(t, peerAStored)
+		nodeB := seedOfflineNode(t, "detx-node-b", "guid-detx-b")
 
-		// Two confirmed inbounds on node A with laterTS and newerTS: receiver keeps min=laterTS.
-		// A third unconfirmed inbound on node A with earlierTS was never delivered.
-		cLater := model.Client{ID: uuid.NewString(), Email: "multi-min@x", SubID: "sub-multi", Enable: true, CreatedAt: laterTS}
-		cNewer := model.Client{ID: cLater.ID, Email: "multi-min@x", SubID: "sub-multi", Enable: true, CreatedAt: newerTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "multi-min@x", SubID: "sub-multi", Enable: true, CreatedAt: earlierTS}
+		cLater := model.Client{ID: peerAStored["detached-x@x"].UUID, Email: "detached-x@x", SubID: "sub-detx", Enable: true, CreatedAt: laterTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
-		seedConfirmedRemoteInbound(t, nodeA.Id, 34201, []model.Client{cNewer})
-		seedConfirmedRemoteInbound(t, nodeA.Id, 34202, []model.Client{cLater})
-		nodeInbound(t, nodeA.Id, 34203, []model.Client{cEarlier}) // unconfirmed (NodeDeliveredFp == "")
-		seedConfirmedRemoteInbound(t, nodeB.Id, 34204, []model.Client{cEarlier})
+		seedConfirmedRemoteInbound(t, peerA.node.Id, 34151, []model.Client{cLater})
+		ibX := seedConfirmedRemoteInbound(t, peerA.node.Id, 34152, nil)
+		seedConfirmedRemoteInbound(t, nodeB.Id, 34153, []model.Client{cEarlier})
 
 		cs := &ClientService{}
 		is := &InboundService{}
-		if _, err := cs.DeleteByEmail(is, "multi-min@x", false); err != nil {
-			t.Fatalf("DeleteByEmail multi-min: %v", err)
+		rec, err := cs.GetRecordByEmail(nil, cLater.Email)
+		if err != nil {
+			t.Fatal(err)
 		}
-		wantA := (&model.ClientRecord{Email: "multi-min@x", CreatedAt: laterTS, SubID: "sub-multi"}).ClientDeleteIdentity()
-		wantB := (&model.ClientRecord{Email: "multi-min@x", CreatedAt: earlierTS, SubID: "sub-multi"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "multi-min@x", wantA)
-		requirePendingDeleteIdentity(t, nodeB.Id, "multi-min@x", wantB)
+		if _, err := cs.Attach(is, rec.Id, []int{ibX.Id}); err != nil {
+			t.Fatalf("Attach ibX: %v", err)
+		}
+		if _, err := cs.Detach(is, rec.Id, []int{ibX.Id}); err != nil {
+			t.Fatalf("Detach ibX: %v", err)
+		}
+		if _, err := cs.Delete(is, rec.Id, false); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		wantPrimary := (&model.ClientRecord{Email: cLater.Email, CreatedAt: earlierTS, SubID: "sub-detx"}).ClientDeleteIdentity()
+		wantFallback := (&model.ClientRecord{Email: cLater.Email, CreatedAt: laterTS, SubID: "sub-detx"}).ClientDeleteIdentity()
+		requirePendingDeleteIdentities(t, peerA.node.Id, cLater.Email, wantPrimary, wantFallback)
+
+		if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err != nil {
+			t.Fatalf("deliverNodeClientDeletes: %v", err)
+		}
+		if len(peerAStored) != 0 {
+			t.Fatalf("peer A retained client after primary canonical bind: %v", peerAStored)
+		}
+		if got := peerA.bindCalls.Load(); got != 1 {
+			t.Fatalf("bind calls = %d, want 1 (primary canonical matched immediately)", got)
+		}
 	})
 
-	t.Run("multi_inbound_both_confirmed_with_earlier_uses_earlier", func(t *testing.T) {
+	t.Run("unconfirmed_sibling_lost_reply_deletes_whether_receiver_kept_old_or_new_timestamp", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			receiverTS int64
+			wantBinds  int32
+		}{
+			{"receiver_got_unconfirmed_sibling", earlierTS, 1},
+			{"receiver_missed_unconfirmed_sibling", laterTS, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupClientNodeOrderDB(t)
+				useTestRuntimeManager(t)
+
+				uid := uuid.NewString()
+				peerAStored := map[string]model.ClientRecord{
+					"lost-sib@x": {Id: 120, Email: "lost-sib@x", CreatedAt: tc.receiverTS, SubID: "sub-lostsib", UUID: uid},
+				}
+				peerA := startBoundDeleteStubPeer(t, peerAStored)
+				nodeB := seedOfflineNode(t, "lostsib-b", "guid-lostsib-b")
+
+				cLater := model.Client{ID: uid, Email: "lost-sib@x", SubID: "sub-lostsib", Enable: true, CreatedAt: laterTS}
+				cNewer := cLater
+				cNewer.CreatedAt = newerTS
+				cEarlier := cLater
+				cEarlier.CreatedAt = earlierTS
+
+				seedConfirmedRemoteInbound(t, peerA.node.Id, 34201, []model.Client{cNewer})
+				seedConfirmedRemoteInbound(t, peerA.node.Id, 34202, []model.Client{cLater})
+				nodeInbound(t, peerA.node.Id, 34203, []model.Client{cEarlier}) // unconfirmed (NodeDeliveredFp == "")
+				seedConfirmedRemoteInbound(t, nodeB.Id, 34204, []model.Client{cEarlier})
+
+				if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, "lost-sib@x", false); err != nil {
+					t.Fatalf("DeleteByEmail: %v", err)
+				}
+				wantPrimary := (&model.ClientRecord{Email: "lost-sib@x", CreatedAt: earlierTS, SubID: "sub-lostsib"}).ClientDeleteIdentity()
+				wantFallback := (&model.ClientRecord{Email: "lost-sib@x", CreatedAt: laterTS, SubID: "sub-lostsib"}).ClientDeleteIdentity()
+				requirePendingDeleteIdentities(t, peerA.node.Id, "lost-sib@x", wantPrimary, wantFallback)
+
+				if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err != nil {
+					t.Fatalf("deliverNodeClientDeletes: %v", err)
+				}
+				if len(peerAStored) != 0 {
+					t.Fatalf("peer A retained client: %v", peerAStored)
+				}
+				if got := peerA.bindCalls.Load(); got != tc.wantBinds {
+					t.Fatalf("bind calls = %d, want %d", got, tc.wantBinds)
+				}
+			})
+		}
+	})
+
+	t.Run("multi_inbound_both_confirmed_with_earlier_needs_no_fallback", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
 		nodeA := seedOfflineNode(t, "multi-both-a", "guid-multi-both-a")
 		cLater := model.Client{ID: uuid.NewString(), Email: "multi-both@x", SubID: "sub-both", Enable: true, CreatedAt: laterTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "multi-both@x", SubID: "sub-both", Enable: true, CreatedAt: earlierTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
 		seedConfirmedRemoteInbound(t, nodeA.Id, 34211, []model.Client{cLater})
 		seedConfirmedRemoteInbound(t, nodeA.Id, 34212, []model.Client{cEarlier})
 
-		cs := &ClientService{}
-		is := &InboundService{}
-		if _, err := cs.DeleteByEmail(is, "multi-both@x", false); err != nil {
+		if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, "multi-both@x", false); err != nil {
 			t.Fatalf("DeleteByEmail multi-both: %v", err)
 		}
 		want := (&model.ClientRecord{Email: "multi-both@x", CreatedAt: earlierTS, SubID: "sub-both"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "multi-both@x", want)
+		requirePendingDeleteIdentities(t, nodeA.Id, "multi-both@x", want, "")
 	})
 
 	t.Run("exact_confirmed_inbound_outranks_dirty_sibling_attached_offline", func(t *testing.T) {
@@ -307,10 +393,10 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 		nodeA := seedOfflineNode(t, "tier-prec-a", "guid-tier-prec-a")
 		nodeB := seedOfflineNode(t, "tier-prec-b", "guid-tier-prec-b")
 		cLater := model.Client{ID: uuid.NewString(), Email: "tier-prec@x", SubID: "sub-tier", Enable: true, CreatedAt: laterTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "tier-prec@x", SubID: "sub-tier", Enable: true, CreatedAt: earlierTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
 		seedConfirmedRemoteInbound(t, nodeA.Id, 34221, []model.Client{cLater})
-		// Second inbound on node A was synced empty earlier, then received cEarlier while offline (dirty baseline).
 		ibA2 := seedConfirmedRemoteInbound(t, nodeA.Id, 34222, nil)
 		seedConfirmedRemoteInbound(t, nodeB.Id, 34223, []model.Client{cEarlier})
 		if _, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{
@@ -322,8 +408,9 @@ func TestNodeDeleteHistoricalEarlierCreatedAtDrift(t *testing.T) {
 		if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, "tier-prec@x", false); err != nil {
 			t.Fatalf("DeleteByEmail tier-prec: %v", err)
 		}
-		wantA := (&model.ClientRecord{Email: "tier-prec@x", CreatedAt: laterTS, SubID: "sub-tier"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "tier-prec@x", wantA)
+		wantPrimary := (&model.ClientRecord{Email: "tier-prec@x", CreatedAt: earlierTS, SubID: "sub-tier"}).ClientDeleteIdentity()
+		wantFallback := (&model.ClientRecord{Email: "tier-prec@x", CreatedAt: laterTS, SubID: "sub-tier"}).ClientDeleteIdentity()
+		requirePendingDeleteIdentities(t, nodeA.Id, "tier-prec@x", wantPrimary, wantFallback)
 	})
 }
 
@@ -331,6 +418,7 @@ func TestNodeDeleteProvenIdentityGuardsFailClosed(t *testing.T) {
 	const (
 		laterTS   = int64(1750000000000)
 		earlierTS = int64(1700000000000)
+		olderTS   = int64(1600000000000)
 	)
 
 	t.Run("unconfirmed_projection_alone_never_proves_delivery", func(t *testing.T) {
@@ -340,67 +428,78 @@ func TestNodeDeleteProvenIdentityGuardsFailClosed(t *testing.T) {
 		nodeA := seedOfflineNode(t, "unconf-a", "guid-unconf-a")
 		nodeB := seedOfflineNode(t, "unconf-b", "guid-unconf-b")
 		cLater := model.Client{ID: uuid.NewString(), Email: "unconf@x", SubID: "sub-unconf", Enable: true, CreatedAt: laterTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "unconf@x", SubID: "sub-unconf", Enable: true, CreatedAt: earlierTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
-		// Node A has NO confirmed NodeDeliveredFp; projection alone must not override canonical identity.
 		nodeInbound(t, nodeA.Id, 34301, []model.Client{cLater})
 		seedConfirmedRemoteInbound(t, nodeB.Id, 34302, []model.Client{cEarlier})
 
-		cs := &ClientService{}
-		is := &InboundService{}
-		if _, err := cs.DeleteByEmail(is, "unconf@x", false); err != nil {
+		if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, "unconf@x", false); err != nil {
 			t.Fatalf("DeleteByEmail: %v", err)
 		}
 		wantCanonical := (&model.ClientRecord{Email: "unconf@x", CreatedAt: earlierTS, SubID: "sub-unconf"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "unconf@x", wantCanonical)
+		requirePendingDeleteIdentities(t, nodeA.Id, "unconf@x", wantCanonical, "")
 	})
 
-	t.Run("mismatched_delivered_fp_and_endpoint_change_fail_closed", func(t *testing.T) {
+	t.Run("address_change_preserves_delivered_fp_while_guid_swap_clears_it", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
 		nodeA := seedOfflineNode(t, "rebind-a", "guid-rebind-a")
 		nodeB := seedOfflineNode(t, "rebind-b", "guid-rebind-b")
 		cLater := model.Client{ID: uuid.NewString(), Email: "rebind@x", SubID: "sub-rebind", Enable: true, CreatedAt: laterTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "rebind@x", SubID: "sub-rebind", Enable: true, CreatedAt: earlierTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
 		ibA := seedConfirmedRemoteInbound(t, nodeA.Id, 34311, []model.Client{cLater})
 		seedConfirmedRemoteInbound(t, nodeB.Id, 34312, []model.Client{cEarlier})
 
-		// Re-pointing the node row to a different host clears confirmed baselines immediately.
-		repointed := *nodeA
-		repointed.Port = 2099
-		if err := (&NodeService{}).Update(nodeA.Id, &repointed); err != nil {
-			t.Fatalf("NodeService.Update repoint: %v", err)
+		// Address/port updates on the same node must preserve node_delivered_fp (#7762/#7764).
+		editedNode := *nodeA
+		editedNode.Port = 2099
+		if err := (&NodeService{}).Update(nodeA.Id, &editedNode); err != nil {
+			t.Fatalf("NodeService.Update port: %v", err)
 		}
 		var fp string
 		if err := database.GetDB().Table("inbounds").Select("node_delivered_fp").Where("id = ?", ibA.Id).Scan(&fp).Error; err != nil {
 			t.Fatal(err)
 		}
-		if fp != "" {
-			t.Fatalf("endpoint change kept node_delivered_fp=%q, want empty", fp)
+		if fp != ibA.NodeDeliveredFp {
+			t.Fatalf("address/port edit cleared node_delivered_fp: got %q want %q", fp, ibA.NodeDeliveredFp)
 		}
 
-		cs := &ClientService{}
-		is := &InboundService{}
-		if _, err := cs.DeleteByEmail(is, "rebind@x", false); err != nil {
+		// A genuine peer GUID swap clears node_delivered_fp so delete produces no fallback.
+		if _, err := (&NodeService{}).updateHeartbeat(t.Context(), nodeA.Id, nil, false, HeartbeatPatch{
+			Status: "online", Guid: "guid-rebind-swapped", UptimeSecs: 10,
+		}); err != nil {
+			t.Fatalf("updateHeartbeat swap: %v", err)
+		}
+		if err := database.GetDB().Table("inbounds").Select("node_delivered_fp").Where("id = ?", ibA.Id).Scan(&fp).Error; err != nil {
+			t.Fatal(err)
+		}
+		if fp != "" {
+			t.Fatalf("peer GUID swap kept node_delivered_fp=%q, want empty", fp)
+		}
+
+		if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, "rebind@x", false); err != nil {
 			t.Fatalf("DeleteByEmail: %v", err)
 		}
 		wantCanonical := (&model.ClientRecord{Email: "rebind@x", CreatedAt: earlierTS, SubID: "sub-rebind"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "rebind@x", wantCanonical)
+		requirePendingDeleteIdentities(t, nodeA.Id, "rebind@x", wantCanonical, "")
 	})
 
-	t.Run("move_fenced_sibling_inbound_is_not_trusted_as_confirmed_delivery", func(t *testing.T) {
+	t.Run("move_fenced_sibling_inbound_is_not_trusted_on_real_delete_path", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
 		nodeA := seedOfflineNode(t, "fence-a", "guid-fence-a")
 		nodeB := seedOfflineNode(t, "fence-b", "guid-fence-b")
 		cLater := model.Client{ID: uuid.NewString(), Email: "fenced@x", SubID: "sub-fenced", Enable: true, CreatedAt: laterTS}
-		cEarlier := model.Client{ID: cLater.ID, Email: "fenced@x", SubID: "sub-fenced", Enable: true, CreatedAt: earlierTS}
+		cEarlier := cLater
+		cEarlier.CreatedAt = earlierTS
 
 		ibA := seedConfirmedRemoteInbound(t, nodeA.Id, 34321, []model.Client{cLater})
-		ibA2 := nodeInbound(t, nodeA.Id, 34322, []model.Client{cEarlier})
+		nodeInbound(t, nodeA.Id, 34322, []model.Client{cEarlier})
 		seedConfirmedRemoteInbound(t, nodeB.Id, 34323, []model.Client{cEarlier})
 
 		job, err := inboundmove.Reserve(t.Context(), database.GetDB(), inboundmove.Plan{
@@ -414,16 +513,13 @@ func TestNodeDeleteProvenIdentityGuardsFailClosed(t *testing.T) {
 			_ = inboundmove.CancelBeforeExecution(t.Context(), database.GetDB(), job.OperationID, job.Epoch)
 		})
 
-		cs := &ClientService{}
-		is := &InboundService{}
-		if _, err := cs.DelInboundClientByEmail(is, ibA2.Id, "fenced@x", false, true); err != nil {
-			t.Fatalf("DelInboundClientByEmail: %v", err)
-		}
+		// DeleteByEmail fails on fenced ibA while committing unfenced sibling ibA2 on nodeA.
+		_, _ = (&ClientService{}).DeleteByEmail(&InboundService{}, "fenced@x", false)
 		wantCanonical := (&model.ClientRecord{Email: "fenced@x", CreatedAt: earlierTS, SubID: "sub-fenced"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, "fenced@x", wantCanonical)
+		requirePendingDeleteIdentities(t, nodeA.Id, "fenced@x", wantCanonical, "")
 	})
 
-	t.Run("stale_enrollment_or_canonical_mutation_rejects_pre_detach_proof", func(t *testing.T) {
+	t.Run("stale_enrollment_or_canonical_mutation_rejects_pre_detach_proof_and_requeue_clears_fallback", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
@@ -437,6 +533,16 @@ func TestNodeDeleteProvenIdentityGuardsFailClosed(t *testing.T) {
 		}
 		provenID := (&model.ClientRecord{Email: c.Email, CreatedAt: laterTS, SubID: c.SubID}).ClientDeleteIdentity()
 		wantCanonical := rec.ClientDeleteIdentity()
+
+		// Seed a valid fallback first, then verify every stale mutation overwrites and clears it.
+		validProof := nodeDeleteProvenMap{{nodeID: nodeA.Id, email: c.Email}: {
+			clientID: rec.Id, canonicalTS: rec.CreatedAt, canonicalSub: rec.SubID,
+			nodeGuid: nodeA.Guid, nodeCreatedAt: nodeA.CreatedAt, identity: provenID,
+		}}
+		if _, err := queueNodeClientDeletes(database.GetDB(), &nodeA.Id, []string{c.Email}, validProof); err != nil {
+			t.Fatalf("seed fallback: %v", err)
+		}
+		requirePendingDeleteIdentities(t, nodeA.Id, c.Email, wantCanonical, provenID)
 
 		cases := []struct {
 			name  string
@@ -454,67 +560,103 @@ func TestNodeDeleteProvenIdentityGuardsFailClosed(t *testing.T) {
 				if _, err := queueNodeClientDeletes(database.GetDB(), &nodeA.Id, []string{c.Email}, pm); err != nil {
 					t.Fatalf("queueNodeClientDeletes: %v", err)
 				}
-				requirePendingDeleteIdentity(t, nodeA.Id, c.Email, wantCanonical)
+				requirePendingDeleteIdentities(t, nodeA.Id, c.Email, wantCanonical, "")
 			})
 		}
 	})
 
-	t.Run("lower_than_canonical_inbound_timestamp_and_direct_full_delete_guard", func(t *testing.T) {
+	t.Run("lower_than_canonical_inbound_timestamp_and_independent_older_receiver_stay_protected", func(t *testing.T) {
 		setupClientNodeOrderDB(t)
 		useTestRuntimeManager(t)
 
-		nodeA := seedOfflineNode(t, "corrupt-a", "guid-corrupt-a")
-		c := model.Client{ID: uuid.NewString(), Email: "corrupt@x", SubID: "sub-corrupt", Enable: true, CreatedAt: earlierTS}
-		ibA := seedConfirmedRemoteInbound(t, nodeA.Id, 34341, []model.Client{c})
-		// Simulate canonical record raised above inbound timestamp: monotonic guard must refuse.
+		uid := uuid.NewString()
+		peerAStored := map[string]model.ClientRecord{
+			"corrupt@x": {Id: 130, Email: "corrupt@x", CreatedAt: olderTS, SubID: "sub-corrupt", UUID: uid},
+		}
+		peerA := startBoundDeleteStubPeer(t, peerAStored)
+		c := model.Client{ID: uid, Email: "corrupt@x", SubID: "sub-corrupt", Enable: true, CreatedAt: earlierTS}
+		seedConfirmedRemoteInbound(t, peerA.node.Id, 34341, []model.Client{c})
 		if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", c.Email).Update("created_at", laterTS).Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := (&ClientService{}).DelInboundClientByEmail(&InboundService{}, ibA.Id, c.Email, false, true); err != nil {
-			t.Fatalf("DelInboundClientByEmail: %v", err)
+		if _, err := (&ClientService{}).DeleteByEmail(&InboundService{}, c.Email, false); err != nil {
+			t.Fatalf("DeleteByEmail: %v", err)
 		}
 		wantCanonical := (&model.ClientRecord{Email: c.Email, CreatedAt: laterTS, SubID: c.SubID}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, c.Email, wantCanonical)
+		requirePendingDeleteIdentities(t, peerA.node.Id, c.Email, wantCanonical, "")
+
+		// Independent older receiver record (olderTS) must still fail closed with mismatch.
+		if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err == nil {
+			t.Fatal("expected receiver_identity_mismatch on independent older receiver record")
+		}
+		if _, kept := peerAStored[c.Email]; !kept {
+			t.Fatal("independent older receiver record was deleted")
+		}
 	})
 }
 
 func TestNodeDeleteSubIDEditScopeAndOfflineBoundary(t *testing.T) {
 	const ts = int64(1750000000000)
 
-	t.Run("single_inbound_subid_edit_on_other_node_preserves_confirmed_peer_subid", func(t *testing.T) {
-		setupClientNodeOrderDB(t)
-		useTestRuntimeManager(t)
+	t.Run("single_inbound_subid_edit_deletes_both_unmodified_and_detached_updated_peer", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			receiverSub string
+			detachX     bool
+			wantBinds   int32
+		}{
+			{"other_node_edited_peer_a_kept_old_subid", "sub-v1", false, 2},
+			{"same_node_x_edited_and_detached_peer_a_holds_new_subid", "sub-v2", true, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupClientNodeOrderDB(t)
+				useTestRuntimeManager(t)
 
-		peerAStored := map[string]model.ClientRecord{
-			"sub-single@x": {Id: 201, Email: "sub-single@x", CreatedAt: ts, SubID: "sub-v1", UUID: "66666666-6666-4666-8666-666666666666"},
-		}
-		_, nodeA, remoteA := startBoundDeleteStubPeer(t, peerAStored)
-		nodeB := seedOfflineNode(t, "sub-single-b", "guid-sub-single-b")
+				uid := uuid.NewString()
+				peerAStored := map[string]model.ClientRecord{
+					"sub-single@x": {Id: 201, Email: "sub-single@x", CreatedAt: ts, SubID: tc.receiverSub, UUID: uid},
+				}
+				peerA := startBoundDeleteStubPeer(t, peerAStored)
+				nodeB := seedOfflineNode(t, "sub-single-b", "guid-sub-single-b")
 
-		c := model.Client{ID: peerAStored["sub-single@x"].UUID, Email: "sub-single@x", SubID: "sub-v1", Enable: true, CreatedAt: ts}
-		seedConfirmedRemoteInbound(t, nodeA.Id, 34401, []model.Client{c})
-		ibB := seedConfirmedRemoteInbound(t, nodeB.Id, 34402, []model.Client{c})
+				c := model.Client{ID: uid, Email: "sub-single@x", SubID: "sub-v1", Enable: true, CreatedAt: ts}
+				seedConfirmedRemoteInbound(t, peerA.node.Id, 34401, []model.Client{c})
+				var editTarget *model.Inbound
+				if tc.detachX {
+					editTarget = seedConfirmedRemoteInbound(t, peerA.node.Id, 34402, []model.Client{c})
+				} else {
+					editTarget = seedConfirmedRemoteInbound(t, nodeB.Id, 34402, []model.Client{c})
+				}
 
-		cs := &ClientService{}
-		is := &InboundService{}
-		edited := c
-		edited.SubID = "sub-v2"
-		if _, err := cs.UpdateInboundClient(is, &model.Inbound{Id: ibB.Id, Settings: clientsSettings(t, []model.Client{edited})}, c.Email); err != nil {
-			t.Fatalf("UpdateInboundClient on node B: %v", err)
-		}
-		if _, err := cs.DeleteByEmail(is, c.Email, false); err != nil {
-			t.Fatalf("DeleteByEmail: %v", err)
-		}
-		wantA := (&model.ClientRecord{Email: c.Email, CreatedAt: ts, SubID: "sub-v1"}).ClientDeleteIdentity()
-		wantB := (&model.ClientRecord{Email: c.Email, CreatedAt: ts, SubID: "sub-v2"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, c.Email, wantA)
-		requirePendingDeleteIdentity(t, nodeB.Id, c.Email, wantB)
+				cs := &ClientService{}
+				is := &InboundService{}
+				edited := c
+				edited.SubID = "sub-v2"
+				if _, err := cs.UpdateInboundClient(is, &model.Inbound{Id: editTarget.Id, Settings: clientsSettings(t, []model.Client{edited})}, c.Email); err != nil {
+					t.Fatalf("UpdateInboundClient: %v", err)
+				}
+				if tc.detachX {
+					if _, err := cs.DetachByEmail(is, editTarget.Id, c.Email); err != nil {
+						t.Fatalf("DetachByEmail: %v", err)
+					}
+				}
+				if _, err := cs.DeleteByEmail(is, c.Email, false); err != nil {
+					t.Fatalf("DeleteByEmail: %v", err)
+				}
+				wantPrimary := (&model.ClientRecord{Email: c.Email, CreatedAt: ts, SubID: "sub-v2"}).ClientDeleteIdentity()
+				wantFallback := (&model.ClientRecord{Email: c.Email, CreatedAt: ts, SubID: "sub-v1"}).ClientDeleteIdentity()
+				requirePendingDeleteIdentities(t, peerA.node.Id, c.Email, wantPrimary, wantFallback)
 
-		if err := deliverNodeClientDeletes(t.Context(), nodeA.Id, remoteA, nodeMoveFences{}); err != nil {
-			t.Fatalf("deliverNodeClientDeletes nodeA: %v", err)
-		}
-		if len(peerAStored) != 0 {
-			t.Fatalf("peer A retained client after cross-inbound subId delete: %v", peerAStored)
+				if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err != nil {
+					t.Fatalf("deliverNodeClientDeletes: %v", err)
+				}
+				if len(peerAStored) != 0 {
+					t.Fatalf("peer A retained client: %v", peerAStored)
+				}
+				if got := peerA.bindCalls.Load(); got != tc.wantBinds {
+					t.Fatalf("bind calls = %d, want %d", got, tc.wantBinds)
+				}
+			})
 		}
 	})
 
@@ -533,7 +675,7 @@ func TestNodeDeleteSubIDEditScopeAndOfflineBoundary(t *testing.T) {
 			t.Fatalf("DeleteByEmail: %v", err)
 		}
 		wantCanonical := (&model.ClientRecord{Email: c1.Email, CreatedAt: ts, SubID: "sub-v2"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, c1.Email, wantCanonical)
+		requirePendingDeleteIdentities(t, nodeA.Id, c1.Email, wantCanonical, "")
 	})
 
 	t.Run("global_offline_subid_edit_before_delete_stays_fail_closed_in_quarantine", func(t *testing.T) {
@@ -543,11 +685,11 @@ func TestNodeDeleteSubIDEditScopeAndOfflineBoundary(t *testing.T) {
 		peerAStored := map[string]model.ClientRecord{
 			"sub-offline@x": {Id: 202, Email: "sub-offline@x", CreatedAt: ts, SubID: "sub-old", UUID: "77777777-7777-4777-8777-777777777777"},
 		}
-		_, nodeA, remoteA := startBoundDeleteStubPeer(t, peerAStored)
+		peerA := startBoundDeleteStubPeer(t, peerAStored)
 		nodeB := seedOfflineNode(t, "sub-off-b", "guid-sub-off-b")
 
 		c := model.Client{ID: peerAStored["sub-offline@x"].UUID, Email: "sub-offline@x", SubID: "sub-old", Enable: true, CreatedAt: ts}
-		seedConfirmedRemoteInbound(t, nodeA.Id, 34411, []model.Client{c})
+		seedConfirmedRemoteInbound(t, peerA.node.Id, 34411, []model.Client{c})
 		seedConfirmedRemoteInbound(t, nodeB.Id, 34412, []model.Client{c})
 
 		cs := &ClientService{}
@@ -564,14 +706,12 @@ func TestNodeDeleteSubIDEditScopeAndOfflineBoundary(t *testing.T) {
 		if _, err := cs.Delete(is, rec.Id, false); err != nil {
 			t.Fatalf("Delete before peer A reconnect: %v", err)
 		}
-		// Without dedicated durable pre-edit storage, master queues the committed sub-new
-		// identity and peer A (still holding sub-old) fails closed in quarantine.
 		wantNew := (&model.ClientRecord{Email: c.Email, CreatedAt: ts, SubID: "sub-new"}).ClientDeleteIdentity()
-		requirePendingDeleteIdentity(t, nodeA.Id, c.Email, wantNew)
-		if err := deliverNodeClientDeletes(t.Context(), nodeA.Id, remoteA, nodeMoveFences{}); err == nil {
+		requirePendingDeleteIdentities(t, peerA.node.Id, c.Email, wantNew, "")
+		if err := deliverNodeClientDeletes(t.Context(), peerA.node.Id, peerA.remote, nodeMoveFences{}); err == nil {
 			t.Fatal("expected receiver_identity_mismatch on offline global subId edit")
 		}
-		row := requirePendingDeleteIdentity(t, nodeA.Id, c.Email, wantNew)
+		row := requirePendingDeleteIdentities(t, peerA.node.Id, c.Email, wantNew, "")
 		if row.RecoveryState != "receiver_identity_mismatch" {
 			t.Fatalf("recovery_state = %q, want receiver_identity_mismatch", row.RecoveryState)
 		}

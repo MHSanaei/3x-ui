@@ -77,3 +77,47 @@ func TestMigrateInboundNodeDeliveredFpColumnAndReadOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateNodePendingClientDeleteFallbackIdentityColumn(t *testing.T) {
+	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
+		t.Run(dialect, func(t *testing.T) {
+			conn, reopen := snapshotRevisionDDLDB(t, dialect)
+			if err := conn.AutoMigrate(&model.NodePendingClientDelete{}); err != nil {
+				t.Fatal(err)
+			}
+			if conn.Migrator().HasColumn(&model.NodePendingClientDelete{}, "fallback_identity") {
+				if err := conn.Migrator().DropColumn(&model.NodePendingClientDelete{}, "fallback_identity"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := model.NodePendingClientDelete{
+				NodeId: 1, Email: "upgrade-delete@x", ClientId: 7, Generation: "gen-1",
+				Identity: strings.Repeat("a", 64), QueuedAt: 1750000000000,
+			}
+			if err := conn.Omit("FallbackIdentity").Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateNodePendingClientDeleteFallbackIdentityColumn(conn); err != nil {
+				t.Fatalf("migrateNodePendingClientDeleteFallbackIdentityColumn: %v", err)
+			}
+			var nullCount int64
+			if err := conn.Raw("SELECT count(*) FROM node_pending_client_deletes WHERE fallback_identity IS NULL").Scan(&nullCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			if nullCount != 0 {
+				t.Fatalf("upgraded rows contain %d NULL fallback_identity values", nullCount)
+			}
+			reopened := reopen()
+			if err := migrateNodePendingClientDeleteFallbackIdentityColumn(reopened); err != nil {
+				t.Fatalf("idempotent reopen migration: %v", err)
+			}
+			var got model.NodePendingClientDelete
+			if err := reopened.Where("node_id = ? AND email = ?", 1, "upgrade-delete@x").Take(&got).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got.FallbackIdentity != "" || got.Identity != row.Identity {
+				t.Fatalf("upgraded row = %+v, want empty fallback and preserved identity", got)
+			}
+		})
+	}
+}

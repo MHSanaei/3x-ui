@@ -43,9 +43,58 @@ type provenSettingsEntry struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-// captureNodeDeleteProvenIdentities derives per-node receiver delete identities
-// before detachment from inbounds whose current wire payload matches NodeDeliveredFp.
-func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, records map[string]*model.ClientRecord, inboundIDs []int) (nodeDeleteProvenMap, error) {
+// extractSettingsEntriesForEmails reads only the requested emails from ib.Settings,
+// reusing fastSettingsIndex so ordinary deletes avoid decoding the whole client list.
+func extractSettingsEntriesForEmails(db *gorm.DB, ib *model.Inbound, emails []string) (map[string][]provenSettingsEntry, bool) {
+	if len(emails) == 0 || ib.Settings == "" {
+		return nil, true
+	}
+	idx := inboundSettingsIdxCache.getOne(database.GetDB(), ib.Id)
+	if idx == nil || idx.raw != ib.Settings {
+		if parsed, ok := parseFastSettingsIndex(ib.Settings); ok {
+			idx = parsed
+		} else {
+			idx = nil
+		}
+	}
+	if idx != nil {
+		out := make(map[string][]provenSettingsEntry, len(emails))
+		for _, email := range emails {
+			for _, pos := range idx.findExactPositions(email) {
+				sp := idx.spans[pos]
+				var entry provenSettingsEntry
+				if err := json.Unmarshal([]byte(idx.raw[sp.start:sp.end]), &entry); err != nil {
+					return nil, false
+				}
+				if entry.Email == email {
+					out[email] = append(out[email], entry)
+				}
+			}
+		}
+		return out, true
+	}
+	var doc struct {
+		Clients []provenSettingsEntry `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(ib.Settings), &doc); err != nil {
+		return nil, false
+	}
+	wanted := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		wanted[email] = struct{}{}
+	}
+	out := make(map[string][]provenSettingsEntry, len(emails))
+	for _, entry := range doc.Clients {
+		if _, ok := wanted[entry.Email]; ok {
+			out[entry.Email] = append(out[entry.Email], entry)
+		}
+	}
+	return out, true
+}
+
+// captureNodeDeleteProvenIdentities derives per-node fallback delete identities
+// before detachment off the serialized writer from inbounds carrying NodeDeliveredFp.
+func captureNodeDeleteProvenIdentities(db *gorm.DB, inboundSvc *InboundService, records map[string]*model.ClientRecord, inboundIDs []int) (nodeDeleteProvenMap, error) {
 	if len(records) == 0 || len(inboundIDs) == 0 {
 		return nil, nil
 	}
@@ -71,7 +120,7 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 	var remoteNodeIDs []int
 	for _, batch := range chunkInts(uniqueInts(inboundIDs), sqlInChunk) {
 		var ids []int
-		if err := tx.Model(&model.Inbound{}).
+		if err := db.Model(&model.Inbound{}).
 			Where("id IN ? AND node_id IS NOT NULL", batch).
 			Distinct().Pluck("node_id", &ids).Error; err != nil {
 			return nil, err
@@ -91,7 +140,7 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 	var links []clientInboundLink
 	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
 		var rows []clientInboundLink
-		if err := tx.Table("client_inbounds").
+		if err := db.Table("client_inbounds").
 			Select("client_inbounds.client_id, client_inbounds.inbound_id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ? AND inbounds.node_id IN ?", batch, remoteNodeIDs).
@@ -104,16 +153,18 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 		return nil, nil
 	}
 
-	linkedInboundSet := make(map[int]struct{}, len(links))
+	emailsByInbound := make(map[int][]string)
 	for _, link := range links {
-		linkedInboundSet[link.InboundID] = struct{}{}
+		if rec := byID[link.ClientID]; rec != nil {
+			emailsByInbound[link.InboundID] = append(emailsByInbound[link.InboundID], rec.Email)
+		}
 	}
-	linkedInboundIDs := slices.Sorted(maps.Keys(linkedInboundSet))
+	linkedInboundIDs := slices.Sorted(maps.Keys(emailsByInbound))
 
 	inboundsByID := make(map[int]model.Inbound, len(linkedInboundIDs))
 	for _, batch := range chunkInts(linkedInboundIDs, sqlInChunk) {
 		var rows []model.Inbound
-		if err := tx.Where("id IN ? AND node_id IS NOT NULL", batch).Find(&rows).Error; err != nil {
+		if err := db.Where("id IN ? AND node_id IS NOT NULL", batch).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
@@ -124,10 +175,51 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 		return nil, nil
 	}
 
-	nodesByID := make(map[int]model.Node, len(remoteNodeIDs))
-	for _, batch := range chunkInts(remoteNodeIDs, sqlInChunk) {
+	type parsedNodeInbound struct {
+		exact   bool
+		byEmail map[string][]provenSettingsEntry
+	}
+	parsedEntries := make(map[int]map[string][]provenSettingsEntry, len(inboundsByID))
+	driftedNodes := make(map[int]bool)
+	for ibID, ib := range inboundsByID {
+		if ib.NodeID == nil || ib.NodeDeliveredFp == "" {
+			continue
+		}
+		emails := uniqueStrings(emailsByInbound[ibID])
+		byEmail, ok := extractSettingsEntriesForEmails(db, &ib, emails)
+		if !ok {
+			continue
+		}
+		parsedEntries[ibID] = byEmail
+		if driftedNodes[*ib.NodeID] {
+			continue
+		}
+		for _, email := range emails {
+			rec := records[email]
+			if rec == nil {
+				continue
+			}
+			for _, entry := range byEmail[email] {
+				if (entry.CreatedAt > 0 && entry.CreatedAt != rec.CreatedAt) || entry.SubID != rec.SubID {
+					driftedNodes[*ib.NodeID] = true
+					break
+				}
+			}
+			if driftedNodes[*ib.NodeID] {
+				break
+			}
+		}
+	}
+	// Ordinary deletes without timestamp or SubID drift skip wire hashing and node reads.
+	if len(driftedNodes) == 0 {
+		return nil, nil
+	}
+
+	driftedNodeIDs := slices.Sorted(maps.Keys(driftedNodes))
+	nodesByID := make(map[int]model.Node, len(driftedNodeIDs))
+	for _, batch := range chunkInts(driftedNodeIDs, sqlInChunk) {
 		var rows []model.Node
-		if err := tx.Select("id", "guid", "created_at").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+		if err := db.Select("id", "guid", "created_at").Where("id IN ?", batch).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
@@ -135,39 +227,24 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 		}
 	}
 
-	type parsedNodeInbound struct {
-		exact   bool
-		byEmail map[string][]provenSettingsEntry
-	}
-	ctx := tx.Statement.Context
+	ctx := db.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	deliveredInbounds := make(map[int]parsedNodeInbound, len(inboundsByID))
-	for ibID, ib := range inboundsByID {
-		if ib.NodeID == nil || ib.NodeDeliveredFp == "" {
+	deliveredInbounds := make(map[int]parsedNodeInbound, len(parsedEntries))
+	for ibID, byEmail := range parsedEntries {
+		ib := inboundsByID[ibID]
+		if ib.NodeID == nil || !driftedNodes[*ib.NodeID] {
 			continue
 		}
-		if err := inboundmove.CheckInboundFence(ctx, tx, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
+		if err := inboundmove.CheckInboundFence(ctx, db, ib.Id); errors.Is(err, inboundmove.ErrReserved) {
 			continue
 		} else if err != nil {
 			return nil, err
 		}
 		exact := false
-		if built, err := inboundSvc.buildInboundForNodePush(tx, &ib); err == nil {
+		if built, err := inboundSvc.buildInboundForNodePush(db, &ib); err == nil {
 			exact = runtime.InboundWireFingerprint(built, *ib.NodeID) == ib.NodeDeliveredFp
-		}
-		var doc struct {
-			Clients []provenSettingsEntry `json:"clients"`
-		}
-		if err := json.Unmarshal([]byte(ib.Settings), &doc); err != nil {
-			continue
-		}
-		byEmail := make(map[string][]provenSettingsEntry, len(doc.Clients))
-		for _, entry := range doc.Clients {
-			if entry.Email != "" {
-				byEmail[entry.Email] = append(byEmail[entry.Email], entry)
-			}
 		}
 		deliveredInbounds[ibID] = parsedNodeInbound{exact: exact, byEmail: byEmail}
 	}
@@ -189,7 +266,7 @@ func captureNodeDeleteProvenIdentities(tx *gorm.DB, inboundSvc *InboundService, 
 	for _, link := range links {
 		rec := byID[link.ClientID]
 		ib, ok := inboundsByID[link.InboundID]
-		if rec == nil || !ok || ib.NodeID == nil {
+		if rec == nil || !ok || ib.NodeID == nil || !driftedNodes[*ib.NodeID] {
 			continue
 		}
 		key := nodeDeleteIdentityKey{nodeID: *ib.NodeID, email: rec.Email}
@@ -323,24 +400,26 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string, proven ..
 	for _, email := range emails {
 		client := clients[email]
 		identity := client.ClientDeleteIdentity()
-		if nodeOK {
+		fallbackIdentity := ""
+		if nodeOK && identity != "" {
 			if p, ok := provenMap[nodeDeleteIdentityKey{nodeID: *nodeID, email: email}]; ok &&
-				p.identity != "" &&
+				p.identity != "" && p.identity != identity &&
 				client.Id == p.clientID &&
 				client.CreatedAt == p.canonicalTS &&
 				client.SubID == p.canonicalSub &&
 				node.Guid == p.nodeGuid &&
 				node.CreatedAt == p.nodeCreatedAt {
-				identity = p.identity
+				fallbackIdentity = p.identity
 			}
 		}
 		rows = append(rows, model.NodePendingClientDelete{
-			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation, Identity: identity, QueuedAt: queuedAt,
+			NodeId: *nodeID, Email: email, ClientId: client.Id, Generation: generation,
+			Identity: identity, FallbackIdentity: fallbackIdentity, QueuedAt: queuedAt,
 		})
 	}
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "remote_record", "remote_version", "queued_at", "recovery_state"}),
+		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "fallback_identity", "remote_record", "remote_version", "queued_at", "recovery_state"}),
 	}).CreateInBatches(rows, 200).Error
 	if err != nil {
 		return nil, err
@@ -362,16 +441,17 @@ func sameNodeClientDelete(db *gorm.DB, row model.NodePendingClientDelete) *gorm.
 func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.NodePendingClientDelete) (runtime.ClientApplyResult, bool, error) {
 	db := database.GetDB().WithContext(ctx)
 	var target struct {
-		Desired       bool
-		RemoteRecord  *int
-		RemoteVersion string
-		RecoveryState string
+		Desired          bool
+		FallbackIdentity string
+		RemoteRecord     *int
+		RemoteVersion    string
+		RecoveryState    string
 	}
 	result := sameNodeClientDelete(db, row).
 		Select("EXISTS (" +
 			"SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id " +
 			"WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = node_pending_client_deletes.node_id) AS desired, " +
-			"node_pending_client_deletes.remote_record, node_pending_client_deletes.remote_version, node_pending_client_deletes.recovery_state").
+			"node_pending_client_deletes.fallback_identity, node_pending_client_deletes.remote_record, node_pending_client_deletes.remote_version, node_pending_client_deletes.recovery_state").
 		Joins("LEFT JOIN clients ON clients.email = node_pending_client_deletes.email").
 		Limit(1).Scan(&target)
 	if result.Error != nil || result.RowsAffected == 0 {
@@ -397,6 +477,13 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 					return applied, false, err
 				}
 				record, version, bindErr := remote.BindClientDelete(ctx, row.Email, identity)
+				if errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) &&
+					identity != "" && target.FallbackIdentity != "" && target.FallbackIdentity != identity {
+					record, version, bindErr = remote.BindClientDelete(ctx, row.Email, target.FallbackIdentity)
+					if bindErr == nil {
+						identity = target.FallbackIdentity
+					}
+				}
 				if bindErr != nil {
 					if errors.Is(bindErr, runtime.ErrNodeDeleteOriginalUnknown) {
 						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "original_identity_unavailable"))
@@ -406,7 +493,7 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 					return applied, false, bindErr
 				}
 				bound := sameNodeClientDelete(db, row).Updates(map[string]any{
-					"identity": identity, "remote_record": record, "remote_version": version, "recovery_state": "",
+					"identity": identity, "fallback_identity": "", "remote_record": record, "remote_version": version, "recovery_state": "",
 				})
 				if bound.Error != nil || bound.RowsAffected == 0 {
 					return applied, false, bound.Error

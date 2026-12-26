@@ -105,6 +105,8 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 	}
 	skipped := make(map[string]string)
 	emailsByInbound := make(map[int][]string)
+	var remoteInboundIDs []int
+	var matched map[string]*model.ClientRecord
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if plan.generation != database.ConnectionGeneration() || scope != nil && scope.deleteGeneration != plan.generation {
 			return ErrDatabaseRestoring
@@ -115,7 +117,7 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 			return err
 		}
 		byID := make(map[int]string, len(records))
-		matched := make(map[string]*model.ClientRecord, len(records))
+		matched = make(map[string]*model.ClientRecord, len(records))
 		ids := make([]int, 0, len(records))
 		for _, email := range emails {
 			row := records[email]
@@ -145,15 +147,29 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 				emailsByInbound[link.InboundId] = append(emailsByInbound[link.InboundId], email)
 			}
 		}
-		if len(emailsByInbound) > 0 {
-			plan.proven, err = captureNodeDeleteProvenIdentities(tx, inboundSvc, matched, sortedInboundIds(emailsByInbound))
-			if err != nil {
+		for _, batch := range chunkInts(sortedInboundIds(emailsByInbound), sqlInChunk) {
+			var remoteIDs []int
+			if err := tx.Model(&model.Inbound{}).Where("id IN ? AND node_id IS NOT NULL", batch).Pluck("id", &remoteIDs).Error; err != nil {
 				return err
 			}
+			remoteInboundIDs = append(remoteInboundIDs, remoteIDs...)
 		}
 		return nil
 	}); err != nil {
 		return result, false, err
+	}
+	if len(remoteInboundIDs) > 0 {
+		if end, allowed := BeginDatabaseWork(); allowed {
+			if plan.generation == database.ConnectionGeneration() {
+				proven, pErr := captureNodeDeleteProvenIdentities(database.GetDB(), inboundSvc, matched, remoteInboundIDs)
+				if pErr != nil && plan.generation == database.ConnectionGeneration() {
+					end()
+					return result, false, pErr
+				}
+				plan.proven = proven
+			}
+			end()
+		}
 	}
 
 	needRestart := false

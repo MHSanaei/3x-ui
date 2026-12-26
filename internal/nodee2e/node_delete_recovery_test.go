@@ -711,7 +711,7 @@ func testNodeQuarantinedDeleteDiagnosticsAndSafeRecovery(t *testing.T, bin strin
 	fetchDiag := func(nodeID int, body map[string]any) diagPage {
 		t.Helper()
 		raw := master.call(http.MethodPost, "/panel/api/nodes/pendingDeletes/"+strconv.Itoa(nodeID), body)
-		if strings.Contains(string(raw), `"remoteVersion"`) || strings.Contains(string(raw), `"identity"`) {
+		if strings.Contains(string(raw), `"remoteVersion"`) || strings.Contains(string(raw), `"identity"`) || strings.Contains(string(raw), `"fallbackIdentity"`) {
 			t.Fatalf("pendingDeletes leaked sensitive field: %s", raw)
 		}
 		var page diagPage
@@ -831,9 +831,12 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 	nodeAID := addNode("hist-peer-a", peerA, tokenA)
 	nodeBID := addNode("hist-peer-b", peerB, tokenB)
 
-	portA, portB, portBImport := freePort(t), freePort(t), freePort(t)
-	var ibA, ibB inboundView
+	portA, portA2, portB, portBImport := freePort(t), freePort(t), freePort(t), freePort(t)
+	var ibA, ibA2, ibB inboundView
 	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("hist-a-in", portA, &nodeAID)), &ibA); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("hist-a-in-2", portA2, &nodeAID)), &ibA2); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("hist-b-in", portB, &nodeBID)), &ibB); err != nil {
@@ -841,8 +844,9 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 	}
 	eventually(t, settleTimeout, "both peers receive base inbounds", func() (bool, string) {
 		_, okA := peerA.inboundOnPort(portA)
+		_, okA2 := peerA.inboundOnPort(portA2)
 		_, okB := peerB.inboundOnPort(portB)
-		return okA && okB, fmt.Sprintf("peerA=%t peerB=%t", okA, okB)
+		return okA && okA2 && okB, fmt.Sprintf("peerA=%t peerA2=%t peerB=%t", okA, okA2, okB)
 	})
 
 	getRecord := func(p *panel, email string) model.ClientRecord {
@@ -857,18 +861,21 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 	}
 
 	const (
-		laterTS     = int64(1750000000000)
-		earlierTS   = int64(1700000000000)
-		singleEmail = "hist-single@example.test"
-		bulkEmail   = "hist-bulk@example.test"
+		laterTS        = int64(1750000000000)
+		earlierTS      = int64(1700000000000)
+		singleEmail    = "hist-single@example.test"
+		bulkEmail      = "hist-bulk@example.test"
+		detachedXEmail = "hist-detached-x@example.test"
 	)
 	singleUUID := uuid.NewString()
 	bulkUUID := uuid.NewString()
+	detachedXUUID := uuid.NewString()
 	for _, spec := range []struct {
 		email, sub, uid string
 	}{
 		{singleEmail, "sub-hist-single", singleUUID},
 		{bulkEmail, "sub-hist-bulk", bulkUUID},
+		{detachedXEmail, "sub-hist-detx", detachedXUUID},
 	} {
 		c := vlessClient(spec.email)
 		c["id"] = spec.uid
@@ -906,12 +913,13 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 			fmt.Sprintf("presentA=(%t,%t) dirty=%d", presentA1, presentA2, dirty)
 	})
 
-	// Historical import onto peer B carries earlier positive CreatedAt for both clients.
+	// Historical import onto peer B carries earlier positive CreatedAt for all three clients.
 	importSettings, err := json.Marshal(map[string]any{
 		"decryption": "none",
 		"clients": []map[string]any{
 			{"id": singleUUID, "email": singleEmail, "subId": "sub-hist-single", "enable": true, "created_at": earlierTS},
 			{"id": bulkUUID, "email": bulkEmail, "subId": "sub-hist-bulk", "enable": true, "created_at": earlierTS},
+			{"id": detachedXUUID, "email": detachedXEmail, "subId": "sub-hist-detx", "enable": true, "created_at": earlierTS},
 		},
 	})
 	if err != nil {
@@ -940,10 +948,23 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 			getRecord(peerA, singleEmail).CreatedAt == laterTS, "checking timestamps"
 	})
 
+	// Attach detachedXEmail to ibA2 (lowering peer A to earlierTS) then detach ibA2 so only ibA (laterTS) remains.
+	master.call(http.MethodPost, "/panel/api/clients/"+detachedXEmail+"/attach", map[string]any{"inboundIds": []int{ibA2.Id}})
+	eventually(t, settleTimeout, "peer A lowers detachedXEmail to earlierTS via ibA2", func() (bool, string) {
+		pA2, okA2 := peerA.inboundOnPort(portA2)
+		return okA2 && pA2.client(detachedXEmail) != nil && getRecord(peerA, detachedXEmail).CreatedAt == earlierTS, "waiting for ibA2 attach"
+	})
+	master.call(http.MethodPost, "/panel/api/clients/"+detachedXEmail+"/detach", map[string]any{"inboundIds": []int{ibA2.Id}})
+	eventually(t, settleTimeout, "peer A detaches detachedXEmail from ibA2 while retaining earlierTS", func() (bool, string) {
+		pA2, okA2 := peerA.inboundOnPort(portA2)
+		return okA2 && pA2.client(detachedXEmail) == nil && getRecord(peerA, detachedXEmail).CreatedAt == earlierTS, "waiting for ibA2 detach"
+	})
+
 	oldPeerARec := getRecord(peerA, singleEmail)
 	oldPeerAIdentity := oldPeerARec.ClientDeleteIdentity()
 
 	master.call(http.MethodPost, "/panel/api/clients/del/"+singleEmail, nil)
+	master.call(http.MethodPost, "/panel/api/clients/del/"+detachedXEmail, nil)
 	master.call(http.MethodPost, "/panel/api/clients/bulkDel", map[string]any{"emails": []string{bulkEmail}})
 
 	eventually(t, 2*settleTimeout, "both peers remove drifted clients from Settings and live Xray with zero quarantine", func() (bool, string) {
@@ -964,9 +985,9 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 		if !okA || !okB || !okBImp {
 			return false, "missing peer inbound"
 		}
-		if pA.client(singleEmail) != nil || pA.client(bulkEmail) != nil ||
-			pB.client(singleEmail) != nil || pB.client(bulkEmail) != nil ||
-			pBImp.client(singleEmail) != nil || pBImp.client(bulkEmail) != nil {
+		if pA.client(singleEmail) != nil || pA.client(bulkEmail) != nil || pA.client(detachedXEmail) != nil ||
+			pB.client(singleEmail) != nil || pB.client(bulkEmail) != nil || pB.client(detachedXEmail) != nil ||
+			pBImp.client(singleEmail) != nil || pBImp.client(bulkEmail) != nil || pBImp.client(detachedXEmail) != nil {
 			return false, "client still present in peer Settings"
 		}
 		var dirty int64
@@ -978,7 +999,7 @@ func testNodeHistoricalEarlierCreatedAtDriftDeletesCleanly(t *testing.T, bin str
 		name string
 		api  *xray.XrayAPI
 	}{{"peerA", apiA}, {"peerB", apiB}} {
-		for _, email := range []string{singleEmail, bulkEmail} {
+		for _, email := range []string{singleEmail, bulkEmail, detachedXEmail} {
 			present, err := pair.api.HasInboundUser(t.Context(), email)
 			if err != nil || present {
 				t.Fatalf("%s live Xray still holds %s: present=%t err=%v", pair.name, email, present, err)

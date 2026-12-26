@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -1657,20 +1656,6 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				return e
 			}
 		}
-		var txProven nodeDeleteProvenMap
-		if len(proven) > 0 {
-			txProven = proven[0]
-		} else if fullDelete && oldInbound.NodeID != nil && email != "" {
-			var rec model.ClientRecord
-			if rErr := tx.Select("id", "email", "created_at", "sub_id").Where("email = ?", email).Take(&rec).Error; rErr == nil {
-				txProven, err = captureNodeDeleteProvenIdentities(tx, inboundSvc, map[string]*model.ClientRecord{rec.Email: &rec}, []int{oldInbound.Id})
-				if err != nil {
-					return err
-				}
-			} else if !errors.Is(rErr, gorm.ErrRecordNotFound) {
-				return rErr
-			}
-		}
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
@@ -1678,7 +1663,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 			return err
 		}
 		if fullDelete {
-			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email}, txProven)
+			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email}, proven...)
 			return err
 		}
 		return nil
