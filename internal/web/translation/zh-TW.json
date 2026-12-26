@@ -465,6 +465,9 @@
       "vlessAuthSelected": "已選擇：{auth}",
       "vlessAuthGenerate": "生成密鑰",
       "vlessAuthGenerateButton": "生成",
+      "vlessRttLabel": "用戶端 RTT 模式",
+      "vlessRtt0": "0-RTT（重複使用票證）",
+      "vlessRtt1": "1-RTT（完整交握）",
       "advanced": {
         "title": "入站 JSON 部分",
         "subtitle": "完整入站 JSON 以及針對 settings、sniffing 和 streamSettings 的專用編輯器。",

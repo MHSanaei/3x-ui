@@ -465,6 +465,9 @@
       "vlessAuthSelected": "Vybrané: {auth}",
       "vlessAuthGenerate": "Vygenerovať kľúče",
       "vlessAuthGenerateButton": "Vygenerovať",
+      "vlessRttLabel": "Režim RTT klienta",
+      "vlessRtt0": "0-RTT (opätovné použitie tiketu)",
+      "vlessRtt1": "1-RTT (plný handshake)",
       "advanced": {
         "title": "Časti konfigurácie vstupu v JSON",
         "subtitle": "Úplný JSON vstupu a samostatné editory pre settings, sniffing a streamSettings.",

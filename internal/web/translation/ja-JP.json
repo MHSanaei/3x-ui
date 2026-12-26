@@ -465,6 +465,9 @@
       "vlessAuthSelected": "選択中: {auth}",
       "vlessAuthGenerate": "鍵を生成",
       "vlessAuthGenerateButton": "生成",
+      "vlessRttLabel": "クライアント RTT モード",
+      "vlessRtt0": "0-RTT（チケット再利用）",
+      "vlessRtt1": "1-RTT（フルハンドシェイク）",
       "advanced": {
         "title": "インバウンド JSON セクション",
         "subtitle": "インバウンド全体の JSON と、settings、sniffing、streamSettings 用の専用エディター。",

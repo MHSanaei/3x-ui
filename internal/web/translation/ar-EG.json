@@ -465,6 +465,9 @@
       "vlessAuthSelected": "المحدد: {auth}",
       "vlessAuthGenerate": "إنشاء المفاتيح",
       "vlessAuthGenerateButton": "إنشاء",
+      "vlessRttLabel": "Client RTT mode",
+      "vlessRtt0": "0-RTT (ticket reuse)",
+      "vlessRtt1": "1-RTT (full handshake)",
       "advanced": {
         "title": "أقسام JSON للاتصال الوارد",
         "subtitle": "JSON الكامل للاتصال الوارد ومحررات مخصصة لـ settings و sniffing و streamSettings.",
