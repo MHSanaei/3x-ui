@@ -66,7 +66,9 @@ type xrayLifecycle struct {
 	ownershipUnverified bool
 	startupCancel       context.CancelFunc
 	startupCanceled     bool
-	stopSeq             uint64
+	// A recovery launch restores a config from before a removal, so the removal cancels it.
+	startupRestoresPrior bool
+	stopSeq              uint64
 }
 
 // heldBackCauses keeps independent held-back reasons apart: each slot is
@@ -350,16 +352,18 @@ func (s *xrayLifecycle) recordFailedLaunch(process *xray.Process, err error) {
 	s.mu.Unlock()
 }
 
-func (s *xrayLifecycle) beginStartupContext(parent context.Context) (context.Context, func()) {
+func (s *xrayLifecycle) beginStartupContext(parent context.Context, restoresPrior bool) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	s.mu.Lock()
 	s.startupCancel = cancel
 	s.startupCanceled = false
+	s.startupRestoresPrior = restoresPrior
 	s.mu.Unlock()
 	return ctx, func() {
 		s.mu.Lock()
 		s.startupCancel = nil
 		s.startupCanceled = false
+		s.startupRestoresPrior = false
 		s.mu.Unlock()
 		cancel()
 	}
@@ -367,6 +371,22 @@ func (s *xrayLifecycle) beginStartupContext(parent context.Context) (context.Con
 
 func (s *xrayLifecycle) cancelStartup() {
 	s.mu.Lock()
+	s.startupCanceled = true
+	cancel := s.startupCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// cancelStartupForRemoval leaves a normal launch running: it takes the removal over its own
+// API before it is published. Starting over on every removal never finished under a stream.
+func (s *xrayLifecycle) cancelStartupForRemoval() {
+	s.mu.Lock()
+	if !s.startupRestoresPrior {
+		s.mu.Unlock()
+		return
+	}
 	s.startupCanceled = true
 	cancel := s.startupCancel
 	s.mu.Unlock()
@@ -2365,10 +2385,14 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	pending := xrayState.pendingRecovery()
 	hadPendingRecovery := pending != nil
 	var builtOpenVPN *openvpn.Plan
+	var launchOpenVPN []*openvpn.Plan
 	stoppedCore := false
 	defer func() {
 		if builtOpenVPN != nil {
 			panelOpenVPN.Release(builtOpenVPN)
+		}
+		for _, plan := range launchOpenVPN {
+			panelOpenVPN.Release(plan)
 		}
 		if (stoppedCore || hadPendingRecovery) && xrayState.pendingRecovery() == nil && !xrayState.hasUnreapedChild() {
 			if p := currentXrayProcess(); p == nil || !p.IsRunning() {
@@ -2713,7 +2737,26 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		checkDrop:     true,
 		checkRevoke:   true,
 	}
-	stopFailed, unverifiedReason, err := s.startAndVerifyCandidate(process, false, nil, nil, auth)
+	serving := &launchedState{
+		config: xrayConfig, applySeq: applySeq, configEpoch: buildEpoch,
+		dropGen: startDropGen, revocationGen: buildRevocationGen,
+	}
+	takeRemovals := func(ctx context.Context, core *xray.Process) (hotApplyFailure, error) {
+		var failure hotApplyFailure
+		next, err := s.applyChangesToLaunchedCore(ctx, core, &failure)
+		if err != nil {
+			return failure, err
+		}
+		launchOpenVPN = append(launchOpenVPN, next.config.OpenVPN)
+		next.grantedRemovedClient = next.grantedRemovedClient || serving.grantedRemovedClient
+		serving, applySeq = next, next.applySeq
+		return failure, nil
+	}
+	stopFailed, unverifiedReason, err := s.startAndVerifyCandidate(process, false, nil, nil, auth,
+		func(ctx context.Context, core *xray.Process) error {
+			_, err := takeRemovals(ctx, core)
+			return err
+		})
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		if stopFailed {
@@ -2750,17 +2793,35 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		}
 		return err
 	}
-	if curEpoch, _ := xrayState.currentBuildState(); curEpoch != buildEpoch {
+	// A removal that landed while earlier ones were applied found no published core either.
+	if sessionDropRequestedGen.Load() > serving.dropGen || xrayState.currentRevocationGen() > serving.revocationGen {
+		if failure, err := takeRemovals(context.Background(), process); err != nil {
+			logger.Info("xray launch: a removal made during startup is left to the next reconcile:", err)
+			if failure.uncertain {
+				xrayState.markHotStateUnconfirmed()
+			}
+		}
+	}
+	if curEpoch, _ := xrayState.currentBuildState(); curEpoch != serving.configEpoch {
 		s.SetToNeedReconcile()
 	}
-	markSessionDropCovered(preDropGen)
-	xrayState.clearRevocationUpTo(buildRevocationGen)
+	coveredDropGen := preDropGen
+	if serving.config != xrayConfig && !serving.grantedRemovedClient {
+		// This core is newer than every request up to its config and never granted what they removed.
+		coveredDropGen = serving.dropGen
+	}
+	markSessionDropCovered(coveredDropGen)
+	if serving.grantedRemovedClient && restartAfterClientRemoval() {
+		// The removed client could connect before the removal; only a replacement ends that session.
+		markSessionDropPending()
+	}
+	xrayState.clearRevocationUpTo(serving.revocationGen)
 	if applySeq > 0 {
 		xrayLastCompletedSeq.Store(applySeq)
 	}
 
-	panelOpenVPN.Apply(xrayConfig.OpenVPN)
-	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
+	panelOpenVPN.Apply(serving.config.OpenVPN)
+	if err := publishTuicRelayReadiness(serving.config); err != nil {
 		// Retain the verified core so reconcile repairs the degraded TUIC relay without restarting Xray.
 		event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
 		xrayState.setTuicCause("Xray started, but a TUIC relay is not ready")
@@ -2824,18 +2885,19 @@ func (s *XrayService) reapUnreapedChildrenLocked() (reaped, reapedUnconfirmed bo
 	return false, reapedUnconfirmed, stopErr
 }
 
-// startAndVerifyCandidate tracks candidate as launching before OS start, verifies readiness and
-// authority, and either promotes atomically or stops and reaps before returning.
+// startAndVerifyCandidate launches candidate, verifies readiness and authority, then promotes it
+// atomically or reaps it. applyRemovals takes a removal made during the startup out of it first.
 func (s *XrayService) startAndVerifyCandidate(
 	candidate *xray.Process,
 	strictOwnership bool,
 	fence func(func() error) error,
 	postVerify func(context.Context) error,
 	auth xrayLaunchAuthority,
+	applyRemovals func(context.Context, *xray.Process) error,
 ) (stopFailed bool, unverifiedReason string, err error) {
 	dbCtx, cancelDB := databaseWorkContext(xrayStartupReadinessTimeout + 10*time.Second)
 	defer cancelDB()
-	verifyCtx, finishVerify := xrayState.beginStartupContext(dbCtx)
+	verifyCtx, finishVerify := xrayState.beginStartupContext(dbCtx, auth.recovery)
 	defer finishVerify()
 
 	wrappedFence := func(launch func() error) error {
@@ -2874,6 +2936,14 @@ func (s *XrayService) startAndVerifyCandidate(
 			heldBackReason = unverifiedReason
 		}
 		err = xrayState.tryPromoteLaunching(verifyCtx, candidate, auth, ownershipUnverified, heldBackReason)
+		if errors.Is(err, errXrayAuthorityChanged) && applyRemovals != nil {
+			if applyErr := applyRemovals(verifyCtx, candidate); applyErr != nil {
+				logger.Info("xray launch: a removal made during startup needs a new launch:", applyErr)
+			} else {
+				auth.checkDrop, auth.checkRevoke = false, false
+				err = xrayState.tryPromoteLaunching(verifyCtx, candidate, auth, ownershipUnverified, heldBackReason)
+			}
+		}
 		if err == nil {
 			return false, unverifiedReason, nil
 		}
