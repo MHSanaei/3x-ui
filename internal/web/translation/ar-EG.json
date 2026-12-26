@@ -1202,6 +1202,7 @@
       "bulkAppendLinksHint": "تُضاف إلى كل العملاء المحددين. تُحفظ الروابط الحالية وإعداداتها وتُتخطى القيم المكررة من النوع نفسه. طبّق التعديلات الأخرى بشكل منفصل.",
       "bulkAppendLinksRequired": "أضف رابطًا خارجيًا أو اشتراكًا واحدًا على الأقل.",
       "externalLinkInvalid": "أدخل رابط مشاركة مدعومًا.",
+      "externalLinkCustomSchemeWarning": "يُمرَّر هذا الرابط كما هو كعنوان URI؛ ولن يُحوَّل إلى إعدادات JSON أو Clash.",
       "externalSubscriptionInvalid": "أدخل عنوان اشتراك باستخدام http أو https.",
       "usageHistory": "سجل الاستخدام والتغييرات",
       "lifetimeTraffic": "إجمالي الاستخدام",

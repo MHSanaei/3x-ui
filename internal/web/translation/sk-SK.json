@@ -1202,6 +1202,7 @@
       "bulkAppendLinksHint": "Pridá všetkým vybraným klientom. Existujúce záznamy a nastavenia sa zachovajú; duplicitné dvojice typu a hodnoty sa preskočia. Ostatné úpravy použite samostatne.",
       "bulkAppendLinksRequired": "Pridajte aspoň jeden externý odkaz alebo odber.",
       "externalLinkInvalid": "Zadajte podporovaný odkaz na zdieľanie.",
+      "externalLinkCustomSchemeWarning": "Tento odkaz sa prenáša priamo ako URI; nekonvertuje sa do konfigurácií JSON ani Clash.",
       "externalSubscriptionInvalid": "Zadajte URL odberu http(s).",
       "usageHistory": "História použitia a zmien",
       "lifetimeTraffic": "Celkový prenos",

@@ -319,3 +319,35 @@ it('keeps the typed links when the server refuses a bulk append', async () => {
     ).value,
   ).toBe(BROKEN_LINK);
 });
+
+it('shows a non-blocking warning for custom share link schemes and allows saving', async () => {
+  const post = vi.mocked(HttpUtil.post);
+  const previous = post.getMockImplementation();
+  post.mockImplementation(async (url) => {
+    if (url !== '/panel/api/xray/parseOutboundLink') return new Msg(true);
+    return new Msg(false, 'unsupported link scheme');
+  });
+  try {
+    const save = vi.fn().mockResolvedValue({ success: true });
+    renderWithProviders(
+      <ClientFormModal
+        open
+        mode="edit"
+        client={{ email: 'editor', uuid: 'uuid', subId: 'editor', enable: true } as ClientRecord}
+        inbounds={[]}
+        attachedExternalLinks={[linkRow(1, 'dnst://payload?k=v#custom-node')]}
+        save={save}
+        onOpenChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /Links/ }));
+    expect(screen.getByText(/passed through as a URI/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(
+      post.mock.calls.filter(([url]) => url === '/panel/api/xray/parseOutboundLink'),
+    ).toHaveLength(0);
+  } finally {
+    post.mockImplementation(previous!);
+  }
+});

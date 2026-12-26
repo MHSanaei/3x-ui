@@ -1202,6 +1202,7 @@
       "bulkAppendLinksHint": "選択したすべてのクライアントに追加します。既存の項目と設定を保持し、種類と値が同じ項目はスキップします。他の調整は別に適用してください。",
       "bulkAppendLinksRequired": "外部リンクまたはサブスクリプションを1件以上追加してください。",
       "externalLinkInvalid": "対応する共有リンクを入力してください。",
+      "externalLinkCustomSchemeWarning": "このリンクは URI としてそのまま出力されます。JSON や Clash 設定には変換されません。",
       "externalSubscriptionInvalid": "http(s)のサブスクリプションURLを入力してください。",
       "usageHistory": "利用・変更履歴",
       "lifetimeTraffic": "累計トラフィック",

@@ -29,7 +29,11 @@ import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-star
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
-import { ExternalLinksFormSchema, type ExternalLinkRow } from '@/schemas/external-link';
+import {
+  ExternalLinksFormSchema,
+  isNativelyParsedShareLink,
+  type ExternalLinkRow,
+} from '@/schemas/external-link';
 import ClientExternalLinksFields from './ClientExternalLinksFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
@@ -725,8 +729,11 @@ export default function ClientFormModal({
   // share link first: a refused one must not leave a client saved without its links.
   async function refuseBrokenShareLinks(rows: Values['externalLinks']): Promise<boolean> {
     const links = rows.flatMap((row, index) =>
-      row.kind === 'link' && row.value.trim() !== '' ? [{ index, value: row.value.trim() }] : [],
+      row.kind === 'link' && row.value.trim() !== '' && isNativelyParsedShareLink(row.value)
+        ? [{ index, value: row.value.trim() }]
+        : [],
     );
+    if (links.length === 0) return false;
     linkCheck.current?.abort();
     const controller = new AbortController();
     linkCheck.current = controller;

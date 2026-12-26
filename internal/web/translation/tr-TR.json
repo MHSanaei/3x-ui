@@ -1202,6 +1202,7 @@
       "bulkAppendLinksHint": "Seçilen tüm istemcilere eklenir. Mevcut girdiler ve ayarları korunur; aynı tür ve değere sahip tekrarlar atlanır. Diğer ayarlamaları ayrı uygulayın.",
       "bulkAppendLinksRequired": "En az bir harici bağlantı veya abonelik ekleyin.",
       "externalLinkInvalid": "Desteklenen bir paylaşım bağlantısı girin.",
+      "externalLinkCustomSchemeWarning": "Bu bağlantı olduğu gibi URI olarak aktarılır; JSON veya Clash yapılandırmalarına dönüştürülmez.",
       "externalSubscriptionInvalid": "Bir http(s) abonelik URL’si girin.",
       "usageHistory": "Kullanım ve değişiklik geçmişi",
       "lifetimeTraffic": "Toplam trafik",

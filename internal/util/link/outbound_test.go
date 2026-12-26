@@ -3,6 +3,7 @@ package link
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -911,5 +912,40 @@ func TestParseLinkRejectsDeeplyNestedJSON(t *testing.T) {
 		`"finalmask":{"udp":[{"type":"noise","settings":{"noise":[{"type":"rand","packet":"10-20"}]}}]}}}`)
 	if _, err := ParseLink("vless://uuid@8.8.8.8:443?type=xhttp&security=tls&extra=" + real + "#n"); err != nil {
 		t.Fatalf("a real download stream with a finalmask was refused: %v", err)
+	}
+}
+
+func TestParseLinkErrUnsupportedScheme(t *testing.T) {
+	for _, unknown := range []string{"dnst://payload", "tuic://u:p@example.com:443", "anytls://p@example.com:443"} {
+		if _, err := ParseLink(unknown); !errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("ParseLink(%q) err = %v, want ErrUnsupportedLinkScheme", unknown, err)
+		}
+	}
+	for _, broken := range []string{"vmess://not-base64", "vless://id@exa%zzmple.com:443"} {
+		_, err := ParseLink(broken)
+		if err == nil {
+			t.Errorf("ParseLink(%q) succeeded, want error", broken)
+		} else if errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("ParseLink(%q) err = %v, must not be ErrUnsupportedLinkScheme", broken, err)
+		}
+	}
+}
+
+func TestNativeLinkSchemesAreDispatchedByParser(t *testing.T) {
+	for _, scheme := range nativeLinkSchemes {
+		if !IsNativeScheme(scheme) || !IsNativeScheme(strings.ToUpper(scheme)) {
+			t.Errorf("IsNativeScheme(%q) must be true case-insensitively", scheme)
+		}
+		if _, err := parseLinkByScheme(scheme+"://", nil); errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("parseLinkByScheme(%q) returned ErrUnsupportedLinkScheme", scheme+"://")
+		}
+	}
+	for _, custom := range []string{"dnst", "tuic", "anytls"} {
+		if IsNativeScheme(custom) {
+			t.Errorf("IsNativeScheme(%q) = true, want false", custom)
+		}
+		if _, err := parseLinkByScheme(custom+"://payload", nil); !errors.Is(err, ErrUnsupportedLinkScheme) {
+			t.Errorf("parseLinkByScheme(%q) err = %v, want ErrUnsupportedLinkScheme", custom+"://payload", err)
+		}
 	}
 }

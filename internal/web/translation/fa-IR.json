@@ -1202,6 +1202,7 @@
       "bulkAppendLinksHint": "به همه کلاینت‌های انتخاب‌شده اضافه می‌شود. لینک‌ها و تنظیمات فعلی حفظ و موارد تکراری با نوع و مقدار یکسان رد می‌شوند. سایر تغییرات را جداگانه اعمال کنید.",
       "bulkAppendLinksRequired": "حداقل یک لینک یا اشتراک خارجی اضافه کنید.",
       "externalLinkInvalid": "یک لینک اشتراک پشتیبانی‌شده وارد کنید.",
+      "externalLinkCustomSchemeWarning": "این لینک به‌صورت مستقیم به‌عنوان URI منتقل می‌شود و به پیکربندی‌های JSON یا Clash تبدیل نمی‌شود.",
       "externalSubscriptionInvalid": "نشانی اشتراک با پروتکل http یا https وارد کنید.",
       "usageHistory": "تاریخچهٔ استفاده و تغییرات",
       "lifetimeTraffic": "ترافیک کل",

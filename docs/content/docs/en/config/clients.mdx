@@ -153,8 +153,29 @@ part of these modes.
 Every client has share links and a QR code for its inbounds, plus a combined
 [subscription](/docs/config/subscription). You can also attach **external
 links** to a client — extra `vless://`, `vmess://`, `trojan://`, `ss://`,
-`hysteria2://`, or `wireguard://` links, or a remote subscription URL — so they
-appear alongside the panel-generated ones in the client's subscription.
+`hysteria2://`, `wireguard://`, `masque://`, or `vpn://` links, or a remote
+subscription URL — so they appear alongside the panel-generated ones in the
+client's subscription.
+
+Operators can also paste custom URI schemes that the panel does not parse
+natively (for example `dnst://`, `tuic://`, or `anytls://`). A custom link must
+use a valid RFC 3986 scheme with `://` and a non-empty body, contain no
+whitespace or control characters, and avoid blocked non-tunnel schemes (`http`,
+`https`, `javascript`, `data`, `file`, `mailto`, `ftp`, `blob`, `about`).
+Malformed links using a natively parsed scheme (including uppercase or
+mixed-case variants) are still rejected. Custom links are passed through as raw
+URIs in raw/base64, Loon, and HTML subscription views — actual usability depends
+on the subscriber's client app — and are skipped in structured JSON and Clash
+outputs. Remote subscription URLs keep their strict server-side scheme allowlist
+and do not inherit this pass-through behavior.
+
+<Callout type="info">
+  **Rollback note:** If you downgrade to an older panel release that does not
+  support custom external-link schemes, stored custom rows remain in the
+  database and continue to appear in raw subscriptions, but older save
+  validation will reject them when editing or replacing a client's external
+  links until those rows are removed or you upgrade back.
+</Callout>
 
 To inspect exactly what a link contains, paste it into the
 [share-link inspector](/docs/config/share-links).
