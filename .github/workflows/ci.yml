@@ -356,6 +356,23 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL pending node delete diagnostics and downgrade guard
+        run: |
+          set -o pipefail
+          tests=(
+            TestGetNodePendingDeletesDiagnostics
+            TestGetNodePendingDeletesDoesNotLogCursorInDebugSQL
+            TestQuarantinedNodeClientDeleteDowngradeGuard
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-pending-node-deletes.log
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-pending-node-deletes.log; then
+              echo "expected PostgreSQL pending-delete test to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL node-reported client deadlines
         run: |
           set -o pipefail
@@ -1180,7 +1197,7 @@ jobs:
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestAliasedInboundKeepsMasterEditsAcrossRestart", "TestScopedDetachReconcilesOfflineNode", "TestSharedRoutingReachesANodeThatWasDownAndLeavesOnDeselect", "TestSharedRoutingIsRefusedByANodeSyncToken"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodePermittedReaddIdentityConvergesAndDeletes"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -1190,7 +1207,7 @@ jobs:
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart", "TestNodePermittedReaddIdentityConvergesAndDeletes"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -1208,6 +1225,7 @@ jobs:
               "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
+              "TestNodePermittedReaddIdentityConvergesAndDeletes",
           ]
 
           for engine, groups, expected, count in (

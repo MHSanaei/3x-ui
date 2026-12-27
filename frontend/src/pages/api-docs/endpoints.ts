@@ -2750,6 +2750,30 @@ export const sections: readonly Section[] = [
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?security=reality&...#user1",\n    "vmess://eyJ2IjoyLC..."\n  ]\n}',
       },
       {
+        method: 'GET',
+        path: '/panel/api/clients/subscription/download/:subId',
+        summary:
+          'Render a client subscription payload through the panel origin using the active subscription server so browser downloads avoid cross-origin and mixed-content blocking; the format selector chooses the raw subscription, JSON, or Clash payload.',
+        params: [
+          {
+            name: 'subId',
+            in: 'path',
+            type: 'string',
+            desc: 'Subscription ID (client subId), used as one path segment at the configured subscription endpoint.',
+          },
+          {
+            name: 'format',
+            in: 'query',
+            type: 'string',
+            enum: ['standard', 'json', 'clash'],
+            defaultValue: 'standard',
+            optional: true,
+            desc: 'Payload format: standard raw subscription (base64 when subEncrypt is on), JSON, or Clash/Mihomo YAML.',
+          },
+        ],
+        responseSchema: 'subscriptionPayload',
+      },
+      {
         method: 'POST',
         path: '/panel/api/clients/happLink/:id',
         summary:
@@ -2956,6 +2980,39 @@ export const sections: readonly Section[] = [
             desc: 'Bucket size in seconds. Allowed: 2, 5, 30, 60, 180, 360, 720, 1440, 2880, 10080.',
           },
         ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/pendingDeletes/:id',
+        summary:
+          'Read-only, keyset-paginated diagnostics for pending and quarantined client deletions on one directly enrolled node.',
+        description:
+          'Read-only POST using a JSON body so sensitive client email cursors stay out of URLs and HTTP request logs, and stored cursors of any length round-trip within the existing 10 MiB global request body limit. Admin session (with normal CSRF protection) or admin API token only (Cache-Control: no-store). Reads only the local pending-delete queue without triggering node RPCs, Xray inventory probes, or queue mutations. Deployment-controlled reverse proxies must not log request bodies for this route.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Directly enrolled node ID.' }],
+        requestSchema: {
+          type: 'object',
+          properties: {
+            afterEmail: {
+              type: 'string',
+              description:
+                'Exclusive exact-email keyset cursor returned by the previous page (nextCursor).',
+            },
+            limit: {
+              type: 'integer',
+              minimum: 1,
+              maximum: 100,
+              default: 50,
+              description: 'Maximum rows per page (1-100, default 50).',
+            },
+            includeSummary: {
+              type: 'boolean',
+              description:
+                'Include aggregate counts by reason, oldest known queue timestamp, and earliest nominal retry eligibility (defaults to true on the first page and false on subsequent pages).',
+            },
+          },
+        },
+        body: JSON.stringify({ limit: 50, includeSummary: true }, null, 2),
+        responseSchema: 'NodePendingDeletesPage',
       },
     ],
   },

@@ -317,11 +317,12 @@ func (f *mixedLoadFixture) finishDelete(t *testing.T, generation string) {
 	if got, dirty, err := f.pendingState(); err != nil || got != generation || !dirty {
 		t.Fatalf("blocked tombstone lost during workload: generation=%q dirty=%t err=%v", got, dirty, err)
 	}
+	// Only the deletion of the record is refused: the inbound push already took the user off the core.
 	receiver := f.owners[1]
-	present, err := receiver.core.HasInboundUser(t.Context(), mixedDeleteEmail)
-	if err != nil || !present {
-		t.Fatalf("blocked receiver must still have the live user: present=%t err=%v", present, err)
-	}
+	eventually(t, f.timeout, "the receiver stops serving the client whose record deletion is refused", func() (bool, string) {
+		present, err := receiver.core.HasInboundUser(t.Context(), mixedDeleteEmail)
+		return err == nil && !present, fmt.Sprintf("present=%t err=%v", present, err)
+	})
 	f.blockDelete.Store(false)
 	if err := f.waitClient(t.Context(), mixedDeleteEmail, "", f.owners, false); err != nil {
 		t.Fatal(err)

@@ -355,7 +355,7 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil, auth)
+		}, nil, auth, nil)
 		if stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (false, error)", stopFailed, startErr)
 		}
@@ -378,7 +378,7 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil, auth)
+		}, nil, auth, nil)
 		if !stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (true, error)", stopFailed, startErr)
 		}
@@ -446,66 +446,6 @@ func TestStartupBarriersCancelAndPreventStalePublication(t *testing.T) {
 		}
 		if !isManuallyStopped.Load() || currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
 			t.Fatal("manual stop was erased or child was published")
-		}
-	})
-
-	t.Run("cutoff during startup cancels candidate without quarantine and arms reconcile", func(t *testing.T) {
-		started := filepath.Join(t.TempDir(), "started")
-		t.Setenv("TESTXRAY_DELAY_MS", "2000")
-		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf(`: > %q`, started)))
-		isNeedXrayReconcile.Store(false)
-
-		errCh := startDelayed(t, svc, started)
-		markStart := time.Now()
-		_ = markSessionDropPending()
-		err := <-errCh
-		if time.Since(markStart) > 1500*time.Millisecond {
-			t.Fatalf("cutoff cancellation took %s", time.Since(markStart))
-		}
-		if !errors.Is(err, errXrayAuthorityChanged) {
-			t.Fatalf("cutoff startup err = %v, want errXrayAuthorityChanged", err)
-		}
-		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-			t.Fatal("stale candidate survived cutoff during startup")
-		}
-		if !isNeedXrayReconcile.Load() {
-			t.Fatal("cutoff during startup lost pending reconcile intent")
-		}
-		xrayState.mu.RLock()
-		quarantined := xrayState.rejection != nil
-		xrayState.mu.RUnlock()
-		if quarantined {
-			t.Fatal("superseded candidate was wrongly quarantined")
-		}
-	})
-
-	t.Run("revocation during startup cancels candidate without quarantine and arms reconcile", func(t *testing.T) {
-		started := filepath.Join(t.TempDir(), "started")
-		t.Setenv("TESTXRAY_DELAY_MS", "2000")
-		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScriptWithPreStart("26.10.21", true, fmt.Sprintf(`: > %q`, started)))
-		isNeedXrayReconcile.Store(false)
-
-		errCh := startDelayed(t, svc, started)
-		revStart := time.Now()
-		xrayState.noteLocalRevocation()
-		err := <-errCh
-		if time.Since(revStart) > 1500*time.Millisecond {
-			t.Fatalf("revocation cancellation took %s", time.Since(revStart))
-		}
-		if !errors.Is(err, errXrayAuthorityChanged) {
-			t.Fatalf("revocation startup err = %v, want errXrayAuthorityChanged", err)
-		}
-		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-			t.Fatal("stale candidate survived revocation during startup")
-		}
-		if !isNeedXrayReconcile.Load() {
-			t.Fatal("revocation during startup lost pending reconcile intent")
-		}
-		xrayState.mu.RLock()
-		quarantined := xrayState.rejection != nil
-		xrayState.mu.RUnlock()
-		if quarantined {
-			t.Fatal("revocation-superseded candidate was wrongly quarantined")
 		}
 	})
 
@@ -785,28 +725,18 @@ func TestAtomicPromotionBarriersBeforePublishAndDuringRecoveryRead(t *testing.T)
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stand-in requires POSIX /bin/sh")
 	}
-	for _, barrier := range []string{"stop", "revoke", "cutoff"} {
-		t.Run("normal_before_promote_"+barrier, func(t *testing.T) {
-			svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
-			svc.beforePromoteLaunching = func() {
-				switch barrier {
-				case "stop":
-					xrayState.requestStop()
-				case "revoke":
-					xrayState.noteLocalRevocation()
-				case "cutoff":
-					markSessionDropPending()
-				}
-			}
-			err := svc.RestartXray(true)
-			if err == nil {
-				t.Fatalf("barrier %s before promotion allowed stale publication", barrier)
-			}
-			if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
-				t.Fatalf("barrier %s left child published or unreaped", barrier)
-			}
-		})
-	}
+	// A removal before promotion no longer bars it: xray_launch_removal_test.go covers that path.
+	t.Run("normal_before_promote_stop", func(t *testing.T) {
+		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+		svc.beforePromoteLaunching = func() { xrayState.requestStop() }
+		err := svc.RestartXray(true)
+		if !errors.Is(err, ErrXrayNotRunning) {
+			t.Fatalf("stop before promotion = %v, want ErrXrayNotRunning", err)
+		}
+		if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+			t.Fatal("stop before promotion left the child published or unreaped")
+		}
+	})
 
 	t.Run("recovery_revocation_during_post_readiness_db_read", func(t *testing.T) {
 		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))

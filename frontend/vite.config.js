@@ -243,6 +243,9 @@ export default defineConfig({
     // XUI_SOURCEMAP=true — no tracked-file edit to accidentally commit.
     sourcemap: process.env.XUI_SOURCEMAP === 'true',
     target: 'es2020',
+    // The first browsers with logical properties: for older ones the minifier turns
+    // `inset-inline-end` into left or right by language, mirroring a Persian panel.
+    cssTarget: ['chrome89', 'edge89', 'firefox78', 'safari15', 'ios15'],
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       input: {

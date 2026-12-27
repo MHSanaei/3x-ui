@@ -603,13 +603,52 @@ func getStringSetting(db *gorm.DB, key string) (string, error) {
 		return "", err
 	}
 	if !found {
-		value, ok := defaultValueMap[key]
-		if !ok {
-			return "", common.NewErrorf("key <%v> not in defaultValueMap", key)
-		}
-		return value, nil
+		return defaultStringSetting(key)
 	}
 	return val, nil
+}
+
+func defaultStringSetting(key string) (string, error) {
+	value, ok := defaultValueMap[key]
+	if !ok {
+		return "", common.NewErrorf("key <%v> not in defaultValueMap", key)
+	}
+	return value, nil
+}
+
+// getStringWithContext reads one setting on a request-local DB handle so a canceled
+// request cannot stay blocked on connection acquisition or a slow settings query.
+func (s *SettingService) getStringWithContext(ctx context.Context, key string) (string, error) {
+	if ctx == nil {
+		return s.getString(key)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	db := database.GetDB()
+	if db == nil {
+		return "", gorm.ErrInvalidDB
+	}
+	var row model.Setting
+	err := db.WithContext(ctx).Where("key = ?", key).First(&row).Error
+	if err == nil {
+		return row.Value, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if database.IsNotFound(err) {
+		return defaultStringSetting(key)
+	}
+	return "", err
+}
+
+func (s *SettingService) getBoolWithContext(ctx context.Context, key string) (bool, error) {
+	value, err := s.getStringWithContext(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return strconv.ParseBool(effectiveSettingValue(key, value))
 }
 
 func (s *SettingService) setString(key string, value string) error {
@@ -991,6 +1030,10 @@ func (s *SettingService) GetTrustedProxyCIDRs() (string, error) {
 	return s.getString("trustedProxyCIDRs")
 }
 
+func (s *SettingService) GetTrustedProxyCIDRsWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "trustedProxyCIDRs")
+}
+
 func (s *SettingService) GetRealityScanCandidates() (string, error) {
 	return s.getString("realityScanCandidates")
 }
@@ -1172,6 +1215,10 @@ func loadSettingTimeLocation(l string) *time.Location {
 
 func (s *SettingService) GetSubEnable() (bool, error) {
 	return s.getBool("subEnable")
+}
+
+func (s *SettingService) GetSubEnableWithContext(ctx context.Context) (bool, error) {
+	return s.getBoolWithContext(ctx, "subEnable")
 }
 
 func (s *SettingService) GetHappLinkEnable() (bool, error) {
@@ -1547,6 +1594,17 @@ func (s *SettingService) GetExternalSubUserAgent() (string, error) {
 	return value, nil
 }
 
+func (s *SettingService) GetExternalSubUserAgentWithContext(ctx context.Context) (string, error) {
+	value, err := s.getStringWithContext(ctx, "externalSubUserAgent")
+	if err != nil {
+		return DefaultExternalSubUserAgent, err
+	}
+	if value = strings.TrimSpace(value); value == "" {
+		return DefaultExternalSubUserAgent, nil
+	}
+	return value, nil
+}
+
 func (s *SettingService) GetSubEncrypt() (bool, error) {
 	return s.getBool("subEncrypt")
 }
@@ -1559,8 +1617,16 @@ func (s *SettingService) GetSubURI() (string, error) {
 	return s.getString("subURI")
 }
 
+func (s *SettingService) GetSubURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subURI")
+}
+
 func (s *SettingService) GetSubJsonURI() (string, error) {
 	return s.getString("subJsonURI")
+}
+
+func (s *SettingService) GetSubJsonURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subJsonURI")
 }
 
 func (s *SettingService) GetSubClashEnable() (bool, error) {
@@ -1577,6 +1643,10 @@ func (s *SettingService) GetSubClashPath() (string, error) {
 
 func (s *SettingService) GetSubClashURI() (string, error) {
 	return s.getString("subClashURI")
+}
+
+func (s *SettingService) GetSubClashURIWithContext(ctx context.Context) (string, error) {
+	return s.getStringWithContext(ctx, "subClashURI")
 }
 
 func (s *SettingService) GetSubClashEnableRouting() (bool, error) {

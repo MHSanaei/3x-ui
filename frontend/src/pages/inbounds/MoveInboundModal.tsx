@@ -23,6 +23,7 @@ const steps = [
 ];
 
 const route = '/panel/api/inbounds/move';
+const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
 
 interface Props {
   record: DBInbound;
@@ -113,15 +114,19 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
         const result = await HttpUtil.post<InboundMoveStatus>(
           `${route}/${record.id}/reserve`,
           data,
-          { silent: true },
+          { ...JSON_HEADERS, silent: true },
         );
-        if (result.success) setStatus(result.obj);
-        else setError(result.msg);
+        if (result.success) {
+          setStatus(result.obj);
+        } else {
+          setError(result.msg);
+          setPreview(null);
+        }
       } else {
         const result = await HttpUtil.post<InboundMovePreview>(
           `${route}/${record.id}/preview`,
           data,
-          { silent: true },
+          { ...JSON_HEADERS, silent: true },
         );
         if (result.success) setPreview(result.obj);
         else setError(result.msg);

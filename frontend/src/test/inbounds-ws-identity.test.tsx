@@ -84,7 +84,7 @@ function summaryFixture(
 
 async function renderInbounds() {
   const { rows, wrapper } = seedInbounds();
-  const hook = renderHook(() => useInbounds(), { wrapper });
+  const hook = renderHook(() => useInbounds(false), { wrapper });
   await waitFor(() => expect(hook.result.current.dbInbounds).toHaveLength(2));
   return { rows, result: hook.result };
 }
@@ -172,7 +172,7 @@ it('reuses unaffected rollups and client metadata on large online updates', asyn
       settings,
     })),
   );
-  const { result } = renderHook(() => useInbounds(), { wrapper });
+  const { result } = renderHook(() => useInbounds(false), { wrapper });
   await waitFor(() => expect(result.current.clientCount[30]?.clients).toBe(4000));
   const before = result.current.clientCount;
   act(() =>
@@ -205,7 +205,7 @@ it('loads inbounds whose clientStats is null in the slim response', () => {
     { ...rows[0], protocol: 'mixed', settings: '{}', clientStats: null },
     { ...rows[1], settings: '{"clients":[]}', clientStats: null },
   ]);
-  const { result } = renderHook(() => useInbounds(), { wrapper });
+  const { result } = renderHook(() => useInbounds(false), { wrapper });
   expect(result.current.fetched).toBe(true);
   expect(result.current.dbInbounds.map((row) => row.id)).toEqual([1, 2]);
   expect(result.current.clientCount[1]).toBeUndefined();
@@ -231,7 +231,7 @@ it('finishes a large rollup during live pushes and coalesces updates in the back
   queryClient.setQueryData(keys.clients.activeInbounds(), {
     'node-a': currentRows.map((row) => row.tag),
   });
-  const { result, unmount } = renderHook(() => useInbounds(), { wrapper });
+  const { result, unmount } = renderHook(() => useInbounds(false), { wrapper });
   try {
     expect(result.current.clientCountsPending).toBe(true);
     for (let i = 0; i < 15; i++) {
@@ -272,7 +272,7 @@ it('withholds large inbound rollups until they match the refetched or hydrated s
   const displayed: { remark: string; fetched: boolean; pending: boolean; count?: number }[] = [];
   const { result } = renderHook(
     () => {
-      const data = useInbounds();
+      const data = useInbounds(false);
       useLayoutEffect(() => {
         const row = data.dbInbounds[0];
         if (row)
@@ -422,7 +422,7 @@ it('reuses the current rollup cache for subscribed websocket updates after defau
   vi.stubGlobal('WebSocket', FixtureSocket);
   const { result, unmount } = renderHook(
     () => {
-      const data = useInbounds();
+      const data = useInbounds(false);
       useWebSocket({ client_stats: data.applyClientStatsEvent });
       return data;
     },
@@ -465,7 +465,7 @@ it('does not attribute shared online clients without matching inbound activity',
       settings: JSON.stringify({ clients: [{ email: 'c1@x', enable: true }] }),
     })),
   );
-  const { result } = renderHook(() => useInbounds(), { wrapper });
+  const { result } = renderHook(() => useInbounds(false), { wrapper });
   await waitFor(() => expect(result.current.dbInbounds).toHaveLength(2));
   const publish = (
     onlineByGuid: Record<string, string[]>,
@@ -502,7 +502,7 @@ it('keeps online status pending while the activity query is unresolved', async (
   const fallback = post.getMockImplementation();
   post.mockImplementation(() => new Promise(() => {}));
   try {
-    const { result } = renderHook(() => useInbounds(), { wrapper });
+    const { result } = renderHook(() => useInbounds(false), { wrapper });
     await waitFor(() => expect(result.current.clientCount[1].onlineAttribution).toBe('pending'));
     expect(result.current.clientCount[1].online).toEqual([]);
   } finally {

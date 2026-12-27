@@ -6,10 +6,12 @@ import { ConfigProvider } from 'antd';
 import { MemoryRouter } from 'react-router';
 import InboundList from '@/pages/inbounds/list/InboundList';
 
+import { setupHttp } from '@/api/http-init';
 import MoveInboundModal from '@/pages/inbounds/MoveInboundModal';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { DBInbound } from '@/models/dbinbound';
 import { HttpUtil, Msg } from '@/utils';
+import { CSRF_TOKEN } from './msw/handlers';
 import { renderWithProviders } from './test-utils';
 
 beforeEach(() => {
@@ -97,7 +99,7 @@ it('previews a move before reserving it and refreshes the inbound after completi
     expect(post).toHaveBeenCalledWith(
       `${endpoint}/reserve`,
       { destinationId: 2, snapshotDigest: 'confirmed-preview' },
-      expect.anything(),
+      { headers: { 'Content-Type': 'application/json' }, silent: true },
     );
     await user.click(await screen.findByRole('button', { name: 'Start move' }));
     await waitFor(() => expect(screen.getByText(/Moved to Edge\./)).toBeVisible(), {
@@ -208,7 +210,7 @@ it.each([
       expect(post).toHaveBeenCalledWith(
         '/panel/api/inbounds/move/11/preview',
         { destinationId: target, snapshotDigest: undefined },
-        expect.anything(),
+        { headers: { 'Content-Type': 'application/json' }, silent: true },
       );
       expect(post).toHaveBeenCalledTimes(1);
     } finally {
@@ -265,3 +267,139 @@ it.each([
   );
   await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
 });
+
+it.each(['success', 'preview rejected', 'reserve rejected', 'reserve response lost'] as const)(
+  'sends move requests as JSON with a master destination (%s)',
+  async (scenario) => {
+    vi.mocked(HttpUtil.get).mockRestore();
+    vi.mocked(HttpUtil.post).mockRestore();
+    window.X_UI_BASE_PATH = 'http://localhost';
+    setupHttp();
+
+    const endpoint = '/panel/api/inbounds/move/11';
+    const snapshotDigest = 'confirmed-preview';
+    const freshDigest = 'refreshed-preview';
+    let previews = 0;
+    const reservation = {
+      operationId: 'test-reservation',
+      inboundId: 11,
+      sourceNodeId: 2,
+      targetNodeId: 0,
+      phase: 'reserved',
+      step: '',
+    };
+    let status: typeof reservation | null = null;
+    const requests: { path: string; init: RequestInit }[] = [];
+    const onMoved = vi.fn(async () => {});
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      const path = new URL(input).pathname;
+      if (path === '/csrf-token') return Response.json({ success: true, obj: CSRF_TOKEN });
+      if (path === endpoint + '/status' && init.method === 'GET') {
+        return Response.json({ success: true, obj: status });
+      }
+      requests.push({ path, init });
+      if (new Headers(init.headers).get('Content-Type') !== 'application/json') {
+        return Response.json({ success: false, msg: 'Expected a JSON request' });
+      }
+      if (path === endpoint + '/preview') {
+        if (scenario === 'preview rejected') {
+          return Response.json({ success: false, msg: 'Preview rejected' }, { status: 400 });
+        }
+        previews += 1;
+        return Response.json({
+          success: true,
+          obj: {
+            ...reservation,
+            sourceName: 'Edge',
+            targetName: 'Master',
+            sourceAddress: 'edge.example.test',
+            port: 443,
+            clientCount: 4,
+            wasEnabled: false,
+            snapshotDigest: previews === 1 ? snapshotDigest : freshDigest,
+          },
+        });
+      }
+      if (path === endpoint + '/reserve') {
+        if (scenario === 'reserve rejected' && previews === 1) {
+          return Response.json({ success: false, msg: 'Reservation rejected' }, { status: 409 });
+        }
+        status = reservation;
+        if (scenario === 'reserve response lost') throw new TypeError('Response lost');
+        return Response.json({ success: true, obj: reservation });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    function expectRequest(index: number, action: string, payload: unknown) {
+      const { path, init } = requests[index];
+      expect(path).toBe(endpoint + '/' + action);
+      expect(init.method).toBe('POST');
+      const headers = new Headers(init.headers);
+      expect(headers.get('Content-Type')).toBe('application/json');
+      expect(headers.get('X-CSRF-Token')).toBe(CSRF_TOKEN);
+      expect(JSON.parse(String(init.body))).toEqual(payload);
+    }
+
+    try {
+      const user = userEvent.setup();
+      renderWithProviders(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <MoveInboundModal
+            record={
+              new DBInbound({ id: 11, nodeId: 2, protocol: 'vless', port: 443, enable: false })
+            }
+            nodes={[{ id: 2, name: 'Edge', enable: true } as NodeRecord]}
+            onClose={() => {}}
+            onMoved={onMoved}
+          />
+        </ConfigProvider>,
+      );
+      await user.selectOptions(
+        await screen.findByRole('combobox', { name: 'Destination' }),
+        screen.getByRole('option', { name: 'Master' }),
+      );
+      await user.click(screen.getByRole('button', { name: 'Preview move' }));
+      await waitFor(() => expect(requests).toHaveLength(1));
+      expectRequest(0, 'preview', { destinationId: 0 });
+
+      if (scenario === 'preview rejected') {
+        expect(await screen.findByText('Preview rejected')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Reserve move' })).not.toBeInTheDocument();
+      } else {
+        await user.click(await screen.findByRole('button', { name: 'Reserve move' }));
+        await waitFor(() => expect(requests).toHaveLength(2));
+        expectRequest(1, 'reserve', { destinationId: 0, snapshotDigest });
+        if (scenario === 'reserve rejected') {
+          expect(await screen.findByText('Reservation rejected')).toBeVisible();
+          const previewButton = await screen.findByRole('button', { name: 'Preview move' });
+          expect(screen.getByRole('combobox', { name: 'Destination' })).toHaveValue('0');
+          expect(screen.queryByRole('button', { name: 'Reserve move' })).not.toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: 'Start move' })).not.toBeInTheDocument();
+          expect(requests).toHaveLength(2);
+
+          await user.click(previewButton);
+          const reserveButton = await screen.findByRole('button', { name: 'Reserve move' });
+          expect(requests).toHaveLength(3);
+          expectRequest(2, 'preview', { destinationId: 0 });
+
+          await user.click(reserveButton);
+          await waitFor(() => expect(requests).toHaveLength(4));
+          expectRequest(3, 'reserve', { destinationId: 0, snapshotDigest: freshDigest });
+        }
+        expect(await screen.findByRole('button', { name: 'Start move' })).toBeVisible();
+      }
+      if (scenario === 'preview rejected') {
+        expect(screen.queryByRole('button', { name: 'Start move' })).not.toBeInTheDocument();
+        expect(requests).toHaveLength(1);
+      } else {
+        expect(requests).toHaveLength(scenario === 'reserve rejected' ? 4 : 2);
+      }
+      expect(onMoved).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      delete window.X_UI_BASE_PATH;
+      setupHttp();
+    }
+  },
+);

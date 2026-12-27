@@ -18,11 +18,40 @@ vi.mock('@/pages/inbounds/form/InboundFormModal', () => ({
     ) : null,
 }));
 
+const summaryRow = (id: number, remark: string, port: number) => ({
+  id,
+  remark,
+  enable: true,
+  port,
+  protocol: 'socks',
+  tag: `inbound-${port}`,
+  listen: '',
+  subSortIndex: 0,
+  trafficReset: 'never',
+  trafficResetDay: 0,
+  lastTrafficResetTime: 0,
+  excludeFromSub: false,
+  shareAddrStrategy: 'node',
+  shareAddr: '',
+  network: 'tcp',
+  security: 'none',
+  udpSupported: false,
+  nodeId: null,
+  originNodeGuid: '',
+  up: 0,
+  down: 0,
+  total: 0,
+  expiryTime: 0,
+  counts: { total: 0, active: 0, disabled: 0, depleted: 0, expiring: 0 },
+  online: null,
+  onlineAttribution: 'unsupported' as const,
+});
 const rows = [
   { id: 1, remark: 'First', port: 7001, protocol: 'socks', settings: {} },
   { id: 2, remark: 'Second', port: 7002, protocol: 'socks', settings: {} },
 ];
 let details: Record<string, () => void>;
+let queryClient: ReturnType<typeof makeTestQueryClient>;
 const form = () => screen.queryByRole('button', { name: /^form:/ })?.textContent;
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
@@ -35,9 +64,12 @@ const load = (id: number) => act(async () => details[id]());
 
 beforeEach(async () => {
   details = {};
-  const queryClient = makeTestQueryClient();
-  queryClient.setQueryDefaults(keys.inbounds.slim(), { staleTime: Infinity });
-  queryClient.setQueryData(keys.inbounds.slim(), rows);
+  queryClient = makeTestQueryClient();
+  queryClient.setQueryDefaults(keys.inbounds.summary(), { staleTime: Infinity });
+  queryClient.setQueryData(
+    keys.inbounds.summary(),
+    rows.map(({ id, remark, port }) => summaryRow(id, remark, port)),
+  );
   vi.mocked(HttpUtil.get).mockImplementation((url) => {
     const row = rows.find(({ id }) => url === `/panel/api/inbounds/get/${id}`);
     return new Promise((resolve) => {
@@ -47,7 +79,7 @@ beforeEach(async () => {
   vi.mocked(HttpUtil.post).mockImplementation(() => new Promise(() => {}));
   renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );
@@ -78,4 +110,36 @@ it('does not replace a new inbound opened while another was loading', async () =
   await load(1);
   await settle();
   expect(form()).toBe('form: new');
+});
+
+it('drops old selections, pending edits and delete confirmation before ID reuse', async () => {
+  const oldRow = screen.getByRole('row', { name: /First/ });
+  fireEvent.click(within(oldRow).getByRole('checkbox'));
+  await edit('First');
+  const oldDetail = details[1];
+  fireEvent.click(within(oldRow).getByRole('button', { name: /^more$/i }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog', { name: /Delete inbound "First"/ });
+  const oldDelete = within(dialog).getByRole('button', { name: 'Delete' });
+
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(screen.queryByRole('row', { name: /First/ })).toBeNull();
+  expect(oldDelete.isConnected).toBe(false);
+  expect(
+    vi.mocked(HttpUtil.post).mock.calls.some(([path]) => path === '/panel/api/inbounds/del/1'),
+  ).toBe(false);
+  act(() => {
+    queryClient.setQueryData(keys.inbounds.summary(), [summaryRow(1, 'Replacement', 7001)]);
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  const replacement = await screen.findByRole('row', { name: /Replacement/ });
+  expect((within(replacement).getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  await act(async () => oldDetail());
+  expect(form()).toBeUndefined();
+
+  vi.mocked(HttpUtil.get).mockResolvedValue(
+    new Msg(true, '', { ...rows[0], remark: 'Replacement' }),
+  );
+  await edit('Replacement');
+  await vi.waitFor(() => expect(form()).toBe('form: Replacement'));
 });

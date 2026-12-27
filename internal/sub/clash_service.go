@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -43,15 +44,29 @@ func (s *SubClashService) GetClashLegacy(subId string, host string) (string, str
 }
 
 func (s *SubClashService) getClash(subId string, host string, legacy bool, observation *subscriptionFetchObservation) (string, string, error) {
-	subReq := s.SubService.ForRequest(host)
+	return s.getClashForRequest(context.Background(), subId, host, "", legacy, observation, false, "")
+}
+
+func (s *SubClashService) getClashForRequest(ctx context.Context, subId, host, advertisedHost string, legacy bool, observation *subscriptionFetchObservation, strictDownload bool, wireguardDevice string) (string, string, error) {
+	subReq, err := s.SubService.withAdvertisedHost(advertisedHost).ForRequestContext(ctx, host, strictDownload)
+	if err != nil {
+		return "", "", err
+	}
 	subReq.fetchObservation = observation
+	subReq.wireguardDevice = wireguardDevice
 	subReq.subscriptionBody = true
 	inbounds, err := subReq.getInboundsBySubId(subId)
 	if err != nil {
 		return "", "", err
 	}
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	externalLinks, err := subReq.getClientExternalLinksBySubId(subId)
 	if err != nil {
+		return "", "", err
+	}
+	if err := subReq.requestErr(); err != nil {
 		return "", "", err
 	}
 	if len(inbounds) == 0 && len(externalLinks) == 0 {
@@ -66,7 +81,13 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 
 	seenEmails := make(map[string]struct{})
 	for _, inbound := range inbounds {
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		clients := subReq.matchingWireguardDeviceClients(inbound, subId)
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		if len(clients) == 0 {
 			continue
 		}
@@ -77,6 +98,9 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			continue
 		}
 		subReq.projectThroughFallbackMaster(inbound)
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		var baseEps []map[string]any
 		var hostsClosed bool
 		baseStream := inbound.StreamSettings
@@ -84,8 +108,14 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			if baseEps, hostsClosed = subReq.hostEndpoints(inbound, "clash"); len(baseEps) > 0 {
 				injectExternalProxy(inbound, baseEps)
 			}
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 		for _, client := range clients {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			if client.Enable {
 				hasEnabledClient = true
 			}
@@ -96,6 +126,9 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			}
 			if subReq.hostsFirst {
 				variants, closed := subReq.selectHostVariants(inbound, client, "clash")
+				if err := subReq.requestErr(); err != nil {
+					return "", "", err
+				}
 				hasBoundClosed = hasBoundClosed || closed
 				for _, variant := range variants {
 					render := func() []map[string]any {
@@ -107,6 +140,9 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			}
 			effective := inbound
 			if effectiveEps, bound := subReq.selectHostEndpoints(inbound, client, "clash", baseEps); bound {
+				if err := subReq.requestErr(); err != nil {
+					return "", "", err
+				}
 				if len(effectiveEps) == 0 {
 					hasBoundClosed = true
 					continue
@@ -117,17 +153,32 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 				effective = &clone
 			}
 			proxies = append(proxies, s.budgetedProxies(subReq, effective, client, host)...)
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	if subReq.hostsFirst {
 		for _, render := range orderedSubValues(ordered) {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			proxies = append(proxies, render()...)
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	if err := subReq.validateWireguardDevice(); err != nil {
 		return "", "", err
 	}
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	for _, ext := range externalLinks {
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
 		if ext.Enable {
 			hasEnabledClient = true
 		}
@@ -138,19 +189,31 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			hasInactiveExternal = true
 			continue
 		}
-		for _, el := range expandEntry(ext) {
+		for _, el := range expandEntryContext(subReq.ctx, ext) {
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 			name := el.Name
 			if name == "" {
 				name = ext.Email
 			}
 			if proxy := s.clashProxyFromExternal(el.Link, name); proxy != nil {
+				if subReq.strictDownload {
+					text, _ := json.Marshal(proxy)
+					if !subReq.rendered.take(len(text)) {
+						return "", "", ErrSubscriptionPayloadTooLarge
+					}
+				}
 				proxies = append(proxies, proxy)
 			}
+		}
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
 		}
 	}
 
 	if len(proxies) == 0 && !hasInactiveExternal && !hasBoundClosed {
-		return "", "", nil
+		return "", "", subReq.requestErr()
 	}
 	if legacy {
 		proxies = legacyClashProxies(proxies)
@@ -165,6 +228,9 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 	}
 	slices.Sort(emails)
 	traffic, _ := subReq.AggregateTrafficByEmails(emails)
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	traffic.Enable = hasEnabledClient
 	header := subReq.subscriptionUserinfo(traffic)
 
@@ -178,7 +244,7 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 	}
 
 	if len(proxies) == 0 {
-		return "", header, nil
+		return "", header, subReq.requestErr()
 	}
 
 	config := newClashConfig(proxies, true)
@@ -186,8 +252,17 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 	// Custom Clash routing can inject Mihomo-only groups, rules, providers or a
 	// top-level proxies key — exactly what the legacy filter just removed.
 	if s.enableRouting && !legacy {
-		resolved, remoteDocument, remote, resolveErr := resolveClashRoutingSource(s.clashRules)
+		if err := subReq.requestErr(); err != nil {
+			return "", "", err
+		}
+		resolved, remoteDocument, remote, resolveErr := resolveClashRoutingSourceContext(subReq.ctx, s.clashRules)
+		if err := subReq.contextErr(); err != nil {
+			return "", "", err
+		}
 		if resolveErr == nil && strings.TrimSpace(resolved) != "" {
+			if subReq.strictDownload && !subReq.rendered.take(len(resolved)) {
+				return "", "", ErrSubscriptionPayloadTooLarge
+			}
 			if remote {
 				if err := mergeRemoteClashRules(config, remoteDocument, s.clashRemoteDNS); err != nil {
 					return "", "", err
@@ -195,9 +270,15 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool, obser
 			} else if err := mergeClashRulesYAML(config, resolved); err != nil {
 				return "", "", err
 			}
+			if err := subReq.requestErr(); err != nil {
+				return "", "", err
+			}
 		}
 	}
 
+	if err := subReq.requestErr(); err != nil {
+		return "", "", err
+	}
 	finalYAML, err := marshalClashYAML(config)
 	if err != nil {
 		return "", "", err

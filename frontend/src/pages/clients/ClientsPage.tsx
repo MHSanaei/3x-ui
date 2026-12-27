@@ -96,8 +96,8 @@ import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import ResizableHeaderCell from './ResizableHeaderCell';
 import {
-  CLIENT_COLUMN_MIN_WIDTH,
   CLIENT_COLUMN_SIZING,
+  layOutClientColumns,
   useClientColumnWidths,
 } from './useColumnWidths';
 import type { ClientColumnKey } from './useColumnWidths';
@@ -1220,8 +1220,14 @@ export default function ClientsPage() {
     [],
   );
 
-  const { hasCustomWidths, widthFor, commitColumnWidth, resetColumnWidth, resetAllWidths } =
-    useClientColumnWidths();
+  const {
+    customWidths,
+    hasCustomWidths,
+    widthFor,
+    commitColumnWidth,
+    resetColumnWidth,
+    resetAllWidths,
+  } = useClientColumnWidths();
 
   const headerCellFor = useCallback(
     (key: ClientColumnKey, columnLabel: string) => () =>
@@ -1280,6 +1286,8 @@ export default function ClientsPage() {
       {
         title: clientLabel,
         key: 'email',
+        width: widthFor('email'),
+        onHeaderCell: headerCellFor('email', clientLabel),
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email-line">
@@ -1473,25 +1481,12 @@ export default function ClientsPage() {
   ]);
 
   const columnOptions = useMemo(() => clientColumnOptions(baseColumns), [baseColumns]);
-  const columns = useMemo(
-    () => hideClientColumns(baseColumns, hiddenColumns),
-    [baseColumns, hiddenColumns],
+  // An explicit scroll.x keeps AntD from emitting width:auto, which disables
+  // CSS table-layout:fixed and inflates every column proportionally.
+  const { columns, tableWidth } = useMemo(
+    () => layOutClientColumns(hideClientColumns(baseColumns, hiddenColumns), customWidths),
+    [baseColumns, hiddenColumns, customWidths],
   );
-
-  // Explicit numeric scroll.x prevents AntD from emitting width:auto (which
-  // disables CSS table-layout:fixed and inflates every column proportionally).
-  const tableScrollX = useMemo(() => {
-    let totalWidth = 32;
-    for (const col of columns) {
-      if (col.hidden) continue;
-      if (typeof col.width === 'number') {
-        totalWidth += col.width;
-      } else if (col.key === 'email') {
-        totalWidth += CLIENT_COLUMN_MIN_WIDTH;
-      }
-    }
-    return totalWidth;
-  }, [columns]);
 
   const rowClassName = useCallback(
     (record: ClientRecord) => {
@@ -1534,7 +1529,7 @@ export default function ClientsPage() {
     [selectedRowKeys, setSelectedRowKeys],
   );
 
-  const tableScroll = useMemo(() => ({ x: tableScrollX }), [tableScrollX]);
+  const tableScroll = useMemo(() => ({ x: tableWidth }), [tableWidth]);
 
   const tableLocale = useMemo(
     () => ({
@@ -1998,22 +1993,24 @@ export default function ClientsPage() {
                       )}
 
                       {!isMobile ? (
-                        <ClientsDesktopTable
-                          columns={columns}
-                          components={tableComponents}
-                          dataSource={sortedClients}
-                          loading={transitioning}
-                          rowKey="email"
-                          rowSelection={rowSelection}
-                          rowClassName={rowClassName}
-                          onRow={onRow}
-                          pagination={tablePagination}
-                          size="small"
-                          tableLayout="fixed"
-                          scroll={tableScroll}
-                          onChange={onTableChange}
-                          locale={tableLocale}
-                        />
+                        <div className="clients-table">
+                          <ClientsDesktopTable
+                            columns={columns}
+                            components={tableComponents}
+                            dataSource={sortedClients}
+                            loading={transitioning}
+                            rowKey="email"
+                            rowSelection={rowSelection}
+                            rowClassName={rowClassName}
+                            onRow={onRow}
+                            pagination={tablePagination}
+                            size="small"
+                            tableLayout="fixed"
+                            scroll={tableScroll}
+                            onChange={onTableChange}
+                            locale={tableLocale}
+                          />
+                        </div>
                       ) : (
                         <Spin aria-live="off" spinning={transitioning}>
                           <div className="client-cards">

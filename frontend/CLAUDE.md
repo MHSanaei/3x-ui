@@ -41,7 +41,9 @@ The `@` import alias maps to `src/`.
   `zodResolver` is only for a form that submits one schema. AntD `<Form>` stays
   only as a layout wrapper. Complex shared config editors (FinalMask / Sniffing /
   Sockopt) remain AntD-`Form` islands wrapped as value/onChange adapters in
-  `src/lib/xray/forms/fields/`, bound via a `Controller`.
+  `src/lib/xray/forms/fields/`: build one on `FormIsland`, which reloads it when
+  the JSON tab changes its value. Bind it with `<FormField noStyle>` when that key
+  can leave the form; a bare `Controller` then falls back to its first value.
 - New `g.POST`/`g.GET` route => add it to `src/pages/api-docs/endpoints.ts`,
   then `npm run gen`.
 - i18n strings live in `internal/web/translation/<locale>.json`, NOT under

@@ -55,6 +55,17 @@ func CoreScriptWithPreStart(version string, acceptsConfig bool, preStart string)
 	if !acceptsConfig {
 		check = "echo 'Failed to start: fake core refuses this config'; exit 23"
 	}
+	return coreScript(version, check, preStart)
+}
+
+// CoreScriptRequiringAsset refuses every config while asset is missing next to the core,
+// as a core before 26.10.31 does for each geodata asset its config lists.
+func CoreScriptRequiringAsset(version, asset string) string {
+	check := fmt.Sprintf("[ -f \"$(dirname \"$0\")/%s\" ] || { echo 'Failed to start: invalid geodata asset file: %s'; exit 23; }; exit 0", asset, asset)
+	return coreScript(version, check, "")
+}
+
+func coreScript(version, check, preStart string) string {
 	runCmd := "exec sleep 60"
 	if bin, err := FakeCoreBinary(); err == nil && bin != "" {
 		runCmd = fmt.Sprintf("exec %q -c \"$2\"", bin)
