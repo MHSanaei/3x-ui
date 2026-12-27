@@ -341,7 +341,7 @@ export default function InboundFormModal({
   const wExpiry = (useWatch({ control, name: 'expiryTime' }) as number | undefined) ?? 0;
   const trafficReset = useWatch({ control, name: 'trafficReset' }) ?? 'never';
   const autoTagRef = useRef(true);
-  const lastWrittenTagRef = useRef('');
+  const lastWrittenTagRef = useRef<string | null>('');
   const realityWatchDraft = useRef<RealityWatchEntry | null>(null);
   const editedInboundId = useRef<number | null>(null);
   const currentTagInput = (): InboundTagInput => ({
@@ -514,8 +514,11 @@ export default function InboundFormModal({
 
   useEffect(() => {
     if (!open) return;
+    // Read live: on open this runs before wTag has rendered the reset value (#7872).
     const currentTag = (getV('tag') as string | undefined) ?? '';
     if (currentTag === lastWrittenTagRef.current) return;
+    // The operator edited the tag, so a later return to the recorded value is an edit too.
+    lastWrittenTagRef.current = null;
     autoTagRef.current = isAutoInboundTag(currentTag, currentTagInput());
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [open, wTag]);
