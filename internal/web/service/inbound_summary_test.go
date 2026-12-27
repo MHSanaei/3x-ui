@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -455,9 +456,260 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 				t.Fatalf("legacy total=%d summary=%+v, want %+v", len(slim.Clients), rows[index].Counts, want)
 			}
 			// Exercise the parser before the slim projection has removed null entries.
-			if count := len(inboundSummaryMemberships(inbounds[index].Settings)); count != want.Total {
+			members, _ := decodeInboundSummarySettings(inbounds[index].Settings)
+			if count := len(members); count != want.Total {
 				t.Fatalf("raw roster total=%d, want legacy total %d", count, want.Total)
 			}
 		})
+	}
+	t.Run("cache order and revision", testInboundSummaryCacheOrder)
+	t.Run("legacy traffic without email", testInboundSummaryIgnoresTrafficWithoutEmail)
+}
+
+func testInboundSummaryIgnoresTrafficWithoutEmail(t *testing.T) {
+	db := database.GetDB().WithContext(t.Context())
+	const owner = 92
+	const meteredEmail = "legacy-null-metered"
+	inbounds := []model.Inbound{
+		{
+			UserId: owner, Tag: "nullable-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"` + meteredEmail + `","enable":true}]}`,
+		},
+		{
+			UserId: owner, Tag: "null-only-counter", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[{"email":"unmetered","enable":true}]}`,
+		},
+	}
+	if err := db.Create(&inbounds).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, ib := range inbounds {
+		if err := db.Exec("INSERT INTO client_traffics (inbound_id, email, up, total) VALUES (?, ?, ?, ?)",
+			ib.Id, nil, 100, 100).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	traffic := []xray.ClientTraffic{
+		{InboundId: inbounds[0].Id, Email: meteredEmail, Up: 9, Down: 1, Total: 10},
+		{InboundId: inbounds[0].Id, Email: "", Up: 100, Total: 100},
+	}
+	if err := db.Create(&traffic).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	now := db.NowFunc()
+	freshSince := globalTrafficFreshSince(now)
+	index, err := buildInboundDisplayTrafficIndex(db, []int{inbounds[0].Id, inbounds[1].Id}, freshSince)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(index.counters) != 1 {
+		t.Fatalf("got %d indexed counters, want only the named counter", len(index.counters))
+	}
+	wantTraffic := inboundsummary.Traffic{Up: 9, Down: 1, Total: 10}
+	if got := index.lookupFor(inbounds[0].Id)(meteredEmail); got != wantTraffic {
+		t.Fatalf("named counter = %+v, want %+v", got, wantTraffic)
+	}
+
+	svc := &InboundService{}
+	rows, err := svc.GetInboundSummaries(t.Context(), owner)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("summary returned %d rows, error %v", len(rows), err)
+	}
+	wantCounts := map[int]inboundsummary.Counts{
+		inbounds[0].Id: {Total: 1, Depleted: 1},
+		inbounds[1].Id: {Total: 1, Active: 1},
+	}
+	for _, row := range rows {
+		if want, ok := wantCounts[row.ID]; !ok || row.Counts != want {
+			t.Fatalf("inbound %d counts = %+v, want %+v", row.ID, row.Counts, want)
+		}
+	}
+	query, err := inbounddetails.Parse("depleted", "1", "50", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badge, err := svc.legacyInboundBadgePage(db, &inbounds[0], query, nil, now.UnixMilli(), freshSince, 0, 0)
+	if err != nil || badge.total != 1 || len(badge.items) != 1 || badge.items[0].Email != meteredEmail {
+		t.Fatalf("legacy badge = %+v, err = %v; want the named depleted member", badge, err)
+	}
+}
+
+func testInboundSummaryCacheOrder(t *testing.T) {
+	db := database.GetDB()
+	const owner = 91
+	const settings = `{"clients":[{"email":"x","Enable":true},{"Email":"y","Enable":true},{"Email":"ignored","email":"z","enable":false,"enabl\u0065":"true"},{"email":"depleted","enable":1},{"email":"off","enable":0},{"email":7,"enable":true},null,42,{}]}`
+	inbound := model.Inbound{UserId: owner, Tag: "cache-order", Protocol: model.VLESS, Enable: true, Settings: settings}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: "depleted", Up: 2, Total: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	want := inboundsummary.Counts{Total: 7, Active: 1, Disabled: 2, Depleted: 1}
+	read := func(want inboundsummary.Counts) inboundsummary.Row {
+		t.Helper()
+		rows, err := svc.GetInboundSummaries(t.Context(), owner)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("summary rows = %v, err = %v", rows, err)
+		}
+		if rows[0].Counts != want {
+			t.Fatalf("summary counts = %+v, want %+v", rows[0].Counts, want)
+		}
+		return rows[0]
+	}
+	cold := read(want)
+	read(want)
+
+	var row model.Inbound
+	if err := db.First(&row, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	key := slimSettingsKey{db, row.Id, row.SnapshotRevision}
+	slimSettingsCache.Lock()
+	elem := slimSettingsCache.entries[key]
+	if elem != nil {
+		slimSettingsCache.bytes -= slimSettingsCache.recency.Remove(elem).(slimSettingsEntry).bytes
+		delete(slimSettingsCache.entries, key)
+	}
+	slimSettingsCache.Unlock()
+	if elem == nil {
+		t.Fatal("summary did not populate the revision cache")
+	}
+	if rows, err := svc.GetInboundsSlim(owner); err != nil || len(rows) != 1 {
+		t.Fatalf("could not prime Slim: %v", err)
+	}
+	for range 2 {
+		got := read(want)
+		if !reflect.DeepEqual(got.Online, cold.Online) || got.OnlineAttribution != cold.OnlineAttribution ||
+			got.NextRefreshAt != cold.NextRefreshAt {
+			t.Fatalf("presence or scheduling changed: cold %+v, Slim-primed %+v", cold, got)
+		}
+	}
+	if err := db.Exec("UPDATE inbounds SET settings = ? WHERE id = ?",
+		`{"clients":[{"email":"x","enable":true}]}`, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(inboundsummary.Counts{Total: 1, Active: 1})
+}
+
+func TestInboundDisplayTrafficIndexSparseFallbackAndMultiUserIsolation(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	ownerIb := model.Inbound{
+		UserId: 1, Tag: "u1-home", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"shared@example.test","enable":true}]}`,
+	}
+	siblingIb := model.Inbound{
+		UserId: 1, Tag: "u1-sibling", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"shared@example.test","enable":true}]}`,
+	}
+	otherUserIb := model.Inbound{
+		UserId: 2, Tag: "u2-other", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"other@example.test","enable":true}]}`,
+	}
+	for _, ib := range []*model.Inbound{&ownerIb, &siblingIb, &otherUserIb} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := model.ClientRecord{Email: "shared@example.test", Enable: true}
+	other := model.ClientRecord{Email: "other@example.test", Enable: true}
+	if err := db.Create(&shared).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	links := []model.ClientInbound{
+		{InboundId: ownerIb.Id, ClientId: shared.Id},
+		{InboundId: siblingIb.Id, ClientId: shared.Id},
+		{InboundId: otherUserIb.Id, ClientId: other.Id},
+	}
+	if err := db.Create(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	traffics := []xray.ClientTraffic{
+		{InboundId: ownerIb.Id, Email: shared.Email, Total: 100, Up: 100, Enable: true},
+		{InboundId: otherUserIb.Id, Email: other.Email, Total: 100, Up: 100, Enable: true},
+	}
+	if err := db.Create(&traffics).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	idx, err := buildInboundDisplayTrafficIndex(db, []int{ownerIb.Id, siblingIb.Id}, globalTrafficFreshSince(db.NowFunc()))
+	if err != nil {
+		t.Fatalf("buildInboundDisplayTrafficIndex: %v", err)
+	}
+	if got := idx.lookupFor(siblingIb.Id)("shared@example.test"); got.Up != 100 || got.Total != 100 {
+		t.Fatalf("shared sibling traffic = %+v, want up=100 total=100", got)
+	}
+	if got := idx.lookupFor(siblingIb.Id)("other@example.test"); got != (inboundsummary.Traffic{}) {
+		t.Fatalf("other user traffic leaked into user 1 index: %+v", got)
+	}
+	if idx.linkedBits == nil {
+		t.Fatal("dense builder did not allocate a bitset")
+	}
+	idx, err = buildInboundDisplayTrafficIndexWithBudget(db, []int{ownerIb.Id, siblingIb.Id}, globalTrafficFreshSince(db.NowFunc()), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.linkedSparse == nil || idx.linkedBits != nil {
+		t.Fatal("builder did not select sparse storage")
+	}
+	if got := idx.lookupFor(siblingIb.Id)("shared@example.test"); got.Up != 100 || got.Total != 100 {
+		t.Fatalf("sparse fallback traffic = %+v, want up=100 total=100", got)
+	}
+}
+
+func TestInboundSummaryFallbackMetadata(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	master := model.Inbound{
+		UserId: 1, Tag: "master", Protocol: model.VLESS,
+		Settings:       `{"clients":[],"fallbacks":[{"dest":80},{"dest":"@ws"},{"dest":"@remote"}]}`,
+		StreamSettings: `{"network":"tcp","security":"tls"}`,
+	}
+	ws := model.Inbound{
+		UserId: 1, Tag: "ws", Listen: "@ws", Protocol: model.VLESS,
+		Settings:       `{"clients":[{"email":"fixture@example.test","enable":true}]}`,
+		StreamSettings: `{"network":"ws","wsSettings":{"path":"/ws"},"tlsSettings":{"serverName":"child.example.test","alpn":["http/1.1"],"privateKey":"not-in-summary"}}`,
+	}
+	remote := model.Inbound{UserId: 1, Tag: "remote", Listen: "@remote", Protocol: model.VLESS, NodeID: new(7)}
+	managed := model.Inbound{UserId: 1, Tag: "managed", Listen: "@ws", Protocol: model.VLESS}
+	for _, ib := range []*model.Inbound{&master, &ws, &remote, &managed} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.InboundFallback{MasterId: master.Id, ChildId: managed.Id, Path: "/managed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	for range 2 {
+		rows, err := svc.GetInboundSummaries(t.Context(), 1)
+		if err != nil || len(rows) != 4 {
+			t.Fatalf("summary rows: %d, %v", len(rows), err)
+		}
+		byTag := make(map[string]inboundsummary.Row, len(rows))
+		for _, row := range rows {
+			byTag[row.Tag] = row
+		}
+		got := byTag["ws"]
+		want := inboundsummary.InboundSummaryFallbackDefaults{Name: "child.example.test", ALPN: "http/1.1", Path: "/ws"}
+		if got.LegacyFallbackMasterID != master.Id || got.FallbackDefaults == nil || *got.FallbackDefaults != want {
+			t.Fatalf("unexpected fallback metadata: %+v, %+v", got, got.FallbackDefaults)
+		}
+		if row := byTag["managed"]; row.FallbackParent == nil || row.FallbackParent.Path != "/managed" || row.LegacyFallbackMasterID != 0 {
+			t.Fatalf("managed fallback must take precedence: %+v", row)
+		}
+		if byTag["remote"].LegacyFallbackMasterID != 0 {
+			t.Fatal("local fallback leaked to a remote node")
+		}
+		wire, err := json.Marshal(rows)
+		if err != nil || strings.Contains(string(wire), "not-in-summary") {
+			t.Fatalf("unexpected summary payload: %v", err)
+		}
 	}
 }

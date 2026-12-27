@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -258,8 +257,8 @@ func TestInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T) {
 func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed bool) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-delete-reconcile.db")
 	const movingTag, siblingTag, email = "moving", "sibling", "moving@example.test"
-	remarks := make(chan string, 4)
-	caps := wirecodec.CapScopedInboundRemark + "," + wirecodec.CapBoundClientDelete
+	pushes := make(chan string, 4)
+	caps := wirecodec.CapBoundClientDelete
 	if typed {
 		caps += "," + wirecodec.CapProtobuf
 	}
@@ -278,32 +277,10 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 			if wantProto {
 				reply.Obj = &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(options)}
 			}
-		case "/panel/api/inbounds/101/guardedRemark", "/panel/api/inbounds/102/guardedRemark":
-			var tag string
-			var fenceEmails []string
-			if typed {
-				if !wantProto || !wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
-					t.Error("guarded remark did not negotiate Protobuf")
-				}
-				raw, err := io.ReadAll(r.Body)
-				var request nodepb.GuardedRemarkRequest
-				if err != nil || proto.Unmarshal(raw, &request) != nil {
-					t.Error("invalid typed guarded remark request")
-				}
-				tag, fenceEmails = request.Tag, request.DeleteFenceEmails
-				reply.Obj = &nodepb.Envelope_GuardedRemark{GuardedRemark: &nodepb.GuardedRemarkResult{}}
-			} else {
-				if err := r.ParseForm(); err != nil || wantProto {
-					t.Error("invalid legacy guarded remark request")
-				}
-				tag, fenceEmails = r.PostFormValue("tag"), r.PostForm["deleteFenceEmail"]
-			}
-			if !slices.Contains(fenceEmails, email) {
-				t.Error("guarded remark lost the pending delete identity")
-			}
-			remarks <- tag
+		case "/panel/api/inbounds/update/102":
+			pushes <- siblingTag
 		default:
-			t.Errorf("reconcile sent an unsafe request while the queue was pending: %s %s", r.Method, r.URL.Path)
+			t.Errorf("reconcile reached the moving inbound or a fenced deletion: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected route", http.StatusBadRequest)
 			return
 		}
@@ -322,7 +299,7 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 	t.Cleanup(peer.Close)
 	node := reconcileTestNode(t, peer, "destination", "all", nil)
 	moving := model.Inbound{Tag: movingTag, Port: 4443, Protocol: model.VLESS, NodeID: &node.Id, Remark: "moving desired"}
-	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, Remark: "sibling desired"}
+	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, Remark: "sibling desired", Settings: `{"clients":[]}`}
 	client := model.ClientRecord{Email: email, UUID: uuid.NewString()}
 	destination := model.Node{Name: "other-node", Address: "192.0.2.2", Port: 2053, Enable: true}
 	receiver := model.Inbound{UserId: 42, Tag: "receiver-participant", Port: 4445, Protocol: model.VLESS, Settings: `{"clients":[]}`}
@@ -353,8 +330,8 @@ func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed boo
 		!errors.Is(err, ErrNodeClientDeleteCoolingDown) {
 		t.Fatalf("reconcile lost the reservation or queue retry: %v", err)
 	}
-	if len(remarks) != 1 || <-remarks != siblingTag {
-		t.Fatal("only the unrelated inbound should receive guarded remark repair")
+	if len(pushes) != 1 || <-pushes != siblingTag {
+		t.Fatal("only the inbound that is not moving should be pushed")
 	}
 	var untouched []model.NodePendingClientDelete
 	if err := db.Order("email").Find(&untouched).Error; err != nil || !slices.Equal(untouched, []model.NodePendingClientDelete{queued[1], queued[0]}) {

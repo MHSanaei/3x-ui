@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestConnectionForOpenVPNIncludesDownloadableProfile(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	dir := t.TempDir()
 	inbound := &model.Inbound{Id: 41, Tag: "in-1194-openvpn", Remark: "Office VPN", Protocol: model.OpenVPN, Port: 1194, Enable: true, Settings: `{"transport":"tcp","ipv4PoolCidr":"10.66.0.0/16"}`}
 	client := model.Client{Email: "alice@example.test", Password: "s3cret-Pass"}

@@ -24,12 +24,27 @@ import (
 var xraySourceArchiveURL = "https://github.com/XTLS/Xray-core/archive/refs/tags/%s.tar.gz"
 var xrayCorePatchBuild = buildPatchedXrayCore
 
+// Pinned SHA-256 digests of official Xray source archives the cutoff patch supports.
+var xraySourceArchiveSHA256 = map[string]string{
+	"26.12.22": "afc60fed6a42fe60e9206ebf29a3137a84367ab7df68c9e99dee5acbd8e9152f",
+}
+
 const maxXraySourceArchiveBytes int64 = 256 << 20
+
+func pinnedXraySourceSHA256(version string) (string, bool) {
+	normalized := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	digest, ok := xraySourceArchiveSHA256[normalized]
+	return digest, ok
+}
 
 // buildPatchedXrayCore fetches the requested Xray source, applies the session-cutoff patch, and builds it.
 func buildPatchedXrayCore(version, stagedOfficial string) (string, error) {
 	if abs, err := filepath.Abs(stagedOfficial); err == nil {
 		stagedOfficial = abs
+	}
+	expectedSHA256, ok := pinnedXraySourceSHA256(version)
+	if !ok {
+		return "", fmt.Errorf("Xray version %q is not supported by the targeted-cutoff patch: no pinned source archive checksum", version)
 	}
 	goBin, err := findGoBinary()
 	if err != nil {
@@ -61,6 +76,13 @@ func buildPatchedXrayCore(version, stagedOfficial string) (string, error) {
 	}
 	if n > maxXraySourceArchiveBytes {
 		return "", errors.New("download Xray source: archive too large")
+	}
+	actualSHA256, err := fileSHA256(archivePath)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(actualSHA256, expectedSHA256) {
+		return "", fmt.Errorf("Xray %s source archive checksum mismatch: got sha256=%s, want sha256=%s", version, actualSHA256, expectedSHA256)
 	}
 	tree, err := os.MkdirTemp("", "xray-patch-*")
 	if err != nil {
@@ -116,7 +138,7 @@ func goBuildEnvironment(goos, goarch string) []string {
 	_ = os.MkdirAll(filepath.Join(cacheRoot, "gocache"), 0o755)
 	blocked := map[string]bool{
 		"CGO_ENABLED": true, "GOOS": true, "GOARCH": true, "HOME": true,
-		"GOPATH": true, "GOMODCACHE": true, "GOCACHE": true, "GOPROXY": true,
+		"GOPATH": true, "GOMODCACHE": true, "GOCACHE": true,
 	}
 	env := make([]string, 0, len(os.Environ())+8)
 	for _, kv := range os.Environ() {
@@ -126,7 +148,7 @@ func goBuildEnvironment(goos, goarch string) []string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOPROXY=https://goproxy.cn,direct")
+	env = append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	home := os.Getenv("HOME")
 	if home == "" {
 		if current, err := user.Current(); err == nil {
@@ -156,12 +178,10 @@ func findGoBinary() (string, error) {
 	if path, err := exec.LookPath("go"); err == nil {
 		return path, nil
 	}
-	for _, candidate := range []string{"/usr/local/go/bin/go", "/tmp/go/bin/go"} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, nil
-		}
+	if info, err := os.Stat("/usr/local/go/bin/go"); err == nil && !info.IsDir() {
+		return "/usr/local/go/bin/go", nil
 	}
-	return "", errors.New("Go toolchain not found; set XUI_GO_BIN to build the patched Xray core")
+	return "", errors.New("Go toolchain not found; install Go or set XUI_GO_BIN to build the patched Xray core")
 }
 
 func extractTarGz(archivePath, dest string) error {

@@ -69,6 +69,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/traffic/:email", a.getTrafficByEmail)
 	g.GET("/usageHistory/:email", a.getUsageHistory)
 	g.GET("/subLinks/:subId", a.getSubLinks)
+	g.GET("/subscription/download/:subId", a.downloadSubscription)
 	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
 	g.GET("/virtualConnections/:email", a.getVirtualConnections)
 	g.GET("/links/:email", a.getClientLinks)
@@ -430,7 +431,7 @@ func (a *ClientController) delete(c *gin.Context) {
 		}
 		needRestart, err = clientSvc.DeleteBoundNodeClient(deleteCtx, &a.inboundService, email, c.Query("identity"), id)
 	} else {
-		if handled, derr := clientSvc.DeleteVirtualClientContext(deleteCtx, email); handled {
+		if handled, derr := clientSvc.DeleteVirtualClientContext(deleteCtx, email, keepTraffic); handled {
 			if derr == nil {
 				notifyClientsChanged()
 			}

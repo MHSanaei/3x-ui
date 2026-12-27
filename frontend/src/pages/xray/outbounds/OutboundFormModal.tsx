@@ -555,8 +555,7 @@ export default function OutboundFormModal({
                           id="protocol"
                           disabled={protocol === 'openvpn' && (editingOpenVPN || !!initialProtocol)}
                           options={PROTOCOL_OPTIONS.filter(
-                            ({ value }) =>
-                              value !== 'openvpn' || !!openvpnEnabled || protocol === 'openvpn',
+                            ({ value }) => value !== 'openvpn' || protocol === 'openvpn',
                           )}
                         />
                       </FormField>
@@ -756,24 +755,18 @@ export default function OutboundFormModal({
                         )}
 
                       {protocol !== 'openvpn' && (
-                        <Controller
-                          control={methods.control}
-                          name="streamSettings.finalmask"
-                          render={({ field }) => (
-                            <FinalMaskField
-                              key={`${protocol}:${network}`}
-                              value={field.value}
-                              onChange={field.onChange}
-                              network={network}
-                              protocol={protocol}
-                              onKcpMtu={(mtu) =>
-                                methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
-                                  shouldDirty: true,
-                                })
-                              }
-                            />
-                          )}
-                        />
+                        <FormField name={['streamSettings', 'finalmask']} noStyle>
+                          <FinalMaskField
+                            key={`${protocol}:${network}`}
+                            network={network}
+                            protocol={protocol}
+                            onKcpMtu={(mtu) =>
+                              methods.setValue('streamSettings.kcpSettings.mtu', mtu, {
+                                shouldDirty: true,
+                              })
+                            }
+                          />
+                        </FormField>
                       )}
 
                       <MultiplexForm protocol={protocol} network={network} flow={flow} />

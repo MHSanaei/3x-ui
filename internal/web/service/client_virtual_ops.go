@@ -119,7 +119,7 @@ func (s *ClientService) UpdateVirtualClientJSON(email string, body []byte) (bool
 	return true, false, s.RefreshVirtualInbounds(ids)
 }
 
-func (s *ClientService) DeleteVirtualClientContext(ctx context.Context, email string) (bool, error) {
+func (s *ClientService) DeleteVirtualClientContext(ctx context.Context, email string, keepTraffic bool) (bool, error) {
 	if email == "" {
 		return false, nil
 	}
@@ -141,7 +141,9 @@ func (s *ClientService) DeleteVirtualClientContext(ctx context.Context, email st
 	}); err != nil {
 		return true, err
 	}
-	_ = database.GetDB().Exec("DELETE FROM client_traffics WHERE email = ?", email).Error
+	if !keepTraffic {
+		_ = database.GetDB().Exec("DELETE FROM client_traffics WHERE email = ?", email).Error
+	}
 	return true, s.RefreshVirtualInbounds(ids)
 }
 

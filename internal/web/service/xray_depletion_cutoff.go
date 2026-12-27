@@ -3,9 +3,13 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -20,6 +24,38 @@ var processExecutableIdentity = func(process *xray.Process) string {
 
 var processXrayVersion = func(process *xray.Process) string {
 	return process.GetXrayVersion()
+}
+
+const installedCutoffDigestFile = "xray-cutoff.sha256"
+
+var readRecordedCutoffDigest = readInstalledCutoffDigest
+
+func installedCutoffDigestPath() string {
+	return filepath.Join(config.GetBinFolderPath(), installedCutoffDigestFile)
+}
+
+func readInstalledCutoffDigest() string {
+	raw, err := os.ReadFile(installedCutoffDigestPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// recordInstalledCutoffDigest proves which binary the cutoff source patch produced.
+func recordInstalledCutoffDigest(patched bool, target string) error {
+	path := installedCutoffDigestPath()
+	if !patched {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	digest, err := fileSHA256(target)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(digest+"\n"), 0o644)
 }
 
 // Xray 26.12.22 added account-context cancellation to RemoveUser across multi-user proxies.
@@ -57,7 +93,14 @@ func processHasBroadTargetedCutoff(process *xray.Process) bool {
 	if process == nil || !process.IsRunning() || process.Retired() {
 		return false
 	}
-	return xrayVersionSupportsBroadTargetedCutoff(processXrayVersion(process))
+	if !xrayVersionSupportsBroadTargetedCutoff(processXrayVersion(process)) {
+		return false
+	}
+	recorded := strings.TrimSpace(readRecordedCutoffDigest())
+	if recorded == "" {
+		return false
+	}
+	return processExecutableIdentity(process) == "sha256:"+recorded
 }
 
 func processSupportsTargetedCutoff(process *xray.Process) bool {

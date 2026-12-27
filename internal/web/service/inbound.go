@@ -31,6 +31,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/virtualtunnel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -55,6 +56,16 @@ type InboundService struct {
 	// ArmRestart, when set by an HTTP handler, arms pending Xray restart before a pending receipt releases waiters.
 	ArmRestart func()
 }
+
+// Virtual daemon lifecycle hooks, overridable by tests.
+var (
+	virtualTunnelValidateInbound  = virtualtunnel.ValidateInbound
+	virtualTunnelPrepareInbound   = virtualtunnel.PrepareInbound
+	virtualTunnelStartInbound     = virtualtunnel.StartInbound
+	virtualTunnelStopInbound      = virtualtunnel.StopInbound
+	virtualTunnelCleanupInbound   = virtualtunnel.CleanupInbound
+	virtualTunnelReconcileInbound = virtualtunnel.ReconcileInbound
+)
 
 func (s *InboundService) clientSyncService() *ClientService {
 	cs := s.clientService
@@ -788,12 +799,22 @@ func (s *InboundService) GetClientsBySubId(inboundId int, subId string, observe 
 	return s.clientService.ListForInboundBySubId(nil, inboundId, subId, observe)
 }
 
+// GetClientsBySubIdWithContext is GetClientsBySubId with a request-local DB read.
+func (s *InboundService) GetClientsBySubIdWithContext(ctx context.Context, inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
+	return s.clientService.ListForInboundBySubId(database.GetDB().WithContext(ctx), inboundId, subId, observe)
+}
+
 // ListClientsForInbound returns every client attached to the inbound from the
 // normalized clients tables — the same source the running Xray config uses —
 // instead of parsing the embedded settings JSON, which can hold a stale UUID
 // after a client identity change (#6436).
 func (s *InboundService) ListClientsForInbound(inboundId int) ([]model.Client, error) {
 	return s.clientService.ListForInbound(nil, inboundId)
+}
+
+// ListClientsForInboundWithContext is ListClientsForInbound with a request-local DB read.
+func (s *InboundService) ListClientsForInboundWithContext(ctx context.Context, inboundId int) ([]model.Client, error) {
+	return s.clientService.ListForInbound(database.GetDB().WithContext(ctx), inboundId)
 }
 
 func (s *InboundService) GetAllEmails() ([]string, error) {
@@ -810,33 +831,156 @@ func (s *InboundService) GetAllEmails() ([]string, error) {
 	return emails, nil
 }
 
-// emailSubIDsForClients returns lower(email)→subId for just the emails being
-// checked. One clients row owns an email's identity, so the answer no longer
-// needs a scan of every inbound's settings JSON (#6252).
-func (s *InboundService) emailSubIDsForClients(clients []model.Client) (map[string]string, error) {
+type existingClientIdentity struct {
+	Email     string
+	SubID     string `gorm:"column:sub_id"`
+	CreatedAt int64  `gorm:"column:created_at"`
+	Ambiguous bool   `gorm:"-"`
+}
+
+func loadExistingClientIdentities(db *gorm.DB, clients []model.Client) (map[string]existingClientIdentity, error) {
 	emails := make([]string, 0, len(clients))
 	for i := range clients {
-		emails = append(emails, clients[i].Email)
-	}
-	result := make(map[string]string, len(emails))
-	db := database.GetDB()
-	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
-		var rows []struct {
-			Email string
-			SubID string `gorm:"column:sub_id"`
+		if clients[i].Email != "" {
+			emails = append(emails, clients[i].Email)
 		}
-		err := db.Model(&model.ClientRecord{}).
-			Select("email, sub_id").
+	}
+	result := make(map[string]existingClientIdentity, len(emails))
+	if len(emails) == 0 {
+		return result, nil
+	}
+	for _, batch := range chunkStrings(EmailSpellings(emails), sqlInChunk) {
+		var rows []existingClientIdentity
+		if err := db.Model(&model.ClientRecord{}).
+			Select("email, sub_id, created_at").
 			Where("LOWER(email) IN ? OR email IN ?", batch, batch).
-			Scan(&rows).Error
-		if err != nil {
+			Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			result[strings.ToLower(r.Email)] = r.SubID
+			key := strings.ToLower(r.Email)
+			if prev, exists := result[key]; exists {
+				if prev.Email != r.Email {
+					prev.Ambiguous = true
+					result[key] = prev
+				}
+				continue
+			}
+			result[key] = r
 		}
 	}
 	return result, nil
+}
+
+// emailIdentitiesForClients returns lower(email)→identity for just the checked
+// emails using the clients table instead of scanning every inbound's JSON (#6252).
+func (s *InboundService) emailIdentitiesForClients(clients []model.Client) (map[string]existingClientIdentity, error) {
+	return loadExistingClientIdentities(database.GetDB(), clients)
+}
+
+// normalizeImportedInboundClientsTx revalidates reuse inside tx and returns the
+// exact original→canonical email mappings for validated reused clients.
+func normalizeImportedInboundClientsTx(tx *gorm.DB, clients []model.Client, rawCreatedAt []int64, now int64) (map[string]string, map[string]string, bool, error) {
+	txIdentities, err := loadExistingClientIdentities(tx, clients)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if existEmail := checkEmailsExistAgainstIdentities(clients, txIdentities); existEmail != "" {
+		return nil, nil, false, common.NewError("Duplicate email:", existEmail)
+	}
+	seenLower := make(map[string]string, len(clients))
+	var canonicalByOriginal map[string]string
+	var canonicalByLower map[string]string
+	changed := false
+	for i := range clients {
+		orig := clients[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if prevOrig, dup := seenLower[lower]; dup && prevOrig != orig {
+			return nil, nil, false, common.NewError("Duplicate email:", orig)
+		}
+		seenLower[lower] = orig
+		rec, ok := txIdentities[lower]
+		if !ok {
+			continue
+		}
+		incomingTs := clients[i].CreatedAt
+		if i < len(rawCreatedAt) && rawCreatedAt[i] == 0 {
+			incomingTs = 0
+		}
+		nextCreated := reuseExistingClientCreatedAt(rec.CreatedAt, incomingTs)
+		if nextCreated == 0 {
+			nextCreated = now
+		}
+		if rec.Email != orig {
+			if canonicalByOriginal == nil {
+				canonicalByOriginal = make(map[string]string)
+				canonicalByLower = make(map[string]string)
+			}
+			canonicalByOriginal[orig] = rec.Email
+			canonicalByLower[lower] = rec.Email
+			clients[i].Email = rec.Email
+			changed = true
+		}
+		if nextCreated != clients[i].CreatedAt {
+			clients[i].CreatedAt = nextCreated
+			changed = true
+		}
+	}
+	return canonicalByOriginal, canonicalByLower, changed, nil
+}
+
+// applyCanonicalImportClientStats maps associated imported stats onto validated
+// canonical emails and rejects ambiguous case collisions before persistence.
+func applyCanonicalImportClientStats(stats []xray.ClientTraffic, canonicalByOriginal, canonicalByLower map[string]string) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	seenLower := make(map[string]string, len(stats))
+	for i := range stats {
+		orig := stats[i].Email
+		if orig == "" {
+			continue
+		}
+		lower := strings.ToLower(orig)
+		if canon, ok := canonicalByOriginal[orig]; ok {
+			stats[i].Email = canon
+		} else if canon, ok := canonicalByLower[lower]; ok && orig != canon {
+			return common.NewError("Duplicate email:", orig)
+		}
+		if prevOrig, dup := seenLower[lower]; dup && (prevOrig != orig || canonicalByLower[lower] != "") {
+			return common.NewError("Duplicate email:", stats[i].Email)
+		}
+		seenLower[lower] = orig
+	}
+	return nil
+}
+
+func replaceInboundSettingsClients(rawSettings string, clients []model.Client) (string, error) {
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(rawSettings), &settings); err != nil || settings == nil {
+		return rawSettings, err
+	}
+	entries, ok := settings["clients"].([]any)
+	if !ok || len(entries) != len(clients) {
+		settings["clients"] = clients
+	} else {
+		for i := range clients {
+			if cm, ok := entries[i].(map[string]any); ok {
+				cm["email"] = clients[i].Email
+				cm["created_at"] = clients[i].CreatedAt
+				entries[i] = cm
+			}
+		}
+		settings["clients"] = entries
+	}
+	bs, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(bs), nil
 }
 
 // normalizeStreamSettings clears StreamSettings for protocols that don't use it and stores the rest
@@ -1580,6 +1724,14 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if inbound.NodeID != nil {
+			return inbound, false, common.NewErrorf("%s inbounds cannot be assigned to a node", inbound.Protocol)
+		}
+		if err := virtualTunnelValidateInbound(inbound); err != nil {
+			return inbound, false, err
+		}
+	}
 	canonicalizeSettingsUsers(inbound)
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
@@ -1644,8 +1796,10 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
-	if err := validateInboundCoreBuild(inbound, nil); err != nil {
-		return inbound, false, err
+	if !virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if err := validateInboundCoreBuild(inbound, nil); err != nil {
+			return inbound, false, err
+		}
 	}
 	dropUnusableMixedIP(inbound)
 	if err := s.validateNodeTrafficReset(inbound, nil); err != nil {
@@ -1684,11 +1838,11 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			return inbound, false, err
 		}
 	}
-	existEmail, err := s.clientService.checkEmailsExistForClients(s, clients)
+	existingIdentities, err := s.emailIdentitiesForClients(clients)
 	if err != nil {
 		return inbound, false, err
 	}
-	if existEmail != "" {
+	if existEmail := checkEmailsExistAgainstIdentities(clients, existingIdentities); existEmail != "" {
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
 	}
 
@@ -1701,11 +1855,15 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		}
 	}
 
-	// Ensure created_at and updated_at on clients in settings
+	// Ensure created_at and updated_at on clients in settings and normalized delta match.
+	now := time.Now().Unix() * 1000
+	rawCreatedAt := make([]int64, len(clients))
+	for i := range clients {
+		rawCreatedAt[i] = clients[i].CreatedAt
+	}
 	if len(clients) > 0 {
 		var settings map[string]any
 		if err2 := json.Unmarshal([]byte(inbound.Settings), &settings); err2 == nil && settings != nil {
-			now := time.Now().Unix() * 1000
 			updatedClients := make([]model.Client, 0, len(clients))
 			for _, c := range clients {
 				if c.CreatedAt == 0 {
@@ -1717,6 +1875,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 			settings["clients"] = updatedClients
 			if bs, err3 := json.MarshalIndent(settings, "", "  "); err3 == nil {
 				inbound.Settings = string(bs)
+				clients = updatedClients
 			} else {
 				logger.Debug("Unable to marshal inbound settings with timestamps:", err3)
 			}
@@ -1749,8 +1908,38 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 
 	needRestart := false
 	var postCommitApply func()
-	clientEmails := clientEmailsFromClients(clients)
+	baseInboundID := inbound.Id
+	baseSettings := inbound.Settings
+	baseClients := slices.Clone(clients)
+	baseStats := slices.Clone(inbound.ClientStats)
 	err = runSerializedTxAdmitted(ctx, s.FromNodeSync, func(tx *gorm.DB) error {
+		inbound.Id = baseInboundID
+		inbound.Settings = baseSettings
+		txClients := slices.Clone(baseClients)
+		txStats := slices.Clone(baseStats)
+		inbound.ClientStats = txStats
+		if !s.FromNodeSync {
+			var canonicalByOriginal, canonicalByLower map[string]string
+			var changed bool
+			if len(txClients) > 0 {
+				var normErr error
+				canonicalByOriginal, canonicalByLower, changed, normErr = normalizeImportedInboundClientsTx(tx, txClients, rawCreatedAt, now)
+				if normErr != nil {
+					return normErr
+				}
+			}
+			if err := applyCanonicalImportClientStats(txStats, canonicalByOriginal, canonicalByLower); err != nil {
+				return err
+			}
+			if changed {
+				updatedSettings, sErr := replaceInboundSettingsClients(baseSettings, txClients)
+				if sErr != nil {
+					return sErr
+				}
+				inbound.Settings = updatedSettings
+			}
+		}
+		clientEmails := clientEmailsFromClients(txClients)
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1826,7 +2015,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		for _, client := range clients {
+		for _, client := range txClients {
 			if statEmails[client.Email] {
 				continue
 			}
@@ -1834,7 +2023,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, txClients); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
@@ -1849,7 +2038,7 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 				return err
 			}
 		}
-		if inbound.Enable {
+		if inbound.Enable && !virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
 			if inbound.NodeID != nil {
 				markDirty = true
 			} else {
@@ -1901,6 +2090,17 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 		postCommitApply()
 	}
 
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) {
+		if _, err := virtualTunnelPrepareInbound(inbound); err != nil {
+			return inbound, false, fmt.Errorf("failed to prepare tunnel: %w", err)
+		}
+		if inbound.Enable {
+			if err := virtualTunnelStartInbound(inbound); err != nil {
+				return inbound, false, fmt.Errorf("failed to start tunnel: %w", err)
+			}
+		}
+	}
+
 	// A routed mtproto inbound is not an Xray inbound itself, so the runtime
 	// push above only (re)starts the mtg sidecar. The egress SOCKS bridge lives
 	// in the generated config, so force a regen to wire it in.
@@ -1909,6 +2109,21 @@ func (s *InboundService) AddInboundContext(ctx context.Context, inbound *model.I
 	}
 
 	return inbound, needRestart, err
+}
+
+// CheckInboundPortConflict reports a port or listener conflict for an inbound.
+func (s *InboundService) CheckInboundPortConflict(inbound *model.Inbound) error {
+	if inbound == nil {
+		return errors.New("inbound is nil")
+	}
+	conflict, err := checkPortConflictTx(database.GetDB(), inbound, inbound.Id)
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return common.NewError(conflict.String())
+	}
+	return nil
 }
 
 func differentInboundHosts(a, b *int) bool {
@@ -1936,9 +2151,12 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	var postCommitApply, nodePush func()
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
+	localVirtual := loadErr == nil && ib.NodeID == nil && virtualtunnel.IsVirtualInboundProtocol(ib.Protocol)
 	if loadErr == nil {
 		shouldPushToRuntime := ib.NodeID != nil || ib.Enable
-		if shouldPushToRuntime {
+		if localVirtual {
+			postCommitApply = func() { virtualTunnelCleanupInbound(ib.Id) }
+		} else if shouldPushToRuntime {
 			if ib.NodeID != nil {
 				rt, push, _, perr := s.nodePushPlan(&ib)
 				if perr != nil {
@@ -2001,14 +2219,14 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if postCommitApply != nil {
 		postCommitApply()
 	}
-	if loadErr == nil && ib.NodeID == nil {
+	if loadErr == nil && ib.NodeID == nil && !localVirtual {
 		if ib.Enable && needRestart {
 			noteLocalXrayRevocation(&ib)
 		} else {
 			xrayState.noteConfigChange()
 		}
 	}
-	if loadErr == nil && ib.Tag != "" {
+	if loadErr == nil && ib.Tag != "" && !localVirtual {
 		if routingChanged, syncErr := (&XraySettingService{}).RemoveInboundTagReferences(ib.Tag); syncErr != nil {
 			logger.Warning("DelInbound: sync routing on inbound delete failed:", syncErr)
 		} else if routingChanged {
@@ -2227,6 +2445,15 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	if inbound.Enable == enable {
 		return false, nil
 	}
+	localVirtual := inbound.NodeID == nil && virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol)
+	if localVirtual && enable {
+		if err := virtualTunnelValidateInbound(inbound); err != nil {
+			return false, err
+		}
+		if _, err := virtualTunnelPrepareInbound(inbound); err != nil {
+			return false, fmt.Errorf("failed to prepare tunnel: %w", err)
+		}
+	}
 	stream := inbound.StreamSettings
 	if enable {
 		if err := validateInboundTLSCertificates(stream, inbound.NodeID == nil); err != nil {
@@ -2288,6 +2515,18 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		return false, err
 	}
 	if !changed {
+		return false, nil
+	}
+	if localVirtual {
+		inbound.Enable = enable
+		if enable {
+			if err := virtualTunnelStartInbound(inbound); err != nil {
+				_ = database.GetDB().Model(&model.Inbound{}).Where("id = ?", id).Update("enable", false).Error
+				return false, fmt.Errorf("failed to start tunnel: %w", err)
+			}
+		} else if err := virtualTunnelStopInbound(inbound.Id); err != nil {
+			return false, fmt.Errorf("failed to stop tunnel: %w", err)
+		}
 		return false, nil
 	}
 	if inbound.NodeID == nil {
@@ -2454,7 +2693,15 @@ func (s *InboundService) UpdateInboundContext(ctx context.Context, inbound *mode
 	}
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
+	requestedNodeID := inbound.NodeID
 	inbound.NodeID = oldInbound.NodeID
+	if (virtualtunnel.IsVirtualInboundProtocol(oldInbound.Protocol) || virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol)) &&
+		oldInbound.Protocol != inbound.Protocol {
+		return inbound, false, errors.New("virtual tunnel protocol can not be changed here")
+	}
+	if virtualtunnel.IsVirtualInboundProtocol(inbound.Protocol) && (inbound.NodeID != nil || requestedNodeID != nil) {
+		return inbound, false, common.NewErrorf("%s inbounds cannot be assigned to a node", inbound.Protocol)
+	}
 	// Operator edits keep the persisted enable flag. Node pushes carry the desired flag.
 	if !s.FromNodeSync {
 		inbound.Enable = oldInbound.Enable

@@ -1,3 +1,28 @@
+.clients-page .ant-table-tbody > tr > td.client-actions-cell {
+  padding-inline: 6px;
+}
+
+.client-actions-cell-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.client-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 22px);
+  gap: 1px 2px;
+  align-items: center;
+  justify-items: center;
+}
+
+.client-actions-grid .ant-btn.ant-btn-sm {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  min-width: 22px;
+}
+
 .clients-page .ant-pagination-options-size-changer,
 .clients-page .ant-pagination-options-size-changer .ant-select-selector {
   min-width: 100px;
@@ -31,10 +56,10 @@
   margin-bottom: 12px;
 }
 
-/* The compact filter sticks at the top; the bottom dock only covers the page tail. */
+/* Sticks below the fixed drawer handle (12px + 40px) rather than under it. */
 .filter-bar.mobile {
   position: sticky;
-  top: 0;
+  top: 60px;
   z-index: 10;
   gap: 6px;
   margin: 0 -12px 8px;
@@ -238,13 +263,21 @@
   }
 }
 
+/* The Client column's width is set by the table, not by its content: its lines claim none
+   of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
 .email-cell {
   display: flex;
   flex-direction: column;
+  min-width: 140px;
 }
 
 .email-cell .email {
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 0;
+  min-width: 100%;
 }
 
 .email-cell .email-line {
@@ -275,7 +308,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
+  width: 0;
+  min-width: 100%;
 }
 
 /* Status and relative-expiry badges stay inside their cell by wrapping at spaces: a translated
@@ -373,6 +407,11 @@
   font-size: 12px;
   white-space: nowrap;
   padding-inline-end: 4px;
+}
+
+/* The name columns are sized against the table's own width (cqw). */
+.clients-table {
+  container-type: inline-size;
 }
 
 /* Resizable table column headers. */

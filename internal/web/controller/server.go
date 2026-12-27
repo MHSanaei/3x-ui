@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -307,10 +308,53 @@ func (a *ServerController) getPanelUpdateInfo(c *gin.Context) {
 	jsonObj(c, info, nil)
 }
 
+const (
+	installXrayRoute     = "/panel/api/server/installXray/:version"
+	installXrayWriterKey = "installXrayResponseController"
+)
+
+// Transport write deadline leaves headroom past the pre-swap budget and source build;
+// upstream reverse proxies may enforce a shorter limit.
+const installXrayWriteTimeoutDefault = 20 * time.Minute
+
+var (
+	installXrayWriteTimeout = installXrayWriteTimeoutDefault
+	installXrayReplyTimeout = 30 * time.Second
+)
+
+var updateXrayForInstall = func(s *service.ServerService, ctx context.Context, version string) error {
+	return s.UpdateXrayContext(ctx, version)
+}
+
+// CaptureInstallXrayWriter preserves access to the transport's write deadline.
+// Register it before gzip, whose writer does not expose the underlying writer.
+func CaptureInstallXrayWriter(basePath string) gin.HandlerFunc {
+	route := strings.TrimRight(basePath, "/") + installXrayRoute
+	return func(c *gin.Context) {
+		if c.FullPath() == route {
+			c.Set(installXrayWriterKey, http.NewResponseController(c.Writer))
+		}
+	}
+}
+
 // installXray installs or updates Xray to the specified version.
 func (a *ServerController) installXray(c *gin.Context) {
+	var deadlines *http.ResponseController
+	if response, ok := c.Get(installXrayWriterKey); ok {
+		deadlines, _ = response.(*http.ResponseController)
+	}
+	if deadlines == nil {
+		deadlines = http.NewResponseController(c.Writer)
+	}
+	if err := deadlines.SetWriteDeadline(time.Now().Add(installXrayWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		logger.Warning("failed to extend install Xray write deadline:", err)
+	}
+
 	version := c.Param("version")
-	err := a.serverService.UpdateXray(version)
+	err := updateXrayForInstall(&a.serverService, c.Request.Context(), version)
+	if err := deadlines.SetWriteDeadline(time.Now().Add(installXrayReplyTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		logger.Warning("failed to restore install Xray write deadline:", err)
+	}
 	jsonMsg(c, I18nWeb(c, "pages.index.xraySwitchVersionPopover"), err)
 }
 

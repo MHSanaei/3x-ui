@@ -13,9 +13,9 @@ describe('SniffingField external re-sync', () => {
     const { rerender, getByRole } = render(
       <SniffingField value={disabled} onChange={onChange} enableLabel="Enable" />,
     );
-    expect(getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(getByRole('switch', { name: 'Enable' }).getAttribute('aria-checked')).toBe('false');
 
     rerender(<SniffingField value={enabled} onChange={onChange} enableLabel="Enable" />);
-    expect(getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    expect(getByRole('switch', { name: 'Enable' }).getAttribute('aria-checked')).toBe('true');
   });
 });

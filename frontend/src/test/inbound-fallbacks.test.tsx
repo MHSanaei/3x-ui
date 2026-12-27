@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 import { useInboundFallbacks } from '@/pages/inbounds/form/useInboundFallbacks';
+import { summaryToInbound, type InboundSummaryRow } from '@/pages/inbounds/summaryQuery';
 import { DBInbound } from '@/models/dbinbound';
 
 function derivedFrom(streamSettings: Record<string, unknown>) {
@@ -34,3 +35,23 @@ describe('fallback defaults taken from the child inbound', () => {
     });
   });
 });
+
+it.each(['ws', 'httpupgrade', 'xhttp'])(
+  'uses the summary fallback matches for a %s child in the picker and Add all',
+  (network) => {
+    const defaults = { name: 'child.example.test', alpn: 'http/1.1', path: '/child' };
+    const child = summaryToInbound({
+      id: 5,
+      protocol: 'vless',
+      network,
+      fallbackDefaults: defaults,
+    } as InboundSummaryRow);
+    const { result } = renderHook(() => useInboundFallbacks(null, [child]));
+    act(() => result.current.addFallback());
+    act(() => result.current.updateFallback(result.current.fallbacks[0]!.rowKey, { childId: 5 }));
+    expect(result.current.fallbacks).toMatchObject([{ childId: 5, ...defaults }]);
+    act(() => result.current.removeFallback(0));
+    act(() => result.current.addAllFallbacks());
+    expect(result.current.fallbacks).toMatchObject([{ childId: 5, ...defaults }]);
+  },
+);

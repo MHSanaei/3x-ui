@@ -240,6 +240,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	}
 	assetsBasePath := basePath + "assets/"
 	engine.Use(controller.CaptureInboundPeerExportWriter(basePath))
+	engine.Use(controller.CaptureInstallXrayWriter(basePath))
 	// The bundles are served below from a gzip copy made once per file: compressing them
 	// per request lets every stalled download pin its own compressor until WriteTimeout.
 	engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{assetsBasePath})))
@@ -862,7 +863,6 @@ func (s *Server) StopPanelOnly(ctx context.Context) error {
 
 func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
-	virtualtunnel.StopAll()
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {
@@ -900,6 +900,7 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		})
 	}
 	if stopXray {
+		virtualtunnel.StopAll()
 		tuic.GetManager().StopAll()
 		if err := job.NewTuicJob().FlushStoppedTraffic(); err != nil {
 			logger.Warning("persist final TUIC traffic on shutdown failed:", err)

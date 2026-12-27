@@ -96,6 +96,7 @@ export function useInboundFallbacks(dbInbound: DBInbound | null, dbInbounds: DBI
   const deriveFallbackDefaults = (childId: number): Partial<FallbackRow> => {
     const child = (dbInbounds || []).find((ib) => ib.id === childId);
     if (!child) return {};
+    if (child.fallbackDefaults) return { ...child.fallbackDefaults, xver: 0 };
     const stream = coerceInboundJsonField(child.streamSettings);
     const tls = (stream.tlsSettings as Record<string, unknown> | undefined) ?? {};
     const network = typeof stream.network === 'string' ? stream.network : '';

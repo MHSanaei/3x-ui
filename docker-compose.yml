@@ -19,6 +19,9 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    # OpenVPN needs the tun device in addition to NET_ADMIN.
+    devices:
+      - /dev/net/tun:/dev/net/tun
     volumes:
       - $PWD/db/:/etc/x-ui/
       - $PWD/cert/:/root/cert/

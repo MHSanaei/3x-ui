@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
 // usersKey is the name each protocol's account list is stored under. The core also calls all of them
@@ -50,9 +51,6 @@ func isJSONNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
 }
 
-// transportAliases are the core's other names for the transports the panel stores as tcp, xhttp, kcp and ws.
-var transportAliases = map[string]string{"raw": "tcp", "splithttp": "xhttp", "mkcp": "kcp", "websocket": "ws"}
-
 // canonicalizeStreamNetworkKey rewrites a stream to the names every panel reader looks for: "network"
 // for "method", tcp for raw, xhttp for splithttp, and so on. The core's own precedence decides.
 func canonicalizeStreamNetworkKey(streamSettings string) string {
@@ -67,11 +65,7 @@ func useCanonicalTransportNames(stream map[string]any) bool {
 		changed = true
 	}
 	if network, _ := stream["network"].(string); network != "" {
-		canonical := strings.ToLower(network)
-		if alias, ok := transportAliases[canonical]; ok {
-			canonical = alias
-		}
-		if canonical != network {
+		if canonical := common.CanonicalTransport(network); canonical != network {
 			stream["network"] = canonical
 			changed = true
 		}

@@ -1,0 +1,66 @@
+.node-pending-deletes-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-inline-end: 28px;
+}
+
+.node-pending-deletes-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.node-pending-deletes-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.node-pending-delete-email {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.node-pending-delete-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.node-pending-deletes-loading {
+  display: flex;
+  justify-content: center;
+  padding: 32px 0;
+}
+
+.node-pending-deletes-empty small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ant-color-text-secondary);
+}
+
+.node-pending-deletes-guidance {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
+
+.node-pending-deletes-guidance li + li {
+  margin-top: 4px;
+}
+
+.node-pending-deletes-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.node-pending-deletes-page-num {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}

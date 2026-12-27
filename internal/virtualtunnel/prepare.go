@@ -176,11 +176,11 @@ func prepareOpenVPN(t *model.VirtualTunnel, dir string) (*Spec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ensurePKI(dir); err != nil {
+	if err := ensurePKI(dir, t.Id); err != nil {
 		return nil, err
 	}
 	taKey := filepath.Join(dir, "ta.key")
-	if err := ensureStaticKey(taKey); err != nil {
+	if err := ensureStaticKey(taKey, t.Id); err != nil {
 		return nil, err
 	}
 	lines := []string{
@@ -228,7 +228,7 @@ exit 1
 		"keepalive 10 60",
 		"persist-key",
 		"persist-tun",
-		"status "+filepath.Join(dir, "status.log")+" 10",
+		"status "+filepath.Join(dir, "status.log")+" 1",
 		"management "+openVPNManagementSocketPath(dir)+" unix",
 		"verb 3",
 	)

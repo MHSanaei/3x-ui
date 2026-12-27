@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type Key } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Button,
   Card,
@@ -26,6 +27,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 
+import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 
@@ -67,6 +69,7 @@ export default function InboundList({
   onBulkDelete,
 }: InboundListProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [statsRecord, setStatsRecord] = useState<DBInboundRecord | null>(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
   const [sortState, setSortState] = useState<InboundSortState | null>(readInboundSort);
@@ -117,18 +120,15 @@ export default function InboundList({
     });
   }, [dbInbounds, nodeFilter, searchKey, hostRemarksByInboundId]);
 
-  const onSwitchEnable = useCallback(async (dbInbound: DBInboundRecord, next: boolean) => {
-    const previous = dbInbound.enable;
-    dbInbound.enable = next;
-    try {
+  const onSwitchEnable = useCallback(
+    async (dbInbound: DBInboundRecord, next: boolean) => {
       const formData = new FormData();
       formData.append('enable', String(next));
       const msg = await HttpUtil.post(`/panel/api/inbounds/setEnable/${dbInbound.id}`, formData);
-      if (!msg?.success) dbInbound.enable = previous;
-    } catch {
-      dbInbound.enable = previous;
-    }
-  }, []);
+      if (msg?.success) await invalidateInboundQueries(queryClient);
+    },
+    [queryClient],
+  );
 
   const hasAnyRemark = useMemo(
     () =>

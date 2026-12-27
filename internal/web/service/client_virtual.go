@@ -1,10 +1,8 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"gorm.io/gorm"
 
@@ -91,6 +89,3 @@ func (s *ClientService) RefreshVirtualInbounds(ids []int) error {
 	}
 	return errors.Join(errs...)
 }
-
-var _ = context.Background
-var _ = strings.TrimSpace

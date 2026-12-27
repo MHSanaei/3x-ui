@@ -49,7 +49,7 @@ func markSessionDropPending() uint64 {
 	pendingDropProcess.Store(xrayState.activeCleanupProcess())
 	pendingXraySessionDrop.Store(true)
 	sessionDropMu.Unlock()
-	xrayState.cancelStartup()
+	xrayState.cancelStartupForRemoval()
 	return gen
 }
 

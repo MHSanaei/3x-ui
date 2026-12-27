@@ -96,6 +96,7 @@ func allModels() []any {
 		&model.NodeClientReplica{},
 		&model.NodePendingReplicaRetirement{},
 		&model.NodePendingDepletion{},
+		&model.VirtualTunnelPKI{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
@@ -117,15 +118,6 @@ func migrateClientTrafficLastSubFetchColumn() error {
 		return nil
 	}
 	return migrator.AddColumn(&xray.ClientTraffic{}, "LastSubFetch")
-}
-
-// dropExternalAppsTable removes the retired standalone process manager's storage.
-func dropExternalAppsTable() error {
-	migrator := db.Migrator()
-	if migrator.HasTable("external_apps") {
-		return migrator.DropTable("external_apps")
-	}
-	return nil
 }
 
 func migrateOutboundSubscriptionUserAgentColumn() error {
@@ -180,6 +172,15 @@ func migrateNodeRenewalColumns(tx *gorm.DB) error {
 		return migrator.AddColumn(&model.NodePendingReset{}, "AfterRenewal")
 	}
 	return nil
+}
+
+// Deletions queued before the column carry only the record identity.
+func migrateNodePendingClientDeleteNodeIdentitiesColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.NodePendingClientDelete{}) || migrator.HasColumn(&model.NodePendingClientDelete{}, "node_identities") {
+		return nil
+	}
+	return migrator.AddColumn(&model.NodePendingClientDelete{}, "NodeIdentities")
 }
 
 // Existing nodes start with NULL telemetry until their next successful heartbeat.
@@ -242,6 +243,9 @@ func initModels() error {
 	if err := migrateNodeTelemetryColumn(db); err != nil {
 		return err
 	}
+	if err := migrateNodePendingClientDeleteNodeIdentitiesColumn(db); err != nil {
+		return err
+	}
 	models := allModels()
 	for _, mdl := range models {
 		if IsPostgres() && postgresModelSettled(mdl) {
@@ -257,9 +261,6 @@ func initModels() error {
 		}
 	}
 	if err := dropLegacyInboundPortUnique(); err != nil {
-		return err
-	}
-	if err := dropExternalAppsTable(); err != nil {
 		return err
 	}
 	if err := migrateHostVerifyPeerCertByNameColumn(); err != nil {
