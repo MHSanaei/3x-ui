@@ -334,6 +334,73 @@ describe('InboundFormModal tag preview integration', () => {
     expect(JSON.parse(payload.settings)).not.toHaveProperty('clients');
   });
 
+  async function openEditor(inbound: DBInbound) {
+    const onSaved = vi.fn();
+    post.mockImplementation(async (url) =>
+      url === '/panel/api/inbounds/checkTag'
+        ? new Msg(true, '', checkResult())
+        : new Msg(true, 'ok', { id: inbound.id }),
+    );
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={() => {}}
+        onSaved={onSaved}
+      />,
+    );
+    await act(async () => {});
+    return {
+      tagInput: screen.getByLabelText('Inbound ID (tag)') as HTMLInputElement,
+      save: async () => {
+        fireEvent.click(primaryButton());
+        await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+        const update = post.mock.calls.find(([url]) => url.includes('/inbounds/update/'));
+        return update?.[1] as { tag: string; port: number };
+      },
+    };
+  }
+
+  // #7872: opening the editor replaced a hand-picked ID with the generated one.
+  it('opens with the stored custom ID and saves it unchanged', async () => {
+    const { tagInput, save } = await openEditor(editableVlessInbound({ tag: 'my-custom-tag' }));
+    expect(tagInput.value).toBe('my-custom-tag');
+    expect((await save()).tag).toBe('my-custom-tag');
+  });
+
+  it('keeps a custom ID that was cleared and pasted back when the port changes', async () => {
+    const { tagInput, save } = await openEditor(editableVlessInbound({ tag: 'my-custom-tag' }));
+    fireEvent.change(tagInput, { target: { value: '' } });
+    fireEvent.change(tagInput, { target: { value: 'my-custom-tag' } });
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '45678' } });
+    expect(await save()).toMatchObject({ port: 45678, tag: 'my-custom-tag' });
+  });
+
+  it('generates the ID of a MASQUE inbound from its ALPN', async () => {
+    const { tagInput, save } = await openEditor(
+      editableVlessInbound({
+        protocol: 'masque',
+        settings: { clients: [], address: ['10.14.0.1/24'] },
+        streamSettings: {
+          network: 'masque',
+          security: 'tls',
+          masqueSettings: { path: '/masque' },
+          tlsSettings: {
+            serverName: 'masque.example.test',
+            alpn: ['h2'],
+            certificates: [{ certificateFile: '/c.pem', keyFile: '/k.pem' }],
+          },
+        },
+      }),
+    );
+    expect(tagInput.value).toBe('in-41234-tcp');
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '45678' } });
+    expect(await save()).toMatchObject({ port: 45678, tag: 'in-45678-tcp' });
+  });
+
   it('keeps ordinary save enabled for unchanged, blank, and unavailable preview states', async () => {
     const inbound = editableVlessInbound();
     const onSaved = vi.fn();
