@@ -55,6 +55,8 @@ If that line is absent, open the container's management menu with
 `docker exec -it <container> x-ui` and choose **7 — Reset Username & Password**.
 Use `docker exec <container> x-ui settings` to find the port and web base path.
 
+The settings command reports the stored panel port (webPort). If Docker sets XUI_PORT, that value overrides the port the panel listens on. Publish the actual container port in the Docker port mapping (for example 8080:8080 when XUI_PORT is 8080), and connect using the published host port.
+
 For a **manual binary installation**, the credentials are likewise printed in
 the first-start log. If lost, use the installed binary's `setting` subcommand
 with the `-username` and `-password` options to set new ones.
@@ -74,8 +76,7 @@ harder to find. Change them from **Panel Settings** in the UI, or from the
 - **8 — Reset Web Base Path** (randomizes it)
 - **10 — Change Port**
 
-Changing your username or password **logs out all existing sessions**. The
-management menu lets you choose whether to disable two-factor authentication.
+Changing your username or password **logs out all existing sessions**. If 2FA is enabled, changing credentials in the web UI also disables it and clears its secret. Re-enable 2FA in Panel Settings after logging in. The management menu and binary CLI preserve 2FA unless you explicitly request a reset.
 
 ## Two-factor authentication (2FA)
 

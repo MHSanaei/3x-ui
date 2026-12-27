@@ -42,6 +42,8 @@ docker logs <container> 2>&1 | grep "No panel user existed"
 
 如果没有这条日志，请运行 `docker exec -it <container> x-ui` 打开容器的管理菜单，选择 **7 — Reset Username & Password**。运行 `docker exec <container> x-ui settings` 可查看端口和 Web 根路径。
 
+设置命令显示的是已保存的面板端口（webPort）。如果 Docker 设置了 XUI_PORT，该值将覆盖面板实际监听的端口。请在 Docker 端口映射中发布实际的容器端口（例如 XUI_PORT 为 8080 时使用 8080:8080），并通过已发布的主机端口访问面板。
+
 对于 **手动安装二进制文件**，凭据同样会在首次启动日志中显示。如果凭据丢失，可使用已安装的二进制文件的 `setting` 子命令，配合 `-username` 和 `-password` 参数设置新的凭据。
 
 <Callout type="warn">
@@ -56,7 +58,7 @@ docker logs <container> 2>&1 | grep "No panel user existed"
 - **8 — Reset Web Base Path**（将其随机化）
 - **10 — Change Port**
 
-修改用户名或密码会**注销所有现有会话**。在管理菜单中可以选择是否禁用双因素认证。
+修改用户名或密码会**注销所有现有会话**。如果已启用 2FA，通过 Web 界面修改凭据还会禁用 2FA 并清除其密钥。重新登录后，请在面板设置（Panel Settings）中再次启用 2FA。管理菜单和二进制文件的 CLI 会保留 2FA，除非你明确要求重置。
 
 ## 双因素认证（2FA）
 
