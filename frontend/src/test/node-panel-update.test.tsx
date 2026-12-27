@@ -279,4 +279,64 @@ describe('nodes page channel-preserving panel updates', () => {
     expect(within(stableRow).queryByRole('button', { name: 'Update available' })).toBeTruthy();
     expect(within(devRow).queryByRole('button', { name: 'Update available' })).toBeNull();
   });
+
+  it('excludes a node that declares capabilities.panelUpdate:false from badge, action, and bulk selection', async () => {
+    state.nodes = [
+      {
+        id: 11,
+        name: 'lite-node',
+        guid: 'g11',
+        enable: true,
+        status: 'online',
+        panelVersion: '3.11.0',
+        panelUpdateDisabled: true,
+      },
+      {
+        id: 12,
+        name: 'updater-node',
+        guid: 'g12',
+        enable: true,
+        status: 'online',
+        panelVersion: '3.11.0',
+      },
+    ];
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (url === '/panel/api/server/getPanelUpdateInfo?channel=stable') {
+        return new Msg(true, '', { channel: 'stable', latestVersion: 'v3.14.0' });
+      }
+      return new Msg(true, '', {});
+    });
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', []));
+
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <NodesPage />
+      </ConfigProvider>,
+    );
+
+    // Same installed version, but only the node without the capability declaration
+    // is behind: the capability-disabled node shows its version and no badge.
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Update available' })).toHaveLength(1);
+    });
+    const liteRow = screen.getByText('lite-node').closest('tr');
+    if (!liteRow) throw new Error('lite-node row not found');
+    expect(within(liteRow).queryByRole('button', { name: 'Update available' })).toBeNull();
+    expect(within(liteRow).getByText('3.11.0')).toBeTruthy();
+    expect(
+      (within(liteRow).getByRole('button', { name: 'Update Panel' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // It cannot join a bulk update either: the row checkbox is disabled.
+    const checkbox = within(liteRow).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.disabled).toBe(true);
+
+    // The node without the declaration keeps the action enabled.
+    const updaterRow = screen.getByText('updater-node').closest('tr');
+    if (!updaterRow) throw new Error('updater-node row not found');
+    expect(
+      (within(updaterRow).getByRole('button', { name: 'Update Panel' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
 });
