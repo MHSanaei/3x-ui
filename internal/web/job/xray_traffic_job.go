@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -254,11 +255,26 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 	if source.Role != inboundmove.Source {
 		return "", inboundmove.ErrInvalidPlan
 	}
-	if !j.runMu.TryLock() {
-		return "", errors.New("the Xray traffic collector is busy")
+	var (
+		id              string
+		clientsDisabled bool
+		err             error
+	)
+	func() {
+		if !j.runMu.TryLock() {
+			err = errors.New("the Xray traffic collector is busy")
+			return
+		}
+		defer j.runMu.Unlock()
+		id, clientsDisabled, err = j.flushDrainedTCPInboundLocked(ctx, source, expected, tag, port, checkWorkers)
+	}()
+	if err == nil && clientsDisabled {
+		j.xrayService.ApplyPendingDepletionRestart()
 	}
-	defer j.runMu.Unlock()
+	return id, err
+}
 
+func (j *XrayTrafficJob) flushDrainedTCPInboundLocked(ctx context.Context, source inboundmove.ParticipantRequest, expected *xray.Process, tag string, port int, checkWorkers func(context.Context) error) (string, bool, error) {
 	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
 		traffics, clients, err := j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
 		if err != nil {
@@ -267,39 +283,85 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 		return traffics, clients, expected, xray.TrafficCoverage{}, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	receipt, err := inboundmove.ReadParticipant(ctx, database.GetDB(), source)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if receipt.SourceBatchID != "" {
-		return receipt.SourceBatchID, nil
+		return receipt.SourceBatchID, false, nil
 	}
 	if receipt.ActiveResource == nil {
-		return "", inboundmove.ErrInvalidPhase
+		return "", false, inboundmove.ErrInvalidPhase
 	}
+	clientsDisabled := false
 	if j.pending != nil {
 		pending, restart, disabled, err := j.persistTrafficSample(collect, nil, nil)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		j.applyTrafficMaintenance(restart, disabled)
+		j.recordTrafficMaintenance(restart, disabled)
+		clientsDisabled = disabled
 		if pending.source != nil && *pending.source == source {
-			return pending.id, nil
+			return pending.id, clientsDisabled, nil
 		}
 	}
 	sample, restart, disabled, err := j.persistTrafficSample(collect, &source, nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	j.applyTrafficMaintenance(restart, disabled)
-	return sample.id, nil
+	j.recordTrafficMaintenance(restart, disabled)
+	return sample.id, clientsDisabled || disabled, nil
 }
 
-func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bool) {
+// SettleOutgoingCore commits any retained sample and collects one final sample
+// before a planned core stop. Callers must not hold the Xray lifecycle lock.
+func (j *XrayTrafficJob) SettleOutgoingCore(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := j.lockForSettlement(ctx); err != nil {
+		return err
+	}
+	defer j.runMu.Unlock()
+	if j.pending != nil {
+		if _, _, _, err := j.persistTrafficSample(nil, nil, nil); err != nil {
+			return fmt.Errorf("commit pending Xray traffic sample: %w", err)
+		}
+	}
+	if !j.xrayService.IsXrayRunning() {
+		return nil
+	}
+	if _, _, _, err := j.persistTrafficSample(j.xrayService.GetXrayTrafficWithCoverage, nil, nil); err != nil {
+		if errors.Is(err, service.ErrXrayNotRunning) {
+			return nil
+		}
+		return fmt.Errorf("collect final Xray traffic sample: %w", err)
+	}
+	return nil
+}
+
+func (j *XrayTrafficJob) lockForSettlement(ctx context.Context) error {
+	if j.runMu.TryLock() {
+		return nil
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if j.runMu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
+func (j *XrayTrafficJob) recordTrafficMaintenance(needRestart, clientsDisabled bool) {
 	if clientsDisabled {
-		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
 	if needRestart {
@@ -311,12 +373,20 @@ func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bo
 // real-time updates over WebSocket using compact delta payloads — no REST
 // fallback, scales to 10k–20k+ clients per inbound.
 func (j *XrayTrafficJob) Run() {
+	clientsDisabled := j.runLocked()
+	// Restart after releasing runMu so settlement can acquire it without deadlocking.
+	if clientsDisabled {
+		j.xrayService.ApplyPendingDepletionRestart()
+	}
+}
+
+func (j *XrayTrafficJob) runLocked() (clientsDisabled bool) {
 	polledAt := j.now()
 	runStarted := time.Now()
 	j.runMu.Lock()
 	defer j.runMu.Unlock()
 	if j.pending == nil && !j.xrayService.IsXrayRunning() {
-		return
+		return false
 	}
 	var diag xrayPresenceAttempt
 	diag.pendingRetry = j.pending != nil
@@ -353,11 +423,11 @@ func (j *XrayTrafficJob) Run() {
 				diag.outcome = "collect_failed"
 			}
 		}
-		return
+		return false
 	}
 	traffics, clientTraffics := sample.traffics, sample.clients
 	maintStarted := time.Now()
-	j.applyTrafficMaintenance(needRestart, clientsDisabled)
+	j.recordTrafficMaintenance(needRestart, clientsDisabled)
 	diag.maintenance = time.Since(maintStarted)
 	if batch, uri := j.externalInform.collect(polledAt, traffics, clientTraffics); batch != nil {
 		// Off the accounting tick: a slow receiver must not delay the next poll.
@@ -366,7 +436,7 @@ func (j *XrayTrafficJob) Run() {
 
 	// Live online statistics require a running core. The committed sample does not.
 	if !j.xrayService.IsXrayRunning() {
-		return
+		return clientsDisabled
 	}
 
 	// Derive local online signals from this poll's deltas rather than the shared
@@ -462,7 +532,7 @@ func (j *XrayTrafficJob) Run() {
 	}
 
 	if !websocket.HasClients() {
-		return
+		return clientsDisabled
 	}
 	wsStarted := time.Now()
 	defer func() { diag.ws = time.Since(wsStarted) }()
@@ -538,4 +608,5 @@ func (j *XrayTrafficJob) Run() {
 	} else if err != nil {
 		logger.Warning("get all outbounds for websocket failed:", err)
 	}
+	return clientsDisabled
 }

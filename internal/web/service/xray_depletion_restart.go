@@ -239,6 +239,9 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 	if err := opCtx.Err(); err != nil {
 		return err
 	}
+	if err := settleXrayTrafficBeforeCoreStop(opCtx); err != nil {
+		logger.Warning("settle Xray traffic before depletion drop failed:", err)
+	}
 	if !lock.TryLock() {
 		return ErrDepletionReceiverBusy
 	}
@@ -280,12 +283,19 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 }
 
 func (s *XrayService) retryRemoteSessionDrop() {
-	if pendingRemoteSessionDrop.Load() == nil {
+	pending := pendingRemoteSessionDrop.Load()
+	if pending == nil {
 		return
+	}
+	if pending.process != nil && pending.process.IsRunning() &&
+		pending.process == currentXrayProcess() && !isManuallyStopped.Load() {
+		if err := settleXrayTrafficBeforeCoreStop(context.Background()); err != nil {
+			logger.Warning("settle Xray traffic before remote session drop failed:", err)
+		}
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	pending := pendingRemoteSessionDrop.Swap(nil)
+	pending = pendingRemoteSessionDrop.Swap(nil)
 	if pending == nil || !pending.process.IsRunning() {
 		return
 	}
